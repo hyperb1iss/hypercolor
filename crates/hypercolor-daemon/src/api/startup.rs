@@ -24,9 +24,8 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::AddExtension;
 use axum::response::{IntoResponse, Response};
-use axum::serve::IncomingStream;
+use axum::serve::{IncomingStream, Listener};
 use hypercolor_types::api::system::{HEALTH_STATUS_STARTING, HealthChecks, HealthResponse};
-use tokio::net::TcpListener;
 use tower::{Layer, Service, ServiceExt};
 
 use crate::domain::DomainError;
@@ -117,7 +116,10 @@ pub(crate) struct HandoffMakeService {
     handoff: ApiHandoff,
 }
 
-impl Service<IncomingStream<'_, TcpListener>> for HandoffMakeService {
+impl<L> Service<IncomingStream<'_, L>> for HandoffMakeService
+where
+    L: Listener<Addr = SocketAddr>,
+{
     type Response = AddExtension<Router, ConnectInfo<SocketAddr>>;
     type Error = Infallible;
     type Future = std::future::Ready<Result<Self::Response, Infallible>>;
@@ -126,7 +128,7 @@ impl Service<IncomingStream<'_, TcpListener>> for HandoffMakeService {
         Poll::Ready(Ok(()))
     }
 
-    fn call(&mut self, stream: IncomingStream<'_, TcpListener>) -> Self::Future {
+    fn call(&mut self, stream: IncomingStream<'_, L>) -> Self::Future {
         let router = self.handoff.connection_router();
         std::future::ready(Ok(
             axum::Extension(ConnectInfo(*stream.remote_addr())).layer(router)
