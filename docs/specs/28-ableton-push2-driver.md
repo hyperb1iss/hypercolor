@@ -812,7 +812,9 @@ Step  Command                               Purpose
 - **User mode** (`0x01`) is required for external LED control. In Live mode, Ableton Live owns the LEDs.
 - **Dual mode** (`0x02`) allows both Live and the driver to send — risk of visual conflicts. Avoid unless explicitly requested.
 - The mode switch reply is echoed to **both** MIDI ports. The driver should expect and discard the echo on the Live port.
-- User mode and touch-strip host control are re-asserted every 5 s inside the acknowledged LED stream (§10.4), not on a separate keepalive timer. A keepalive write that times out ends the USB actor and tears the device down, and a timer-driven burst would bypass the LED lane's flow control.
+- Initialization sets User mode and touch-strip host control once per connection. The host owns mode changes; pressing User emits an input event without changing mode. The LED stream uses palette acknowledgements (§10.4) to check liveness.
+- Repeated Set MIDI Mode commands are excluded from LED output. In one USB capture, input stopped after six of the nine bytes of the Live-port mode reply; the User-port copy never arrived. The preceding palette read had completed, and host input transfers remained submitted. The mode command is a candidate trigger; the internal cause and long-term effect of removing repeated requests remain unconfirmed.
+- Another MIDI client can change the device to Live mode while palette acknowledgements keep succeeding. Reconnect to select User mode again; the driver no longer periodically takes ownership back from another client.
 
 ### 10.4 LED Flow Control
 
@@ -829,7 +831,7 @@ Before flow control, an animated effect kept the MIDI lane saturated indefinitel
 - splits the init clear and the shutdown palette restore into acknowledged chunks of the same size, counting whatever the LED lane left unconfirmed;
 - on Linux raw MIDI, writes a message only once the kernel buffer can take all of it, so a write that times out never leaves a truncated sysex on the wire.
 
-Apart from the 5 s mode re-assert and the 10 s resync, unchanged frames send nothing, and a single LED change to a color already in the palette is a single note or CC message.
+Apart from the 10 s resync, unchanged frames send nothing, and a single LED change to a color already in the palette is a single note or CC message.
 
 ---
 
@@ -1024,7 +1026,7 @@ impl Protocol for Push2Protocol {
 | Display brightness | ✓ (0–255)                       |
 | Animations         | Future (requires MIDI clock)    |
 | Input events       | ✓ (pads, touch strip, buttons)  |
-| Keepalive          | ✓ (mode/touch-strip reassert)   |
+| Keepalive          | None (LED palette acknowledgements check liveness) |
 
 ### 11.4 Input
 

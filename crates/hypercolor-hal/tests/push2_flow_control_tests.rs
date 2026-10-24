@@ -244,7 +244,7 @@ fn recovery_after_stall_resyncs_to_the_latest_frame() {
     );
     assert_eq!(
         rig.device.midi_mode, 1,
-        "User mode is re-asserted after recovery"
+        "a transport stall does not change User mode"
     );
 }
 
@@ -280,30 +280,42 @@ fn periodic_resync_heals_a_dropped_message() {
 }
 
 #[test]
-fn user_mode_is_reasserted_inside_the_led_stream() {
+fn connection_configures_ownership_without_repeating_it_during_led_output() {
     let mut rig = Push2Rig::connected();
     assert!(rig.protocol.keepalive().is_none());
-
-    let frame = static_gradient();
-    let start = rig.clock.elapsed();
-    rig.run_for(Duration::from_secs(12), |_| frame.clone());
-
-    let asserts: Vec<_> = rig
-        .sent_since(start)
-        .into_iter()
+    let mode_commands: Vec<_> = rig
+        .device
+        .sent
+        .iter()
         .filter(|sent| is_mode_assert(&sent.bytes))
         .collect();
+    assert_eq!(mode_commands.len(), 1);
+    assert!(mode_commands[0].expects_response);
+    assert!(!mode_commands[0].optional_response);
+    let strip_config = [0xF0, 0x00, 0x21, 0x1D, 0x01, 0x01, 0x17, 0x6B, 0xF7];
     assert_eq!(
-        asserts.len(),
-        2,
-        "User mode should be re-asserted every 5 s"
-    );
-    assert!(
-        asserts
+        rig.device
+            .sent
             .iter()
-            .all(|sent| sent.expects_response && sent.optional_response)
+            .filter(|sent| sent.bytes == strip_config)
+            .count(),
+        1
     );
+
+    let before = rig.device.sent.len();
+    rig.run_for(Duration::from_secs(60), rainbow_sweep);
+    let output = &rig.device.sent[before..];
+    assert!(
+        !output
+            .iter()
+            .any(|sent| is_mode_assert(&sent.bytes) || sent.bytes == strip_config)
+    );
+    assert!(output.iter().any(|sent| is_ack_request(&sent.bytes)));
+    assert!(output.iter().any(|sent| is_reapply(&sent.bytes)));
     assert_eq!(rig.device.midi_mode, 1);
+    let latest = static_gradient();
+    settle(&mut rig, &latest);
+    assert_rgb_leds_show(&rig, &latest);
 }
 
 #[test]

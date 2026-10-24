@@ -446,8 +446,8 @@ fn push2_has_no_timer_keepalive_outside_the_led_stream() {
         "steady-state frame should be diff-suppressed"
     );
 
-    // User mode is re-asserted inside the acknowledged LED stream instead,
-    // where a stalled endpoint is a recoverable hold, not an actor failure.
+    // Palette acknowledgements check liveness in the LED stream; ownership
+    // is configured at connection and does not need periodic keepalives.
     assert!(protocol.keepalive().is_none());
     assert!(protocol.keepalive_commands().is_empty());
 }
