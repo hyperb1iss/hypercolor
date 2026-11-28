@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::device::{DeviceInfo, DeviceTopologyHint};
-use crate::spatial::LedTopology;
+use crate::spatial::{LedTopology, Orientation, OutputComponent, ZoneShape};
 
 /// The schema attachment templates and component profiles are written at.
 pub const CURRENT_ATTACHMENT_SCHEMA_VERSION: u32 = 1;
@@ -154,6 +154,37 @@ pub fn slot_alias_key_matches(key: &str, raw: &str) -> bool {
     expected.next().is_none()
 }
 
+/// The layout output id of one attachment component instance.
+///
+/// Every producer of attachment outputs (the daemon's member minting, the
+/// Studio layout seed, the rig-setup generator) spells the id this way, so
+/// one component keeps one identity however it entered the scene.
+#[must_use]
+pub fn attachment_output_id(
+    layout_device_id: &str,
+    slot_id: &str,
+    led_start: u32,
+    instance: u32,
+) -> String {
+    format!(
+        "attachment-{}-{}-{led_start}-{instance}",
+        sanitize_attachment_id_component(layout_device_id),
+        sanitize_attachment_id_component(slot_id),
+    )
+}
+
+fn sanitize_attachment_id_component(raw: &str) -> String {
+    raw.chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
 /// Template category used for filtering and UI grouping.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
@@ -216,6 +247,18 @@ impl ComponentCategory {
             "ring" => Self::Ring,
             "bulb" => Self::Bulb,
             other => Self::Other(other.to_owned()),
+        }
+    }
+
+    /// The outline an output of this category draws in a layout.
+    #[must_use]
+    pub fn zone_shape(&self) -> Option<ZoneShape> {
+        match self {
+            Self::Fan | Self::Aio | Self::Heatsink | Self::Ring => Some(ZoneShape::Ring),
+            Self::Strip | Self::Strimer | Self::Case | Self::Radiator | Self::Matrix => {
+                Some(ZoneShape::Rectangle)
+            }
+            Self::Bulb | Self::Other(_) => None,
         }
     }
 
@@ -528,6 +571,50 @@ pub struct ComponentSuggestedZone {
     /// Optional spatial-order -> physical-order LED remapping.
     #[serde(default)]
     pub led_mapping: Option<Vec<u32>>,
+}
+
+impl ComponentSuggestedZone {
+    /// The attachment record an output carries for this component.
+    #[must_use]
+    pub fn output_component(&self) -> OutputComponent {
+        OutputComponent {
+            template_id: self.template_id.clone(),
+            slot_id: self.slot_id.clone(),
+            instance: self.instance,
+            led_start: Some(self.led_start),
+            led_count: Some(self.led_count),
+            led_mapping: self.led_mapping.clone(),
+        }
+    }
+
+    /// The editor orientation an output of this component starts with: a
+    /// ring outline turns radially, anything else follows its topology.
+    #[must_use]
+    pub fn output_orientation(&self) -> Option<Orientation> {
+        if matches!(self.category.zone_shape(), Some(ZoneShape::Ring)) {
+            return Some(Orientation::Radial);
+        }
+        match self.topology {
+            LedTopology::Strip { .. } => Some(Orientation::Horizontal),
+            LedTopology::Ring { .. } | LedTopology::ConcentricRings { .. } | LedTopology::Point => {
+                Some(Orientation::Radial)
+            }
+            LedTopology::Matrix { .. }
+            | LedTopology::PerimeterLoop { .. }
+            | LedTopology::Custom { .. } => None,
+        }
+    }
+
+    /// The layout output id of this component on `layout_device_id`.
+    #[must_use]
+    pub fn output_id(&self, layout_device_id: &str) -> String {
+        attachment_output_id(
+            layout_device_id,
+            &self.slot_id,
+            self.led_start,
+            self.instance,
+        )
+    }
 }
 
 /// Per-controller attachment state persisted in TOML.

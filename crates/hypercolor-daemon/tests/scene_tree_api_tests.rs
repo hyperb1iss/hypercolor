@@ -2579,6 +2579,7 @@ async fn membership_edit_preserves_multiple_attachment_instances_on_one_segment(
                         zone_id: target_id,
                         device_id: "nollie:controller".into(),
                         segments: Vec::new(),
+                        outputs: Vec::new(),
                         placements: Vec::new(),
                     }),
                     scene_id,
@@ -2704,6 +2705,7 @@ async fn membership_edit_assignment_uses_canonical_device_layout_hints() {
             zone_id,
             device_id,
             segments: Vec::new(),
+            outputs: Vec::new(),
             placements: Vec::new(),
         }),
         layer_moves: None,
@@ -2774,6 +2776,7 @@ async fn membership_edit_assignment_uses_canonical_device_layout_hints() {
     seeded.assignment.as_mut().expect("assignment").placements =
         vec![hypercolor_types::api::scene::MemberPlacementHint {
             segment: Some("Lights".into()),
+            output: None,
             position: NormalizedPosition::new(0.7, 0.6),
             size: NormalizedPosition::new(0.15, 0.1),
             rotation: 0.3,
@@ -2867,6 +2870,7 @@ async fn naming_a_devices_screen_places_it_on_the_lights_this_zone_holds() {
                     .expect("zone id"),
                 device_id: device_id.clone(),
                 segments: segments.iter().map(|name| (*name).to_owned()).collect(),
+                outputs: Vec::new(),
                 placements,
             }),
             layer_moves: None,
@@ -2896,6 +2900,7 @@ async fn naming_a_devices_screen_places_it_on_the_lights_this_zone_holds() {
         &[],
         vec![MemberPlacementHint {
             segment: Some("Ring".into()),
+            output: None,
             position: ring,
             size: NormalizedPosition::new(0.1, 0.1),
             rotation: 0.0,
@@ -3125,6 +3130,7 @@ async fn physical_panel_geometry_survives_assignment_scene_reads_and_layout_edit
             zone_id,
             device_id,
             segments: Vec::new(),
+            outputs: Vec::new(),
             placements: Vec::new(),
         }),
         layer_moves: None,
@@ -3291,6 +3297,7 @@ async fn custom_zone_panel_removal_and_reassignment_refreshes_device_geometry() 
     let scene_id = serde_json::from_value(document["data"]["id"].clone()).expect("scene id");
     let authored = MemberPlacementHint {
         segment: Some("Panel 1".into()),
+        output: None,
         position: NormalizedPosition::new(0.7, 0.6),
         size: NormalizedPosition::new(0.2, 0.15),
         rotation: 37.0,
@@ -3304,6 +3311,7 @@ async fn custom_zone_panel_removal_and_reassignment_refreshes_device_geometry() 
             zone_id,
             device_id,
             segments: Vec::new(),
+            outputs: Vec::new(),
             placements: vec![authored.clone()],
         }),
         layer_moves: None,
@@ -3449,6 +3457,7 @@ async fn membership_edit_rejects_ambiguous_forms_and_overflowing_topologies_atom
         zone_id,
         device_id: "mock:controller".into(),
         segments: Vec::new(),
+        outputs: Vec::new(),
         placements: Vec::new(),
     };
     for request in [

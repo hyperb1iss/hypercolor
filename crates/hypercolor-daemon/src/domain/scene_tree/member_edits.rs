@@ -76,6 +76,7 @@ async fn edit_members_workflow(
             &AssignMembersRequest {
                 device_id: assignment.device_id.clone(),
                 segments: assignment.segments.clone(),
+                outputs: Vec::new(),
             },
         )
         .await?

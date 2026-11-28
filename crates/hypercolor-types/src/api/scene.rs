@@ -426,17 +426,24 @@ pub struct ZoneLayoutRequest {
 
 /// `POST /scene/zones/{zone}/members` — assign device segments.
 ///
-/// The request names a device and its segments; the response's zone
-/// resource carries the minted membership ids (Spec 78 §1.2).
+/// The request names a device and its segments, or the exact outputs to
+/// assign; the response's zone resource carries the membership ids
+/// (Spec 78 §1.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AssignMembersRequest {
     pub device_id: String,
     /// Segment names to assign; empty assigns the whole device on
-    /// single-segment hardware.
+    /// single-segment hardware. A segment carrying bound attachment
+    /// components assigns every one of them.
     #[serde(default)]
     pub segments: Vec<String>,
+    /// Exact outputs to assign by member id, such as one attachment
+    /// component of a segment that carries several. Mutually exclusive
+    /// with a non-empty `segments`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<ZoneMemberId>,
 }
 
 /// `POST /scene/zones/{zone}/layers`: append a layer to the stack.
@@ -753,7 +760,13 @@ pub struct MemberAssignmentTarget {
     /// A screen is placed only by naming its segment.
     #[serde(default)]
     pub segments: Vec<String>,
-    /// Optional seeded geometry for newly minted outputs, keyed by segment.
+    /// Exact outputs to assign by member id, such as one attachment
+    /// component of a segment that carries several. Mutually exclusive
+    /// with a non-empty `segments`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<ZoneMemberId>,
+    /// Optional seeded geometry for newly minted outputs, keyed by output
+    /// or segment.
     #[serde(default)]
     pub placements: Vec<MemberPlacementHint>,
 }
@@ -763,8 +776,13 @@ pub struct MemberAssignmentTarget {
 #[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct MemberPlacementHint {
+    /// Seeds every arriving output of this segment, unless `output` is set.
     #[serde(default)]
     pub segment: Option<String>,
+    /// Seeds the one arriving output with this member id, taking
+    /// precedence over `segment`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<ZoneMemberId>,
     pub position: NormalizedPosition,
     pub size: NormalizedPosition,
     #[serde(default)]

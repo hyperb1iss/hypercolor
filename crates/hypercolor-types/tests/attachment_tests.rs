@@ -1,14 +1,14 @@
 use hypercolor_types::attachment::{
     ComponentBinding, ComponentCanvasSize, ComponentCategory, ComponentCompatibility,
-    ComponentOrigin, ComponentSlot, ComponentTemplate, ComponentTemplateManifest,
-    channel_name_matches_slot_alias, slot_alias_key, slot_alias_key_matches,
-    slot_id_matches_channel_name, slugify_slot_id,
+    ComponentOrigin, ComponentSlot, ComponentSuggestedZone, ComponentTemplate,
+    ComponentTemplateManifest, attachment_output_id, channel_name_matches_slot_alias,
+    slot_alias_key, slot_alias_key_matches, slot_id_matches_channel_name, slugify_slot_id,
 };
 use hypercolor_types::device::{
     ConnectionType, DeviceCapabilities, DeviceColorFormat, DeviceFamily, DeviceFeatures, DeviceId,
     DeviceInfo, DeviceOrigin, DeviceTopologyHint, SegmentInfo,
 };
-use hypercolor_types::spatial::{Corner, LedTopology, NormalizedPosition};
+use hypercolor_types::spatial::{Corner, LedTopology, NormalizedPosition, Orientation, ZoneShape};
 
 fn sample_template() -> ComponentTemplateManifest {
     ComponentTemplateManifest {
@@ -378,4 +378,56 @@ fn attachment_category_unknown_string_round_trips() {
     let restored: ComponentCategory =
         serde_json::from_str(&serialized).expect("deserialize category");
     assert_eq!(restored, category);
+}
+
+#[test]
+fn attachment_output_ids_follow_the_shared_layout_spelling() {
+    // The rig-setup generator and Studio's layout seed spell the same id.
+    assert_eq!(
+        attachment_output_id("usb:16d0-1205-ABC", "channel-2", 276, 1),
+        "attachment-usb_16d0_1205_abc-channel_2-276-1"
+    );
+
+    let zone = ComponentSuggestedZone {
+        slot_id: "channel-2".to_owned(),
+        template_id: "lian-li-sl-infinity-fan".to_owned(),
+        template_name: "SL Infinity".to_owned(),
+        name: "SL Infinity 2".to_owned(),
+        instance: 1,
+        led_start: 276,
+        led_count: 20,
+        category: ComponentCategory::Fan,
+        default_size: ComponentCanvasSize::default(),
+        topology: LedTopology::Ring {
+            count: 20,
+            start_angle: 0.0,
+            direction: hypercolor_types::spatial::Winding::Clockwise,
+        },
+        led_mapping: Some(vec![1, 0]),
+    };
+    assert_eq!(
+        zone.output_id("usb:16d0-1205-ABC"),
+        "attachment-usb_16d0_1205_abc-channel_2-276-1"
+    );
+    let component = zone.output_component();
+    assert_eq!(component.slot_id, "channel-2");
+    assert_eq!(component.template_id, "lian-li-sl-infinity-fan");
+    assert_eq!(component.instance, 1);
+    assert_eq!(component.led_start, Some(276));
+    assert_eq!(component.led_count, Some(20));
+    assert_eq!(component.led_mapping, Some(vec![1, 0]));
+    assert_eq!(zone.category.zone_shape(), Some(ZoneShape::Ring));
+    assert_eq!(zone.output_orientation(), Some(Orientation::Radial));
+
+    let strip = ComponentSuggestedZone {
+        category: ComponentCategory::Strip,
+        topology: LedTopology::Strip {
+            count: 30,
+            direction: hypercolor_types::spatial::StripDirection::LeftToRight,
+        },
+        ..zone
+    };
+    assert_eq!(strip.category.zone_shape(), Some(ZoneShape::Rectangle));
+    assert_eq!(strip.output_orientation(), Some(Orientation::Horizontal));
+    assert_eq!(ComponentCategory::Bulb.zone_shape(), None);
 }

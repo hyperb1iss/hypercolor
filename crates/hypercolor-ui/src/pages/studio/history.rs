@@ -1311,6 +1311,7 @@ impl StudioHistory {
                 zone_id: zone.id,
                 device_id,
                 segments,
+                outputs: Vec::new(),
                 placements,
             }),
             layer_moves: None,

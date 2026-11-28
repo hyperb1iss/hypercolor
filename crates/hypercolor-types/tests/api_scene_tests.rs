@@ -631,3 +631,71 @@ fn anything_else_is_not_a_scene_fence() {
         assert!(SceneFence::parse(invalid).is_err(), "{invalid:?} parsed");
     }
 }
+
+#[test]
+fn member_assignment_by_output_round_trips_and_older_bodies_still_parse() {
+    use hypercolor_types::api::scene::{MemberAssignmentTarget, MemberPlacementHint};
+
+    // A body written before outputs existed keeps meaning what it meant.
+    let legacy: AssignMembersRequest = serde_json::from_value(json!({
+        "device_id": "usb:nollie", "segments": ["Channel 2"]
+    }))
+    .expect("a segments-only body parses");
+    assert!(legacy.outputs.is_empty());
+    assert_eq!(
+        serde_json::to_value(&legacy).expect("serialize"),
+        json!({"device_id": "usb:nollie", "segments": ["Channel 2"]}),
+        "an empty outputs list stays off the wire"
+    );
+
+    let by_output: AssignMembersRequest = serde_json::from_value(json!({
+        "device_id": "usb:nollie",
+        "outputs": ["attachment-usb_nollie-channel_2-276-0"]
+    }))
+    .expect("an outputs body parses");
+    assert!(by_output.segments.is_empty());
+    assert_eq!(
+        by_output.outputs,
+        vec![ZoneMemberId("attachment-usb_nollie-channel_2-276-0".into())]
+    );
+    let round_trip: AssignMembersRequest =
+        serde_json::from_value(serde_json::to_value(&by_output).expect("serialize"))
+            .expect("round trip");
+    assert_eq!(round_trip, by_output);
+
+    let target: MemberAssignmentTarget = serde_json::from_value(json!({
+        "zone_id": "0198c5b6-1111-7000-8000-000000000002",
+        "device_id": "usb:nollie",
+        "outputs": ["attachment-usb_nollie-channel_2-256-0"],
+        "placements": [{
+            "output": "attachment-usb_nollie-channel_2-256-0",
+            "position": {"x": 0.2, "y": 0.3},
+            "size": {"x": 0.1, "y": 0.1}
+        }]
+    }))
+    .expect("an output-keyed assignment parses");
+    assert_eq!(target.outputs.len(), 1);
+    assert_eq!(
+        target.placements[0].output,
+        Some(ZoneMemberId("attachment-usb_nollie-channel_2-256-0".into()))
+    );
+    assert_eq!(target.placements[0].segment, None);
+    let round_trip: MemberAssignmentTarget =
+        serde_json::from_value(serde_json::to_value(&target).expect("serialize"))
+            .expect("round trip");
+    assert_eq!(round_trip, target);
+
+    let legacy_hint: MemberPlacementHint = serde_json::from_value(json!({
+        "segment": "Lights",
+        "position": {"x": 0.5, "y": 0.5},
+        "size": {"x": 0.2, "y": 0.2}
+    }))
+    .expect("a segment-keyed hint parses");
+    assert_eq!(legacy_hint.output, None);
+    assert!(
+        serde_json::to_value(&legacy_hint)
+            .expect("serialize")
+            .get("output")
+            .is_none()
+    );
+}

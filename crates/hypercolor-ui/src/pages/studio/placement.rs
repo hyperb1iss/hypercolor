@@ -70,6 +70,7 @@ impl Footprint {
     pub fn hint(self, segment: Option<String>) -> MemberPlacementHint {
         MemberPlacementHint {
             segment,
+            output: None,
             position: self.position,
             size: self.size,
             rotation: self.rotation,
