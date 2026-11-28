@@ -14,7 +14,7 @@ use crate::api::envelope;
 use crate::api::extract::{ApiJson, ApiPath};
 use crate::app_state::AppState;
 use crate::attachment_profiles::resolution::{
-    ResolvedComponentBinding, resolve_profile_bindings, suggested_attachment_zones,
+    ResolvedComponentBinding, profile_suggested_zones, suggested_attachment_zones,
     validate_attachment_bindings,
 };
 use crate::domain::{DomainError, ResourceKind};
@@ -190,10 +190,7 @@ pub(super) fn summarize_attachment_profile(
     registry: &hypercolor_core::attachment::ComponentRegistry,
 ) -> DeviceComponentsResponse {
     normalize_attachment_profile_slots(device, &mut profile);
-    let suggested_zones = resolve_profile_bindings(device, &profile, registry).map_or_else(
-        || profile.suggested_zones.clone(),
-        |resolved| suggested_attachment_zones(&resolved),
-    );
+    let suggested_zones = profile_suggested_zones(device, &profile, registry);
     let bindings = profile
         .bindings
         .iter()

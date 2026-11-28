@@ -3615,3 +3615,633 @@ async fn membership_edit_domain_rejects_nonfinite_topology_coordinates() {
         assert_eq!(read_document(&app).await["data"], document["data"]);
     }
 }
+
+// ── Attachment components ────────────────────────────────────────────────
+
+/// The built-in fan the attachment tests bind: a 20-LED ring.
+const FAN_TEMPLATE: &str = "lian-li-sl-infinity-fan";
+
+/// A channel controller whose headers each carry 256 LEDs, so the second
+/// channel starts at LED 256.
+fn channel_controller(channels: u32, protocol_id: &str) -> hypercolor_types::device::DeviceInfo {
+    use hypercolor_types::device::{
+        ConnectionType, DeviceCapabilities, DeviceColorFormat, DeviceFamily, DeviceId, DeviceInfo,
+        DeviceOrigin, DeviceTopologyHint, SegmentInfo,
+    };
+    DeviceInfo {
+        id: DeviceId::new(),
+        name: "Fan Hub".into(),
+        vendor: "Nollie".into(),
+        family: DeviceFamily::new_static("nollie", "Nollie"),
+        model: None,
+        connection_type: ConnectionType::Usb,
+        origin: DeviceOrigin::native("nollie", "usb", ConnectionType::Usb)
+            .with_protocol_id(protocol_id),
+        segments: (1..=channels)
+            .map(|index| SegmentInfo {
+                name: format!("Channel {index}"),
+                led_count: 256,
+                topology: DeviceTopologyHint::Strip,
+                color_format: DeviceColorFormat::Grb,
+                layout_hint: None,
+            })
+            .collect(),
+        firmware_version: None,
+        capabilities: DeviceCapabilities {
+            led_count: 256 * channels,
+            supports_direct: true,
+            ..DeviceCapabilities::default()
+        },
+    }
+}
+
+/// Register `info` and answer its physical and layout device ids.
+async fn register_controller(
+    state: &Arc<AppState>,
+    info: hypercolor_types::device::DeviceInfo,
+) -> (hypercolor_types::device::DeviceId, String) {
+    let physical = info.id;
+    let layout_id =
+        hypercolor_core::device::DeviceLifecycleManager::canonical_layout_device_id(&info, None);
+    let _ = state.device_registry.add(info).await;
+    (physical, layout_id)
+}
+
+/// Bind three chained fans to `slot` on a registered controller.
+async fn bind_three_fans(
+    app: &axum::Router,
+    device: hypercolor_types::device::DeviceId,
+    slot: &str,
+) -> serde_json::Value {
+    let response = send(
+        app,
+        json_request(
+            "PUT",
+            format!("/api/v1/devices/{device}/attachments"),
+            json!({
+                "bindings": [{
+                    "slot_id": slot,
+                    "template_id": FAN_TEMPLATE,
+                    "instances": 3,
+                    "led_offset": 0
+                }]
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK, "fans bind");
+    body_json(response).await["data"].take()
+}
+
+/// The output id of fan `instance` on the second channel, as the layout
+/// editor and the rig generator spell it.
+fn channel_two_fan(layout_id: &str, instance: u32) -> String {
+    hypercolor_types::attachment::attachment_output_id(
+        layout_id,
+        "channel-2",
+        256 + 20 * instance,
+        instance,
+    )
+}
+
+async fn create_custom_zone(app: &axum::Router, name: &str) -> ZoneId {
+    let created = send(
+        app,
+        json_request(
+            "POST",
+            "/api/v1/scene/zones".into(),
+            json!({ "name": name }),
+        ),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    serde_json::from_value(body_json(created).await["data"]["id"].clone()).expect("zone id")
+}
+
+fn member_ids(zone: &serde_json::Value) -> Vec<String> {
+    zone["members"]
+        .as_array()
+        .expect("members")
+        .iter()
+        .map(|member| member["id"].as_str().expect("member id").to_owned())
+        .collect()
+}
+
+fn zone_by_id(document: &serde_json::Value, zone_id: ZoneId) -> &serde_json::Value {
+    document["data"]["zones"]
+        .as_array()
+        .expect("zones")
+        .iter()
+        .find(|zone| zone["id"] == json!(zone_id))
+        .expect("zone in document")
+}
+
+/// The output the active scene stores under `id`.
+async fn stored_output(state: &Arc<AppState>, id: &str) -> Output {
+    let manager = state.scene_manager.snapshot().await;
+    manager
+        .active_scene()
+        .expect("active scene")
+        .zones
+        .iter()
+        .flat_map(|zone| zone.layout.zones.iter())
+        .find(|output| output.id == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("the scene stores {id}"))
+}
+
+fn assert_channel_two_fan(output: &Output, instance: u32) {
+    let attachment = output
+        .attachment
+        .as_ref()
+        .expect("a fan carries its attachment binding");
+    assert_eq!(attachment.template_id, FAN_TEMPLATE);
+    assert_eq!(attachment.slot_id, "channel-2");
+    assert_eq!(attachment.instance, instance);
+    assert_eq!(attachment.led_start, Some(256 + 20 * instance));
+    assert_eq!(attachment.led_count, Some(20));
+    assert_eq!(output.zone_name.as_deref(), Some("channel-2"));
+}
+
+#[tokio::test]
+async fn a_segment_carrying_bound_fans_assigns_as_its_fans_on_both_routes() {
+    use hypercolor_types::api::scene::{
+        EditMembersRequest, EditMembersResponse, MemberAssignmentTarget,
+    };
+    let (state, _tmp) = isolated_state();
+    let app = api::build_router(Arc::clone(&state), None);
+    seed_tree(&state).await;
+    let (physical, layout_id) =
+        register_controller(&state, channel_controller(4, "nollie/nollie-32")).await;
+    bind_three_fans(&app, physical, "channel-2").await;
+    let fans = create_custom_zone(&app, "Fans").await;
+    let desk = create_custom_zone(&app, "Desk").await;
+    let expected: Vec<String> = (0..3)
+        .map(|instance| channel_two_fan(&layout_id, instance))
+        .collect();
+
+    // The segment route: the channel arrives as its three fans, never as
+    // one whole-channel output.
+    let assigned = send(
+        &app,
+        json_request(
+            "POST",
+            format!("/api/v1/scene/zones/{fans}/members"),
+            json!({ "device_id": layout_id, "segments": ["Channel 2"] }),
+        ),
+    )
+    .await;
+    assert_eq!(assigned.status(), StatusCode::OK);
+    let zone = body_json(assigned).await;
+    assert_eq!(member_ids(&zone["data"]), expected);
+    for (instance, id) in (0..).zip(&expected) {
+        assert_channel_two_fan(&stored_output(&state, id).await, instance);
+    }
+
+    // The edit route, spelling the channel the way its slot does: the
+    // held fans move together.
+    let document = read_document(&app).await;
+    let request = EditMembersRequest {
+        scene_id: serde_json::from_value(document["data"]["id"].clone()).expect("scene id"),
+        changes: Vec::new(),
+        assignment: Some(MemberAssignmentTarget {
+            zone_id: desk,
+            device_id: layout_id.clone(),
+            segments: vec!["channel-2".into()],
+            outputs: Vec::new(),
+            placements: Vec::new(),
+        }),
+        layer_moves: None,
+    };
+    let moved = send(
+        &app,
+        if_match(
+            json_request("POST", "/api/v1/scene/members/edit".into(), json!(request)),
+            document["data"]["revision"].as_u64().expect("revision"),
+        ),
+    )
+    .await;
+    assert_eq!(moved.status(), StatusCode::OK);
+    let moved: EditMembersResponse =
+        serde_json::from_value(body_json(moved).await["data"].clone()).expect("receipt");
+    assert_eq!(moved.changes.len(), 3);
+    for (instance, change) in (0..).zip(&moved.changes) {
+        let after = change.after.as_ref().expect("moved fan");
+        assert_eq!(after.zone_id, desk);
+        assert_eq!(after.output.id, expected[instance as usize]);
+        assert_channel_two_fan(&after.output, instance);
+    }
+    let document = read_document(&app).await;
+    assert!(member_ids(zone_by_id(&document, fans)).is_empty());
+    assert!(
+        member_ids(zone_by_id(&document, desk))
+            .iter()
+            .all(|id| !id.starts_with("auto-")),
+        "no whole-channel output joins beside the fans"
+    );
+}
+
+#[tokio::test]
+async fn fans_on_one_channel_assign_one_at_a_time_with_their_own_seeds() {
+    use hypercolor_types::api::scene::{
+        EditMembersRequest, EditMembersResponse, MemberAssignmentTarget, MemberPlacementHint,
+        ZoneMemberId,
+    };
+    let (state, _tmp) = isolated_state();
+    let app = api::build_router(Arc::clone(&state), None);
+    seed_tree(&state).await;
+    let (physical, layout_id) =
+        register_controller(&state, channel_controller(4, "nollie/nollie-32")).await;
+    bind_three_fans(&app, physical, "channel-2").await;
+    let left = create_custom_zone(&app, "Left").await;
+    let right = create_custom_zone(&app, "Right").await;
+    let fan = |instance| channel_two_fan(&layout_id, instance);
+    // The ids the layout editor's seed writes for the same components.
+    let sanitized: String = layout_id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() {
+                ch.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    assert_eq!(fan(1), format!("attachment-{sanitized}-channel_2-276-1"));
+
+    let hint = |output: Option<String>, segment: Option<&str>, x: f32| MemberPlacementHint {
+        segment: segment.map(ToOwned::to_owned),
+        output: output.map(ZoneMemberId),
+        position: NormalizedPosition::new(x, 0.3),
+        size: NormalizedPosition::new(0.1, 0.1),
+        rotation: 0.0,
+        scale: 1.0,
+        orientation: None,
+    };
+    let document = read_document(&app).await;
+    let request = EditMembersRequest {
+        scene_id: serde_json::from_value(document["data"]["id"].clone()).expect("scene id"),
+        changes: Vec::new(),
+        assignment: Some(MemberAssignmentTarget {
+            zone_id: left,
+            device_id: layout_id.clone(),
+            segments: Vec::new(),
+            outputs: vec![ZoneMemberId(fan(0)), ZoneMemberId(fan(2))],
+            // An output's own seed wins over its segment's.
+            placements: vec![
+                hint(None, Some("Channel 2"), 0.9),
+                hint(Some(fan(0)), None, 0.2),
+                hint(Some(fan(2)), None, 0.4),
+            ],
+        }),
+        layer_moves: None,
+    };
+    let assigned = send(
+        &app,
+        if_match(
+            json_request("POST", "/api/v1/scene/members/edit".into(), json!(request)),
+            document["data"]["revision"].as_u64().expect("revision"),
+        ),
+    )
+    .await;
+    assert_eq!(assigned.status(), StatusCode::OK);
+    let assigned: EditMembersResponse =
+        serde_json::from_value(body_json(assigned).await["data"].clone()).expect("receipt");
+    let placed: Vec<(String, f32)> = assigned
+        .changes
+        .iter()
+        .map(|change| {
+            let after = change.after.as_ref().expect("assigned fan");
+            assert_eq!(after.zone_id, left);
+            (after.output.id.clone(), after.output.position.x)
+        })
+        .collect();
+    assert_eq!(placed, vec![(fan(0), 0.2), (fan(2), 0.4)]);
+    assert_channel_two_fan(&stored_output(&state, &fan(2)).await, 2);
+
+    let assigned = send(
+        &app,
+        json_request(
+            "POST",
+            format!("/api/v1/scene/zones/{right}/members"),
+            json!({ "device_id": layout_id, "outputs": [fan(1)] }),
+        ),
+    )
+    .await;
+    assert_eq!(assigned.status(), StatusCode::OK);
+    assert_eq!(member_ids(&body_json(assigned).await["data"]), vec![fan(1)]);
+    assert_channel_two_fan(&stored_output(&state, &fan(1)).await, 1);
+    let document = read_document(&app).await;
+    assert_eq!(
+        member_ids(zone_by_id(&document, left)),
+        vec![fan(0), fan(2)]
+    );
+}
+
+#[tokio::test]
+async fn a_single_channel_controller_with_fans_assigns_without_naming_its_channel() {
+    let (state, _tmp) = isolated_state();
+    let app = api::build_router(Arc::clone(&state), None);
+    seed_tree(&state).await;
+    let (physical, layout_id) =
+        register_controller(&state, channel_controller(1, "nollie/prism-8")).await;
+    bind_three_fans(&app, physical, "channel-1").await;
+    let fans = create_custom_zone(&app, "Fans").await;
+
+    // Three outputs, one segment: "the whole device" is unambiguous.
+    let assigned = send(
+        &app,
+        json_request(
+            "POST",
+            format!("/api/v1/scene/zones/{fans}/members"),
+            json!({ "device_id": layout_id }),
+        ),
+    )
+    .await;
+    assert_eq!(assigned.status(), StatusCode::OK);
+    let expected: Vec<String> = (0..3)
+        .map(|instance| {
+            hypercolor_types::attachment::attachment_output_id(
+                &layout_id,
+                "channel-1",
+                20 * instance,
+                instance,
+            )
+        })
+        .collect();
+    assert_eq!(member_ids(&body_json(assigned).await["data"]), expected);
+}
+
+#[tokio::test]
+async fn component_assignment_refuses_a_whole_channel_unknown_ids_and_mixed_selections() {
+    use hypercolor_types::api::scene::{EditMembersRequest, MemberAssignmentTarget, ZoneMemberId};
+    let (state, _tmp) = isolated_state();
+    let app = api::build_router(Arc::clone(&state), None);
+    seed_tree(&state).await;
+    let (physical, layout_id) =
+        register_controller(&state, channel_controller(4, "nollie/nollie-32")).await;
+    let whole_zone = create_custom_zone(&app, "Whole").await;
+    let fans = create_custom_zone(&app, "Fans").await;
+
+    // Before any fan is bound the channel joins whole.
+    let assigned = send(
+        &app,
+        json_request(
+            "POST",
+            format!("/api/v1/scene/zones/{whole_zone}/members"),
+            json!({ "device_id": layout_id, "segments": ["Channel 2"] }),
+        ),
+    )
+    .await;
+    assert_eq!(assigned.status(), StatusCode::OK);
+    let whole = member_ids(&body_json(assigned).await["data"]);
+    assert_eq!(whole.len(), 1);
+    assert_eq!(
+        stored_output(&state, &whole[0]).await.attachment,
+        None,
+        "an unbound channel is one output"
+    );
+    bind_three_fans(&app, physical, "channel-2").await;
+    let fan = channel_two_fan(&layout_id, 1);
+
+    let members = format!("/api/v1/scene/zones/{fans}/members");
+    let refused = send(
+        &app,
+        json_request(
+            "POST",
+            members.clone(),
+            json!({ "device_id": layout_id, "outputs": [fan] }),
+        ),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        body_json(refused).await["error"]["details"]["member"],
+        json!(whole[0]),
+        "the refusal names the member that drives the whole channel"
+    );
+    let unknown = send(
+        &app,
+        json_request(
+            "POST",
+            members.clone(),
+            json!({ "device_id": layout_id, "outputs": ["attachment-nobody-channel_9-0-0"] }),
+        ),
+    )
+    .await;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    let mixed = send(
+        &app,
+        json_request(
+            "POST",
+            members,
+            json!({ "device_id": layout_id, "segments": ["Channel 2"], "outputs": [fan] }),
+        ),
+    )
+    .await;
+    assert_eq!(mixed.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // The edit route answers the same three ways, with nothing committed.
+    let document = read_document(&app).await;
+    let revision = document["data"]["revision"].as_u64().expect("revision");
+    let scene_id: hypercolor_types::scene::SceneId =
+        serde_json::from_value(document["data"]["id"].clone()).expect("scene id");
+    let edit = |segments: Vec<String>, outputs: Vec<String>| EditMembersRequest {
+        scene_id,
+        changes: Vec::new(),
+        assignment: Some(MemberAssignmentTarget {
+            zone_id: fans,
+            device_id: layout_id.clone(),
+            segments,
+            outputs: outputs.into_iter().map(ZoneMemberId).collect(),
+            placements: Vec::new(),
+        }),
+        layer_moves: None,
+    };
+    for (request, status) in [
+        (
+            edit(Vec::new(), vec![fan.clone()]),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            edit(Vec::new(), vec!["attachment-nobody-channel_9-0-0".into()]),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            edit(vec!["Channel 2".into()], vec![fan.clone()]),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ] {
+        let response = send(
+            &app,
+            if_match(
+                json_request("POST", "/api/v1/scene/members/edit".into(), json!(request)),
+                revision,
+            ),
+        )
+        .await;
+        assert_eq!(response.status(), status);
+    }
+    assert_eq!(
+        read_document(&app).await["data"]["revision"].as_u64(),
+        Some(revision)
+    );
+}
+
+#[cfg(feature = "persistence-test-hooks")]
+#[tokio::test]
+async fn a_followed_primary_zone_takes_a_bound_channel_as_its_fans_alone() {
+    let (state, _tmp) = isolated_state();
+    let app = api::build_router(Arc::clone(&state), None);
+    seed_tree(&state).await;
+    let (physical, layout_id) =
+        register_controller(&state, channel_controller(4, "nollie/nollie-32")).await;
+    let document = read_document(&app).await;
+    let primary = primary_zone(&document)["id"]
+        .as_str()
+        .expect("zone id")
+        .to_owned();
+    let members = format!("/api/v1/scene/zones/{primary}/members");
+
+    // The channel joins the rig whole, then leaves the zone. A light that
+    // leaves a followed zone stays in the active layout.
+    let (assigned, _) = send_with_layout_publications(
+        &state,
+        &app,
+        json_request(
+            "POST",
+            members.clone(),
+            json!({ "device_id": layout_id, "segments": ["Channel 2"] }),
+        ),
+    )
+    .await;
+    assert_eq!(assigned.status(), StatusCode::OK);
+    let zone = body_json(assigned).await;
+    let whole = member_ids(&zone["data"])
+        .into_iter()
+        .find(|id| id.starts_with("auto-"))
+        .expect("the whole channel joined");
+    let (left, _) = send_with_layout_publications(
+        &state,
+        &app,
+        empty_request("DELETE", format!("{members}/{whole}")),
+    )
+    .await;
+    assert_eq!(left.status(), StatusCode::OK);
+    assert!(
+        state
+            .domains
+            .layout
+            .current()
+            .zones
+            .iter()
+            .any(|output| output.id == whole),
+        "the rig keeps the whole channel"
+    );
+
+    bind_three_fans(&app, physical, "channel-2").await;
+    let (assigned, _) = send_with_layout_publications(
+        &state,
+        &app,
+        json_request(
+            "POST",
+            members,
+            json!({ "device_id": layout_id, "segments": ["Channel 2"] }),
+        ),
+    )
+    .await;
+    assert_eq!(assigned.status(), StatusCode::OK);
+    let held: Vec<String> = member_ids(&body_json(assigned).await["data"])
+        .into_iter()
+        .filter(|id| id.contains("channel"))
+        .collect();
+    assert_eq!(
+        held,
+        (0..3)
+            .map(|instance| channel_two_fan(&layout_id, instance))
+            .collect::<Vec<_>>(),
+        "the rig's whole channel is never offered beside its fans"
+    );
+}
+
+#[cfg(feature = "persistence-test-hooks")]
+#[tokio::test]
+async fn replacing_a_scene_keeps_a_new_members_attachment_binding() {
+    let (state, _tmp) = isolated_state();
+    let app = api::build_router(Arc::clone(&state), None);
+    seed_tree(&state).await;
+    let (physical, layout_id) =
+        register_controller(&state, channel_controller(4, "nollie/nollie-32")).await;
+    let profile = bind_three_fans(&app, physical, "channel-2").await;
+    let topology = profile["suggested_zones"][1]["topology"].clone();
+    let fan = channel_two_fan(&layout_id, 1);
+
+    // Only a named scene is stored content a replacement can write.
+    let (created, _) = send_with_layout_publications(
+        &state,
+        &app,
+        json_request("POST", "/api/v1/scenes".into(), json!({ "name": "Fans" })),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let scene_id = body_json(created).await["data"]["id"]
+        .as_str()
+        .expect("scene id")
+        .to_owned();
+    let (activated, _) = send_with_layout_publications(
+        &state,
+        &app,
+        json_request(
+            "POST",
+            format!("/api/v1/scenes/{scene_id}/activate"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(activated.status(), StatusCode::OK);
+    let read = send(
+        &app,
+        empty_request("GET", format!("/api/v1/scenes/{scene_id}")),
+    )
+    .await;
+    assert_eq!(read.status(), StatusCode::OK);
+    let mut document = body_json(read).await["data"].take();
+    document["zones"]
+        .as_array_mut()
+        .expect("zones")
+        .push(json!({
+            "name": "Fan",
+            "role": "custom",
+            "enabled": true,
+            "brightness": 1.0,
+            "members": [{
+                "id": fan,
+                "device_id": layout_id,
+                "segment": "channel-2",
+                "name": "Middle fan"
+            }],
+            "layout": { "placements": [{
+                "member": fan,
+                "position": { "x": 0.6, "y": 0.4 },
+                "size": { "x": 0.1, "y": 0.1 },
+                "topology": topology
+            }]},
+            "layers": []
+        }));
+    let (replaced, _) = send_with_layout_publications(
+        &state,
+        &app,
+        json_request("PUT", format!("/api/v1/scenes/{scene_id}"), document),
+    )
+    .await;
+    assert_eq!(replaced.status(), StatusCode::OK);
+
+    let output = stored_output(&state, &fan).await;
+    assert_channel_two_fan(&output, 1);
+    assert_eq!(output.name, "Middle fan");
+    assert_eq!(output.position, NormalizedPosition::new(0.6, 0.4));
+    assert_eq!(
+        output.shape,
+        Some(hypercolor_types::spatial::ZoneShape::Ring)
+    );
+}

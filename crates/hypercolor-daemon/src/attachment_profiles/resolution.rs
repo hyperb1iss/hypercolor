@@ -121,6 +121,62 @@ fn disambiguate_attachment_zone_names<T: NamedComponentZone>(zones: &mut [T]) {
     }
 }
 
+/// Every zone a profile's bindings occupy, disabled ones included: resolved
+/// against the catalog, or the zones the profile cached when it was saved
+/// once its bindings no longer validate (a template that left the catalog).
+///
+/// `profile` must already be normalized against `device`.
+pub(crate) fn profile_suggested_zones(
+    device: &DeviceInfo,
+    profile: &DeviceComponentProfile,
+    registry: &ComponentRegistry,
+) -> Vec<ComponentSuggestedZone> {
+    resolve_profile_bindings(device, profile, registry).map_or_else(
+        || profile.suggested_zones.clone(),
+        |resolved| suggested_attachment_zones(&resolved),
+    )
+}
+
+/// The zones of a device's enabled components: the outputs a scene can hold
+/// for them.
+///
+/// Names match [`profile_suggested_zones`], which a disabled binding beside
+/// an enabled one would not if the disabled one were dropped before naming.
+pub(crate) fn active_suggested_zones(
+    device: &DeviceInfo,
+    mut profile: DeviceComponentProfile,
+    registry: &ComponentRegistry,
+) -> Vec<ComponentSuggestedZone> {
+    normalize_attachment_profile_slots(device, &mut profile);
+    if !profile.bindings.iter().any(|binding| binding.enabled) {
+        return Vec::new();
+    }
+    let Some(resolved) = resolve_profile_bindings(device, &profile, registry) else {
+        // A cached zone is live while an enabled binding of its template
+        // still targets its slot.
+        return profile
+            .suggested_zones
+            .into_iter()
+            .filter(|zone| {
+                profile.bindings.iter().any(|binding| {
+                    binding.enabled
+                        && binding.slot_id == zone.slot_id
+                        && binding.template_id == zone.template_id
+                })
+            })
+            .collect();
+    };
+    // Zones come out binding by binding, one per instance.
+    let enabled = resolved.iter().flat_map(|binding| {
+        std::iter::repeat_n(binding.binding.enabled, binding.binding.instances as usize)
+    });
+    suggested_attachment_zones(&resolved)
+        .into_iter()
+        .zip(enabled)
+        .filter_map(|(zone, enabled)| enabled.then_some(zone))
+        .collect()
+}
+
 pub(crate) fn resolve_profile_bindings(
     device: &DeviceInfo,
     profile: &DeviceComponentProfile,
@@ -363,5 +419,50 @@ mod tests {
         );
         profile.bindings[0].instances = 6;
         assert!(regenerate_attachment_profile(&device, profile, &registry).is_err());
+    }
+
+    #[test]
+    fn only_enabled_bindings_offer_components_to_a_scene() {
+        let device = device();
+        let mut registry = ComponentRegistry::new();
+        let template: ComponentTemplate = serde_json::from_value(serde_json::json!({
+            "id":"candidate-strip", "name":"Candidate strip", "category":"strip", "vendor":"Test",
+            "topology":{"type":"strip", "count":12, "direction":"left_to_right"}
+        }))
+        .expect("template");
+        registry.register(template).expect("candidate template");
+        let mut profile = device.default_attachment_profile();
+        for (led_offset, enabled) in [(0, false), (12, true)] {
+            profile.bindings.push(ComponentBinding {
+                slot_id: "main".into(),
+                template_id: "candidate-strip".into(),
+                name: None,
+                enabled,
+                instances: 2,
+                led_offset,
+            });
+        }
+        let all = profile_suggested_zones(&device, &profile, &registry);
+        let active = active_suggested_zones(&device, profile.clone(), &registry);
+        assert_eq!(all.len(), 4);
+        assert_eq!(
+            active
+                .iter()
+                .map(|zone| (zone.led_start, zone.name.clone()))
+                .collect::<Vec<_>>(),
+            all[2..]
+                .iter()
+                .map(|zone| (zone.led_start, zone.name.clone()))
+                .collect::<Vec<_>>(),
+            "the enabled binding's zones, named as the whole profile names them"
+        );
+
+        // A profile whose template left the catalog keeps its cached zones,
+        // still only the enabled ones.
+        profile.suggested_zones = all;
+        let cached = active_suggested_zones(&device, profile.clone(), &ComponentRegistry::new());
+        assert_eq!(cached.len(), 4, "both bindings name one template");
+        profile.bindings[1].enabled = false;
+        assert!(active_suggested_zones(&device, profile, &ComponentRegistry::new()).is_empty());
     }
 }

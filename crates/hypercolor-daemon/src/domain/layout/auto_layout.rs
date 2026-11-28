@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use hypercolor_core::spatial::generate_positions;
-use hypercolor_types::attachment::channel_name_matches_slot_alias;
+use hypercolor_types::attachment::{ComponentSuggestedZone, channel_name_matches_slot_alias};
 use hypercolor_types::device::{DeviceInfo, DeviceTopologyHint, SegmentPlacement};
 use hypercolor_types::scene::{Zone, ZoneRole};
 use hypercolor_types::spatial::{
@@ -117,6 +117,127 @@ pub(super) fn append_auto_layout_zones_for_device(
     }
 
     eligible_segments.len()
+}
+
+/// The canvas box a slot's components share when the device has no light
+/// output on that slot to take it from.
+const UNPLACED_SLOT_EXTENT: NormalizedPosition = NormalizedPosition { x: 0.26, y: 0.18 };
+
+/// Replace the whole-segment output of every bound attachment slot with one
+/// output per component, as the layout editor seeds them: the component's
+/// shared attachment id, the slot id as its segment, the template's
+/// topology and LED mapping, laid in a row inside the box the slot's
+/// output held. Returns how many component outputs were appended.
+///
+/// The whole-segment output goes because its LEDs are the components'
+/// LEDs; offering both would let one channel be driven twice.
+pub(super) fn append_attachment_outputs_for_device(
+    layout: &mut SpatialLayout,
+    layout_device_id: &str,
+    components: &[ComponentSuggestedZone],
+) -> usize {
+    let mut slots: Vec<(&str, Vec<&ComponentSuggestedZone>)> = Vec::new();
+    for component in components {
+        match slots
+            .iter_mut()
+            .find(|(slot_id, _)| *slot_id == component.slot_id)
+        {
+            Some((_, members)) => members.push(component),
+            None => slots.push((component.slot_id.as_str(), vec![component])),
+        }
+    }
+
+    let mut appended = 0;
+    for (slot_id, mut members) in slots {
+        members.sort_by_key(|component| (component.led_start, component.instance));
+        let whole = layout.zones.iter().position(|output| {
+            output.device_id == layout_device_id
+                && output.attachment.is_none()
+                && channel_name_matches_slot_alias(output.zone_name.as_deref(), Some(slot_id))
+        });
+        let (center, extent) = if let Some(index) = whole {
+            let output = layout.zones.remove(index);
+            (output.position, output.size)
+        } else {
+            (
+                unplaced_slot_center(layout, layout_device_id),
+                UNPLACED_SLOT_EXTENT,
+            )
+        };
+        let count = f32::from(u16::try_from(members.len()).unwrap_or(u16::MAX));
+        let cell = extent.x / count;
+        for (index, component) in members.into_iter().enumerate() {
+            let index = f32::from(u16::try_from(index).unwrap_or(u16::MAX));
+            let size = component_size(component, cell);
+            let position =
+                NormalizedPosition::new(center.x - extent.x * 0.5 + cell * (index + 0.5), center.y);
+            layout.zones.push(component_output(
+                layout_device_id,
+                component,
+                position,
+                size,
+            ));
+            appended += 1;
+        }
+    }
+    appended
+}
+
+/// Where a slot with no output of its own lands: on the device's other
+/// outputs, or the middle of the canvas when it has none.
+fn unplaced_slot_center(layout: &SpatialLayout, layout_device_id: &str) -> NormalizedPosition {
+    let held: Vec<NormalizedPosition> = layout
+        .zones
+        .iter()
+        .filter(|output| output.device_id == layout_device_id)
+        .map(|output| output.position)
+        .collect();
+    if held.is_empty() {
+        return NormalizedPosition::new(0.5, 0.5);
+    }
+    let count = f32::from(u16::try_from(held.len()).unwrap_or(u16::MAX));
+    NormalizedPosition::new(
+        held.iter().map(|position| position.x).sum::<f32>() / count,
+        held.iter().map(|position| position.y).sum::<f32>() / count,
+    )
+}
+
+/// A component's footprint: its template's default size, shrunk to fit
+/// the width its slot gives it and keeping its proportions.
+fn component_size(component: &ComponentSuggestedZone, cell_width: f32) -> NormalizedPosition {
+    let width = component.default_size.width.max(f32::EPSILON);
+    let height = component.default_size.height.max(f32::EPSILON);
+    let scale = (cell_width / width).min(1.0);
+    NormalizedPosition::new(width * scale, height * scale)
+}
+
+fn component_output(
+    layout_device_id: &str,
+    component: &ComponentSuggestedZone,
+    position: NormalizedPosition,
+    size: NormalizedPosition,
+) -> Output {
+    Output {
+        id: component.output_id(layout_device_id),
+        name: component.name.clone(),
+        device_id: layout_device_id.to_owned(),
+        zone_name: Some(component.slot_id.clone()),
+        position,
+        size,
+        rotation: 0.0,
+        scale: 1.0,
+        display_order: 0,
+        orientation: component.output_orientation(),
+        topology: component.topology.clone(),
+        led_positions: generate_positions(&component.topology),
+        led_mapping: component.led_mapping.clone(),
+        sampling_mode: Some(SamplingMode::Bilinear),
+        edge_behavior: Some(EdgeBehavior::Clamp),
+        shape: component.category.zone_shape(),
+        shape_preset: None,
+        attachment: Some(component.output_component()),
+        brightness: None,
+    }
 }
 
 /// How much of the canvas a screen's box takes on its longer side when
@@ -531,10 +652,15 @@ mod tests {
     };
 
     use super::{
-        adopt_primary_zone_outputs, append_auto_layout_zones_for_device,
-        append_screen_outputs_for_device, reconcile_auto_layout_zones_for_device,
+        adopt_primary_zone_outputs, append_attachment_outputs_for_device,
+        append_auto_layout_zones_for_device, append_screen_outputs_for_device,
+        reconcile_auto_layout_zones_for_device,
+    };
+    use hypercolor_types::attachment::{
+        ComponentCanvasSize, ComponentCategory, ComponentSuggestedZone,
     };
     use hypercolor_types::scene::{Zone, ZoneRole};
+    use hypercolor_types::spatial::Winding;
 
     fn layout() -> SpatialLayout {
         SpatialLayout {
@@ -1035,5 +1161,120 @@ mod tests {
             0,
             "an output already in the layout is not adopted twice"
         );
+    }
+
+    fn fan(slot_id: &str, led_start: u32, instance: u32) -> ComponentSuggestedZone {
+        ComponentSuggestedZone {
+            slot_id: slot_id.to_owned(),
+            template_id: "test-fan".to_owned(),
+            template_name: "Test Fan".to_owned(),
+            name: format!("Test Fan {}", instance + 1),
+            instance,
+            led_start,
+            led_count: 20,
+            category: ComponentCategory::Fan,
+            default_size: ComponentCanvasSize {
+                width: 0.2,
+                height: 0.2,
+            },
+            topology: LedTopology::Ring {
+                count: 20,
+                start_angle: 0.0,
+                direction: Winding::Clockwise,
+            },
+            led_mapping: Some((0..20).rev().collect()),
+        }
+    }
+
+    #[test]
+    fn a_bound_slot_trades_its_whole_output_for_one_output_per_component() {
+        let info = device(vec![
+            segment("Channel 1", 256, DeviceTopologyHint::Strip),
+            segment("Channel 2", 256, DeviceTopologyHint::Strip),
+        ]);
+        let mut layout = layout();
+        assert_eq!(
+            append_auto_layout_zones_for_device(&mut layout, "usb:hub", &info),
+            2
+        );
+        let channel_two = layout
+            .zones
+            .iter()
+            .find(|output| output.zone_name.as_deref() == Some("Channel 2"))
+            .cloned()
+            .expect("channel 2 output");
+        // Out of LED order, and one slot the device has no output for.
+        let components = [
+            fan("channel-2", 276, 1),
+            fan("channel-2", 256, 0),
+            fan("channel-2", 296, 2),
+            fan("atx-strimer", 512, 0),
+        ];
+
+        assert_eq!(
+            append_attachment_outputs_for_device(&mut layout, "usb:hub", &components),
+            4
+        );
+        assert!(
+            layout
+                .zones
+                .iter()
+                .all(|output| output.id != channel_two.id),
+            "the bound channel's whole output is gone"
+        );
+        assert!(
+            layout
+                .zones
+                .iter()
+                .any(|output| output.zone_name.as_deref() == Some("Channel 1")
+                    && output.attachment.is_none()),
+            "an unbound channel keeps its output"
+        );
+        let fans: Vec<_> = layout
+            .zones
+            .iter()
+            .filter(|output| {
+                output
+                    .attachment
+                    .as_ref()
+                    .is_some_and(|attachment| attachment.slot_id == "channel-2")
+            })
+            .collect();
+        assert_eq!(
+            fans.iter()
+                .map(|output| output.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "attachment-usb_hub-channel_2-256-0",
+                "attachment-usb_hub-channel_2-276-1",
+                "attachment-usb_hub-channel_2-296-2",
+            ]
+        );
+        let left = channel_two.position.x - channel_two.size.x / 2.0;
+        let right = channel_two.position.x + channel_two.size.x / 2.0;
+        for (instance, output) in (0_u32..).zip(&fans) {
+            let attachment = output.attachment.as_ref().expect("fan attachment");
+            assert_eq!(attachment.instance, instance);
+            assert_eq!(attachment.led_start, Some(256 + 20 * instance));
+            assert_eq!(attachment.led_count, Some(20));
+            assert_eq!(output.zone_name.as_deref(), Some("channel-2"));
+            assert_eq!(output.led_mapping, attachment.led_mapping);
+            assert_eq!(output.led_positions.len(), 20);
+            assert_eq!(output.shape, Some(ZoneShape::Ring));
+            assert_eq!(output.position.y, channel_two.position.y);
+            assert!(
+                output.position.x > left && output.position.x < right,
+                "fan {instance} sits inside the channel's box"
+            );
+            assert!(output.size.x <= channel_two.size.x / 3.0 + f32::EPSILON);
+        }
+        assert!(fans[0].position.x < fans[1].position.x);
+        assert!(fans[1].position.x < fans[2].position.x);
+        let strimer = layout
+            .zones
+            .iter()
+            .find(|output| output.id == "attachment-usb_hub-atx_strimer-512-0")
+            .expect("a slot without an output still gets its component");
+        assert_eq!(strimer.zone_name.as_deref(), Some("atx-strimer"));
     }
 }

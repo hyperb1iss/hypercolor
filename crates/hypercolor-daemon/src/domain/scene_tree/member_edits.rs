@@ -15,11 +15,14 @@ use hypercolor_types::api::scene::{
 };
 use hypercolor_types::spatial::{LedTopology, NormalizedPosition};
 
+use super::member_resolution::{
+    drive_same_leds, ensure_one_selection, ensure_slots_not_held_whole, on_segment,
+};
 use super::{
-    AssignMembersRequest, DomainError, DomainErrorDetails, Output, OutputPlacement, ResourceKind,
-    Scene, SceneTreeContext, ZoneId, ZoneRole, active_scene, check_scene_fence,
-    ensure_live_zone_mutable, followed_primary_zone, live_scene_document, member_placement,
-    mint_missing_outputs, reconcile_member_exclusions, rig_outputs, zone_layout_error,
+    DomainError, DomainErrorDetails, Output, OutputPlacement, ResourceKind, Scene,
+    SceneTreeContext, ZoneId, ZoneRole, active_scene, check_scene_fence, ensure_live_zone_mutable,
+    followed_primary_zone, live_scene_document, member_placement, mint_missing_outputs,
+    reconcile_member_exclusions, rig_outputs, zone_layout_error,
 };
 
 /// Commit only the named memberships, preserving all unrelated scene data.
@@ -71,15 +74,8 @@ async fn edit_members_workflow(
         ));
     }
     let minted = if let Some(assignment) = &request.assignment {
-        mint_missing_outputs(
-            ctx,
-            &AssignMembersRequest {
-                device_id: assignment.device_id.clone(),
-                segments: assignment.segments.clone(),
-                outputs: Vec::new(),
-            },
-        )
-        .await?
+        ensure_one_selection(&assignment.segments, &assignment.outputs)?;
+        mint_missing_outputs(ctx, &assignment.device_id).await?
     } else {
         Vec::new()
     };
@@ -491,17 +487,34 @@ fn assignment_changes(
     target: &MemberAssignmentTarget,
     mut minted: Vec<Output>,
 ) -> Result<Vec<MemberEdit>, DomainError> {
-    let mut hinted = HashSet::new();
+    ensure_one_selection(&target.segments, &target.outputs)?;
+    let mut hinted_outputs = HashSet::new();
+    let mut hinted_segments = HashSet::new();
     for hint in &target.placements {
-        if !hinted.insert(&hint.segment) {
+        let fresh = match &hint.output {
+            Some(output) => hinted_outputs.insert(output.0.as_str()),
+            None => hinted_segments.insert(hint.segment.as_deref()),
+        };
+        if !fresh {
             return Err(DomainError::validation(
-                "placement hints must name each segment once",
+                "placement hints must name each output or segment once",
             ));
         }
-        for output in minted
-            .iter_mut()
-            .filter(|output| output.zone_name == hint.segment)
-        {
+    }
+    // A segment's hint seeds every output on it; an output's own hint wins.
+    let hint_for = |output: &Output| {
+        target
+            .placements
+            .iter()
+            .find(|hint| hint.output.as_ref().is_some_and(|id| id.0 == output.id))
+            .or_else(|| {
+                target.placements.iter().find(|hint| {
+                    hint.output.is_none() && on_segment(output, hint.segment.as_deref())
+                })
+            })
+    };
+    for output in &mut minted {
+        if let Some(hint) = hint_for(output) {
             output.position = hint.position;
             output.size = hint.size;
             output.rotation = hint.rotation;
@@ -511,12 +524,19 @@ fn assignment_changes(
     }
     let selected = |output: &Output| {
         output.device_id == target.device_id
-            && (target.segments.is_empty()
-                || output
-                    .zone_name
-                    .as_ref()
-                    .is_some_and(|segment| target.segments.contains(segment)))
+            && if target.outputs.is_empty() {
+                target.segments.is_empty()
+                    || target
+                        .segments
+                        .iter()
+                        .any(|segment| on_segment(output, Some(segment.as_str())))
+            } else {
+                target.outputs.iter().any(|id| id.0 == output.id)
+            }
     };
+    // Existing authored outputs take precedence over a generated one that
+    // drives any of their LEDs. One segment can contain several
+    // independently placed attachments, each its own output.
     let mut outputs: Vec<_> = scene
         .zones
         .iter()
@@ -525,18 +545,14 @@ fn assignment_changes(
         .filter(|output| selected(output))
         .cloned()
         .collect();
-    // Existing authored outputs take precedence over a generated segment.
-    // One segment can contain several independently placed attachments.
-    let held_segments: HashSet<_> = outputs
-        .iter()
-        .map(|output| output.zone_name.clone())
-        .collect();
-    // An assignment that names no segment means the device's lights, as it
-    // always has. A screen gets a box only when its segment is named, so
-    // no caller finds a screen placed, a face converted, and a backdrop
+    // An assignment that names no segment or output means the device's
+    // lights, as it always has. A screen gets a box only when it is named,
+    // so no caller finds a screen placed, a face converted, and a backdrop
     // cropped that it never asked for.
     let asked = |output: &Output| {
-        !target.segments.is_empty() || !hypercolor_core::spatial::is_display_zone(output)
+        !target.segments.is_empty()
+            || !target.outputs.is_empty()
+            || !hypercolor_core::spatial::is_display_zone(output)
     };
     // A screen given no place of its own lands on its device's lights
     // where this zone holds them, not where automatic layout would have
@@ -559,22 +575,31 @@ fn assignment_changes(
             lights.iter().map(|position| position.y).sum::<f32>() / count,
         )
     });
-    outputs.extend(
-        minted
-            .into_iter()
-            .filter(|output| {
-                selected(output) && asked(output) && !held_segments.contains(&output.zone_name)
-            })
-            .map(|mut output| {
-                if let Some(center) = on_lights
-                    && hypercolor_core::spatial::is_display_zone(&output)
-                    && !hinted.contains(&output.zone_name)
-                {
-                    output.position = center;
-                }
-                output
-            }),
-    );
+    for mut output in minted {
+        if !selected(&output)
+            || !asked(&output)
+            || outputs.iter().any(|held| drive_same_leds(held, &output))
+        {
+            continue;
+        }
+        if let Some(center) = on_lights
+            && hypercolor_core::spatial::is_display_zone(&output)
+            && hint_for(&output).is_none()
+        {
+            output.position = center;
+        }
+        outputs.push(output);
+    }
+    if let Some(missing) = target
+        .outputs
+        .iter()
+        .find(|id| !outputs.iter().any(|output| output.id == id.0))
+    {
+        return Err(DomainError::not_found(
+            ResourceKind::Device,
+            format!("{}:{missing}", target.device_id),
+        ));
+    }
     if outputs.is_empty() {
         return Err(DomainError::not_found(
             ResourceKind::Device,
@@ -584,11 +609,14 @@ fn assignment_changes(
     if target.segments.iter().any(|segment| {
         !outputs
             .iter()
-            .any(|output| output.zone_name.as_ref() == Some(segment))
+            .any(|output| on_segment(output, Some(segment.as_str())))
     }) {
         return Err(DomainError::validation(
             "assignment contains an unknown light segment",
         ));
+    }
+    if !target.outputs.is_empty() {
+        ensure_slots_not_held_whole(scene, &outputs)?;
     }
     let mut index = scene
         .zones

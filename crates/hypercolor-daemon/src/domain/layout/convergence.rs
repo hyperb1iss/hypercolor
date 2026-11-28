@@ -4,16 +4,18 @@ use std::sync::Arc;
 use hypercolor_core::bus::HypercolorBus;
 use hypercolor_core::device::DeviceLifecycleManager;
 use hypercolor_core::scene::screens::{ScreenSurface, ScreenSurfaces};
+use hypercolor_types::attachment::ComponentSuggestedZone;
 use hypercolor_types::device::{DeviceId, DeviceInfo};
 use hypercolor_types::event::HypercolorEvent;
 use hypercolor_types::spatial::{EdgeBehavior, Output, SamplingMode, SpatialLayout};
 
+use crate::attachment_profiles::resolution::active_suggested_zones;
 use crate::discovery::DiscoveryRuntime;
 use crate::logical_devices::LogicalDevice;
 
 use super::auto_layout::{
-    append_auto_layout_zones_for_device, append_screen_outputs_for_device,
-    reconcile_auto_layout_zones_for_device,
+    append_attachment_outputs_for_device, append_auto_layout_zones_for_device,
+    append_screen_outputs_for_device, reconcile_auto_layout_zones_for_device,
 };
 use super::catalog::LayoutCatalog;
 use super::exclusions::LayoutExclusions;
@@ -88,6 +90,11 @@ impl LayoutConvergence {
             };
             let _ =
                 append_auto_layout_zones_for_device(&mut scratch, &layout_device_id, &device.info);
+            // A slot with bound components is assigned component by
+            // component, the way the layout editor seeds it.
+            let components = active_components(runtime, &device.info).await;
+            let _ =
+                append_attachment_outputs_for_device(&mut scratch, &layout_device_id, &components);
             // An assignment is someone placing the device, so its screens
             // come too. Automatic layout leaves them off the canvas.
             let _ = append_screen_outputs_for_device(&mut scratch, &layout_device_id, &device.info);
@@ -354,6 +361,22 @@ impl LayoutConvergence {
         );
         false
     }
+}
+
+/// The zones of a device's enabled attachment components.
+///
+/// The profile store's lock is released before the template registry's is
+/// taken, so this never holds both.
+async fn active_components(
+    runtime: &DiscoveryRuntime,
+    device_info: &DeviceInfo,
+) -> Vec<ComponentSuggestedZone> {
+    let profile = {
+        let profiles = runtime.attachment_profiles.read().await;
+        profiles.get_or_default(device_info)
+    };
+    let registry = runtime.attachment_registry.read().await;
+    active_suggested_zones(device_info, profile, &registry)
 }
 
 async fn enabled_layout_targets(

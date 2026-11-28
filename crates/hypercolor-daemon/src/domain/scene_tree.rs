@@ -44,7 +44,9 @@ use crate::domain::{DomainError, DomainErrorDetails, MutationContext, ResourceKi
 use crate::scene_transactions::LayoutUpdateGuard;
 
 mod member_edits;
+mod member_resolution;
 pub use member_edits::edit_members;
+use member_resolution::{resolve_members, rig_outputs};
 
 /// Live scene-tree authority shared by REST and MCP adapters.
 #[derive(Clone)]
@@ -720,7 +722,7 @@ async fn assign_members_workflow(
     ctx: &SceneTreeContext,
     command: AssignMembers,
 ) -> Result<ZoneWritten, DomainError> {
-    let minted = mint_missing_outputs(ctx, &command.request).await?;
+    let minted = mint_missing_outputs(ctx, &command.request.device_id).await?;
 
     let layout_guard = ctx.layout.acquire_update_guard().await;
     let mut mutation = ctx.scene.begin_mutation().await;
@@ -1332,114 +1334,19 @@ fn scene_commit_was_superseded(error: &DomainError) -> bool {
 
 // ── Member resolution ────────────────────────────────────────────────────
 
-/// Resolve the requested segments against the scene, falling back to
-/// the outputs minted from the connected device.
-fn resolve_members(
-    scene: &Scene,
-    request: &AssignMembersRequest,
-    minted: Vec<Output>,
-) -> Result<Vec<Output>, DomainError> {
-    let held: Vec<&Output> = scene
-        .zones
-        .iter()
-        .flat_map(|zone| zone.layout.zones.iter())
-        .filter(|output| output.device_id == request.device_id)
-        .collect();
-
-    if request.segments.is_empty() {
-        let candidates: Vec<Output> = if held.is_empty() {
-            // "The whole device" means its lights. A screen is placed
-            // only by naming its segment.
-            minted
-                .into_iter()
-                .filter(|output| !hypercolor_core::spatial::is_display_zone(output))
-                .collect()
-        } else {
-            held.into_iter().cloned().collect()
-        };
-        return match candidates.len() {
-            0 => Err(DomainError::not_found(
-                ResourceKind::Device,
-                &request.device_id,
-            )),
-            1 => Ok(candidates),
-            // Omitting segments means "the whole device", which is only
-            // unambiguous on single-segment hardware.
-            _ => Err(DomainError::validation_details(
-                "this device has more than one segment; name the segments to assign",
-                DomainErrorDetails::Segments {
-                    segments: candidates
-                        .iter()
-                        .filter_map(|output| output.zone_name.clone())
-                        .collect(),
-                },
-            )),
-        };
-    }
-
-    request
-        .segments
-        .iter()
-        .map(|segment| {
-            held.iter()
-                .find(|output| output.zone_name.as_deref() == Some(segment.as_str()))
-                .map(|output| (*output).clone())
-                .or_else(|| {
-                    minted
-                        .iter()
-                        .find(|output| output.zone_name.as_deref() == Some(segment.as_str()))
-                        .cloned()
-                })
-                .ok_or_else(|| {
-                    DomainError::not_found(
-                        ResourceKind::Device,
-                        format!("{}:{segment}", request.device_id),
-                    )
-                })
-        })
-        .collect()
-}
-
-/// The outputs to offer for a device a zone that follows the active layout
-/// does not hold: the ones that layout already holds for the device, then
-/// the minted ones for segments it holds nothing for.
-///
-/// A light that left such a zone is still in the layout, under whatever id
-/// that layout gave it. Assigning the device again means that output, so
-/// the zone and the layout go on naming the segment once instead of
-/// gaining a second, freshly minted output beside the first.
-fn rig_outputs(layout: &SpatialLayout, device_id: &str, minted: Vec<Output>) -> Vec<Output> {
-    let mut outputs: Vec<Output> = layout
-        .zones
-        .iter()
-        .filter(|output| output.device_id == device_id)
-        .cloned()
-        .collect();
-    let held: Vec<Option<String>> = outputs
-        .iter()
-        .map(|output| output.zone_name.clone())
-        .collect();
-    outputs.extend(
-        minted
-            .into_iter()
-            .filter(|output| !held.contains(&output.zone_name)),
-    );
-    outputs
-}
-
-/// Build the outputs a connected device would contribute, its screens
-/// among them, so a segment the scene has never held can still be
-/// assigned.
+/// Build the outputs a connected device would contribute, its screens and
+/// each bound attachment component among them, so a segment or component
+/// the scene has never held can still be assigned.
 ///
 /// A device that is not connected mints nothing; the caller then
-/// reports whichever segment it could not resolve.
+/// reports whichever segment or output it could not resolve.
 async fn mint_missing_outputs(
     ctx: &SceneTreeContext,
-    request: &AssignMembersRequest,
+    device_id: &str,
 ) -> Result<Vec<Output>, DomainError> {
     Ok(ctx
         .layout
-        .layout_outputs_for(ctx.scene.layout_runtime(), &request.device_id)
+        .layout_outputs_for(ctx.scene.layout_runtime(), device_id)
         .await)
 }
 

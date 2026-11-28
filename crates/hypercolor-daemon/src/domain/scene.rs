@@ -32,7 +32,7 @@ use hypercolor_core::scene::{
     ZoneMutationError, check_introduced_scope, default_primary_zone,
 };
 use hypercolor_core::spatial::SpatialEngine;
-use hypercolor_types::api::scene::{LayerMove, SceneFence, SideEffectOutcome};
+use hypercolor_types::api::scene::{LayerMove, SceneFence, SideEffectOutcome, ZoneMember};
 use hypercolor_types::api::scenes::{
     MediaLayerDetail, MediaProducerCaps, MediaProducerCounts, MediaProducerLayers,
     ReplaceSceneLayerRequest, ReplaceSceneRequest, ReplaceZoneRequest,
@@ -3107,6 +3107,7 @@ pub async fn replace_scene(
         .await?;
 
     let default_layout = ctx.layout.current();
+    let minted = mint_member_outputs(ctx, &default_layout, &command.document.zones).await;
     let mut mutation = ctx.scene.begin_mutation().await;
     // A document read from the live scene lists each screen's view. A view
     // is not stored content: the screen's layers arrive with the zone that
@@ -3178,7 +3179,7 @@ pub async fn replace_scene(
     }
 
     validate_replacement_identities(&existing, &command.document)?;
-    let zones = replacement_zones(&existing, &default_layout, command.document.zones)?;
+    let zones = replacement_zones(&existing, &default_layout, &minted, command.document.zones)?;
     let updated = Scene {
         id: existing.id,
         name: command.document.name,
@@ -3275,9 +3276,39 @@ fn validate_replacement_identities(
     Ok(())
 }
 
+/// The outputs the connected devices would contribute for every member the
+/// active layout does not hold, so a replacement that names an attachment
+/// component the scene has never held still gets the component's binding.
+///
+/// Minted before the scene mutation opens, as member assignment does.
+async fn mint_member_outputs(
+    ctx: &SceneLibraryContext,
+    default_layout: &SpatialLayout,
+    zones: &[ReplaceZoneRequest],
+) -> Vec<Output> {
+    let mut devices: Vec<&str> = Vec::new();
+    for member in zones.iter().flat_map(|zone| zone.members.iter()) {
+        if !default_layout
+            .zones
+            .iter()
+            .any(|output| output.id == member.id.0)
+            && !devices.contains(&member.device_id.as_str())
+        {
+            devices.push(&member.device_id);
+        }
+    }
+    let runtime = ctx.scene.layout_runtime();
+    let mut minted = Vec::new();
+    for device_id in devices {
+        minted.extend(ctx.layout.layout_outputs_for(runtime, device_id).await);
+    }
+    minted
+}
+
 fn replacement_zones(
     existing: &Scene,
     default_layout: &SpatialLayout,
+    minted: &[Output],
     zones: Vec<ReplaceZoneRequest>,
 ) -> Result<Vec<Zone>, DomainError> {
     zones
@@ -3288,7 +3319,12 @@ fn replacement_zones(
                 .zones
                 .iter()
                 .find(|candidate| candidate.id == zone_id);
-            let layout = replacement_zone_layout(stored, default_layout, &zone)?;
+            let known = KnownOutputs {
+                scene: existing,
+                default_layout,
+                minted,
+            };
+            let layout = replacement_zone_layout(stored, &known, &zone)?;
             let (layers, stored_scopes): (Vec<_>, Vec<_>) = zone
                 .layers
                 .into_iter()
@@ -3360,14 +3396,37 @@ fn replacement_layer(
     (layer, stored_scope)
 }
 
+/// Everywhere a replaced zone's new member may already be described: the
+/// scene's other zones, the active layout, and the connected devices.
+struct KnownOutputs<'a> {
+    scene: &'a Scene,
+    default_layout: &'a SpatialLayout,
+    minted: &'a [Output],
+}
+
+impl KnownOutputs<'_> {
+    /// The first description of `member` on its own device, so a member a
+    /// zone did not hold before keeps its attachment binding, LED mapping,
+    /// and outline rather than arriving as a bare segment.
+    fn find(&self, member: &ZoneMember) -> Option<&Output> {
+        self.scene
+            .zones
+            .iter()
+            .flat_map(|zone| zone.layout.zones.iter())
+            .chain(self.default_layout.zones.iter())
+            .chain(self.minted.iter())
+            .find(|output| output.id == member.id.0 && output.device_id == member.device_id)
+    }
+}
+
 fn replacement_zone_layout(
     stored_zone: Option<&Zone>,
-    default_layout: &SpatialLayout,
+    known: &KnownOutputs<'_>,
     request: &ReplaceZoneRequest,
 ) -> Result<SpatialLayout, DomainError> {
     let mut layout = stored_zone
         .map(|zone| zone.layout.clone())
-        .unwrap_or_else(|| default_layout.clone());
+        .unwrap_or_else(|| known.default_layout.clone());
     let placements = request
         .layout
         .as_ref()
@@ -3409,6 +3468,7 @@ fn replacement_zone_layout(
         let mut output = stored_outputs
             .iter()
             .find(|output| output.id == member_id)
+            .or_else(|| known.find(member))
             .cloned()
             .unwrap_or_else(|| Output {
                 id: member.id.0.clone(),
