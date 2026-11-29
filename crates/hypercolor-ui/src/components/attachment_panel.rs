@@ -7,7 +7,6 @@ use leptos::prelude::*;
 use leptos_icons::Icon;
 
 use hypercolor_leptos_ext::events::Input;
-use hypercolor_leptos_ext::prelude::now_ms;
 use hypercolor_types::attachment::ComponentSuggestedZone;
 
 use crate::api;
@@ -401,36 +400,18 @@ pub fn WiringPanel(
                                                             set_save_in_flight.set(true);
                                                             leptos::task::spawn_local(async move {
                                                                 let result = async {
-                                                                    // Create templates for inline strips/matrices
+                                                                    // Resolve each row's template: a library component's own,
+                                                                    // an unchanged row's saved one, or the shared template of
+                                                                    // its inline shape, created only when none exists yet.
+                                                                    let mut known = templates.clone();
                                                                     let mut template_ids: std::collections::HashMap<usize, String> = std::collections::HashMap::new();
                                                                     for (i, row) in rows.iter().enumerate() {
-                                                                        if !row.needs_template_creation() { continue; }
-                                                                        let (name, cat, topo, desc) = match &row.kind {
-                                                                            attachment_editor::ComponentDraft::Strip { led_count } => {
-                                                                                let n = if row.name.is_empty() { format!("Custom Strip - {led_count} LEDs") } else { row.name.clone() };
-                                                                                (n, hypercolor_types::attachment::ComponentCategory::Strip,
-                                                                                 hypercolor_types::spatial::LedTopology::Strip { count: *led_count, direction: hypercolor_types::spatial::StripDirection::LeftToRight },
-                                                                                 format!("Custom strip, {led_count} LEDs"))
+                                                                        let id = match row.template_choice() {
+                                                                            attachment_editor::TemplateChoice::Existing(id) => id,
+                                                                            attachment_editor::TemplateChoice::Inline(inline) => {
+                                                                                ensure_inline_template(&inline, &mut known).await?
                                                                             }
-                                                                            attachment_editor::ComponentDraft::Matrix { cols, rows } => {
-                                                                                let n = if row.name.is_empty() { format!("Custom Matrix - {cols}\u{00d7}{rows}") } else { row.name.clone() };
-                                                                                (n, hypercolor_types::attachment::ComponentCategory::Matrix,
-                                                                                 hypercolor_types::spatial::LedTopology::Matrix { width: *cols, height: *rows, serpentine: true, start_corner: hypercolor_types::spatial::Corner::TopLeft },
-                                                                                 format!("Custom {cols}\u{00d7}{rows} matrix"))
-                                                                            }
-                                                                            _ => continue,
                                                                         };
-                                                                        let id = format!("custom-{}-{}-{}", cat.as_str(), now_ms() as u64, i);
-                                                                        let tmpl = hypercolor_types::attachment::ComponentTemplate {
-                                                                            id: id.clone(), name, category: cat,
-                                                                            origin: hypercolor_types::attachment::ComponentOrigin::User,
-                                                                            description: desc, vendor: "Custom".to_string(),
-                                                                            default_size: hypercolor_types::attachment::ComponentCanvasSize { width: 0.24, height: 0.08 },
-                                                                            topology: topo, compatible_slots: Vec::new(),
-                                                                            tags: vec!["custom".to_string()],
-                                                                            led_names: None, led_mapping: None, image_url: None, physical_size_mm: None,
-                                                                        };
-                                                                        api::create_attachment_template(&tmpl).await?;
                                                                         template_ids.insert(i, id);
                                                                     }
                                                                     // Build bindings
@@ -443,10 +424,7 @@ pub fn WiringPanel(
                                                                         }).collect();
                                                                     let mut offset = 0_u32;
                                                                     for (i, row) in rows.iter().enumerate() {
-                                                                        let tid = match &row.kind {
-                                                                            attachment_editor::ComponentDraft::Component { template_id } => template_id.clone(),
-                                                                            _ => template_ids.get(&i).cloned().unwrap_or_default(),
-                                                                        };
+                                                                        let tid = template_ids.get(&i).cloned().unwrap_or_default();
                                                                         let count = row.led_count(&templates).unwrap_or(0);
                                                                         bindings.push(api::ComponentBinding {
                                                                             slot_id: slot_id.clone(), template_id: tid,
@@ -458,11 +436,11 @@ pub fn WiringPanel(
                                                                     api::update_device_attachments(&did, &api::UpdateAttachmentsRequest {
                                                                         bindings,
                                                                         validate_only: false,
-                                                                    }).await
+                                                                    }).await.map(|updated| (updated, template_ids))
                                                                 }.await;
                                                                 set_save_in_flight.set(false);
                                                                 match result {
-                                                                    Ok(updated) => {
+                                                                    Ok((updated, template_ids)) => {
                                                                         toasts::toast_success("Saved");
                                                                         // Patch drafts in place so row_ids stay stable — this is
                                                                         // what keeps scroll position, input focus, and the <For>
@@ -483,6 +461,13 @@ pub fn WiringPanel(
                                                                                     binding_index: *binding_index,
                                                                                     instance: 0,
                                                                                 });
+                                                                            }
+                                                                            // Saved rows now bind their templates, so the next
+                                                                            // save of an unchanged row binds the same one.
+                                                                            for (i, row) in rows.iter_mut().enumerate() {
+                                                                                if let Some(id) = template_ids.get(&i) {
+                                                                                    row.remember_template(id.clone());
+                                                                                }
                                                                             }
                                                                         });
                                                                         // Reset the dirty baseline — is_dirty becomes false and
@@ -514,7 +499,7 @@ pub fn WiringPanel(
                                                                 let row_id = row.row_id;
                                                                 let initial_kind = row.kind.clone();
                                                                 let initial_name = row.name.clone();
-                                                                let is_custom = row.needs_template_creation();
+                                                                let is_custom = row.is_inline();
                                                                 let type_label = match &initial_kind {
                                                                     attachment_editor::ComponentDraft::Strip { .. } => "Strip",
                                                                     attachment_editor::ComponentDraft::Matrix { .. } => "Matrix",
@@ -816,6 +801,51 @@ pub fn WiringPanel(
             </div>
         </div>
     }
+}
+
+// ── Inline templates ────────────────────────────────────────────────────────
+
+/// The id of the user template an inline strip or matrix binds, created
+/// when no template of its shape exists yet.
+///
+/// `known` is the catalog as this save sees it, and grows with every
+/// template the save creates, so rows of one shape share one template. A
+/// create refused as a conflict means another writer made the id first:
+/// the catalog is read again and the id reused when its shape matches,
+/// else the next free id is tried. Ids are deterministic, never minted
+/// from the clock.
+async fn ensure_inline_template(
+    inline: &attachment_editor::InlineTemplate,
+    known: &mut Vec<api::TemplateSummary>,
+) -> api::ApiResult<String> {
+    for _ in 0..attachment_editor::INLINE_TEMPLATE_ID_ATTEMPTS {
+        let Some(resolution) = attachment_editor::resolve_inline_template(inline, known) else {
+            break;
+        };
+        let id = match resolution {
+            attachment_editor::InlineResolution::Reuse(id) => return Ok(id),
+            attachment_editor::InlineResolution::Create(id) => id,
+        };
+        match api::create_attachment_template(&inline.template(&id)).await {
+            Ok(_) => {
+                known.push(inline.summary(&id));
+                return Ok(id);
+            }
+            Err(api::ApiError::Http { status: 409, .. }) => {
+                *known = api::fetch_attachment_templates(None).await?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(api::ApiError::Http {
+        status: 409,
+        code: None,
+        message: Some(format!(
+            "every template id for {} is taken by another shape",
+            inline.id
+        )),
+        details: None,
+    })
 }
 
 // ── Auto-sync wiring to layout ──────────────────────────────────────────────

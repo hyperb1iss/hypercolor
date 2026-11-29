@@ -1,7 +1,8 @@
 use hypercolor_types::attachment::{ComponentCategory, ComponentOrigin, ComponentSlot};
 use hypercolor_ui::api::{ComponentBindingSummary, TemplateSummary};
 use hypercolor_ui::components::attachment_editor::{
-    DraftRow, expand_bindings_to_drafts, summarize_channel,
+    ComponentDraft, DraftRow, InlineResolution, InlineTemplate, TemplateChoice,
+    expand_bindings_to_drafts, inline_template_id, resolve_inline_template, summarize_channel,
 };
 
 fn slot() -> ComponentSlot {
@@ -170,4 +171,155 @@ fn summarize_slot_rows_flags_overflow_when_rows_exceed_slot_capacity() {
     assert_eq!(summary.total_leds, 63);
     assert_eq!(summary.overflow_leds, 15);
     assert!(!summary.is_valid());
+}
+
+fn user_template(id: &str, category: ComponentCategory, led_count: u32) -> TemplateSummary {
+    TemplateSummary {
+        origin: ComponentOrigin::User,
+        ..template(id, id, category, led_count)
+    }
+}
+
+#[test]
+fn a_rehydrated_user_strip_keeps_its_template_and_is_not_recreated() {
+    // A strip saved before deterministic ids carries a clock-minted id.
+    let saved = user_template("custom-strip-1717000000000-0", ComponentCategory::Strip, 60);
+    let mut strip = binding(
+        "channel-1",
+        "custom-strip-1717000000000-0",
+        "Custom Strip - 60 LEDs",
+        1,
+        0,
+        Some("Desk"),
+    );
+    strip.effective_led_count = 60;
+    let rows = expand_bindings_to_drafts("channel-1", &[strip], &[saved]);
+
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, ComponentDraft::Strip { led_count: 60 });
+    assert_eq!(
+        rows[0].template_choice(),
+        TemplateChoice::Existing("custom-strip-1717000000000-0".to_owned()),
+        "saving an unchanged row binds the template it was read back from"
+    );
+
+    // Edited, the row needs the template of its new shape.
+    let mut edited = rows[0].clone();
+    edited.kind = ComponentDraft::Strip { led_count: 72 };
+    assert_eq!(
+        edited.template_choice(),
+        TemplateChoice::Inline(InlineTemplate {
+            id: "custom-strip-72".to_owned(),
+            kind: ComponentDraft::Strip { led_count: 72 },
+        })
+    );
+    // Its source template is not content: the dirty check sees the edit,
+    // never where the row came from.
+    let mut fresh = DraftRow::from_component(String::new(), "Desk".to_owned());
+    fresh.kind = ComponentDraft::Strip { led_count: 60 };
+    fresh.persisted_target = rows[0].persisted_target;
+    assert_eq!(fresh, rows[0]);
+}
+
+#[test]
+fn a_rehydrated_matrix_reads_its_dimensions_from_its_template_id() {
+    let saved = user_template("custom-matrix-4x16", ComponentCategory::Matrix, 64);
+    let mut matrix = binding(
+        "channel-1",
+        "custom-matrix-4x16",
+        "Custom Matrix",
+        1,
+        0,
+        None,
+    );
+    matrix.effective_led_count = 64;
+    let rows = expand_bindings_to_drafts("channel-1", &[matrix], &[saved]);
+    assert_eq!(rows[0].kind, ComponentDraft::Matrix { cols: 4, rows: 16 });
+    assert_eq!(
+        rows[0].template_choice(),
+        TemplateChoice::Existing("custom-matrix-4x16".to_owned())
+    );
+}
+
+#[test]
+fn inline_templates_have_deterministic_ids_shared_by_shape() {
+    assert_eq!(
+        inline_template_id(&ComponentDraft::Strip { led_count: 60 }).as_deref(),
+        Some("custom-strip-60")
+    );
+    assert_eq!(
+        inline_template_id(&ComponentDraft::Matrix { cols: 8, rows: 4 }).as_deref(),
+        Some("custom-matrix-8x4")
+    );
+    assert_eq!(
+        inline_template_id(&ComponentDraft::Component {
+            template_id: "fan".to_owned()
+        }),
+        None
+    );
+    let a = DraftRow::from_component("x".to_owned(), "Left".to_owned());
+    let mut left = a.clone();
+    left.kind = ComponentDraft::Strip { led_count: 60 };
+    let mut right = a;
+    right.name = "Right".to_owned();
+    right.kind = ComponentDraft::Strip { led_count: 60 };
+    assert_eq!(left.template_choice(), right.template_choice());
+
+    let mut remembered = left.clone();
+    remembered.remember_template("custom-strip-60".to_owned());
+    assert_eq!(
+        remembered.template_choice(),
+        TemplateChoice::Existing("custom-strip-60".to_owned())
+    );
+}
+
+#[test]
+fn an_existing_template_of_the_same_shape_is_reused_and_another_shape_is_stepped_past() {
+    let inline = InlineTemplate {
+        id: "custom-strip-60".to_owned(),
+        kind: ComponentDraft::Strip { led_count: 60 },
+    };
+    assert_eq!(
+        resolve_inline_template(&inline, &[]),
+        Some(InlineResolution::Create("custom-strip-60".to_owned()))
+    );
+    assert_eq!(
+        resolve_inline_template(
+            &inline,
+            &[user_template(
+                "custom-strip-60",
+                ComponentCategory::Strip,
+                60
+            )]
+        ),
+        Some(InlineResolution::Reuse("custom-strip-60".to_owned()))
+    );
+    // The id holds a template of another shape: try the next one, never
+    // a clock-minted id.
+    assert_eq!(
+        resolve_inline_template(
+            &inline,
+            &[user_template(
+                "custom-strip-60",
+                ComponentCategory::Matrix,
+                60
+            )]
+        ),
+        Some(InlineResolution::Create("custom-strip-60-2".to_owned()))
+    );
+    assert_eq!(
+        resolve_inline_template(
+            &inline,
+            &[
+                user_template("custom-strip-60", ComponentCategory::Strip, 61),
+                user_template("custom-strip-60-2", ComponentCategory::Strip, 60),
+            ]
+        ),
+        Some(InlineResolution::Reuse("custom-strip-60-2".to_owned()))
+    );
+    let template = inline.template("custom-strip-60");
+    assert_eq!(template.id, "custom-strip-60");
+    assert_eq!(template.category, ComponentCategory::Strip);
+    assert_eq!(template.origin, ComponentOrigin::User);
+    assert_eq!(template.topology.led_count(), 60);
 }
