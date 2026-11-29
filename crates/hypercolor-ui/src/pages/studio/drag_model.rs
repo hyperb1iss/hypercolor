@@ -57,8 +57,13 @@ pub struct MovePayload {
     /// zone, whose outputs the daemon mints on arrival.
     pub outputs: Vec<String>,
     /// For a device in no zone: the segments to claim. Empty claims every
-    /// segment the device has, its screens included.
+    /// segment the device has, its screens included, unless `members`
+    /// names the outputs instead.
     pub segments: Vec<String>,
+    /// For outputs no zone holds: the exact ones to claim, by the member id
+    /// the daemon mints them under, such as one attachment component of a
+    /// segment that carries several. Never beside `segments`.
+    pub members: Vec<String>,
     /// How many outputs move, for the ghost's count badge.
     pub count: usize,
     pub source: DragSource,
@@ -81,6 +86,7 @@ impl MovePayload {
             count: outputs.len(),
             outputs,
             segments: Vec::new(),
+            members: Vec::new(),
             source: DragSource::Pane,
         }
     }
@@ -95,6 +101,7 @@ impl MovePayload {
             origin: Origin::Unassigned,
             outputs: Vec::new(),
             segments: Vec::new(),
+            members: Vec::new(),
             count: outputs,
             source: DragSource::Pane,
         }
@@ -118,19 +125,21 @@ impl MovePayload {
             outputs: Vec::new(),
             count: segments.len(),
             segments,
+            members: Vec::new(),
             source: DragSource::Pane,
         }
     }
 
-    /// One channel of a device: its output in `origin`'s zone, or, when no
-    /// zone holds it, the segment to claim.
+    /// One channel of a device: its outputs in `origin`'s zone, or, when
+    /// no zone holds it, the segment to claim. A channel usually has one
+    /// output, but a zone can hold several on one segment.
     #[must_use]
     pub fn channel(
         device_id: &str,
         device_name: &str,
         channel_name: &str,
         origin: Origin,
-        output: Option<String>,
+        outputs: Vec<String>,
         segment: Option<String>,
     ) -> Self {
         let unassigned = origin == Origin::Unassigned;
@@ -139,13 +148,43 @@ impl MovePayload {
             device_name: device_name.to_owned(),
             label: channel_label(channel_name, device_name),
             origin,
+            count: if unassigned { 1 } else { outputs.len().max(1) },
+            outputs: if unassigned { Vec::new() } else { outputs },
+            segments: if unassigned {
+                segment.into_iter().collect()
+            } else {
+                Vec::new()
+            },
+            members: Vec::new(),
+            source: DragSource::Pane,
+        }
+    }
+
+    /// One attachment component of a device, by the output id it carries:
+    /// held by `origin`'s zone, or, when no zone holds it, the member the
+    /// daemon mints for it. `name` is what the component is called.
+    #[must_use]
+    pub fn component(
+        device_id: &str,
+        device_name: &str,
+        name: &str,
+        origin: Origin,
+        output_id: String,
+    ) -> Self {
+        let unassigned = origin == Origin::Unassigned;
+        Self {
+            device_id: device_id.to_owned(),
+            device_name: device_name.to_owned(),
+            label: channel_label(name, device_name),
+            origin,
             outputs: if unassigned {
                 Vec::new()
             } else {
-                output.into_iter().collect()
+                vec![output_id.clone()]
             },
-            segments: if unassigned {
-                segment.into_iter().collect()
+            segments: Vec::new(),
+            members: if unassigned {
+                vec![output_id]
             } else {
                 Vec::new()
             },
@@ -171,6 +210,7 @@ impl MovePayload {
             count: outputs.len(),
             outputs,
             segments: Vec::new(),
+            members: Vec::new(),
             source: DragSource::Canvas,
         }
     }

@@ -137,7 +137,11 @@ pub fn DevicePane() -> impl IntoView {
                         &channel.name,
                     ));
                 }
-                for binding in attachments.get(&device.id).into_iter().flatten() {
+                for binding in attachments
+                    .get(&device.id)
+                    .into_iter()
+                    .flat_map(|profile| &profile.bindings)
+                {
                     terms.push(binding.template_name.clone());
                     terms.extend(binding.name.clone());
                 }

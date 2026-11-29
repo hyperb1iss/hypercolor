@@ -38,7 +38,7 @@ use leptos::prelude::*;
 use leptos_icons::Icon;
 
 use crate::api;
-use crate::api::ComponentBindingSummary;
+use crate::api::DeviceComponentsResponse;
 use crate::app::WsContext;
 use crate::components::layout_builder::ZoneLayoutProvider;
 use crate::components::page_header::{HeaderToolbar, HeaderTrailing, PageAccent, PageHeader};
@@ -123,10 +123,12 @@ pub struct StudioContext {
     /// device's outputs. Bridged into the canvas as a transient highlight,
     /// distinct from the persistent click selection.
     pub hovered_output_ids: RwSignal<HashSet<String>>,
-    /// Cache of component (attachment) bindings per physical device id.
-    /// Each device card lazily fills its own entry; channel rows read it
-    /// to surface live binding labels without re-fetching per render.
-    pub attachment_cache: RwSignal<HashMap<String, Vec<ComponentBindingSummary>>>,
+    /// Cache of each physical device's component profile (bindings and
+    /// the zones they occupy), by physical device id. Each device card
+    /// lazily fills its own entry; the card lists one row per bound
+    /// component, and channel rows surface live binding labels, without
+    /// re-fetching per render.
+    pub attachment_cache: RwSignal<HashMap<String, DeviceComponentsResponse>>,
     /// The daemon's render canvas extent. Zone layouts carry placements
     /// only, so anything fitting a footprint to the canvas reads this.
     pub render_canvas_size: Memo<(u32, u32)>,
@@ -385,7 +387,7 @@ fn StudioWorkspace() -> impl IntoView {
         save_hidden_outputs(&snapshot);
     });
 
-    let attachment_cache = RwSignal::new(HashMap::<String, Vec<ComponentBindingSummary>>::new());
+    let attachment_cache = RwSignal::new(HashMap::<String, DeviceComponentsResponse>::new());
 
     // Rail-driven canvas highlight state. Switching surfaces clears it so a
     // stale highlight from the previous zone never lingers on the new one.

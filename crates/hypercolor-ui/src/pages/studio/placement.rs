@@ -11,14 +11,17 @@
 //! Geometry runs in canvas pixel proportions (x spans the canvas aspect, y
 //! spans 1), so a uniform scale never distorts a box on a wide canvas.
 
-use hypercolor_types::api::scene::{MemberEdit, MemberPlacementHint, MemberState, SceneDocument};
+use hypercolor_types::api::scene::{
+    MemberEdit, MemberPlacementHint, MemberState, SceneDocument, ZoneMemberId,
+};
+use hypercolor_types::attachment::ComponentSuggestedZone;
 use hypercolor_types::device::SegmentPlacement;
 use hypercolor_types::scene::ZoneRole;
 use hypercolor_types::spatial::{NormalizedPosition, Orientation, Output, SpatialLayout};
 
 use crate::api::{self, DeviceSummary, SegmentSummary, SegmentTopologySummary};
 use crate::layout_geometry;
-use crate::layout_utils::channel_name_matches_slot_alias;
+use crate::layout_utils::{channel_name_matches_slot_alias, slot_id_matches_channel_name};
 
 /// Share of each canvas dimension a fit leaves empty on every side.
 pub const FIT_MARGIN: f32 = 0.04;
@@ -65,12 +68,13 @@ impl Footprint {
         output.orientation = self.orientation;
     }
 
-    /// The seed the daemon applies to the output it mints for `segment`.
+    /// The seed the daemon applies to the output it mints as `output`, or
+    /// to every output it mints for `segment` when `output` is `None`.
     #[must_use]
-    pub fn hint(self, segment: Option<String>) -> MemberPlacementHint {
+    pub fn hint(self, segment: Option<String>, output: Option<String>) -> MemberPlacementHint {
         MemberPlacementHint {
             segment,
-            output: None,
+            output: output.map(ZoneMemberId),
             position: self.position,
             size: self.size,
             rotation: self.rotation,
@@ -149,21 +153,91 @@ fn union_of(bounds: impl IntoIterator<Item = Bounds>) -> Option<Bounds> {
     bounds.into_iter().reduce(Bounds::union)
 }
 
-/// Where one segment of an assigned device lands, with its shape, so a
-/// drop can center the group by the boxes the canvas will draw. The
-/// daemon takes it as a [`MemberPlacementHint`], which names no shape.
+/// Where one segment of an assigned device lands, or one attachment
+/// component of a segment, with its shape, so a drop can center the group
+/// by the boxes the canvas will draw. The daemon takes it as a
+/// [`MemberPlacementHint`], which names no shape.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Seed {
+    /// The segment a whole-segment seed places; `None` beside `output`.
     pub segment: Option<String>,
+    /// The member id of the one output this seed places, such as one
+    /// component of a segment that carries several.
+    pub output: Option<String>,
     pub footprint: Footprint,
 }
 
 impl Seed {
-    /// The hint the daemon applies to the output it mints for the segment.
+    /// The hint the daemon applies to the output it mints for the seed.
     #[must_use]
     pub fn hint(&self) -> MemberPlacementHint {
-        self.footprint.hint(self.segment.clone())
+        self.footprint
+            .hint(self.segment.clone(), self.output.clone())
     }
+}
+
+/// What an assignment claims of one device, as its seeds read it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Claim<'a> {
+    /// The named segments. Empty, with no `outputs`, names every light
+    /// segment.
+    pub segments: &'a [String],
+    /// Exact outputs by member id, such as one attachment component.
+    pub outputs: &'a [String],
+    /// The device's enabled attachment components
+    /// ([`crate::layout_utils::active_suggested_zones`]). A segment that
+    /// carries some arrives as them, one output each.
+    pub components: &'a [ComponentSuggestedZone],
+}
+
+impl Claim<'_> {
+    /// The components bound to `segment`.
+    fn components_on<'z>(
+        &'z self,
+        segment: &'z SegmentSummary,
+    ) -> impl Iterator<Item = &'z ComponentSuggestedZone> {
+        self.components.iter().filter(move |zone| {
+            zone.slot_id.eq_ignore_ascii_case(&segment.id)
+                || slot_id_matches_channel_name(&zone.slot_id, &segment.name)
+        })
+    }
+}
+
+/// How many outputs an assignment of `claim` brings into a zone: each
+/// named output, else each named segment (every light segment and screen
+/// when none is named), a segment carrying components counting one per
+/// component.
+#[must_use]
+pub fn claimed_output_count(device: &DeviceSummary, claim: Claim<'_>) -> usize {
+    if !claim.outputs.is_empty() {
+        return claim.outputs.len();
+    }
+    let per_segment = |segment: &SegmentSummary| claim.components_on(segment).count().max(1);
+    if claim.segments.is_empty() {
+        return device
+            .segments
+            .iter()
+            .filter(|segment| {
+                segment.led_count > 0
+                    || matches!(
+                        segment.topology_hint,
+                        Some(SegmentTopologySummary::Display { .. })
+                    )
+            })
+            .map(per_segment)
+            .sum();
+    }
+    claim
+        .segments
+        .iter()
+        .map(|name| {
+            device
+                .segments
+                .iter()
+                .find(|segment| segment.name == *name)
+                .map_or(1, per_segment)
+        })
+        .sum()
 }
 
 /// Center seeds on `point`, keeping their arrangement and measuring them
@@ -706,17 +780,21 @@ fn default_arrangement(
 }
 
 /// Seeds for assigning light segments of `device` to the zone `zone_id`
-/// (the named `segments`, or every one when that is empty): rig positions
-/// carried into the zone, a fit for a zone's first devices, a device's own
-/// seeded footprint when the rig does not know it, and nothing (the
-/// daemon's placement) otherwise.
+/// (the `claim`'s segments, or every one when it names none), or the
+/// claim's exact outputs: rig positions carried into the zone, a fit for a
+/// zone's first devices, a device's own seeded footprint when the rig does
+/// not know it, and nothing (the daemon's placement) otherwise.
+///
+/// A segment carrying attachment components arrives as them, so each
+/// component gets a seed of its own, keyed by its output id: one seed per
+/// segment would stack every component on the segment's box.
 #[must_use]
 pub fn assignment_seeds(
     scene: &SceneDocument,
     active_layout: Option<&SpatialLayout>,
     device: &DeviceSummary,
     zone_id: &str,
-    segments: &[String],
+    claim: Claim<'_>,
     canvas: (u32, u32),
 ) -> Vec<Seed> {
     let Some(zone) = scene
@@ -727,36 +805,80 @@ pub fn assignment_seeds(
         return Vec::new();
     };
     let all = light_segments(device);
-    let segments: Vec<SegmentSummary> = all
-        .iter()
-        .filter(|segment| segments.is_empty() || segments.contains(&segment.name))
-        .cloned()
-        .collect();
-    if segments.is_empty() {
-        return Vec::new();
-    }
-    // The seeded footprint lays out the whole device, so a channel keeps
-    // its place within it.
-    let seeded = layout_geometry::seeded_device_layout(
+    let segments: Vec<SegmentSummary> = if claim.outputs.is_empty() {
+        all.iter()
+            .filter(|segment| claim.segments.is_empty() || claim.segments.contains(&segment.name))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let aspect = layout_geometry::canvas_pixel_aspect(canvas.0, canvas.1);
+    // A component the rig does not place starts where the attachment
+    // seed lays out the device's components.
+    let attachment_seed = layout_geometry::seeded_attachment_layout(
         &device.layout_device_id,
         &device.name,
-        &all,
-        canvas.0,
-        canvas.1,
+        claim.components,
         0,
+        aspect,
     );
-    let physical = SegmentPlacement::fit_all(
-        &all.iter()
-            .map(|segment| segment.layout_hint.as_ref().and_then(|hint| hint.placement))
-            .collect::<Vec<_>>(),
-        NormalizedPosition::new(0.5, 0.5),
-        NormalizedPosition::new(0.26, 0.18),
-        canvas,
-    );
-    let arrivals: Vec<Arrival> = segments
+    let component_arrival = |component: &ComponentSuggestedZone| {
+        let output_id = component.output_id(&device.layout_device_id);
+        let fallback = attachment_seed
+            .zones
+            .iter()
+            .find(|output| output.id == output_id)
+            .map_or(Fallback::None, |output| {
+                Fallback::Default(Footprint::of(output))
+            });
+        // Found by id only: the segment's own box spans every component.
+        Arrival {
+            output_id: Some(output_id),
+            device_id: device.layout_device_id.clone(),
+            segment: None,
+            fallback,
+        }
+    };
+    let mut arrivals: Vec<Arrival> = claim
+        .outputs
         .iter()
-        .zip(default_arrangement(device, &segments, canvas))
-        .map(|(segment, default)| {
+        .filter_map(|id| {
+            claim
+                .components
+                .iter()
+                .find(|component| component.output_id(&device.layout_device_id) == *id)
+        })
+        .map(component_arrival)
+        .collect();
+    if !segments.is_empty() {
+        // The seeded footprint lays out the whole device, so a channel
+        // keeps its place within it.
+        let seeded = layout_geometry::seeded_device_layout(
+            &device.layout_device_id,
+            &device.name,
+            &all,
+            canvas.0,
+            canvas.1,
+            0,
+        );
+        let physical = SegmentPlacement::fit_all(
+            &all.iter()
+                .map(|segment| segment.layout_hint.as_ref().and_then(|hint| hint.placement))
+                .collect::<Vec<_>>(),
+            NormalizedPosition::new(0.5, 0.5),
+            NormalizedPosition::new(0.26, 0.18),
+            canvas,
+        );
+        for (segment, default) in segments
+            .iter()
+            .zip(default_arrangement(device, &segments, canvas))
+        {
+            let components: Vec<_> = claim.components_on(segment).collect();
+            if !components.is_empty() {
+                arrivals.extend(components.into_iter().map(component_arrival));
+                continue;
+            }
             let physical = all
                 .iter()
                 .position(|candidate| candidate.name == segment.name)
@@ -778,14 +900,17 @@ pub fn assignment_seeds(
                         .map(Footprint::of)
                 })
             });
-            Arrival {
+            arrivals.push(Arrival {
                 output_id: None,
                 device_id: device.layout_device_id.clone(),
                 segment: Some(segment.name.clone()),
                 fallback: seed.map_or(Fallback::Default(default), Fallback::Placed),
-            }
-        })
-        .collect();
+            });
+        }
+    }
+    if arrivals.is_empty() {
+        return Vec::new();
+    }
     let landings = place_arrivals(
         &rig_layouts(scene, active_layout),
         &api::zone_outputs(zone),
@@ -798,6 +923,7 @@ pub fn assignment_seeds(
         .filter_map(|(arrival, landing)| {
             landing.map(|footprint| Seed {
                 segment: arrival.segment,
+                output: arrival.output_id,
                 footprint,
             })
         })

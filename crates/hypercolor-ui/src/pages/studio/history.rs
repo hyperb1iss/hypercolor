@@ -15,14 +15,45 @@ pub(crate) use crate::api::Fence;
 use crate::components::layout_builder::{keyed, writer};
 use crate::{api, layout_history::LayoutEditorSnapshot, toasts};
 use hypercolor_types::api::scene::{
-    EditMembersRequest, EditMembersResponse, LayerMove, MemberEdit, MemberPlacementHint,
-    PatchZoneRequest,
+    EditMembersRequest, EditMembersResponse, LayerMove, MemberAssignmentTarget, MemberEdit,
+    MemberPlacementHint, PatchZoneRequest, ZoneMemberId,
 };
 use hypercolor_types::layer::{LayerScope, SceneLayerId};
-use hypercolor_types::scene::{SceneId, UnassignedBehavior};
+use hypercolor_types::scene::{SceneId, UnassignedBehavior, ZoneId};
 use hypercolor_types::spatial::NormalizedPosition;
 use leptos::prelude::*;
 use leptos::reactive::owner::LocalStorage;
+
+/// What an assignment asks the daemon to bring into a zone: a device, and
+/// which of its outputs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Assignment {
+    /// The layout device id.
+    pub device_id: String,
+    /// Segments to claim. Empty, with no `outputs`, claims every light
+    /// segment.
+    pub segments: Vec<String>,
+    /// Exact outputs to claim by member id, such as one attachment
+    /// component of a segment that carries several. Never beside
+    /// `segments`.
+    pub outputs: Vec<String>,
+    /// Seeded geometry for the outputs the daemon mints.
+    pub placements: Vec<MemberPlacementHint>,
+}
+
+impl Assignment {
+    /// The request target that assigns this into `zone_id`.
+    #[must_use]
+    pub fn target(self, zone_id: ZoneId) -> MemberAssignmentTarget {
+        MemberAssignmentTarget {
+            zone_id,
+            device_id: self.device_id,
+            segments: self.segments,
+            outputs: self.outputs.into_iter().map(ZoneMemberId).collect(),
+            placements: self.placements,
+        }
+    }
+}
 
 /// Runs once a membership write settles, with the scene revision it
 /// landed at, or `None` when it did not apply. Every operation that takes
@@ -582,9 +613,7 @@ enum Waiting {
     /// An assignment; with a `point`, its arrivals center on it.
     Assign {
         zone_id: String,
-        device_id: String,
-        segments: Vec<String>,
-        placements: Vec<MemberPlacementHint>,
+        assignment: Assignment,
         point: Option<NormalizedPosition>,
         done: Option<EditDone>,
     },
@@ -708,12 +737,10 @@ enum Sent {
 
 /// What a move into a zone sends.
 pub(crate) enum MovePlan {
-    /// Assign a device in no zone, centering its arrivals on `point` when
-    /// one is given.
+    /// Assign outputs no zone holds, centering their arrivals on `point`
+    /// when one is given.
     Assign {
-        device_id: String,
-        segments: Vec<String>,
-        placements: Vec<MemberPlacementHint>,
+        assignment: Assignment,
         point: Option<NormalizedPosition>,
     },
     /// Move existing outputs; each change's after state names the zone.
@@ -1115,20 +1142,10 @@ impl StudioHistory {
             Waiting::Replay { redo, recorded } => self.replay_now(redo, recorded),
             Waiting::Assign {
                 zone_id,
-                device_id,
-                segments,
-                placements,
-                point: None,
+                assignment,
+                point,
                 done,
-            } => self.assign_device_now(zone_id, device_id, segments, placements, done),
-            Waiting::Assign {
-                zone_id,
-                device_id,
-                segments,
-                placements,
-                point: Some(point),
-                done,
-            } => self.assign_device_at_now(zone_id, device_id, segments, placements, point, done),
+            } => self.assign_device_now(&zone_id, assignment, point, done),
             Waiting::Edit { changes, done } => self.edit_members_now(changes, done),
             Waiting::CreateZone {
                 name,
@@ -1219,19 +1236,10 @@ impl StudioHistory {
         }
     }
 
-    pub fn assign_device(
-        self,
-        zone_id: String,
-        device_id: String,
-        segments: Vec<String>,
-        placements: Vec<MemberPlacementHint>,
-        done: Option<EditDone>,
-    ) {
+    pub fn assign_device(self, zone_id: String, assignment: Assignment, done: Option<EditDone>) {
         self.when_free(Waiting::Assign {
             zone_id,
-            device_id,
-            segments,
-            placements,
+            assignment,
             point: None,
             done,
         });
@@ -1243,17 +1251,13 @@ impl StudioHistory {
     pub fn assign_device_at(
         self,
         zone_id: String,
-        device_id: String,
-        segments: Vec<String>,
-        placements: Vec<MemberPlacementHint>,
+        assignment: Assignment,
         point: NormalizedPosition,
         done: Option<EditDone>,
     ) {
         self.when_free(Waiting::Assign {
             zone_id,
-            device_id,
-            segments,
-            placements,
+            assignment,
             point: Some(point),
             done,
         });
@@ -1261,43 +1265,22 @@ impl StudioHistory {
 
     fn assign_device_now(
         self,
-        zone_id: String,
-        device_id: String,
-        segments: Vec<String>,
-        placements: Vec<MemberPlacementHint>,
+        zone_id: &str,
+        assignment: Assignment,
+        point: Option<NormalizedPosition>,
         done: Option<EditDone>,
     ) {
-        let Some((scene, request)) = self.assignment(zone_id, device_id, segments, placements)
-        else {
+        let Some((scene, request)) = self.assignment(zone_id, assignment) else {
             settle(done, None);
             return;
         };
-        self.submit(request, Fence::of(&scene), done);
-    }
-
-    fn assign_device_at_now(
-        self,
-        zone_id: String,
-        device_id: String,
-        segments: Vec<String>,
-        placements: Vec<MemberPlacementHint>,
-        point: NormalizedPosition,
-        done: Option<EditDone>,
-    ) {
-        let Some((scene, request)) = self.assignment(zone_id, device_id, segments, placements)
-        else {
-            settle(done, None);
-            return;
-        };
-        self.submit_with(request, Fence::of(&scene), Some(point), done);
+        self.submit_with(request, Fence::of(&scene), point, done);
     }
 
     fn assignment(
         self,
-        zone_id: String,
-        device_id: String,
-        segments: Vec<String>,
-        placements: Vec<MemberPlacementHint>,
+        zone_id: &str,
+        assignment: Assignment,
     ) -> Option<(api::SceneDocument, EditMembersRequest)> {
         let scene = self.current_scene()?;
         let zone = scene
@@ -1307,13 +1290,7 @@ impl StudioHistory {
         let request = EditMembersRequest {
             scene_id: scene.id,
             changes: Vec::new(),
-            assignment: Some(hypercolor_types::api::scene::MemberAssignmentTarget {
-                zone_id: zone.id,
-                device_id,
-                segments,
-                outputs: Vec::new(),
-                placements,
-            }),
+            assignment: Some(assignment.target(zone.id)),
             layer_moves: None,
         };
         Some((scene, request))

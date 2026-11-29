@@ -724,22 +724,11 @@ impl StudioHistory {
         plan: MovePlan,
     ) -> Sent {
         match plan {
-            MovePlan::Assign {
-                device_id,
-                segments,
-                placements,
-                point,
-            } => {
+            MovePlan::Assign { assignment, point } => {
                 let request = EditMembersRequest {
                     scene_id: scene.id,
                     changes: Vec::new(),
-                    assignment: Some(hypercolor_types::api::scene::MemberAssignmentTarget {
-                        zone_id: zone.id,
-                        device_id,
-                        segments,
-                        outputs: Vec::new(),
-                        placements,
-                    }),
+                    assignment: Some(assignment.target(zone.id)),
                     layer_moves: None,
                 };
                 self.send_members(generation, request, Fence::of(scene), point)

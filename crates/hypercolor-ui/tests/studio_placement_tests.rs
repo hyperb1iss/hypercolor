@@ -8,9 +8,9 @@ use hypercolor_types::spatial::{
 };
 use hypercolor_ui::api::DeviceSummary;
 use hypercolor_ui::pages::studio::placement::{
-    Arrival, FIT_MARGIN, Fallback, Footprint, Seed, assignment_seeds, center_seeds_on, fit_outputs,
-    move_edits, offset_to_center, place_arrivals, restore_hardware_layout, rig_footprint,
-    rig_layouts,
+    Arrival, Claim, FIT_MARGIN, Fallback, Footprint, Seed, assignment_seeds, center_seeds_on,
+    claimed_output_count, fit_outputs, move_edits, offset_to_center, place_arrivals,
+    restore_hardware_layout, rig_footprint, rig_layouts,
 };
 
 const CANVAS: (u32, u32) = (640, 480);
@@ -570,7 +570,14 @@ fn assignment_seeds_seed_each_light_segment_from_the_rig() {
         ]),
     );
     let zone_id = scene.zones[0].id.to_string();
-    let seeds = assignment_seeds(&scene, Some(&rig), &strip, &zone_id, &[], CANVAS);
+    let seeds = assignment_seeds(
+        &scene,
+        Some(&rig),
+        &strip,
+        &zone_id,
+        Claim::default(),
+        CANVAS,
+    );
     assert_eq!(seeds.len(), 2, "the screen segment mints no LED output");
     assert_eq!(seeds[0].segment.as_deref(), Some("Top"));
     assert_close(seeds[0].footprint.position.y, 0.1);
@@ -596,12 +603,16 @@ fn a_channel_assignment_seeds_only_its_own_segment() {
     );
     // Into the empty zone: the one channel fits the canvas on its own.
     let zone_id = scene.zones[1].id.to_string();
+    let bottom = ["Bottom".to_owned()];
     let seeds = assignment_seeds(
         &scene,
         None,
         &strip,
         &zone_id,
-        &["Bottom".to_owned()],
+        Claim {
+            segments: &bottom,
+            ..Claim::default()
+        },
         CANVAS,
     );
     assert_eq!(seeds.len(), 1);
@@ -624,7 +635,7 @@ fn assignment_seeds_leave_an_unknown_device_in_a_populated_zone_to_the_daemon() 
         serde_json::json!([{ "id": "main", "name": "Main", "led_count": 30, "topology": "strip" }]),
     );
     let zone_id = scene.zones[0].id.to_string();
-    assert!(assignment_seeds(&scene, None, &lamp, &zone_id, &[], CANVAS).is_empty());
+    assert!(assignment_seeds(&scene, None, &lamp, &zone_id, Claim::default(), CANVAS).is_empty());
 }
 
 #[test]
@@ -641,7 +652,7 @@ fn assignment_seeds_fit_a_zone_s_first_device() {
         serde_json::json!([{ "id": "main", "name": "Main", "led_count": 30, "topology": "strip" }]),
     );
     let zone_id = scene.zones[1].id.to_string();
-    let seeds = assignment_seeds(&scene, None, &lamp, &zone_id, &[], CANVAS);
+    let seeds = assignment_seeds(&scene, None, &lamp, &zone_id, Claim::default(), CANVAS);
     assert_eq!(seeds.len(), 1);
     assert_close(seeds[0].footprint.position.x, 0.5);
     assert_close(seeds[0].footprint.position.y, 0.5);
@@ -712,6 +723,7 @@ fn a_dropped_ring_seed_centers_by_the_circle_it_draws() {
     let ring = turned_ring(0.5, 0.5);
     let mut seeds = vec![Seed {
         segment: Some("Fan".to_owned()),
+        output: None,
         footprint: Footprint::of(&ring),
     }];
     assert!(center_seeds_on(
@@ -734,7 +746,7 @@ fn a_fan_device_seeds_its_rings_as_circles() {
                              "topology_hint": { "type": "ring", "count": 24 } }]),
     );
     let zone_id = scene.zones[1].id.to_string();
-    let seeds = assignment_seeds(&scene, None, &fan, &zone_id, &[], CANVAS);
+    let seeds = assignment_seeds(&scene, None, &fan, &zone_id, Claim::default(), CANVAS);
     assert_eq!(seeds.len(), 1);
     assert!(seeds[0].footprint.circular);
 }
@@ -760,7 +772,7 @@ fn first_assignment_keeps_a_devices_physical_panel_arrangement_without_a_rig() {
         None,
         &panels,
         &scene.zones[0].id.to_string(),
-        &[],
+        Claim::default(),
         CANVAS,
     );
     assert_eq!(seeds.len(), 2);
@@ -925,4 +937,189 @@ fn hardware_layout_keeps_restored_assembly_on_canvas_without_changing_ratios() {
         assert!(bounds.min_y >= -EPSILON && bounds.max_y <= 1.0 + EPSILON);
     }
     assert_close(outputs[0].size.x, outputs[1].size.x * 2.0);
+}
+
+// ── Attachment components ───────────────────────────────────────────────
+
+fn fan_zone(instance: u32) -> hypercolor_types::attachment::ComponentSuggestedZone {
+    hypercolor_types::attachment::ComponentSuggestedZone {
+        slot_id: "channel-2".to_owned(),
+        template_id: "sl-infinity".to_owned(),
+        template_name: "SL Infinity".to_owned(),
+        name: format!("SL Infinity {}", instance + 1),
+        instance,
+        led_start: 256 + instance * 20,
+        led_count: 20,
+        category: hypercolor_types::attachment::ComponentCategory::Fan,
+        default_size: hypercolor_types::attachment::ComponentCanvasSize::default(),
+        topology: LedTopology::Ring {
+            count: 20,
+            start_angle: 0.0,
+            direction: Winding::Clockwise,
+        },
+        led_mapping: None,
+    }
+}
+
+fn hub() -> DeviceSummary {
+    device(
+        "nollie",
+        serde_json::json!([
+            { "id": "channel-1", "name": "Channel 1", "led_count": 60, "topology": "strip" },
+            { "id": "channel-2", "name": "Channel 2", "led_count": 256, "topology": "strip" },
+        ]),
+    )
+}
+
+fn fans_in_rig(fans: &[hypercolor_types::attachment::ComponentSuggestedZone]) -> SpatialLayout {
+    let mut outputs = vec![output("fan", "case", "Fan", 0.2, 0.3, 0.1, 0.1)];
+    outputs.extend(fans.iter().enumerate().map(|(index, zone)| {
+        #[allow(clippy::cast_precision_loss, reason = "three fans")]
+        let x = 0.3 + 0.2 * index as f32;
+        component(
+            output(
+                &zone.output_id("nollie"),
+                "nollie",
+                "channel-2",
+                x,
+                0.6,
+                0.1,
+                0.1,
+            ),
+            "channel-2",
+            zone.instance,
+        )
+    }));
+    layout(outputs)
+}
+
+#[test]
+fn a_segment_carrying_components_seeds_each_component_by_its_output() {
+    let fans: Vec<_> = (0..3).map(fan_zone).collect();
+    let scene = scene(
+        &[
+            ("primary", &[("fan", "case", "Fan", 0.2, 0.3)]),
+            ("custom", &[]),
+        ],
+        &[],
+    );
+    let rig = fans_in_rig(&fans);
+    let channel = ["Channel 2".to_owned()];
+    let seeds = assignment_seeds(
+        &scene,
+        Some(&rig),
+        &hub(),
+        &scene.zones[0].id.to_string(),
+        Claim {
+            segments: &channel,
+            outputs: &[],
+            components: &fans,
+        },
+        CANVAS,
+    );
+    assert_eq!(seeds.len(), 3, "one seed per fan, not one for the channel");
+    for (index, (seed, fan)) in seeds.iter().zip(&fans).enumerate() {
+        let id = fan.output_id("nollie");
+        assert_eq!(seed.output.as_deref(), Some(id.as_str()));
+        assert_eq!(seed.segment, None);
+        #[allow(clippy::cast_precision_loss, reason = "three fans")]
+        assert_close(seed.footprint.position.x, 0.3 + 0.2 * index as f32);
+        let hint = seed.hint();
+        assert_eq!(
+            hint.output,
+            Some(hypercolor_types::api::scene::ZoneMemberId(id))
+        );
+        assert_eq!(hint.segment, None);
+    }
+}
+
+#[test]
+fn an_exact_output_claim_seeds_only_that_component() {
+    let fans: Vec<_> = (0..3).map(fan_zone).collect();
+    let scene = scene(
+        &[
+            ("primary", &[("fan", "case", "Fan", 0.2, 0.3)]),
+            ("custom", &[]),
+        ],
+        &[],
+    );
+    let rig = fans_in_rig(&fans);
+    let middle = [fans[1].output_id("nollie")];
+    let seeds = assignment_seeds(
+        &scene,
+        Some(&rig),
+        &hub(),
+        &scene.zones[0].id.to_string(),
+        Claim {
+            segments: &[],
+            outputs: &middle,
+            components: &fans,
+        },
+        CANVAS,
+    );
+    assert_eq!(seeds.len(), 1);
+    assert_eq!(seeds[0].output.as_deref(), Some(middle[0].as_str()));
+    assert_close(seeds[0].footprint.position.x, 0.5);
+    assert_close(seeds[0].footprint.position.y, 0.6);
+
+    // Into an empty zone, the lone fan fits the canvas from its seed.
+    let seeds = assignment_seeds(
+        &scene,
+        None,
+        &hub(),
+        &scene.zones[1].id.to_string(),
+        Claim {
+            segments: &[],
+            outputs: &middle,
+            components: &fans,
+        },
+        CANVAS,
+    );
+    assert_eq!(seeds.len(), 1);
+    assert_eq!(seeds[0].output.as_deref(), Some(middle[0].as_str()));
+    assert_close(seeds[0].footprint.position.x, 0.5);
+    assert_close(seeds[0].footprint.position.y, 0.5);
+}
+
+#[test]
+fn a_claim_counts_one_output_per_component() {
+    let fans: Vec<_> = (0..3).map(fan_zone).collect();
+    let hub = hub();
+    let channel = ["Channel 2".to_owned()];
+    let one = [fans[0].output_id("nollie")];
+    assert_eq!(
+        claimed_output_count(
+            &hub,
+            Claim {
+                segments: &channel,
+                outputs: &[],
+                components: &fans,
+            }
+        ),
+        3
+    );
+    assert_eq!(
+        claimed_output_count(
+            &hub,
+            Claim {
+                segments: &[],
+                outputs: &one,
+                components: &fans,
+            }
+        ),
+        1
+    );
+    assert_eq!(
+        claimed_output_count(
+            &hub,
+            Claim {
+                segments: &[],
+                outputs: &[],
+                components: &fans,
+            }
+        ),
+        4,
+        "the whole hub: one strip channel and three fans"
+    );
+    assert_eq!(claimed_output_count(&hub, Claim::default()), 2);
 }

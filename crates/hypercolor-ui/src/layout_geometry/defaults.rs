@@ -2,8 +2,8 @@ use std::f32::consts::FRAC_PI_2;
 
 use hypercolor_types::attachment::{ComponentCategory, ComponentSuggestedZone};
 use hypercolor_types::spatial::{
-    Corner, EdgeBehavior, LedTopology, NormalizedPosition, Orientation, Output, OutputComponent,
-    SamplingMode, StripDirection, Winding, ZoneShape,
+    Corner, EdgeBehavior, LedTopology, NormalizedPosition, Orientation, Output, SamplingMode,
+    StripDirection, Winding, ZoneShape,
 };
 
 use crate::api::{SegmentSummary, SegmentTopologySummary};
@@ -260,18 +260,7 @@ pub fn attachment_zone_size(
 }
 
 pub fn attachment_zone_shape(category: &ComponentCategory) -> Option<ZoneShape> {
-    match category {
-        ComponentCategory::Fan
-        | ComponentCategory::Aio
-        | ComponentCategory::Heatsink
-        | ComponentCategory::Ring => Some(ZoneShape::Ring),
-        ComponentCategory::Strip
-        | ComponentCategory::Strimer
-        | ComponentCategory::Case
-        | ComponentCategory::Radiator
-        | ComponentCategory::Matrix => Some(ZoneShape::Rectangle),
-        ComponentCategory::Bulb | ComponentCategory::Other(_) => None,
-    }
+    category.zone_shape()
 }
 
 #[allow(clippy::cast_precision_loss)]
@@ -332,9 +321,8 @@ pub fn seeded_attachment_layout(
         for (slot_offset, (suggested, (position, size))) in
             slot_zones.into_iter().zip(placements).enumerate()
         {
-            let shape = attachment_zone_shape(&suggested.category);
             zones.push(Output {
-                id: attachment_zone_id(device_id, &suggested),
+                id: suggested.output_id(device_id),
                 name: suggested.name.clone(),
                 device_id: device_id.to_owned(),
                 zone_name: Some(suggested.slot_id.clone()),
@@ -342,28 +330,17 @@ pub fn seeded_attachment_layout(
                 size,
                 rotation: 0.0,
                 scale: 1.0,
-                orientation: if matches!(shape, Some(ZoneShape::Ring)) {
-                    Some(Orientation::Radial)
-                } else {
-                    orientation_for_attachment_topology(&suggested.topology)
-                },
+                orientation: suggested.output_orientation(),
                 topology: suggested.topology.clone(),
                 led_positions: Vec::new(),
                 led_mapping: suggested.led_mapping.clone(),
                 sampling_mode: None,
                 edge_behavior: None,
-                shape,
+                shape: suggested.category.zone_shape(),
                 shape_preset: None,
                 display_order: slot_display_order_start
                     + i32::try_from(slot_offset).unwrap_or(i32::MAX),
-                attachment: Some(OutputComponent {
-                    template_id: suggested.template_id.clone(),
-                    slot_id: suggested.slot_id.clone(),
-                    instance: suggested.instance,
-                    led_start: Some(suggested.led_start),
-                    led_count: Some(suggested.led_count),
-                    led_mapping: suggested.led_mapping.clone(),
-                }),
+                attachment: Some(suggested.output_component()),
                 brightness: None,
             });
         }
@@ -875,28 +852,6 @@ fn attachment_slot_placements(
             (position, size)
         })
         .collect()
-}
-
-fn orientation_for_attachment_topology(topology: &LedTopology) -> Option<Orientation> {
-    match topology {
-        LedTopology::Strip { .. } => Some(Orientation::Horizontal),
-        LedTopology::Ring { .. } | LedTopology::ConcentricRings { .. } | LedTopology::Point => {
-            Some(Orientation::Radial)
-        }
-        LedTopology::Matrix { .. }
-        | LedTopology::PerimeterLoop { .. }
-        | LedTopology::Custom { .. } => None,
-    }
-}
-
-fn attachment_zone_id(device_id: &str, suggested: &ComponentSuggestedZone) -> String {
-    format!(
-        "attachment-{}-{}-{}-{}",
-        sanitize_layout_identifier(device_id),
-        sanitize_layout_identifier(&suggested.slot_id),
-        suggested.led_start,
-        suggested.instance
-    )
 }
 
 fn humanize_slot_id(raw: &str) -> String {

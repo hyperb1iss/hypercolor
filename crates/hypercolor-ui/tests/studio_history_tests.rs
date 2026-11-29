@@ -1695,3 +1695,52 @@ fn a_refusal_of_the_request_itself_drops_the_step_and_anything_else_keeps_it() {
         "This change can no longer be redone, so it was removed from history: the zone is gone"
     );
 }
+
+#[test]
+fn an_assignment_sends_its_exact_outputs_beside_no_segments() {
+    use hypercolor_types::api::scene::{MemberPlacementHint, ZoneMemberId};
+    use hypercolor_types::spatial::NormalizedPosition;
+    use hypercolor_ui::pages::studio::history::Assignment;
+
+    let zone: ZoneId =
+        serde_json::from_value(serde_json::json!("11111111-1111-4111-8111-111111111111"))
+            .expect("zone id");
+    let fan = "attachment-usb_nollie-channel_2-276-1".to_owned();
+    let hint = MemberPlacementHint {
+        segment: None,
+        output: Some(ZoneMemberId(fan.clone())),
+        position: NormalizedPosition::new(0.4, 0.5),
+        size: NormalizedPosition::new(0.1, 0.1),
+        rotation: 0.0,
+        scale: 1.0,
+        orientation: None,
+    };
+    let target = Assignment {
+        device_id: "usb:nollie".to_owned(),
+        segments: Vec::new(),
+        outputs: vec![fan.clone()],
+        placements: vec![hint.clone()],
+    }
+    .target(zone);
+    assert_eq!(target.zone_id, zone);
+    assert!(target.segments.is_empty());
+    assert_eq!(target.outputs, vec![ZoneMemberId(fan.clone())]);
+    assert_eq!(target.placements, vec![hint]);
+    let wire = serde_json::to_value(&target).expect("serialize");
+    assert_eq!(wire["outputs"], serde_json::json!([fan]));
+
+    // A segment claim keeps the old wire shape.
+    let channel = Assignment {
+        device_id: "usb:nollie".to_owned(),
+        segments: vec!["Channel 2".to_owned()],
+        outputs: Vec::new(),
+        placements: Vec::new(),
+    }
+    .target(zone);
+    assert!(
+        serde_json::to_value(&channel)
+            .expect("serialize")
+            .get("outputs")
+            .is_none()
+    );
+}

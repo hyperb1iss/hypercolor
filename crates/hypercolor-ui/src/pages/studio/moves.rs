@@ -22,7 +22,7 @@ use super::drag_model::{
     DropAction, MovePayload, Origin, moved_announcement, new_zone_announcement, origin_name,
     placed_announcement, zone_name_for_device,
 };
-use super::history::{EditDone, MovePlan, Moved, NewZone};
+use super::history::{Assignment, EditDone, MovePlan, Moved, NewZone};
 use super::placement;
 use super::surface::surfaces_from_zones;
 
@@ -217,28 +217,33 @@ fn plan_move(
     let canvas = studio.render_canvas_size.get_untracked();
     if payload.origin == Origin::Unassigned {
         let device = registry_device(drag, &payload.device_id);
-        let segments = named_segments(&payload.segments, device.as_ref());
+        // Exact outputs (one component) name no segment at all.
+        let segments = if payload.members.is_empty() {
+            named_segments(&payload.segments, device.as_ref())
+        } else {
+            Vec::new()
+        };
+        let components = device
+            .as_ref()
+            .map(|device| active_components(studio, &device.id))
+            .unwrap_or_default();
+        let claim = placement::Claim {
+            segments: &segments,
+            outputs: &payload.members,
+            components: &components,
+        };
         // A channel brings only its own segment, so only its hint counts.
         let mut seeds = device
             .as_ref()
             .map(|device| {
                 studio.rig_layout.with_untracked(|rig| {
-                    placement::assignment_seeds(
-                        scene,
-                        rig.as_ref(),
-                        device,
-                        zone_id,
-                        &segments,
-                        canvas,
-                    )
+                    placement::assignment_seeds(scene, rig.as_ref(), device, zone_id, claim, canvas)
                 })
             })
             .unwrap_or_default();
-        let claimed = if segments.is_empty() {
-            device.as_ref().map_or(0, assignable_segment_count)
-        } else {
-            segments.len()
-        };
+        let claimed = device.as_ref().map_or(payload.members.len(), |device| {
+            placement::claimed_output_count(device, claim)
+        });
         // Seeds that place every arrival already carry the geometry, so a
         // drop point only moves them. Otherwise the daemon mints some
         // arrivals unplaced, and the point centers the whole group once
@@ -247,9 +252,12 @@ fn plan_move(
         let point = point
             .filter(|point| !(seeds_all && placement::center_seeds_on(&mut seeds, *point, canvas)));
         return Planned::Write(MovePlan::Assign {
-            device_id: payload.device_id.clone(),
-            segments,
-            placements: seeds.iter().map(placement::Seed::hint).collect(),
+            assignment: Assignment {
+                device_id: payload.device_id.clone(),
+                segments,
+                outputs: payload.members.clone(),
+                placements: seeds.iter().map(placement::Seed::hint).collect(),
+            },
             point,
         });
     }
@@ -320,30 +328,13 @@ fn move_into(
         Planned::Failed => (settle.done)(None),
         Planned::Unchanged => (settle.unchanged)(),
         Planned::Write(MovePlan::Assign {
-            device_id,
-            segments,
-            placements,
+            assignment,
             point: Some(point),
-        }) => history.assign_device_at(
-            zone_id.to_owned(),
-            device_id,
-            segments,
-            placements,
-            point,
-            Some(settle.done),
-        ),
+        }) => history.assign_device_at(zone_id.to_owned(), assignment, point, Some(settle.done)),
         Planned::Write(MovePlan::Assign {
-            device_id,
-            segments,
-            placements,
+            assignment,
             point: None,
-        }) => history.assign_device(
-            zone_id.to_owned(),
-            device_id,
-            segments,
-            placements,
-            Some(settle.done),
-        ),
+        }) => history.assign_device(zone_id.to_owned(), assignment, Some(settle.done)),
         Planned::Write(MovePlan::Edit(changes)) => history.edit_members(changes, Some(settle.done)),
     }
 }
@@ -432,6 +423,21 @@ fn center_on(outputs: &mut [Output], point: NormalizedPosition, canvas: (u32, u3
     for output in outputs {
         output.position = NormalizedPosition::new(output.position.x + dx, output.position.y + dy);
     }
+}
+
+/// A device's enabled attachment components, from the Studio cache its
+/// card fills, by its physical device id. Empty until the card has read
+/// them.
+fn active_components(
+    studio: StudioContext,
+    physical_device_id: &str,
+) -> Vec<hypercolor_types::attachment::ComponentSuggestedZone> {
+    studio.attachment_cache.with_untracked(|cache| {
+        cache
+            .get(physical_device_id)
+            .map(crate::layout_utils::active_suggested_zones)
+            .unwrap_or_default()
+    })
 }
 
 /// A device's registry record by its layout device id.

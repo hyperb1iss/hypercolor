@@ -319,3 +319,125 @@ pub fn selects_part_of(device_outputs: &[String], selected: &HashSet<String>) ->
         .count();
     hits > 0 && hits < device_outputs.len()
 }
+
+/// A bound attachment component a device card lists as its own row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardComponent {
+    /// The output id the component carries in every layout and zone.
+    pub output_id: String,
+    /// The component's own name, as its binding names it.
+    pub name: String,
+    pub led_count: u32,
+}
+
+/// One row of a device card's output list: a whole channel, or one bound
+/// component of a channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardRowPlan {
+    /// The segment the row belongs to, by its hardware name.
+    pub segment: String,
+    /// The segment's slot id.
+    pub slot_id: String,
+    /// The component the row is; `None` for a whole channel.
+    pub component: Option<CardComponent>,
+    /// The ids of this zone's outputs the row stands for: the component's
+    /// own when the zone holds it, every output on the channel otherwise.
+    pub outputs: Vec<String>,
+}
+
+/// The rows a device card lists, channel by channel.
+///
+/// A channel carrying enabled components (`components`, the device's
+/// [`crate::layout_utils::active_suggested_zones`]) lists one row per
+/// component, matched to outputs by exact id, unless some zone holds the
+/// channel whole: then the components are not outputs of their own and
+/// the channel lists as one row. Any other channel lists every output this
+/// zone holds on it. A row whose outputs another zone holds, and this zone
+/// none of, belongs to that zone's card and is left out. `here` is the
+/// zone's outputs (`None` for an Unassigned card) and `elsewhere` every
+/// other light zone's.
+#[must_use]
+pub fn card_rows(
+    layout_device_id: &str,
+    segments: &[crate::api::SegmentSummary],
+    components: &[hypercolor_types::attachment::ComponentSuggestedZone],
+    here: Option<&[hypercolor_types::spatial::Output]>,
+    elsewhere: &[hypercolor_types::spatial::Output],
+) -> Vec<CardRowPlan> {
+    use hypercolor_types::attachment::{
+        channel_name_matches_slot_alias, slot_id_matches_channel_name,
+    };
+    let here = here.unwrap_or_default();
+    let device = |output: &&hypercolor_types::spatial::Output| output.device_id == layout_device_id;
+    let on_channel = |output: &hypercolor_types::spatial::Output, channel: &str| {
+        channel_name_matches_slot_alias(output.zone_name.as_deref(), Some(channel))
+    };
+    let mut rows = Vec::new();
+    for segment in segments {
+        let bound: Vec<_> = components
+            .iter()
+            .filter(|zone| {
+                zone.slot_id.eq_ignore_ascii_case(&segment.id)
+                    || slot_id_matches_channel_name(&zone.slot_id, &segment.name)
+            })
+            .collect();
+        let held_whole = here
+            .iter()
+            .chain(elsewhere)
+            .filter(device)
+            .any(|output| output.attachment.is_none() && on_channel(output, &segment.name));
+        if !bound.is_empty() && !held_whole {
+            for zone in bound {
+                let output_id = zone.output_id(layout_device_id);
+                let held_here = here
+                    .iter()
+                    .filter(device)
+                    .any(|output| output.id == output_id);
+                if !held_here
+                    && elsewhere
+                        .iter()
+                        .filter(device)
+                        .any(|output| output.id == output_id)
+                {
+                    continue;
+                }
+                rows.push(CardRowPlan {
+                    segment: segment.name.clone(),
+                    slot_id: segment.id.clone(),
+                    outputs: if held_here {
+                        vec![output_id.clone()]
+                    } else {
+                        Vec::new()
+                    },
+                    component: Some(CardComponent {
+                        output_id,
+                        name: zone.name.clone(),
+                        led_count: zone.led_count,
+                    }),
+                });
+            }
+            continue;
+        }
+        let outputs: Vec<String> = here
+            .iter()
+            .filter(device)
+            .filter(|output| on_channel(output, &segment.name))
+            .map(|output| output.id.clone())
+            .collect();
+        if outputs.is_empty()
+            && elsewhere
+                .iter()
+                .filter(device)
+                .any(|output| on_channel(output, &segment.name))
+        {
+            continue;
+        }
+        rows.push(CardRowPlan {
+            segment: segment.name.clone(),
+            slot_id: segment.id.clone(),
+            component: None,
+            outputs,
+        });
+    }
+    rows
+}

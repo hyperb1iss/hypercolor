@@ -469,6 +469,49 @@ pub fn replace_attachment_layout(
     layout.zones.extend(seeded.zones);
 }
 
+/// The suggested zones of a device's enabled bindings: the components the
+/// daemon mints as outputs, each under
+/// [`hypercolor_types::attachment::ComponentSuggestedZone::output_id`].
+///
+/// The profile lists zones binding by binding, one per instance, so a
+/// disabled binding's zones drop out by position. A profile whose zones no
+/// longer line up with its bindings keeps the zones some enabled binding
+/// of the same slot and template still claims.
+#[must_use]
+pub fn active_suggested_zones(
+    profile: &api::DeviceComponentsResponse,
+) -> Vec<hypercolor_types::attachment::ComponentSuggestedZone> {
+    let instances: usize = profile
+        .bindings
+        .iter()
+        .map(|binding| binding.instances.max(1) as usize)
+        .sum();
+    if instances == profile.suggested_zones.len() {
+        let enabled = profile.bindings.iter().flat_map(|binding| {
+            std::iter::repeat_n(binding.enabled, binding.instances.max(1) as usize)
+        });
+        return profile
+            .suggested_zones
+            .iter()
+            .zip(enabled)
+            .filter(|(_, enabled)| *enabled)
+            .map(|(zone, _)| zone.clone())
+            .collect();
+    }
+    profile
+        .suggested_zones
+        .iter()
+        .filter(|zone| {
+            profile.bindings.iter().any(|binding| {
+                binding.enabled
+                    && binding.slot_id == zone.slot_id
+                    && binding.template_id == zone.template_id
+            })
+        })
+        .cloned()
+        .collect()
+}
+
 pub fn attachment_binding_matches_slot_alias(
     binding_slot_id: &str,
     zone_id: Option<&str>,

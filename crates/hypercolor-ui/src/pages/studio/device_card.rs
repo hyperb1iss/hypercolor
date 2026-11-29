@@ -16,8 +16,9 @@ use leptos::task::spawn_local;
 use leptos_icons::Icon;
 
 use hypercolor_leptos_ext::events::document as browser_document;
+use hypercolor_types::attachment::ComponentSuggestedZone;
 use hypercolor_types::scene::ZoneRole;
-use hypercolor_types::spatial::Output;
+use hypercolor_types::spatial::{LedTopology, Output};
 
 use crate::api::{self, DeviceSummary, SegmentTopologySummary};
 use crate::channel_names;
@@ -38,7 +39,9 @@ use super::drag_model::{DropAction, MovePayload, Origin};
 use super::layer_target::{add_layer_to_outputs, offers_layer};
 use super::move_menu::{MoveMenuAnchor, is_menu_key};
 use super::moves::{assignable_segment_count, light_segment_count, perform, zone_name_in};
-use super::pane_model::{elsewhere_label, fold_label, output_list_folds, selects_part_of};
+use super::pane_model::{
+    card_rows, elsewhere_label, fold_label, output_list_folds, selects_part_of,
+};
 use super::screen_model::UnplacedDisplay;
 use super::{StudioContext, hidden_outputs_storage_key, zone_id_from_storage_key};
 
@@ -86,25 +89,29 @@ pub struct Elsewhere {
     pub outputs: usize,
 }
 
-/// One row in the per-channel breakdown beneath the card body.
+/// One row in the per-channel breakdown beneath the card body: a whole
+/// channel, or one bound component of a channel.
 ///
 /// Captures the channel's identity (slot id, zone name, and display
 /// name) so the component-binding match helper can surface live
-/// attachment data against the channel's aliases, plus the output id
-/// when the channel has an output in this zone so the row can be
-/// hidden individually.
+/// attachment data against the channel's aliases, plus the output ids
+/// the row has in this zone so the row can be hidden individually.
 struct ComponentRow {
-    /// User-facing channel label, identical to the row's display name.
+    /// What the row is called: the channel's label, or the component's
+    /// name.
     name: String,
     shape: TopologyShapeKind,
     led_count: usize,
-    /// `Output.id` when this channel has an output in the current zone;
-    /// `None` for an Unassigned card or a channel with no placed output,
-    /// in which case the row offers no hide toggle.
-    output_id: Option<String>,
+    /// `Output.id`s the row has in the current zone. Empty for an
+    /// Unassigned card or a row with no placed output, in which case the
+    /// row offers no hide toggle.
+    outputs: Vec<String>,
     slot_id: String,
     zone_name: Option<String>,
     display_name: String,
+    /// Whether the row is one component, which names its channel beneath
+    /// it instead of the channel's bindings.
+    component: bool,
     /// What dragging the row, or choosing it in "Move to", moves.
     payload: MovePayload,
     dom_id: String,
@@ -130,18 +137,78 @@ pub fn StudioDeviceCard(
     searching: bool,
 ) -> impl IntoView {
     let studio = expect_context::<StudioContext>();
-    let drag = expect_context::<DragController>();
-    let row_device_id = row.device_id.clone();
-    // The segments an Unassigned row stands for when it is not the whole
-    // device: a screen whose device's lights sit in a zone.
-    let part = row.segments.clone();
-
     let Some(device) = device else {
         return view! {
             <super::offline_device_card::OfflineDeviceCard row=row select=select placed=matches!(mode, CardMode::Placed) />
         }
         .into_any();
     };
+
+    // Live component bindings for this device, fetched once per card
+    // mount and shared via the Studio context cache so each row reads it
+    // reactively without re-fetching. The card lists one row per bound
+    // component, so it renders again once the device's components arrive.
+    let physical_id_for_fetch = device.id.clone();
+    Effect::new(move |_| {
+        fetch_attachments_if_needed(studio, &physical_id_for_fetch);
+    });
+    let physical_id = device.id.clone();
+    let components = Memo::new(move |_| {
+        studio.attachment_cache.with(|cache| {
+            cache
+                .get(&physical_id)
+                .map(layout_utils::active_suggested_zones)
+                .unwrap_or_default()
+        })
+    });
+    // Only the components rebuild the card; whatever the body reads as
+    // it builds stays untracked, as it was when the body was the
+    // component itself.
+    (move || {
+        let components = components.get();
+        untrack(|| {
+            card_body(CardBodyArgs {
+                row: row.clone(),
+                device: device.clone(),
+                select: select.clone(),
+                mode,
+                elsewhere: elsewhere.clone(),
+                searching,
+                components,
+            })
+        })
+    })
+    .into_any()
+}
+
+/// What one render of a connected device's card reads.
+struct CardBodyArgs {
+    row: ZoneDeviceRow,
+    device: DeviceSummary,
+    select: String,
+    mode: CardMode,
+    elsewhere: Vec<Elsewhere>,
+    searching: bool,
+    /// The device's enabled attachment components.
+    components: Vec<ComponentSuggestedZone>,
+}
+
+fn card_body(args: CardBodyArgs) -> AnyView {
+    let CardBodyArgs {
+        row,
+        device,
+        select,
+        mode,
+        elsewhere,
+        searching,
+        components,
+    } = args;
+    let studio = expect_context::<StudioContext>();
+    let drag = expect_context::<DragController>();
+    let row_device_id = row.device_id.clone();
+    // The segments an Unassigned row stands for when it is not the whole
+    // device: a screen whose device's lights sit in a zone.
+    let part = row.segments.clone();
 
     let brand = classify_brand(&device);
     let (primary, secondary) = brand_colors(&brand);
@@ -270,65 +337,80 @@ pub fn StudioDeviceCard(
     } else {
         UNASSIGNED_KEY.to_owned()
     };
-    let claimed_elsewhere = |channel_name: &str| {
-        outputs_elsewhere.iter().any(|output| {
-            layout_utils::channel_name_matches_slot_alias(
-                output.zone_name.as_deref(),
-                Some(channel_name),
-            )
-        })
-    };
-    let component_rows: Vec<ComponentRow> = device
-        .segments
-        .iter()
-        .filter_map(|channel| {
-            let display_name =
-                channel_names::effective_channel_name(&device.id, &channel.id, &channel.name);
-            let output_id = zone_outputs.as_ref().and_then(|outputs| {
-                outputs
+    // A row another zone holds belongs to that zone's card; one no zone
+    // holds still shows, as it always has. A row this zone holds moves as
+    // its outputs; one no zone holds is claimed by its segment, or a
+    // component by the output the daemon mints for it.
+    let component_rows: Vec<ComponentRow> = card_rows(
+        &device.layout_device_id,
+        &device.segments,
+        &components,
+        zone_outputs.as_deref(),
+        &outputs_elsewhere,
+    )
+    .into_iter()
+    .filter_map(|plan| {
+        let channel = device
+            .segments
+            .iter()
+            .find(|segment| segment.id == plan.slot_id)?;
+        let display_name =
+            channel_names::effective_channel_name(&device.id, &channel.id, &channel.name);
+        let origin = if plan.outputs.is_empty() {
+            Origin::Unassigned
+        } else {
+            Origin::Zone(select.clone())
+        };
+        Some(match plan.component {
+            Some(component) => ComponentRow {
+                payload: MovePayload::component(
+                    &device.layout_device_id,
+                    &device.name,
+                    &component.name,
+                    origin,
+                    component.output_id.clone(),
+                ),
+                shape: components
                     .iter()
-                    .find(|output| {
-                        output.device_id == device.layout_device_id
-                            && layout_utils::channel_name_matches_slot_alias(
-                                output.zone_name.as_deref(),
-                                Some(channel.name.as_str()),
-                            )
-                    })
-                    .map(|output| output.id.clone())
-            });
-            // A channel another zone holds belongs to that zone's card; one
-            // no zone holds still shows, as it always has.
-            if output_id.is_none() && claimed_elsewhere(&channel.name) {
-                return None;
-            }
-            // A channel this zone holds moves as its output; one no zone
-            // holds is claimed by its segment.
-            let origin = if output_id.is_some() {
-                Origin::Zone(select.clone())
-            } else {
-                Origin::Unassigned
-            };
-            let payload = MovePayload::channel(
-                &device.layout_device_id,
-                &device.name,
-                &display_name,
-                origin,
-                output_id.clone(),
-                Some(channel.name.clone()),
-            );
-            Some(ComponentRow {
+                    .find(|zone| zone.output_id(&device.layout_device_id) == component.output_id)
+                    .map_or(TopologyShapeKind::Other, |zone| {
+                        component_shape_kind(&zone.topology)
+                    }),
+                led_count: component.led_count as usize,
+                dom_id: channel_row_dom_id(
+                    &zone_key,
+                    &device.layout_device_id,
+                    &component.output_id,
+                ),
+                name: component.name,
+                outputs: plan.outputs,
+                slot_id: channel.id.clone(),
+                zone_name: Some(channel.name.clone()),
+                display_name,
+                component: true,
+            },
+            None => ComponentRow {
+                payload: MovePayload::channel(
+                    &device.layout_device_id,
+                    &device.name,
+                    &display_name,
+                    origin,
+                    plan.outputs.clone(),
+                    Some(channel.name.clone()),
+                ),
                 name: display_name.clone(),
                 shape: topology_shape_kind(&channel.topology),
                 led_count: channel.led_count as usize,
-                output_id,
+                outputs: plan.outputs,
                 dom_id: channel_row_dom_id(&zone_key, &device.layout_device_id, &channel.id),
                 slot_id: channel.id.clone(),
                 zone_name: Some(channel.name.clone()),
                 display_name,
-                payload,
-            })
+                component: false,
+            },
         })
-        .collect();
+    })
+    .collect();
     // A row that is a device's screen alone has no channels to list.
     let show_components = part.is_empty() && layout_utils::card_lists_channels(total_components);
     let channels_id = format!("studio-channels-{zone_key}-{row_device_id}");
@@ -393,7 +475,7 @@ pub fn StudioDeviceCard(
         scopes.extend(
             component_rows
                 .iter()
-                .map(|row| (row.display_name.clone(), row.payload.clone())),
+                .map(|row| (row.name.clone(), row.payload.clone())),
         );
     }
     let scopes = StoredValue::new(scopes);
@@ -402,13 +484,6 @@ pub fn StudioDeviceCard(
     let body_dom_id = device_card_dom_id(&zone_key, &device.layout_device_id);
     let body_focus = StoredValue::new(body_dom_id.clone());
 
-    // Live component bindings for this device, fetched once per card
-    // mount and shared via the Studio context cache so each row reads it
-    // reactively without re-fetching.
-    let physical_id_for_fetch = device.id.clone();
-    Effect::new(move |_| {
-        fetch_attachments_if_needed(studio, &physical_id_for_fetch);
-    });
     let physical_id_for_rows = device.id.clone();
 
     // A single smooth diagonal brand wash; the duotone left strip carries
@@ -1148,13 +1223,17 @@ fn component_row_view(
         name,
         shape,
         led_count,
-        output_id,
+        outputs,
         slot_id,
         zone_name,
         display_name,
+        component,
         payload,
         dom_id,
     } = row;
+    // A component row names its channel beneath it; a channel row lists
+    // the components bound to it.
+    let channel_label = component.then(|| display_name.clone());
     // The row's own entry in the card's "Move to" scopes.
     let scope =
         scopes.with_value(|scopes| scopes.iter().position(|(_, scoped)| *scoped == payload));
@@ -1171,11 +1250,16 @@ fn component_row_view(
     let binding_zone_name = zone_name;
     let binding_display = display_name;
     let bindings = Signal::derive(move || {
+        if component {
+            return Vec::new();
+        }
         studio.attachment_cache.with(|cache| {
             cache
                 .get(&binding_device)
-                .map(|all| {
-                    all.iter()
+                .map(|profile| {
+                    profile
+                        .bindings
+                        .iter()
                         .filter(|binding| {
                             layout_utils::attachment_binding_matches_slot_alias(
                                 &binding.slot_id,
@@ -1192,47 +1276,50 @@ fn component_row_view(
     });
 
     // The eye toggle only renders when both the scene_key and the
-    // output id are known, so the row sits in a real zone and the
-    // channel has a placed output to hide.
-    let hide_pair: Option<(String, String)> = match (&scene_key, &output_id) {
-        (Some(key), Some(id)) => Some((key.clone(), id.clone())),
-        _ => None,
-    };
+    // row's outputs are known, so the row sits in a real zone and has
+    // placed outputs to hide. It hides and shows them together.
+    let hide_pair: Option<(String, Vec<String>)> = scene_key
+        .as_ref()
+        .filter(|_| !outputs.is_empty())
+        .map(|key| (key.clone(), outputs.clone()));
     let row_probe_pair = hide_pair.clone();
     let is_hidden = Signal::derive(move || {
-        let Some((key, id)) = row_probe_pair.as_ref() else {
+        let Some((key, ids)) = row_probe_pair.as_ref() else {
             return false;
         };
-        studio
-            .hidden_outputs
-            .with(|map| map.get(key).is_some_and(|hidden| hidden.contains(id)))
+        studio.hidden_outputs.with(|map| {
+            map.get(key)
+                .is_some_and(|hidden| ids.iter().all(|id| hidden.contains(id)))
+        })
     });
 
-    // A channel with a placed output is interactive: click highlights it on
-    // the canvas, hover previews it. A channel with no output in this zone
+    // A row with a placed output is interactive: click highlights it on
+    // the canvas, hover previews it. A row with no output in this zone
     // (an Unassigned card, an unplaced segment) just reads as a label.
-    let interactive = output_id.is_some();
-    let click_output = output_id.clone();
-    let key_output = output_id.clone();
-    let enter_output = output_id.clone();
-    let row_selected_id = output_id.clone();
+    let interactive = !outputs.is_empty();
+    let row_set: HashSet<String> = outputs.iter().cloned().collect();
+    let click_outputs = row_set.clone();
+    let key_outputs = row_set.clone();
+    let enter_outputs = row_set.clone();
+    let row_selected_ids = row_set.clone();
     // The row's zone is the scene_key's zone half; a click from a card
     // expanded under another zone brings that zone onto the Stage first.
     let row_zone_id = scene_key.as_deref().and_then(zone_id_from_storage_key);
     let key_zone_id = row_zone_id.clone();
-    release_hover_on_unmount(studio, output_id.iter().cloned().collect());
-    let pointer_row_id = output_id.clone();
+    release_hover_on_unmount(studio, outputs.clone());
+    let pointer_row_ids = row_set;
     let is_row_under_canvas_pointer = Memo::new(move |_| {
-        pointer_row_id.as_ref().is_some_and(|id| {
-            studio
-                .pointer_output_id
-                .with(|under| under.as_deref() == Some(id.as_str()))
+        studio.pointer_output_id.with(|under| {
+            under
+                .as_ref()
+                .is_some_and(|id| pointer_row_ids.contains(id))
         })
     });
     let is_row_selected = Signal::derive(move || {
-        row_selected_id
-            .as_ref()
-            .is_some_and(|id| studio.selected_output_ids.with(|sel| sel.contains(id)))
+        !row_selected_ids.is_empty()
+            && studio
+                .selected_output_ids
+                .with(|sel| row_selected_ids.iter().all(|id| sel.contains(id)))
     });
 
     view! {
@@ -1246,8 +1333,8 @@ fn component_row_view(
             role=interactive.then_some("button")
             tabindex=interactive.then_some("0")
             on:click=move |_| {
-                if let Some(id) = click_output.clone() {
-                    select_output_in_zone(studio, row_zone_id.as_deref(), id);
+                if !click_outputs.is_empty() {
+                    select_row_outputs(studio, row_zone_id.as_deref(), click_outputs.clone());
                 }
             }
             on:pointerdown=move |ev: web_sys::PointerEvent| drag.press(&ev, payload.clone())
@@ -1283,16 +1370,14 @@ fn component_row_view(
                     }
                     return;
                 }
-                if matches!(ev.key().as_str(), "Enter" | " ")
-                    && let Some(id) = key_output.clone()
-                {
+                if matches!(ev.key().as_str(), "Enter" | " ") && !key_outputs.is_empty() {
                     ev.prevent_default();
-                    select_output_in_zone(studio, key_zone_id.as_deref(), id);
+                    select_row_outputs(studio, key_zone_id.as_deref(), key_outputs.clone());
                 }
             }
             on:mouseenter=move |_| {
-                if let Some(id) = enter_output.clone() {
-                    studio.hovered_output_ids.set(HashSet::from([id]));
+                if !enter_outputs.is_empty() {
+                    studio.hovered_output_ids.set(enter_outputs.clone());
                 }
             }
             on:mouseleave=move |_| studio.hovered_output_ids.set(HashSet::new())
@@ -1302,6 +1387,9 @@ fn component_row_view(
             </div>
             <div class="min-w-0 flex-1">
                 <div class="truncate text-[10px] text-fg-tertiary">{name}</div>
+                {channel_label.map(|channel| view! {
+                    <div class="truncate font-mono text-[8px] text-fg-tertiary/55">{channel}</div>
+                })}
                 {move || {
                     let bindings = bindings.get();
                     if bindings.is_empty() {
@@ -1352,7 +1440,7 @@ fn component_row_view(
                 {led_count}
             </span>
             {hide_pair
-                .map(|(key, id)| {
+                .map(|(key, ids)| {
                     view! {
                         <button
                             type="button"
@@ -1363,13 +1451,16 @@ fn component_row_view(
                             on:click=move |ev: web_sys::MouseEvent| {
                                 ev.stop_propagation();
                                 let key = key.clone();
-                                let id = id.clone();
                                 studio
                                     .hidden_outputs
                                     .update(|map| {
                                         let entry = map.entry(key).or_default();
-                                        if !entry.remove(&id) {
-                                            entry.insert(id);
+                                        if ids.iter().all(|id| entry.contains(id)) {
+                                            for id in &ids {
+                                                entry.remove(id);
+                                            }
+                                        } else {
+                                            entry.extend(ids.iter().cloned());
                                         }
                                     });
                             }
@@ -1387,6 +1478,17 @@ fn component_row_view(
                     }
                 })}
         </div>
+    }
+}
+
+/// The shape glyph a component row draws for its template's topology.
+fn component_shape_kind(topology: &LedTopology) -> TopologyShapeKind {
+    match topology {
+        LedTopology::Strip { .. } => TopologyShapeKind::Strip,
+        LedTopology::Ring { .. } | LedTopology::ConcentricRings { .. } => TopologyShapeKind::Ring,
+        LedTopology::Matrix { .. } | LedTopology::PerimeterLoop { .. } => TopologyShapeKind::Matrix,
+        LedTopology::Point => TopologyShapeKind::Point,
+        LedTopology::Custom { .. } => TopologyShapeKind::Other,
     }
 }
 
@@ -1410,7 +1512,7 @@ pub(super) fn fetch_attachments_if_needed(studio: StudioContext, physical_device
     spawn_local(async move {
         if let Ok(profile) = api::fetch_device_attachments(&id).await {
             studio.attachment_cache.update(|cache| {
-                cache.insert(id, profile.bindings);
+                cache.insert(id, profile);
             });
         }
     });
@@ -1503,14 +1605,14 @@ fn transport_label(transport: &str) -> Option<&'static str> {
     }
 }
 
-/// Select one output on the canvas, bringing its zone onto the Stage
-/// first when the row was clicked under a zone that is not the current
-/// surface. The surface switch clears the selection, so the output is
-/// selected after it.
-fn select_output_in_zone(studio: StudioContext, zone_id: Option<&str>, output_id: String) {
+/// Select a row's outputs on the canvas, bringing their zone onto the
+/// Stage first when the row was clicked under a zone that is not the
+/// current surface. The surface switch clears the selection, so the
+/// outputs are selected after it.
+fn select_row_outputs(studio: StudioContext, zone_id: Option<&str>, outputs: HashSet<String>) {
     match zone_id {
-        Some(zone_id) => select_outputs_in_zone(studio, zone_id, HashSet::from([output_id])),
-        None => studio.selected_output_ids.set(HashSet::from([output_id])),
+        Some(zone_id) => select_outputs_in_zone(studio, zone_id, outputs),
+        None => studio.selected_output_ids.set(outputs),
     }
 }
 

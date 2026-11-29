@@ -91,7 +91,7 @@ fn placed_channel() -> MovePayload {
         "Nollie 32",
         "Channel 4",
         Origin::Zone(MAIN.to_owned()),
-        Some("ch-4".into()),
+        vec!["ch-4".into()],
         Some("Channel 4".into()),
     )
 }
@@ -102,7 +102,7 @@ fn unassigned_channel() -> MovePayload {
         "Nollie 32",
         "Channel 6",
         Origin::Unassigned,
-        None,
+        Vec::new(),
         Some("Channel 6".into()),
     )
 }
@@ -457,4 +457,56 @@ fn the_ghost_hint_names_what_a_release_does() {
     );
     assert_eq!(action_hint(&DropAction::NewZone, names), "New zone");
     assert_eq!(action_hint(&DropAction::Unassign, names), "Unassign");
+}
+
+#[test]
+fn a_component_moves_as_its_output_or_claims_its_member_by_id() {
+    let fan = "attachment-nollie_32-channel_2-276-1";
+    let placed = MovePayload::component(
+        "nollie:32",
+        "Nollie 32",
+        "SL Infinity 2",
+        Origin::Zone(MAIN.to_owned()),
+        fan.to_owned(),
+    );
+    assert_eq!(placed.outputs, vec![fan.to_owned()]);
+    assert!(placed.members.is_empty());
+    assert!(placed.segments.is_empty());
+    assert_eq!(placed.label, "SL Infinity 2 (Nollie 32)");
+    assert_eq!(placed.count, 1);
+
+    // A component no zone holds is claimed by the member the daemon mints
+    // for it, never by its segment, which would bring its siblings too.
+    let unassigned = MovePayload::component(
+        "nollie:32",
+        "Nollie 32",
+        "SL Infinity 2",
+        Origin::Unassigned,
+        fan.to_owned(),
+    );
+    assert!(unassigned.outputs.is_empty());
+    assert!(unassigned.segments.is_empty());
+    assert_eq!(unassigned.members, vec![fan.to_owned()]);
+    assert_eq!(
+        resolve_drop(&unassigned, &DropTarget::Tab(MAIN.to_owned())),
+        Some(DropAction::MoveTo(MAIN.to_owned()))
+    );
+}
+
+#[test]
+fn a_channel_holding_several_outputs_moves_them_all() {
+    let channel = MovePayload::channel(
+        "nollie:32",
+        "Nollie 32",
+        "Channel 2",
+        Origin::Zone(MAIN.to_owned()),
+        vec!["fan-0".into(), "fan-1".into()],
+        Some("Channel 2".into()),
+    );
+    assert_eq!(
+        channel.outputs,
+        vec!["fan-0".to_owned(), "fan-1".to_owned()]
+    );
+    assert_eq!(channel.count, 2);
+    assert!(channel.members.is_empty());
 }
