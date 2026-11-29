@@ -58,7 +58,7 @@ Hypercolor splits a controller only when its outputs cover the realtime stream e
 
 Hypercolor streams the whole strip starting at LED 0, so every output receives its pixels only when WLED's realtime LED offset is 0 and **Use main segment only** is turned off in **Config → Sync Interfaces**.
 
-After upgrading, a controller that was placed as one `Main` strip reports its outputs on the first discovery scan. Zones in a scene with its own zones keep the saved `Main` output, and it keeps driving every LED; to place the strips separately, add the outputs and remove `Main`. The device layout drops the old `Main`, so a zone that follows the device layout shows the outputs unplaced until you place them. If a later scan cannot read the controller's config, the controller keeps the outputs it reported before.
+After upgrading, a controller that was placed as one `Main` strip reports its outputs on the first discovery scan. Zones in a scene with its own zones keep the saved `Main` output, and it keeps driving every LED; to place the strips separately, add the outputs and remove `Main`. The device layout drops the old `Main`, so a zone that follows the device layout shows the outputs unplaced until you place them. If a later config read fails, times out, or returns something unreadable, the controller keeps the outputs it reported before. A controller that starts refusing its config (a client error, or 501 from firmware without the endpoint) goes back to one `Main` strip.
 
 ## Streaming protocols
 
