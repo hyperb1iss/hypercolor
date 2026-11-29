@@ -433,8 +433,10 @@ fn routed_ranges(placed: &[&Output], mapping: &DeviceMapping) -> Option<Vec<Segm
         .collect()
 }
 
+/// Whether two ranges share at least one LED. An empty range shares none,
+/// even when it sits inside the other.
 const fn ranges_overlap(left: SegmentRange, right: SegmentRange) -> bool {
-    left.start < right.end() && right.start < left.end()
+    left.length > 0 && right.length > 0 && left.start < right.end() && right.start < left.end()
 }
 
 pub(super) fn unassigned_output_zone(

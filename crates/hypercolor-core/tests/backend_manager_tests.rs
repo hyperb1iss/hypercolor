@@ -3447,6 +3447,37 @@ fn an_attachment_output_on_a_vanished_slot_covers_only_its_own_range() {
 }
 
 #[test]
+fn an_output_that_drives_no_leds_covers_no_segment() {
+    // A component bound with zero LEDs routes to an empty range; it writes
+    // nothing, so the segment it sits in still reads as unassigned.
+    let device_id = DeviceId::new();
+    let mut manager = BackendManager::new();
+    manager.map_device("usb:dygma-defy", "usb", device_id);
+    assert!(manager.set_device_zone_segments(
+        "usb:dygma-defy",
+        &make_multi_zone_device_info(device_id, 2, 4)
+    ));
+
+    let mut empty = make_zone("attachment-empty", "usb:dygma-defy", 0);
+    empty.zone_name = Some("Right Keys".to_owned());
+    empty.attachment = Some(OutputComponent {
+        template_id: "custom-strip-0".to_owned(),
+        slot_id: "right-keys".to_owned(),
+        instance: 0,
+        led_start: Some(3),
+        led_count: Some(0),
+        led_mapping: None,
+    });
+    let unassigned = manager.unassigned_output_zones(&make_layout(vec![empty]));
+    let mut names = unassigned
+        .iter()
+        .filter_map(|zone| zone.zone_name.as_deref())
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    assert_eq!(names, vec!["Left Keys", "Right Keys"]);
+}
+
+#[test]
 fn a_logical_device_reports_only_its_own_segments_unassigned() {
     // Two logical devices split one controller; this one owns LEDs [0, 2).
     // The sibling's segment must not be filled through this mapping, which
