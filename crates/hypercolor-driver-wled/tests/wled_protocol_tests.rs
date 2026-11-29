@@ -1745,6 +1745,7 @@ fn wled_device_info_serializable() {
         is_wifi: true,
         effect_count: 118,
         palette_count: 71,
+        outputs: None,
     };
 
     let json = serde_json::to_string(&info).expect("should serialize");
@@ -2030,5 +2031,6 @@ fn test_wled_info(led_count: u16, rgbw: bool, fps: u8, is_wifi: bool) -> WledDev
         is_wifi,
         effect_count: 118,
         palette_count: 71,
+        outputs: None,
     }
 }

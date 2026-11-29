@@ -47,7 +47,10 @@ use hypercolor_pixel_protocols::e131::{
 
 // ── Re-exports: preserve `backend::Foo` public paths ────────────────────
 
-pub use cache::{WledDeviceInfo, WledSegmentInfo, parse_wled_info, parse_wled_segments};
+pub use cache::{
+    WledDeviceInfo, WledLedOutput, WledOutputRun, WledSegmentInfo, parse_wled_info,
+    parse_wled_led_outputs, parse_wled_segments,
+};
 pub use protocol::{
     WledColorFormat, WledDevice, WledLiveReceiverConfig, WledProtocol,
     parse_wled_live_receiver_config, wled_receiver_config_mismatches,
@@ -381,6 +384,7 @@ impl DeviceBackend for WledBackend {
             is_wifi: true,
             effect_count: 0,
             palette_count: 0,
+            outputs: None,
         };
         let api_port = discovered
             .metadata

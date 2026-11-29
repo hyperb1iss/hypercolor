@@ -8,6 +8,8 @@
 pub mod backend;
 #[cfg(test)]
 mod bounds_tests;
+#[cfg(test)]
+mod describe_tests;
 mod scanner;
 
 use std::collections::{BTreeMap, HashSet};
@@ -25,7 +27,9 @@ use hypercolor_driver_api::{
     DriverRuntimeCacheProvider, DriverTrackedDevice, OutputBinding, TrackedDeviceCtx,
     ValidatedControlChanges,
 };
-use hypercolor_driver_support::http::{BoundedHttpClient, BoundedResponse, ReadBudget};
+use hypercolor_driver_support::http::{
+    BoundedHttpClient, BoundedResponse, HttpError, ReadBudget, StatusCode,
+};
 use hypercolor_driver_support::network::{tracked_fingerprints_by_ip, validate_ip};
 use hypercolor_driver_support::{MdnsScope, control_apply, control_surface};
 use hypercolor_types::config::DriverConfigEntry;
@@ -38,10 +42,11 @@ use hypercolor_types::controls::{
 use hypercolor_types::device::{DeviceClassHint, DriverPresentation, DriverTransportKind};
 use hypercolor_types::identity::BackendId;
 use serde::{Deserialize, Serialize};
+use tracing::debug;
 
 pub use backend::{
-    WledBackend, WledColorFormat, WledDevice, WledDeviceInfo, WledLiveReceiverConfig, WledProtocol,
-    WledSegmentInfo,
+    WledBackend, WledColorFormat, WledDevice, WledDeviceInfo, WledLedOutput,
+    WledLiveReceiverConfig, WledOutputRun, WledProtocol, WledSegmentInfo,
 };
 pub use hypercolor_pixel_protocols::ddp::{DdpPacket, DdpSequence, build_ddp_frame};
 pub use hypercolor_pixel_protocols::e131::{
@@ -75,6 +80,9 @@ const DEDUP_THRESHOLD_DESCRIPTION: &str = "UDP frame suppression tolerance. Keep
 /// largest stock build, with room for forks that enlarge the buffer.
 const WLED_JSON_REPLY_BYTES: usize = 128 * 1024;
 const WLED_INFO_TIMEOUT: Duration = Duration::from_secs(5);
+/// The least time `/json/cfg` gets after `/json/info`, so a slow info reply
+/// still leaves the config a real chance inside the probe round.
+const WLED_CFG_MIN_TIMEOUT: Duration = Duration::from_millis(500);
 
 static WLED_INFO_HTTP_CLIENT: LazyLock<Result<BoundedHttpClient, String>> =
     LazyLock::new(|| BoundedHttpClient::new().map_err(|error| error.to_string()));
@@ -101,10 +109,92 @@ async fn fetch_json(
         .with_context(|| format!("Failed to parse JSON from {url}"))
 }
 
-async fn fetch_wled_info(ip: IpAddr) -> Result<backend::WledDeviceInfo> {
-    let url = format!("http://{ip}/json/info");
-    let json = fetch_json(wled_info_http_client()?, &url, WLED_INFO_TIMEOUT).await?;
-    backend::parse_wled_info(&json)
+/// What one probe learned about a controller.
+#[derive(Debug)]
+struct WledDescription {
+    info: backend::WledDeviceInfo,
+    /// The controller answered `/json/info` but its output list could not
+    /// be read this time: a timeout, a dropped connection, a server error,
+    /// or a reply that is not a config. The scan then renews the
+    /// controller's presence and keeps the description it verified before,
+    /// instead of guessing at its outputs and re-splitting a controller
+    /// whose strips are already placed.
+    outputs_unread: bool,
+}
+
+/// Describe a controller from `/json/info`, with its physical LED outputs
+/// from `/json/cfg`.
+///
+/// Both reads share one probe's time budget. A controller that refuses the
+/// config (a client error, or 501 from firmware without the endpoint) is
+/// described as one strip.
+async fn fetch_wled_info(ip: IpAddr) -> Result<WledDescription> {
+    describe_controller(
+        wled_info_http_client()?,
+        &format!("http://{ip}"),
+        WLED_INFO_TIMEOUT,
+    )
+    .await
+}
+
+async fn describe_controller(
+    client: &BoundedHttpClient,
+    origin: &str,
+    budget: Duration,
+) -> Result<WledDescription> {
+    let deadline = tokio::time::Instant::now() + budget;
+    let info_url = format!("{origin}/json/info");
+    let json = fetch_json(client, &info_url, budget).await?;
+    let mut info = backend::parse_wled_info(&json)?;
+
+    let cfg_url = format!("{origin}/json/cfg");
+    let cfg_timeout = deadline
+        .saturating_duration_since(tokio::time::Instant::now())
+        .max(WLED_CFG_MIN_TIMEOUT);
+    let outputs_unread = match fetch_json(client, &cfg_url, cfg_timeout).await {
+        Ok(cfg) => {
+            info.outputs = backend::parse_wled_led_outputs(&cfg);
+            false
+        }
+        Err(error) if config_refused(&error) => {
+            debug!(
+                origin,
+                error = %format!("{error:#}"),
+                "WLED controller does not serve its LED outputs; describing it as one strip"
+            );
+            false
+        }
+        Err(error) => {
+            debug!(
+                origin,
+                error = %format!("{error:#}"),
+                "WLED LED outputs unreadable this scan; keeping the controller's last description"
+            );
+            true
+        }
+    };
+    Ok(WledDescription {
+        info,
+        outputs_unread,
+    })
+}
+
+/// Whether a failed `/json/cfg` read is the controller's standing answer: a
+/// client error, or 501 from firmware that has no config endpoint.
+fn config_refused(error: &anyhow::Error) -> bool {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<HttpError>())
+        .is_some_and(|http| match http {
+            HttpError::Status(status) => {
+                status.is_client_error() || *status == StatusCode::NOT_IMPLEMENTED
+            }
+            HttpError::ClientBuild(_)
+            | HttpError::Transport(_)
+            | HttpError::DeadlineExceeded
+            | HttpError::BodyTooLarge { .. }
+            | HttpError::Json(_) => false,
+        })
 }
 
 /// Default protocol for WLED realtime streaming.
