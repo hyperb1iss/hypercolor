@@ -62,18 +62,6 @@ pub(super) struct OrderedZoneRoute {
     pub(super) route: PlannedZoneRoute,
 }
 
-#[derive(Debug, Default)]
-pub(super) struct LayoutOutputCoverage {
-    covers_whole_device: bool,
-    pub(super) zone_names: HashSet<String>,
-}
-
-impl LayoutOutputCoverage {
-    pub(super) const fn covers_whole_device(&self) -> bool {
-        self.covers_whole_device
-    }
-}
-
 impl BackendManager {
     pub(super) fn invalidate_routing_plan(&mut self) {
         self.routing_mapping_generation = self.routing_mapping_generation.saturating_add(1);
@@ -147,7 +135,6 @@ impl BackendManager {
     #[doc(hidden)]
     #[must_use]
     pub fn unassigned_output_zones(&self, layout: &SpatialLayout) -> Vec<Output> {
-        let coverage = layout_output_coverage(layout);
         let mut layout_ids = self.device_map.keys().cloned().collect::<Vec<_>>();
         layout_ids.sort_unstable();
 
@@ -156,26 +143,38 @@ impl BackendManager {
             let Some(mapping) = self.device_map.get(layout_device_id.as_str()) else {
                 continue;
             };
-            let coverage = coverage.get(layout_device_id.as_str());
+            let placed = layout
+                .zones
+                .iter()
+                .filter(|zone| zone.device_id == layout_device_id && is_led_sampled_zone(zone))
+                .collect::<Vec<_>>();
 
             if !mapping.zone_segments.is_empty() {
-                if coverage.is_some_and(LayoutOutputCoverage::covers_whole_device) {
+                // Coverage is the LEDs the placed outputs actually drive,
+                // resolved the way routing resolves them, so a segment is
+                // never filled underneath an output that writes into it.
+                let Some(driven) = routed_ranges(&placed, mapping) else {
                     continue;
-                }
-
-                let assigned_zone_names = coverage.map(|coverage| &coverage.zone_names);
+                };
                 let mut segment_names = mapping.zone_segments.keys().cloned().collect::<Vec<_>>();
                 segment_names.sort_unstable();
                 for zone_name in segment_names {
-                    if assigned_zone_names
-                        .is_some_and(|names| zone_name_covered_by_layout(names, &zone_name))
-                    {
-                        continue;
-                    }
                     let Some(segment) = mapping.zone_segments.get(&zone_name).copied() else {
                         continue;
                     };
                     if segment.length == 0 {
+                        continue;
+                    }
+                    // A logical device owns only its own slice; a segment
+                    // outside it belongs to a sibling and would otherwise
+                    // route back onto this slice.
+                    if mapping
+                        .segment
+                        .is_some_and(|owned| !ranges_overlap(owned, segment))
+                    {
+                        continue;
+                    }
+                    if driven.iter().any(|range| ranges_overlap(*range, segment)) {
                         continue;
                     }
                     zones.push(unassigned_output_zone(
@@ -187,7 +186,7 @@ impl BackendManager {
                 continue;
             }
 
-            if coverage.is_some() {
+            if !placed.is_empty() {
                 continue;
             }
 
@@ -421,30 +420,21 @@ impl BackendManager {
     }
 }
 
-pub(super) fn layout_output_coverage(
-    layout: &SpatialLayout,
-) -> HashMap<&str, LayoutOutputCoverage> {
-    let mut coverage = HashMap::new();
-    for zone in layout.zones.iter().filter(|zone| is_led_sampled_zone(zone)) {
-        let entry = coverage
-            .entry(zone.device_id.as_str())
-            .or_insert_with(LayoutOutputCoverage::default);
-        if let Some(zone_name) = zone.zone_name.as_ref() {
-            entry.zone_names.insert(zone_name.clone());
-        } else {
-            entry.covers_whole_device = true;
-        }
-    }
-    coverage
+/// The LED ranges `placed` outputs drive on one device, resolved as routing
+/// resolves them. `None` when one of them drives the whole device.
+fn routed_ranges(placed: &[&Output], mapping: &DeviceMapping) -> Option<Vec<SegmentRange>> {
+    placed
+        .iter()
+        .map(|zone| {
+            let base = mapped_segment_for_zone_name(&zone.id, zone.zone_name.as_deref(), mapping);
+            let sampled = usize::try_from(zone.topology.led_count()).unwrap_or(usize::MAX);
+            attachment_segment_for_zone(&zone.id, base, zone.attachment.as_ref(), sampled)
+        })
+        .collect()
 }
 
-pub(super) fn zone_name_covered_by_layout(
-    assigned_zone_names: &HashSet<String>,
-    zone_name: &str,
-) -> bool {
-    assigned_zone_names
-        .iter()
-        .any(|assigned| channel_name_matches_slot_alias(Some(assigned.as_str()), Some(zone_name)))
+const fn ranges_overlap(left: SegmentRange, right: SegmentRange) -> bool {
+    left.start < right.end() && right.start < left.end()
 }
 
 pub(super) fn unassigned_output_zone(
