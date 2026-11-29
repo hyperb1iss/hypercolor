@@ -20,7 +20,7 @@ Both RGB and RGBW strip configurations are detected automatically from the devic
 
 ### Automatic via mDNS
 
-Hypercolor browses for `_wled._tcp.local.` services using a 5-second scan window. Each candidate is enriched via `GET http://<ip>/json/info`, which provides the display name, LED count, reported max FPS, firmware version, and RGBW flag. Devices that respond to HTTP enrichment connect automatically; devices found only via mDNS where HTTP enrichment fails are held in a deferred state until the next scan.
+Hypercolor browses for `_wled._tcp.local.` services using a 5-second scan window. Each candidate is enriched via `GET http://<ip>/json/info`, which provides the display name, LED count, reported max FPS, firmware version, and RGBW flag, and `GET http://<ip>/json/cfg`, which lists the controller's physical LED outputs. Devices that respond to HTTP enrichment connect automatically; devices found only via mDNS where HTTP enrichment fails are held in a deferred state until the next scan.
 
 Fingerprinting uses the MAC address from `/json/info` (`net:wled:<mac>`) so a DHCP lease change does not break the device identity. When the device reports no MAC, the hostname is used as the key instead.
 
@@ -49,6 +49,16 @@ In the web UI open **Settings → Discovery → WLED** and add entries to the **
 ### Device identity across IP changes
 
 Hypercolor fingerprints each WLED device on its MAC address extracted from `/json/info`. A DHCP lease change or static-IP reassignment does not break pairing as long as the MAC stays constant.
+
+## Multi-output controllers
+
+A controller that drives several strips from separate data pins, such as a Gledopto, a QuinLED Dig-Quad, or any ESP32 board with more than one LED output, appears with one segment per output. Segments are named `Output 1`, `Output 2`, and so on, numbered the way WLED's **Config → LED Preferences** lists the outputs. Each one can be placed, moved, and assigned to a zone on its own, so two strips on either side of a fireplace become two strips on the canvas.
+
+Hypercolor splits a controller only when its outputs cover the realtime stream exactly: from LED 0 to the reported LED count, with no gaps and no overlaps. A single-output controller, or one whose outputs leave a gap, appears as one `Main` segment covering every LED.
+
+Hypercolor streams the whole strip starting at LED 0, so every output receives its pixels only when WLED's realtime LED offset is 0 and **Use main segment only** is turned off in **Config → Sync Interfaces**.
+
+After upgrading, a controller that was placed as one `Main` strip reports its outputs on the first discovery scan. Zones in a scene with its own zones keep the saved `Main` output, and it keeps driving every LED; to place the strips separately, add the outputs and remove `Main`. The device layout drops the old `Main`, so a zone that follows the device layout shows the outputs unplaced until you place them. If a later config read fails, times out, or returns something unreadable, the controller keeps the outputs it reported before. A controller that starts refusing its config (a client error, or 501 from firmware without the endpoint) goes back to one `Main` strip.
 
 ## Streaming protocols
 

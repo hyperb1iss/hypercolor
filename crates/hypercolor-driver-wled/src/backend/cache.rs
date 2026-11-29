@@ -1,7 +1,8 @@
 //! Device identity and metadata cache for WLED backends.
 //!
-//! Holds the types parsed from `/json/info` and `/json/state`, the
-//! state used to construct frames and negotiate output behavior.
+//! Holds the types parsed from `/json/info`, `/json/state`, and the LED
+//! outputs in `/json/cfg`, the state used to construct frames, describe the
+//! controller's segments, and negotiate output behavior.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -44,9 +45,77 @@ pub struct WledDeviceInfo {
     pub effect_count: u8,
     /// Number of palettes.
     pub palette_count: u16,
+    /// Physical LED outputs from `/json/cfg`, in WLED's own order. `None`
+    /// when this read produced no usable output list.
+    #[serde(default)]
+    pub outputs: Option<Vec<WledLedOutput>>,
+}
+
+/// One physical LED output (a data pin and its strip) from WLED's
+/// `/json/cfg` `hw.led.ins`, as a range of the realtime pixel stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WledLedOutput {
+    /// First stream index the output drives.
+    pub start: u16,
+    /// Number of LEDs on the output.
+    pub len: u16,
+}
+
+/// One physical output as a run of the realtime stream: its 1-based number
+/// in WLED's output list and its LED count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WledOutputRun {
+    /// The output's number as WLED's LED settings page shows it.
+    pub number: usize,
+    /// LEDs on the output.
+    pub led_count: u16,
 }
 
 impl WledDeviceInfo {
+    /// The physical outputs as consecutive runs of the realtime stream,
+    /// ordered by where they start.
+    ///
+    /// `None` unless two or more outputs tile the stream from LED 0 to the
+    /// reported LED count with no gap and no overlap. A single output, or a
+    /// layout Hypercolor cannot map exactly, streams as one strip.
+    #[must_use]
+    pub fn output_runs(&self) -> Option<Vec<WledOutputRun>> {
+        let mut outputs: Vec<(usize, WledLedOutput)> = self
+            .outputs
+            .as_deref()?
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, output)| output.len > 0)
+            .map(|(index, output)| (index + 1, output))
+            .collect();
+        if outputs.len() < 2 {
+            return None;
+        }
+        outputs.sort_by_key(|(_, output)| output.start);
+
+        let mut next_start = 0_u32;
+        for (_, output) in &outputs {
+            if u32::from(output.start) != next_start {
+                return None;
+            }
+            next_start += u32::from(output.len);
+        }
+        if next_start != u32::from(self.led_count) {
+            return None;
+        }
+
+        Some(
+            outputs
+                .into_iter()
+                .map(|(number, output)| WledOutputRun {
+                    number,
+                    led_count: output.len,
+                })
+                .collect(),
+        )
+    }
+
     /// Negotiate a practical streaming FPS from WLED's reported capabilities.
     #[must_use]
     pub fn negotiated_target_fps(&self) -> u32 {
@@ -136,7 +205,26 @@ pub fn parse_wled_info(json: &serde_json::Value) -> Result<WledDeviceInfo> {
             .is_some_and(|bssid| !bssid.trim().is_empty()),
         effect_count: json["fxcount"].as_u64().unwrap_or(0) as u8,
         palette_count: json["palcount"].as_u64().unwrap_or(0) as u16,
+        outputs: None,
     })
+}
+
+/// Parse the physical LED outputs from a WLED `/json/cfg` response.
+///
+/// `None` when the config has no `hw.led.ins` list or any entry lacks a
+/// usable `start` and `len`: skipping one would shift the number of every
+/// output after it.
+#[must_use]
+pub fn parse_wled_led_outputs(json: &serde_json::Value) -> Option<Vec<WledLedOutput>> {
+    json["hw"]["led"]["ins"]
+        .as_array()?
+        .iter()
+        .map(|output| {
+            let start = u16::try_from(output["start"].as_u64()?).ok()?;
+            let len = u16::try_from(output["len"].as_u64()?).ok()?;
+            Some(WledLedOutput { start, len })
+        })
+        .collect()
 }
 
 /// Parse segments from the WLED `/json/state` response.

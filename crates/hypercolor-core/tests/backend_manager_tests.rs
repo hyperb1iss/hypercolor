@@ -3354,6 +3354,163 @@ fn unassigned_output_zones_reports_missing_segments_for_partially_assigned_devic
     assert_eq!(unassigned[0].topology.led_count(), 3);
 }
 
+#[tokio::test]
+async fn an_output_naming_a_segment_the_device_stopped_reporting_drives_and_covers_it_whole() {
+    // A controller saved as one "Main" strip that now reports two physical
+    // outputs: the saved output still lights every LED, and neither output
+    // reads as unassigned underneath it.
+    let device_id = DeviceId::new();
+    let writes = Arc::new(Mutex::new(Vec::<Vec<[u8; 3]>>::new()));
+    let write_count = Arc::new(AtomicUsize::new(0));
+    let backend = SlowRecordingBackend::new(
+        device_id,
+        Duration::from_millis(10),
+        writes.clone(),
+        write_count,
+    );
+
+    let mut manager = BackendManager::new();
+    manager.register_backend(Arc::new(backend));
+    manager.map_device("wled:gledopto", "slow", device_id);
+    assert!(manager.set_device_zone_segments(
+        "wled:gledopto",
+        &make_multi_zone_device_info(device_id, 2, 4)
+    ));
+
+    let mut main = make_zone("auto-wled-gledopto-main", "wled:gledopto", 6);
+    main.zone_name = Some("Main".to_owned());
+    let layout = make_layout(vec![main]);
+
+    assert!(
+        manager.unassigned_output_zones(&layout).is_empty(),
+        "the saved whole-device output covers both reported segments"
+    );
+
+    // Full-scale channels pass the output transfer unchanged.
+    let colors = vec![
+        [255, 0, 0],
+        [0, 255, 0],
+        [0, 0, 255],
+        [255, 255, 0],
+        [0, 255, 255],
+        [255, 0, 255],
+    ];
+    let stats = manager.write_frame(
+        &[ZoneColors {
+            zone_id: "auto-wled-gledopto-main".into(),
+            colors: colors.clone(),
+        }],
+        &layout,
+    );
+    assert_eq!(stats.devices_written, 1);
+    assert_eq!(stats.total_leds, 6);
+    assert!(stats.errors.is_empty());
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let writes = writes.lock().await;
+    let frame = writes.first().expect("one frame should be written");
+    assert_eq!(frame.as_slice(), colors.as_slice());
+}
+
+#[test]
+fn an_attachment_output_on_a_vanished_slot_covers_only_its_own_range() {
+    // A component on a slot the device no longer reports still drives its
+    // own LED range: the segment under it is covered, and only the segment
+    // it never touches reads as unassigned.
+    let device_id = DeviceId::new();
+    let mut manager = BackendManager::new();
+    manager.map_device("wled:gledopto", "usb", device_id);
+    assert!(manager.set_device_zone_segments(
+        "wled:gledopto",
+        &make_multi_zone_device_info(device_id, 2, 4)
+    ));
+
+    let mut strip = make_zone("attachment-wled-gledopto-main-0-0", "wled:gledopto", 2);
+    strip.zone_name = Some("main".to_owned());
+    strip.attachment = Some(OutputComponent {
+        template_id: "custom-strip-2".to_owned(),
+        slot_id: "main".to_owned(),
+        instance: 0,
+        led_start: Some(0),
+        led_count: Some(2),
+        led_mapping: None,
+    });
+    let layout = make_layout(vec![strip]);
+
+    let unassigned = manager.unassigned_output_zones(&layout);
+    let mut names = unassigned
+        .iter()
+        .filter_map(|zone| zone.zone_name.as_deref())
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    assert_eq!(names, vec!["Right Keys"]);
+}
+
+#[test]
+fn an_output_that_drives_no_leds_covers_no_segment() {
+    // A component bound with zero LEDs routes to an empty range; it writes
+    // nothing, so the segment it sits in still reads as unassigned.
+    let device_id = DeviceId::new();
+    let mut manager = BackendManager::new();
+    manager.map_device("usb:dygma-defy", "usb", device_id);
+    assert!(manager.set_device_zone_segments(
+        "usb:dygma-defy",
+        &make_multi_zone_device_info(device_id, 2, 4)
+    ));
+
+    let mut empty = make_zone("attachment-empty", "usb:dygma-defy", 0);
+    empty.zone_name = Some("Right Keys".to_owned());
+    empty.attachment = Some(OutputComponent {
+        template_id: "custom-strip-0".to_owned(),
+        slot_id: "right-keys".to_owned(),
+        instance: 0,
+        led_start: Some(3),
+        led_count: Some(0),
+        led_mapping: None,
+    });
+    let unassigned = manager.unassigned_output_zones(&make_layout(vec![empty]));
+    let mut names = unassigned
+        .iter()
+        .filter_map(|zone| zone.zone_name.as_deref())
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    assert_eq!(names, vec!["Left Keys", "Right Keys"]);
+}
+
+#[test]
+fn a_logical_device_reports_only_its_own_segments_unassigned() {
+    // Two logical devices split one controller; this one owns LEDs [0, 2).
+    // The sibling's segment must not be filled through this mapping, which
+    // would route it back onto the owned slice.
+    let device_id = DeviceId::new();
+    let mut manager = BackendManager::new();
+    manager.map_device_with_segment(
+        "logical:left",
+        "usb",
+        device_id,
+        Some(SegmentRange::new(0, 2)),
+    );
+    assert!(manager.set_device_zone_segments(
+        "logical:left",
+        &make_multi_zone_device_info(device_id, 2, 4)
+    ));
+
+    let unplaced = manager.unassigned_output_zones(&make_layout(Vec::new()));
+    let names = unplaced
+        .iter()
+        .filter_map(|zone| zone.zone_name.as_deref())
+        .collect::<Vec<_>>();
+    assert_eq!(names, vec!["Left Keys"]);
+
+    let mut left = make_zone("left", "logical:left", 2);
+    left.zone_name = Some("Left Keys".to_owned());
+    assert!(
+        manager
+            .unassigned_output_zones(&make_layout(vec![left]))
+            .is_empty()
+    );
+}
+
 #[test]
 fn unassigned_output_zones_treats_slot_ids_as_zone_aliases() {
     let device_id = DeviceId::new();

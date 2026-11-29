@@ -169,6 +169,31 @@ impl WledScanner {
         )
     }
 
+    /// What a controller that answered its probe amounts to.
+    ///
+    /// One whose LED outputs could not be read this time only renews its
+    /// presence, so the host keeps the description it verified before and a
+    /// passing failure never re-splits a controller whose strips are placed.
+    /// The fingerprint comes from the MAC it just reported, so this holds
+    /// at a new address too.
+    fn observe(
+        hostname: &str,
+        ip: IpAddr,
+        description: &crate::WledDescription,
+    ) -> DiscoveryObservation {
+        if description.outputs_unread {
+            return DiscoveryObservation::Present(wled_fingerprint(
+                hostname,
+                &description.info.mac,
+            ));
+        }
+        DiscoveryObservation::Device(Self::build_discovered(
+            hostname,
+            ip,
+            Some(&description.info),
+        ))
+    }
+
     /// Build a `DiscoveredDevice` from mDNS service info.
     fn build_discovered(
         hostname: &str,
@@ -192,9 +217,7 @@ impl WledScanner {
             DeviceColorFormat::Rgb
         };
 
-        let fingerprint_key = if mac.is_empty() { hostname } else { &mac };
-        let fingerprint =
-            DeviceFingerprint::mint(FingerprintNamespace::Net, "wled", fingerprint_key);
+        let fingerprint = wled_fingerprint(hostname, &mac);
         let device_id = fingerprint.stable_device_id();
 
         let device_info = DeviceInfo {
@@ -205,13 +228,7 @@ impl WledScanner {
             model: None,
             connection_type: ConnectionType::Network,
             origin: DeviceOrigin::native("wled", "wled", ConnectionType::Network),
-            segments: vec![SegmentInfo {
-                name: "Main".to_owned(),
-                led_count: u32::from(led_count),
-                topology: DeviceTopologyHint::Strip,
-                color_format,
-                layout_hint: None,
-            }],
+            segments: wled_segments(wled_info, led_count, color_format),
             firmware_version,
             capabilities: DeviceCapabilities {
                 led_count: u32::from(led_count),
@@ -390,13 +407,9 @@ impl WledScanner {
                 None => None,
             };
 
-            if let Some(info) = wled_info.as_ref() {
+            if let Some(description) = wled_info {
                 let host_label = target.hostname.clone().unwrap_or_else(|| ip.to_string());
-                observations.push(DiscoveryObservation::Device(Self::build_discovered(
-                    &host_label,
-                    ip,
-                    Some(info),
-                )));
+                observations.push(Self::observe(&host_label, ip, &description));
                 continue;
             }
 
@@ -408,10 +421,42 @@ impl WledScanner {
     }
 }
 
+/// A controller's identity: its MAC, or its hostname when it reports none.
+fn wled_fingerprint(hostname: &str, mac: &str) -> DeviceFingerprint {
+    let key = if mac.is_empty() { hostname } else { mac };
+    DeviceFingerprint::mint(FingerprintNamespace::Net, "wled", key)
+}
+
+/// The segments a controller presents: one per physical LED output when its
+/// outputs tile the stream exactly, otherwise one `Main` strip.
+///
+/// Outputs are named by their number in WLED's LED settings, so a strip
+/// keeps its segment when another output is re-pinned or resized.
+fn wled_segments(
+    wled_info: Option<&super::backend::WledDeviceInfo>,
+    led_count: u16,
+    color_format: DeviceColorFormat,
+) -> Vec<SegmentInfo> {
+    let strip = |name: String, led_count: u16| SegmentInfo {
+        name,
+        led_count: u32::from(led_count),
+        topology: DeviceTopologyHint::Strip,
+        color_format,
+        layout_hint: None,
+    };
+    match wled_info.and_then(super::backend::WledDeviceInfo::output_runs) {
+        Some(runs) => runs
+            .into_iter()
+            .map(|run| strip(format!("Output {}", run.number), run.led_count))
+            .collect(),
+        None => vec![strip("Main".to_owned(), led_count)],
+    }
+}
+
 /// Whether a failed probe came from a live controller: a server error, or a
 /// reply it could not make sense of. Silence is not that, and neither is a 4xx
 /// from whatever host now holds the address.
-fn controller_answered(error: &anyhow::Error) -> bool {
+pub(crate) fn controller_answered(error: &anyhow::Error) -> bool {
     error
         .chain()
         .find_map(|cause| cause.downcast_ref::<HttpError>())
@@ -428,7 +473,7 @@ fn controller_answered(error: &anyhow::Error) -> bool {
 /// the scan to weigh against what mDNS says.
 async fn enrich_candidate(
     ip: IpAddr,
-) -> Result<Probed<(IpAddr, Result<super::backend::WledDeviceInfo>)>, Infallible> {
+) -> Result<Probed<(IpAddr, Result<crate::WledDescription>)>, Infallible> {
     Ok(Probed::Described((ip, super::fetch_wled_info(ip).await)))
 }
 
@@ -550,5 +595,93 @@ mod tests {
         let addr = closed.local_addr().expect("address");
         drop(closed);
         assert!(!controller_answered(&http_probe(addr).await));
+    }
+
+    fn described(outputs: &[(u16, u16)], led_count: u16) -> Vec<(String, u32)> {
+        let mut info = crate::backend::parse_wled_info(&serde_json::json!({
+            "ver": "0.15.1",
+            "mac": "0070077d22f0",
+            "name": "WLED-Gledopto",
+            "leds": { "count": led_count },
+        }))
+        .expect("info parses");
+        info.outputs = Some(
+            outputs
+                .iter()
+                .map(|&(start, len)| crate::backend::WledLedOutput { start, len })
+                .collect(),
+        );
+        WledScanner::build_discovered("wled-gledopto.local", IP, Some(&info))
+            .info
+            .segments
+            .into_iter()
+            .map(|segment| (segment.name, segment.led_count))
+            .collect()
+    }
+
+    #[test]
+    fn each_physical_output_is_its_own_segment() {
+        assert_eq!(
+            described(&[(0, 88), (88, 26), (114, 63), (177, 30)], 207),
+            vec![
+                ("Output 1".to_owned(), 88),
+                ("Output 2".to_owned(), 26),
+                ("Output 3".to_owned(), 63),
+                ("Output 4".to_owned(), 30),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_controller_without_a_usable_output_list_is_one_main_strip() {
+        let main = vec![("Main".to_owned(), 207)];
+        assert_eq!(described(&[], 207), main, "no config");
+        assert_eq!(described(&[(0, 207)], 207), main, "one output");
+        assert_eq!(described(&[(0, 100), (120, 87)], 207), main, "a gap");
+    }
+
+    fn description(outputs_unread: bool) -> crate::WledDescription {
+        let mut info = crate::backend::parse_wled_info(&serde_json::json!({
+            "ver": "0.15.1",
+            "mac": "0070077d22f0",
+            "name": "WLED-Gledopto",
+            "leds": { "count": 207 },
+        }))
+        .expect("info parses");
+        info.outputs = Some(vec![
+            crate::backend::WledLedOutput { start: 0, len: 88 },
+            crate::backend::WledLedOutput {
+                start: 88,
+                len: 119,
+            },
+        ]);
+        crate::WledDescription {
+            info,
+            outputs_unread,
+        }
+    }
+
+    #[test]
+    fn a_controller_whose_outputs_were_read_is_described() {
+        let DiscoveryObservation::Device(device) =
+            WledScanner::observe("wled-gledopto.local", IP, &description(false))
+        else {
+            panic!("a fully read controller is described");
+        };
+        assert_eq!(device.info.segments.len(), 2);
+    }
+
+    #[test]
+    fn a_controller_whose_outputs_went_unread_only_renews_its_presence() {
+        let DiscoveryObservation::Present(fingerprint) =
+            WledScanner::observe("wled-gledopto.local", IP, &description(true))
+        else {
+            panic!("an unread output list must not replace the verified description");
+        };
+        assert_eq!(
+            fingerprint,
+            DeviceFingerprint::mint(FingerprintNamespace::Net, "wled", "0070077d22f0"),
+            "the MAC it reported names it, whatever address it answered at"
+        );
     }
 }
