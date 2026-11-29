@@ -119,6 +119,30 @@ pub(super) fn append_auto_layout_zones_for_device(
     eligible_segments.len()
 }
 
+/// Whether two segment names or slot ids name one channel: they match by
+/// the alias rules a segment name and a slot id share, and agree on every
+/// non-ASCII letter and digit, which those rules drop. Without the second
+/// check two lights a user named `居間` and `寝室`, or `Fan ①` and `Fan ②`,
+/// would read as one segment.
+pub(crate) fn names_one_channel(left: Option<&str>, right: Option<&str>) -> bool {
+    fn residue(name: Option<&str>) -> impl Iterator<Item = char> + '_ {
+        name.unwrap_or_default()
+            .chars()
+            .filter(|ch| !ch.is_ascii() && ch.is_alphanumeric())
+    }
+    channel_name_matches_slot_alias(left, right) && residue(left).eq(residue(right))
+}
+
+/// Whether an output drives its whole segment: it carries no attachment,
+/// or one whose LED span is unknown, which routing reads as the whole
+/// segment.
+pub(crate) fn takes_whole_slot(output: &Output) -> bool {
+    output
+        .attachment
+        .as_ref()
+        .is_none_or(|attachment| attachment.led_start.is_none() || attachment.led_count.is_none())
+}
+
 /// The canvas box a slot's components share when the device has no light
 /// output on that slot to take it from.
 const UNPLACED_SLOT_EXTENT: NormalizedPosition = NormalizedPosition { x: 0.26, y: 0.18 };
@@ -152,8 +176,8 @@ pub(super) fn append_attachment_outputs_for_device(
         members.sort_by_key(|component| (component.led_start, component.instance));
         let whole = layout.zones.iter().position(|output| {
             output.device_id == layout_device_id
-                && output.attachment.is_none()
-                && channel_name_matches_slot_alias(output.zone_name.as_deref(), Some(slot_id))
+                && takes_whole_slot(output)
+                && names_one_channel(output.zone_name.as_deref(), Some(slot_id))
         });
         let (center, extent) = if let Some(index) = whole {
             let output = layout.zones.remove(index);
@@ -653,8 +677,8 @@ mod tests {
 
     use super::{
         adopt_primary_zone_outputs, append_attachment_outputs_for_device,
-        append_auto_layout_zones_for_device, append_screen_outputs_for_device,
-        reconcile_auto_layout_zones_for_device,
+        append_auto_layout_zones_for_device, append_screen_outputs_for_device, names_one_channel,
+        reconcile_auto_layout_zones_for_device, takes_whole_slot,
     };
     use hypercolor_types::attachment::{
         ComponentCanvasSize, ComponentCategory, ComponentSuggestedZone,
@@ -1276,5 +1300,33 @@ mod tests {
             .find(|output| output.id == "attachment-usb_hub-atx_strimer-512-0")
             .expect("a slot without an output still gets its component");
         assert_eq!(strimer.zone_name.as_deref(), Some("atx-strimer"));
+    }
+
+    #[test]
+    fn channel_names_alias_only_when_they_agree_beyond_ascii() {
+        assert!(names_one_channel(Some("Channel 2"), Some("channel-2")));
+        assert!(names_one_channel(Some("Channel 02"), Some("channel-2")));
+        assert!(!names_one_channel(Some("Channel 1"), Some("channel-10")));
+        assert!(!names_one_channel(Some("居間"), Some("寝室")));
+        assert!(!names_one_channel(Some("Fan ①"), Some("Fan ②")));
+        assert!(names_one_channel(Some("居間"), Some("居間")));
+        assert!(names_one_channel(None, None));
+        assert!(!names_one_channel(Some("Main"), None));
+    }
+
+    #[test]
+    fn an_attachment_without_a_span_drives_its_whole_segment() {
+        let info = device(vec![segment("Channel 1", 60, DeviceTopologyHint::Strip)]);
+        let mut layout = layout();
+        let _ = append_auto_layout_zones_for_device(&mut layout, "usb:hub", &info);
+        assert!(takes_whole_slot(&layout.zones[0]));
+        let _ =
+            append_attachment_outputs_for_device(&mut layout, "usb:hub", &[fan("channel-1", 0, 0)]);
+        let mut component = layout.zones[0].clone();
+        assert!(!takes_whole_slot(&component));
+        if let Some(attachment) = component.attachment.as_mut() {
+            attachment.led_count = None;
+        }
+        assert!(takes_whole_slot(&component));
     }
 }

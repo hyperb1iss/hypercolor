@@ -11,6 +11,7 @@ use hypercolor_types::spatial::{Output, SamplingMode, SpatialLayout};
 
 use crate::domain::DomainError;
 use crate::domain::commit::SceneCommit;
+use crate::domain::layout::{names_one_channel, takes_whole_slot};
 use crate::domain::scene::SceneMutation;
 use crate::scene_transactions::LayoutUpdateGuard;
 
@@ -883,9 +884,30 @@ impl LayoutContext {
 /// arrived or moved has its placement copied onto the copy the layout
 /// holds, or is put at its index in the zone, lowest first, when the
 /// layout holds none.
+///
+/// An attachment component that arrives takes over its LEDs from a light
+/// the layout drives its whole segment through, so that light leaves the
+/// rig: a zone rebuilt from the layout would otherwise drive the channel
+/// twice.
 fn apply_member_edit(layout: &mut SpatialLayout, left: &[String], placed: &[(usize, Output)]) {
+    let component_slots: Vec<(&str, &str)> = placed
+        .iter()
+        .map(|(_, output)| output)
+        .filter(|output| !takes_whole_slot(output))
+        .filter_map(|output| {
+            let attachment = output.attachment.as_ref()?;
+            Some((output.device_id.as_str(), attachment.slot_id.as_str()))
+        })
+        .collect();
     layout.zones.retain(|output| {
-        !(left.contains(&output.id) && hypercolor_core::spatial::is_display_zone(output))
+        let left_as_screen =
+            left.contains(&output.id) && hypercolor_core::spatial::is_display_zone(output);
+        let superseded = takes_whole_slot(output)
+            && component_slots.iter().any(|(device_id, slot_id)| {
+                output.device_id == *device_id
+                    && names_one_channel(output.zone_name.as_deref(), Some(slot_id))
+            });
+        !(left_as_screen || superseded)
     });
     let mut placed = placed.iter().collect::<Vec<_>>();
     placed.sort_by_key(|(index, _)| *index);

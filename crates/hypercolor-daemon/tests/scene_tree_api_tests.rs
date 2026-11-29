@@ -4162,6 +4162,20 @@ async fn a_followed_primary_zone_takes_a_bound_channel_as_its_fans_alone() {
             .collect::<Vec<_>>(),
         "the rig's whole channel is never offered beside its fans"
     );
+    // The fans take the channel over in the rig too, so a zone rebuilt
+    // from the active layout never drives it twice.
+    let rig = state.domains.layout.current();
+    assert!(
+        rig.zones.iter().all(|output| output.id != whole),
+        "the rig drops the whole channel its fans replaced"
+    );
+    assert_eq!(
+        rig.zones
+            .iter()
+            .filter(|output| output.device_id == layout_id && output.attachment.is_some())
+            .count(),
+        3
+    );
 }
 
 #[cfg(feature = "persistence-test-hooks")]

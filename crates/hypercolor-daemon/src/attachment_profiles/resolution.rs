@@ -152,18 +152,30 @@ pub(crate) fn active_suggested_zones(
         return Vec::new();
     }
     let Some(resolved) = resolve_profile_bindings(device, &profile, registry) else {
-        // A cached zone is live while an enabled binding of its template
-        // still targets its slot.
+        // A cached zone is live while the binding whose span holds it is
+        // enabled. The template is what failed to resolve, so the span is
+        // measured in the zone's own LED count.
+        let holds = |binding: &ComponentBinding, zone: &ComponentSuggestedZone| {
+            let Some(slot) = profile.slots.iter().find(|slot| slot.id == zone.slot_id) else {
+                return false;
+            };
+            let start = slot.led_start.saturating_add(binding.led_offset);
+            let end = start.saturating_add(binding.instances.saturating_mul(zone.led_count));
+            binding.slot_id == zone.slot_id
+                && binding.template_id == zone.template_id
+                && (start..end).contains(&zone.led_start)
+        };
         return profile
             .suggested_zones
-            .into_iter()
+            .iter()
             .filter(|zone| {
-                profile.bindings.iter().any(|binding| {
-                    binding.enabled
-                        && binding.slot_id == zone.slot_id
-                        && binding.template_id == zone.template_id
-                })
+                profile
+                    .bindings
+                    .iter()
+                    .find(|binding| holds(binding, zone))
+                    .is_some_and(|binding| binding.enabled)
             })
+            .cloned()
             .collect();
     };
     // Zones come out binding by binding, one per instance.
@@ -432,7 +444,7 @@ mod tests {
         .expect("template");
         registry.register(template).expect("candidate template");
         let mut profile = device.default_attachment_profile();
-        for (led_offset, enabled) in [(0, false), (12, true)] {
+        for (led_offset, enabled) in [(0, false), (24, true)] {
             profile.bindings.push(ComponentBinding {
                 slot_id: "main".into(),
                 template_id: "candidate-strip".into(),
@@ -461,7 +473,11 @@ mod tests {
         // still only the enabled ones.
         profile.suggested_zones = all;
         let cached = active_suggested_zones(&device, profile.clone(), &ComponentRegistry::new());
-        assert_eq!(cached.len(), 4, "both bindings name one template");
+        assert_eq!(
+            cached.iter().map(|zone| zone.led_start).collect::<Vec<_>>(),
+            vec![24, 36],
+            "each cached zone follows the binding whose span holds it"
+        );
         profile.bindings[1].enabled = false;
         assert!(active_suggested_zones(&device, profile, &ComponentRegistry::new()).is_empty());
     }

@@ -51,6 +51,7 @@ use crate::scene_transactions::{
     SceneTransactionQueue,
 };
 
+pub(crate) use self::auto_layout::{names_one_channel, takes_whole_slot};
 use self::catalog::{
     LayoutCatalog, LayoutCatalogBindingMigration, LayoutCatalogBindingPublication,
     PersistedLayoutCatalogBindingMigration,

@@ -5,14 +5,15 @@
 //! one per component, each with its own id; a segment the scene drives
 //! whole is one. Segment names and slot ids spell one channel two ways
 //! (`Channel 2`, `channel-2`), so segments match by alias, never by exact
-//! string.
+//! string, as long as the names agree on every character the alias drops
+//! (see [`names_one_channel`](crate::domain::layout::names_one_channel)).
 
 use hypercolor_types::api::scene::{AssignMembersRequest, ZoneMemberId};
-use hypercolor_types::attachment::channel_name_matches_slot_alias;
 use hypercolor_types::scene::Scene;
 use hypercolor_types::spatial::{Output, OutputComponent, SpatialLayout};
 
 use super::{DomainError, DomainErrorDetails, ResourceKind};
+use crate::domain::layout::{names_one_channel, takes_whole_slot};
 
 /// Resolve an assignment against the scene, falling back to the outputs
 /// minted from the connected device.
@@ -119,11 +120,12 @@ pub(super) fn rig_outputs(
     }
     let component_slots: Vec<String> = outputs
         .iter()
+        .filter(|output| !takes_whole_slot(output))
         .filter_map(|output| output.attachment.as_ref())
         .map(|attachment| attachment.slot_id.clone())
         .collect();
     outputs.retain(|output| {
-        output.attachment.is_some()
+        !takes_whole_slot(output)
             || !component_slots
                 .iter()
                 .any(|slot_id| on_segment(output, Some(slot_id.as_str())))
@@ -195,7 +197,7 @@ pub(super) fn ensure_slots_not_held_whole(
             .find(|held| {
                 held.id != output.id
                     && held.device_id == output.device_id
-                    && held.attachment.is_none()
+                    && takes_whole_slot(held)
                     && on_segment(held, Some(attachment.slot_id.as_str()))
             })
         {
@@ -211,10 +213,9 @@ pub(super) fn ensure_slots_not_held_whole(
     Ok(())
 }
 
-/// Whether `output` is on `segment`, by the alias rules a segment name and
-/// a slot id share.
+/// Whether `output` is on `segment` (see [`names_one_channel`]).
 pub(super) fn on_segment(output: &Output, segment: Option<&str>) -> bool {
-    channel_name_matches_slot_alias(output.zone_name.as_deref(), segment)
+    names_one_channel(output.zone_name.as_deref(), segment)
 }
 
 /// Whether two outputs of one device drive any LED in common: one id, or
@@ -225,7 +226,7 @@ pub(super) fn drive_same_leds(held: &Output, minted: &Output) -> bool {
         return true;
     }
     if held.device_id != minted.device_id
-        || !channel_name_matches_slot_alias(held.zone_name.as_deref(), minted.zone_name.as_deref())
+        || !names_one_channel(held.zone_name.as_deref(), minted.zone_name.as_deref())
     {
         return false;
     }
@@ -243,7 +244,7 @@ fn same_output(held: &Output, minted: &Output) -> bool {
         return true;
     }
     if held.device_id != minted.device_id
-        || !channel_name_matches_slot_alias(held.zone_name.as_deref(), minted.zone_name.as_deref())
+        || !names_one_channel(held.zone_name.as_deref(), minted.zone_name.as_deref())
     {
         return false;
     }
@@ -254,6 +255,8 @@ fn same_output(held: &Output, minted: &Output) -> bool {
     }
 }
 
+/// Whether two components of one segment share an LED. A component whose
+/// span is unknown takes the whole segment, so it meets every other.
 fn spans_meet(left: &OutputComponent, right: &OutputComponent) -> bool {
     match (
         left.led_start,
@@ -265,7 +268,7 @@ fn spans_meet(left: &OutputComponent, right: &OutputComponent) -> bool {
             left_start < right_start.saturating_add(right_count)
                 && right_start < left_start.saturating_add(left_count)
         }
-        _ => left.led_start == right.led_start && left.instance == right.instance,
+        _ => true,
     }
 }
 
@@ -293,7 +296,7 @@ fn distinct_segments<'a>(outputs: &[&'a Output]) -> Vec<Option<&'a str>> {
         let segment = output.zone_name.as_deref();
         if !segments
             .iter()
-            .any(|known| channel_name_matches_slot_alias(*known, segment))
+            .any(|known| names_one_channel(*known, segment))
         {
             segments.push(segment);
         }

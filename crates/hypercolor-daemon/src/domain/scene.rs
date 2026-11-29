@@ -3094,6 +3094,15 @@ pub async fn replace_scene(
             "scene id must match the route path",
         ));
     }
+    // Minted first, so no admission is held across the device reads.
+    let default_layout = ctx.layout.current();
+    let minted = mint_member_outputs(
+        ctx,
+        command.scene_id,
+        &default_layout,
+        &command.document.zones,
+    )
+    .await;
     let _effect_admission = ctx
         .effects
         .admit_layer_sources(
@@ -3106,8 +3115,6 @@ pub async fn replace_scene(
         )
         .await?;
 
-    let default_layout = ctx.layout.current();
-    let minted = mint_member_outputs(ctx, &default_layout, &command.document.zones).await;
     let mut mutation = ctx.scene.begin_mutation().await;
     // A document read from the live scene lists each screen's view. A view
     // is not stored content: the screen's layers arrive with the zone that
@@ -3276,26 +3283,48 @@ fn validate_replacement_identities(
     Ok(())
 }
 
-/// The outputs the connected devices would contribute for every member the
-/// active layout does not hold, so a replacement that names an attachment
-/// component the scene has never held still gets the component's binding.
+/// The outputs the connected devices would contribute for every member
+/// neither the scene nor the active layout holds, so a replacement that
+/// names an attachment component the scene has never held still gets the
+/// component's binding. A replacement that only rearranges what the scene
+/// holds mints nothing.
 ///
-/// Minted before the scene mutation opens, as member assignment does.
+/// Minted before the scene mutation opens, as member assignment does. The
+/// scene is read from a snapshot here; a member the mutation then finds
+/// missing arrives bare, as it did before minting existed.
 async fn mint_member_outputs(
     ctx: &SceneLibraryContext,
+    scene_id: SceneId,
     default_layout: &SpatialLayout,
     zones: &[ReplaceZoneRequest],
 ) -> Vec<Output> {
+    let held: HashSet<String> = {
+        let manager = ctx.scene.snapshot().await;
+        manager
+            .get(&scene_id)
+            .map(|scene| {
+                scene
+                    .zones
+                    .iter()
+                    .flat_map(|zone| zone.layout.zones.iter())
+                    .map(|output| output.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
     let mut devices: Vec<&str> = Vec::new();
     for member in zones.iter().flat_map(|zone| zone.members.iter()) {
-        if !default_layout
-            .zones
-            .iter()
-            .any(|output| output.id == member.id.0)
-            && !devices.contains(&member.device_id.as_str())
-        {
+        let known = held.contains(&member.id.0)
+            || default_layout
+                .zones
+                .iter()
+                .any(|output| output.id == member.id.0);
+        if !known && !devices.contains(&member.device_id.as_str()) {
             devices.push(&member.device_id);
         }
+    }
+    if devices.is_empty() {
+        return Vec::new();
     }
     let runtime = ctx.scene.layout_runtime();
     let mut minted = Vec::new();

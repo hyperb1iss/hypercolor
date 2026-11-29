@@ -24,6 +24,7 @@ use super::{
     followed_primary_zone, live_scene_document, member_placement, mint_missing_outputs,
     reconcile_member_exclusions, rig_outputs, zone_layout_error,
 };
+use crate::domain::layout::names_one_channel;
 
 /// Commit only the named memberships, preserving all unrelated scene data.
 ///
@@ -489,11 +490,17 @@ fn assignment_changes(
 ) -> Result<Vec<MemberEdit>, DomainError> {
     ensure_one_selection(&target.segments, &target.outputs)?;
     let mut hinted_outputs = HashSet::new();
-    let mut hinted_segments = HashSet::new();
+    let mut hinted_segments: Vec<Option<&str>> = Vec::new();
     for hint in &target.placements {
-        let fresh = match &hint.output {
-            Some(output) => hinted_outputs.insert(output.0.as_str()),
-            None => hinted_segments.insert(hint.segment.as_deref()),
+        let fresh = if let Some(output) = &hint.output {
+            hinted_outputs.insert(output.0.as_str())
+        } else {
+            let segment = hint.segment.as_deref();
+            let fresh = !hinted_segments
+                .iter()
+                .any(|hinted| names_one_channel(*hinted, segment));
+            hinted_segments.push(segment);
+            fresh
         };
         if !fresh {
             return Err(DomainError::validation(
