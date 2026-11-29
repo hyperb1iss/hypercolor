@@ -2989,13 +2989,15 @@ The scene an activation resolved to, by id and name.
 
 `POST /scene/zones/{zone}/members` — assign device segments.
 
-The request names a device and its segments; the response's zone
-resource carries the minted membership ids (Spec 78 §1.2).
+The request names a device and its segments, or the exact outputs to
+assign; the response's zone resource carries the membership ids
+(Spec 78 §1.2).
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `device_id` | string | yes |  |
-| `segments` | array of string | no | Segment names to assign; empty assigns the whole device on single-segment hardware. |
+| `outputs` | array of [`ZoneMemberId`](@/api/rest-schemas.md#ZoneMemberId) | no | Exact outputs to assign by member id, such as one attachment component of a segment that carries several. Mutually exclusive with a non-empty `segments`. |
+| `segments` | array of string | no | Segment names to assign; empty assigns the whole device on single-segment hardware. A segment carrying bound attachment components assigns every one of them. |
 
 Unknown fields are rejected.
 
@@ -3172,7 +3174,8 @@ Device segments to assign using daemon-owned layout construction.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `device_id` | string | yes |  |
-| `placements` | array of [`MemberPlacementHint`](@/api/rest-schemas.md#MemberPlacementHint) | no | Optional seeded geometry for newly minted outputs, keyed by segment. |
+| `outputs` | array of [`ZoneMemberId`](@/api/rest-schemas.md#ZoneMemberId) | no | Exact outputs to assign by member id, such as one attachment component of a segment that carries several. Mutually exclusive with a non-empty `segments`. |
+| `placements` | array of [`MemberPlacementHint`](@/api/rest-schemas.md#MemberPlacementHint) | no | Optional seeded geometry for newly minted outputs, keyed by output or segment. |
 | `segments` | array of string | no | Empty selects every light segment, including all attachment instances. A screen is placed only by naming its segment. |
 | `zone_id` | string | yes |  |
 
@@ -3201,14 +3204,15 @@ Unknown fields are rejected.
 
 Placement-only seed; device binding and topology remain daemon-owned.
 
-| Field | Type | Required |
-| --- | --- | --- |
-| `orientation` | [`Orientation`](@/api/rest-schemas.md#Orientation) or null | no |
-| `position` | [`NormalizedPosition`](@/api/rest-schemas.md#NormalizedPosition) | yes |
-| `rotation` | number (float) | no |
-| `scale` | number (float) | no |
-| `segment` | string or null | no |
-| `size` | [`NormalizedPosition`](@/api/rest-schemas.md#NormalizedPosition) | yes |
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `orientation` | [`Orientation`](@/api/rest-schemas.md#Orientation) or null | no |  |
+| `output` | [`ZoneMemberId`](@/api/rest-schemas.md#ZoneMemberId) or null | no |  |
+| `position` | [`NormalizedPosition`](@/api/rest-schemas.md#NormalizedPosition) | yes |  |
+| `rotation` | number (float) | no |  |
+| `scale` | number (float) | no |  |
+| `segment` | string or null | no | Seeds every arriving output of this segment, unless `output` is set. |
+| `size` | [`NormalizedPosition`](@/api/rest-schemas.md#NormalizedPosition) | yes |  |
 
 Unknown fields are rejected.
 

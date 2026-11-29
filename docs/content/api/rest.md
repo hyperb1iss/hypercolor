@@ -3294,7 +3294,8 @@ as those outputs, under the ids the layout gave them. See
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `device_id` | string | yes |  |
-| `segments` | array of string | no | Segment names to assign; empty assigns the whole device on single-segment hardware. |
+| `outputs` | array of [`ZoneMemberId`](@/api/rest-schemas.md#ZoneMemberId) | no | Exact outputs to assign by member id, such as one attachment component of a segment that carries several. Mutually exclusive with a non-empty `segments`. |
+| `segments` | array of string | no | Segment names to assign; empty assigns the whole device on single-segment hardware. A segment carrying bound attachment components assigns every one of them. |
 
 Unknown fields are rejected.
 

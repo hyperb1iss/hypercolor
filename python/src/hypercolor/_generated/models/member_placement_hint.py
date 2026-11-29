@@ -44,14 +44,16 @@ class MemberPlacementHint:
             Used for zone positions and sizes on the canvas, LED positions within
             a zone's bounding box, and space regions in multi-room layouts.
         orientation (None | Orientation | Unset):
+        output (None | str | Unset):
         rotation (float | Unset):
         scale (float | Unset):
-        segment (None | str | Unset):
+        segment (None | str | Unset): Seeds every arriving output of this segment, unless `output` is set.
     """
 
     position: NormalizedPosition
     size: NormalizedPosition
     orientation: None | Orientation | Unset = UNSET
+    output: None | str | Unset = UNSET
     rotation: float | Unset = UNSET
     scale: float | Unset = UNSET
     segment: None | str | Unset = UNSET
@@ -68,6 +70,12 @@ class MemberPlacementHint:
             orientation = self.orientation.value
         else:
             orientation = self.orientation
+
+        output: None | str | Unset
+        if isinstance(self.output, Unset):
+            output = UNSET
+        else:
+            output = self.output
 
         rotation = self.rotation
 
@@ -89,6 +97,8 @@ class MemberPlacementHint:
         )
         if orientation is not UNSET:
             field_dict["orientation"] = orientation
+        if output is not UNSET:
+            field_dict["output"] = output
         if rotation is not UNSET:
             field_dict["rotation"] = rotation
         if scale is not UNSET:
@@ -124,6 +134,15 @@ class MemberPlacementHint:
 
         orientation = _parse_orientation(d.pop("orientation", UNSET))
 
+        def _parse_output(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        output = _parse_output(d.pop("output", UNSET))
+
         rotation = d.pop("rotation", UNSET)
 
         scale = d.pop("scale", UNSET)
@@ -141,6 +160,7 @@ class MemberPlacementHint:
             position=position,
             size=size,
             orientation=orientation,
+            output=output,
             rotation=rotation,
             scale=scale,
             segment=segment,

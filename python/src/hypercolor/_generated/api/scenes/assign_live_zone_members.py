@@ -134,8 +134,9 @@ def sync_detailed(
         idempotency_key (str | Unset):
         body (AssignMembersRequest): `POST /scene/zones/{zone}/members` — assign device segments.
 
-            The request names a device and its segments; the response's zone
-            resource carries the minted membership ids (Spec 78 §1.2).
+            The request names a device and its segments, or the exact outputs to
+            assign; the response's zone resource carries the membership ids
+            (Spec 78 §1.2).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -175,8 +176,9 @@ def sync(
         idempotency_key (str | Unset):
         body (AssignMembersRequest): `POST /scene/zones/{zone}/members` — assign device segments.
 
-            The request names a device and its segments; the response's zone
-            resource carries the minted membership ids (Spec 78 §1.2).
+            The request names a device and its segments, or the exact outputs to
+            assign; the response's zone resource carries the membership ids
+            (Spec 78 §1.2).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -211,8 +213,9 @@ async def asyncio_detailed(
         idempotency_key (str | Unset):
         body (AssignMembersRequest): `POST /scene/zones/{zone}/members` — assign device segments.
 
-            The request names a device and its segments; the response's zone
-            resource carries the minted membership ids (Spec 78 §1.2).
+            The request names a device and its segments, or the exact outputs to
+            assign; the response's zone resource carries the membership ids
+            (Spec 78 §1.2).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -250,8 +253,9 @@ async def asyncio(
         idempotency_key (str | Unset):
         body (AssignMembersRequest): `POST /scene/zones/{zone}/members` — assign device segments.
 
-            The request names a device and its segments; the response's zone
-            resource carries the minted membership ids (Spec 78 §1.2).
+            The request names a device and its segments, or the exact outputs to
+            assign; the response's zone resource carries the membership ids
+            (Spec 78 §1.2).
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

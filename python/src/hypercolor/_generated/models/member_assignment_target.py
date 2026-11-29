@@ -22,14 +22,19 @@ class MemberAssignmentTarget:
     Attributes:
         device_id (str):
         zone_id (str):
+        outputs (list[str] | Unset): Exact outputs to assign by member id, such as one attachment
+            component of a segment that carries several. Mutually exclusive
+            with a non-empty `segments`.
         placements (list[MemberPlacementHint] | Unset): Optional seeded geometry for newly minted outputs, keyed by
-            segment.
+            output
+            or segment.
         segments (list[str] | Unset): Empty selects every light segment, including all attachment instances.
             A screen is placed only by naming its segment.
     """
 
     device_id: str
     zone_id: str
+    outputs: list[str] | Unset = UNSET
     placements: list[MemberPlacementHint] | Unset = UNSET
     segments: list[str] | Unset = UNSET
 
@@ -37,6 +42,10 @@ class MemberAssignmentTarget:
         device_id = self.device_id
 
         zone_id = self.zone_id
+
+        outputs: list[str] | Unset = UNSET
+        if not isinstance(self.outputs, Unset):
+            outputs = self.outputs
 
         placements: list[dict[str, Any]] | Unset = UNSET
         if not isinstance(self.placements, Unset):
@@ -57,6 +66,8 @@ class MemberAssignmentTarget:
                 "zone_id": zone_id,
             }
         )
+        if outputs is not UNSET:
+            field_dict["outputs"] = outputs
         if placements is not UNSET:
             field_dict["placements"] = placements
         if segments is not UNSET:
@@ -73,6 +84,8 @@ class MemberAssignmentTarget:
 
         zone_id = d.pop("zone_id")
 
+        outputs = cast(list[str], d.pop("outputs", UNSET))
+
         _placements = d.pop("placements", UNSET)
         placements: list[MemberPlacementHint] | Unset = UNSET
         if _placements is not UNSET:
@@ -87,6 +100,7 @@ class MemberAssignmentTarget:
         member_assignment_target = cls(
             device_id=device_id,
             zone_id=zone_id,
+            outputs=outputs,
             placements=placements,
             segments=segments,
         )
