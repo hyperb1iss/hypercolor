@@ -104,6 +104,7 @@ Provided methods worth overriding:
 - `keepalive()` → returns `Option<ProtocolKeepalive>` (commands + interval) for devices that need periodic traffic to stay in direct mode
 - `keepalive_commands()` → resolves the command sequence for a keepalive tick (override for stateful keepalives)
 - `response_timeout()` → budget for commands expecting a reply (default 1s)
+- `connect_timeout()` → how long the whole connect may take. HAL devices get a 5 second budget by default, so an init sequence that waits on the device longer than that (a listen, a reply from a panel that is still booting) is cancelled partway unless the protocol returns its own
 - `encode_display_frame(&self, jpeg_data: &[u8]) -> Option<Vec<ProtocolCommand>>` — pixel display frame encoding (Corsair LCD, Push 2)
 - `encode_display_frame_into(&self, jpeg_data, commands) -> Option<()>` — buffer-reusing variant
 - `encode_display_payload_into(&self, payload: DisplayFramePayload<'_>, commands) -> Option<()>` — format dispatch; the default routes `DisplayFrameFormat::Jpeg` to `encode_display_frame_into` and rejects `Rgb`
@@ -150,6 +151,8 @@ ProtocolCommand {
     transfer_type: TransferType, // Primary | Bulk | HidReport
 }
 ```
+
+`ProtocolCommand::listen(settle, timeout)` builds a command that writes nothing: it waits, reads one report, and treats silence as success. Use it when what the device volunteers decides whether anything is safe to send. An error from `parse_response` on that report ends the init sequence before the commands behind it are written (Thermalright firmware 4.07 is the worked example).
 
 `transfer_type` tells the transport _how_ to send — some devices mix HID feature reports for commands with bulk transfers for color data (Corsair LINK), or feature reports for commands with output reports for colors (Lian Li).
 
