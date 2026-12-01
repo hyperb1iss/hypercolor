@@ -37,8 +37,8 @@ impl ServoRenderingContextHandle {
 
 /// The platform selected for this worker thread, if any.
 ///
-/// Platforms hold per-thread state (a shared GL device, hidden-window
-/// keepalives), so one host lives for the life of the Servo worker.
+/// Platforms hold per-thread state such as a shared GL device, so one host
+/// lives for the life of the Servo worker.
 pub(crate) struct ServoPlatformHost {
     platform: Option<Box<dyn ServoRenderPlatform>>,
 }
