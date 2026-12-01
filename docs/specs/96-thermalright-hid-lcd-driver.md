@@ -361,10 +361,18 @@ reads for up to 5, the two waits trcc uses.
   that reports it opens it and listens again (section 9).
 - **Nothing arrives.** The panel is some other 4.07 unit. It gets the
   ordinary handshake and is driven by its panel model like any other.
+  Silence is a read timeout on Linux hidraw and a read of zero bytes on
+  hidapi; the backend takes either as silence for a reply that is optional.
 
 The listen and a booting panel's reply both outlast the lifecycle's default
 5-second connect budget, so the protocol declares its own
-(`Protocol::connect_timeout`): the init sequence's waits plus 2 seconds.
+(`Protocol::connect_timeout`): the init sequence's waits plus 2 seconds. A
+protocol that declares one also connects in the background lane, so the
+scan that found the panel does not hold every other device up behind it.
+The USB backend only knows a device's descriptor from the discovery
+metadata it adopts, so the daemon adopts a device before it asks for its
+lifecycle policy; asked any earlier, the first connect would run under the
+default budget and be timed out partway through the listen.
 
 The release reaches the lookup from nusb's `device_version`: the scanner and
 the hotplug watcher pass it, and the scanner stores it as `bcd_device`
@@ -391,12 +399,12 @@ Neither is worth building before an owner of that variant can test it.
 | `drivers/thermalright/hid_lcd.rs` | `HidLcdProtocol`, the handshake and frame-header structs with size assertions, `parse_handshake_reply`, `model_pixel_format`, the report layout |
 | `drivers/thermalright/devices.rs` | The two descriptors, their release predicates, and the protocol builders |
 | `protocol.rs` | `ProtocolCommand::listen`, a command that reads without writing, and `Protocol::connect_timeout` |
-| `transport/hidapi.rs` | A read of zero bytes is a timeout, as on hidraw, so a quiet listen is forgiven on Windows and macOS too |
 | `drivers/thermalright/mod.rs` | Module docs and re-exports |
 | `display/repack.rs` | `QuarterTurn` on `LineRepack`, `Packed16Format::Rgb565BigEndian`, and `repack_rgb888_into` for a framebuffer inside a larger buffer |
 | `database.rs` | Registration, and the release argument on the lookups |
 | `registry.rs` | `DeviceDescriptor::release_predicate` and `accepts_release` |
-| `crates/hypercolor-core/src/device/{usb_scanner,usb_hotplug,usb_backend}.rs` | Pass `bcdDevice` to the lookup; the scanner records it as `bcd_device` metadata for adoption; the backend runs a listen and takes the protocol's connect budget |
+| `crates/hypercolor-core/src/device/{usb_scanner,usb_hotplug,usb_backend}.rs` | Pass `bcdDevice` to the lookup; the scanner records it as `bcd_device` metadata for adoption; the backend runs a listen, takes an empty read as silence for an optional reply, and takes the protocol's connect budget |
+| `crates/hypercolor-daemon/src/discovery/device_helpers.rs` | Adopts a device before asking its backend for the lifecycle policy |
 | `crates/hypercolor-core/src/device/transport_error.rs` | A protocol's refusal of the device on connect is `DeviceError::Unsupported`, which is permanent |
 | `udev/99-hypercolor.rules` | `hidraw` grant on `0416:5302` interface 0 |
 | `data/drivers/vendors/thermalright.toml` | One `supported` row (unverified) and two `researched` rows for the other panels on the ID |
@@ -469,10 +477,12 @@ on the device, and code 4 has no representation at all.
 3. **Reopening a streaming unit.** trcc guesses that a close and reopen
    wedges that panel until a replug. The refusal skips the reconnect loop,
    but every discovery sweep that reports the panel opens it and listens
-   again, and nothing is written either time. If the guess holds, an owner
-   of that variant has to disable the `thermalright` driver to keep using
-   the vendor software. Remembering a refused panel for the life of the
-   daemon is the fix, once such an owner exists to confirm the wedge.
+   again. Nothing is written as long as the panel volunteers its reply on
+   each open; one that stays quiet on a later open gets the handshake
+   (risk 2). If the guess holds, an owner of that variant has to disable
+   the `thermalright` driver to keep using the vendor software. Remembering
+   a refused panel for the life of the daemon closes both, once such an
+   owner exists to confirm the behaviour.
 3. **Output report length on Windows.** `HidUsb` takes writes of exactly the
    descriptor's output report length. trcc on Windows reports 513 bytes
    written per 512-byte chunk (`hid_lcd.py` lines 360 to 365), which
@@ -548,9 +558,11 @@ known release it accepts. `usb_backend/tests.rs` checks that adoption
 rebuilds the same match from the scanner's `bcd_device` metadata, that a
 listen reads without writing and forgives silence, that a streaming panel's
 short reply fails the connect as unsupported with nothing written, that a
-quiet 4.07 panel is identified by the ordinary handshake, and that the
-lifecycle takes the protocol's connect budget. `hidapi_transport_tests.rs`
-holds a zero-byte read to a timeout.
+quiet 4.07 panel is identified by the ordinary handshake whether silence
+is a timeout or an empty read, and that an adopted panel reports the
+protocol's connect budget and the background lane. `discovery_tests.rs` in
+the daemon holds the order: a first connect longer than the default budget
+succeeds only under the budget the backend gives after adoption.
 
 `display_layer_tests.rs` covers the shared additions: big-endian wire bytes,
 a clockwise turn on a 3x2 frame with line filler, and the exact-length rule

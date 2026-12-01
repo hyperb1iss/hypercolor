@@ -744,6 +744,11 @@ fn experimental_descriptors_claim_the_hid_interface() {
         claims, 2,
         "0416:5302 has one descriptor per way of opening the session"
     );
+    assert_eq!(
+        ProtocolDatabase::protocol_descriptors_for_driver("thermalright").len(),
+        1,
+        "the catalog lists the protocol once, however many ways a session opens"
+    );
     for release in [0x0100, 0x0407] {
         let claimed = claimed_at(release).expect("both openings are registered");
         assert_eq!(claimed.transport, descriptor.transport, "{release:#06X}");

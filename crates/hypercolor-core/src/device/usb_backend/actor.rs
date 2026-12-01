@@ -1283,6 +1283,23 @@ impl UsbBackend {
             };
 
             let response = match read {
+                // A report is never empty. hidapi hands back zero bytes for
+                // a read that timed out, so for a reply the device may skip,
+                // an empty read is the same silence a timeout is.
+                Ok(response)
+                    if response.is_empty() && plan.tolerance == ResponseTolerance::Optional =>
+                {
+                    debug!(
+                        protocol = protocol.name(),
+                        transport = transport.name(),
+                        command_index = command_position,
+                        total_commands,
+                        report_index,
+                        report_count,
+                        "optional response read came back empty; command complete"
+                    );
+                    return Ok(false);
+                }
                 Ok(response) => response,
                 // An optional reply that never came is the command completing
                 // normally: the device is allowed to stay quiet, and the

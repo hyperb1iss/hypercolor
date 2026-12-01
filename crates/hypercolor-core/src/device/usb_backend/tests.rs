@@ -4157,6 +4157,52 @@ async fn a_quiet_listen_moves_on_to_the_next_command() {
     assert_eq!(protocol.seen(), vec![b"next-command-reply".to_vec()]);
 }
 
+/// hidapi reports a read that timed out as zero bytes, not as an error, so
+/// that is what a quiet listen looks like on Windows and macOS. It must
+/// complete the command and never reach the protocol as a reply.
+#[tokio::test]
+async fn an_empty_read_is_silence_for_an_optional_reply() {
+    let protocol = ReportRecordingProtocol::new();
+    let transport =
+        ScriptedReadTransport::new(vec![Ok(Vec::new()), Ok(b"next-command-reply".to_vec())]);
+
+    UsbBackend::run_commands(
+        &protocol,
+        &transport,
+        &[
+            ProtocolCommand::listen(Duration::ZERO, Duration::from_millis(1)),
+            responding_command(0xAA),
+        ],
+    )
+    .await
+    .expect("an empty read does not fail a listen");
+
+    assert_eq!(transport.sends(), vec![vec![0xAA]]);
+    assert_eq!(
+        protocol.seen(),
+        vec![b"next-command-reply".to_vec()],
+        "the empty read was not parsed as a reply"
+    );
+}
+
+/// A reply the protocol requires is still required: an empty read goes to
+/// the protocol to judge, as it did before.
+#[tokio::test]
+async fn an_empty_read_is_not_forgiven_for_a_required_reply() {
+    let protocol = ReportRecordingProtocol::new();
+    let transport = ScriptedReadTransport::new(vec![Ok(Vec::new())]);
+
+    UsbBackend::run_commands(&protocol, &transport, &[responding_command(0xAA)])
+        .await
+        .expect("the recording protocol accepts whatever it is handed");
+
+    assert_eq!(
+        protocol.seen(),
+        vec![Vec::<u8>::new()],
+        "a required reply is parsed even when it is empty"
+    );
+}
+
 /// The streaming Thermalright panel announces itself during the listen. It
 /// must never be sent the handshake that reboots it, and the connect must
 /// not be retried into another open.
@@ -4202,18 +4248,21 @@ async fn a_quiet_thermalright_panel_on_4_07_gets_the_ordinary_handshake() {
     reply[5] = 58;
     reply[12] = 0x01;
 
-    let protocol = HidLcdProtocol::listen_first();
-    let transport = ScriptedReadTransport::new(vec![
+    // Silence is a timeout on hidraw and an empty read on hidapi.
+    for silence in [
         Err(TransportError::Timeout { timeout_ms: 5000 }),
-        Ok(reply),
-    ]);
+        Ok(Vec::new()),
+    ] {
+        let protocol = HidLcdProtocol::listen_first();
+        let transport = ScriptedReadTransport::new(vec![silence, Ok(reply.clone())]);
 
-    UsbBackend::run_commands(&protocol, &transport, &protocol.init_sequence())
-        .await
-        .expect("silence, then a standard reply, connects the panel");
+        UsbBackend::run_commands(&protocol, &transport, &protocol.init_sequence())
+            .await
+            .expect("silence, then a standard reply, connects the panel");
 
-    assert_eq!(transport.sends().len(), 1, "one handshake report");
-    assert_eq!(protocol.handshake().map(|reply| reply.pm), Some(58));
+        assert_eq!(transport.sends().len(), 1, "one handshake report");
+        assert_eq!(protocol.handshake().map(|reply| reply.pm), Some(58));
+    }
 }
 
 /// A garbled reply is not a refusal: the next connect may read a clean one.
@@ -4877,10 +4926,15 @@ fn a_protocol_that_waits_on_the_device_sets_its_own_connect_budget() {
         .adopt_device(&discovered)
         .expect("a panel on firmware 4.07 is adopted");
 
-    let budget = backend.lifecycle_policy(&discovered.info).connect_timeout();
+    let policy = backend.lifecycle_policy(&discovered.info);
+    let budget = policy.connect_timeout();
     assert!(
         budget >= Duration::from_secs(13),
         "a 3 s settle, two 5 s reads, and the handshake settle fit in {budget:?}"
+    );
+    assert!(
+        policy.connect_execution().is_background(),
+        "a connect that waits on the device does not hold the scan"
     );
 
     let unknown = temporary_control_test_device(true, 8);

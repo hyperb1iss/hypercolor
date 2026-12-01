@@ -1919,9 +1919,8 @@ async fn sync_active_layout_connectivity_primes_backend_from_registry_metadata()
 
     sync_active_layout_connectivity(&runtime, None).await;
 
-    assert_eq!(
-        adopt_count.load(std::sync::atomic::Ordering::Relaxed),
-        1,
+    assert!(
+        adopt_count.load(std::sync::atomic::Ordering::Relaxed) >= 1,
         "backend should adopt canonical discovery metadata before connect"
     );
     assert_eq!(
@@ -1932,6 +1931,104 @@ async fn sync_active_layout_connectivity_primes_backend_from_registry_metadata()
     assert_eq!(
         lifecycle_manager.lock().await.state(device_id),
         Some(DeviceState::Connected)
+    );
+}
+
+/// A backend that learns how long a device's connect takes from the
+/// discovery metadata it adopts, the way the USB backend finds a descriptor.
+struct AdoptedPolicyBackend {
+    adopted: AtomicBool,
+    connect_takes: Duration,
+    adopted_budget: Duration,
+}
+
+#[async_trait::async_trait]
+impl DeviceBackend for AdoptedPolicyBackend {
+    fn info(&self) -> BackendInfo {
+        BackendInfo {
+            id: "mock".to_owned(),
+            name: "Adopted Policy Backend".to_owned(),
+            description: "Knows its connect budget only after adoption".to_owned(),
+        }
+    }
+
+    fn lifecycle_policy(
+        &self,
+        _device: &DeviceInfo,
+    ) -> hypercolor_driver_api::DeviceLifecyclePolicy {
+        let policy = hypercolor_driver_api::DeviceLifecyclePolicy::default();
+        if self.adopted.load(Ordering::Acquire) {
+            policy.with_connect_timeout(self.adopted_budget)
+        } else {
+            policy
+        }
+    }
+
+    fn adopt_device(&self, _discovered: &DiscoveredDevice) -> Result<(), DeviceError> {
+        self.adopted.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    async fn connect(&self, _id: &DeviceId) -> Result<(), DeviceError> {
+        tokio::time::sleep(self.connect_takes).await;
+        Ok(())
+    }
+
+    async fn disconnect(&self, _id: &DeviceId) -> Result<(), DeviceError> {
+        Ok(())
+    }
+
+    async fn retire(&self) -> Result<(), DeviceError> {
+        Ok(())
+    }
+
+    async fn write_colors(&self, id: &DeviceId, colors: &[[u8; 3]]) -> Result<(), DeviceError> {
+        let _ = (id, colors);
+        Ok(())
+    }
+}
+
+/// The connect budget has to be the one the backend gives once it has
+/// adopted the device. Read any earlier, a connect that outlasts the
+/// default budget is timed out on the device's first connect.
+#[tokio::test(start_paused = true)]
+async fn a_first_connect_runs_under_the_budget_the_backend_gives_after_adoption() {
+    let device_registry = DeviceRegistry::new();
+    let info = mock_device_info();
+    let fingerprint = DeviceFingerprint::from_persisted("mock:slow-first-connect".to_owned());
+    let device_id = device_registry
+        .add_with_fingerprint(info.clone(), fingerprint.clone())
+        .await;
+
+    let lifecycle_manager = Arc::new(Mutex::new(DeviceLifecycleManager::new()));
+    let temp_dir = tempfile::tempdir().expect("tempdir should be created");
+    let layout_device_id =
+        DeviceLifecycleManager::canonical_layout_device_id(&info, Some(&fingerprint));
+    let runtime = make_runtime_with_layout(
+        device_registry,
+        Arc::clone(&lifecycle_manager),
+        temp_dir.path().join("layouts.json"),
+        temp_dir.path().join("runtime-state.json"),
+        layout_with_device(&layout_device_id),
+        HashSet::new(),
+    );
+
+    let default_budget = hypercolor_driver_api::DeviceLifecyclePolicy::DEFAULT_CONNECT_TIMEOUT;
+    {
+        let mut manager = runtime.backend_manager.lock().await;
+        manager.register_backend(Arc::new(AdoptedPolicyBackend {
+            adopted: AtomicBool::new(false),
+            connect_takes: default_budget + Duration::from_secs(3),
+            adopted_budget: default_budget + Duration::from_secs(10),
+        }));
+    }
+
+    sync_active_layout_connectivity(&runtime, None).await;
+
+    assert_eq!(
+        lifecycle_manager.lock().await.state(device_id),
+        Some(DeviceState::Connected),
+        "a connect longer than the default budget finished under the adopted one"
     );
 }
 
