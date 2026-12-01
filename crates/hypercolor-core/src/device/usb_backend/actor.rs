@@ -1202,6 +1202,24 @@ impl UsbBackend {
                 transport
                     .receive_logical(response_timeout, command.transfer_type, plan.capacity)
                     .await
+            } else if command.is_listen() {
+                // Nothing is written: the device may speak first, and what
+                // it says decides whether the rest of the batch is sent.
+                trace!(
+                    protocol = protocol.name(),
+                    transport = transport.name(),
+                    command_index = command_position,
+                    total_commands,
+                    settle_us = command.response_delay.as_micros(),
+                    transfer_type = ?command.transfer_type,
+                    "usb listening without sending"
+                );
+                if !command.response_delay.is_zero() {
+                    tokio::time::sleep(command.response_delay).await;
+                }
+                transport
+                    .receive_logical(response_timeout, command.transfer_type, plan.capacity)
+                    .await
             } else if command.response_delay.is_zero()
                 && plan.tolerance == ResponseTolerance::Required
             {
@@ -1472,7 +1490,9 @@ impl UsbBackend {
                     response_hex = %format_hex_preview(response, 32),
                     "protocol response parse failed"
                 );
-                Err(anyhow!("protocol response parse failed: {error}"))
+                // The protocol's own error stays in the chain so a refusal of
+                // the device can be told apart from a garbled reply.
+                Err(anyhow::Error::new(error).context("protocol response parse failed"))
             }
         }
     }

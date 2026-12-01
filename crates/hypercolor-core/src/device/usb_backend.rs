@@ -1437,7 +1437,12 @@ impl DeviceBackend for UsbBackend {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&info.id)
             .map_or_else(DeviceLifecyclePolicy::default, |pending| {
-                lifecycle_policy_for_transport(pending.descriptor.transport)
+                let policy = lifecycle_policy_for_transport(pending.descriptor.transport);
+                // The protocol knows how long its own init sequence waits.
+                match (pending.descriptor.protocol.build)().connect_timeout() {
+                    Some(timeout) => policy.with_connect_timeout(timeout),
+                    None => policy,
+                }
             })
     }
 
