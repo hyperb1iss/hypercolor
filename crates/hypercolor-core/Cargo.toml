@@ -125,7 +125,7 @@ gleam = { version = "0.15", optional = true }
 euclid = { version = "0.22", optional = true }
 glow = { workspace = true, optional = true }
 surfman = { workspace = true, optional = true }
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
 tempfile = { workspace = true }
 tar = { workspace = true }
 
