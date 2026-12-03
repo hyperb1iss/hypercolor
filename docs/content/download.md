@@ -11,6 +11,14 @@ packages, checksums, and release notes:
 
 [Open Hypercolor releases](https://github.com/hyperb1iss/hypercolor/releases)
 
+For direct downloads from a signed release, save the matching `.mldsa65`
+sidecar beside the file. Verify the intended version from your trusted checkout
+before opening a disk image, running an installer, or installing a package.
+
+```sh
+python3 scripts/release-trust.py verify vX.Y.Z /path/to/downloaded-file
+```
+
 The commands below install the latest tagged release. Not sure which path fits
 your setup? [Choose your install](@/guide/choose-your-install.md) routes you to
 the right one.
@@ -18,16 +26,18 @@ the right one.
 ## Linux
 
 The release installer downloads the matching tarball for your architecture and
-verifies its SHA256 checksum before installing:
+authenticates the archive and verifier before installing:
+
+Run the installer from a trusted Hypercolor checkout with Python 3, OpenSSL 3.5 or newer, and the release public key. [Release trust and key setup](https://github.com/hyperb1iss/hypercolor/blob/main/SECURITY.md#release-verification).
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/install-release.sh | bash
+bash scripts/install-release.sh
 ```
 
 Pin any tagged release with `--version` (replace `vX.Y.Z` with the tag):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/install-release.sh | bash -s -- --version vX.Y.Z
+bash scripts/install-release.sh --version vX.Y.Z
 ```
 
 The installer sets up the systemd user service without asking for `sudo`. It

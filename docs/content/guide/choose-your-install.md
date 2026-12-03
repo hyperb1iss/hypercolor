@@ -19,7 +19,7 @@ and laptop-lid settings are accepted but nothing emits those events yet.
 | I am... | My OS | Go here |
 |---|---|---|
 | A Debian or Ubuntu user | Linux | [`.deb` package](@/download.md#debian-and-ubuntu-deb) |
-| A user on another distribution | Linux | [Prebuilt one-liner and permissions](#prebuilt-linux) |
+| A user on another distribution | Linux | [Prebuilt installer and permissions](#prebuilt-linux) |
 | A regular user who wants things to work | Windows | [Desktop installer](#windows-installer) |
 | A regular user who wants things to work | macOS | [DMG or Homebrew](#macos-dmg) |
 | An Arch Linux user | Linux | [AUR package](#aur) |
@@ -30,15 +30,17 @@ If you are not sure whether you are a developer, you are not a developer. Start 
 
 ---
 
-## Prebuilt one-liner (Linux) {% raw %}{#prebuilt-linux}{% endraw %}
+## Prebuilt installer (Linux) {% raw %}{#prebuilt-linux}{% endraw %}
 
 The fastest path on Linux. Downloads the latest release binaries from GitHub,
 verifies them, installs them to `~/.local/bin`, and sets up the systemd user
 service. It never asks for `sudo`, so the udev rules and the `i2c-dev` kernel
 module are left to you.
 
+Run the installer from a trusted Hypercolor checkout with Python 3, OpenSSL 3.5 or newer, and the release public key. [Release trust and key setup](https://github.com/hyperb1iss/hypercolor/blob/main/SECURITY.md#release-verification).
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/install-release.sh | bash
+bash scripts/install-release.sh
 ```
 
 No Rust toolchain required. The script is idempotent, so it is safe to re-run to upgrade.
@@ -49,20 +51,20 @@ macOS on Apple silicon and refuses Intel Macs. Use the
 
 ### Installer options
 
-Pass flags after `--` to control the install:
+Pass flags to the local installer:
 
 ```bash
 # Pin any tagged release (replace vX.Y.Z with the tag)
-curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/install-release.sh | bash -s -- --version vX.Y.Z
+bash scripts/install-release.sh --version vX.Y.Z
 
 # Skip service setup (useful for custom init systems)
-curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/install-release.sh | bash -s -- --no-service
+bash scripts/install-release.sh --no-service
 
 # Skip the uninstall confirmation prompt
-curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/install-release.sh | bash -s -- --uninstall --yes
+bash scripts/install-release.sh --uninstall --yes
 
 # Remove Hypercolor
-curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/install-release.sh | bash -s -- --uninstall
+bash scripts/install-release.sh --uninstall
 ```
 
 On macOS you can set `HYPERCOLOR_INSTALL_PREFIX` and `HYPERCOLOR_INSTALL_DIR` to move the install root. On Linux the prefix is fixed at `~/.local` and the command directory at `~/.local/bin`; the script refuses anything else. Releases and update state follow `XDG_DATA_HOME` and `XDG_STATE_HOME` as recorded by the first install.
@@ -70,18 +72,18 @@ On macOS you can set `HYPERCOLOR_INSTALL_PREFIX` and `HYPERCOLOR_INSTALL_DIR` to
 ### What the installer does
 
 1. Detects your architecture and downloads the matching release tarball from GitHub.
-2. Verifies the SHA256 checksum before extracting.
+2. Authenticates the archive and the tagged verifier before extraction.
 3. Installs the release under `~/.local/share/hypercolor/releases` and links `hypercolor`, `hypercolor-daemon`, `hypercolor-app`, `hypercolor-tui`, and `hypercolor-open` into `~/.local/bin`.
 4. Installs the systemd **user** service to `~/.config/systemd/user/hypercolor.service`, enables it, and proves the new daemon is healthy before it commits. A failed start restores the previous release.
 
 [How Linux release installs are managed](@/guide/linux-release-installs.md) covers the layout, upgrades from older installs, uninstall, and the directory permissions the installer requires.
 
 The release tarball carries the udev rules and the `i2c-dev` modules-load config,
-but the one-liner never applies them because it never asks for `sudo`. Debian,
+but the installer never applies them because it never asks for `sudo`. Debian,
 Ubuntu, and Arch users can avoid the manual step by using the `.deb` or AUR
 package. Other distributions should follow the
 [manual permissions steps](@/guide/installation.md#linux-udev-rules-usb-and-input-device-access)
-after the one-liner finishes.
+after the installer finishes.
 
 After the installer finishes, see [First launch](@/guide/first-launch.md) to open the UI for the first time.
 
@@ -185,7 +187,7 @@ On Linux, the source and prebuilt paths both install Hypercolor under
 `~/.local` and use the same systemd user service. A source install applies the
 USB rule and
 `i2c-dev` setup; run `just udev-install` from the checkout to add the input
-capture rule too. The prebuilt one-liner leaves every system hook to the
+capture rule too. The prebuilt installer leaves every system hook to the
 separate permissions step above.
 {% </callout> %}
 

@@ -165,7 +165,26 @@ fi
         fake_bin.display(),
         inherited_path.to_string_lossy()
     );
-    let installer = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/install-release.sh");
+    let scripts = temp.path().join("scripts");
+    fs::create_dir(&scripts).unwrap();
+    let installer = scripts.join("install-release.sh");
+    fs::write(&installer, INSTALL_RELEASE_SH).unwrap();
+    fs::write(
+        scripts.join("release-trust.py"),
+        include_bytes!("../../../scripts/release-trust.py"),
+    )
+    .unwrap();
+    let packaging = temp.path().join("packaging");
+    fs::create_dir(&packaging).unwrap();
+    fs::write(
+        packaging.join("release-digests.tsv"),
+        concat!(
+            "v1.2.3 hypercolor-1.2.3-linux-amd64.tar.gz f9dcde3e4d4bb3385cc54ff67f80b0004588daf9360a225cbe37999cc1a7a496\n",
+            "v1.2.3 hypercolor-1.2.3-macos-arm64.tar.gz f9dcde3e4d4bb3385cc54ff67f80b0004588daf9360a225cbe37999cc1a7a496\n",
+            "v1.2.3 verify-release-artifact.sh 71fc63e7639683e0e56f9da0458920dab9258278c2cb292fa477e152b2916b22\n",
+        ),
+    )
+    .unwrap();
     // The x86_64 Darwin row is a Rosetta shell on Apple silicon, which
     // installs the native arm64 release.
     for (os, arch, suffix) in [

@@ -1,0 +1,26 @@
+name: Release OpenSSL
+description: Make the OpenSSL provider for ML-DSA available to release verification
+runs:
+  using: composite
+  steps:
+    - if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        brew=/home/linuxbrew/.linuxbrew/bin/brew
+        "$brew" install openssl@3
+        echo "$("$brew" --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+
+    - if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $candidates = @((Get-Command openssl.exe -All -ErrorAction SilentlyContinue).Source)
+        $candidates += "$env:ProgramFiles\OpenSSL-Win64\bin\openssl.exe"
+        $candidates += "$env:ProgramFiles\Git\usr\bin\openssl.exe"
+        foreach ($exe in $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_) }) {
+          $algorithms = & $exe list -signature-algorithms
+          if ($LASTEXITCODE -eq 0 -and ($algorithms -match 'ML-DSA-65')) {
+            Split-Path -Parent $exe | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+            exit 0
+          }
+        }
+        throw "OpenSSL with ML-DSA-65 support is required"

@@ -3,9 +3,9 @@
 # Downloads pre-built binaries from GitHub Releases and installs to ~/.local.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/get-hypercolor.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/get-hypercolor.sh | bash -s -- --version 0.1.0
-#   curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/get-hypercolor.sh | bash -s -- --uninstall
+#   bash scripts/get-hypercolor.sh
+#   bash scripts/get-hypercolor.sh --version 0.1.0
+#   bash scripts/get-hypercolor.sh --uninstall
 #
 # Environment:
 #   HYPERCOLOR_VERSION   Override version to install
@@ -45,28 +45,6 @@ banner() {
   ╩ ╩ ╩ ╩  ╚═╝╩╚═╚═╝╚═╝╩═╝╚═╝╩╚═
 ART
   printf "${RESET}\n"
-}
-
-sha256_file() {
-  if command -v sha256sum &>/dev/null; then
-    sha256sum "$1" | awk '{print tolower($1)}'
-  elif command -v shasum &>/dev/null; then
-    shasum -a 256 "$1" | awk '{print tolower($1)}'
-  else
-    die "sha256sum or shasum is required"
-  fi
-}
-
-verify_checksum() {
-  local file="$1" checksum_file="$2" expected actual
-  expected=$(awk 'NF { print tolower($1); exit }' "${checksum_file}")
-  [[ -n "${expected}" ]] || die "Checksum file is empty: ${checksum_file}"
-  [[ "${expected}" =~ ^[a-f0-9]{64}$ ]] \
-    || die "Invalid SHA256 checksum file: ${checksum_file}"
-
-  actual=$(sha256_file "${file}")
-  [[ "${actual}" == "${expected}" ]] || die "Checksum mismatch for $(basename "${file}")"
-  ok "Verified SHA256 checksum"
 }
 
 macos_version_supported() {
@@ -115,7 +93,7 @@ while [[ $# -gt 0 ]]; do
     --uninstall)     UNINSTALL=1; shift ;;
     -h|--help)
       cat <<EOF
-Usage: curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/get-hypercolor.sh | bash
+Usage: bash scripts/get-hypercolor.sh
 
 Options:
   --version <ver>   Install a specific version (default: latest)
@@ -183,7 +161,7 @@ resolve_version() {
     return
   fi
 
-  info "Fetching latest version..."
+  info "Fetching latest version..." >&2
   local latest
   if command -v curl &>/dev/null; then
     latest=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
@@ -204,33 +182,17 @@ download_and_extract() {
   local version="$1" platform="$2"
   local tarball="hypercolor-${version}-${platform}.tar.gz"
   local url="https://github.com/${REPO}/releases/download/v${version}/${tarball}"
-  local tmpdir
-
-  tmpdir=$(mktemp -d)
-  trap 'rm -rf "${tmpdir}"' EXIT
-
+  local helper
+  helper="$(dirname -- "${BASH_SOURCE[0]}")/release-trust.py"
+  [[ -f "$helper" ]] || die "Run the installer from an independently trusted Hypercolor checkout"
   info "Downloading ${tarball}..."
-  if command -v curl &>/dev/null; then
-    curl -fSL --progress-bar "${url}" -o "${tmpdir}/${tarball}" \
-      || die "Download failed. Check that v${version} exists at:\n  ${url}"
-    curl -fsSL "${url}.sha256" -o "${tmpdir}/${tarball}.sha256" \
-      || die "Checksum download failed. Check that v${version} includes ${tarball}.sha256"
+  curl -fSL --progress-bar "${url}" -o "${tmpdir}/${tarball}" || die "Download failed: ${url}"
+  if [[ "$explicit_version" == true ]]; then
+    python3 "$helper" --historical verify-download "v${version}" "${tmpdir}/${tarball}" || die "Release authentication failed"
   else
-    wget -q --show-progress "${url}" -O "${tmpdir}/${tarball}" \
-      || die "Download failed."
-    wget -q "${url}.sha256" -O "${tmpdir}/${tarball}.sha256" \
-      || die "Checksum download failed."
+    python3 "$helper" verify-download "v${version}" "${tmpdir}/${tarball}" || die "Release authentication failed"
   fi
-
-  verify_checksum "${tmpdir}/${tarball}" "${tmpdir}/${tarball}.sha256"
-
-  info "Extracting..."
   tar xzf "${tmpdir}/${tarball}" -C "${tmpdir}"
-
-  local extracted="${tmpdir}/hypercolor-${version}-${platform}"
-  [[ -d "${extracted}" ]] || die "Unexpected archive structure"
-
-  echo "${extracted}"
 }
 
 # ── Install ──────────────────────────────────────────────────
@@ -389,12 +351,17 @@ if [[ "${UNINSTALL}" -eq 1 ]]; then
 fi
 
 PLATFORM=$(detect_platform)
+explicit_version=false
+[[ -z "$VERSION" ]] || explicit_version=true
 VERSION=$(resolve_version)
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]] || die "Invalid release version"
 
 info "Installing Hypercolor v${VERSION} for ${PLATFORM}"
 
-EXTRACTED=$(download_and_extract "${VERSION}" "${PLATFORM}")
-do_install "${EXTRACTED}"
+tmpdir="$(mktemp -d)"
+trap 'rm -rf "$tmpdir"' EXIT
+download_and_extract "${VERSION}" "${PLATFORM}"
+do_install "${tmpdir}/hypercolor-${VERSION}-${PLATFORM}"
 
 printf "\n"
 ok "Hypercolor v${VERSION} installed successfully!"
@@ -422,5 +389,5 @@ if [[ "$(uname -s)" == "Linux" ]]; then
 fi
 printf "\n"
 printf "  ${BOLD}Uninstall:${RESET}\n"
-printf "    ${CYAN}curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/get-hypercolor.sh | bash -s -- --uninstall${RESET}\n"
+printf "    ${CYAN}bash scripts/get-hypercolor.sh --uninstall${RESET}\n"
 printf "\n"

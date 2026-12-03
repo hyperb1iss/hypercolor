@@ -297,11 +297,13 @@ the udev rules covered below.
 
 ### Install on Linux
 
-The release installer downloads the right tarball, verifies its checksum, and sets up the
+The release installer downloads the right tarball, authenticates the archive and verifier, and sets up the
 systemd user service:
 
+Run the installer from a trusted Hypercolor checkout with Python 3, OpenSSL 3.5 or newer, and the release public key. [Release trust and key setup](SECURITY.md#release-verification).
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/install-release.sh | bash
+bash scripts/install-release.sh
 ```
 
 Device permissions are a separate step. The

@@ -57,3 +57,71 @@ The primary attack surface includes:
 
 We take all reports seriously, but local-only attack vectors may be prioritized differently
 than remotely exploitable ones.
+
+## Release verification
+
+Start with a Hypercolor checkout you have already authenticated, Python 3 and
+OpenSSL 3.5 or newer on PATH. The installer and `scripts/release-trust.py`
+are part of the trust boundary. An administrator can provision the ML-DSA-65
+SubjectPublicKeyInfo public key at `/etc/hypercolor/release-ml-dsa-65.pem`
+or point `HYPERCOLOR_RELEASE_PUBLIC_KEY` to a trusted PEM file. The checkout
+can also carry the approved key at `packaging/keys/release-ml-dsa-65.pem`.
+Obtain the key or confirm its fingerprint through an independent trusted
+channel. Keep the trust material outside the download directory.
+
+For a direct Windows installer, Debian package, macOS disk image or binary
+archive, download the file and its matching `.mldsa65` from the release.
+Verify both against the tag you intended to install before opening the file.
+
+```sh
+python3 scripts/release-trust.py verify vX.Y.Z /path/to/downloaded-file
+```
+
+A successful check prints the authenticated SHA-256 digest and exits zero.
+For raw installs, `bash scripts/install-release.sh --version vX.Y.Z` verifies
+both the archive and the tagged verifier before executing either. Supplying a
+tag also pins the version. Automatic selection trusts GitHub to identify the
+latest tag and cannot detect replay of an older signed release.
+
+Releases through v0.10.0 predate these signatures. With no public key
+configured, an explicit historical version uses the archive and verifier
+digests in `packaging/release-digests.tsv`. These pins come from the published
+GitHub release asset records and the verifier in the corresponding Git tag.
+The transactional bootstrap supports v0.4.0 and later. Windows upgrade tests
+use frozen digests for pre-signature fixture installers. A configured key
+always requires a signature on the user install path. Existing installations can
+upgrade through their original package manager.
+
+### Release signing
+
+A release maintainer must provision an approved ML-DSA-65 key pair before
+the first signed release. Commit only the authenticated public PEM to
+`packaging/keys/release-ml-dsa-65.pem` and publish its SPKI fingerprint
+through a separate trusted channel. Store the matching PKCS#8 private PEM
+in the GitHub `release-signing` environment secret
+`HYPERCOLOR_RELEASE_SIGNING_KEY`. Restrict that environment to protected
+release tags and authorized maintainers. A missing or mismatched key stops
+publication. An existing installation needs a trusted path to a replacement
+key during rotation.
+
+Each signature covers these exact ASCII lines with an LF after every line,
+including the last. The scheme is pure ML-DSA-65 with an empty context.
+
+```text
+hypercolor-release-v1
+<tag including the leading v>
+<exact release asset filename>
+<lowercase SHA-256 of the asset bytes>
+```
+
+AUR, Homebrew and Nix publication check the signature before recording an
+archive digest in the package recipe. Installation through those channels
+also trusts the selected recipe repository. Windows Authenticode and Apple
+Developer ID signatures keep their platform-specific roles.
+
+The release also publishes detached signatures for the exact npm tarballs,
+Python wheel and source distribution. Download the package without installing
+it, place the matching signature beside it and use the same verification
+command. For containers, verify `hypercolor-X.Y.Z.oci.txt` and its signature,
+then pass the verified `ghcr.io/hyperb1iss/hypercolor@sha256:...` reference
+to `docker pull`. Standard registry clients do not perform this extra check.

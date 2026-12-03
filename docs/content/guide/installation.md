@@ -18,7 +18,7 @@ setup does not expose.
 ## Linux: prebuilt installer
 
 The fastest path on any Linux distribution. The script downloads a release
-tarball from GitHub, verifies its SHA256 checksum, installs the release under
+tarball from GitHub, authenticates the archive and verifier, installs the release under
 `~/.local/share/hypercolor/releases`, links `hypercolor`, `hypercolor-daemon`,
 `hypercolor-app`, `hypercolor-tui`, and `hypercolor-open` into `~/.local/bin`,
 and sets up a systemd user service. [How Linux release installs are
@@ -27,15 +27,17 @@ asks for `sudo`, so it does not apply the udev rules or the `i2c-dev` setup
 that USB and SMBus device access need; see [udev
 rules](#linux-udev-rules-usb-and-input-device-access) below.
 
+Run the installer from a trusted Hypercolor checkout with Python 3, OpenSSL 3.5 or newer, and the release public key. [Release trust and key setup](https://github.com/hyperb1iss/hypercolor/blob/main/SECURITY.md#release-verification).
+
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/install-release.sh | bash
+bash scripts/install-release.sh
 ```
 
 The installer is idempotent: re-running it upgrades an existing install. Pin
 any tagged release with `--version` (replace `vX.Y.Z` with the tag):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/install-release.sh | bash -s -- --version vX.Y.Z
+bash scripts/install-release.sh --version vX.Y.Z
 ```
 
 On Linux the command prefix is fixed. `HYPERCOLOR_INSTALL_PREFIX` must be
@@ -82,7 +84,7 @@ The PKGBUILD installs binaries, the systemd user service, shell completions, and
 ## Linux: udev rules (USB and input device access)
 
 USB and input device access on Linux requires udev rules. The `.deb` and AUR
-packages place them for you. If you used the prebuilt one-liner, install the
+packages place them for you. If you used the prebuilt installer, install the
 copies retained in the active release, which `~/.local/bin/hypercolor` links
 into:
 
