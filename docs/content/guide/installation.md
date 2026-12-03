@@ -27,7 +27,9 @@ asks for `sudo`, so it does not apply the udev rules or the `i2c-dev` setup
 that USB and SMBus device access need; see [udev
 rules](#linux-udev-rules-usb-and-input-device-access) below.
 
-Run the installer from a trusted Hypercolor checkout with Python 3, OpenSSL 3.5 or newer, and the release public key. [Release trust and key setup](https://github.com/hyperb1iss/hypercolor/blob/main/SECURITY.md#release-verification).
+Run the installer from a trusted Hypercolor checkout with Python 3. The
+checkout pins v0.10.0 for installations transitioning from unsigned releases. Signed releases require
+OpenSSL 3.5 or newer and the authenticated release public key. [Release trust and key setup](https://github.com/hyperb1iss/hypercolor/blob/main/SECURITY.md#release-verification).
 
 ```bash
 bash scripts/install-release.sh

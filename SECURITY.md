@@ -84,8 +84,10 @@ tag also pins the version. Automatic selection trusts GitHub to identify the
 latest tag and cannot detect replay of an older signed release.
 
 Releases through v0.10.0 predate these signatures. With no public key
-configured, an explicit historical version uses the archive and verifier
-digests in `packaging/release-digests.tsv`. These pins come from the published
+configured, the default installer accepts only the newest stable tag already
+frozen in `packaging/release-digests.tsv` (v0.10.0). It rejects an older
+latest response or an unknown release. An explicit historical version uses
+the archive and verifier digests for that tag. These pins come from the published
 GitHub release asset records and the verifier in the corresponding Git tag.
 The transactional bootstrap supports v0.4.0 and later. Windows upgrade tests
 use frozen digests for pre-signature fixture installers. A configured key

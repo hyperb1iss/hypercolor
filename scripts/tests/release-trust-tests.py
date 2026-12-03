@@ -93,6 +93,7 @@ class ReleaseTrust(unittest.TestCase):
             "#!/usr/bin/env bash\nset -eu\n"
             'while (($#)); do case "$1" in -o) dest=$2; shift 2;; '
             "--max-filesize) shift 2;; https://*) url=$1; shift;; *) shift;; esac; done\n"
+            'if [[ "$url" == */latest ]]; then echo \'{"tag_name":"v1.2.3"}\'; exit 0; fi\n'
             'cp "$RELEASE/${url##*/}" "$dest"\n'
         )
         fixture_curl.chmod(0o755)
@@ -110,14 +111,13 @@ class ReleaseTrust(unittest.TestCase):
             "PATH": f"{bindir}:{os.environ['PATH']}",
         }
 
-        def install(ok):
+        def install(ok, *, latest=False):
             witness.unlink(missing_ok=True)
             run = subprocess.run(
                 [
                     "bash",
                     ROOT / "scripts/install-release.sh",
-                    "--version",
-                    TAG,
+                    *([] if latest else ["--version", TAG]),
                     "--yes",
                     "--no-service",
                 ],
@@ -129,6 +129,7 @@ class ReleaseTrust(unittest.TestCase):
             self.assertEqual(witness.exists(), ok)
 
         install(True)
+        install(True, latest=True)
         original = verifier.read_bytes()
         verifier.write_bytes(original + b"# changed\n")
         install(False)
@@ -136,6 +137,7 @@ class ReleaseTrust(unittest.TestCase):
         signature = Path(f"{verifier}.mldsa65")
         signature.unlink()
         install(False)
+        install(False, latest=True)
         self.run_tool("sign", TAG, verifier)
         archive.write_text("changed")
         install(False)
@@ -225,6 +227,45 @@ class ReleaseTrust(unittest.TestCase):
             ).returncode,
             0,
         )
+
+    def test_keyless_default_accepts_only_the_newest_frozen_stable(self):
+        checkout = self.root / "checkout"
+        scripts = checkout / "scripts"
+        pins = checkout / "packaging"
+        scripts.mkdir(parents=True)
+        pins.mkdir()
+        helper = scripts / "release-trust.py"
+        shutil.copy(SCRIPT, helper)
+        env = dict(self.env)
+        del env["HYPERCOLOR_RELEASE_PUBLIC_KEY"]
+        asset = self.root / "verify-release-artifact.sh"
+        asset.write_bytes(b"bridge")
+        sha = hashlib.sha256(asset.read_bytes()).hexdigest()
+        tags = ("v0.9.0", "v0.10.0", "v0.11.0-rc.1")
+        (pins / "release-digests.tsv").write_text(
+            "".join(f"{tag}\t{asset.name}\t{sha}\n" for tag in tags)
+        )
+        for tag, allowed in [
+            ("v0.10.0", True),
+            ("v0.9.0", False),
+            ("v0.11.0-rc.1", False),
+            ("v0.11.0", False),
+        ]:
+            run = subprocess.run(
+                [helper, "verify-latest", tag, asset],
+                env=env,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(run.returncode == 0, allowed, run.stderr)
+        asset.write_bytes(b"changed")
+        run = subprocess.run(
+            [helper, "verify-latest", "v0.10.0", asset],
+            env=env,
+            capture_output=True,
+            check=False,
+        )
+        self.assertNotEqual(run.returncode, 0)
 
     def test_future_windows_baseline_requires_authentic_signature(self):
         bindir = self.root / "bin"

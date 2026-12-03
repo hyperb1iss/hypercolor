@@ -213,7 +213,7 @@ authenticate_file() {
     if [[ "$EXPLICIT_VERSION" == true ]]; then
         python3 "$helper" --historical verify-download "$VERSION" "$1"
     else
-        python3 "$helper" verify-download "$VERSION" "$1"
+        python3 "$helper" verify-latest "$VERSION" "$1"
     fi
 }
 

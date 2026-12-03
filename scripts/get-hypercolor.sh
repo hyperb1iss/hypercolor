@@ -190,7 +190,7 @@ download_and_extract() {
   if [[ "$explicit_version" == true ]]; then
     python3 "$helper" --historical verify-download "v${version}" "${tmpdir}/${tarball}" || die "Release authentication failed"
   else
-    python3 "$helper" verify-download "v${version}" "${tmpdir}/${tarball}" || die "Release authentication failed"
+    python3 "$helper" verify-latest "v${version}" "${tmpdir}/${tarball}" || die "Release authentication failed"
   fi
   tar xzf "${tmpdir}/${tarball}" -C "${tmpdir}"
 }

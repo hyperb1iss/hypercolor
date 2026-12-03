@@ -72,13 +72,23 @@ def process(args):
     ):
         raise ValueError("Expected the Windows installer for the selected release")
     if baseline or (
-        args.historical
+        (args.historical or args.operation == "verify-latest")
         and not key.exists()
         and "HYPERCOLOR_RELEASE_PUBLIC_KEY" not in os.environ
     ):
         for row in HISTORICAL.read_text(encoding="ascii").splitlines():
             tag, name, sha = row.split()
             pins[tag, name] = sha
+        if args.operation == "verify-latest":
+            stable = {
+                tag for tag, _ in pins if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag)
+            }
+            bridge = max(stable, key=lambda tag: tuple(map(int, tag[1:].split("."))))
+            if args.tag != bridge:
+                raise ValueError(
+                    f"The trusted unsigned bridge is {bridge}; the latest lookup returned {args.tag}. "
+                    "Provision the release public key to install signed releases."
+                )
     if not pins:
         check_key(key)
 
@@ -119,7 +129,11 @@ def process(args):
                     sig,
                     input=private.encode("ascii"),
                 )
-            elif args.operation in ("verify-download", "verify-windows-baseline"):
+            elif args.operation in (
+                "verify-download",
+                "verify-latest",
+                "verify-windows-baseline",
+            ):
                 sig = downloaded
                 subprocess.run(
                     [
@@ -160,7 +174,13 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "operation",
-        choices=("sign", "verify", "verify-download", "verify-windows-baseline"),
+        choices=(
+            "sign",
+            "verify",
+            "verify-download",
+            "verify-latest",
+            "verify-windows-baseline",
+        ),
     )
     parser.add_argument("tag")
     parser.add_argument("assets", nargs="+", type=Path)

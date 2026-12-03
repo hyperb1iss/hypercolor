@@ -37,7 +37,9 @@ verifies them, installs them to `~/.local/bin`, and sets up the systemd user
 service. It never asks for `sudo`, so the udev rules and the `i2c-dev` kernel
 module are left to you.
 
-Run the installer from a trusted Hypercolor checkout with Python 3, OpenSSL 3.5 or newer, and the release public key. [Release trust and key setup](https://github.com/hyperb1iss/hypercolor/blob/main/SECURITY.md#release-verification).
+Run the installer from a trusted Hypercolor checkout with Python 3. The
+checkout pins v0.10.0 for installations transitioning from unsigned releases. Signed releases require
+OpenSSL 3.5 or newer and the authenticated release public key. [Release trust and key setup](https://github.com/hyperb1iss/hypercolor/blob/main/SECURITY.md#release-verification).
 
 ```bash
 bash scripts/install-release.sh
@@ -95,8 +97,7 @@ Download the installer from the [download page](@/download.md) and run it. The
 install is per-machine and asks for administrator elevation (UAC). The same
 elevated pass runs hardware setup: it installs the
 [PawnIO](https://github.com/namazso/PawnIO) SMBus modules and registers the
-`HypercolorSmBus` broker service. Windows builds are currently unsigned, so
-SmartScreen may warn on first run; choose "More info" and then "Run anyway".
+`HypercolorSmBus` broker service. For a signed release, verify the detached signature before granting elevation.
 Tested on Windows 10 22H2 and Windows 11 23H2/24H2, x64.
 
 USB-HID lighting (Razer, Corsair, Lian Li, and others) and network devices (Hue,

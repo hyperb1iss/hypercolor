@@ -28,7 +28,9 @@ the right one.
 The release installer downloads the matching tarball for your architecture and
 authenticates the archive and verifier before installing:
 
-Run the installer from a trusted Hypercolor checkout with Python 3, OpenSSL 3.5 or newer, and the release public key. [Release trust and key setup](https://github.com/hyperb1iss/hypercolor/blob/main/SECURITY.md#release-verification).
+Run the installer from a trusted Hypercolor checkout with Python 3. The
+checkout pins v0.10.0 for installations transitioning from unsigned releases. Signed releases require
+OpenSSL 3.5 or newer and the authenticated release public key. [Release trust and key setup](https://github.com/hyperb1iss/hypercolor/blob/main/SECURITY.md#release-verification).
 
 ```bash
 bash scripts/install-release.sh
@@ -131,8 +133,8 @@ supported motherboard and DRAM RGB work without a second prompt later. Native
 support currently covers ASUS Aura hardware; other vendors may work through
 the separately installed [OpenRGB bridge](@/hardware/openrgb-fallback.md).
 
-Windows builds are currently unsigned, so SmartScreen may warn on first run.
-Choose "More info" and then "Run anyway" to continue.
+For a signed release, verify the detached signature before granting elevation. Windows also
+checks Authenticode when the installer carries a Windows signature.
 
 ## macOS
 
