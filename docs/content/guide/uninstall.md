@@ -42,14 +42,13 @@ stops the supervised daemon). The NSIS uninstaller also stops the
 
 ---
 
-## Linux: curl installer (prebuilt path)
+## Linux: release installer (prebuilt path)
 
 If you installed via `scripts/install-release.sh`, the installer's `--uninstall`
 flag handles everything in one pass:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/install-release.sh \
-  | bash -s -- --uninstall
+bash scripts/install-release.sh --uninstall
 ```
 
 The script asks for confirmation, then runs the installed
@@ -77,7 +76,7 @@ for the details.
 To skip the confirmation prompt (useful in scripts):
 
 ```bash
-curl -fsSL ... | bash -s -- --uninstall --yes
+bash scripts/install-release.sh --uninstall --yes
 ```
 
 ---
@@ -238,11 +237,10 @@ The script stops the `Hypercolor` service and deletes its registration.
 
 ---
 
-## macOS: curl installer
+## macOS: release installer
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/install-release.sh \
-  | bash -s -- --uninstall
+bash scripts/install-release.sh --uninstall
 ```
 
 On macOS the script removes:
