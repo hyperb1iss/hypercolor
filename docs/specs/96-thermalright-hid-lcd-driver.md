@@ -4,8 +4,9 @@
 > `0x0416:0x5302` (product string `USBDISPLAY`): the Frozen Warframe 240,
 > 360, and SE and their 320x240 siblings. The panel identifies its model in
 > a handshake reply, then takes RGB565 frames as a stream of 512-byte HID
-> output reports, turned a quarter clockwise. Units on firmware 4.07 are
-> left unclaimed (section 7). Requested in GitHub issue #599.
+> output reports, turned a quarter clockwise. A unit on firmware 4.07 is
+> listened to before the handshake, and the streaming variant of that
+> firmware is refused (section 7). Requested in GitHub issue #599.
 
 **Status:** Implemented, awaiting hardware confirmation
 **Crate:** `hypercolor-hal`
@@ -136,15 +137,17 @@ A reply is the **standard shape** when it is at least 20 bytes, carries the
 magic, and has `0x01` at byte 12 (`hid_lcd.py` lines 396 to 409 and 411 to
 444; `PROTOCOL_USBLCDNEW.md` line 456).
 
-Every other reply fails the handshake as malformed. One of them gets its
-own log line: the **short shape**, the eight bytes `DA DB DC DD 00 3A 00 00`
-(SUB 0, PM 58) that a firmware 4.07 streaming unit volunteers (`hid_lcd.py`
-lines 398 to 402). Linux hidraw hands the eight bytes over as they arrive;
-Windows `HidUsb` returns every input report whole, so there it arrives as a
-512-byte report that is zero past byte 6. The driver recognizes either form
-and says it met the 4.07 streaming variant, which it does not drive. Such a
-unit should never get this far (section 7); the line exists for a 4.07
-panel whose descriptor reports some other release.
+Every other reply fails the handshake as malformed, with one exception:
+the **short shape**, the eight bytes `DA DB DC DD 00 3A 00 00` (SUB 0, PM
+58) that a firmware 4.07 streaming unit volunteers (`hid_lcd.py` lines 398
+to 402). Linux hidraw hands the eight bytes over as they arrive; Windows
+`HidUsb` returns every input report whole, so there it arrives as a
+512-byte report that is zero past byte 6. The driver recognizes either
+form, logs that it met the 4.07 streaming variant, and refuses the panel as
+unsupported, the same permanent failure an unknown panel model gets. A unit
+on release 4.07 sends it during the listen (section 7); a streaming panel
+whose descriptor reports some other release sends it in answer to the
+handshake.
 
 ### 3.3 Frame header (20 bytes)
 
@@ -336,35 +339,56 @@ PM 52 panel) behave like any other unit (`hid_lcd.py` lines 264 to 273 and
 209 to 218; trcc changelog `v9.9.6`, lines 1945 to 1955). Only the reply a
 streaming unit volunteers identifies it.
 
-**This driver claims no unit on release 4.07.** The descriptor's release
-predicate (`release != 0x0407`, `THERMALRIGHT_STREAMING_FIRMWARE_RELEASE`)
-keeps the lookup from matching, so the device lands in the unclaimed
-hardware list like any unsupported one, and Hypercolor never writes to it.
-The alternative was worse: every connect would send the handshake, reboot a
-streaming panel, fail, and reconnect into another reboot, and each reopen
-risks the wedge. Experimental descriptors claim devices automatically, so
-every owner of such a panel who upgraded would hit that loop. Panels on 4.07
-that would have answered the ordinary handshake are refused too; that is the
-price of not being able to tell them apart without risking the reboot.
+**A unit on release 4.07 is listened to before anything is written.** The
+first version of this driver claimed no unit on 4.07 at all. That was sized
+to one report: trcc's streaming quirk comes from a single Frozen Warframe
+SE, while at least four other reports there describe 4.07 panels that take
+the ordinary handshake. It also locked out the first real panel this
+driver met, a Frozen Warframe 360 on 4.07 (issue #599).
+
+Two descriptors share the ID and the protocol, and the release picks one
+(`handshakes_at_once` for every release but `0x0407`, `listens_first` for
+`0x0407`, `THERMALRIGHT_STREAMING_FIRMWARE_RELEASE`). The listen-first
+protocol opens the session with a command that writes nothing
+(`ProtocolCommand::listen`): it leaves the panel alone for 3 seconds, then
+reads for up to 5, the two waits trcc uses.
+
+- **The short reply arrives.** The panel is the streaming variant. The
+  protocol refuses it as unsupported before the handshake is written, so it
+  is never rebooted. The backend maps that refusal on connect to
+  `DeviceError::Unsupported`, which the lifecycle does not retry. The
+  device goes back to known-but-unconnected, and a later discovery sweep
+  that reports it opens it and listens again (section 9).
+- **Nothing arrives.** The panel is some other 4.07 unit. It gets the
+  ordinary handshake and is driven by its panel model like any other.
+  Silence is a read timeout on Linux hidraw and a read of zero bytes on
+  hidapi; the backend takes either as silence for a reply that is optional.
+
+The listen and a booting panel's reply both outlast the lifecycle's default
+5-second connect budget, so the protocol declares its own
+(`Protocol::connect_timeout`): the init sequence's waits plus 2 seconds. A
+protocol that declares one also connects in the background lane, so the
+scan that found the panel does not hold every other device up behind it.
+The USB backend only knows a device's descriptor from the discovery
+metadata it adopts, so the daemon adopts a device before it asks for its
+lifecycle policy; asked any earlier, the first connect would run under the
+default budget and be timed out partway through the listen.
 
 The release reaches the lookup from nusb's `device_version`: the scanner and
 the hotplug watcher pass it, and the scanner stores it as `bcd_device`
 metadata so the backend's adoption makes the same match. A descriptor with
-a release predicate never matches a device whose release is unknown.
+a release predicate never matches a device whose release is unknown, so
+such a unit stays unclaimed.
 
-Driving these units faithfully needs three things the HAL does not have:
+What is left for the streaming variant, which is still not driven:
 
-- **A read-before-write init step.** Settle 3 seconds after open, then read
-  for up to 5 seconds without sending anything. A volunteered short reply
-  identifies the streaming variant; silence means some other 4.07 panel,
-  which then gets the ordinary handshake.
 - **A portrait-native profile:** a 240x320 surface sent unturned, chosen by
-  that reply.
+  the short reply.
 - **Single-session lifecycle.** The session must survive sleep, write
   errors, and the daemon's reconnect policy without ever closing and
   reopening the device, short of the device leaving the bus.
 
-None of it is worth building before a 4.07 owner can test it.
+Neither is worth building before an owner of that variant can test it.
 
 ## 8. HAL Integration
 
@@ -373,12 +397,15 @@ None of it is worth building before a 4.07 owner can test it.
 | File | Role |
 |------|------|
 | `drivers/thermalright/hid_lcd.rs` | `HidLcdProtocol`, the handshake and frame-header structs with size assertions, `parse_handshake_reply`, `model_pixel_format`, the report layout |
-| `drivers/thermalright/devices.rs` | The descriptor, its release predicate, and `build_hid_lcd_protocol` |
+| `drivers/thermalright/devices.rs` | The two descriptors, their release predicates, and the protocol builders |
+| `protocol.rs` | `ProtocolCommand::listen`, a command that reads without writing, and `Protocol::connect_timeout` |
 | `drivers/thermalright/mod.rs` | Module docs and re-exports |
 | `display/repack.rs` | `QuarterTurn` on `LineRepack`, `Packed16Format::Rgb565BigEndian`, and `repack_rgb888_into` for a framebuffer inside a larger buffer |
 | `database.rs` | Registration, and the release argument on the lookups |
 | `registry.rs` | `DeviceDescriptor::release_predicate` and `accepts_release` |
-| `crates/hypercolor-core/src/device/{usb_scanner,usb_hotplug,usb_backend}.rs` | Pass `bcdDevice` to the lookup; the scanner records it as `bcd_device` metadata for adoption |
+| `crates/hypercolor-core/src/device/{usb_scanner,usb_hotplug,usb_backend}.rs` | Pass `bcdDevice` to the lookup; the scanner records it as `bcd_device` metadata for adoption; the backend runs a listen, takes an empty read as silence for an optional reply, and takes the protocol's connect budget |
+| `crates/hypercolor-daemon/src/discovery/device_helpers.rs` | Adopts a device before asking its backend for the lifecycle policy |
+| `crates/hypercolor-core/src/device/transport_error.rs` | A protocol's refusal of the device on connect is `DeviceError::Unsupported`, which is permanent |
 | `udev/99-hypercolor.rules` | `hidraw` grant on `0416:5302` interface 0 |
 | `data/drivers/vendors/thermalright.toml` | One `supported` row (unverified) and two `researched` rows for the other panels on the ID |
 | `crates/hypercolor-core/src/device/conflicts/catalog.toml` | TRCC (`TRCC.exe`, the TRCC Linux entry points) and linux-thermalright-lcd-control |
@@ -410,11 +437,14 @@ DeviceDescriptor {
         build: build_hid_lcd_protocol,
     },
     firmware_predicate: None,
-    release_predicate: Some(drives_release), // release != 0x0407
+    release_predicate: Some(handshakes_at_once), // release != 0x0407
     serial_quirk: None,
     stability: DriverStability::Experimental,
 }
 ```
+
+A second descriptor differs in two fields: `build_listen_first_hid_lcd_protocol`
+and `Some(listens_first)`, which accepts only `0x0407` (section 7).
 
 The driver ID is `thermalright`, a new HAL family enabled by default like
 every experimental family (spec 89). Every packet the protocol emits is 513
@@ -439,8 +469,20 @@ on the device, and code 4 has no representation at all.
 1. **Unconfirmed on Hypercolor.** Every byte here comes from other
    implementations. The row stays `unverified` and the descriptor
    experimental until section 11 passes.
-2. **Firmware 4.07 units are unclaimed** (section 7), including any that
-   would have answered the ordinary handshake.
+2. **A streaming unit that stays quiet through the listen.** The listen
+   is trcc's 8 seconds (section 7). A streaming panel that volunteers its
+   reply later, or before the device was opened, gets the handshake and
+   reboots; the handshake then times out and the connect is retried under
+   the lifecycle's ordinary policy. trcc carries the same exposure.
+3. **Reopening a streaming unit.** trcc guesses that a close and reopen
+   wedges that panel until a replug. The refusal skips the reconnect loop,
+   but every discovery sweep that reports the panel opens it and listens
+   again. Nothing is written as long as the panel volunteers its reply on
+   each open; one that stays quiet on a later open gets the handshake
+   (risk 2). If the guess holds, an owner of that variant has to disable
+   the `thermalright` driver to keep using the vendor software. Remembering
+   a refused panel for the life of the daemon closes both, once such an
+   owner exists to confirm the behaviour.
 3. **Output report length on Windows.** `HidUsb` takes writes of exactly the
    descriptor's output report length. trcc on Windows reports 513 bytes
    written per 512-byte chunk (`hid_lcd.py` lines 360 to 365), which
@@ -479,7 +521,12 @@ hardware:
   read, and an empty shutdown.
 - Reply parsing: the standard shape with and without a serial, bad magic,
   too short, a full report without the echo, and the 4.07 short reply, bare
-  and zero-padded, refused with the message naming the variant and model.
+  and zero-padded, refused with the message naming the variant and model
+  and, through the protocol, as an unsupported device.
+- The listen: a 4.07 session opens with a command that carries no bytes,
+  settles 3 seconds, reads for 5, forgives silence, and is followed by the
+  ordinary handshake. The connect budget outlasts every wait in either
+  init sequence.
 - The model table: 50 to 53 and 58 little-endian, 49 big-endian, and a set
   of other models refused. An unknown model fails `parse_response` and
   leaves the panel unidentified.
@@ -499,16 +546,23 @@ hardware:
 - The vocabulary: every command from three sessions (models 58, 49, and
   51), including resends, carries only device info or picture at the
   command positions, and never 4. No brightness command exists.
-- Registration: one experimental descriptor on interface 0 with the
-  resolved transport for the build platform, matched at releases such as
-  1.00 and 4.08, never at 4.07 (even with the driver explicitly enabled),
-  and never when the release is unknown.
+- Registration: two experimental descriptors on interface 0 with the
+  resolved transport for the build platform. Releases such as 1.00 and
+  4.08 get the handshake at once, 4.07 gets the listen, and a unit whose
+  release is unknown is not claimed.
 
 `database_tests.rs` covers the release predicate itself: firmware routing on
 the Lian Li AL is unchanged at any release, the Lian Li TL Fan Hub on the
 same vendor ID resolves at every release, and a predicate matches only a
 known release it accepts. `usb_backend/tests.rs` checks that adoption
-rebuilds the same match from the scanner's `bcd_device` metadata.
+rebuilds the same match from the scanner's `bcd_device` metadata, that a
+listen reads without writing and forgives silence, that a streaming panel's
+short reply fails the connect as unsupported with nothing written, that a
+quiet 4.07 panel is identified by the ordinary handshake whether silence
+is a timeout or an empty read, and that an adopted panel reports the
+protocol's connect budget and the background lane. `discovery_tests.rs` in
+the daemon holds the order: a first connect longer than the default budget
+succeeds only under the budget the backend gives after adoption.
 
 `display_layer_tests.rs` covers the shared additions: big-endian wire bytes,
 a clockwise turn on a 3x2 frame with line filler, and the exact-length rule
@@ -535,9 +589,13 @@ Get-PnpDevice -PresentOnly |
 ```
 
 The first command should print nothing. The hardware IDs carry
-`REV_xxxx`, the firmware revision. On `REV_0407` Hypercolor leaves the panel
-alone by design (section 7): it shows up in the unclaimed hardware list, and
-the rest of this plan does not apply. Report the revision either way.
+`REV_xxxx`, the firmware revision. On `REV_0407` Hypercolor listens for
+about 8 seconds before it sends anything (section 7), so the screen takes
+that much longer to come up. The log then says which panel it is: `Thermalright
+LCD identified` for one that took the ordinary handshake, or a warning
+naming the firmware 4.07 streaming variant for one that is left alone, in
+which case the rest of this plan does not apply. Report the revision either
+way.
 
 **Step 2: patched build with debug logging.** Quit Hypercolor from its tray
 icon so only this daemon runs, then start it from PowerShell:

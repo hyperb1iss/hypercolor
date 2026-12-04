@@ -4101,6 +4101,192 @@ async fn an_optional_reply_does_not_forgive_a_send_that_timed_out() {
     assert!(protocol.seen().is_empty(), "nothing was read as a reply");
 }
 
+/// A listen reads what the device volunteers and writes nothing; the report
+/// is parsed like any reply and the batch moves on.
+#[tokio::test]
+async fn a_listen_reads_a_volunteered_report_without_writing() {
+    let protocol = ReportRecordingProtocol::new();
+    let transport = ScriptedReadTransport::new(vec![
+        Ok(b"volunteered".to_vec()),
+        Ok(b"next-command-reply".to_vec()),
+    ]);
+
+    UsbBackend::run_commands(
+        &protocol,
+        &transport,
+        &[
+            ProtocolCommand::listen(Duration::ZERO, Duration::from_millis(1)),
+            responding_command(0xAA),
+        ],
+    )
+    .await
+    .expect("a volunteered report completes the listen");
+
+    assert_eq!(
+        transport.sends(),
+        vec![vec![0xAA]],
+        "only the command behind the listen was written"
+    );
+    assert_eq!(
+        protocol.seen(),
+        vec![b"volunteered".to_vec(), b"next-command-reply".to_vec()]
+    );
+}
+
+/// A device that says nothing during a listen is the ordinary case.
+#[tokio::test]
+async fn a_quiet_listen_moves_on_to_the_next_command() {
+    let protocol = ReportRecordingProtocol::new();
+    let transport = ScriptedReadTransport::new(vec![
+        Err(TransportError::Timeout { timeout_ms: 1 }),
+        Ok(b"next-command-reply".to_vec()),
+    ]);
+
+    UsbBackend::run_commands(
+        &protocol,
+        &transport,
+        &[
+            ProtocolCommand::listen(Duration::ZERO, Duration::from_millis(1)),
+            responding_command(0xAA),
+        ],
+    )
+    .await
+    .expect("silence does not fail a listen");
+
+    assert_eq!(transport.sends(), vec![vec![0xAA]]);
+    assert_eq!(protocol.seen(), vec![b"next-command-reply".to_vec()]);
+}
+
+/// hidapi reports a read that timed out as zero bytes, not as an error, so
+/// that is what a quiet listen looks like on Windows and macOS. It must
+/// complete the command and never reach the protocol as a reply.
+#[tokio::test]
+async fn an_empty_read_is_silence_for_an_optional_reply() {
+    let protocol = ReportRecordingProtocol::new();
+    let transport =
+        ScriptedReadTransport::new(vec![Ok(Vec::new()), Ok(b"next-command-reply".to_vec())]);
+
+    UsbBackend::run_commands(
+        &protocol,
+        &transport,
+        &[
+            ProtocolCommand::listen(Duration::ZERO, Duration::from_millis(1)),
+            responding_command(0xAA),
+        ],
+    )
+    .await
+    .expect("an empty read does not fail a listen");
+
+    assert_eq!(transport.sends(), vec![vec![0xAA]]);
+    assert_eq!(
+        protocol.seen(),
+        vec![b"next-command-reply".to_vec()],
+        "the empty read was not parsed as a reply"
+    );
+}
+
+/// A reply the protocol requires is still required: an empty read goes to
+/// the protocol to judge, as it did before.
+#[tokio::test]
+async fn an_empty_read_is_not_forgiven_for_a_required_reply() {
+    let protocol = ReportRecordingProtocol::new();
+    let transport = ScriptedReadTransport::new(vec![Ok(Vec::new())]);
+
+    UsbBackend::run_commands(&protocol, &transport, &[responding_command(0xAA)])
+        .await
+        .expect("the recording protocol accepts whatever it is handed");
+
+    assert_eq!(
+        protocol.seen(),
+        vec![Vec::<u8>::new()],
+        "a required reply is parsed even when it is empty"
+    );
+}
+
+/// The streaming Thermalright panel announces itself during the listen. It
+/// must never be sent the handshake that reboots it, and the connect must
+/// not be retried into another open.
+#[tokio::test(start_paused = true)]
+async fn a_streaming_thermalright_panel_is_refused_before_anything_is_written() {
+    use hypercolor_hal::drivers::thermalright::HidLcdProtocol;
+
+    let protocol = HidLcdProtocol::listen_first();
+    let transport = ScriptedReadTransport::new(vec![Ok(vec![
+        0xDA, 0xDB, 0xDC, 0xDD, 0x00, 0x3A, 0x00, 0x00,
+    ])]);
+
+    let error = UsbBackend::run_commands(&protocol, &transport, &protocol.init_sequence())
+        .await
+        .expect_err("the short reply refuses the panel");
+
+    assert!(
+        transport.sends().is_empty(),
+        "the handshake was never written"
+    );
+
+    let device_id = DeviceId::new();
+    let connect = map_hal_transport_error(
+        device_id,
+        USB_OUTPUT_BACKEND_ID,
+        DeviceTransportOperation::Connect,
+        &error,
+    );
+    assert!(matches!(connect, DeviceError::Unsupported { .. }));
+    assert!(
+        !DeviceLifecyclePolicy::default().should_retry_connect_failure(&connect),
+        "a refused panel is not opened again"
+    );
+}
+
+/// A quiet 4.07 panel gets the ordinary handshake and is identified by it.
+#[tokio::test(start_paused = true)]
+async fn a_quiet_thermalright_panel_on_4_07_gets_the_ordinary_handshake() {
+    use hypercolor_hal::drivers::thermalright::HidLcdProtocol;
+
+    let mut reply = vec![0_u8; 512];
+    reply[..4].copy_from_slice(&[0xDA, 0xDB, 0xDC, 0xDD]);
+    reply[5] = 58;
+    reply[12] = 0x01;
+
+    // Silence is a timeout on hidraw and an empty read on hidapi.
+    for silence in [
+        Err(TransportError::Timeout { timeout_ms: 5000 }),
+        Ok(Vec::new()),
+    ] {
+        let protocol = HidLcdProtocol::listen_first();
+        let transport = ScriptedReadTransport::new(vec![silence, Ok(reply.clone())]);
+
+        UsbBackend::run_commands(&protocol, &transport, &protocol.init_sequence())
+            .await
+            .expect("silence, then a standard reply, connects the panel");
+
+        assert_eq!(transport.sends().len(), 1, "one handshake report");
+        assert_eq!(protocol.handshake().map(|reply| reply.pm), Some(58));
+    }
+}
+
+/// A garbled reply is not a refusal: the next connect may read a clean one.
+#[tokio::test]
+async fn a_malformed_reply_keeps_the_connect_retryable() {
+    let transport = ScriptedReadTransport::new(vec![Ok(b"garbage".to_vec())]);
+
+    let error = UsbBackend::run_commands(
+        &MalformedReportProtocol,
+        &transport,
+        &[responding_command(0xA6)],
+    )
+    .await
+    .expect_err("a malformed report fails the command");
+
+    let connect = map_hal_transport_error(
+        DeviceId::new(),
+        USB_OUTPUT_BACKEND_ID,
+        DeviceTransportOperation::Connect,
+        &error,
+    );
+    assert!(DeviceLifecyclePolicy::default().should_retry_connect_failure(&connect));
+}
+
 /// Push 2 stand-in for actor tests: applies palette-indexed LED MIDI,
 /// answers palette reads, and can stall like a wedged MIDI endpoint.
 struct FakePush2Transport {
@@ -4715,13 +4901,46 @@ fn adoption_rebuilds_the_release_match_the_scan_made() {
     let pending = pending_from_discovered(&thermalright_lcd_discovered(Some("0x0100")))
         .expect("a panel on firmware 1.00 is adopted");
     assert_eq!(pending.descriptor.protocol.id, "thermalright/hid-lcd");
+    assert!(!(pending.descriptor.protocol.build)().init_sequence()[0].is_listen());
 
+    let pending = pending_from_discovered(&thermalright_lcd_discovered(Some("0x0407")))
+        .expect("a panel on firmware 4.07 is adopted");
     assert!(
-        pending_from_discovered(&thermalright_lcd_discovered(Some("0x0407"))).is_none(),
-        "a panel on firmware 4.07 is never adopted"
+        (pending.descriptor.protocol.build)().init_sequence()[0].is_listen(),
+        "and is listened to before anything is written"
     );
+
     assert!(
         pending_from_discovered(&thermalright_lcd_discovered(None)).is_none(),
         "without the release the descriptor cannot be matched"
+    );
+}
+
+/// A listen outlasts the default connect budget, so the lifecycle has to
+/// be told how long the protocol's own init sequence waits.
+#[test]
+fn a_protocol_that_waits_on_the_device_sets_its_own_connect_budget() {
+    let backend = UsbBackend::new();
+    let discovered = thermalright_lcd_discovered(Some("0x0407"));
+    backend
+        .adopt_device(&discovered)
+        .expect("a panel on firmware 4.07 is adopted");
+
+    let policy = backend.lifecycle_policy(&discovered.info);
+    let budget = policy.connect_timeout();
+    assert!(
+        budget >= Duration::from_secs(13),
+        "a 3 s settle, two 5 s reads, and the handshake settle fit in {budget:?}"
+    );
+    assert!(
+        policy.connect_execution().is_background(),
+        "a connect that waits on the device does not hold the scan"
+    );
+
+    let unknown = temporary_control_test_device(true, 8);
+    assert_eq!(
+        backend.lifecycle_policy(&unknown).connect_timeout(),
+        DeviceLifecyclePolicy::DEFAULT_CONNECT_TIMEOUT,
+        "a device nothing adopted keeps the default"
     );
 }

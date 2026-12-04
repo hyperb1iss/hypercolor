@@ -13,7 +13,8 @@ use hypercolor_hal::drivers::thermalright::{
     parse_handshake_reply,
 };
 use hypercolor_hal::protocol::{
-    FrameBatch, Protocol, ProtocolCommand, ProtocolError, ResponseStatus, TransferType,
+    FrameBatch, Protocol, ProtocolCommand, ProtocolError, ResponseStatus, ResponseTolerance,
+    TransferType,
 };
 use hypercolor_hal::registry::{DeviceDescriptor, HidRawReportMode, TransportType};
 use hypercolor_types::device::{
@@ -198,10 +199,73 @@ fn short_replies_are_refused_as_the_streaming_variant() {
         );
     }
 
-    let protocol = HidLcdProtocol::new();
-    protocol.init_sequence();
-    assert!(protocol.parse_response(&short_reply()).is_err());
-    assert_eq!(protocol.handshake(), None);
+    // The protocol refuses the panel outright, however the session opened:
+    // that is the error a connect does not retry.
+    for protocol in [HidLcdProtocol::new(), HidLcdProtocol::listen_first()] {
+        protocol.init_sequence();
+        assert!(matches!(
+            protocol.parse_response(&short_reply()),
+            Err(ProtocolError::DeviceError {
+                status: ResponseStatus::Unsupported
+            })
+        ));
+        assert_eq!(protocol.handshake(), None);
+    }
+}
+
+#[test]
+fn a_firmware_4_07_session_listens_before_it_writes_the_handshake() {
+    let protocol = HidLcdProtocol::listen_first();
+    let init = protocol.init_sequence();
+    assert_eq!(init.len(), 2, "a listen, then the handshake");
+
+    let listen = &init[0];
+    assert!(listen.is_listen());
+    assert!(listen.data.is_empty(), "nothing is written while listening");
+    assert_eq!(listen.response_delay, Duration::from_secs(3));
+    assert_eq!(listen.response.timeout, Some(Duration::from_secs(5)));
+    assert_eq!(
+        listen.response.tolerance,
+        ResponseTolerance::Optional,
+        "a quiet panel moves on to the handshake"
+    );
+
+    let ordinary = HidLcdProtocol::new().init_sequence();
+    assert_eq!(ordinary.len(), 1);
+    assert!(!ordinary[0].is_listen());
+    assert_eq!(
+        init[1].data, ordinary[0].data,
+        "silence gets the ordinary handshake"
+    );
+
+    // A panel that answers the handshake after a quiet listen is driven
+    // like any other.
+    protocol
+        .parse_response(&standard_reply(58, 0))
+        .expect("a standard reply identifies the panel");
+    assert_eq!(protocol.handshake().map(|reply| reply.pm), Some(58));
+}
+
+#[test]
+fn the_connect_budget_covers_every_wait_in_the_init_sequence() {
+    for protocol in [HidLcdProtocol::new(), HidLcdProtocol::listen_first()] {
+        let waits: Duration = protocol
+            .init_sequence()
+            .iter()
+            .map(|command| {
+                command.response_delay
+                    + command.response.timeout.unwrap_or_default()
+                    + command.post_delay
+            })
+            .sum();
+        let budget = protocol
+            .connect_timeout()
+            .expect("the panel declares its connect budget");
+        assert!(
+            budget > waits,
+            "a {budget:?} budget must outlast {waits:?} of waiting"
+        );
+    }
 }
 
 #[test]
@@ -596,37 +660,48 @@ fn claimed_at(release: u16) -> Option<&'static DeviceDescriptor> {
 }
 
 #[test]
-fn firmware_4_07_units_are_never_claimed() {
+fn the_release_picks_how_the_session_opens() {
     assert_eq!(THERMALRIGHT_STREAMING_FIRMWARE_RELEASE, 0x0407);
-    assert!(claimed_at(0x0407).is_none(), "4.07 stays unclaimed");
+
+    let listening = claimed_at(0x0407).expect("4.07 is claimed");
+    assert_eq!(listening.protocol.id, "thermalright/hid-lcd");
+    assert!(
+        (listening.protocol.build)().init_sequence()[0].is_listen(),
+        "a 4.07 unit is listened to before anything is written"
+    );
+
     for release in [0x0001, 0x0100, 0x0200, 0x0406, 0x0408, 0x0500] {
-        let descriptor = claimed_at(release).expect("every other release is claimed");
+        let descriptor = claimed_at(release).expect("every release is claimed");
         assert_eq!(
             descriptor.protocol.id, "thermalright/hid-lcd",
             "{release:#06X}"
         );
+        assert!(
+            !(descriptor.protocol.build)().init_sequence()[0].is_listen(),
+            "{release:#06X} gets the handshake at once"
+        );
     }
+
+    // Without the release there is no telling which opening is safe.
     assert!(
         ProtocolDatabase::lookup(THERMALRIGHT_VENDOR_ID, THERMALRIGHT_HID_LCD_PID).is_none(),
-        "a unit whose release is unknown is not claimed either"
+        "a unit whose release is unknown is not claimed"
     );
 
     let enabled = BTreeSet::from(["thermalright".to_owned()]);
-    assert!(
-        ProtocolDatabase::lookup_with_firmware_for_driver_ids(
-            THERMALRIGHT_VENDOR_ID,
-            THERMALRIGHT_HID_LCD_PID,
-            None,
-            Some(0x0407),
-            Some(&enabled),
-        )
-        .is_none(),
-        "enabling the driver does not claim 4.07"
-    );
+    let descriptor = ProtocolDatabase::lookup_with_firmware_for_driver_ids(
+        THERMALRIGHT_VENDOR_ID,
+        THERMALRIGHT_HID_LCD_PID,
+        None,
+        Some(0x0407),
+        Some(&enabled),
+    )
+    .expect("the enabled driver claims 4.07");
+    assert!((descriptor.protocol.build)().init_sequence()[0].is_listen());
 }
 
 #[test]
-fn one_experimental_descriptor_claims_the_hid_interface() {
+fn experimental_descriptors_claim_the_hid_interface() {
     let descriptor = claimed_at(0x0100).expect("0416:5302 is registered");
     assert_eq!(descriptor.name, "Thermalright LCD");
     assert_eq!(descriptor.protocol.id, "thermalright/hid-lcd");
@@ -665,7 +740,20 @@ fn one_experimental_descriptor_claims_the_hid_interface() {
                 && candidate.product_id == THERMALRIGHT_HID_LCD_PID
         })
         .count();
-    assert_eq!(claims, 1, "one descriptor claims 0416:5302");
+    assert_eq!(
+        claims, 2,
+        "0416:5302 has one descriptor per way of opening the session"
+    );
+    assert_eq!(
+        ProtocolDatabase::protocol_descriptors_for_driver("thermalright").len(),
+        1,
+        "the catalog lists the protocol once, however many ways a session opens"
+    );
+    for release in [0x0100, 0x0407] {
+        let claimed = claimed_at(release).expect("both openings are registered");
+        assert_eq!(claimed.transport, descriptor.transport, "{release:#06X}");
+        assert_eq!(claimed.stability, DriverStability::Experimental);
+    }
 
     let protocol = (descriptor.protocol.build)();
     assert_eq!(protocol.name(), "Thermalright LCD");
