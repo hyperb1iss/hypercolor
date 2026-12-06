@@ -1,0 +1,154 @@
+//! Scene transitions on the physical LEDs.
+//!
+//! The router is where a frame's outputs become a device's LEDs, so a
+//! transition blends there: each LED moves from the color it showed when the
+//! transition began to the one the incoming scene gives it, whatever either
+//! scene calls the output that drives it.
+
+use hypercolor_types::canvas::Rgb;
+use hypercolor_types::scene::{ColorInterpolation, UnassignedBehavior};
+
+use super::BackendManager;
+use crate::device::output_queue::{DeviceStagingBuffer, LedFrame};
+use crate::scene::{TransitionIdentity, interpolate_color};
+
+const BLACK: [u8; 3] = [0, 0, 0];
+
+/// One frame of a scene transition.
+#[derive(Debug, Clone)]
+pub struct SceneFade {
+    pub transition: TransitionIdentity,
+    /// Eased progress: every LED shows its old color at 0 and its new one
+    /// at 1.
+    pub progress: f32,
+    pub color_interpolation: ColorInterpolation,
+}
+
+impl SceneFade {
+    /// The color `progress` of the way from `from` to `to`. The ends, and a
+    /// color that does not change, are exact.
+    #[must_use]
+    pub fn blend(&self, from: [u8; 3], to: [u8; 3]) -> [u8; 3] {
+        if from == to || self.progress <= 0.0 {
+            return from;
+        }
+        if self.progress >= 1.0 {
+            return to;
+        }
+        let mixed = interpolate_color(
+            &Rgb::new(from[0], from[1], from[2]).to_linear(),
+            &Rgb::new(to[0], to[1], to[2]).to_linear(),
+            self.progress,
+            &self.color_interpolation,
+        )
+        .to_encoded();
+        [mixed.r, mixed.g, mixed.b]
+    }
+
+    /// Blend one LED's color and the zone brightness it shows at. An LED
+    /// that is black at one end keeps the other end's brightness, so it
+    /// never shows brighter than that scene did.
+    fn blend_led(&self, from: ([u8; 3], f32), to: ([u8; 3], f32)) -> ([u8; 3], f32) {
+        let scale = if to.0 == BLACK {
+            from.1
+        } else if from.0 == BLACK {
+            to.1
+        } else {
+            (to.1 - from.1).mul_add(self.progress.clamp(0.0, 1.0), from.1)
+        };
+        (self.blend(from.0, to.0), scale)
+    }
+}
+
+/// How the active scene treats the LEDs beyond the colors of its outputs.
+#[derive(Debug, Default)]
+pub(super) struct SceneLeds {
+    fade: Option<SceneFade>,
+    unassigned: UnassignedBehavior,
+}
+
+impl SceneLeds {
+    /// Whether an unassigned output shows the `colors` of the zone it follows
+    /// outright instead of fading to them: once the fade moves and the zone
+    /// has given it some.
+    pub(super) fn follows_at_once(&self, colors: &[[u8; 3]]) -> bool {
+        matches!(self.unassigned, UnassignedBehavior::Fallback(_))
+            && self.fade.as_ref().is_some_and(|fade| fade.progress > 0.0)
+            && colors.iter().any(|color| *color != BLACK)
+    }
+}
+
+impl BackendManager {
+    /// Set the transition the next scene frames are part of, and what the
+    /// scene does with the LEDs it leaves unassigned. A transition the router
+    /// has not seen starts from the colors on the LEDs. A static frame, such
+    /// as the off color, ends it, so one that resumes starts from that color.
+    pub fn set_scene_fade(&mut self, fade: Option<SceneFade>, unassigned: &UnassignedBehavior) {
+        let current = self.scene_leds.fade.as_ref().map(|fade| fade.transition);
+        if fade
+            .as_ref()
+            .is_some_and(|fade| current != Some(fade.transition))
+        {
+            self.output.begin_fade();
+        }
+        self.scene_leds.fade = fade;
+        self.scene_leds.unassigned.clone_from(unassigned);
+    }
+
+    pub(super) fn end_scene_fade(&mut self) {
+        self.scene_leds.fade = None;
+    }
+}
+
+impl DeviceStagingBuffer {
+    /// Turn the colors a scene's outputs wrote into the ones the LEDs show:
+    /// under `Hold` an LED no output wrote keeps its color, and a transition
+    /// blends every LED from its base.
+    pub(super) fn apply_scene(&mut self, scene: &SceneLeds) {
+        let holds = matches!(scene.unassigned, UnassignedBehavior::Hold);
+        if scene.fade.is_none() && !holds {
+            return;
+        }
+        let led_count = self.output.len().max(self.shown.colors.len());
+        self.output.resize(led_count, BLACK);
+        let mut written = std::mem::take(&mut self.written_ranges);
+        for led in 0..led_count {
+            let mut target = (
+                self.output[led],
+                self.led_scale.get(led).copied().unwrap_or(1.0),
+            );
+            if holds && !written.iter().any(|range| range.contains(&led)) {
+                target = self.shown.led(led);
+            }
+            if let Some(fade) = scene.fade.as_ref() {
+                target = fade.blend_led(self.fade_base.led(led), target);
+            }
+            self.output[led] = target.0;
+            self.scale_written_range(led, led + 1, target.1);
+        }
+        written.clear();
+        self.written_ranges = written;
+        self.mark_written_range(0, led_count);
+    }
+
+    /// Leave `start..end` out of the transition: the LEDs show what was just
+    /// written to them.
+    pub(super) fn skip_fade(&mut self, start: usize, end: usize) {
+        let base = &mut self.fade_base;
+        base.colors.resize(base.colors.len().max(end), BLACK);
+        base.scale.resize(base.scale.len().max(end), 1.0);
+        for led in start..end {
+            base.colors[led] = self.output[led];
+            base.scale[led] = self.led_scale.get(led).copied().unwrap_or(1.0);
+        }
+    }
+}
+
+impl LedFrame {
+    fn led(&self, index: usize) -> ([u8; 3], f32) {
+        (
+            self.colors.get(index).copied().unwrap_or(BLACK),
+            self.scale.get(index).copied().unwrap_or(1.0),
+        )
+    }
+}

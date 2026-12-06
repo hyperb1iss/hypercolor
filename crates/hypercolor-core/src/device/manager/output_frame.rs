@@ -8,7 +8,7 @@ use tracing::{debug, trace, warn};
 use super::output_color::{
     apply_output_brightness, prepare_output_for_led_ranges, remap_zone_colors, write_segment_colors,
 };
-use super::routing::{PlannedZoneRoute, attachment_segment_for_zone};
+use super::routing::{PlannedZoneRoute, attachment_segment_for_zone, is_unassigned_output_id};
 use super::{BackendManager, FrameWriteStats, UNMAPPED_LAYOUT_WARN_INTERVAL};
 
 impl BackendManager {
@@ -27,6 +27,7 @@ impl BackendManager {
         zone_colors: &[ZoneColors],
         layout: &SpatialLayout,
     ) -> FrameWriteStats {
+        self.end_scene_fade();
         self.write_routed_frame(zone_colors, layout, 1.0, None, false)
     }
 
@@ -60,7 +61,7 @@ impl BackendManager {
         layout: &SpatialLayout,
         global_brightness: f32,
         device_brightness: Option<&HashMap<DeviceId, f32>>,
-        scene_zone_brightness: bool,
+        scene_frame: bool,
     ) -> FrameWriteStats {
         self.output.begin_staging_frame();
         let plan = self.routing_plan(layout);
@@ -123,7 +124,7 @@ impl BackendManager {
                     zone_colors.zone_id.as_str(),
                     &zone_colors.colors,
                     &ordered.route,
-                    scene_zone_brightness,
+                    scene_frame,
                 );
             }
         } else {
@@ -132,7 +133,7 @@ impl BackendManager {
                     warn!(zone_id = %zc.zone_id, "zone not found in spatial layout");
                     continue;
                 };
-                self.route_zone_colors(&zc.zone_id, &zc.colors, route, scene_zone_brightness);
+                self.route_zone_colors(&zc.zone_id, &zc.colors, route, scene_frame);
             }
         }
 
@@ -177,6 +178,11 @@ impl BackendManager {
                 if staging.output.len() < staging.required_len {
                     staging.output.resize(staging.required_len, [0, 0, 0]);
                 }
+                if scene_frame {
+                    staging.apply_scene(&self.scene_leds);
+                }
+                staging.shown.colors.clone_from(&staging.output);
+                staging.shown.scale.clone_from(&staging.led_scale);
 
                 prepare_output_for_led_ranges(
                     &mut staging.output,
@@ -214,7 +220,7 @@ impl BackendManager {
         zone_id: &str,
         colors: &[[u8; 3]],
         route: &PlannedZoneRoute,
-        scene_zone_brightness: bool,
+        scene_frame: bool,
     ) {
         let PlannedZoneRoute::Mapped(route) = route else {
             let PlannedZoneRoute::Unmapped { layout_device_id } = route else {
@@ -242,6 +248,9 @@ impl BackendManager {
             route.attachment.as_ref(),
             colors.len(),
         );
+        let follows_at_once = scene_frame
+            && is_unassigned_output_id(zone_id)
+            && self.scene_leds.follows_at_once(colors);
         let mismatch = {
             let staging = self.output.staging_buffer(&route.target_key);
             staging.required_len = staging
@@ -272,8 +281,11 @@ impl BackendManager {
                         route.output_brightness,
                     );
                     staging.mark_written_range(start, end);
-                    if scene_zone_brightness {
+                    if scene_frame {
                         staging.scale_written_range(start, end, route.scene_zone_brightness);
+                    }
+                    if follows_at_once {
+                        staging.skip_fade(start, end);
                     }
                 }
 
@@ -294,8 +306,11 @@ impl BackendManager {
                 let end = staging.output.len();
                 apply_output_brightness(&mut staging.output[start..end], route.output_brightness);
                 staging.mark_written_range(start, end);
-                if scene_zone_brightness {
+                if scene_frame {
                     staging.scale_written_range(start, end, route.scene_zone_brightness);
+                }
+                if follows_at_once {
+                    staging.skip_fade(start, end);
                 }
                 None
             }
