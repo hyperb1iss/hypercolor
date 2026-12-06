@@ -1,66 +1,235 @@
-//! Which devices declare their LED matrix a keyboard's key grid.
+//! Which devices declare their LED matrix a keyboard's key grid, and whether
+//! each declaration puts keys on the LEDs an independent keymap names.
+
+use std::collections::BTreeSet;
 
 use hypercolor_hal::database::ProtocolDatabase;
-use hypercolor_types::device::{DeviceTopologyHint, KeyMatrix};
+use hypercolor_hal::protocol::Protocol;
+use hypercolor_types::device::DeviceTopologyHint;
+use hypercolor_types::key_layout::{KeyGrid, key_cell};
 
 const RAZER: u16 = 0x1532;
 const CORSAIR: u16 = 0x1B1C;
 
-/// The declared key matrix and the first matrix segment of a known device.
-fn key_matrix(vendor_id: u16, product_id: u16) -> (Option<KeyMatrix>, Option<(u32, u32)>) {
+/// A key and the matrix column and row of its LED.
+type KeyLed = (&'static str, u32, u32);
+
+/// One keymap, and the keyboards `OpenRGB` gives it to.
+struct Keymap {
+    product_ids: &'static [u16],
+    keys: [KeyLed; 4],
+}
+
+/// Where `OpenRGB`'s Razer keymaps (`RazerDevices.cpp`) put four keys of
+/// each keyboard: the first key, one from the middle of the main block, the
+/// last key of that block's home row, and the last key of the board.
+///
+/// These are that project's reading of each board, not ours, and none is
+/// checked on hardware. A declaration that starts the keys in the wrong
+/// column, or a key grid that puts a key in the wrong cell, disagrees with
+/// at least one of them.
+const RAZER_KEYMAPS: &[Keymap] = &[
+    // Full size, column 0 dark: BlackWidow Chroma, Chroma V2, X Chroma,
+    // Cynosa Chroma, Ornata Chroma, Huntsman, Huntsman Elite, Huntsman V2
+    // Analog.
+    Keymap {
+        product_ids: &[
+            0x0203, 0x0221, 0x0216, 0x022A, 0x021E, 0x0227, 0x0226, 0x0266,
+        ],
+        keys: [
+            ("Escape", 1, 0),
+            ("a", 2, 3),
+            ("Enter", 14, 3),
+            ("NumpadEnter", 21, 4),
+        ],
+    },
+    // Tenkeyless, column 0 dark: BlackWidow Chroma Tournament Edition, X
+    // Chroma Tournament Edition, V3 TKL, Huntsman Tournament Edition,
+    // Huntsman V3 Pro TKL.
+    Keymap {
+        product_ids: &[0x0209, 0x021A, 0x0A24, 0x0243, 0x02A7],
+        keys: [
+            ("Escape", 1, 0),
+            ("a", 2, 3),
+            ("Enter", 14, 3),
+            ("ArrowRight", 17, 5),
+        ],
+    },
+    // Full size from column 0: BlackWidow V3 Pro wired and wireless,
+    // DeathStalker V2 Pro wired and wireless, Huntsman V2.
+    Keymap {
+        product_ids: &[0x025A, 0x025C, 0x0292, 0x0290, 0x026C],
+        keys: [
+            ("Escape", 0, 0),
+            ("a", 1, 3),
+            ("Enter", 13, 3),
+            ("NumpadEnter", 20, 4),
+        ],
+    },
+    // Tenkeyless from column 0: DeathStalker V2 Pro TKL wired and
+    // wireless, Huntsman V2 TKL.
+    Keymap {
+        product_ids: &[0x0298, 0x0296, 0x026B],
+        keys: [
+            ("Escape", 0, 0),
+            ("a", 1, 3),
+            ("Enter", 13, 3),
+            ("ArrowRight", 16, 5),
+        ],
+    },
+    // A dark column, then a macro column: BlackWidow V4 and V4 Pro.
+    Keymap {
+        product_ids: &[0x0287, 0x028D],
+        keys: [
+            ("Escape", 2, 0),
+            ("a", 3, 3),
+            ("Enter", 15, 3),
+            ("NumpadEnter", 22, 4),
+        ],
+    },
+    // Five rows, column 0 dark, Escape on the number row: Huntsman Mini
+    // and Mini Analog.
+    Keymap {
+        product_ids: &[0x0257, 0x0282],
+        keys: [
+            ("Escape", 1, 0),
+            ("a", 2, 2),
+            ("Enter", 14, 2),
+            ("ControlRight", 14, 4),
+        ],
+    },
+];
+
+/// Every keyboard with a keymap, beside the keys of that keymap.
+fn razer_keymap_rows() -> impl Iterator<Item = (u16, &'static [KeyLed; 4])> {
+    RAZER_KEYMAPS.iter().flat_map(|keymap| {
+        keymap
+            .product_ids
+            .iter()
+            .map(move |product_id| (*product_id, &keymap.keys))
+    })
+}
+
+fn protocol(vendor_id: u16, product_id: u16) -> Box<dyn Protocol> {
     let descriptor =
         ProtocolDatabase::lookup(vendor_id, product_id).expect("device is in the database");
-    let protocol = (descriptor.protocol.build)();
-    let matrix = protocol
+    (descriptor.protocol.build)()
+}
+
+/// Rows and columns of a protocol's first matrix segment.
+fn matrix(protocol: &dyn Protocol) -> Option<(u32, u32)> {
+    protocol
         .zones()
         .iter()
         .find_map(|segment| match segment.topology {
             DeviceTopologyHint::Matrix { rows, cols } => Some((rows, cols)),
             _ => None,
-        });
-    (protocol.capabilities().features.key_matrix, matrix)
+        })
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::as_conversions,
+    reason = "LED matrix dimensions are far below f32's exact integer range"
+)]
+fn led_position(column: u32, row: u32, columns: u32, rows: u32) -> (f32, f32) {
+    (
+        column as f32 / (columns - 1) as f32,
+        row as f32 / (rows - 1) as f32,
+    )
 }
 
 #[test]
-fn razer_full_size_keyboards_start_their_keys_one_column_in() {
-    // Huntsman V2, BlackWidow Chroma, Huntsman Elite.
-    for product_id in [0x026C, 0x0203, 0x0226] {
-        let (declared, matrix) = key_matrix(RAZER, product_id);
-        assert_eq!(
-            declared,
-            Some(KeyMatrix { leading_columns: 1 }),
-            "{product_id:#06x}"
-        );
-        assert_eq!(matrix.map(|(_, cols)| cols), Some(22), "{product_id:#06x}");
+fn declared_razer_keyboards_put_keys_on_the_leds_their_keymaps_name() {
+    for (product_id, keys) in razer_keymap_rows() {
+        let protocol = protocol(RAZER, product_id);
+        let key_matrix = protocol
+            .capabilities()
+            .features
+            .key_matrix
+            .unwrap_or_else(|| panic!("{product_id:#06x} declares no key matrix"));
+        let (rows, columns) = matrix(protocol.as_ref())
+            .unwrap_or_else(|| panic!("{product_id:#06x} has no matrix segment"));
+        let grid = KeyGrid::for_matrix(key_matrix, rows, columns)
+            .unwrap_or_else(|| panic!("{product_id:#06x}: the key grid does not fit"));
+
+        for (key, column, row) in keys {
+            let (_, cell) = key_cell(key).expect("key is in the layout table");
+            let (x, y) = grid
+                .position(cell)
+                .unwrap_or_else(|| panic!("{product_id:#06x}: {key} has no position"));
+            let (led_x, led_y) = led_position(*column, *row, columns, rows);
+            assert!(
+                (x - led_x).abs() < 1e-6 && (y - led_y).abs() < 1e-6,
+                "{product_id:#06x}: {key} lands at ({x}, {y}), \
+                 its LED is at column {column}, row {row}: ({led_x}, {led_y})"
+            );
+        }
     }
 }
 
 #[test]
-fn razer_seventeen_column_tenkeyless_boards_start_at_the_first_column() {
-    // Huntsman V2 TKL: 14 main columns and 3 navigation columns fill it.
+fn only_keyboards_with_a_keymap_to_check_against_declare_a_key_matrix() {
+    let declared: BTreeSet<(u16, u16)> = ProtocolDatabase::all()
+        .iter()
+        .filter(|descriptor| {
+            (descriptor.protocol.build)()
+                .capabilities()
+                .features
+                .key_matrix
+                .is_some()
+        })
+        .map(|descriptor| (descriptor.vendor_id, descriptor.product_id))
+        .collect();
+    let checked: BTreeSet<(u16, u16)> = razer_keymap_rows()
+        .map(|(product_id, _)| (RAZER, product_id))
+        .collect();
+    assert_eq!(checked.len(), 25);
+
     assert_eq!(
-        key_matrix(RAZER, 0x026B),
-        (Some(KeyMatrix { leading_columns: 0 }), Some((6, 17)))
+        declared, checked,
+        "every declared key matrix needs keymap rows in RAZER_KEYMAPS, and \
+         every keyboard with rows there must declare one"
     );
 }
 
 #[test]
-fn corsair_per_key_keyboards_declare_a_key_matrix() {
-    // K70 Core RGB and its tenkeyless sibling.
-    assert_eq!(
-        key_matrix(CORSAIR, 0x1BFF),
-        (Some(KeyMatrix { leading_columns: 0 }), Some((6, 21)))
-    );
-    assert_eq!(
-        key_matrix(CORSAIR, 0x2B01),
-        (Some(KeyMatrix { leading_columns: 0 }), Some((6, 17)))
-    );
+fn razer_keyboards_whose_keymap_does_not_fit_the_key_grid_declare_none() {
+    // BlackWidow Chroma Overwatch (no keymap to check), BlackWidow V3,
+    // Huntsman V3 Pro, DeathStalker V2, BlackWidow V3 Mini wired and
+    // wireless, BlackWidow V4 Pro 75% wired and wireless, and the zoned
+    // DeathStalker Chroma.
+    for product_id in [
+        0x0211, 0x024E, 0x02A6, 0x0295, 0x0258, 0x0271, 0x02B3, 0x02B4, 0x0204,
+    ] {
+        assert_eq!(
+            protocol(RAZER, product_id)
+                .capabilities()
+                .features
+                .key_matrix,
+            None,
+            "{product_id:#06x}"
+        );
+    }
 }
 
 #[test]
-fn devices_that_are_not_per_key_keyboards_declare_none() {
-    // Razer Basilisk V3 (a mouse with an LED strip) and DeathStalker
-    // Chroma (a keyboard lit in twelve zones, not per key).
-    assert_eq!(key_matrix(RAZER, 0x0099).0, None);
-    assert_eq!(key_matrix(RAZER, 0x0204).0, None);
+fn corsair_bragi_keyboards_declare_no_key_matrix() {
+    // The K70 Core RGB reports a 6 by 21 matrix, but that is its LED count
+    // laid out in hardware index order, not the order of its keys.
+    let k70_core = protocol(CORSAIR, 0x1BFF);
+    assert_eq!(matrix(k70_core.as_ref()), Some((6, 21)));
+    assert_eq!(k70_core.capabilities().features.key_matrix, None);
+
+    for descriptor in ProtocolDatabase::by_vendor(CORSAIR) {
+        assert_eq!(
+            (descriptor.protocol.build)()
+                .capabilities()
+                .features
+                .key_matrix,
+            None,
+            "{}",
+            descriptor.name
+        );
+    }
 }

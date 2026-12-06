@@ -302,10 +302,7 @@ impl Protocol for CorsairBragiProtocol {
             display_resolution: None,
             max_fps: self.config.max_fps,
             color_space: hypercolor_types::device::DeviceColorSpace::default(),
-            features: DeviceFeatures {
-                key_matrix: self.config.key_matrix(),
-                ..DeviceFeatures::default()
-            },
+            features: DeviceFeatures::default(),
         }
     }
 

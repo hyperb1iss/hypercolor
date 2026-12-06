@@ -239,9 +239,8 @@ impl RazerProtocol {
     /// Declare the matrix a keyboard's key grid, one LED under each key.
     ///
     /// `leading_columns` counts the matrix columns left of the first key.
-    /// Razer's keyboard grid keeps column 0 for the macro keys of the
-    /// boards that have them, so most boards without them leave it dark
-    /// and start at column 1.
+    /// It differs between boards that share a matrix shape, so it is set
+    /// per device; see the keyboard descriptors.
     #[must_use]
     pub const fn with_key_matrix(mut self, leading_columns: u8) -> Self {
         self.key_matrix = Some(KeyMatrix { leading_columns });

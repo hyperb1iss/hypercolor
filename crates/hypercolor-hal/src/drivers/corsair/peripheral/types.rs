@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use hypercolor_types::device::{DeviceTopologyHint, KeyMatrix};
+use hypercolor_types::device::DeviceTopologyHint;
 
 pub const BRAGI_MAGIC: u8 = 0x08;
 pub const BRAGI_PACKET_SIZE: usize = 64;
@@ -401,19 +401,6 @@ impl BragiDeviceConfig {
     pub const fn routed_to(mut self, slot: BragiChildSlot) -> Self {
         self.child_slot = Some(slot);
         self
-    }
-
-    /// The key grid a per-key keyboard reports its matrix as, starting at
-    /// the matrix's first column.
-    #[must_use]
-    pub const fn key_matrix(self) -> Option<KeyMatrix> {
-        match (self.class, self.topology) {
-            (
-                CorsairPeripheralClass::Keyboard,
-                CorsairPeripheralTopology::KeyboardMatrix { .. },
-            ) => Some(KeyMatrix { leading_columns: 0 }),
-            _ => None,
-        }
     }
 
     /// Magic byte that opens every request this config emits.
