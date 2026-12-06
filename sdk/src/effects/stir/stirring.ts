@@ -282,6 +282,8 @@ export function createStirring(): Stirring {
     let walk = 0
     let lastDye = -1
     let pair: [number, number] | null = null
+    /** Dyes of presses that landed past the stirrer cap and are still down. */
+    const waiting = new Map<string, number>()
     let run = 0
     let lastPress = Number.NEGATIVE_INFINITY
 
@@ -327,7 +329,13 @@ export function createStirring(): Stirring {
             walk++
             if (first === lastDye && palette.count > 1) first = (first + 1) % palette.count
             let second = at(walk)
-            if (second === first && palette.count > 1) second = (first + 1) % palette.count
+            // The new pair differs from the first dye and, where the palette
+            // has a third dye to offer, from the pair the last run painted.
+            const before = pair
+            const stale = (dye: number): boolean =>
+                dye === first ||
+                (palette.count > 2 && before !== null && before.includes(first) && before.includes(dye))
+            for (let tries = 0; tries < palette.count && stale(second); tries++) second = (second + 1) % palette.count
             pair = [first, second]
             run = 0
         }
@@ -355,7 +363,11 @@ export function createStirring(): Stirring {
         return null
     }
 
-    /** Start a hold in a free slot; past the cap, extra presses still puff but do not stir. */
+    /**
+     * Start a hold in a free slot; past the cap, extra presses still puff but
+     * do not stir. `hue` is the dye the press already took, or null for a
+     * hold that never landed here and takes the next one.
+     */
     function startStirrer(
         live: FluidTank,
         palette: PaletteDyes,
@@ -363,6 +375,7 @@ export function createStirring(): Stirring {
         nx: number,
         ny: number,
         pressure: number,
+        hue: number | null,
     ): Stirrer | null {
         let stirrer = findStirrer(id)
         if (!stirrer) {
@@ -382,7 +395,7 @@ export function createStirring(): Stirring {
         stirrer.vy = 0
         stirrer.pressure = pressure
         stirrer.heading = headingFor(nx, ny)
-        stirrer.hue = nextHue(palette)
+        stirrer.hue = hue ?? nextHue(palette)
         stirrer.age = 0
         stirrer.seen = frame
         return stirrer
@@ -535,14 +548,18 @@ export function createStirring(): Stirring {
                     spent.add(lift)
                 }
             }
-            const stirrer = startStirrer(live, palette, strike.id, strike.nx, strike.ny, strike.pressure)
+            const hue = nextHue(palette)
+            const stirrer = startStirrer(live, palette, strike.id, strike.nx, strike.ny, strike.pressure, hue)
+            // A press past the cap keeps its dye for the slot it is waiting on.
+            if (stirrer) waiting.delete(strike.id)
+            else waiting.set(strike.id, hue)
             // Puffing from the strike itself means a tap that lands and lifts
             // between two frames still blooms.
             queuePuff(
                 stirrer ? stirrer.x : clamp(0.5 + strike.nx * live.width, 1, live.width),
                 stirrer ? stirrer.y : clamp(0.5 + strike.ny * live.height, 1, live.height),
                 strike.pressure,
-                stirrer ? stirrer.hue : nextHue(palette),
+                hue,
                 stirrer ? stirrer.heading : headingFor(strike.nx, strike.ny),
             )
         }
@@ -554,10 +571,20 @@ export function createStirring(): Stirring {
         }
 
         for (const hold of contacts.holds) {
-            // A hold already underway when the effect loaded joins without a puff.
+            // A hold already underway when the effect loaded joins without a
+            // puff, and one that waited for a slot joins in the dye it landed in.
             const stirrer =
-                findStirrer(hold.id) ?? startStirrer(live, palette, hold.id, hold.nx, hold.ny, hold.pressure)
-            if (stirrer) track(stirrer, live, hold.nx, hold.ny, hold.pressure, dt)
+                findStirrer(hold.id) ??
+                startStirrer(live, palette, hold.id, hold.nx, hold.ny, hold.pressure, waiting.get(hold.id) ?? null)
+            if (stirrer) {
+                waiting.delete(hold.id)
+                track(stirrer, live, hold.nx, hold.ny, hold.pressure, dt)
+            }
+        }
+        if (waiting.size > 0) {
+            for (const id of waiting.keys()) {
+                if (!contacts.holds.some((hold) => hold.id === id)) waiting.delete(id)
+            }
         }
         let stirring = 0
         for (const stirrer of stirrers) {

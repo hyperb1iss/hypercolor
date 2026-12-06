@@ -346,6 +346,81 @@ describe('stir input', () => {
     )
 
     test(
+        'runs split by a pause never share a dye across the gap, in every palette',
+        () => {
+            for (const palette of PALETTES) {
+                const r = rig()
+                const settings = defaults({ bloom: 0, palette, swirl: 0 })
+                let time = idle(r, 1, 0.1, settings)
+                const runs: number[][] = []
+                for (let n = 0; n < 4; n++) {
+                    const y = 0.14 + n * 0.24
+                    time += 1 / FPS
+                    tap(r, time, settings, 0.2, y, n * 2)
+                    time += 1 / FPS
+                    tap(r, time, settings, 0.8, y, n * 2 + 1)
+                    time = idle(r, time, 0.05, settings)
+                    const hues = [hueAt(r.stirring, 0.2, y), hueAt(r.stirring, 0.8, y)]
+                    expect(hues.every((hue) => hue !== null)).toBe(true)
+                    runs.push(hues as number[])
+                    time = idle(r, time, 0.5, settings)
+                }
+                for (let n = 1; n < runs.length; n++) {
+                    // The press that opens a run differs from the one that closed the last.
+                    expect(hueGap(runs[n - 1][1], runs[n][0])).toBeGreaterThan(8)
+                    // A palette with three dyes or more never paints the same pair twice running.
+                    if (palette === 'SilkCircuit' || palette === 'Aurora' || palette === 'Sunset') {
+                        const fresh = runs[n].some((hue) => runs[n - 1].every((seen) => hueGap(seen, hue) > 8))
+                        expect(fresh).toBe(true)
+                    }
+                }
+            }
+        },
+        SIM_TIMEOUT_MS,
+    )
+
+    test(
+        'a press that waited for a free slot stirs in the dye it landed in',
+        () => {
+            const r = rig()
+            const settings = defaults({ palette: 'SilkCircuit', swirl: 0 })
+            let time = idle(r, 1, 0.1, settings)
+            const ten: TouchContact[] = []
+            for (let i = 0; i < 10; i++) ten.push(contact('pad', i, 0.08 + (i % 5) * 0.1, i < 5 ? 0.1 : 0.25))
+            time += 1 / FPS
+            step(r, time, settings, {
+                touch: touchState(
+                    ten,
+                    ten.map((held) => edge('began', held)),
+                ),
+            })
+            const late = contact('pad', 99, 0.85, 0.8)
+            time += 1 / FPS
+            step(r, time, settings, { touch: touchState([...ten, late], [edge('began', late)]) })
+            for (let f = 0; f < 6; f++) {
+                time += 1 / FPS
+                step(r, time, settings, { touch: touchState([...ten, late]) })
+            }
+            const landed = hueAt(r.stirring, 0.85, 0.8)
+            expect(landed).not.toBeNull()
+
+            // One of the ten lets go, and the late press takes its slot.
+            const rest = ten.slice(1)
+            time += 1 / FPS
+            step(r, time, settings, { touch: touchState([...rest, late], [edge('ended', ten[0])]) })
+            for (let f = 0; f < FPS * 1.5; f++) {
+                time += 1 / FPS
+                step(r, time, settings, { touch: touchState([...rest, late]) })
+            }
+            expect(r.stirring.activeContacts).toBe(10)
+            const stirred = hueAt(r.stirring, 0.85, 0.8)
+            expect(stirred).not.toBeNull()
+            if (landed !== null && stirred !== null) expect(hueGap(landed, stirred)).toBeLessThan(10)
+        },
+        SIM_TIMEOUT_MS,
+    )
+
+    test(
         'two touches in a row never share a dye, in every palette',
         () => {
             for (const palette of PALETTES) {
