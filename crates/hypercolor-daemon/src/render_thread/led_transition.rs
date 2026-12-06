@@ -13,10 +13,13 @@ use hypercolor_core::bus::HypercolorBus;
 use hypercolor_core::device::SceneFade;
 use hypercolor_core::scene::TransitionIdentity;
 use hypercolor_types::event::{FrameData, ZoneColors};
+use hypercolor_types::scene::SceneId;
 
 #[derive(Default)]
 pub(crate) struct LedTransition {
     running: Option<TransitionIdentity>,
+    /// Whether it has left its base.
+    moved: bool,
     /// The published colors when the transition began, empty when nothing
     /// was published to fade from.
     base: Vec<ZoneColors>,
@@ -43,15 +46,27 @@ impl Deref for HeldColors<'_> {
 
 impl LedTransition {
     /// Start a transition this has not seen from the published colors, the
-    /// blend of one it interrupts included.
-    pub(super) fn observe(&mut self, fade: Option<&SceneFade>, bus: &HypercolorBus) {
-        if let Some(fade) = fade
-            && self.running != Some(fade.transition)
-        {
+    /// blend of one it interrupts included. Drop one that was cut short, by
+    /// another scene or before it moved: the incoming colors kept here are not
+    /// what the scene that is live now shows.
+    pub(super) fn observe(
+        &mut self,
+        fade: Option<&SceneFade>,
+        active_scene: Option<SceneId>,
+        bus: &HypercolorBus,
+    ) {
+        let Some(fade) = fade else {
+            self.running = self
+                .running
+                .filter(|running| self.moved && active_scene == Some(running.to_scene));
+            return;
+        };
+        if self.running != Some(fade.transition) {
             self.running = Some(fade.transition);
             self.base.clone_from(&bus.frame_lane().borrow().zones);
             self.incoming.clear();
         }
+        self.moved = fade.progress > 0.0;
     }
 
     pub(super) fn held<'a>(&'a self, bus: &'a HypercolorBus) -> HeldColors<'a> {

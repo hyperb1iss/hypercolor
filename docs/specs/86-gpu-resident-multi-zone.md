@@ -376,8 +376,8 @@ zone outright once the fade moves and the zone has given it a color.
 (`render_thread/led_transition.rs`). The scene's own latest colors are kept
 beside it: the router is sent them, and a frame with nothing fresh to sample
 holds them and not the blend, so a fade never turns back while a live edit of
-the incoming scene loads. An output only the outgoing scene has is not in the
-published frame.
+the incoming scene loads. A cut to another scene drops them with the fade. An
+output only the outgoing scene has is not in the published frame.
 
 The preview's canvas crossfade starts from the last picture of the outgoing
 scene. A scene kept on the GPU composes that picture only for frames that

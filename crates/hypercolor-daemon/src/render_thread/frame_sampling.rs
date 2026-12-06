@@ -663,9 +663,11 @@ pub(crate) fn resolve_led_sampling(
         .active_transition
         .as_ref()
         .and_then(SceneTransitionSnapshot::led_fade);
-    sampling
-        .led_transition
-        .observe(fade.as_ref(), &state.event_bus);
+    sampling.led_transition.observe(
+        fade.as_ref(),
+        scene_snapshot.scene_runtime.active_scene_id,
+        &state.event_bus,
+    );
     if fade.is_some() {
         sample_cpu_transition_source(render_stage, sampling.output_artifacts.zones_mut());
     }

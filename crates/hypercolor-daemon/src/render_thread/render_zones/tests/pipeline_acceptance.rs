@@ -1400,6 +1400,44 @@ draw();
     }
 }
 
+/// A cut out of a fade goes straight to its own scene. The abandoned scene's
+/// full colors, which the LEDs never reached, are not shown on the way,
+/// whether the new scene is ready or still loading.
+#[tokio::test]
+async fn a_cut_out_of_a_fade_never_shows_the_abandoned_scene() {
+    for mode in [RenderAccelerationMode::Gpu, RenderAccelerationMode::Cpu] {
+        for pending in [false, true] {
+            let case = format!("{mode:?}, pending: {pending}");
+            let Some(mut rig) = FadeRig::start(mode, (3, 3), |_| {}).await else {
+                return;
+            };
+            let cut = rig.add_scene("Cut", 0).await;
+            rig.activate(&[]).await;
+            rig.step_until("the fade under way", |rig| rig.shows("joining")[1] > 0)
+                .await;
+            set_pending(&mut rig.pipeline, &cut.zones, pending);
+            rig.writes_before = rig.backend.write_count();
+            rig.pipeline.activate(cut.id).await;
+            let mut published = Vec::new();
+            for _ in 0..UNSAMPLED_FRAMES {
+                published.push(zone_led(&rig.pipeline.frame().await, "shared"));
+            }
+            set_pending(&mut rig.pipeline, &cut.zones, false);
+            rig.step_until("the cut scene", |rig| rig.shows("shared") == RED)
+                .await;
+            let sent = rig.sent("shared");
+            assert!(
+                sent.iter()
+                    .copied()
+                    .chain(published.iter().copied().flatten())
+                    .all(|led| led[1] < 200),
+                "{case}: shared flashed the abandoned green: published {published:?}, \
+                 sent {sent:?}"
+            );
+        }
+    }
+}
+
 /// A transition that interrupts another holds the mix the other left on
 /// every LED, the ones its own scene does not light included, until its own
 /// scene has colors. One that interrupts a transition still waiting holds the
