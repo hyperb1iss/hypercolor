@@ -331,8 +331,17 @@ single-zone path reports a one-zone `SparkleFlingerZones` over its own
 stabilized scene frame for the length of the transition, so LEDs never sample
 the crossfaded composite, whose base is a preview image with overlap baked
 in. The `uses_scene_sampled_zones` check (`frame_sampling.rs:442-445`)
-extends to `SparkleFlingerZones`. Single-zone to single-zone transitions keep
-today's canvas crossfade. The preview's canvas transition base is unchanged.
+extends to `SparkleFlingerZones`. A frame that renders no scene of zones, an
+idle frame or the black frame of a failed render, does the same with the
+black or screen frame it shows, so its LEDs fade there too. Single-zone to
+single-zone transitions keep today's canvas crossfade.
+
+The preview's canvas crossfade starts from the last picture of the outgoing
+scene. A scene kept on the GPU composes that picture only for frames that
+read it (§5.1), so the base is the picture the last such frame composed of
+the same scene, which a watched scene composed at most one preview interval
+before the transition; a scene nothing watched has none, and its crossfade
+starts from the incoming scene's own first frame. LEDs never read it.
 
 ### 4.2 Retained scenes
 

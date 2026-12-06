@@ -519,6 +519,101 @@ async fn a_scoped_zone_preview_below_the_render_rate_publishes_on_every_due_fram
     );
 }
 
+/// A transition out of a multi-zone scene into one whose render fails with
+/// no retained frame fades the LEDs to the black frame it publishes: the
+/// colors fall monotonically from the outgoing scene's, pass through the
+/// middle, and reach black without a step at the end.
+#[tokio::test]
+async fn leds_fade_to_the_black_frame_of_a_failed_render() {
+    let registry = builtin_registry();
+    let solid_id = builtin_effect_id(&registry, "solid_color");
+    let mut lit_scene = make_scene("Lit");
+    lit_scene.transition.duration_ms = 0;
+    lit_scene.zones = overlapping_zones(solid_id, [255, 0, 0], [0, 0, 255]);
+    lit_scene.unassigned_behavior = UnassignedBehavior::Off;
+    let mut failing = make_scene("Failing");
+    failing.transition.duration_ms = 600;
+    failing.zones = overlapping_zones(solid_id, [0, 255, 0], [255, 255, 0]);
+    failing.unassigned_behavior = UnassignedBehavior::Off;
+    let failing_zone = failing.zones[0].clone();
+    let Some(mut pipeline) = SteppedPipeline::start(
+        RenderAccelerationMode::Gpu,
+        vec![lit_scene.clone(), failing.clone()],
+        lit_scene.id,
+        BackendManager::new(),
+    )
+    .await
+    else {
+        return;
+    };
+    // The layout the black frame's LEDs are sampled through holds both
+    // outputs, as a rig's spatial layout does.
+    let rig_layout = zone_layout(vec![point_zone("zone_red"), point_zone("zone_blue")]);
+    pipeline
+        .state
+        .spatial_engine
+        .replace(SpatialEngine::new(rig_layout.clone()));
+    pipeline
+        .runtime
+        .scene
+        .render_state
+        .replace_spatial_engine(SpatialEngine::new(rig_layout));
+    pipeline
+        .frame_where("both zones lit", |frame| {
+            zone_led(frame, "zone_red") == Some([255, 0, 0])
+                && zone_led(frame, "zone_blue") == Some([0, 0, 255])
+        })
+        .await;
+
+    pipeline
+        .zone_runtime()
+        .fail_scene_renders_with_effect_error_for_test(Some(ZoneEffectError {
+            effect_id: solid_id.to_string(),
+            effect_name: "Solid Color".into(),
+            zone_id: failing_zone.id,
+            zone_name: failing_zone.name.clone(),
+            error: "renderer lost its device".into(),
+        }));
+    pipeline.activate(failing.id).await;
+    let mut reds = Vec::new();
+    let mut blues = Vec::new();
+    for _ in 0..90 {
+        let frame = pipeline.frame().await;
+        reds.push(zone_led(&frame, "zone_red").map_or(0, |color| color[0]));
+        blues.push(zone_led(&frame, "zone_blue").map_or(0, |color| color[2]));
+        if reds.len() > 8 && reds.iter().rev().take(8).all(|red| *red == 0) {
+            break;
+        }
+    }
+    for (name, fade) in [("zone_red", &reds), ("zone_blue", &blues)] {
+        assert!(
+            fade.windows(2).all(|pair| pair[1] <= pair[0]),
+            "{name} should fade monotonically: {fade:?}"
+        );
+        assert!(
+            fade[0] >= 200,
+            "{name} should start near its color: {fade:?}"
+        );
+        assert_eq!(fade.last(), Some(&0), "{name} should end black: {fade:?}");
+        assert!(
+            fade.iter()
+                .filter(|value| (32..=223).contains(*value))
+                .count()
+                >= 2,
+            "{name} should pass through the middle of the fade: {fade:?}"
+        );
+        let largest_step = fade
+            .windows(2)
+            .map(|pair| pair[0] - pair[1])
+            .max()
+            .unwrap_or(0);
+        assert!(
+            largest_step <= 96,
+            "{name} should fade without a step, not one of {largest_step}: {fade:?}"
+        );
+    }
+}
+
 /// A full-canvas frame of one color.
 fn filled_canvas(color: [u8; 3]) -> Canvas {
     let mut canvas = Canvas::new(CANVAS.0, CANVAS.1);

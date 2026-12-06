@@ -315,6 +315,7 @@ impl ComposeContext<'_> {
         let producer_done_at = Instant::now();
         let producer_done_us = micros_between(stage_start, producer_done_at);
         let composition_start = producer_done_at;
+        let (led_sampling_strategy, led_transition_source) = self.frame_led_sampling(&source_frame);
         let compiled_plan = self.compose.composition_planner.compile_primary_frame(
             self.state.canvas_dims.width(),
             self.state.canvas_dims.height(),
@@ -352,10 +353,8 @@ impl ComposeContext<'_> {
             class_frames: ClassFrames::default(),
             scope_class_count: 0,
             active_display_zone_ids: display_lanes.active_lane_ids,
-            led_sampling_strategy: LedSamplingStrategy::SparkleFlinger(
-                self.scene_snapshot.spatial_engine.clone(),
-            ),
-            led_transition_source: None,
+            led_sampling_strategy,
+            led_transition_source,
             producer_render_us: 0,
             producer_scene_compose_us: 0,
             sampled_us: 0,
@@ -546,6 +545,8 @@ impl ComposeContext<'_> {
                         [0, 0, 0],
                     ));
                 let composition_start = Instant::now();
+                let (led_sampling_strategy, led_transition_source) =
+                    self.frame_led_sampling(&source_frame);
                 let compiled_plan = self.compose.composition_planner.compile_primary_frame(
                     self.state.canvas_dims.width(),
                     self.state.canvas_dims.height(),
@@ -580,10 +581,8 @@ impl ComposeContext<'_> {
                     class_frames: ClassFrames::default(),
                     scope_class_count: 0,
                     active_display_zone_ids: display_lanes.active_lane_ids,
-                    led_sampling_strategy: LedSamplingStrategy::SparkleFlinger(
-                        self.scene_snapshot.spatial_engine.clone(),
-                    ),
-                    led_transition_source: None,
+                    led_sampling_strategy,
+                    led_transition_source,
                     producer_render_us: 0,
                     producer_scene_compose_us: 0,
                     sampled_us: 0,
@@ -679,6 +678,31 @@ impl ComposeContext<'_> {
                 demand: self.state.preview_runtime.screen_canvas_demand(),
             },
         })
+    }
+
+    /// How the LEDs of a frame that renders no scene of zones sample `frame`,
+    /// the black or screen frame it shows: from the compositor output, and,
+    /// in a transition out of a scene sampled per zone, from `frame` itself,
+    /// so they fade toward it in LED space as a single-zone scene's do. The
+    /// crossfade they would otherwise sample starts from the outgoing
+    /// scene's picture, which exists only while something watches it.
+    fn frame_led_sampling(
+        &mut self,
+        frame: &ProducerFrame,
+    ) -> (LedSamplingStrategy, Option<ProducerFrame>) {
+        let strategy =
+            LedSamplingStrategy::SparkleFlinger(self.scene_snapshot.spatial_engine.clone());
+        let source = led_transition_source(
+            &strategy,
+            frame,
+            self.scene_snapshot
+                .scene_runtime
+                .active_transition
+                .is_some(),
+            self.compose.last_published_per_zone,
+            self.compose.sparkleflinger,
+        );
+        (strategy, source)
     }
 
     /// Whether anything reads this frame's scene canvas: the frame makes a
