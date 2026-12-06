@@ -190,12 +190,13 @@ impl SceneZoneBrightnessState {
     }
 
     /// The factor for the output `output_id` names: its zone's, or the
-    /// fallback factor for an output no zone holds.
+    /// fallback factor for a transient output no zone holds. The zone comes
+    /// first because an authored id may look like a transient one.
     pub(super) fn factor(&self, output_id: &str) -> f32 {
-        if is_unassigned_output_id(output_id) {
-            self.table.unassigned()
-        } else {
-            self.table.get(output_id)
+        match self.table.by_output.get(output_id) {
+            Some(&factor) => factor,
+            None if is_unassigned_output_id(output_id) => self.table.unassigned(),
+            None => 1.0,
         }
     }
 
