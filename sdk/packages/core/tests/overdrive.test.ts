@@ -187,6 +187,20 @@ describe('overdrive stream', () => {
         expect(newest.width).toBeGreaterThan(REST_WIDTH * 1.2)
     })
 
+    test('the rest width sets how thick a mark is and how far apart marks sit', () => {
+        const launch = (width?: number): { spacing: number; width: number } => {
+            const stream = createStream()
+            const settings = { ...SETTINGS, width }
+            run(stream, { settings, strikesAt: [0.01, 0.02], until: 0.05 })
+            const [first, second] = stream.chevrons
+            return { spacing: first.s - second.s, width: first.width }
+        }
+        const normal = launch()
+        const doubled = launch(REST_WIDTH * 2)
+        expect(doubled.width / normal.width).toBeCloseTo(2, 5)
+        expect(doubled.spacing / normal.spacing).toBeCloseTo(2, 5)
+    })
+
     test('a run of strikes shares a colour step and a pause starts the next', () => {
         const stream = createStream()
         const gap = PHRASE_GAP_S / 3

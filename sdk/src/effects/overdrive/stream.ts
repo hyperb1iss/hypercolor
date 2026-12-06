@@ -33,6 +33,8 @@ export interface StreamSettings {
      * the depth its trailing wings reach back.
      */
     tail: number
+    /** Band thickness with no tempo, as a share of the track. Defaults to `REST_WIDTH`. */
+    width?: number
 }
 
 /** A press still down, as far as the stream cares. */
@@ -108,12 +110,13 @@ export function createStream(): Stream {
     let step = -1
     let run = 0
     let quiet = Number.POSITIVE_INFINITY
+    let restWidth = REST_WIDTH
 
     // A strike always leaves a mark. When the last one has not cleared the
     // origin yet, the new one lines up behind it and enters as room opens,
     // so a burst never smears into one block.
     const launch = (): void => {
-        const width = REST_WIDTH * (1 + WIDTH_GROWTH * charge)
+        const width = restWidth * (1 + WIDTH_GROWTH * charge)
         let s = width / 2
         const newest = chevrons[chevrons.length - 1]
         if (newest) {
@@ -142,6 +145,7 @@ export function createStream(): Stream {
     return {
         advance(input, settings) {
             const dt = Math.max(0, input.dt)
+            restWidth = settings.width ?? REST_WIDTH
 
             // Travel is the exact integral of speed while charge decays, so
             // the stream covers the same ground at any frame rate.

@@ -6,7 +6,7 @@ import { createContacts, LISTEN_CHOICES, LISTEN_TOOLTIP } from '../_shared/conta
 import type { Tone } from '../_shared/tones'
 import { MASK_PALETTE, OVERLAY_PALETTES, paletteTones, toneAt, toneCss } from '../_shared/tones'
 import type { StreamSettings } from './stream'
-import { createStream, ECHO_OFFSET, ECHO_SLIDE_S, ECHO_WIDTH } from './stream'
+import { createStream, ECHO_OFFSET, ECHO_SLIDE_S, ECHO_WIDTH, REST_WIDTH } from './stream'
 
 const DIRECTIONS = ['Right', 'Left', 'Up', 'Down', 'Outward', 'Inward']
 
@@ -164,6 +164,12 @@ export default canvas(
             step: 1,
             tooltip: 'How long momentum holds after you stop. High values coast; low values drop the moment you pause.',
         }),
+        size: num('Size', [50, 300], 100, {
+            group: 'Shape',
+            step: 5,
+            tooltip:
+                'How thick each chevron is. Turn it up on a keyboard or a pad grid, where a thin band falls between the lights.',
+        }),
         sharpness: num('Sharpness', [0, 100], 55, {
             group: 'Shape',
             step: 1,
@@ -215,6 +221,7 @@ export default canvas(
             settings.boost = ((controls.boost as number) / 100) * BOOST_MAX
             settings.halfLife = 0.25 + (((controls.sustain as number) - 10) / 90) * 1.35
             settings.tail = depth
+            settings.width = (REST_WIDTH * (controls.size as number)) / 100
 
             const frame = contacts.read(getInputData(), time, W, H, controls.listen as Listen)
             // Device buttons step the stream's colours along the palette.
@@ -307,6 +314,7 @@ export default canvas(
                     boost: 65,
                     sustain: 45,
                     sharpness: 55,
+                    size: 100,
                     brightness: 90,
                 },
                 description: 'Purple, teal, pink, and gold arrows racing left to right. The house look.',
@@ -319,6 +327,7 @@ export default canvas(
                     boost: 70,
                     sustain: 50,
                     sharpness: 100,
+                    size: 100,
                     brightness: 90,
                 },
                 description: 'Diamond frames bursting out of the centre, a tunnel that rushes at you as you speed up.',
@@ -331,6 +340,7 @@ export default canvas(
                     boost: 30,
                     sustain: 100,
                     sharpness: 20,
+                    size: 100,
                     brightness: 85,
                 },
                 description: 'Wide, blunt bars that climb slowly and keep their momentum long after you stop.',
@@ -343,6 +353,7 @@ export default canvas(
                     boost: 65,
                     sustain: 45,
                     sharpness: 55,
+                    size: 100,
                     brightness: 100,
                 },
                 description:
