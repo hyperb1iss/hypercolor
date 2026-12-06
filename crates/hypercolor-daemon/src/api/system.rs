@@ -108,6 +108,7 @@ const SCENE_CAPABILITIES: &[&str] = &[
     "zone-device-assignment",
     "zone-layout-edit",
     "zone-preview-frames",
+    "zone-frame-still",
     "scene-unassigned-behavior-write",
     "layer-scope",
     "screen-layers",

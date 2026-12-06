@@ -100,6 +100,20 @@ pub(super) fn router() -> OpenApiRouter<Arc<AppState>> {
             ],
         ))
         .routes(openapi::documented_route(
+            "/scene/zones/{zone}/frame",
+            axum::routing::get(crate::api::canvas::get_zone_frame),
+            [OperationDoc::get::<serde_json::Value>(
+                "get_zone_frame",
+                "scenes",
+                "Capture a still image of a live zone",
+            )
+            .query::<crate::api::canvas::CanvasFrameQuery>()
+            .component::<crate::canvas_capture::CanvasImageFormat>()
+            .binary(&["image/jpeg", "image/png"])
+            .not_modified()
+            .error_status("503")],
+        ))
+        .routes(openapi::documented_route(
             "/scene/zones/{zone}/layout",
             axum::routing::put(scene::put_zone_layout),
             [
