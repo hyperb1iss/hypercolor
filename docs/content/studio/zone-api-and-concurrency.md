@@ -81,6 +81,12 @@ the canonical stop gesture and optionally accepts `If-Match`.
 
 ### Zones and members
 
+{% <api_endpoint method="GET" path="/api/v1/scene/zones"> %}
+List every zone of the live scene as a summary: id, name, color, role,
+enabled state, brightness, member count, and the effect the zone is lighting.
+Display zones are listed too, with `role` saying so.
+{% </api_endpoint> %}
+
 {% <api_endpoint method="POST" path="/api/v1/scene/zones"> %}
 Create a custom zone. The primary zone and display zones are created by their
 owning engine flows, not through this route.

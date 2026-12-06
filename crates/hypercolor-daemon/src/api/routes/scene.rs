@@ -53,8 +53,13 @@ pub(super) fn router() -> OpenApiRouter<Arc<AppState>> {
         ))
         .routes(openapi::documented_route(
             "/scene/zones",
-            axum::routing::post(scene::create_zone),
+            axum::routing::get(scene::list_zones).post(scene::create_zone),
             [
+                OperationDoc::get_list::<hypercolor_types::api::scene::ZoneSummary>(
+                    "list_live_zones",
+                    "scenes",
+                    "List live scene zones",
+                ),
                 OperationDoc::post::<hypercolor_types::api::scene::ZoneResource>(
                     "create_live_zone",
                     "scenes",

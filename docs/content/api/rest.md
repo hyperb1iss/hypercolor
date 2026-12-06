@@ -51,7 +51,7 @@ device route is `/api/v1/devices/{id}`, not `:id`.
   overwriting a concurrent edit. Control-value patches never use `If-Match`.
   See [Zone API and concurrency](@/studio/zone-api-and-concurrency.md#optimistic-concurrency).
 
-This reference covers 132 operations on 96 paths. It is generated from the daemon's [OpenAPI document](@/api/openapi.md), so it lists exactly what the router serves. Request and response types link to their definitions in [REST schemas](@/api/rest-schemas.md).
+This reference covers 133 operations on 96 paths. It is generated from the daemon's [OpenAPI document](@/api/openapi.md), so it lists exactly what the router serves. Request and response types link to their definitions in [REST schemas](@/api/rest-schemas.md).
 
 ## Shared error responses
 
@@ -3009,6 +3009,37 @@ Unknown fields are rejected.
 | `changes` | array of [`MemberEdit`](@/api/rest-schemas.md#MemberEdit) | yes |  |
 | `document` | [`SceneDocument`](@/api/rest-schemas.md#SceneDocument) | yes |  |
 | `layer_moves` | array of [`LayerMove`](@/api/rest-schemas.md#LayerMove) | no | Every scoped layer the edit moved or narrowed, in the order a replay applies them. |
+
+</details>
+{% </api_endpoint> %}
+
+{% <api_endpoint method="GET" path="/api/v1/scene/zones" id="list_live_zones" summary="List live scene zones"> %}
+Lists the zones `GET /scene` carries, in the same order, display zones
+included, without their layer stacks or layouts. `effect` names the effect a
+zone is lighting: its topmost enabled layer that covers the whole zone and runs
+an effect. It is `null` when the zone has no such layer, or when the effect
+catalog no longer knows that effect. The response carries the scene fence as
+its `ETag`.
+
+**Responses**
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| `200` | `data`: [`ZoneSummaryListResponse`](@/api/rest-schemas.md#ZoneSummaryListResponse) | Success |
+
+<details>
+<summary>Item fields: <code>ZoneSummary</code></summary>
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `brightness` | number (float) | yes |  |
+| `color` | string or null | no |  |
+| `effect` | [`ZoneEffectSummary`](@/api/rest-schemas.md#ZoneEffectSummary) or null | no |  |
+| `enabled` | boolean | yes |  |
+| `id` | string | yes |  |
+| `member_count` | integer | yes | How many device segments the zone holds. |
+| `name` | string | yes |  |
+| `role` | string | no |  |
 
 </details>
 {% </api_endpoint> %}

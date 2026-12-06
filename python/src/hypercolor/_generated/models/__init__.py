@@ -460,6 +460,7 @@ from .list_effects_response_200 import ListEffectsResponse200
 from .list_favorites_response_200 import ListFavoritesResponse200
 from .list_layouts_response_200 import ListLayoutsResponse200
 from .list_live_zone_layers_response_200 import ListLiveZoneLayersResponse200
+from .list_live_zones_response_200 import ListLiveZonesResponse200
 from .list_playlists_response_200 import ListPlaylistsResponse200
 from .list_presets_response_200 import ListPresetsResponse200
 from .list_scenes_response_200 import ListScenesResponse200
@@ -657,6 +658,7 @@ from .upload_asset_response_201 import UploadAssetResponse201
 from .viewport_rect import ViewportRect
 from .web_viewport_render import WebViewportRender
 from .winding import Winding
+from .zone_effect_summary import ZoneEffectSummary
 from .zone_layout_request import ZoneLayoutRequest
 from .zone_layout_resource import ZoneLayoutResource
 from .zone_member import ZoneMember
@@ -670,6 +672,8 @@ from .zone_shape_type_2 import ZoneShapeType2
 from .zone_shape_type_2_shape_type import ZoneShapeType2ShapeType
 from .zone_shape_type_3 import ZoneShapeType3
 from .zone_shape_type_3_shape_type import ZoneShapeType3ShapeType
+from .zone_summary import ZoneSummary
+from .zone_summary_list_response import ZoneSummaryListResponse
 from .zone_view_of import ZoneViewOf
 
 __all__ = (
@@ -1079,6 +1083,7 @@ __all__ = (
     "ListFavoritesResponse200",
     "ListLayoutsResponse200",
     "ListLiveZoneLayersResponse200",
+    "ListLiveZonesResponse200",
     "ListPlaylistsResponse200",
     "ListPresetsResponse200",
     "ListScenesResponse200",
@@ -1268,6 +1273,7 @@ __all__ = (
     "ViewportRect",
     "WebViewportRender",
     "Winding",
+    "ZoneEffectSummary",
     "ZoneLayoutRequest",
     "ZoneLayoutResource",
     "ZoneMember",
@@ -1281,5 +1287,7 @@ __all__ = (
     "ZoneShapeType2ShapeType",
     "ZoneShapeType3",
     "ZoneShapeType3ShapeType",
+    "ZoneSummary",
+    "ZoneSummaryListResponse",
     "ZoneViewOf",
 )

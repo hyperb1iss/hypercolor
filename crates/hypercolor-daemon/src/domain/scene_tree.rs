@@ -20,10 +20,11 @@
 use std::collections::HashMap;
 
 use hypercolor_types::api::scene::{
-    AssignMembersRequest, MemberPlacement, SceneDocument, SceneFence, ZoneLayoutResource,
-    ZoneMember, ZoneMemberId, ZoneResource, ZoneViewOf,
+    AssignMembersRequest, MemberPlacement, SceneDocument, SceneFence, ZoneEffectSummary,
+    ZoneLayoutResource, ZoneMember, ZoneMemberId, ZoneResource, ZoneSummary, ZoneViewOf,
 };
 use hypercolor_types::control::ControlValue;
+use hypercolor_types::effect::EffectId;
 use hypercolor_types::layer::{LayerScope, LayerSource, SceneLayer, SceneLayerId};
 use hypercolor_types::scene::{Scene, SceneId, UnassignedBehavior, Zone, ZoneId, ZoneRole};
 use hypercolor_types::spatial::{Output, SpatialLayout};
@@ -134,6 +135,79 @@ pub async fn read_zone(
                 .ok_or_else(|| DomainError::not_found(ResourceKind::Zone, zone_id))
         })
         .await
+}
+
+/// Summarize every zone of the live tree, with the revision they stand at.
+///
+/// The zones are the ones `GET /scene` carries, in the same order: the
+/// scene's own zones, then one view per screen the scene stores no
+/// display zone for. Each zone's base effect is named from the catalog;
+/// an effect the catalog no longer knows is left out rather than named
+/// with a guess.
+///
+/// # Errors
+///
+/// [`DomainError::NotFound`] when no scene is active, which the
+/// always-a-default invariant makes unreachable in practice.
+pub async fn list_zones(ctx: &SceneTreeContext) -> Result<(Vec<ZoneSummary>, u64), DomainError> {
+    let (rows, revision) = ctx
+        .scene
+        .read_with_revision(|manager, revision| {
+            let scene = manager
+                .active_scene()
+                .ok_or_else(|| DomainError::not_found(ResourceKind::Scene, "active"))?;
+            let views = manager.screen_views(&scene.id);
+            let rows = scene
+                .zones
+                .iter()
+                .chain(views.iter().map(|view| &view.zone))
+                .map(|zone| (zone_summary(zone), base_effect_id(zone)))
+                .collect::<Vec<_>>();
+            Ok::<_, DomainError>((rows, revision))
+        })
+        .await?;
+
+    let mut summaries = Vec::with_capacity(rows.len());
+    for (mut summary, effect_id) in rows {
+        if let Some(effect_id) = effect_id {
+            summary.effect =
+                ctx.effects
+                    .metadata(effect_id)
+                    .await
+                    .map(|metadata| ZoneEffectSummary {
+                        id: effect_id,
+                        name: metadata.name,
+                    });
+        }
+        summaries.push(summary);
+    }
+    Ok((summaries, revision))
+}
+
+/// One zone's summary row, before its base effect is named.
+fn zone_summary(zone: &Zone) -> ZoneSummary {
+    ZoneSummary {
+        id: zone.id,
+        name: zone.name.clone(),
+        color: zone.color.clone(),
+        role: zone.role,
+        enabled: zone.enabled,
+        brightness: zone.brightness,
+        member_count: zone.layout.zones.len(),
+        effect: None,
+    }
+}
+
+/// The effect a zone is lighting: the topmost enabled layer with no scope
+/// whose source is an effect. A summary reports what is lit, so a disabled
+/// layer is passed over for the enabled one beneath it.
+fn base_effect_id(zone: &Zone) -> Option<EffectId> {
+    zone.layers
+        .iter()
+        .rev()
+        .filter(|layer| layer.enabled)
+        .find(|layer| layer.scope.is_none() && matches!(layer.source, LayerSource::Effect { .. }))
+        .and_then(SceneLayer::effect_id)
 }
 
 /// Project the live scene onto the wire document: the scene's own zones,
