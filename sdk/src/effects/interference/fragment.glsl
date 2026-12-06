@@ -40,7 +40,9 @@ void main() {
     vec2 p = vec2(uv.x * iResolution.x / iResolution.y, 1.0 - uv.y);
     float px = 1.0 / iResolution.y;
     // One pixel of travel changes a wave by at most this much.
-    float edge = uWaveNumber * px * 0.75 + 1e-4;
+    // Held under the threshold, so a wave of zero strength is always dark,
+    // however few pixels a band spans.
+    float edge = min(uWaveNumber * px * 0.75 + 1e-4, LOBE * 0.9);
 
     // Bands cancel where an even number of trains cross, so every edge in
     // the frame stays an arc of a circle and half of any crossing is dark.
@@ -52,7 +54,7 @@ void main() {
         float amp = abs(uEmitterAmps[i]);
         float d = distance(p, emitter.xy);
         // The train lives between its tail and its front, with hard ends.
-        float train = smoothstep(emitter.z + px, emitter.z - px, d) * smoothstep(emitter.w - px, emitter.w + px, d);
+        float train = (1.0 - smoothstep(emitter.z - px, emitter.z + px, d)) * smoothstep(emitter.w - px, emitter.w + px, d);
         // Full strength for most of the reach, then the bands thin out and
         // stop before they shrink to hairlines.
         float carry = 1.0 - smoothstep(0.5 * uCarry, uCarry, d);

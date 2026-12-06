@@ -125,9 +125,14 @@ export default effect(
                 const live = (id: string): Emitter | undefined =>
                     emitters.find((emitter) => emitter.id === id && emitter.releasedAt === null)
 
+                // Every slot emitting means a new press waits its turn. Evicting
+                // a held emitter would only restart its train every frame.
+                const full = (): boolean =>
+                    emitters.length >= MAX_EMITTERS && emitters.every((emitter) => emitter.releasedAt === null)
                 for (const strike of frame.strikes) {
                     const previous = live(strike.id)
                     if (previous) release(previous)
+                    if (full()) continue
                     emitters.push({
                         born: time,
                         id: strike.id,
@@ -147,8 +152,9 @@ export default effect(
                         emitter.nx = hold.nx
                         emitter.ny = hold.ny
                         emitter.pressure = hold.pressure
-                    } else {
-                        // A hold that was already down when the effect started.
+                    } else if (!full()) {
+                        // A hold that was already down when the effect
+                        // started, or one that waited for a free slot.
                         emitters.push({
                             born: time,
                             id: hold.id,
