@@ -14,6 +14,7 @@ fn device(source_id: &str, keyboard: bool, pointer: bool) -> Arc<HostInputDevice
         capabilities: HostInputCapabilities { keyboard, pointer },
         session_generation: 1,
         device_generation: 1,
+        usb_id: None,
     })
 }
 

@@ -54,6 +54,7 @@ fn host_device(source_id: &'static str, keyboard: bool) -> Arc<HostInputDevice> 
         },
         session_generation: 1,
         device_generation: 1,
+        usb_id: None,
     })
 }
 

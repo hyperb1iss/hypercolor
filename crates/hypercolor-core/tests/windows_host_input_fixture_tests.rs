@@ -19,6 +19,7 @@ fn deterministic_fixture_publishes_neutral_batches_through_host_lifecycle() {
         },
         session_generation: 1,
         device_generation: 1,
+        usb_id: None,
     });
     let events = [
         HostInputEvent::DeviceArrived {
