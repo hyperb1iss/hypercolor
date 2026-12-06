@@ -1593,52 +1593,73 @@ fn pictures_are_composed_only_for_the_frames_that_read_them() {
     }
 }
 
-/// A frame that skips its scene pass reuses the retained frame only when
-/// it carries every picture the frame's consumers read; otherwise the frame
-/// renders, so a preview is never handed a picture its pass did not make.
+/// A frame that skips its scene pass always reuses the retained pass, so
+/// its LEDs never depend on whether anything watches. A picture its
+/// consumers read that the retained pass did not compose is composed from
+/// the class textures that pass kept, showing that pass's content, and is
+/// kept for the skipped frames after it.
 #[test]
-fn a_skipped_pass_is_reused_only_with_the_pictures_it_needs() {
+fn a_skipped_pass_composes_missing_pictures_from_its_retained_textures() {
     let Some(mut rig) = Rig::new(Backend::Gpu) else {
         return;
     };
     let (zones, lights, strip_lights) = watched_scene(&rig);
     let key = SceneDependencyKey::new(1, rig.registry.generation());
-    let render = |rig: &mut Rig, scene: bool, zone: bool| {
-        rig.runtime.request_scene_picture(scene);
-        rig.runtime
-            .request_zone_pictures(zone.then_some(ZonePreviewSelection::All));
-        rig.inject(&lights, &filled(SCENE, RED));
-        rig.inject(&strip_lights, &filled(SCENE, RED));
-        rig.render(&zones, 1)
-    };
-    let reusable = |rig: &mut Rig, scene: bool, zone: bool| {
-        rig.runtime.request_scene_picture(scene);
-        rig.runtime
-            .request_zone_pictures(zone.then_some(ZonePreviewSelection::All));
-        rig.runtime.reuse_scene_with_pictures(key).is_some()
-    };
+    // Where the keys sit, where the case sits, the strip, and nowhere.
+    let spots = [(0.3, 0.5), (0.7, 0.5), (0.5, 0.15), (0.05, 0.9)];
+    let shade = Rgba::new(30, 90, 210, 255);
 
-    // A pass that made no picture serves only a frame that reads none.
-    render(&mut rig, false, false);
-    assert!(reusable(&mut rig, false, false));
-    assert!(
-        !reusable(&mut rig, true, false),
-        "the scene canvas is missing"
+    // The retained pass composed no picture.
+    rig.runtime.request_scene_picture(false);
+    rig.runtime.request_zone_pictures(None);
+    rig.inject(&lights, &filled(SCENE, shade));
+    rig.inject(&strip_lights, &filled(SCENE, shade));
+    let rendered = rig.render(&zones, 1);
+    assert_ne!(rendered.scene_picture, ScenePicture::Composed);
+    assert!(rendered.class_frames.pictures.is_empty());
+
+    // A skipped frame whose consumers read both pictures reuses it anyway.
+    rig.runtime.request_scene_picture(true);
+    rig.runtime
+        .request_zone_pictures(Some(ZonePreviewSelection::All));
+    let _ = rig.sparkleflinger.take_compose_dispatches_for_test();
+    let reused = rig
+        .runtime
+        .reuse_scene_with_pictures(key, &zones, &mut rig.sparkleflinger)
+        .expect("the retained pass should be reused");
+    // The black ground and three projected outputs; the desk's scoped box.
+    assert_eq!(
+        rig.sparkleflinger.take_compose_dispatches_for_test(),
+        Some(5)
     );
-    assert!(
-        !reusable(&mut rig, false, true),
-        "the desk's picture is missing"
+    assert_eq!(reused.scene_picture, ScenePicture::Composed);
+    let shown = rgb(shade);
+    assert_eq!(
+        rig.frame_colors(&reused.scene_frame, &spots),
+        vec![rgb(GREEN), shown, shown, [0, 0, 0]],
+        "the scene canvas of the retained pass"
+    );
+    let [(_, picture)] = &reused.class_frames.pictures[..] else {
+        panic!("the previewed zone should have one picture");
+    };
+    let picture = picture.clone();
+    assert_eq!(
+        rig.frame_colors(&picture, &spots),
+        vec![rgb(GREEN), shown, shown, shown],
+        "the desk's picture of the retained pass"
     );
 
-    // A pass that made both serves every frame.
-    render(&mut rig, true, true);
-    for (scene, zone) in [(false, false), (true, false), (false, true), (true, true)] {
-        assert!(reusable(&mut rig, scene, zone), "{scene} {zone}");
-    }
-
-    // A held picture is an older one: a frame that reads it renders.
-    render(&mut rig, false, false);
-    assert!(!reusable(&mut rig, true, false));
+    // The next skipped frame finds both pictures kept.
+    let again = rig
+        .runtime
+        .reuse_scene_with_pictures(key, &zones, &mut rig.sparkleflinger)
+        .expect("the retained pass should be reused again");
+    assert_eq!(
+        rig.sparkleflinger.take_compose_dispatches_for_test(),
+        Some(0)
+    );
+    assert_eq!(again.scene_picture, ScenePicture::Composed);
+    assert_eq!(again.class_frames.pictures.len(), 1);
 }
 
 // ── Admission ────────────────────────────────────────────────────────────

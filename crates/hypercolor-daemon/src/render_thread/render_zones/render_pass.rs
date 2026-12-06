@@ -386,48 +386,18 @@ impl ZoneRuntime {
         }
 
         if gpu_resident {
-            // A lone zone at the scene's extent is the scene's own picture:
-            // its base class shows where no output sits, as the zone's
-            // whole canvas did before any layer was scoped. It takes the
-            // place of the black the projection starts from, and then lies
-            // under every box already, so a base-class box adds nothing.
-            let mut base_is_ground = false;
-            if project_scene_with_sparkleflinger
-                && self.lone_scene_zone(context.zones).is_some()
-                && let Some((_, base)) = frames.first().filter(|(index, _)| index.is_base())
-                && let Some(ground) = projected_scene.layers.first_mut()
-            {
-                *ground = CompositionLayer::replace_opaque(base.clone());
-                base_is_ground = true;
-            }
-            let output_frame = |output_index: usize| {
-                let class = classes.class_of_output(output_index);
-                if base_is_ground && class.is_base() {
-                    return None;
-                }
-                frames
-                    .iter()
-                    .find_map(|(index, frame)| (*index == class).then_some(frame))
-            };
-            // Within the zone, base-class boxes go under scoped ones, so an
-            // unscoped output never covers a scoped layer in the picture.
-            let under = |output_index: usize| classes.class_of_output(output_index).is_base();
             let projected = project_scene_with_sparkleflinger
-                && self
-                    .scene_projection_cache
-                    .get(&zone.id)
-                    .is_some_and(|projection| {
-                        append_projection_composition_layers_for_zone(
-                            &mut projected_scene.layers,
-                            &mut projected_scene.display_layer_start,
-                            output_frame,
-                            under,
-                            zone,
-                            projection,
-                            self.scene_width,
-                            self.scene_height,
-                        )
-                    });
+                && self.project_zone(
+                    zone,
+                    Some(classes.as_ref()),
+                    |class| {
+                        frames
+                            .iter()
+                            .find_map(|(index, frame)| (*index == class).then_some(frame))
+                    },
+                    self.lone_scene_zone(context.zones).is_some(),
+                    projected_scene,
+                );
             // The CPU scene reconstruction replays only frames that are
             // already CPU-backed; GPU frames never materialize there.
             let mut replayed_all = true;
@@ -485,6 +455,68 @@ impl ZoneRuntime {
         Ok(())
     }
 
+    /// Add a zone's boxes to the scene projection, each output drawn from
+    /// the frame `frame_of` gives its scope class. `classes` is how the
+    /// frames' pass grouped the zone's outputs, `None` for a zone with one
+    /// class. Returns whether the zone was projected: its projection is
+    /// cached for this layout and its layers fit.
+    ///
+    /// A lone zone at the scene's extent is the scene's own picture: its
+    /// base class shows where no output sits, as the zone's whole canvas
+    /// did before any layer was scoped. It takes the place of the black
+    /// the projection starts from, and then lies under every box already,
+    /// so a base-class box adds nothing. Within any other zone, base-class
+    /// boxes go under the scoped ones of the same stratum.
+    pub(super) fn project_zone<'frame>(
+        &self,
+        zone: &Zone,
+        classes: Option<&ZoneScopeClasses>,
+        frame_of: impl Fn(ScopeClassIndex) -> Option<&'frame ProducerFrame>,
+        lone: bool,
+        projected_scene: &mut ProjectedSceneFrames,
+    ) -> bool {
+        let Some(projection) = self.scene_projection_cache.get(&zone.id) else {
+            return false;
+        };
+        let Some(classes) = classes.filter(|classes| !classes.is_single()) else {
+            let base = frame_of(ScopeClassIndex::BASE);
+            return append_projection_composition_layers_for_zone(
+                &mut projected_scene.layers,
+                &mut projected_scene.display_layer_start,
+                |_| base,
+                |_| true,
+                zone,
+                projection,
+                self.scene_width,
+                self.scene_height,
+            );
+        };
+        let mut base_is_ground = false;
+        if lone
+            && let Some(base) = frame_of(ScopeClassIndex::BASE)
+            && let Some(ground) = projected_scene.layers.first_mut()
+        {
+            *ground = CompositionLayer::replace_opaque(base.clone());
+            base_is_ground = true;
+        }
+        append_projection_composition_layers_for_zone(
+            &mut projected_scene.layers,
+            &mut projected_scene.display_layer_start,
+            |output_index| {
+                let class = classes.class_of_output(output_index);
+                if base_is_ground && class.is_base() {
+                    return None;
+                }
+                frame_of(class)
+            },
+            |output_index| classes.class_of_output(output_index).is_base(),
+            zone,
+            projection,
+            self.scene_width,
+            self.scene_height,
+        )
+    }
+
     /// One frame that shows a zone with several classes for a preview: the
     /// base class everywhere, then the box of every output outside it,
     /// drawn from that output's own class, LED outputs first and screens
@@ -492,7 +524,7 @@ impl ZoneRuntime {
     /// base class draws nothing: the base already lies under every box, and
     /// its box drawn over a scoped one would hide the scoped layer from the
     /// picture. LEDs and screens read their class's frame, never this one.
-    fn compose_zone_picture(
+    pub(super) fn compose_zone_picture(
         &mut self,
         zone: &Zone,
         classes: &ZoneScopeClasses,
@@ -627,21 +659,7 @@ impl ZoneRuntime {
             return Ok(());
         };
         let projected = project_scene_with_sparkleflinger
-            && self
-                .scene_projection_cache
-                .get(&zone.id)
-                .is_some_and(|projection| {
-                    append_projection_composition_layers_for_zone(
-                        &mut projected_scene.layers,
-                        &mut projected_scene.display_layer_start,
-                        |_| Some(&frame),
-                        |_| true,
-                        zone,
-                        projection,
-                        self.scene_width,
-                        self.scene_height,
-                    )
-                });
+            && self.project_zone(zone, None, |_| Some(&frame), false, projected_scene);
         // The CPU scene reconstruction is the fallback when GPU projection
         // fails or a zone cannot be projected. It can only replay frames that
         // are already CPU-backed; GPU frames never materialize there.

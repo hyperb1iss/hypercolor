@@ -614,6 +614,91 @@ async fn leds_fade_to_the_black_frame_of_a_failed_render() {
     }
 }
 
+/// A frame that skips its scene pass under load reuses the last pass's
+/// LEDs whether or not a preview watches it. A preview that needs a picture
+/// the reused pass never composed gets one composed from that pass's class
+/// textures, not a fresh render of the scene, so the LEDs stay the reused
+/// ones.
+#[tokio::test]
+async fn a_skipped_pass_keeps_its_leds_with_a_preview_and_shows_the_retained_scene() {
+    let registry = builtin_registry();
+    let solid_id = builtin_effect_id(&registry, "solid_color");
+    let mut scene = make_scene("Overlapping Zones");
+    scene.transition.duration_ms = 0;
+    scene.zones = overlapping_zones(solid_id, [255, 0, 0], [0, 0, 255]);
+    scene.unassigned_behavior = UnassignedBehavior::Off;
+    let blue_lights = scene.zones[1].layers[0].id;
+    let Some(mut pipeline) = SteppedPipeline::start(
+        RenderAccelerationMode::Gpu,
+        vec![scene.clone()],
+        scene.id,
+        BackendManager::new(),
+    )
+    .await
+    else {
+        return;
+    };
+    let lit = |frame: &FrameData| {
+        zone_led(frame, "zone_red") == Some([255, 0, 0])
+            && zone_led(frame, "zone_blue") == Some([0, 0, 255])
+    };
+    pipeline.frame_where("both zones lit", lit).await;
+
+    // A shade the blue zone's effect never draws on its own.
+    let shade = [20, 200, 90];
+    let mut reused_leds = Vec::new();
+    for watched in [false, true] {
+        // Render the shade until the LEDs show it: a GPU sample can land a
+        // frame late, and a skipped pass keeps the published colors.
+        let mut shown = false;
+        for _ in 0..MAX_WAIT_FRAMES {
+            pipeline.zone_runtime().inject_effect_layer_frame_for_test(
+                blue_lights,
+                ProducerFrame::Canvas(filled_canvas(shade)),
+            );
+            if zone_led(&pipeline.frame().await, "zone_blue") == Some(shade) {
+                shown = true;
+                break;
+            }
+        }
+        assert!(shown, "watched {watched}: the shade should reach the LEDs");
+        pipeline.zone_runtime().inject_effect_layer_frame_for_test(
+            blue_lights,
+            ProducerFrame::Canvas(filled_canvas(shade)),
+        );
+        let _ = pipeline.frame().await;
+        // Nothing reads the scene canvas on the pass that rendered the
+        // shade, so the retained pass holds no picture of it.
+        let scene_canvas = watched.then(|| pipeline.state.preview_runtime.scene_canvas_receiver());
+        let mut reused = Vec::new();
+        for _ in 0..4 {
+            reused.push(pipeline.frame_with(SkipDecision::ReuseCanvas).await.zones);
+        }
+        assert_eq!(
+            reused.last().and_then(|zones| zones
+                .iter()
+                .find(|zone| zone.zone_id == "zone_blue")
+                .and_then(|zone| zone.colors.first().copied())),
+            Some(shade),
+            "watched {watched}: skipped passes should keep the shade the last pass rendered"
+        );
+        if watched {
+            assert_eq!(
+                pipeline.scene_output_center(),
+                shade,
+                "a skipped pass's preview should show the retained scene"
+            );
+        }
+        reused_leds.push(reused.pop());
+        drop(scene_canvas);
+        pipeline.frame_where("both zones lit again", lit).await;
+    }
+    assert_eq!(
+        reused_leds[0], reused_leds[1],
+        "skipped passes should publish the same LEDs with and without a preview"
+    );
+}
+
 /// A full-canvas frame of one color.
 fn filled_canvas(color: [u8; 3]) -> Canvas {
     let mut canvas = Canvas::new(CANVAS.0, CANVAS.1);

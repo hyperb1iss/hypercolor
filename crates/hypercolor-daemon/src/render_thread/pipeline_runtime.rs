@@ -1906,9 +1906,11 @@ impl ComposeRuntime<'_> {
         inputs: &FrameInputs,
     ) -> (Result<ZoneResult>, bool) {
         if skip_decision == SkipDecision::ReuseCanvas
-            && let Some(retained) = self
-                .render_zone_runtime
-                .reuse_scene_with_pictures(dependency_key)
+            && let Some(retained) = self.render_zone_runtime.reuse_scene_with_pictures(
+                dependency_key,
+                scene_snapshot.scene_runtime.resolved_zones.as_ref(),
+                self.sparkleflinger,
+            )
         {
             self.effect_delta_clock
                 .record_retained_frame(dependency_key, frame_delta);

@@ -1,14 +1,23 @@
 use hypercolor_types::event::ZoneColors;
-#[cfg(feature = "wgpu")]
-use hypercolor_types::scene::ZoneId;
+use hypercolor_types::scene::{Zone, ZoneId};
 
 use super::ZoneRuntime;
-use super::frame_helpers::opaque_black_frame;
+use super::frame_helpers::{opaque_black_frame, producer_frame_is_gpu};
 use super::model::{RetainedRenderZoneFrame, ScenePicture, ZoneResult};
+#[cfg(feature = "wgpu")]
+use super::projection::zones_support_projection_composition;
+#[cfg(feature = "wgpu")]
+use super::render_pass::ProjectedSceneFrames;
+use super::scope_classes::{ScopeClassIndex, ZoneClassKey};
+#[cfg(feature = "wgpu")]
+use super::zone_state::zone_contributes_to_scene_canvas;
 use crate::performance::FullFrameCopyMetrics;
 use crate::render_thread::frame_sampling::LedSamplingStrategy;
 use crate::render_thread::producer_queue::ProducerFrame;
 use crate::render_thread::scene_dependency::SceneDependencyKey;
+#[cfg(feature = "wgpu")]
+use crate::render_thread::sparkleflinger::CompositionLayer;
+use crate::render_thread::sparkleflinger::SparkleFlinger;
 
 /// What an output showed in the last scene pass that rendered.
 #[cfg(feature = "wgpu")]
@@ -34,33 +43,124 @@ impl ZoneRuntime {
         Some(zone_result_from_retained(retained))
     }
 
-    /// The retained frame for a frame that skips its scene pass, when it
-    /// holds every picture this frame's consumers read: the scene canvas if
-    /// one is wanted, and the picture of each previewed zone with several
-    /// classes. Pictures are composed only for the frames that read them,
-    /// so a frame whose consumers need one the retained frame never made
-    /// renders instead of handing them an older picture or none.
+    /// The retained frame for a frame that skips its scene pass, with every
+    /// picture this frame's consumers read: the scene canvas if one is
+    /// wanted, and the picture of each previewed zone with several classes.
+    /// A picture the retained pass did not compose is composed now from the
+    /// frames it retained, the class textures its LEDs and screens sampled,
+    /// which no pass has rendered over since. The frame never renders in
+    /// its place, so a frame that skips its pass under load costs no more
+    /// for being watched, and its LEDs are the retained ones either way.
+    ///
+    /// The scene canvas is left out, and its consumers take the next one,
+    /// when the scene cannot be projected on the GPU: a zone without a
+    /// cached projection, which the live pass would reconstruct on the CPU
+    /// from canvases a GPU-resident pass never fills, or a projection the
+    /// compositor refuses.
     pub(crate) fn reuse_scene_with_pictures(
-        &self,
+        &mut self,
         dependency_key: SceneDependencyKey,
+        zones: &[Zone],
+        sparkleflinger: &mut SparkleFlinger,
     ) -> Option<ZoneResult> {
-        let retained = self.retained_frame.as_ref()?;
-        let scene_picture_missing =
-            self.scene_picture_wanted && retained.scene_picture != ScenePicture::Composed;
-        let zone_picture_missing = self.pictured_zones.as_ref().is_some_and(|selection| {
-            retained.class_frames.zones.iter().any(|(zone_id, _)| {
-                selection.includes(zone_id)
-                    && !retained
+        let mut result = self.reuse_scene(dependency_key)?;
+        #[cfg(feature = "wgpu")]
+        if self.scene_picture_wanted
+            && result.scene_picture != ScenePicture::Composed
+            && let Some(picture) = self.project_retained_scene(&result, zones, sparkleflinger)
+        {
+            result.scene_frame = picture;
+            result.scene_picture = ScenePicture::Composed;
+        }
+        if let Some(selection) = self.pictured_zones.clone() {
+            for (zone_id, classes) in result.class_frames.zones.clone() {
+                if !selection.includes(&zone_id)
+                    || result
                         .class_frames
                         .pictures
                         .iter()
-                        .any(|(pictured, _)| pictured == zone_id)
-            })
-        });
-        if scene_picture_missing || zone_picture_missing {
+                        .any(|(pictured, _)| *pictured == zone_id)
+                {
+                    continue;
+                }
+                let Some(zone) = zones.iter().find(|zone| zone.id == zone_id) else {
+                    continue;
+                };
+                let frames = classes
+                    .iter()
+                    .filter_map(|(class, _)| {
+                        retained_class_frame(&result, zone_id, class)
+                            .map(|frame| (class, frame.clone()))
+                    })
+                    .collect::<Vec<_>>();
+                let gpu_resident = frames.iter().any(|(_, frame)| producer_frame_is_gpu(frame));
+                if let Some(picture) =
+                    self.compose_zone_picture(zone, &classes, &frames, sparkleflinger, gpu_resident)
+                {
+                    result.class_frames.pictures.push((zone_id, picture));
+                }
+            }
+        }
+        // Keep what was composed, so the skipped frames after this one reuse
+        // it and a later pass that composes none can carry it.
+        if let Some(retained) = self.retained_frame.as_mut() {
+            retained.scene_frame = result.scene_frame.clone();
+            retained.scene_picture = result.scene_picture;
+            retained
+                .class_frames
+                .pictures
+                .clone_from(&result.class_frames.pictures);
+        }
+        Some(result)
+    }
+
+    /// Project the scene canvas from a retained pass's class frames, or
+    /// `None` when some zone cannot be projected on the GPU.
+    #[cfg(feature = "wgpu")]
+    fn project_retained_scene(
+        &mut self,
+        result: &ZoneResult,
+        zones: &[Zone],
+        sparkleflinger: &mut SparkleFlinger,
+    ) -> Option<ProducerFrame> {
+        if !zones_support_projection_composition(zones, &self.scene_projection_cache) {
             return None;
         }
-        self.reuse_scene(dependency_key)
+        let mut projected_scene = ProjectedSceneFrames {
+            layers: std::mem::take(&mut self.projected_scene_layers),
+            ..ProjectedSceneFrames::default()
+        };
+        projected_scene.layers.clear();
+        if let Some(opaque_black) = sparkleflinger.opaque_black_gpu_frame() {
+            if projected_scene.layers.len() == projected_scene.layers.capacity() {
+                self.projected_scene_layers = projected_scene.layers;
+                return None;
+            }
+            projected_scene
+                .layers
+                .push(CompositionLayer::replace_opaque(opaque_black));
+        }
+        projected_scene.display_layer_start = projected_scene.layers.len();
+        let lone = self.lone_scene_zone(zones).is_some();
+        let mut projected_every_zone = true;
+        for zone in zones
+            .iter()
+            .filter(|zone| zone_contributes_to_scene_canvas(zone))
+        {
+            projected_every_zone &= self.project_zone(
+                zone,
+                result.class_frames.classes(zone.id).map(AsRef::as_ref),
+                |class| retained_class_frame(result, zone.id, class),
+                lone,
+                &mut projected_scene,
+            );
+        }
+        if !projected_every_zone {
+            projected_scene.layers.clear();
+            self.projected_scene_layers = projected_scene.layers;
+            return None;
+        }
+        self.compose_projected_scene_frame(projected_scene.layers, sparkleflinger)
     }
 
     /// The scene frame of a pass that composes no scene canvas: the last
@@ -166,6 +266,22 @@ impl ZoneRuntime {
             logical_layer_count: result.logical_layer_count,
         });
     }
+}
+
+/// The frame a retained pass kept for one scope class of a zone: the zone's
+/// own frame for its base class.
+fn retained_class_frame(
+    result: &ZoneResult,
+    zone_id: ZoneId,
+    class: ScopeClassIndex,
+) -> Option<&ProducerFrame> {
+    if class.is_base() {
+        return result
+            .zone_canvases
+            .iter()
+            .find_map(|(id, frame)| (*id == zone_id).then_some(frame));
+    }
+    result.class_frames.frame(ZoneClassKey::new(zone_id, class))
 }
 
 fn zone_result_from_retained(retained: &RetainedRenderZoneFrame) -> ZoneResult {

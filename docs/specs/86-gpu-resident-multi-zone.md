@@ -799,11 +799,12 @@ without it:
   surface from it (a `canvas` subscriber or canvas capture whose frame is
   due, a `scene_canvas` receiver, a screen passthrough) or that a scene
   transition crossfades. Any other frame composes none and carries the last
-  picture composed of the same scene, so a transition starts from it, and a
-  frame that skips its scene pass renders anyway when its consumers need a
-  picture the retained frame never made. LEDs and screens never read it, a
-  fade out of a per-zone scene included: when the incoming frame cannot be
-  sampled the LEDs hold. On the owner's rig of two zones and about 82
+  picture composed of the same scene, so a transition starts from it. A
+  frame that skips its scene pass under load and has a consumer composes
+  the picture from the class textures the retained pass kept, which no
+  pass has rendered over since, rather than rendering the scene again.
+  LEDs and screens never read it, a fade out of a per-zone scene included
+  (§4.1). On the owner's rig of two zones and about 82
   outputs this was 1.1 to 1.5 ms a frame of passes no surface showed. The
   CPU reconstruction still composes every frame, since a build without
   `wgpu` crossfades LEDs out of it (Spec 95 §5.11).
