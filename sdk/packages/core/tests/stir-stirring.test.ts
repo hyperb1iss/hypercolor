@@ -313,6 +313,39 @@ describe('stir input', () => {
     )
 
     test(
+        'a fast run of touches paints two dyes and the run after a pause moves on',
+        () => {
+            const r = rig()
+            const settings = defaults({ bloom: 0, palette: 'SilkCircuit', swirl: 0 })
+            let time = idle(r, 1, 0.1, settings)
+            const spots = [0.1, 0.26, 0.42, 0.58, 0.74, 0.9]
+            for (const [n, nx] of spots.entries()) {
+                time += 1 / FPS
+                tap(r, time, settings, nx, 0.3, n)
+            }
+            time = idle(r, time, 0.05, settings)
+            const run = spots.map((nx) => hueAt(r.stirring, nx, 0.3))
+            expect(run.every((hue) => hue !== null)).toBe(true)
+            const distinct: number[] = []
+            for (const hue of run as number[]) {
+                if (!distinct.some((seen) => hueGap(seen, hue) < 8)) distinct.push(hue)
+            }
+            expect(distinct).toHaveLength(2)
+
+            // A pause ends the run, and the next press opens a pair with a new dye in it.
+            time = idle(r, time, 0.5, settings)
+            time += 1 / FPS
+            tap(r, time, settings, 0.2, 0.8, 20)
+            time += 1 / FPS
+            tap(r, time, settings, 0.8, 0.8, 21)
+            time = idle(r, time, 0.05, settings)
+            const next = [hueAt(r.stirring, 0.2, 0.8), hueAt(r.stirring, 0.8, 0.8)] as number[]
+            expect(next.some((hue) => distinct.every((seen) => hueGap(seen, hue) >= 8))).toBe(true)
+        },
+        SIM_TIMEOUT_MS,
+    )
+
+    test(
         'two touches in a row never share a dye, in every palette',
         () => {
             for (const palette of PALETTES) {

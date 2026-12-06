@@ -37,11 +37,11 @@ export default canvas(
             step: 1,
             tooltip: 'How far a held key, a still finger, or a quick tap puffs its plume outward.',
         }),
-        ambience: num('Ambience', [0, 60], 12, {
+        ambience: num('Ambience', [0, 60], 0, {
             group: 'Ambience',
             step: 1,
             tooltip:
-                'Breathing glow while the tank is clear. Set it to 0 to layer Stir over another effect with Screen or Add blending, where clear water leaves the layer beneath untouched.',
+                'Breathing glow while the tank is clear. At 0 clear water is dark, so Stir layers over another effect with Screen or Add blending and leaves the layer beneath untouched.',
         }),
         listen: combo('Listen To', [...LISTEN_CHOICES], {
             default: 'Everything',

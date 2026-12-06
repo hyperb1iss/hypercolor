@@ -90,6 +90,10 @@ interface PaletteDyes {
 /** Each new contact walks 1 - 1/phi of the way around the palette's dyes. */
 const PALETTE_STEP = 0.381966
 const GOLDEN_ANGLE = 2.399963
+/** A pause this long between presses ends a run, and the next run takes the next pair of dyes. */
+const PHRASE_GAP_S = 0.35
+/** The longest a run keeps one pair, so nonstop playing still moves through the palette. */
+const RUN_LENGTH = 16
 /** Stops closer than this in hue, in radians, collapse into one dye. */
 const DISTINCT_HUE = (12 / 180) * Math.PI
 
@@ -277,6 +281,9 @@ export function createStirring(): Stirring {
     let phase = 0
     let walk = 0
     let lastDye = -1
+    let pair: [number, number] | null = null
+    let run = 0
+    let lastPress = Number.NEGATIVE_INFINITY
 
     function fit(width: number, height: number): FluidTank {
         if (tank && width === canvasWidth && height === canvasHeight) return tank
@@ -307,13 +314,26 @@ export function createStirring(): Stirring {
         return fresh
     }
 
-    /** The next contact's dye hue, one golden step around the palette's dyes. */
+    /**
+     * The next contact's dye hue. One run of presses alternates between two
+     * dyes, so fast playing mixes a pair of colors and not the whole palette.
+     * Each new run starts one golden step further around the palette's dyes.
+     */
     function nextHue(palette: PaletteDyes): number {
-        let index = (phase + Math.floor(((walk * PALETTE_STEP) % 1) * palette.count)) % palette.count
-        walk++
-        if (index === lastDye && palette.count > 1) index = (index + 1) % palette.count
-        lastDye = index
-        return palette.hues[index]
+        if (pair === null || lastTime - lastPress > PHRASE_GAP_S || run >= RUN_LENGTH) {
+            const at = (step: number): number =>
+                (phase + Math.floor(((step * PALETTE_STEP) % 1) * palette.count)) % palette.count
+            let first = at(walk)
+            walk++
+            if (first === lastDye && palette.count > 1) first = (first + 1) % palette.count
+            let second = at(walk)
+            if (second === first && palette.count > 1) second = (first + 1) % palette.count
+            pair = [first, second]
+            run = 0
+        }
+        lastPress = lastTime
+        lastDye = pair[run++ % 2]
+        return palette.hues[lastDye]
     }
 
     /**
@@ -481,6 +501,7 @@ export function createStirring(): Stirring {
             dyes = paletteDyes(settings.palette)
             dyesPalette = settings.palette
             lastDye = -1
+            pair = null
         }
         const palette = dyes
         brightness = settings.brightness
@@ -497,6 +518,7 @@ export function createStirring(): Stirring {
             // one the ambience is already breathing.
             walk = 0
             lastDye = -1
+            pair = null
         }
 
         // A press can lift and land again inside one frame. Landing on a

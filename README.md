@@ -169,9 +169,9 @@ troubleshooting.
 Hypercolor ships 63 built-in effects across ambient, audio-reactive, shader, generative, and
 interactive styles, plus 7 display faces for devices with LCD panels. Keystrike lights up
 under your keystrokes, and Touch Ripple throws light from wherever you touch a ROLI Lightpad
-or an Ableton Push 2. Fracture, Interference, and Overdrive are input overlays: dark until
-you press something, so they stack over any other effect in a zone. Every effect is open
-source and built to be forked, with curated cover art and tuned presets.
+or an Ableton Push 2. Fracture, Interference, Overdrive, and Stir are input overlays: dark
+until you press something, so they stack over any other effect in a zone. Every effect is
+open source and built to be forked, with curated cover art and tuned presets.
 
 |               |                   |               |               |
 | ------------- | ----------------- | ------------- | ------------- |
