@@ -86,6 +86,17 @@ describe('echo loop clock', () => {
         expect(clock.beats).toBeCloseTo((MAX_DT * 120) / 60, 6)
     })
 
+    test('keeps time at the slowest render tier, where frames run late as often as early', () => {
+        const clock = createLoopClock(120)
+        let elapsed = 0
+        for (let frame = 0; elapsed < 30 - 1e-9; frame++) {
+            const dt = frame % 2 === 0 ? 0.09 : 0.11
+            stepLoopClock(clock, dt, 120, null)
+            elapsed += dt
+        }
+        expect(clock.beats).toBeCloseTo(60, 3)
+    })
+
     test('locks tempo and phase onto a steady audio beat', () => {
         const clock = createLoopClock(120)
         const beat = steadyBeat(100, 0.4)

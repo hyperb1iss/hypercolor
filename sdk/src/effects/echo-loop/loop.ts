@@ -22,8 +22,12 @@ export const HIT_CAPACITY = 256
 export const MIN_CLOCK_BPM = 30
 export const MAX_CLOCK_BPM = 240
 
-/** Longest frame step the clock integrates, so a stall cannot leap the loop. */
-export const MAX_DT = 0.1
+/**
+ * Longest frame step the clock integrates, so a stall cannot leap the loop.
+ * It sits well above the 100 ms frames of the slowest render tier: a cap at
+ * the frame period itself would drop time on every late frame and run slow.
+ */
+export const MAX_DT = 0.25
 
 /**
  * Beat confidence needed to take the clock, and the lower level it must
