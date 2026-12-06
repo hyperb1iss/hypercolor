@@ -268,7 +268,7 @@ The MCP surface rides an `rmcp` `StreamableHttpService` mounted at `McpConfig::b
 | `clear_zone`       | Clear one non-display zone or every non-display zone               |
 | `adjust_controls`  | Patch typed values and clear bindings on one live layer            |
 | `get_devices`      | List connected devices                                             |
-| `set_brightness`   | Set global brightness (0-100 percent)                              |
+| `set_brightness`   | Set global or one zone's brightness (0-100 percent)                |
 | `get_status`       | Current daemon state snapshot                                      |
 | `activate_scene`   | Activate a scene by name/ID                                        |
 | `list_scenes`      | List all scenes                                                    |
@@ -293,7 +293,7 @@ adds.
 diagnostic data object: `checks`, `summary`, and `snapshot`. It always runs the
 safe default checks and never exposes the protected `macos_screen_parity` check.
 
-5 resources: `hypercolor://state`, `hypercolor://devices`, `hypercolor://effects`, `hypercolor://scenes`, `hypercolor://audio`. Empty `get_status` and `get_devices` calls use the same builders as their matching resources. Effect, scene, zone, layer, device, and display-face selectors resolve exact IDs, exact case-insensitive names, or unique case-insensitive name substrings; ambiguity returns structured candidates. Color text uses its separate fuzzy resolver.
+6 resources: `hypercolor://state`, `hypercolor://zones`, `hypercolor://devices`, `hypercolor://effects`, `hypercolor://scenes`, `hypercolor://audio`. Empty `get_status` and `get_devices` calls use the same builders as their matching resources. Every `zone` argument resolves through `mcp/tools/zones.rs`, which never selects a display zone. Effect, scene, zone, layer, device, and display-face selectors resolve exact IDs, exact case-insensitive names, or unique case-insensitive name substrings; ambiguity returns structured candidates. Color text uses its separate fuzzy resolver.
 
 ## Detailed References
 

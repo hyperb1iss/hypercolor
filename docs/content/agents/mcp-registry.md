@@ -22,7 +22,7 @@ The unit of publication is a `server.json` manifest. It describes who owns the s
 Confirm the live server first. The manifest you submit must match what the daemon actually serves, or clients will hit a dead connection on their first call.
 
 - The daemon exposes the MCP server over **Streamable HTTP** at the base path `/mcp`. It is **off by default**, mounted only when `mcp.enabled = true`. See [MCP setup](@/agents/mcp-setup.md).
-- The surface clients discover through it is **22 tools, 5 resources, and 4 prompts**. The [tools reference](@/agents/tools-reference.md), [resources reference](@/agents/resources-reference.md), and [prompt templates](@/agents/prompt-templates.md) are the authoritative lists.
+- The surface clients discover through it is **22 tools, 6 resources, and 4 prompts**. The [tools reference](@/agents/tools-reference.md), [resources reference](@/agents/resources-reference.md), and [prompt templates](@/agents/prompt-templates.md) are the authoritative lists.
 - The server identifies itself as `hypercolor`, titled "Hypercolor RGB Lighting Controller", with its website set to the GitHub repository. The daemon reports its crate version (`CARGO_PKG_VERSION`) as the server version, so the manifest version should track the release you are publishing.
 
 {% <callout type="warning"> %}
@@ -124,6 +124,6 @@ This page is the publish-side counterpart to the connect-side setup. If you are 
 
 - **[MCP setup](@/agents/mcp-setup.md)**: Enable the server and connect a client by hand, the path most users actually take.
 - **[Tools reference](@/agents/tools-reference.md)**: The 22 tools a registry client discovers once connected.
-- **[Resources reference](@/agents/resources-reference.md)**: The 5 `hypercolor://` resources, with payload shapes and freshness notes.
+- **[Resources reference](@/agents/resources-reference.md)**: The 6 `hypercolor://` resources, with payload shapes and freshness notes.
 - **[Prompt templates](@/agents/prompt-templates.md)**: The 4 shipped prompts a connected client can surface as slash commands.
 - **[Agents & MCP overview](@/agents/_index.md)**: The three-primitive model and how MCP and the CLI fit together.
