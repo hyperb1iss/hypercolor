@@ -1437,7 +1437,9 @@ fn menu_items(menu_ref: NodeRef<html::Div>) -> Vec<web_sys::HtmlElement> {
     };
     let Ok(nodes) = menu.query_selector_all(
         "[role=menuitem]:not([disabled]), [role=menuitemradio]:not([disabled]), \
-         [role=menuitemcheckbox]:not([disabled]), [data-zone-brightness] input[type=range]",
+         [role=menuitemcheckbox]:not([disabled]), [data-zone-brightness] input[type=range], \
+         [data-zone-brightness] [data-value-reset]:not(.invisible), \
+         [data-zone-brightness] [data-value-readout]",
     ) else {
         return Vec::new();
     };
