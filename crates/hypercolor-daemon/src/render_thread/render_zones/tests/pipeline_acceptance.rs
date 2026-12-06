@@ -814,8 +814,10 @@ async fn an_interrupting_fade_never_heads_for_the_scene_it_interrupted() {
     for _ in 0..10 {
         start = zone_led(&pipeline.frame().await, "zone_red").unwrap_or_default();
     }
+    // The blend runs in Oklab, so a color between red and green can carry a
+    // rounding trace of blue; the held check below compares against it.
     assert!(
-        (1..255).contains(&start[1]) && start[2] == 0,
+        (1..255).contains(&start[1]) && start[2] <= 4,
         "the first fade should be partway: {start:?}"
     );
 
