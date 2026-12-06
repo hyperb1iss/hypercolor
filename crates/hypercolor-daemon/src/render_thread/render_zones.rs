@@ -213,16 +213,23 @@ impl ZoneRuntime {
         )
     }
 
+    /// A runtime for an interactive preview lane.
+    ///
+    /// A lane composes on a GPU device of its own, or on the CPU, and an
+    /// effect frame imported into the render thread's device is unreadable
+    /// from either. Its effects render to CPU canvases.
     pub(crate) fn try_new_preview(
         scene_width: u32,
         scene_height: u32,
     ) -> Result<Self, ZoneRuntimePreparationError> {
-        Self::try_with_scene_surface_pool(
+        let mut runtime = Self::try_with_scene_surface_pool(
             scene_width,
             scene_height,
             PREVIEW_SCENE_SURFACE_POOL_INITIAL_SLOTS,
             PREVIEW_SCENE_SURFACE_POOL_MAX_SLOTS,
-        )
+        )?;
+        runtime.effect_pool = EffectPool::cpu_frames_only();
+        Ok(runtime)
     }
 
     fn try_with_scene_surface_pool(
