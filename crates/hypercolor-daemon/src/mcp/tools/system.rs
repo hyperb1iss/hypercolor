@@ -2,13 +2,16 @@
 
 use serde_json::{Value, json};
 
+use super::zones::requested_zone;
 use super::{ToolDefinition, ToolError, output_schema, serialize_result};
 use crate::app_state::AppState;
 use crate::domain::output;
+use crate::domain::zone::{UpdateZone, update_zone};
 use crate::mcp::results::{
     AudioLevelsResult, AudioStateResult, BeatResult, LayoutResult, LayoutSummaryResult,
-    LayoutZoneResult, OutputPowerResult, SensorDataResult, StatusResult,
+    LayoutZoneResult, OutputPowerResult, SensorDataResult, StatusResult, ZoneRef,
 };
+use hypercolor_core::scene::ZoneMetaPatch;
 use hypercolor_types::api::output::{OutputPatchRequest, OutputPowerMode};
 
 // ── Tool Definitions ──────────────────────────────────────────────────────
@@ -17,7 +20,7 @@ pub(super) fn build_get_status() -> ToolDefinition {
     ToolDefinition {
         name: "get_status".into(),
         title: "Get System State".into(),
-        description: "Get the current state of the Hypercolor daemon including: active effect, global brightness, connected device count, FPS metrics, audio/screen input status, and uptime. Call this first to understand the current setup before making changes.".into(),
+        description: "Get the current state of the Hypercolor daemon including: active effect, global brightness, the lighting zones with their power, brightness, and effect, connected device count, FPS metrics, audio/screen input status, and uptime. Call this first to understand the current setup before making changes.".into(),
         input_schema: json!({
             "type": "object",
             "additionalProperties": false
@@ -33,14 +36,18 @@ pub(super) fn build_set_output_power() -> ToolDefinition {
     ToolDefinition {
         name: "set_output_power".into(),
         title: "Set Output Power".into(),
-        description: "Pause or resume all output without discarding the active effect, controls, preset provenance, or scene state.".into(),
+        description: "Pause or resume all output without discarding the active effect, controls, preset provenance, or scene state. With `zone`, switch only that zone on (running) or off (paused), keeping its layers; the result's `global_state` says whether output is running, since a zone lights only while it is.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
                 "state": {
                     "type": "string",
                     "enum": ["running", "paused"],
-                    "description": "Desired global output power state"
+                    "description": "Desired output power state: global, or the named zone's"
+                },
+                "zone": {
+                    "type": "string",
+                    "description": "Zone ID, or its exact name in any case, as get_status or hypercolor://zones lists it. Omit to pause or resume all output."
                 }
             },
             "required": ["state"],
@@ -131,6 +138,29 @@ pub(super) async fn handle_set_output_power_with_state(
     state: &AppState,
 ) -> Result<Value, ToolError> {
     let requested = parse_output_power_mode(params)?;
+    if let Some(zone) = requested_zone(params, state).await? {
+        let updated = update_zone(
+            &state.domains.scene,
+            UpdateZone {
+                zone_id: zone.id,
+                patch: ZoneMetaPatch {
+                    enabled: Some(requested == OutputPowerMode::Running),
+                    ..ZoneMetaPatch::default()
+                },
+                fence: None,
+            },
+        )
+        .await?;
+        return serialize_result(OutputPowerResult {
+            state: if updated.zone.enabled {
+                OutputPowerMode::Running
+            } else {
+                OutputPowerMode::Paused
+            },
+            zone: Some(ZoneRef::of(&updated.zone)),
+            global_state: Some(output::get_output(&state.domains.output).power),
+        });
+    }
     let outcome = output::patch_output(
         &state.domains.output,
         OutputPatchRequest {
@@ -141,6 +171,8 @@ pub(super) async fn handle_set_output_power_with_state(
     .await?;
     serialize_result(OutputPowerResult {
         state: outcome.output.power,
+        zone: None,
+        global_state: None,
     })
 }
 

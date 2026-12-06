@@ -18,6 +18,7 @@ use hypercolor_types::layer::{LayerSource, SceneLayer, zone_effect_layer};
 use hypercolor_types::scene::{ZoneId, ZoneRole};
 
 use super::effect_authoring::{self, EffectCaptureArgs, EffectConsoleArgs, EffectInstallArgs};
+use super::zones::find_zone;
 use crate::client::DaemonClient;
 use crate::output::{OutputContext, OutputFormat, urlencoded};
 
@@ -35,8 +36,8 @@ pub enum EffectCommand {
     List(EffectListArgs),
     /// Activate a lighting effect by name.
     Activate(EffectActivateArgs),
-    /// Stop the currently running effect.
-    Stop,
+    /// Stop the running effects: every zone's, or one zone's with --zone.
+    Stop(EffectStopArgs),
     /// Pause all output without discarding the active effect state.
     Pause,
     /// Resume output from the preserved effect state.
@@ -46,7 +47,7 @@ pub enum EffectCommand {
     /// Patch controls on the currently running effect (without re-applying).
     Patch(EffectPatchArgs),
     /// Reset controls on the currently running effect to defaults.
-    Reset,
+    Reset(EffectResetArgs),
     /// Rescan the effect library for new or changed effects.
     Rescan,
     /// Save the composed canvas as an image, to see what is rendering.
@@ -94,6 +95,26 @@ pub struct EffectActivateArgs {
     /// Intensity control shorthand (0-100).
     #[arg(long)]
     pub intensity: Option<u32>,
+
+    /// Load the effect into this zone (name or ID) instead of the primary zone.
+    #[arg(long)]
+    pub zone: Option<String>,
+}
+
+/// Arguments for `effects stop`.
+#[derive(Debug, Args)]
+pub struct EffectStopArgs {
+    /// Clear only this zone (name or ID) instead of every zone.
+    #[arg(long)]
+    pub zone: Option<String>,
+}
+
+/// Arguments for `effects reset`.
+#[derive(Debug, Args)]
+pub struct EffectResetArgs {
+    /// Reset the effect in this zone (name or ID) instead of the primary zone.
+    #[arg(long)]
+    pub zone: Option<String>,
 }
 
 /// Arguments for `effects info`.
@@ -109,6 +130,10 @@ pub struct EffectPatchArgs {
     /// Control parameters to update (repeatable, format: key=value).
     #[arg(long, short, value_parser = parse_key_value, required = true)]
     pub param: Vec<(String, String)>,
+
+    /// Patch the effect in this zone (name or ID) instead of the primary zone.
+    #[arg(long)]
+    pub zone: Option<String>,
 }
 
 /// Parse a `key=value` string.
@@ -135,12 +160,12 @@ pub async fn execute(args: &EffectsArgs, client: &DaemonClient, ctx: &OutputCont
         EffectCommand::Activate(activate_args) => {
             execute_activate(activate_args, client, ctx).await
         }
-        EffectCommand::Stop => execute_stop(client, ctx).await,
+        EffectCommand::Stop(stop_args) => execute_stop(stop_args, client, ctx).await,
         EffectCommand::Pause => execute_output_power(client, ctx, OutputPowerMode::Paused).await,
         EffectCommand::Resume => execute_output_power(client, ctx, OutputPowerMode::Running).await,
         EffectCommand::Info(info_args) => execute_info(info_args, client, ctx).await,
         EffectCommand::Patch(patch_args) => execute_patch(patch_args, client, ctx).await,
-        EffectCommand::Reset => execute_reset(client, ctx).await,
+        EffectCommand::Reset(reset_args) => execute_reset(reset_args, client, ctx).await,
         EffectCommand::Rescan => execute_rescan(client, ctx).await,
         EffectCommand::Capture(capture_args) => {
             effect_authoring::execute_capture(capture_args, client, ctx).await
@@ -241,7 +266,12 @@ async fn execute_activate(
         );
     }
 
+    let zone = match &args.zone {
+        Some(query) => Some(find_zone(client, query).await?),
+        None => None,
+    };
     let body = ApplyEffectRequest {
+        zone: zone.as_ref().map(|zone| zone.id),
         controls: (!controls.is_empty()).then_some(controls),
         ..ApplyEffectRequest::default()
     };
@@ -253,24 +283,39 @@ async fn execute_activate(
 
     match ctx.format {
         OutputFormat::Json => ctx.print_json(&response)?,
-        OutputFormat::Plain | OutputFormat::Table => {
-            ctx.success(&format!("Effect set: {}", args.effect));
-        }
+        OutputFormat::Plain | OutputFormat::Table => match &zone {
+            Some(zone) => ctx.success(&format!("Effect set in {}: {}", zone.name, args.effect)),
+            None => ctx.success(&format!("Effect set: {}", args.effect)),
+        },
     }
 
     Ok(())
 }
 
-async fn execute_stop(client: &DaemonClient, ctx: &OutputContext) -> Result<()> {
+async fn execute_stop(
+    args: &EffectStopArgs,
+    client: &DaemonClient,
+    ctx: &OutputContext,
+) -> Result<()> {
+    let zone = match &args.zone {
+        Some(query) => Some(find_zone(client, query).await?),
+        None => None,
+    };
     let response: SceneDocument = client
-        .post("/scene/clear", &ClearSceneRequest::default())
+        .post(
+            "/scene/clear",
+            &ClearSceneRequest {
+                zone: zone.as_ref().map(|zone| zone.id),
+            },
+        )
         .await?;
 
     match ctx.format {
         OutputFormat::Json => ctx.print_json(&response)?,
-        OutputFormat::Plain | OutputFormat::Table => {
-            ctx.success("Effect stopped");
-        }
+        OutputFormat::Plain | OutputFormat::Table => match &zone {
+            Some(zone) => ctx.success(&format!("Effect stopped in {}", zone.name)),
+            None => ctx.success("Effect stopped"),
+        },
     }
 
     Ok(())
@@ -338,7 +383,7 @@ async fn execute_patch(
     client: &DaemonClient,
     ctx: &OutputContext,
 ) -> Result<()> {
-    let (zone, layer, effect_id, _) = active_effect_layer(client).await?;
+    let (zone, layer, effect_id, _) = active_effect_layer(client, args.zone.as_deref()).await?;
     let definitions = effect_control_definitions(client, &effect_id).await?;
     let mut values = BTreeMap::new();
     for (key, value) in &args.param {
@@ -370,8 +415,12 @@ async fn execute_patch(
     Ok(())
 }
 
-async fn execute_reset(client: &DaemonClient, ctx: &OutputContext) -> Result<()> {
-    let (zone, layer, effect_id, _) = active_effect_layer(client).await?;
+async fn execute_reset(
+    args: &EffectResetArgs,
+    client: &DaemonClient,
+    ctx: &OutputContext,
+) -> Result<()> {
+    let (zone, layer, effect_id, _) = active_effect_layer(client, args.zone.as_deref()).await?;
     let detail: EffectDetailResponse = client.get(&format!("/effects/{effect_id}")).await?;
     let values: std::collections::HashMap<_, _> = detail
         .controls
@@ -437,14 +486,31 @@ async fn execute_rescan(client: &DaemonClient, ctx: &OutputContext) -> Result<()
     Ok(())
 }
 
+/// The zone and effect layer `effects patch` and `effects reset` act on:
+/// the named zone's, or the primary zone's when none is named.
 async fn active_effect_layer(
     client: &DaemonClient,
+    zone: Option<&str>,
 ) -> Result<(ZoneId, SceneLayer, String, Vec<String>)> {
+    let named = match zone {
+        Some(query) => Some(find_zone(client, query).await?),
+        None => None,
+    };
     let scene: SceneDocument = client.get("/scene").await?;
-    let zone = effect_zone_of(&scene.zones)
-        .ok_or_else(|| anyhow::anyhow!("The active scene has no lighting zone"))?;
-    let (layer, effect_id, bindings) = effect_layer_of(&zone.layers)
-        .ok_or_else(|| anyhow::anyhow!("The active zone has no effect layer"))?;
+    let zone = match &named {
+        Some(named) => scene
+            .zones
+            .iter()
+            .find(|zone| zone.id == named.id)
+            .ok_or_else(|| anyhow::anyhow!("Zone {} left the live scene", named.name))?,
+        None => effect_zone_of(&scene.zones)
+            .ok_or_else(|| anyhow::anyhow!("The active scene has no lighting zone"))?,
+    };
+    let (layer, effect_id, bindings) =
+        effect_layer_of(&zone.layers).ok_or_else(|| match &named {
+            Some(named) => anyhow::anyhow!("Zone {} has no effect layer", named.name),
+            None => anyhow::anyhow!("The active zone has no effect layer"),
+        })?;
     Ok((zone.id, layer, effect_id, bindings))
 }
 
