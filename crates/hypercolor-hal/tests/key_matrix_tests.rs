@@ -116,11 +116,12 @@ struct HardwareKeymap {
 /// is held to the LED that a frame lit at the key's cell reaches on the
 /// wire.
 ///
-/// That project registers the keymap at 0x1BFD. 0x1BFF is absent from its
-/// list, and names itself a K70 Core RGB in its USB product string. None
-/// is checked on hardware.
+/// That project registers the keymap at 0x1BFD only. ckb-next
+/// (`IS_K70CORERGB` in its daemon's `usb.h`) gives one keymap to 0x2B0A,
+/// 0x1BFF, and 0x1BFD, and 0x1BFF names itself a K70 Core RGB in its USB
+/// product string. None is checked on hardware.
 const CORSAIR_KEYMAPS: &[HardwareKeymap] = &[HardwareKeymap {
-    product_ids: &[0x1BFF, 0x1BFD],
+    product_ids: &[0x2B0A, 0x1BFF, 0x1BFD],
     keys: &[
         ("Escape", 41),
         ("F5", 62),
@@ -284,7 +285,7 @@ fn only_keyboards_with_a_keymap_to_check_against_declare_a_key_matrix() {
                 .map(|product_id| (CORSAIR, *product_id)),
         )
         .collect();
-    assert_eq!(checked.len(), 27);
+    assert_eq!(checked.len(), 28);
 
     assert_eq!(
         declared, checked,
@@ -315,12 +316,6 @@ fn razer_keyboards_whose_keymap_does_not_fit_the_key_grid_declare_none() {
 
 #[test]
 fn corsair_bragi_keyboards_without_a_key_grid_declare_no_key_matrix() {
-    // The other K70 Core RGB reports the same 6 by 21 matrix, but no keymap
-    // names its PID, so it stays the LED count laid out in hardware order.
-    let unmapped = protocol(CORSAIR, 0x2B0A);
-    assert_eq!(matrix(unmapped.as_ref()), Some((6, 21)));
-    assert_eq!(unmapped.capabilities().features.key_matrix, None);
-
     let mapped: BTreeSet<u16> = CORSAIR_KEYMAPS
         .iter()
         .flat_map(|keymap| keymap.product_ids)
