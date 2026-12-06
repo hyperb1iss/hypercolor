@@ -362,7 +362,7 @@ async fn assert_chunked_video_upload(length: usize) {
     let app = test_app_with_state(Arc::clone(&state));
     let start = Bytes::from_static(b"--asset\r\nContent-Disposition: form-data; name=\"file\"; filename=\"video.mp4\"\r\n\r\n\x00\x00\x00\x18ftypmp42");
     let end = Bytes::from_static(b"\r\n--asset\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nFootage\r\n--asset--\r\n");
-    let block = Bytes::from_static(&[0; 64 * 1024]);
+    let block = Bytes::from(vec![0; 64 * 1024]);
     let payload = length - 12; // The first frame includes the 12-byte MP4 signature.
     let chunks = stream::iter(
         std::iter::once(start)
