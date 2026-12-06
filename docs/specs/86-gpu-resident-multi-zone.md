@@ -801,8 +801,14 @@ without it:
   transition crossfades. Any other frame composes none and carries the last
   picture composed of the same scene, so a transition starts from it. A
   frame that skips its scene pass under load and has a consumer composes
-  the picture from the class textures the retained pass kept, which no
-  pass has rendered over since, rather than rendering the scene again.
+  the picture from the class textures the retained pass kept, rather than
+  rendering the scene again. Those textures hold the retained pass's pixels
+  until a pass renders over them in place, which a pass that fails partway
+  does, so after a failed pass a skipped frame composes no picture until a
+  pass is retained again. Nor does it compose the scene canvas when the
+  scene cannot be projected on the GPU (a zone without a cached
+  projection) or the compositor refuses the projection. In either case its
+  consumers take the next picture composed.
   LEDs and screens never read it, a fade out of a per-zone scene included
   (§4.1). On the owner's rig of two zones and about 82
   outputs this was 1.1 to 1.5 ms a frame of passes no surface showed. The

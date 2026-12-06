@@ -13,8 +13,8 @@ use super::gpu_layer_latch::{bilinear_led_zone, gpu_sparkleflinger_at, sample_zo
 use super::gpu_zone_acceptance::{color_fill_layer, leds_of, upload_fill, zone_set};
 use super::*;
 use crate::preview_runtime::ZonePreviewSelection;
-use crate::render_thread::render_zones::ScenePicture;
 use crate::render_thread::render_zones::scope_classes::{ScopeClassIndex, ZoneClassKey};
+use crate::render_thread::render_zones::{ScenePicture, ZoneEffectError};
 use crate::render_thread::sparkleflinger::{ZoneSamplingDispatch, ZoneSamplingRequest};
 
 const SCENE: (u32, u32) = (640, 480);
@@ -1660,6 +1660,93 @@ fn a_skipped_pass_composes_missing_pictures_from_its_retained_textures() {
     );
     assert_eq!(again.scene_picture, ScenePicture::Composed);
     assert_eq!(again.class_frames.pictures.len(), 1);
+}
+
+/// A pass that fails partway has already rendered over the class textures
+/// the retained frame points at, so a skipped frame after it composes no
+/// picture from them, rather than a mix of two passes that would stand
+/// until a good pass. The next retained pass composes them again.
+#[test]
+fn a_skipped_pass_after_a_failed_pass_composes_no_picture() {
+    let Some(mut rig) = Rig::new(Backend::Gpu) else {
+        return;
+    };
+    let (zones, lights, strip_lights) = watched_scene(&rig);
+    let key = SceneDependencyKey::new(1, rig.registry.generation());
+    let shade = Rgba::new(30, 90, 210, 255);
+    let unwatched = |rig: &mut Rig, shade: Rgba| {
+        rig.runtime.request_scene_picture(false);
+        rig.runtime.request_zone_pictures(None);
+        rig.inject(&lights, &filled(SCENE, shade));
+        rig.inject(&strip_lights, &filled(SCENE, shade));
+    };
+    let reuse_watched = |rig: &mut Rig| {
+        rig.runtime.request_scene_picture(true);
+        rig.runtime
+            .request_zone_pictures(Some(ZonePreviewSelection::All));
+        let _ = rig.sparkleflinger.take_compose_dispatches_for_test();
+        let reused = rig
+            .runtime
+            .reuse_scene_with_pictures(key, &zones, &mut rig.sparkleflinger)
+            .expect("the retained pass should be reused");
+        (
+            reused,
+            rig.sparkleflinger.take_compose_dispatches_for_test(),
+        )
+    };
+
+    unwatched(&mut rig, shade);
+    rig.render(&zones, 1);
+    // The next pass renders another shade into the same textures, then
+    // fails, leaving the first pass retained.
+    unwatched(&mut rig, Rgba::new(200, 20, 20, 255));
+    rig.runtime
+        .fail_scene_renders_with_effect_error_for_test(Some(ZoneEffectError {
+            effect_id: rig.solid_id.to_string(),
+            effect_name: "Solid Color".into(),
+            zone_id: zones[0].id,
+            zone_name: zones[0].name.clone(),
+            error: "renderer lost its device".into(),
+        }));
+    rig.frame += 1;
+    assert!(
+        render_scene_for_test_with_screen_and_sparkleflinger(
+            &mut rig.runtime,
+            &zones,
+            1,
+            rig.frame * 16,
+            &HashMap::new(),
+            &rig.registry,
+            &mut rig.zone_colors,
+            None,
+            &mut rig.sparkleflinger,
+        )
+        .is_err(),
+        "the second pass should fail"
+    );
+    rig.runtime
+        .fail_scene_renders_with_effect_error_for_test(None);
+
+    let (reused, dispatches) = reuse_watched(&mut rig);
+    assert_eq!(dispatches, Some(0), "nothing is composed from them");
+    assert_ne!(reused.scene_picture, ScenePicture::Composed);
+    assert!(reused.class_frames.pictures.is_empty());
+
+    // A retained pass makes them a source again.
+    unwatched(&mut rig, shade);
+    rig.render(&zones, 1);
+    let (reused, dispatches) = reuse_watched(&mut rig);
+    assert_eq!(
+        dispatches,
+        Some(5),
+        "the ground, three boxes, and the desk's box"
+    );
+    assert_eq!(reused.scene_picture, ScenePicture::Composed);
+    assert_eq!(
+        rig.frame_colors(&reused.scene_frame, &[(0.7, 0.5)]),
+        vec![rgb(shade)],
+        "the scene canvas of the retained pass"
+    );
 }
 
 // ── Admission ────────────────────────────────────────────────────────────

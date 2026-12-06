@@ -107,6 +107,11 @@ pub(crate) struct ZoneRuntime {
     pictured_zones: Option<ZonePreviewSelection>,
     /// Whether something reads this frame's scene canvas (Spec 86 §5.1).
     scene_picture_wanted: bool,
+    /// A pass began after the retained one and did not replace it. The
+    /// retained frame's GPU class frames alias per-class snapshots that pass
+    /// may have rendered over, so no picture is composed from them until a
+    /// pass is retained again.
+    retained_textures_overwritten: bool,
     device_surfaces: DeviceSurfaceCache,
     direct_surface_pools: HashMap<ZoneId, RenderSurfacePool>,
     retained_direct_zone_frames: HashMap<ZoneId, RetainedDirectZoneFrame>,
@@ -249,6 +254,7 @@ impl ZoneRuntime {
             class_spatial_engines: HashMap::new(),
             pictured_zones: None,
             scene_picture_wanted: true,
+            retained_textures_overwritten: false,
             device_surfaces: DeviceSurfaceCache::default(),
             direct_surface_pools: HashMap::new(),
             retained_direct_zone_frames: HashMap::new(),

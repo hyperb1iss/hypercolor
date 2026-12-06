@@ -47,16 +47,17 @@ impl ZoneRuntime {
     /// picture this frame's consumers read: the scene canvas if one is
     /// wanted, and the picture of each previewed zone with several classes.
     /// A picture the retained pass did not compose is composed now from the
-    /// frames it retained, the class textures its LEDs and screens sampled,
-    /// which no pass has rendered over since. The frame never renders in
-    /// its place, so a frame that skips its pass under load costs no more
-    /// for being watched, and its LEDs are the retained ones either way.
+    /// frames it retained, the class textures its LEDs and screens sampled.
+    /// The frame never renders in its place, so a frame that skips its pass
+    /// under load costs no more for being watched, and its LEDs are the
+    /// retained ones either way.
     ///
-    /// The scene canvas is left out, and its consumers take the next one,
-    /// when the scene cannot be projected on the GPU: a zone without a
-    /// cached projection, which the live pass would reconstruct on the CPU
-    /// from canvases a GPU-resident pass never fills, or a projection the
-    /// compositor refuses.
+    /// A missing picture is left out, and its consumers take the next one,
+    /// after a pass that failed partway, which may have rendered over those
+    /// textures in place, and, for the scene canvas, when the scene cannot be
+    /// projected on the GPU: a zone without a cached projection, which the
+    /// live pass would reconstruct on the CPU from canvases a GPU-resident
+    /// pass never fills, or a projection the compositor refuses.
     pub(crate) fn reuse_scene_with_pictures(
         &mut self,
         dependency_key: SceneDependencyKey,
@@ -64,6 +65,9 @@ impl ZoneRuntime {
         sparkleflinger: &mut SparkleFlinger,
     ) -> Option<ZoneResult> {
         let mut result = self.reuse_scene(dependency_key)?;
+        if self.retained_textures_overwritten {
+            return Some(result);
+        }
         #[cfg(feature = "wgpu")]
         if self.scene_picture_wanted
             && result.scene_picture != ScenePicture::Composed
@@ -247,6 +251,7 @@ impl ZoneRuntime {
         result: &ZoneResult,
         zones: &[ZoneColors],
     ) {
+        self.retained_textures_overwritten = false;
         let recycled = self
             .retained_frame
             .take()

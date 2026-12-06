@@ -41,6 +41,9 @@ impl ZoneRuntime {
             "render-zone resources were not admitted before scene rendering"
         );
         self.begin_zone_content_pass();
+        // Until this pass is retained, it may render over the textures the
+        // retained frame's class frames point at.
+        self.retained_textures_overwritten = true;
         #[cfg(all(test, feature = "wgpu"))]
         if std::mem::take(&mut self.fail_next_scene_render) {
             anyhow::bail!("injected scene render failure");
