@@ -1667,6 +1667,10 @@ fn installer_hook_keeps_privileged_paths_administrator_owned() {
     // into a directory the user owns.
     assert!(!INSTALLER_HOOKS_NSH.contains("-ModuleDestination"));
     assert!(INSTALLER_HOOKS_NSH.contains("-NoUserModules"));
+    assert!(INSTALL_WINDOWS_HARDWARE_SUPPORT_PS1.contains(r#"$arguments += "-NoUserModules""#));
+    assert!(
+        INSTALL_WINDOWS_HARDWARE_SUPPORT_PS1.contains(r#"$pawnIoArgs["NoUserModules"] = $true"#)
+    );
     assert!(
         INSTALL_BUNDLED_PAWNIO_PS1
             .contains("if (-not $NoUserModules) {\n        Copy-BundledModules"),
