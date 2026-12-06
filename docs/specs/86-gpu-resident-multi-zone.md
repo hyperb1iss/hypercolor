@@ -785,9 +785,19 @@ without it:
   dedicated test, but reconciling a web-viewport layer starts a real Servo
   session, which the render-zone harness cannot host. Those layers render
   through the same effect-layer path the injected-frame tests cover.
-- Demand gating for the scene projection (§3.4, §5.1): a multi-zone scene
-  composes its projection every frame, even when no preview, capture, or
-  blended display consumes it.
+- Demand gating for the scene projection (§3.4, §5.1): done. A scene kept
+  on the GPU composes its projection only on a frame that makes a preview
+  surface from it (a `canvas` subscriber or canvas capture whose frame is
+  due, a `scene_canvas` receiver, a screen passthrough) or that a scene
+  transition crossfades. Any other frame composes none and carries the last
+  picture composed of the same scene, so a transition starts from it, and a
+  frame that skips its scene pass renders anyway when its consumers need a
+  picture the retained frame never made. LEDs and screens never read it, a
+  fade out of a per-zone scene included: when the incoming frame cannot be
+  sampled the LEDs hold. On the owner's rig of two zones and about 82
+  outputs this was 1.1 to 1.5 ms a frame of passes no surface showed. The
+  CPU reconstruction still composes every frame, since a build without
+  `wgpu` crossfades LEDs out of it (Spec 95 §5.11).
 - Live acceptance on the evidence rig against the branch build: the
   ten-minute hold with all display faces, frame `total_us` p95 against the
   single-zone scene, and the diagnose checks.

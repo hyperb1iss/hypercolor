@@ -23,8 +23,8 @@ use super::frame_sampling::LedSamplingStrategy;
 use super::pipeline_runtime::{ComposeRuntime, FrameInputs};
 use super::producer_queue::{ProducerFrame, ProducerFrameState, ProducerQueue};
 use super::render_zones::{
-    ClassFrames, DisplayZoneCanvasFrame, PendingDisplayZoneFrame, ZoneContentRevision,
-    ZoneEffectError, ZoneResult,
+    ClassFrames, DisplayZoneCanvasFrame, PendingDisplayZoneFrame, ScenePicture,
+    ZoneContentRevision, ZoneEffectError, ZoneResult,
 };
 use super::scene_dependency::SceneDependencyKey;
 use super::scene_snapshot::FrameSceneSnapshot;
@@ -244,6 +244,10 @@ impl ComposeContext<'_> {
             .scene_snapshot
             .scene_runtime
             .dependency_key(registry.generation());
+        let scene_picture_wanted = self.scene_picture_wanted();
+        self.compose
+            .render_zone_runtime
+            .request_scene_picture(scene_picture_wanted);
         let (render_zone_result, effect_retained) = self.compose.reuse_or_render_scene(
             self.scene_snapshot,
             live_dependency_key,
@@ -413,7 +417,18 @@ impl ComposeContext<'_> {
                     true,
                     self.interrupted_transition_base.take(),
                 );
-                let preview_request = self.preview_surface_request();
+                if render_zone_result.scene_picture == ScenePicture::Absent {
+                    // No picture of this scene exists, so a transition that
+                    // starts next fades from its own first frame, not black.
+                    self.compose.composition_planner.forget_stable_frame();
+                }
+                // Only a picture composed for this frame reaches a preview:
+                // a consumer that arrived after the pass was asked for one
+                // gets its first frame from the next pass, never an older
+                // picture.
+                let preview_request = (render_zone_result.scene_picture == ScenePicture::Composed)
+                    .then(|| self.preview_surface_request())
+                    .flatten();
                 let preview_surface_pressure = self.preview_surface_pressure();
                 let scene_canvas_forced_surface = self.scene_canvas_forced_surface();
                 let requires_full_composition = render_zone_requires_full_composition(
@@ -664,6 +679,19 @@ impl ComposeContext<'_> {
                 demand: self.state.preview_runtime.screen_canvas_demand(),
             },
         })
+    }
+
+    /// Whether anything reads this frame's scene canvas: the frame makes a
+    /// preview surface from it, for a `canvas` subscriber or capture whose
+    /// frame is due, a `scene_canvas` receiver, or a screen passthrough, or
+    /// a scene transition crossfades it.
+    fn scene_picture_wanted(&self) -> bool {
+        self.preview_surface_request().is_some()
+            || self
+                .scene_snapshot
+                .scene_runtime
+                .active_transition
+                .is_some()
     }
 
     fn preview_surface_pressure(&self) -> bool {

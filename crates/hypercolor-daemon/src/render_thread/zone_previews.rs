@@ -69,9 +69,10 @@ impl ZonePreviewDemand {
         }
     }
 
-    /// Whether a subscriber watches `zone_id`'s preview.
-    pub(crate) fn shows(&self, zone_id: ZoneId) -> bool {
-        self.active && self.selection.includes(&zone_id)
+    /// The zones whose preview this frame publishes: the subscribers'
+    /// selection on a frame a zone preview is due, and none otherwise.
+    pub(crate) fn pictured(&self) -> Option<ZonePreviewSelection> {
+        self.due.then(|| self.selection.clone())
     }
 
     /// Limit preview work to the zones `selection` names.

@@ -46,6 +46,7 @@ use super::sparkleflinger::SparkleFlinger;
 use super::sparkleflinger::{CompositionPlan, PreviewSurfaceRequest};
 #[cfg(test)]
 use crate::performance::FullFrameCopyMetrics;
+use crate::preview_runtime::ZonePreviewSelection;
 use device_surfaces::DeviceSurfaceCache;
 pub(crate) use display_retention::RetainedBackdrop;
 use frame_helpers::StaticLayerSurfaceCache;
@@ -63,7 +64,7 @@ use model::{
     RetainedMaterializedZoneFrame, RetainedRenderZoneFrame,
 };
 pub(crate) use model::{
-    ClassFrames, DisplayZoneCanvasFrame, PendingDisplayZoneFrame, RenderSceneContext,
+    ClassFrames, DisplayZoneCanvasFrame, PendingDisplayZoneFrame, RenderSceneContext, ScenePicture,
     ZoneEffectError, ZoneFrameInputs, ZoneResult,
 };
 use projection::CachedZoneProjection;
@@ -101,8 +102,11 @@ pub(crate) struct ZoneRuntime {
     /// The sampling engine of each class of a zone that has more than one,
     /// over that class's LED outputs alone.
     class_spatial_engines: HashMap<ZoneClassKey, SpatialEngine>,
-    /// Zones with several classes whose picture a preview shows.
-    pictured_zones: Vec<ZoneId>,
+    /// The zones whose picture this frame's previews read, or `None` on a
+    /// frame no zone preview is due.
+    pictured_zones: Option<ZonePreviewSelection>,
+    /// Whether something reads this frame's scene canvas (Spec 86 §5.1).
+    scene_picture_wanted: bool,
     device_surfaces: DeviceSurfaceCache,
     direct_surface_pools: HashMap<ZoneId, RenderSurfacePool>,
     retained_direct_zone_frames: HashMap<ZoneId, RetainedDirectZoneFrame>,
@@ -243,7 +247,8 @@ impl ZoneRuntime {
             spatial_engines: HashMap::new(),
             scope_classes: HashMap::new(),
             class_spatial_engines: HashMap::new(),
-            pictured_zones: Vec::new(),
+            pictured_zones: None,
+            scene_picture_wanted: true,
             device_surfaces: DeviceSurfaceCache::default(),
             direct_surface_pools: HashMap::new(),
             retained_direct_zone_frames: HashMap::new(),
@@ -429,20 +434,22 @@ impl ZoneRuntime {
         self.layer_runtime.drain_events()
     }
 
-    /// Say which zones a preview shows. A zone with several scope classes
-    /// has no one frame that is its picture, so the next scene pass makes
-    /// one for each such zone `shown` accepts, and for no other.
-    pub(crate) fn request_zone_pictures(&mut self, shown: impl Fn(ZoneId) -> bool) {
-        if self.scope_classes.is_empty() && self.pictured_zones.is_empty() {
-            return;
-        }
-        self.pictured_zones.clear();
-        self.pictured_zones.extend(
-            self.scope_classes
-                .iter()
-                .filter(|(zone_id, classes)| !classes.is_single() && shown(**zone_id))
-                .map(|(zone_id, _)| *zone_id),
-        );
+    /// Say which zones' previews this frame publishes: the zones a due
+    /// zone preview selects, or `None` when no zone preview is due. A zone
+    /// with several scope classes has no one frame that is its picture, so
+    /// the scene pass makes one for each such zone `zones` selects, and for
+    /// no other. Which zones have several classes is read when the pass
+    /// renders, so a zone that gains a scope in that pass gets its picture.
+    pub(crate) fn request_zone_pictures(&mut self, zones: Option<ZonePreviewSelection>) {
+        self.pictured_zones = zones;
+    }
+
+    /// Say whether something reads this frame's scene canvas. A scene kept
+    /// on the GPU projects its zones into one only when it does; LEDs and
+    /// screens never read it. A runtime that is never told composes it on
+    /// every pass.
+    pub(crate) fn request_scene_picture(&mut self, wanted: bool) {
+        self.scene_picture_wanted = wanted;
     }
 
     /// Adopt the layout-device bindings the output stage routes LEDs with,

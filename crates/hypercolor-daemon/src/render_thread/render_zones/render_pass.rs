@@ -456,7 +456,10 @@ impl ZoneRuntime {
             }
         }
 
-        if self.pictured_zones.contains(&zone.id)
+        if self
+            .pictured_zones
+            .as_ref()
+            .is_some_and(|zones| zones.includes(&zone.id))
             && let Some(picture) =
                 self.compose_zone_picture(zone, classes, &frames, sparkleflinger, gpu_resident)
         {

@@ -149,18 +149,33 @@ impl SteppedPipeline {
 
     /// Render one frame and return the frame it published.
     async fn frame(&mut self) -> FrameData {
-        let _ = self.state.render_loop.write().await.tick();
         // Every stepped frame renders: a budget-driven reuse decision would
         // skip the scene pass a case injected into.
+        self.frame_with(SkipDecision::None).await
+    }
+
+    /// Run one frame under `skip_decision` and return the frame it
+    /// published.
+    async fn frame_with(&mut self, skip_decision: SkipDecision) -> FrameData {
+        let _ = self.state.render_loop.write().await.tick();
         let _ = execute_frame(
             &self.state,
             &mut self.runtime,
             Instant::now(),
-            SkipDecision::None,
+            skip_decision,
         )
         .await;
         tokio::time::sleep(FRAME_PACING).await;
         self.state.event_bus.frame_lane().borrow().clone()
+    }
+
+    /// Compose passes the main compositor dispatched since the last call.
+    fn take_compose_dispatches(&mut self) -> usize {
+        self.runtime
+            .render
+            .sparkleflinger
+            .take_compose_dispatches_for_test()
+            .expect("a GPU pipeline counts its compose passes")
     }
 
     /// The color at the center of the frame the main compositor last
@@ -228,6 +243,8 @@ async fn gpu_multi_zone_render_failures_resume_from_retained_colors() {
     else {
         return;
     };
+    // The projection composes only for a frame something reads it on.
+    let _scene_canvas = pipeline.state.preview_runtime.scene_canvas_receiver();
     let lit = |frame: &FrameData| {
         zone_leds(frame, "zone_red") == Some(vec![[255, 0, 0]])
             && zone_leds(frame, "zone_blue") == Some(vec![[0, 0, 255]])
@@ -268,6 +285,125 @@ async fn gpu_multi_zone_render_failures_resume_from_retained_colors() {
                 frame_summary(&frame)
             );
         }
+    }
+}
+
+/// The scene canvas of a multi-zone scene is composed only for a frame
+/// something reads it on (Spec 86 §5.1). With nothing subscribed the frame
+/// dispatches no projection pass, and the LEDs are the same bytes whether a
+/// preview watches or not. A `canvas` subscriber that arrives on a frame
+/// that would reuse the last scene pass gets the scene's own picture as its
+/// first frame, never black, because a retained frame that made no picture
+/// is rendered again instead.
+#[tokio::test]
+async fn the_scene_canvas_is_composed_only_for_a_frame_that_reads_it() {
+    let registry = builtin_registry();
+    let solid_id = builtin_effect_id(&registry, "solid_color");
+    let mut scene = make_scene("Overlapping Zones");
+    scene.transition.duration_ms = 0;
+    scene.zones = overlapping_zones(solid_id, [255, 0, 0], [0, 0, 255]);
+    scene.unassigned_behavior = UnassignedBehavior::Off;
+    let Some(mut pipeline) = SteppedPipeline::start(
+        RenderAccelerationMode::Gpu,
+        vec![scene.clone()],
+        scene.id,
+        BackendManager::new(),
+    )
+    .await
+    else {
+        return;
+    };
+    let lit = |frame: &FrameData| {
+        zone_leds(frame, "zone_red") == Some(vec![[255, 0, 0]])
+            && zone_leds(frame, "zone_blue") == Some(vec![[0, 0, 255]])
+    };
+    pipeline.frame_where("both zones lit", lit).await;
+    for _ in 0..3 {
+        let _ = pipeline.frame().await;
+    }
+
+    // Nothing reads the scene canvas: no projection pass, and the zones'
+    // unchanged frames cost none either.
+    let _ = pipeline.take_compose_dispatches();
+    let mut unwatched = Vec::new();
+    for _ in 0..4 {
+        let frame = pipeline.frame().await;
+        assert_eq!(
+            pipeline.take_compose_dispatches(),
+            0,
+            "an unwatched scene canvas should cost no compose pass"
+        );
+        unwatched.push(frame.zones);
+    }
+
+    // A preview arrives on a frame that would reuse the last scene pass.
+    let mut canvas = pipeline.state.preview_runtime.canvas_receiver();
+    drop(canvas.borrow_and_update());
+    let mut watched = vec![pipeline.frame_with(SkipDecision::ReuseCanvas).await.zones];
+    for _ in 0..MAX_WAIT_FRAMES {
+        if canvas
+            .has_changed()
+            .expect("the canvas lane should stay open")
+        {
+            break;
+        }
+        watched.push(pipeline.frame().await.zones);
+    }
+    let first = canvas.borrow_and_update().clone();
+    assert_eq!((first.width, first.height), CANVAS, "the canvas frame size");
+    // Where both zones' outputs overlap the scene canvas shows the later
+    // zone, and nothing is drawn where no output sits.
+    let pixel = |x: u32, y: u32| {
+        let index = usize::try_from((y * CANVAS.0 + x) * 4).expect("pixel index fits usize");
+        [
+            first.rgba_bytes()[index],
+            first.rgba_bytes()[index + 1],
+            first.rgba_bytes()[index + 2],
+        ]
+    };
+    assert_eq!(
+        pixel(CANVAS.0 / 2, CANVAS.1 / 2),
+        [0, 0, 255],
+        "the first canvas frame should be the scene's picture"
+    );
+    assert_eq!(pixel(2, 2), [0, 0, 0], "no output sits in the corner");
+
+    // At the canvas preview's own cadence, a frame projects the scene only
+    // when its preview is due: one pass per output over the one-texel black
+    // ground the scene starts from, stretched to the canvas.
+    let mut due_frames = 0;
+    for _ in 0..12 {
+        let _ = pipeline.take_compose_dispatches();
+        watched.push(pipeline.frame().await.zones);
+        let passes = pipeline.take_compose_dispatches();
+        assert!(
+            passes == 0 || passes == 3,
+            "a frame projects both outputs over the ground or nothing, not {passes}"
+        );
+        due_frames += usize::from(passes == 3);
+    }
+    assert!(
+        (1..12).contains(&due_frames),
+        "a 15 fps preview is due on some frames of a 60 fps loop, not {due_frames} of 12"
+    );
+    drop(canvas);
+
+    // A scene canvas receiver reads every frame.
+    let _scene_canvas = pipeline.state.preview_runtime.scene_canvas_receiver();
+    for _ in 0..4 {
+        let _ = pipeline.take_compose_dispatches();
+        watched.push(pipeline.frame().await.zones);
+        assert_eq!(
+            pipeline.take_compose_dispatches(),
+            3,
+            "a scene canvas read every frame projects both outputs every frame"
+        );
+    }
+    for zones in unwatched.iter().chain(&watched) {
+        assert_eq!(
+            zones, &unwatched[0],
+            "the LEDs should be the same bytes with and without a preview"
+        );
     }
 }
 
@@ -612,6 +748,8 @@ async fn failed_scene_switch_never_resumes_the_previous_scene() {
     else {
         return;
     };
+    // The scene canvas is composed only for a frame something reads it on.
+    let _scene_canvas = pipeline.state.preview_runtime.scene_canvas_receiver();
     pipeline
         .frame_where("the first scene lit", |frame| {
             zone_led(frame, "zone_red") == Some([255, 0, 0])

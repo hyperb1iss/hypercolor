@@ -978,8 +978,8 @@ Per scene on the GPU backend. "Class" means a class beyond the base.
 | Stabilization | One texture copy per changed class per frame | Skipped when the class's composition key matches (Spec 86 §2.1) |
 | Sampling | One compute pass per class in the existing dispatch | Same encoder, submit, and readback |
 | Area tables | One summed-area scan per class texture whose outputs use area sampling | The scan runs per pass today (`gpu_sampling.rs:1308-1320`) |
-| Scene projection | One projection layer per output, every frame, for any scene with more than one sampling source | A one-zone scene with a class leaves the lone-zone path and starts paying this (`scene_assembly.rs:91-94`; Spec 86 §11.3) |
-| Zone preview | One retained RGBA texture at the zone extent, and one composite of the base class and one box per scoped output per frame the preview is due | Only for a zone with more than one class, and only while a subscriber selects that zone |
+| Scene projection | One projection layer per output, for any scene with more than one sampling source, on each frame something reads the scene canvas: a due `canvas` frame or capture, a `scene_canvas` receiver, a scene transition | A one-zone scene with a class leaves the lone-zone path and starts paying this, one layer per scoped output over its base class (Spec 86 §11.3) |
+| Zone preview | One retained RGBA texture at the zone extent, and one composite of the base class and one box per scoped output per frame the preview is due | Only for a zone with more than one class that a subscriber selects |
 | Input | One `LayerPlacement` and one scope set per interactive scoped layer | Rebuilt when the layout or the layer changes |
 
 The class count is the number of distinct effective stacks, at most the number
@@ -1037,8 +1037,9 @@ for people, built from class textures with an explicit overlap order:
   layer from the picture, though the scoped output's LEDs show it, and on a
   real default zone the large unscoped strips cross every input surface and
   come later in the layout. A lone zone's scene canvas is the same picture.
-  The picture is kept in a texture of its own, made only while a subscriber
-  selects that zone, and first shown one frame after the subscription.
+  The picture is kept in a texture of its own, made only on a frame the
+  zone's preview is due for a subscriber that selects it, so a new
+  subscriber's first due frame shows it.
 
 Both pictures place a box through `LayerPlacement::window`, on both backends.
 The box is turned in normalized units, as the sampler turns the output, so on a
@@ -1247,6 +1248,14 @@ base-class box now draws nothing in a zone preview or a lone zone's scene
 canvas and goes under the scoped boxes of its zone elsewhere, so each
 picture costs one compose pass per scoped box
 (`scoped_overlays_survive_a_soup_of_later_unscoped_boxes`).
+
+Both pictures were also composed on frames nothing read them on: the
+scene projection on every frame, though no UI surface shows the scene
+canvas of a multi-zone scene, at 1.1 to 1.5 ms a frame on the owner's two
+zones and about 82 outputs, and the zone picture on every frame while a
+subscriber selected the zone, at 0.26 ms. Each is now composed only for a
+frame that reads it (Spec 86 §11.3), and the LEDs are the same bytes
+either way (`pictures_are_composed_only_for_the_frames_that_read_them`).
 
 ---
 

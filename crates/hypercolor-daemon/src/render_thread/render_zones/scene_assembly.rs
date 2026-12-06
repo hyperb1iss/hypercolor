@@ -17,8 +17,8 @@ use super::ZoneRuntime;
 #[cfg(feature = "wgpu")]
 use super::frame_helpers::producer_frame_is_gpu;
 use super::model::{
-    ClassFrames, GpuProjectionReplayUnavailable, RenderSceneContext, ZoneFrameRequirements,
-    ZoneResult,
+    ClassFrames, GpuProjectionReplayUnavailable, RenderSceneContext, ScenePicture,
+    ZoneFrameRequirements, ZoneResult,
 };
 use super::projection::zones_support_projection_composition;
 use super::render_pass::RenderedZonePassOutput;
@@ -80,7 +80,13 @@ impl ZoneRuntime {
         if !gpu_resident {
             self.admit_cpu_scene_fallback(context.zones)?;
         }
+        // LEDs and screens read each zone's own textures, so a scene kept on
+        // the GPU composes its scene canvas only for a frame that reads it
+        // (Spec 86 §5.1). The CPU reconstruction keeps composing: a build
+        // without `wgpu` crossfades LEDs out of it (Spec 95 §5.11).
+        let compose_scene_picture = !gpu_resident || self.scene_picture_wanted;
         let project_scene_with_sparkleflinger = gpu_resident
+            && compose_scene_picture
             && zones_support_projection_composition(context.zones, &self.scene_projection_cache);
         let mut projected_scene = self.render_scene_contributor_frames(
             context,
@@ -131,14 +137,16 @@ impl ZoneRuntime {
             self.sample_scene_zone_led_zones(context.zones, zones)?;
             micros_u32(sample_start.elapsed())
         };
-        let scene_frame = if let Some(frame) = projected_scene_frame {
-            frame
-        } else {
+        let (scene_frame, scene_picture) = if let Some(frame) = projected_scene_frame {
+            (frame, ScenePicture::Composed)
+        } else if compose_scene_picture {
             let fallback_compose_start = Instant::now();
             let frame = self.compose_scene_frame(context.zones)?;
             scene_compose_us =
                 scene_compose_us.saturating_add(micros_u32(fallback_compose_start.elapsed()));
-            frame
+            (frame, ScenePicture::Composed)
+        } else {
+            self.held_scene_picture(context.dependency_key)?
         };
         #[cfg(feature = "wgpu")]
         let led_sampling_strategy = match zone_sampling {
@@ -154,6 +162,7 @@ impl ZoneRuntime {
             .into_parts_for_zone_order(context.zones);
         let result = ZoneResult {
             scene_frame,
+            scene_picture,
             scene_frame_zone: None,
             display_zone_frames: rendered_parts.display_zone_frames,
             zone_revisions: self.zone_revisions_of(&rendered_parts.zone_canvases),
@@ -263,6 +272,7 @@ impl ZoneRuntime {
         let rendered_parts = rendered_zones.rendered_zones.into_parts();
         Ok(Some(ZoneResult {
             scene_frame,
+            scene_picture: ScenePicture::Composed,
             scene_frame_zone: Some(scene_zone.id),
             display_zone_frames: rendered_parts.display_zone_frames,
             zone_revisions: self.zone_revisions_of(&rendered_parts.zone_canvases),

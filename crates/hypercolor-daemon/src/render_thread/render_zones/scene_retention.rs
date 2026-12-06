@@ -3,10 +3,10 @@ use hypercolor_types::event::ZoneColors;
 use hypercolor_types::scene::ZoneId;
 
 use super::ZoneRuntime;
-use super::model::{RetainedRenderZoneFrame, ZoneResult};
+use super::frame_helpers::opaque_black_frame;
+use super::model::{RetainedRenderZoneFrame, ScenePicture, ZoneResult};
 use crate::performance::FullFrameCopyMetrics;
 use crate::render_thread::frame_sampling::LedSamplingStrategy;
-#[cfg(feature = "wgpu")]
 use crate::render_thread::producer_queue::ProducerFrame;
 use crate::render_thread::scene_dependency::SceneDependencyKey;
 
@@ -32,6 +32,57 @@ impl ZoneRuntime {
         }
 
         Some(zone_result_from_retained(retained))
+    }
+
+    /// The retained frame for a frame that skips its scene pass, when it
+    /// holds every picture this frame's consumers read: the scene canvas if
+    /// one is wanted, and the picture of each previewed zone with several
+    /// classes. Pictures are composed only for the frames that read them,
+    /// so a frame whose consumers need one the retained frame never made
+    /// renders instead of handing them an older picture or none.
+    pub(crate) fn reuse_scene_with_pictures(
+        &self,
+        dependency_key: SceneDependencyKey,
+    ) -> Option<ZoneResult> {
+        let retained = self.retained_frame.as_ref()?;
+        let scene_picture_missing =
+            self.scene_picture_wanted && retained.scene_picture != ScenePicture::Composed;
+        let zone_picture_missing = self.pictured_zones.as_ref().is_some_and(|selection| {
+            retained.class_frames.zones.iter().any(|(zone_id, _)| {
+                selection.includes(zone_id)
+                    && !retained
+                        .class_frames
+                        .pictures
+                        .iter()
+                        .any(|(pictured, _)| pictured == zone_id)
+            })
+        });
+        if scene_picture_missing || zone_picture_missing {
+            return None;
+        }
+        self.reuse_scene(dependency_key)
+    }
+
+    /// The scene frame of a pass that composes no scene canvas: the last
+    /// picture an earlier pass composed of the same scene, kept so a
+    /// transition starts from it and a failed frame can show it again, or
+    /// black when no pass of this scene composed one.
+    pub(super) fn held_scene_picture(
+        &mut self,
+        dependency_key: SceneDependencyKey,
+    ) -> anyhow::Result<(ProducerFrame, ScenePicture)> {
+        if let Some(retained) = self.retained_frame.as_ref().filter(|retained| {
+            retained.dependency_key == dependency_key
+                && retained.scene_picture != ScenePicture::Absent
+        }) {
+            return Ok((retained.scene_frame.clone(), ScenePicture::Held));
+        }
+        let black = opaque_black_frame(
+            &mut self.static_layer_surface_cache,
+            self.scene_width,
+            self.scene_height,
+        )?;
+        Ok((black, ScenePicture::Absent))
     }
 
     /// What the output at `output_index` of `zone_id` showed in the last
@@ -70,6 +121,7 @@ impl ZoneRuntime {
         self.retained_frame = Some(RetainedRenderZoneFrame {
             dependency_key: SceneDependencyKey::default(),
             scene_frame: ProducerFrame::Canvas(hypercolor_types::canvas::Canvas::new(1, 1)),
+            scene_picture: ScenePicture::Absent,
             scene_frame_zone: None,
             display_zone_frames: Vec::new(),
             active_display_zone_ids: Vec::new(),
@@ -102,6 +154,7 @@ impl ZoneRuntime {
         self.retained_frame = Some(RetainedRenderZoneFrame {
             dependency_key,
             scene_frame: result.scene_frame.clone(),
+            scene_picture: result.scene_picture,
             scene_frame_zone: result.scene_frame_zone,
             display_zone_frames: result.display_zone_frames.clone(),
             active_display_zone_ids: result.active_display_zone_ids.clone(),
@@ -118,6 +171,7 @@ impl ZoneRuntime {
 fn zone_result_from_retained(retained: &RetainedRenderZoneFrame) -> ZoneResult {
     ZoneResult {
         scene_frame: retained.scene_frame.clone(),
+        scene_picture: retained.scene_picture,
         scene_frame_zone: retained.scene_frame_zone,
         display_zone_frames: retained.display_zone_frames.clone(),
         zone_canvases: retained.zone_canvases.clone(),
