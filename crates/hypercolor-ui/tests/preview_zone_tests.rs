@@ -17,6 +17,7 @@ fn zone(id: &str, role: ZoneRole, effect_id: &str) -> ZoneEffectState {
             id: id.to_owned(),
             name: id.to_owned(),
             enabled: true,
+            brightness: 1.0,
             role,
             color: None,
             layer_ids: vec![format!("{id}-layer")],

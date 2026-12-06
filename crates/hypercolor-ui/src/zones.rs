@@ -8,6 +8,7 @@
 //! state — no page-local `fetch_active_scene` snapshots that go stale
 //! when a scene changes from another surface, another client, or the CLI.
 
+pub mod brightness;
 pub mod surface;
 
 use hypercolor_types::scene::ZoneRole;

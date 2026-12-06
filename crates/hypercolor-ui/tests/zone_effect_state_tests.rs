@@ -16,6 +16,7 @@ fn state(layer_count: usize, effect_id: Option<&str>, labels: &[&str]) -> ZoneEf
             id: "zone-a".to_owned(),
             name: "ROLI".to_owned(),
             enabled: true,
+            brightness: 1.0,
             role: ZoneRole::Custom,
             color: None,
             layer_ids: (0..layer_count)

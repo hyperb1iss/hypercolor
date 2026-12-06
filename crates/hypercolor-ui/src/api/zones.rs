@@ -90,6 +90,22 @@ pub async fn update_zone_keyed(
     .map(|(zone, _)| zone)
 }
 
+/// Set a zone's brightness while a slider drags it. Like a control write
+/// it carries no fence: the newest value wins, and a fence would turn each
+/// write of a drag stale against the one before it. Studio's history
+/// records where the drag came to rest as one fenced step.
+pub async fn set_zone_brightness(zone_id: &str, brightness: f32) -> ApiResult<()> {
+    let request = PatchZoneRequest {
+        brightness: Some(brightness),
+        ..Default::default()
+    };
+    client::patch_json_discard(
+        &format!("/api/v1/scene/zones/{}", path_segment(zone_id)),
+        &request,
+    )
+    .await
+}
+
 /// Save a zone's placements. The applied outcome carries the scene revision
 /// the daemon reported, which a save of a primary zone that follows the
 /// active layout moves by two.

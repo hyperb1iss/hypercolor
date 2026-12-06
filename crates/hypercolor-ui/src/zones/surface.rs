@@ -18,6 +18,8 @@ pub struct Surface {
     pub id: String,
     pub name: String,
     pub enabled: bool,
+    /// How bright the zone runs, 0 to 1, under the global brightness.
+    pub brightness: f32,
     /// Semantic role of the backing zone. The `Primary` zone (§9.2)
     /// cannot be deleted through the zone endpoints.
     pub role: ZoneRole,
@@ -84,6 +86,7 @@ pub fn surfaces_from_zones(zones: &[ZoneResource]) -> Vec<Surface> {
             id: zone.id.to_string(),
             name: zone_display_name(&zone.name, zone.role),
             enabled: zone.enabled,
+            brightness: zone.brightness,
             role: zone.role,
             color: zone.color.clone(),
             layer_ids: zone

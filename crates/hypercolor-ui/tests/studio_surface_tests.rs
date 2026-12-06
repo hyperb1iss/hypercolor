@@ -150,6 +150,7 @@ fn surface(top_layer: Option<&str>) -> Surface {
         id: "surface".to_owned(),
         name: "Surface".to_owned(),
         enabled: true,
+        brightness: 1.0,
         role: ZoneRole::Custom,
         color: None,
         layer_ids: Vec::new(),
