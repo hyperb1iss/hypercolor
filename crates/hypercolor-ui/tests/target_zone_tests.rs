@@ -120,8 +120,8 @@ fn brackets_step_like_the_arrows() {
 }
 
 #[test]
-fn a_paused_zone_shows_paused_before_any_warning() {
-    assert_eq!(tab_status(false, true, 0), TabStatus::Paused);
+fn a_zone_that_is_off_says_so_before_any_warning() {
+    assert_eq!(tab_status(false, true, 0), TabStatus::Off);
     assert_eq!(tab_status(true, true, 4), TabStatus::LayerFailed);
     assert_eq!(tab_status(true, true, 0), TabStatus::LayerFailed);
     assert_eq!(tab_status(true, false, 0), TabStatus::NoDevices);
@@ -131,7 +131,7 @@ fn a_paused_zone_shows_paused_before_any_warning() {
 #[test]
 fn each_status_names_itself_for_titles_and_screen_readers() {
     assert_eq!(TabStatus::Clear.note(), None);
-    assert_eq!(TabStatus::Paused.note(), Some("Paused"));
+    assert_eq!(TabStatus::Off.note(), Some("Off"));
     assert_eq!(
         TabStatus::LayerFailed.note(),
         Some("A layer on this zone failed to render")
@@ -141,7 +141,7 @@ fn each_status_names_itself_for_titles_and_screen_readers() {
         Some("No devices in this zone yet")
     );
     assert!(TabStatus::LayerFailed.is_warning() && TabStatus::NoDevices.is_warning());
-    assert!(!TabStatus::Paused.is_warning() && !TabStatus::Clear.is_warning());
+    assert!(!TabStatus::Off.is_warning() && !TabStatus::Clear.is_warning());
 }
 
 fn zone_resource(id: ZoneId, devices: &[&str]) -> ZoneResource {
@@ -211,7 +211,7 @@ fn the_live_status_reads_members_and_layer_health() {
     keyboard.enabled = false;
     assert_eq!(
         surface_status(&keyboard, Some(&filled), &failing),
-        TabStatus::Paused
+        TabStatus::Off
     );
 }
 
@@ -220,11 +220,7 @@ fn a_tab_is_described_by_its_status_only_while_it_has_one() {
     // The status describes the tab rather than joining its name, so a tab
     // keeps the zone's name as devices come and go.
     assert_eq!(status_description(TabStatus::Clear, "tab-status"), None);
-    for status in [
-        TabStatus::Paused,
-        TabStatus::LayerFailed,
-        TabStatus::NoDevices,
-    ] {
+    for status in [TabStatus::Off, TabStatus::LayerFailed, TabStatus::NoDevices] {
         assert_eq!(
             status_description(status, "tab-status").as_deref(),
             Some("tab-status")
@@ -236,8 +232,8 @@ fn a_tab_is_described_by_its_status_only_while_it_has_one() {
 fn every_strip_titles_a_tab_the_same_way() {
     assert_eq!(tab_title("Main", TabStatus::Clear), "Show and edit Main");
     assert_eq!(
-        tab_title("Desk", TabStatus::Paused),
-        "Show and edit Desk (paused)"
+        tab_title("Desk", TabStatus::Off),
+        "Show and edit Desk (off)"
     );
     assert_eq!(
         tab_title("Fans", TabStatus::NoDevices),

@@ -91,7 +91,7 @@ pub fn commit_zone_color(studio: StudioContext, zone_id: &str, color: Option<Str
     apply_zone_update(studio, zone_id, request, "Zone update failed");
 }
 
-/// Pause (`enabled = false`) or resume a zone.
+/// Turn a zone on or off.
 pub fn commit_zone_enabled(studio: StudioContext, zone_id: &str, enabled: bool) {
     let request = api::zones::PatchZoneRequest {
         enabled: Some(enabled),

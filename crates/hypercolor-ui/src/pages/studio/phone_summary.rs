@@ -41,7 +41,7 @@ use crate::components::page_header::{HeaderToolbar, HeaderTrailing, PageAccent, 
 use crate::components::scene_picker::ScenePicker;
 use crate::components::section_label::{LabelSize, LabelTone, label_class};
 use crate::components::zone_now_playing::set_zone_enabled;
-use crate::components::zone_tabs::{PAUSED_DIM, ZoneDot};
+use crate::components::zone_tabs::{OFF_DIM, ZoneDot};
 use crate::effect_search::IndexedEffect;
 use crate::icons::*;
 use crate::style_utils::category_accent_rgb;
@@ -522,18 +522,15 @@ fn ZoneCard(
     let has_effect = effect_label.is_some();
     let category = state.effect_category.clone().unwrap_or_default();
     let accent = category_accent_rgb(&category);
-    let pause_label = if enabled {
-        format!("Pause {}", zone.name)
-    } else {
-        format!("Resume {}", zone.name)
-    };
+    let power_label = format!("{} power", zone.name);
+    let power_title = format!("Turn {} {}", zone.name, if enabled { "off" } else { "on" });
     let change_label = format!("Change the effect on {}", zone.name);
     let pick_zone = zone.clone();
 
     view! {
         <article
             class="rounded-xl border border-edge-subtle bg-surface-overlay/60 p-3.5"
-            class=(PAUSED_DIM, !enabled)
+            class=(OFF_DIM, !enabled)
             data-zone-card=zone.id.clone()
         >
             <div class="flex items-center gap-3">
@@ -544,20 +541,20 @@ fn ZoneCard(
                     <h3 class="truncate text-sm font-semibold text-fg-primary">{zone.name.clone()}</h3>
                     <div class="mt-0.5 truncate text-xs text-fg-tertiary">
                         {move || summary.get()}
-                        {(!enabled).then_some(" \u{00b7} Paused")}
+                        {(!enabled).then_some(" \u{00b7} Off")}
                     </div>
                 </div>
                 <button
                     type="button"
-                    class="-mr-1.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-fg-secondary btn-press"
-                    aria-label=pause_label
+                    class="-mr-1.5 flex h-11 w-11 shrink-0 items-center justify-center rounded-lg btn-press"
+                    class=("text-accent", enabled)
+                    class=("text-fg-secondary", !enabled)
+                    title=power_title
+                    aria-label=power_label
+                    aria-pressed=enabled.to_string()
                     on:click=move |_| set_zone_enabled(zones_ctx, zone_id.clone(), !enabled)
                 >
-                    {if enabled {
-                        view! { <Icon icon=LuPause width="16px" height="16px" /> }.into_any()
-                    } else {
-                        view! { <Icon icon=LuPlay width="16px" height="16px" /> }.into_any()
-                    }}
+                    <Icon icon=LuPower width="16px" height="16px" />
                 </button>
             </div>
             <button

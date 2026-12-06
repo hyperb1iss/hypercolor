@@ -25,7 +25,7 @@ use crate::components::section_label::{LabelSize, LabelTone, label_class};
 use crate::components::sidebar::SidebarAudioToggle;
 use crate::components::silk_select::next_highlight;
 use crate::components::zone_now_playing::set_zone_enabled;
-use crate::components::zone_tabs::{PAUSED_DIM, ZoneDot};
+use crate::components::zone_tabs::{OFF_DIM, ZoneDot};
 use crate::icons::*;
 use crate::route_ui::NowPlayingCanvasMode;
 use crate::zones::{ScenesContext, ZoneEffectState, ZonesContext};
@@ -353,7 +353,7 @@ fn NowPlayingSheet(on_close: Callback<()>) -> impl IntoView {
     }
 }
 
-/// Every LED zone with what it shows and a pause toggle.
+/// Every LED zone with what it shows and its power.
 #[component]
 fn SheetZones() -> impl IntoView {
     let fx = expect_context::<EffectsContext>();
@@ -380,14 +380,15 @@ fn SheetZoneRow(state: ZoneEffectState) -> impl IntoView {
     let label = state
         .display_label()
         .unwrap_or_else(|| "No effect".to_owned());
-    let action = if enabled {
-        format!("Pause {}", state.zone.name)
-    } else {
-        format!("Resume {}", state.zone.name)
-    };
+    let power_label = format!("{} power", state.zone.name);
+    let power_title = format!(
+        "Turn {} {}",
+        state.zone.name,
+        if enabled { "off" } else { "on" }
+    );
 
     view! {
-        <div class="flex min-h-13 items-center gap-3 pl-3 pr-1" class=(PAUSED_DIM, !enabled)>
+        <div class="flex min-h-13 items-center gap-3 pl-3 pr-1" class=(OFF_DIM, !enabled)>
             <span class="flex shrink-0 text-sm">
                 <ZoneDot color=Signal::stored(state.zone.color.clone()) />
             </span>
@@ -397,15 +398,15 @@ fn SheetZoneRow(state: ZoneEffectState) -> impl IntoView {
             </div>
             <button
                 type="button"
-                class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-fg-secondary btn-press"
-                aria-label=action
+                class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg btn-press"
+                class=("text-accent", enabled)
+                class=("text-fg-secondary", !enabled)
+                title=power_title
+                aria-label=power_label
+                aria-pressed=enabled.to_string()
                 on:click=move |_| set_zone_enabled(zones_ctx, zone_id.clone(), !enabled)
             >
-                {if enabled {
-                    view! { <Icon icon=LuPause width="16px" height="16px" /> }.into_any()
-                } else {
-                    view! { <Icon icon=LuPlay width="16px" height="16px" /> }.into_any()
-                }}
+                <Icon icon=LuPower width="16px" height="16px" />
             </button>
         </div>
     }

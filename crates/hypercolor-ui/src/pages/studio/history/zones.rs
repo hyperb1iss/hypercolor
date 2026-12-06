@@ -811,8 +811,8 @@ impl StudioHistory {
         }
     }
 
-    /// Rename, recolor, pause or resume, or reorder a zone. Undo puts the
-    /// changed fields back as they were.
+    /// Rename, recolor, turn on or off, dim, or reorder a zone. Undo puts
+    /// the changed fields back as they were.
     pub fn patch_zone(self, zone_id: String, after: PatchZoneRequest, failure: &'static str) {
         self.when_free(super::Waiting::PatchZone {
             zone_id,
@@ -1260,7 +1260,7 @@ impl StudioHistory {
     }
 
     /// Put the rest of a deleted zone back into `zone`, the zone made again
-    /// for it: its outputs (those still unclaimed), layers, paused state,
+    /// for it: its outputs (those still unclaimed), layers, power,
     /// brightness, and, best effort, its position. Returns the zone, or
     /// `None` when a scene switch overtook it partway.
     async fn finish_rebuild(
@@ -1394,10 +1394,10 @@ impl StudioHistory {
             let unknown = matches!(patched, Wrote::Unknown(..));
             if !matches!(patched, Wrote::Landed) {
                 problems.push(match (restyle.enabled, restyle.brightness, unknown) {
-                    (Some(_), Some(_), false) => "it could not be paused or dimmed again",
-                    (Some(_), Some(_), true) => "it may not be paused or dimmed again",
-                    (Some(_), None, false) => "it could not be paused again",
-                    (Some(_), None, true) => "it may not be paused again",
+                    (Some(_), Some(_), false) => "it could not be turned off or dimmed again",
+                    (Some(_), Some(_), true) => "it may not be turned off or dimmed again",
+                    (Some(_), None, false) => "it could not be turned off again",
+                    (Some(_), None, true) => "it may not be turned off again",
                     (None, _, false) => "its brightness could not be put back",
                     (None, _, true) => "its brightness may not be back",
                 });
@@ -1554,7 +1554,8 @@ impl StudioHistory {
         });
     }
 
-    /// Undo or redo the rename, recolor, pause, or reorder at the journal
+    /// Undo or redo the rename, recolor, power or brightness change, or
+    /// reorder at the journal
     /// place `id`, which set `after` over `before`.
     pub(super) fn replay_zone_patched(
         self,
