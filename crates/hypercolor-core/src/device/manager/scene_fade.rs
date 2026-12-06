@@ -25,38 +25,45 @@ pub struct SceneFade {
 }
 
 impl SceneFade {
-    /// The color `progress` of the way from `from` to `to`. The ends, and a
-    /// color that does not change, are exact.
+    /// The color `progress` of the way from `from` to `to`.
     #[must_use]
     pub fn blend(&self, from: [u8; 3], to: [u8; 3]) -> [u8; 3] {
-        if from == to || self.progress <= 0.0 {
+        self.mix(from, to, self.progress)
+    }
+
+    /// `from` and `to` in shares of `1 - share` and `share`. The ends, and a
+    /// color that does not change, are exact.
+    fn mix(&self, from: [u8; 3], to: [u8; 3], share: f32) -> [u8; 3] {
+        if from == to || share <= 0.0 {
             return from;
         }
-        if self.progress >= 1.0 {
+        if share >= 1.0 {
             return to;
         }
         let mixed = interpolate_color(
             &Rgb::new(from[0], from[1], from[2]).to_linear(),
             &Rgb::new(to[0], to[1], to[2]).to_linear(),
-            self.progress,
+            share,
             &self.color_interpolation,
         )
         .to_encoded();
         [mixed.r, mixed.g, mixed.b]
     }
 
-    /// Blend one LED's color and the zone brightness it shows at. An LED
-    /// that is black at one end keeps the other end's brightness, so it
-    /// never shows brighter than that scene did.
+    /// Blend one LED's color and the zone brightness it shows at. Each color
+    /// has the share of the light it gives at this point of the fade, so a
+    /// color fades in or out at its own scene's brightness and never shows
+    /// brighter than that scene did.
     fn blend_led(&self, from: ([u8; 3], f32), to: ([u8; 3], f32)) -> ([u8; 3], f32) {
-        let scale = if to.0 == BLACK {
-            from.1
-        } else if from.0 == BLACK {
-            to.1
+        let progress = self.progress.clamp(0.0, 1.0);
+        let incoming = to.1 * progress;
+        let scale = from.1.mul_add(1.0 - progress, incoming);
+        let share = if scale > 0.0 {
+            incoming / scale
         } else {
-            (to.1 - from.1).mul_add(self.progress.clamp(0.0, 1.0), from.1)
+            progress
         };
-        (self.blend(from.0, to.0), scale)
+        (self.mix(from.0, to.0, share), scale)
     }
 }
 
@@ -116,7 +123,13 @@ impl DeviceStagingBuffer {
         if scene.fade.is_none() && !holds {
             return;
         }
-        let led_count = self.output.len().max(self.shown.colors.len());
+        // LEDs the frame no longer reaches still show their last color, up to
+        // the length of a device that says how long it is.
+        let shown = match self.required_len {
+            0 => self.shown.colors.len(),
+            physical => self.shown.colors.len().min(physical),
+        };
+        let led_count = self.output.len().max(shown);
         self.output.resize(led_count, BLACK);
         let mut written = std::mem::take(&mut self.written_ranges);
         for led in 0..led_count {

@@ -120,20 +120,25 @@ struct Strip {
     backend: Arc<MockDeviceBackend>,
     device: DeviceId,
     manager: BackendManager,
+    interpolation: ColorInterpolation,
+}
+
+fn strip_config(device: DeviceId, led_count: u32) -> MockDeviceConfig {
+    MockDeviceConfig {
+        name: "Strip".into(),
+        led_count,
+        topology: LedTopology::Strip {
+            count: led_count,
+            direction: StripDirection::LeftToRight,
+        },
+        id: Some(device),
+    }
 }
 
 impl Strip {
     async fn new() -> Self {
         let device = DeviceId::new();
-        let backend = Arc::new(MockDeviceBackend::new().with_device(&MockDeviceConfig {
-            name: "Strip".into(),
-            led_count: LEDS,
-            topology: LedTopology::Strip {
-                count: LEDS,
-                direction: StripDirection::LeftToRight,
-            },
-            id: Some(device),
-        }));
+        let backend = Arc::new(MockDeviceBackend::new().with_device(&strip_config(device, LEDS)));
         backend.connect(&device).await.expect("connect the strip");
         let mut manager = BackendManager::new();
         manager.register_backend(backend.clone());
@@ -143,6 +148,7 @@ impl Strip {
             backend,
             device,
             manager,
+            interpolation: ColorInterpolation::Srgb,
         }
     }
 
@@ -174,7 +180,7 @@ impl Strip {
             fade.map(|(epoch, progress)| SceneFade {
                 transition: transition(epoch),
                 progress,
-                color_interpolation: ColorInterpolation::Srgb,
+                color_interpolation: self.interpolation.clone(),
             }),
             &scene.unassigned,
         );
@@ -343,33 +349,66 @@ async fn leds_never_written_show_their_first_color_at_once() {
 /// called, and one that only fades out never shows brighter on the way.
 #[tokio::test]
 async fn zone_brightness_fades_with_the_led_it_dims() {
-    let mut strip = Strip::new().await;
-    let mut old = Scene::new(vec![(output("auto-strip", 0, 8), RED)]);
-    old.brightness = 0.1;
-    let new = Scene::new(vec![(output("case-front", 0, 4), RED)]);
-    let before = strip.show(&old, None).await;
-    let after = strip.show(&new, None).await;
-    assert!(
-        before[0][0] < after[0][0],
-        "the old scene is the dimmer one"
-    );
-    strip.show(&old, None).await;
-
-    let mut previous = before.clone();
-    for step in 0..=20_u8 {
-        let progress = f32::from(step) / 20.0;
-        let shown = strip.show(&new, Some((1, progress))).await;
-        if step == 0 {
-            assert_eq!(shown, before, "at 0");
-        }
+    for interpolation in [ColorInterpolation::Srgb, ColorInterpolation::Oklab] {
+        let mut strip = Strip::new().await;
+        strip.interpolation = interpolation.clone();
+        let mut old = Scene::new(vec![(output("auto-strip", 0, 8), RED)]);
+        old.brightness = 0.1;
+        let new = Scene::new(vec![(output("case-front", 0, 4), RED)]);
+        let after = strip.show(&new, None).await;
+        let before = strip.show(&old, None).await;
         assert!(
-            shown[0][0] >= previous[0][0] && shown[7][0] <= previous[7][0],
-            "at {progress}: shared LEDs only brighten and the others only dim: \
-             {previous:?} then {shown:?}"
+            before[0][0] < after[0][0],
+            "the old scene is the dimmer one"
         );
-        previous = shown;
+
+        let mut previous = before.clone();
+        for step in 0..=20_u8 {
+            let progress = f32::from(step) / 20.0;
+            let shown = strip.show(&new, Some((1, progress))).await;
+            if step == 0 {
+                assert_eq!(shown, before, "at 0");
+            }
+            assert!(
+                shown[0][0] >= previous[0][0] && shown[7][0] <= previous[7][0],
+                "{interpolation:?} at {progress}: shared LEDs only brighten and the others \
+                 only dim: {previous:?} then {shown:?}"
+            );
+            previous = shown;
+        }
+        assert_eq!(previous[..4], after[..4], "at 1");
     }
-    assert_eq!(previous[..4], after[..4], "at 1");
+}
+
+/// Between scenes of different brightness, an LED on its way to black and one
+/// on its way to nearly black show nearly the same, so an effect that
+/// sparkles on black does not flicker while it fades in.
+#[tokio::test]
+async fn leds_near_black_fade_like_black_ones() {
+    for interpolation in [ColorInterpolation::Srgb, ColorInterpolation::Oklab] {
+        let mut strip = Strip::new().await;
+        strip.interpolation = interpolation.clone();
+        strip
+            .show(&Scene::new(vec![(output("whole", 0, 8), RED)]), None)
+            .await;
+        let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        let mut sparkle = Scene::new(
+            (0_u8..)
+                .zip(names)
+                .map(|(level, name)| (output(name, level.into(), 1), [level; 3]))
+                .collect(),
+        );
+        sparkle.brightness = 0.2;
+        for progress in [0.25, 0.5, 0.75] {
+            let shown = strip.show(&sparkle, Some((1, progress))).await;
+            assert!(
+                shown
+                    .windows(2)
+                    .all(|pair| (0..3).all(|c| pair[0][c].abs_diff(pair[1][c]) <= 4)),
+                "{interpolation:?} at {progress}: targets one step apart: {shown:?}"
+            );
+        }
+    }
 }
 
 /// A transition that interrupts another starts from the mix on the LEDs, and
@@ -398,5 +437,28 @@ async fn a_transition_starts_from_whatever_the_leds_show() {
     assert!(
         resumed.iter().all(|led| partway(*led, 2)),
         "a resumed fade comes up from dark: {resumed:?}"
+    );
+}
+
+/// A device remapped to fewer LEDs while it is connected gets frames of its
+/// new length, whatever it showed before.
+#[tokio::test]
+async fn held_frames_shrink_with_the_device() {
+    let mut strip = Strip::new().await;
+    strip
+        .show(&Scene::new(vec![(output("whole", 0, 8), RED)]), None)
+        .await;
+    let shorter = MockDeviceBackend::new().with_device(&strip_config(strip.device, 4));
+    assert!(
+        strip
+            .manager
+            .set_device_zone_segments("mock:strip", &shorter.device_infos()[0])
+    );
+    let mut held = Scene::new(vec![(output("part", 0, 2), GREEN)]);
+    held.unassigned = UnassignedBehavior::Hold;
+    assert_eq!(
+        strip.show(&held, None).await,
+        [GREEN, GREEN, RED, RED],
+        "the LEDs the device still has keep their color"
     );
 }
