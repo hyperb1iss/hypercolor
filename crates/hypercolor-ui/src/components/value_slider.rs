@@ -23,7 +23,7 @@ pub const COARSE_STEPS: i16 = 10;
 /// How long a settled value waits for a later one before it is written.
 /// A held arrow key, or the two clicks of a double-click, then cost one
 /// write instead of one each.
-const SETTLE: Duration = Duration::from_millis(140);
+pub const SETTLE: Duration = Duration::from_millis(140);
 
 /// The accent a slider glows in when its owner names none.
 const ACCENT_RGB: &str = "225, 53, 255";

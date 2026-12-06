@@ -4,8 +4,12 @@
 //! catches up a moment behind. The slider shows the drag's own value until
 //! every write it sent has been answered, so the thumb never jumps back to
 //! a value the drag already left; after that the scene's value is the one
-//! shown again. When the drag comes to rest it names one step, from where
-//! it began to where it ended, which is what Studio's history records.
+//! shown again. Once the drag has come to rest and every write it sent has
+//! landed, it names one step, from where it began to where it ended, which
+//! is what Studio's history records. History only records that step: the
+//! drag's own writes already put the value there, so nothing a step does
+//! can pull the lights back from a newer drag. A drag with a refused write
+//! names no step and gives the slider back to the scene.
 //! Kept Leptos-free for tests.
 
 /// Brightness as a slider and its readout show it: a whole percent.
@@ -39,6 +43,16 @@ pub struct BrightnessStep {
     pub to: f32,
 }
 
+/// What an answer, or the drag coming to rest, hands the slider's owner.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DragNews {
+    /// The finished drag's one step, for history.
+    pub step: Option<BrightnessStep>,
+    /// The drag's first refused write: worth saying once, and reading the
+    /// scene again for, however many writes of the drag fail after it.
+    pub refused: bool,
+}
+
 /// One zone's brightness drag: where it began, the value it holds ahead
 /// of the scene, and the writes it has out.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -47,6 +61,10 @@ pub struct BrightnessDrag {
     zone_id: Option<String>,
     /// Where the running drag began; `None` between drags.
     origin: Option<f32>,
+    /// The drag has come to rest and waits for its writes to be answered.
+    resting: bool,
+    /// A write of the running drag was refused.
+    refused: bool,
     /// The value shown ahead of the scene.
     held: Option<f32>,
     /// The last value a write went out with.
@@ -59,7 +77,8 @@ impl BrightnessDrag {
     /// The drag passed through `value` on `zone_id`, whose scene value is
     /// `confirmed`. The first value of a drag begins it from what the
     /// slider showed, so a drag right after another one starts where that
-    /// one ended even before the scene has caught up.
+    /// one ended even before the scene has caught up. A drag still waiting
+    /// on its writes picks up again rather than starting a second step.
     pub fn input(&mut self, zone_id: &str, confirmed: f32, value: f32) {
         if !self.owns(zone_id) {
             *self = Self {
@@ -69,21 +88,33 @@ impl BrightnessDrag {
         }
         if self.origin.is_none() {
             self.origin = Some(self.held.unwrap_or(confirmed));
+            self.refused = false;
         }
+        self.resting = false;
         self.held = Some(value);
     }
 
-    /// The drag came to rest on `value`. The step it took, once, when it
-    /// moved the zone at all; a drag that ends where it began took none.
-    pub fn settle(&mut self, value: f32) -> Option<BrightnessStep> {
-        let zone_id = self.zone_id.clone()?;
-        let from = self.origin.take()?;
+    /// The drag came to rest on `value`. Its step comes out here when every
+    /// write it sent has already landed, or later from [`Self::answered`].
+    pub fn settle(&mut self, value: f32) -> DragNews {
+        if self.origin.is_none() {
+            return DragNews::default();
+        }
         self.held = Some(value);
-        (!same_brightness(from, value)).then_some(BrightnessStep {
-            zone_id,
-            from,
-            to: value,
-        })
+        self.resting = true;
+        DragNews {
+            step: self.finish(),
+            refused: false,
+        }
+    }
+
+    /// The slider let go without saying where, as when the menu holding it
+    /// closes or it leaves the page: the drag rests on what it shows.
+    pub fn rest(&mut self) -> DragNews {
+        match (self.origin, self.resting, self.held) {
+            (Some(_), false, Some(value)) => self.settle(value),
+            _ => DragNews::default(),
+        }
     }
 
     /// A write of `value` went out for `zone_id`.
@@ -94,15 +125,24 @@ impl BrightnessDrag {
         }
     }
 
-    /// A write for `zone_id` was answered. One that failed gives the
-    /// scene's value back to the slider, unless a drag is still running.
-    pub fn answered(&mut self, zone_id: &str, landed: bool) {
+    /// A write for `zone_id` was answered: it landed, or it was refused
+    /// (an error, or no answer in time).
+    pub fn answered(&mut self, zone_id: &str, landed: bool) -> DragNews {
         if !self.owns(zone_id) {
-            return;
+            return DragNews::default();
         }
         self.in_flight = self.in_flight.saturating_sub(1);
-        if !landed && !self.dragging() {
-            self.held = None;
+        let first_refusal = !landed && !self.refused;
+        if !landed {
+            self.refused = true;
+            // A refusal after the drag ended hands the slider back too.
+            if self.origin.is_none() {
+                self.held = None;
+            }
+        }
+        DragNews {
+            step: self.finish(),
+            refused: first_refusal,
         }
     }
 
@@ -113,12 +153,7 @@ impl BrightnessDrag {
         if !self.owns(zone_id) || self.dragging() || self.in_flight > 0 {
             return;
         }
-        let all_sent = match (self.held, self.sent) {
-            (Some(held), Some(sent)) => same_brightness(held, sent),
-            (Some(_), None) => false,
-            (None, _) => true,
-        };
-        if all_sent {
+        if self.all_sent() {
             self.held = None;
         }
     }
@@ -133,10 +168,42 @@ impl BrightnessDrag {
         }
     }
 
-    /// Whether a drag is running.
+    /// Whether a drag is running or waits on its writes.
     #[must_use]
     pub fn dragging(&self) -> bool {
         self.origin.is_some()
+    }
+
+    /// End a resting drag once nothing of it is out: its step when every
+    /// write landed and it moved the zone, nothing when a write was
+    /// refused, in which case the slider shows the scene again.
+    fn finish(&mut self) -> Option<BrightnessStep> {
+        if !self.resting || self.in_flight > 0 {
+            return None;
+        }
+        if self.refused {
+            self.origin = None;
+            self.resting = false;
+            self.held = None;
+            return None;
+        }
+        // The drag's last value has not gone out yet; its write will.
+        if !self.all_sent() {
+            return None;
+        }
+        let from = self.origin.take()?;
+        self.resting = false;
+        let to = self.held?;
+        let zone_id = self.zone_id.clone()?;
+        (!same_brightness(from, to)).then_some(BrightnessStep { zone_id, from, to })
+    }
+
+    fn all_sent(&self) -> bool {
+        match (self.held, self.sent) {
+            (Some(held), Some(sent)) => same_brightness(held, sent),
+            (Some(_), None) => false,
+            (None, _) => true,
+        }
     }
 
     fn owns(&self, zone_id: &str) -> bool {

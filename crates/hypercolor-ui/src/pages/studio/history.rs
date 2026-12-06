@@ -44,8 +44,7 @@ pub use layers::{
     replayable_order, restored_order,
 };
 pub use zones::{
-    DeletedZone, light_neighbor, rename_is_noop, restore_layer_requests, zone_holds_patch,
-    zone_patch_before,
+    DeletedZone, light_neighbor, rename_is_noop, restore_layer_requests, zone_patch_before,
 };
 pub(crate) use zones::{Moved, NewZone};
 
@@ -606,7 +605,7 @@ enum Waiting {
         failure: &'static str,
     },
     /// A drag that wrote as it went, to record as one step from `before`.
-    SettleZoneDrag {
+    RecordZoneDrag {
         zone_id: String,
         before: PatchZoneRequest,
         after: PatchZoneRequest,
@@ -665,7 +664,7 @@ impl Waiting {
                 | Self::Edit { .. }
                 | Self::CreateZone { .. }
                 | Self::PatchZone { .. }
-                | Self::SettleZoneDrag { .. }
+                | Self::RecordZoneDrag { .. }
                 | Self::DeleteZone { .. }
                 | Self::LayerScope { .. }
                 | Self::AddLayers { .. }
@@ -681,7 +680,7 @@ impl Waiting {
             Self::CreateZone { outcome, .. } => outcome(NewZone::NotCreated),
             Self::Replay { .. }
             | Self::PatchZone { .. }
-            | Self::SettleZoneDrag { .. }
+            | Self::RecordZoneDrag { .. }
             | Self::DeleteZone { .. }
             | Self::UndoDeletion(_)
             | Self::UnassignedBehavior(_)
@@ -1150,11 +1149,11 @@ impl StudioHistory {
                 after,
                 failure,
             } => self.patch_zone_now(zone_id, after, failure),
-            Waiting::SettleZoneDrag {
+            Waiting::RecordZoneDrag {
                 zone_id,
                 before,
                 after,
-            } => self.settle_zone_drag_now(zone_id, before, after),
+            } => self.record_zone_drag_now(zone_id, before, after),
             Waiting::DeleteZone { zone_id, deleted } => self.delete_zone_now(zone_id, deleted),
             Waiting::UndoDeletion(token) => self.undo_deletion_now(token),
             Waiting::UnassignedBehavior(behavior) => self.set_unassigned_behavior_now(behavior),

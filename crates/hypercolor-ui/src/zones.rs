@@ -54,8 +54,9 @@ pub struct ZonesContext {
 #[derive(Clone, Debug, PartialEq)]
 pub struct StudioZonePatch {
     pub zone_id: String,
-    /// Where a drag that already wrote as it went began. Without it the
-    /// patch is written now, and undo returns to the scene as it stands.
+    /// Where a drag that already wrote as it went began: the step is then
+    /// only recorded, since the drag's own writes have landed. Without it
+    /// the patch is written now, and undo returns to the scene as it stands.
     pub began: Option<api::zones::PatchZoneRequest>,
     pub after: api::zones::PatchZoneRequest,
 }

@@ -473,7 +473,7 @@ fn StudioWorkspace() -> impl IntoView {
             after,
         } = patch;
         match began {
-            Some(before) => history.settle_zone_drag(zone_id, before, after),
+            Some(before) => history.record_zone_drag(zone_id, before, after),
             None => history.patch_zone(zone_id, after, "Couldn't update the zone"),
         }
     });

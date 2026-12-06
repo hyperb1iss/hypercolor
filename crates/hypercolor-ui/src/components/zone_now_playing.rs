@@ -17,12 +17,16 @@ use crate::api;
 use crate::api::zones::{PatchZoneRequest, ZoneOutcome};
 use crate::app::EffectsContext;
 use crate::components::silk_select::SilkSelect;
+use crate::components::value_slider::SETTLE;
 use crate::components::zone_tabs::{OFF_DIM, ZoneDot};
 use crate::icons::*;
 use crate::toasts;
-use crate::zones::brightness::{BrightnessDrag, brightness_from_percent, brightness_percent};
+use crate::zones::brightness::{
+    BrightnessDrag, DragNews, brightness_from_percent, brightness_percent,
+};
 use crate::zones::{StudioZonePatch, ZonesContext};
 use hypercolor_leptos_ext::events::{Change, Input};
+use hypercolor_leptos_ext::prelude::{TimeoutHandle, set_timeout};
 
 /// Turn one zone on or off through the revision-guarded zone PATCH.
 /// While Studio is open the patch goes through its history, so it is an
@@ -76,17 +80,24 @@ type BrightnessWrite = Box<dyn Fn((String, f32))>;
 /// A drag shows its value at once and writes it, throttled like the global
 /// brightness slider, so the lights follow the thumb. The scene's value
 /// comes back through the zone events; it is shown again once the drag's
-/// writes are answered (see [`BrightnessDrag`]). When the drag comes to
-/// rest, Studio's history, while Studio is open, records it as one step.
+/// writes are answered (see [`BrightnessDrag`]). Once the drag rests and
+/// its writes have landed, Studio's history, while Studio is open, records
+/// it as one step. A drag whose writes are refused says so once and
+/// records nothing.
 #[derive(Clone, Copy)]
 pub struct ZoneBrightness {
     zones: ZonesContext,
     drag: RwSignal<BrightnessDrag>,
     push: StoredValue<BrightnessWrite, LocalStorage>,
+    /// A value the slider changed to, waiting out [`SETTLE`] for the next.
+    changed: StoredValue<Option<f32>>,
+    timer: StoredValue<Option<TimeoutHandle>, LocalStorage>,
 }
 
 impl ZoneBrightness {
     /// The controller for a slider on `zone_id`, the zone it steers now.
+    /// A drag rests when the zone changes under it (a menu closing, another
+    /// zone picked) and when the controller leaves the page.
     #[must_use]
     pub fn new(zone_id: Signal<Option<String>>) -> Self {
         let zones = expect_context::<ZonesContext>();
@@ -98,12 +109,17 @@ impl ZoneBrightness {
                 }
                 spawn_local(async move {
                     let result = api::zones::set_zone_brightness(&zone_id, value).await;
-                    let _ = drag.try_update(|drag| drag.answered(&zone_id, result.is_ok()));
-                    if let Err(error) = result {
+                    let news = drag.try_update(|drag| drag.answered(&zone_id, result.is_ok()));
+                    if let (Some(news), Err(error)) = (news.as_ref(), result.as_ref())
+                        && news.refused
+                    {
                         toasts::toast_error(&format!(
                             "Couldn't change the zone's brightness: {error}"
                         ));
                         zones.refresh.run(());
+                    }
+                    if let Some(news) = news {
+                        record_step(zones, news);
                     }
                 });
             },
@@ -112,13 +128,27 @@ impl ZoneBrightness {
         let push = StoredValue::new_local(Box::new(move |write: (String, f32)| {
             throttled(write);
         }) as BrightnessWrite);
+        let controller = Self {
+            zones,
+            drag,
+            push,
+            changed: StoredValue::new(None),
+            timer: StoredValue::new_local(None),
+        };
 
         // The scene's value moving is the zone event coming back: it is
-        // shown again once nothing of the drag's is still out.
+        // shown again once nothing of the drag's is still out. A drag on a
+        // zone the slider no longer steers rests where it is.
         Effect::new(move |seen: Option<Option<(String, f32)>>| {
             let current = zone_id
                 .get()
                 .and_then(|id| zones.zone(&id).map(|zone| (id, zone.brightness)));
+            let seen_zone = seen
+                .as_ref()
+                .and_then(|seen| seen.as_ref().map(|(id, _)| id));
+            if seen.is_some() && seen_zone != current.as_ref().map(|(id, _)| id) {
+                controller.rest();
+            }
             if seen.as_ref() != Some(&current)
                 && let Some((id, _)) = current.as_ref()
             {
@@ -126,8 +156,9 @@ impl ZoneBrightness {
             }
             current
         });
+        on_cleanup(move || controller.rest());
 
-        Self { zones, drag, push }
+        controller
     }
 
     /// The brightness a slider on `zone_id` shows, 0 to 1.
@@ -154,27 +185,74 @@ impl ZoneBrightness {
         self.push.with_value(|push| push((zone_id, value)));
     }
 
-    /// The slider came to rest on `value`. While Studio is open, its
-    /// history records the whole drag as one step from where it began.
+    /// A bare range input changed to `value`. It says so on every key
+    /// repeat, so the drag rests only once no change has followed for
+    /// [`SETTLE`], the way [`crate::components::value_slider::ValueSlider`]
+    /// waits before it commits.
+    pub fn change(self, value: f32) {
+        self.changed.set_value(Some(value));
+        self.disarm();
+        self.timer
+            .set_value(Some(set_timeout(SETTLE, move || self.flush())));
+    }
+
+    /// The slider came to rest on `value`.
     pub fn settle(self, value: f32) {
-        let Some(step) = self.drag.try_update(|drag| drag.settle(value)).flatten() else {
+        self.disarm();
+        let _ = self.changed.try_set_value(None);
+        if let Some(news) = self.drag.try_update(|drag| drag.settle(value)) {
+            record_step(self.zones, news);
+        }
+    }
+
+    /// The slider let go without a resting value of its own: a change still
+    /// waiting rests now, and a drag that never said where it ended rests
+    /// on what it shows.
+    pub fn rest(self) {
+        if let Some(value) = self.changed.try_update_value(Option::take).flatten() {
+            self.settle(value);
             return;
-        };
-        let Some(record) = self.zones.studio_zone_patch.try_get_value().flatten() else {
-            return;
-        };
-        let _ = record.try_run(StudioZonePatch {
-            zone_id: step.zone_id,
-            began: Some(PatchZoneRequest {
-                brightness: Some(step.from),
-                ..Default::default()
-            }),
-            after: PatchZoneRequest {
-                brightness: Some(step.to),
-                ..Default::default()
-            },
+        }
+        self.disarm();
+        if let Some(news) = self.drag.try_update(BrightnessDrag::rest) {
+            record_step(self.zones, news);
+        }
+    }
+
+    fn flush(self) {
+        if let Some(value) = self.changed.try_update_value(Option::take).flatten() {
+            self.settle(value);
+        }
+    }
+
+    fn disarm(self) {
+        let _ = self.timer.try_update_value(|timer| {
+            if let Some(mut timer) = timer.take() {
+                timer.cancel();
+            }
         });
     }
+}
+
+/// Hand a finished drag's step to Studio's history, while Studio is open.
+fn record_step(zones: ZonesContext, news: DragNews) {
+    let Some(step) = news.step else {
+        return;
+    };
+    let Some(record) = zones.studio_zone_patch.try_get_value().flatten() else {
+        return;
+    };
+    let _ = record.try_run(StudioZonePatch {
+        zone_id: step.zone_id,
+        began: Some(PatchZoneRequest {
+            brightness: Some(step.from),
+            ..Default::default()
+        }),
+        after: PatchZoneRequest {
+            brightness: Some(step.to),
+            ..Default::default()
+        },
+    });
 }
 
 /// A fixed-height player card with every LED zone in a bounded dropdown,
@@ -325,7 +403,7 @@ pub fn SidebarZoneSelector() -> impl IntoView {
                             }
                             on:change=move |ev| {
                                 if let Some(percent) = Change::from_event(ev).value::<u8>() {
-                                    brightness.settle(brightness_from_percent(percent));
+                                    brightness.change(brightness_from_percent(percent));
                                 }
                             }
                         />
