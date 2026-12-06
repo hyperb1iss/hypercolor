@@ -1024,10 +1024,12 @@ for people, built from class textures with an explicit overlap order:
   show, in the existing order: LED outputs in zone order, then screens
   (`projection.rs:63-88`). Within each of those runs, a zone with more than
   one class draws its base-class boxes first and its scoped boxes after
-  them, so an unscoped box never covers a scoped box of the same run. A
-  later run still covers an earlier one: in a canvas of several zones, an
-  unscoped screen box lands over the scoped LED boxes it overlaps.
-  Otherwise, where boxes overlap, the later one wins, in the picture only.
+  them, so none of its unscoped boxes covers one of its own scoped boxes
+  in that run. Zones still draw in zone order, and screens after every LED
+  output: in a canvas of several zones, a later zone's unscoped LED box
+  lands over an earlier zone's scoped one, and an unscoped screen box over
+  any scoped LED box it overlaps. Otherwise, where boxes overlap, the later
+  one wins, in the picture only.
   A lone zone with more than one class lays its base class under the boxes
   (§5.4) and then draws no base-class box at all: the base already lies
   under everything.
