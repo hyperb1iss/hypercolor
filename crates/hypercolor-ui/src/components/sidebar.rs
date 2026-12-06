@@ -332,13 +332,30 @@ pub fn Sidebar() -> impl IntoView {
                             </button>
                         </div>
 
-                        <div class="px-4 flex items-center gap-2">
+                        // Global brightness. Beside a zone's own slider it
+                        // says it is the whole rig's.
+                        <div
+                            class="px-4 flex items-center gap-2"
+                            title=move || zones_ctx.multi_zone.get().then_some("Brightness of the whole rig, every zone")
+                        >
+                            {move || zones_ctx.multi_zone.get().then(|| view! {
+                                <span
+                                    class="w-5 shrink-0 text-center text-[10px] font-medium tracking-[0.02em] text-fg-tertiary"
+                                    aria-hidden="true"
+                                >
+                                    "All"
+                                </span>
+                            })}
                             <input
                                 type="range"
                                 min="0"
                                 max="100"
                                 step="1"
-                                aria-label="Global brightness"
+                                aria-label=move || if zones_ctx.multi_zone.get() {
+                                    "Global brightness, every zone"
+                                } else {
+                                    "Global brightness"
+                                }
                                 class="min-w-0 flex-1 h-1 rounded-full appearance-none cursor-pointer"
                                 style:accent-color="rgb(var(--np-primary))"
                                 style:background="rgba(139, 133, 160, 0.15)"
