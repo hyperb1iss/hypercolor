@@ -27,7 +27,8 @@ Twenty-two tools, six resources, four prompt templates. Selector arguments (`que
 `name`, `zone`, `layer`, `device`, `effect`, `effect_id`, and each entry of `outputs`)
 all resolve in one fixed order: exact serialized ID, then exact case-insensitive name,
 then a unique case-insensitive name substring. An ambiguous substring fails with the
-candidate list instead of guessing.
+candidate list instead of guessing. The exception is `zone` on `set_effect`,
+`set_color`, `set_brightness`, and `set_output_power`: ID or exact name only.
 
 Read-only:
 
@@ -46,7 +47,7 @@ Read-only:
 Mutating, not destructive:
 
 - `set_brightness` (`brightness` 0-100, required, plus `zone`) sets global brightness, or one zone's with `zone`
-- `set_output_power` (`state` one of `running`, `paused`, required, plus `zone`) pauses or resumes all output without discarding the active effect, controls, preset provenance, or scene state. With `zone` it switches only that zone on or off
+- `set_output_power` (`state` one of `running`, `paused`, required, plus `zone`) pauses or resumes all output without discarding the active effect, controls, preset provenance, or scene state. With `zone` it switches only that zone on or off, and the result's `global_state` shows whether output is running at all
 - `adjust_controls` (`zone` and `layer` required, plus `values` and `clear_bindings`) atomically patches one live layer
 - `create_scene` (`name` required, plus `description`, `enabled`, `mutation_mode` one of `live`, `snapshot`)
 - `add_layer` (`effect` required, plus `zone`, `outputs`, `blend`, `opacity`, `controls`) stacks one effect on top of a zone's layers without replacing anything. `zone` defaults to the primary zone. `outputs` limits the layer to part of the zone: each entry names one output, or a device for every output of it the zone holds. Leave it out for the whole zone. Every call adds another layer
@@ -55,8 +56,8 @@ Destructive. These six are the ones the tool definitions flag `destructive`, bec
 each replaces or clears state that no single-field undo restores. Read current state
 before calling them:
 
-- `set_effect` (`query` required, plus `zone`, `controls`, and `transition`) replaces one zone's whole-zone layers with one effect, the primary zone's when `zone` is omitted. Layers that `add_layer` limited to some outputs stay on top. `transition` is an object, `{"type": "cut"}`, never the bare string.
-- `set_color` (`color` required, plus `zone` and `brightness`) sets a solid color on one zone, the primary zone when `zone` is omitted. `color` accepts CSS names, hex, `rgb()`, `hsl()`, or a natural-language description.
+- `set_effect` (`query` required, plus `zone`, `controls`, and `transition`) replaces one zone's whole-zone layers with one effect, the primary zone's when `zone` is omitted. It also switches that zone on and resumes paused output, as turning on a light with an effect would. Layers that `add_layer` limited to some outputs stay on top. `transition` is an object, `{"type": "cut"}`, never the bare string.
+- `set_color` (`color` required, plus `zone` and `brightness`) sets a solid color on one zone, the primary zone when `zone` is omitted, switching it on and resuming output as `set_effect` does. `color` accepts CSS names, hex, `rgb()`, `hsl()`, or a natural-language description.
 - `clear_zone` (`zone` optional) clears one non-display zone's layer stack, scoped layers included, except a layer scoped only to screens. Omitting `zone` clears every non-display zone and quiesces output.
 - `activate_scene` (`name` required, plus `transition_ms` default 1000)
 - `set_display_face` (`device` required, plus `effect_id`, `clear`, `scope` one of `default`, `scene`, and `controls`)
@@ -127,10 +128,11 @@ Owners often run one lighting zone per space ("Default zone" for the desk, "Thea
 next door), so "make the theater blue" means one zone, not the rig. List the zones
 before acting on one: `get_status` (its `zones`), `hypercolor://zones`, or
 `hypercolor zones list`. Each row has the name, ID, role, `enabled`, brightness (0-100
-over MCP, 0.0-1.0 in CLI JSON), effect, and member count. Pass a zone's name or ID as
-`zone` (MCP) or `--zone` (CLI); names resolve like every selector. Screens' `display`
-zones are left out of these lists and refused as a zone; a screen's content goes
-through `set_display_face`.
+over MCP, 0.0-1.0 in CLI JSON), effect, and member count. Pass a zone's ID or exact
+name (any case) as `zone` (MCP) or `--zone` (CLI). A part of a name is refused with a
+suggestion, so "Bed" never lands on "Bedroom"; an automation should store the ID,
+which survives renames. Screens' `display` zones are left out of these lists and
+refused as a zone; a screen's content goes through `set_display_face`.
 
 | Change one zone | MCP                                     | CLI                                                  |
 | --------------- | --------------------------------------- | ---------------------------------------------------- |
@@ -143,7 +145,9 @@ Omit the zone and content (`set_effect`, `set_color`, `effects activate`, `patch
 `reset`) goes to the primary zone, created if the scene has none, while brightness and
 power (`set_brightness`, `set_output_power`, `brightness`, `effects pause`) cover the
 whole rig and `effects stop` clears every zone. A zone's brightness scales beneath the
-global level, and a zone that is on stays dark while global output is paused.
+global level, and a zone that is on stays dark while global output is paused. Setting
+an effect or color on a zone is the one zone verb that wakes everything: it turns the
+zone on and resumes paused output.
 
 - `adjust_controls` needs both a zone and a layer, because a zone can stack several effect layers.
 - `hypercolor effects patch` and `hypercolor effects reset` resolve the layer for you: the topmost whole-zone effect layer of `--zone`, or of the primary zone (or the first zone). When a zone stacks more than one effect, address the layer explicitly through `adjust_controls` or the REST route.
