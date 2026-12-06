@@ -817,22 +817,28 @@ fn ZoneTabMenu(handles: StripHandles) -> impl IntoView {
     let colors_open = RwSignal::new(false);
     let brightness_open = RwSignal::new(false);
     let menu_ref = NodeRef::<html::Div>::new();
-    // The rendered size, measured once open: rem-based widths grow with
-    // the root font size, so a fixed guess can spill off the window edge.
+    // The rendered size, measured as the menu opens and as Color or
+    // Brightness opens in it: rem-based widths grow with the root font
+    // size, so a fixed guess can spill off the window edge.
     let size = RwSignal::new((240.0_f64, 280.0_f64));
 
     Effect::new(move |_| {
         if menu.get().is_some() {
             colors_open.set(false);
             brightness_open.set(false);
-            request_animation_frame(move || {
-                if let Some(panel) = menu_ref.try_get_untracked().flatten() {
-                    let rect = panel.get_bounding_client_rect();
-                    let _ = size.try_set((rect.width(), rect.height()));
-                }
-                focus_first_item(menu_ref);
-            });
+            request_animation_frame(move || focus_first_item(menu_ref));
         }
+    });
+    Effect::new(move |_| {
+        menu.track();
+        colors_open.track();
+        brightness_open.track();
+        request_animation_frame(move || {
+            if let Some(panel) = menu_ref.try_get_untracked().flatten() {
+                let rect = panel.get_bounding_client_rect();
+                let _ = size.try_set((rect.width(), rect.height()));
+            }
+        });
     });
 
     let zone = Memo::new(move |_| {
