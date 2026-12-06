@@ -821,10 +821,16 @@ mod tests {
     fn rediscovery_preserves_the_authored_size_of_an_unhinted_strip() {
         let device = device(vec![segment("Main", 60, DeviceTopologyHint::Strip)]);
         let mut layout = layout();
-        append_auto_layout_zones_for_device(&mut layout, "wled:desk", &device);
+        assert_eq!(
+            append_auto_layout_zones_for_device(&mut layout, "wled:desk", &device),
+            1
+        );
         let size = NormalizedPosition::new(0.61, 0.04);
         layout.zones[0].size = size;
-        reconcile_auto_layout_zones_for_device(&mut layout, "wled:desk", &device);
+        assert_eq!(
+            reconcile_auto_layout_zones_for_device(&mut layout, "wled:desk", &device),
+            0
+        );
         assert_eq!(layout.zones[0].size, size);
     }
 
