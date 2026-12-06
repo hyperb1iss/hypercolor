@@ -12,6 +12,22 @@ use hypercolor_platform_fs::{
     MAX_PUBLIC_DIRECTORY_CHILD_NAMES_BYTES, ReadOnlyDirectoryAuthority,
 };
 
+/// Retain the fixture inode across publication so cleanup can unlink its
+/// children even when an assertion unwinds after the directory was sealed.
+struct RestoreFixtureWrite(fs::File);
+
+impl RestoreFixtureWrite {
+    fn open(path: &Path) -> Self {
+        Self(fs::File::open(path).expect("retain the fixture directory"))
+    }
+}
+
+impl Drop for RestoreFixtureWrite {
+    fn drop(&mut self) {
+        let _ = self.0.set_permissions(fs::Permissions::from_mode(0o700));
+    }
+}
+
 fn acquire(directory: &Path) -> DirectoryAuthority {
     let exclusive = ExclusiveDirectory::try_acquire(directory, Path::new("install.lock"))
         .expect("acquire exclusive directory")
@@ -186,10 +202,7 @@ fn read_only_authority_stays_bound_without_creating_a_lock_entry() {
 
 #[test]
 fn enumeration_and_metadata_are_handle_relative_and_exact() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
-        .expect("temporary directory");
+    let directory = tempfile::tempdir().expect("temporary directory");
     let root = acquire(directory.path());
     let child = root
         .create_child_directory(Path::new("payload"))
@@ -228,6 +241,7 @@ fn enumeration_and_metadata_are_handle_relative_and_exact() {
         .read_to_end(&mut contents)
         .expect("read opened file");
     assert_eq!(contents, b"first");
+    let cleanup = RestoreFixtureWrite::open(&directory.path().join("payload"));
     child.set_mode(0o550).expect("set exact directory mode");
     child.sync().expect("sync directory");
     assert_eq!(
@@ -237,6 +251,8 @@ fn enumeration_and_metadata_are_handle_relative_and_exact() {
             .mode(),
         0o550
     );
+    drop(cleanup);
+    directory.close().expect("remove the fixture tree");
 }
 
 #[test]
@@ -754,15 +770,13 @@ fn no_replace_publish_or_remove_preserves_destination_and_cleans_staging() {
 
 #[test]
 fn publication_moves_complete_directory_and_consumes_staging_name() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
-        .expect("temporary directory");
+    let directory = tempfile::tempdir().expect("temporary directory");
     let root = acquire(directory.path());
     let staging = root
         .create_private_staging_directory(Path::new(".hypercolor-stage-candidate"))
         .expect("create staged directory");
     write_file(staging.directory(), "marker", 0o444, b"candidate");
+    let cleanup = RestoreFixtureWrite::open(&directory.path().join(".hypercolor-stage-candidate"));
     staging
         .directory()
         .set_mode(0o555)
@@ -794,6 +808,8 @@ fn publication_moves_complete_directory_and_consumes_staging_name() {
             .mode(),
         0o555
     );
+    drop(cleanup);
+    directory.close().expect("remove the fixture tree");
 }
 
 #[test]
