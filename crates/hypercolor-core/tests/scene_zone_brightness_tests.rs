@@ -311,6 +311,61 @@ async fn a_device_split_across_zones_dims_only_the_dimmed_zones_leds() {
     assert_eq!(split[2..], full[2..], "the other zone's LEDs keep full");
 }
 
+/// Output ids are the client's to choose, so an authored one can look like
+/// the transient ids the router gives outputs no zone holds. The zone that
+/// holds it still decides its brightness.
+#[tokio::test]
+async fn a_zone_dims_every_output_it_holds_whatever_the_output_is_called() {
+    let device = DeviceId::new();
+    let output = strip("__unassigned:custom", "mock:a", 4);
+    let route = |zones: Option<Vec<Zone>>, master: f32| {
+        let output = output.clone();
+        async move {
+            let backend = Arc::new(MockDeviceBackend::new().with_device(&mock_device(device, 4)));
+            backend.connect(&device).await.expect("connect");
+            let mut manager = BackendManager::new();
+            manager.register_backend(backend.clone());
+            manager.map_device("mock:a", "mock", device);
+            if let Some(zones) = zones {
+                manager.set_scene_zone_brightness(&Arc::new(SceneZoneBrightness::from_zones(
+                    &zones,
+                    &UnassignedBehavior::Off,
+                )));
+            }
+            let frame = [colors(&output.id, WARM, 4)];
+            write(
+                &mut manager,
+                &frame,
+                &layout(vec![output]),
+                Path::Live(master),
+            );
+            delivered(&backend, device).await
+        }
+    };
+
+    let dimmed = route(Some(vec![zone("Desk", 0.5, vec![output.clone()])]), 1.0).await;
+    assert_eq!(dimmed, route(None, 0.5).await);
+}
+
+/// Releasing such an output from its zone leaves it on the fallback zone's
+/// factor, so the two tables route it differently and the router has to
+/// hear about it, even though the zone held it at full brightness.
+#[test]
+fn releasing_an_output_to_a_dimmed_fallback_zone_changes_its_route() {
+    let output = strip("__unassigned:custom", "mock:a", 4);
+    let fallback = zone("Shelf", 0.5, vec![strip("shelf", "mock:b", 4)]);
+    let behavior = UnassignedBehavior::Fallback(fallback.id);
+    let held = SceneZoneBrightness::from_zones(
+        &[fallback.clone(), zone("Desk", 1.0, vec![output.clone()])],
+        &behavior,
+    );
+    let released = SceneZoneBrightness::from_zones(&[fallback], &behavior);
+
+    assert!((held.get(&output.id) - 1.0).abs() < f32::EPSILON);
+    assert!((released.get(&output.id) - 0.5).abs() < f32::EPSILON);
+    assert!(!held.routes_like(&released));
+}
+
 #[test]
 fn display_zones_never_enter_the_table() {
     let mut display = zone("Screen", 0.25, vec![strip("lcd", "mock:lcd", 1)]);

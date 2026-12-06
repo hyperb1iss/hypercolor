@@ -89,9 +89,9 @@ Display zones are listed too, with `role` saying so.
 
 {% <api_endpoint method="POST" path="/api/v1/scene/zones"> %}
 Create a custom zone. The primary zone and display zones are created by their
-owning engine flows, not through this route. LED zone names are unique within a
-scene, compared without case or surrounding spaces, so a taken name answers
-`409`. Display zones are named after their device and are exempt.
+owning engine flows, not through this route. A name another LED zone of the
+scene already has, compared without case or surrounding spaces, answers `409`.
+Display zones are named after their device and are exempt.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="GET" path="/api/v1/scene/zones/{zone}"> %}
@@ -105,8 +105,9 @@ display zones together. An index past the end clamps to the last slot. Every
 field in one request lands in one commit. A patch that changes nothing, such as
 a move to the slot the zone already holds, keeps the revision and publishes no
 event. Studio's tab strip reorders zones with `index`, computed against the full
-zone order so Screens keep their place. A rename to another LED zone's name
-answers `409` and lands nothing.
+zone order so Screens keep their place. Renaming an LED zone to another LED
+zone's name answers `409` and lands nothing, unless the rename only changes the
+case or surrounding spaces of the zone's own name.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="DELETE" path="/api/v1/scene/zones/{zone}"> %}

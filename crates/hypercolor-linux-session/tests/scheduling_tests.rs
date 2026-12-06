@@ -338,6 +338,30 @@ fn refused_and_unreadable_threads_are_counted_as_refused() {
     assert_eq!(refusing.attempts, [Attempt::EnterNormalClass]);
     assert_eq!(correction.other_threads_corrected, 0);
     assert_eq!(correction.other_threads_refused, 2);
+    // Nothing is known about the class of a thread that cannot be read.
+    assert_eq!(correction.other_threads_background, 1);
+}
+
+#[test]
+fn a_thread_refused_only_its_nice_change_is_not_counted_as_background() {
+    let mut calling = FakeThread::new(CpuSchedulingClass::Normal, 0);
+    let mut normal = FakeThread::new(CpuSchedulingClass::Normal, 3)
+        .with_nice_limit(None)
+        .refusing_nice();
+    let mut idle = FakeThread::new(CpuSchedulingClass::Idle, 3)
+        .with_nice_limit(None)
+        .refusing_nice();
+    let correction = correct_cpu_scheduling_with(&mut calling, || Ok(vec![&mut normal, &mut idle]))
+        .expect("fake reads");
+
+    assert_eq!(normal.attempts, [Attempt::SetNice(0)]);
+    assert_eq!(
+        idle.attempts,
+        [Attempt::EnterNormalClass, Attempt::SetNice(0)]
+    );
+    assert_eq!(idle.scheduling.class, CpuSchedulingClass::Normal);
+    assert_eq!(correction.other_threads_refused, 2);
+    assert_eq!(correction.other_threads_background, 0);
 }
 
 #[test]

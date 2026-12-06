@@ -162,6 +162,7 @@ where
         nice_refusal: nice_refusal.map(|error| error.to_string()),
         other_threads_corrected: 0,
         other_threads_refused: 0,
+        other_threads_background: 0,
         other_threads_unlisted: None,
     };
     match other_threads() {
@@ -169,7 +170,10 @@ where
             for mut thread in threads {
                 match sweep_thread(&mut thread) {
                     Swept::Corrected => correction.other_threads_corrected += 1,
-                    Swept::Refused => correction.other_threads_refused += 1,
+                    Swept::Refused { background } => {
+                        correction.other_threads_refused += 1;
+                        correction.other_threads_background += usize::from(background);
+                    }
                     Swept::Unchanged | Swept::Gone => {}
                 }
             }
@@ -208,7 +212,10 @@ fn correct_thread(calls: &mut impl SchedulingCalls) -> io::Result<ThreadCorrecti
 enum Swept {
     Unchanged,
     Corrected,
-    Refused,
+    Refused {
+        /// Whether the thread is still in an idle or batch class.
+        background: bool,
+    },
     Gone,
 }
 
@@ -216,7 +223,7 @@ fn sweep_thread(calls: &mut impl SchedulingCalls) -> Swept {
     let correction = match correct_thread(calls) {
         Ok(correction) => correction,
         Err(error) if exited(&error) => return Swept::Gone,
-        Err(_) => return Swept::Refused,
+        Err(_) => return Swept::Refused { background: false },
     };
     let refusals = [
         correction.class_refusal.as_ref(),
@@ -225,7 +232,9 @@ fn sweep_thread(calls: &mut impl SchedulingCalls) -> Swept {
     if refusals.into_iter().flatten().any(exited) {
         Swept::Gone
     } else if refusals.iter().any(Option::is_some) {
-        Swept::Refused
+        Swept::Refused {
+            background: correction.current.class.is_background(),
+        }
     } else if correction.current == correction.started {
         Swept::Unchanged
     } else {

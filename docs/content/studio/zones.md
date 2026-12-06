@@ -78,7 +78,7 @@ Every rename, recolor, power change, brightness change, and reorder made in Stud
 
 {{< img path="img/ui/ui-studio-zones.webp" alt="The zone menu open on a Studio tab: Rename, Color, Pause zone, Move left, Move right, Delete zone" />}}
 
-**Brightness over the API.** The slider sets the zone's `brightness`, a multiplier clamped to `0.0`-`1.0` that you can also set with `PATCH /api/v1/scene/zones/{zone}`. It dims on the same curve as the global brightness, so a zone at `0.5` looks exactly like the whole rig at `0.5`. See [zone API and concurrency](@/studio/zone-api-and-concurrency.md) for the route and its revision guard.
+**Brightness over the API.** The slider sets the zone's `brightness`, a multiplier clamped to `0.0`-`1.0` that you can also set with `PATCH /api/v1/scene/zones/{zone}`. It dims on the same curve as the global brightness, so with global brightness at `1.0`, a zone at `0.5` looks exactly like the whole rig at `0.5`. See [zone API and concurrency](@/studio/zone-api-and-concurrency.md) for the route and its revision guard.
 
 ## Deleting a zone
 

@@ -831,10 +831,9 @@ longer knows that effect. The response carries the scene fence as its `ETag`.
 }
 ```
 
-LED zone names are unique within a scene, compared without case or
-surrounding spaces. A name another LED zone already has is `409 conflict`,
-with the holder in `details.zone_id`. Display zones are named after their
-device and take no part in the rule.
+A name another LED zone of the scene already has, compared without case or
+surrounding spaces, is `409 conflict`, with the holder in `details.zone_id`.
+Display zones are named after their device and take no part in the rule.
 
 # PATCH /api/v1/scene/zones/{zone}
 
