@@ -1,6 +1,7 @@
 import { combo, effect, getInputData, num } from 'hypercolor'
 
-import { createContacts } from '../_shared/contacts'
+import type { Listen } from '../_shared/contacts'
+import { createContacts, LISTEN_CHOICES, LISTEN_TOOLTIP } from '../_shared/contacts'
 import type { Tone } from '../_shared/tones'
 import { MASK_PALETTE, OVERLAY_PALETTES, paletteTones, toneAt } from '../_shared/tones'
 import shader from './fragment.glsl'
@@ -66,6 +67,11 @@ export default effect(
             step: 1,
             tooltip: 'How far a wave carries before its bands thin out and vanish.',
         }),
+        listen: combo('Listen To', [...LISTEN_CHOICES], {
+            default: 'Everything',
+            group: 'Input',
+            tooltip: LISTEN_TOOLTIP,
+        }),
         brightness: num('Brightness', [10, 100], 85, {
             group: 'Output',
             step: 1,
@@ -102,7 +108,7 @@ export default effect(
                 const reach = (0.15 + ((controls.reach as number) / 100) * 1.05) * aspect
                 const brightness = (controls.brightness as number) / 100
 
-                const frame = contacts.read(getInputData(), time, ctx.width, ctx.height)
+                const frame = contacts.read(getInputData(), time, ctx.width, ctx.height, controls.listen as Listen)
                 toneStep += frame.buttonPresses
 
                 // A train always ends on the back of a crest: emission runs on

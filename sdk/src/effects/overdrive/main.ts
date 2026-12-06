@@ -1,7 +1,8 @@
 import type { DrawFn } from 'hypercolor'
 import { canvas, combo, getInputData, getPalette, num } from 'hypercolor'
 
-import { createContacts } from '../_shared/contacts'
+import type { Listen } from '../_shared/contacts'
+import { createContacts, LISTEN_CHOICES, LISTEN_TOOLTIP } from '../_shared/contacts'
 import type { Tone } from '../_shared/tones'
 import { MASK_PALETTE, OVERLAY_PALETTES, paletteTones, toneAt, toneCss } from '../_shared/tones'
 import type { StreamSettings } from './stream'
@@ -169,6 +170,11 @@ export default canvas(
             tooltip:
                 'How pointed the chevrons are, from flat bars to deep arrows. In a tunnel it runs from squares to diamonds.',
         }),
+        listen: combo('Listen To', [...LISTEN_CHOICES], {
+            default: 'Everything',
+            group: 'Input',
+            tooltip: LISTEN_TOOLTIP,
+        }),
         brightness: num('Brightness', [10, 100], 90, {
             group: 'Shape',
             step: 1,
@@ -210,7 +216,7 @@ export default canvas(
             settings.halfLife = 0.25 + (((controls.sustain as number) - 10) / 90) * 1.35
             settings.tail = depth
 
-            const frame = contacts.read(getInputData(), time, W, H)
+            const frame = contacts.read(getInputData(), time, W, H, controls.listen as Listen)
             // Device buttons step the stream's colours along the palette.
             phase += frame.buttonPresses
             stream.advance(

@@ -22,6 +22,7 @@ uniform float iWavelength;
 uniform float iWaveSpeed;
 uniform float iReach;
 uniform float iBrightness;
+uniform int iListen;
 
 // 2*pi / wavelength, in canvas-height units.
 uniform float uWaveNumber;

@@ -156,6 +156,70 @@ describe('overlay contacts', () => {
         expect(contacts.read(input, 1, W, H).strikes).toHaveLength(0)
     })
 
+    test('a keyboard that delivers keys as touches silences the plain key stream', () => {
+        const contacts = createContacts()
+        const input = idle()
+        const escapeKey = finger(0, 0.02, 0.1, 1)
+        input.keyboard = { events: [key('Escape', 'pressed')], keys: { Escape: true }, recent: ['Escape'] }
+        input.touch = {
+            down: true,
+            events: [{ ...touch(escapeKey, 'began'), physicalCode: 'evdev:key:1' }],
+            touches: [escapeKey],
+        }
+        const down = contacts.read(input, 1, W, H)
+        expect(down.strikes).toHaveLength(1)
+        expect(down.strikes[0]).toMatchObject({ kind: 'touch', nx: 0.02, ny: 0.1 })
+        expect(down.holds).toHaveLength(1)
+
+        input.keyboard = { events: [key('Escape', 'released'), key('a', 'pressed')], keys: { a: true }, recent: ['a'] }
+        input.touch = { down: false, events: [], touches: [] }
+        const next = contacts.read(input, 1.1, W, H)
+        expect(next.strikes).toHaveLength(0)
+        expect(next.holds).toHaveLength(0)
+    })
+
+    test('a key touch on another device still silences the key stream', () => {
+        const contacts = createContacts()
+        const input = idle()
+        const elsewhere: TouchContact = { canvas: null, contact: 30, device: 'kbd', pressure: 1, x: 0.3, y: 0.5 }
+        input.keyboard = { events: [key('a', 'pressed')], keys: { a: true }, recent: ['a'] }
+        input.touch = {
+            down: true,
+            events: [{ ...touch(elsewhere, 'began'), physicalCode: 'evdev:key:30' }],
+            touches: [elsewhere],
+        }
+        const frame = contacts.read(input, 1, W, H)
+        expect(frame.strikes).toHaveLength(0)
+        expect(frame.holds).toHaveLength(0)
+    })
+
+    test('Touch hears only touches, and Keys and Mouse hears only the host', () => {
+        const pad = finger(1, 0.5, 0.5)
+        const mixed = (): InputData => {
+            const input = idle()
+            input.keyboard = { events: [key('a', 'pressed')], keys: { a: true }, recent: ['a'] }
+            input.touch = { down: true, events: [touch(pad, 'began')], touches: [pad] }
+            input.mouse = {
+                ...input.mouse,
+                available: true,
+                down: true,
+                events: [click('pressed')],
+                mode: 'absolute',
+                nx: 0.2,
+                ny: 0.2,
+            }
+            return input
+        }
+        const kinds = (listen?: 'Everything' | 'Touch' | 'Keys and Mouse') => {
+            const frame = createContacts().read(mixed(), 1, W, H, listen)
+            expect(frame.holds.map((hold) => hold.kind).sort()).toEqual(frame.strikes.map((s) => s.kind).sort())
+            return frame.strikes.map((strike) => strike.kind).sort()
+        }
+        expect(kinds()).toEqual(['key', 'pointer', 'touch'])
+        expect(kinds('Touch')).toEqual(['touch'])
+        expect(kinds('Keys and Mouse')).toEqual(['key', 'pointer'])
+    })
+
     test('every key has a stable point inside the canvas', () => {
         for (const name of ['a', 'KeyQ', '/', 'Space', 'Enter', 'ArrowUp', 'F11', 'ShiftLeft']) {
             const point = keyPoint(name)

@@ -1,7 +1,8 @@
 import type { DrawFn } from 'hypercolor'
 import { canvas, combo, getInputData, num } from 'hypercolor'
 
-import { createContacts } from '../_shared/contacts'
+import type { Listen } from '../_shared/contacts'
+import { createContacts, LISTEN_CHOICES, LISTEN_TOOLTIP } from '../_shared/contacts'
 import type { Tone } from '../_shared/tones'
 import { OVERLAY_PALETTES, paletteTones, toneAt, toneCss } from '../_shared/tones'
 import type { Shard } from './shatter'
@@ -63,6 +64,11 @@ export default canvas(
             step: 1,
             tooltip: 'How far shards fly apart as they go out.',
         }),
+        listen: combo('Listen To', [...LISTEN_CHOICES], {
+            default: 'Everything',
+            group: 'Input',
+            tooltip: LISTEN_TOOLTIP,
+        }),
         brightness: num('Brightness', [10, 100], 85, {
             group: 'Output',
             step: 1,
@@ -114,7 +120,7 @@ export default canvas(
                 while (cracks.length > MAX_CRACKS) cracks.shift()
             }
 
-            const frame = contacts.read(getInputData(), time, W, H)
+            const frame = contacts.read(getInputData(), time, W, H, controls.listen as Listen)
             phase += frame.buttonPresses
 
             for (const strike of frame.strikes) {

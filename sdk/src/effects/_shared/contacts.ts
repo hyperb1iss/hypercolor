@@ -4,6 +4,10 @@
  * strikes, holds, and lifts from here instead of handling three event
  * streams each.
  *
+ * A keyboard that reports where its keys sit delivers each press as a touch
+ * under the key. Those touches carry the key's physical code, and once one
+ * arrives the plain keyboard stream is dropped, so no press strikes twice.
+ *
  * Everything is stamped on the render clock. Event timestamps only arrive on
  * frames that carry events, so anything timed on them stalls on quiet frames.
  */
@@ -50,8 +54,17 @@ export interface ContactFrame {
     scroll: number
 }
 
+/** Choices for an overlay's Listen To control. */
+export const LISTEN_CHOICES = ['Everything', 'Touch', 'Keys and Mouse'] as const
+
+export type Listen = (typeof LISTEN_CHOICES)[number]
+
+/** Tooltip for an overlay's Listen To control. */
+export const LISTEN_TOOLTIP =
+    'Which presses play this layer. Touch is fingers on pads, plus keys on keyboards that report where each key sits. Pick Touch for a layer placed on one device, so mouse clicks and typing elsewhere leave it alone.'
+
 export interface Contacts {
-    read(input: InputData, time: number, width: number, height: number): ContactFrame
+    read(input: InputData, time: number, width: number, height: number, listen?: Listen): ContactFrame
 }
 
 // A keyboard's character block sits below its function row and left of its
@@ -91,13 +104,19 @@ export function createContacts(): Contacts {
     const keyHolds = new Map<string, Hold>()
     const touchSince = new Map<string, number>()
     let pointerHold: Hold | null = null
+    // Set once a keyboard delivers its keys as touches under each key. From
+    // then on the keyboard stream would only repeat those presses at
+    // guessed points.
+    let keysArriveAsTouches = false
     let lastTouchSeq = -1
     let lastKeySeq = -1
     let lastMouseSeq = -1
     let lastButtonSeq = -1
 
     return {
-        read(input, time, width, height) {
+        read(input, time, width, height, listen = 'Everything') {
+            const hearsTouch = listen !== 'Keys and Mouse'
+            const hearsHost = listen !== 'Touch'
             const strikes: Strike[] = []
             const lifts: Strike[] = []
             const holds: Hold[] = []
@@ -115,7 +134,9 @@ export function createContacts(): Contacts {
             let seq = lastTouchSeq
             for (const event of input.touch.events) {
                 seq = Math.max(seq, event.seq)
-                if (event.seq <= lastTouchSeq || !event.canvas || event.phase === 'cancelled') continue
+                // A touch that names a key is a key press, wherever it landed.
+                if (event.physicalCode) keysArriveAsTouches = true
+                if (event.seq <= lastTouchSeq || !hearsTouch || !event.canvas || event.phase === 'cancelled') continue
                 const strike = at(
                     'touch',
                     `touch:${event.device}:${event.contact}`,
@@ -130,7 +151,7 @@ export function createContacts(): Contacts {
 
             const liveTouches = new Set<string>()
             for (const touch of input.touch.touches) {
-                if (!touch.canvas) continue
+                if (!hearsTouch || !touch.canvas) continue
                 const id = `touch:${touch.device}:${touch.contact}`
                 liveTouches.add(id)
                 let since = touchSince.get(id)
@@ -146,10 +167,12 @@ export function createContacts(): Contacts {
 
             // ── Keys: approximate points, full weight. Auto-repeat is not a
             // new press. ──
+            const hearsKeys = hearsHost && !keysArriveAsTouches
+            if (!hearsKeys) keyHolds.clear()
             seq = lastKeySeq
             for (const event of input.keyboard.events) {
                 seq = Math.max(seq, event.seq)
-                if (event.seq <= lastKeySeq) continue
+                if (event.seq <= lastKeySeq || !hearsKeys) continue
                 const id = `key:${event.physicalCode ?? event.key}`
                 if (event.state === 'pressed') {
                     const point = keyPoint(event.key, event.physicalCode)
@@ -181,14 +204,14 @@ export function createContacts(): Contacts {
             for (const event of mouse.events) {
                 seq = Math.max(seq, event.seq)
                 if (event.seq <= lastMouseSeq || event.kind !== 'button') continue
-                if (!mouse.available || event.state !== 'pressed') continue
+                if (!hearsHost || !mouse.available || event.state !== 'pressed') continue
                 const strike = at('pointer', 'pointer', pointerNx, pointerNy, 1)
                 strikes.push(strike)
                 if (!pointerHold) pointerHold = { ...strike, since: time }
             }
             lastMouseSeq = seq
             if (pointerHold) {
-                if (mouse.available && mouse.down) {
+                if (hearsHost && mouse.available && mouse.down) {
                     pointerHold = { ...at('pointer', 'pointer', pointerNx, pointerNy, 1), since: pointerHold.since }
                     holds.push(pointerHold)
                 } else {
