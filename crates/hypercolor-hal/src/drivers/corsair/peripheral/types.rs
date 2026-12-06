@@ -197,11 +197,122 @@ impl CorsairPeripheralTopology {
     }
 }
 
+/// Marks a key-grid cell with no LED under it.
+pub const BRAGI_NO_LED: u8 = u8::MAX;
+
+/// Marks a hardware LED that sits under no key-grid cell.
+const NO_CELL: u8 = u8::MAX;
+
+/// Hardware LED indices a key grid can name: every byte but
+/// [`BRAGI_NO_LED`].
+const KEY_GRID_LED_SLOTS: usize = BRAGI_NO_LED as usize;
+
+/// Where a per-key Bragi keyboard's LEDs sit on its key grid.
+///
+/// A Bragi keyboard numbers its LEDs in its own hardware order, and a
+/// matrix filled in that order puts each LED far from its key. A key grid
+/// names the hardware LED under each cell of the board's key matrix, row by
+/// row, in the columns and rows of
+/// [`key_layout`](hypercolor_types::key_layout). A config that carries one
+/// shows the engine that matrix in place of the hardware order: a frame
+/// holds one color per cell, a cell with no LED drops its color, and an LED
+/// under no cell stays dark.
+#[derive(PartialEq, Eq)]
+pub struct BragiKeyGrid {
+    rows: u32,
+    cols: u32,
+    /// One past the highest hardware LED index the grid names.
+    led_span: usize,
+    /// The row-major cell over each hardware LED, or [`NO_CELL`].
+    led_cells: [u8; KEY_GRID_LED_SLOTS],
+}
+
+impl BragiKeyGrid {
+    /// A key grid from the hardware LED under each cell, or
+    /// [`BRAGI_NO_LED`] where a cell has none.
+    ///
+    /// # Panics
+    ///
+    /// Panics (at compile time for a `static` grid) when the grid holds 255
+    /// cells or more, or names one LED under two cells.
+    #[must_use]
+    pub const fn new<const ROWS: usize, const COLS: usize>(cells: &[[u8; COLS]; ROWS]) -> Self {
+        assert!(
+            ROWS * COLS < NO_CELL as usize,
+            "key grid cells must be numbered in a byte"
+        );
+        let mut led_cells = [NO_CELL; KEY_GRID_LED_SLOTS];
+        let mut led_span = 0;
+        let mut row = 0;
+        while row < ROWS {
+            let mut col = 0;
+            while col < COLS {
+                let led = cells[row][col];
+                if led != BRAGI_NO_LED {
+                    let led = led as usize;
+                    assert!(
+                        led_cells[led] == NO_CELL,
+                        "a key grid names each LED under one cell"
+                    );
+                    led_cells[led] = (row * COLS + col) as u8;
+                    if led >= led_span {
+                        led_span = led + 1;
+                    }
+                }
+                col += 1;
+            }
+            row += 1;
+        }
+        Self {
+            rows: ROWS as u32,
+            cols: COLS as u32,
+            led_span,
+            led_cells,
+        }
+    }
+
+    #[must_use]
+    pub const fn rows(&self) -> u32 {
+        self.rows
+    }
+
+    #[must_use]
+    pub const fn cols(&self) -> u32 {
+        self.cols
+    }
+
+    /// Colors in one frame: one per cell.
+    #[must_use]
+    pub const fn cell_count(&self) -> usize {
+        self.rows as usize * self.cols as usize
+    }
+
+    /// The row-major cell over hardware LED `led`, or `None` when the LED
+    /// sits under no cell.
+    #[must_use]
+    pub fn cell_of(&self, led: usize) -> Option<usize> {
+        self.led_cells
+            .get(led)
+            .filter(|cell| **cell != NO_CELL)
+            .map(|cell| usize::from(*cell))
+    }
+}
+
+impl std::fmt::Debug for BragiKeyGrid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BragiKeyGrid")
+            .field("rows", &self.rows)
+            .field("cols", &self.cols)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BragiDeviceConfig {
     pub name: &'static str,
     pub class: CorsairPeripheralClass,
     pub packet_size: usize,
+    /// Hardware LED slots the lighting resource takes in one write.
     pub led_count: usize,
     pub topology: CorsairPeripheralTopology,
     pub lighting_format: BragiLightingFormat,
@@ -209,6 +320,8 @@ pub struct BragiDeviceConfig {
     /// Receiver slot every request is routed to, or `None` for a device
     /// addressed directly.
     pub child_slot: Option<BragiChildSlot>,
+    /// Where the keyboard's LEDs sit on its key grid, when that is known.
+    pub key_grid: Option<&'static BragiKeyGrid>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -393,6 +506,39 @@ impl BragiDeviceConfig {
             lighting_format: BragiLightingFormat::RgbPlanar,
             max_fps: class.default_max_fps(),
             child_slot: None,
+            key_grid: None,
+        }
+    }
+
+    /// Show the engine the keyboard's key grid in place of its hardware LED
+    /// order. The topology becomes the grid's matrix, and a frame holds one
+    /// color per cell.
+    ///
+    /// # Panics
+    ///
+    /// Panics (at compile time for a `const` config) when the grid names an
+    /// LED past the config's hardware LED slots.
+    #[must_use]
+    pub const fn with_key_grid(mut self, grid: &'static BragiKeyGrid) -> Self {
+        assert!(
+            grid.led_span <= self.led_count,
+            "a key grid names only LEDs the lighting resource holds"
+        );
+        self.topology = CorsairPeripheralTopology::KeyboardMatrix {
+            rows: grid.rows,
+            cols: grid.cols,
+        };
+        self.key_grid = Some(grid);
+        self
+    }
+
+    /// Colors in one frame: one per key-grid cell, or one per hardware LED
+    /// for a config without a key grid.
+    #[must_use]
+    pub const fn frame_len(self) -> usize {
+        match self.key_grid {
+            Some(grid) => grid.cell_count(),
+            None => self.led_count,
         }
     }
 

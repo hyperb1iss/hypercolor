@@ -42,7 +42,7 @@ impl CorsairBragiProtocol {
     }
 
     fn normalize_colors<'a>(&self, colors: &'a [[u8; 3]]) -> Cow<'a, [[u8; 3]]> {
-        let expected = self.config.led_count;
+        let expected = self.config.frame_len();
         if expected == 0 {
             return Cow::Borrowed(&[]);
         }
@@ -164,9 +164,32 @@ impl CorsairBragiProtocol {
 
     fn payload_byte(&self, colors: &[[u8; 3]], index: usize) -> u8 {
         match self.config.lighting_format {
-            BragiLightingFormat::RgbPlanar => planar_rgb_byte(colors, index),
-            BragiLightingFormat::Monochrome => monochrome_byte(colors, index),
-            BragiLightingFormat::AlternateRgb => alternate_rgb_byte(colors, index),
+            BragiLightingFormat::RgbPlanar => {
+                let led_count = self.config.led_count;
+                self.led_color(colors, index % led_count)[index / led_count]
+            }
+            BragiLightingFormat::Monochrome => {
+                let [red, green, blue] = self.led_color(colors, index);
+                red.max(green).max(blue)
+            }
+            BragiLightingFormat::AlternateRgb => match index {
+                0 => 0x12,
+                1 => 0x00,
+                _ => self.led_color(colors, (index - 2) / 3)[(index - 2) % 3],
+            },
+        }
+    }
+
+    /// Color of hardware LED `led` in a normalized frame. With a key grid
+    /// the frame is in cell order, and an LED under no cell stays dark.
+    fn led_color(&self, colors: &[[u8; 3]], led: usize) -> [u8; 3] {
+        match self.config.key_grid {
+            Some(grid) => grid
+                .cell_of(led)
+                .and_then(|cell| colors.get(cell))
+                .copied()
+                .unwrap_or_default(),
+            None => colors[led],
         }
     }
 
@@ -307,34 +330,11 @@ impl Protocol for CorsairBragiProtocol {
     }
 
     fn total_leds(&self) -> u32 {
-        u32::try_from(self.config.led_count).unwrap_or(u32::MAX)
+        u32::try_from(self.config.frame_len()).unwrap_or(u32::MAX)
     }
 
     fn frame_interval(&self) -> Duration {
         self.config.class.default_frame_interval()
-    }
-}
-
-fn planar_rgb_byte(colors: &[[u8; 3]], index: usize) -> u8 {
-    let led_count = colors.len();
-    let color = &colors[index % led_count];
-    color[index / led_count]
-}
-
-fn monochrome_byte(colors: &[[u8; 3]], index: usize) -> u8 {
-    let color = colors[index];
-    color[0].max(color[1]).max(color[2])
-}
-
-fn alternate_rgb_byte(colors: &[[u8; 3]], index: usize) -> u8 {
-    match index {
-        0 => 0x12,
-        1 => 0x00,
-        _ => {
-            let color_index = (index - 2) / 3;
-            let channel = (index - 2) % 3;
-            colors[color_index][channel]
-        }
     }
 }
 

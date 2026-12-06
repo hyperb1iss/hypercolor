@@ -8,8 +8,8 @@ use crate::registry::{DeviceDescriptor, HidRawReportMode, ProtocolBinding, Trans
 
 use crate::drivers::corsair::peripheral::bragi::CorsairBragiProtocol;
 use crate::drivers::corsair::peripheral::types::{
-    BRAGI_JUMBO_PACKET_SIZE, BRAGI_LARGE_PACKET_SIZE, BRAGI_MAGIC, BRAGI_PACKET_SIZE,
-    BragiDeviceConfig, CorsairPeripheralClass, CorsairPeripheralTopology,
+    BRAGI_JUMBO_PACKET_SIZE, BRAGI_LARGE_PACKET_SIZE, BRAGI_MAGIC, BRAGI_NO_LED, BRAGI_PACKET_SIZE,
+    BragiDeviceConfig, BragiKeyGrid, CorsairPeripheralClass, CorsairPeripheralTopology,
 };
 
 pub const BRAGI_REPORT_ID: u8 = BRAGI_MAGIC;
@@ -63,6 +63,45 @@ const KEYBOARD_193: CorsairPeripheralTopology =
     CorsairPeripheralTopology::KeyboardMatrix { rows: 7, cols: 28 };
 const KEYBOARD_288: CorsairPeripheralTopology =
     CorsairPeripheralTopology::KeyboardMatrix { rows: 12, cols: 24 };
+
+const N: u8 = BRAGI_NO_LED;
+
+/// The K70 Core RGB's hardware LED under each cell of its 6 by 21 key grid.
+///
+/// The LED indices are `OpenRGB`'s keymap for this board
+/// (`corsair_k70_layout` in `CorsairPeripheralV2Devices.cpp`), placed in
+/// that project's full-size key positions, which match the key table's
+/// cells. A key's LED is its HID usage, with the modifiers at 105 to 111
+/// and Fn at 122. Column 12 of the Caps Lock row and column 1 of the Shift
+/// row are the ISO keys, unlit on an ANSI board, and the right Windows
+/// key's cell holds Fn. Not verified on hardware.
+static K70_CORE_RGB_KEY_GRID: BragiKeyGrid = BragiKeyGrid::new(&[
+    // Esc, F1 to F12, Print Screen, Scroll Lock, Pause.
+    [
+        41, N, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, N, N, N, N,
+    ],
+    // ` to Backspace, Insert, Home, Page Up, Num Lock, / * -.
+    [
+        53, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 45, 46, 42, 73, 74, 75, 83, 84, 85, 86,
+    ],
+    // Tab to \, Delete, End, Page Down, 7 8 9 +.
+    [
+        43, 20, 26, 8, 21, 23, 28, 24, 12, 18, 19, 47, 48, 49, 76, 77, 78, 95, 96, 97, 87,
+    ],
+    // Caps Lock to ', ISO #, Enter, 4 5 6.
+    [
+        57, 4, 22, 7, 9, 10, 11, 13, 14, 15, 51, 52, 50, 40, N, N, N, 92, 93, 94, N,
+    ],
+    // Left Shift, ISO \, Z to /, Right Shift, Up, 1 2 3 Enter.
+    [
+        106, 100, 29, 27, 6, 25, 5, 17, 16, 54, 55, 56, N, 110, N, 82, N, 89, 90, 91, 88,
+    ],
+    // Left Ctrl, Windows, Alt, Space, Right Alt, Fn, Menu, Right Ctrl,
+    // Left, Down, Right, 0 and the decimal point.
+    [
+        105, 108, 107, N, N, N, 44, N, N, N, 111, 122, 101, 109, 80, 81, 79, N, 98, 99, N,
+    ],
+]);
 
 fn bragi_keyboard_config(
     name: &'static str,
@@ -221,22 +260,21 @@ pub fn build_k70_core_rgb_protocol() -> Box<dyn Protocol> {
     ))
 }
 
+/// The K70 Core RGB that names itself so in its USB product string. Its
+/// PID is not in `OpenRGB`'s list, which registers the board's keymap at
+/// variant 3's.
 pub fn build_k70_core_rgb_variant_2_protocol() -> Box<dyn Protocol> {
-    build_protocol(bragi_keyboard_config(
-        "Corsair K70 Core RGB",
-        BRAGI_PACKET_SIZE,
-        123,
-        KEYBOARD_123,
-    ))
+    build_protocol(
+        bragi_keyboard_config("Corsair K70 Core RGB", BRAGI_PACKET_SIZE, 123, KEYBOARD_123)
+            .with_key_grid(&K70_CORE_RGB_KEY_GRID),
+    )
 }
 
 pub fn build_k70_core_rgb_variant_3_protocol() -> Box<dyn Protocol> {
-    build_protocol(bragi_keyboard_config(
-        "Corsair K70 Core RGB",
-        BRAGI_PACKET_SIZE,
-        123,
-        KEYBOARD_123,
-    ))
+    build_protocol(
+        bragi_keyboard_config("Corsair K70 Core RGB", BRAGI_PACKET_SIZE, 123, KEYBOARD_123)
+            .with_key_grid(&K70_CORE_RGB_KEY_GRID),
+    )
 }
 
 pub fn build_k70_core_rgb_tkl_protocol() -> Box<dyn Protocol> {
