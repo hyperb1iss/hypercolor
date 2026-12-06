@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -17,9 +18,9 @@ use hypercolor_types::canvas::{Canvas, Rgb};
 #[cfg(test)]
 use hypercolor_types::event::FrameData;
 use hypercolor_types::event::ZoneColors;
-use hypercolor_types::scene::ColorInterpolation;
 #[cfg(feature = "wgpu")]
 use hypercolor_types::scene::ZoneId;
+use hypercolor_types::scene::{ColorInterpolation, UnassignedBehavior};
 #[cfg(test)]
 use hypercolor_types::spatial::Output;
 use hypercolor_types::spatial::SpatialLayout;
@@ -726,6 +727,11 @@ fn blend_zone_rgb(
     progress: f32,
     color_interpolation: &ColorInterpolation,
 ) -> [u8; 3] {
+    // A held LED stays at its exact color: the round trip through the
+    // interpolation space could move it by a rounding step every frame.
+    if from == to {
+        return from;
+    }
     let mixed = interpolate_color(
         &Rgb::new(from[0], from[1], from[2]).to_linear(),
         &Rgb::new(to[0], to[1], to[2]).to_linear(),
@@ -779,6 +785,47 @@ pub(crate) fn blend_scene_zone_frames(
             zone_id: layout_zone.id.clone(),
             colors,
         });
+    }
+}
+
+/// The outputs of a transition's incoming scene, for the frames of the fade
+/// that have no color of that scene to blend toward: its layers are still
+/// loading, or its first sample is in flight. These outputs stay where they
+/// are while the rest of the fade's outputs keep fading out.
+struct IncomingOutputs<'a>(HashSet<&'a str>);
+
+impl<'a> IncomingOutputs<'a> {
+    fn of(layout: &'a SpatialLayout) -> Self {
+        Self(
+            layout
+                .zones
+                .iter()
+                .map(|output| output.id.as_str())
+                .collect(),
+        )
+    }
+
+    fn contain(&self, zone: &ZoneColors) -> bool {
+        self.0.contains(zone.zone_id.as_str())
+    }
+
+    /// The incoming outputs' colors in the frame on the LEDs.
+    fn held(&self, published: &[ZoneColors]) -> Vec<ZoneColors> {
+        published
+            .iter()
+            .filter(|zone| self.contain(zone))
+            .cloned()
+            .collect()
+    }
+
+    /// What such a frame blends from: the incoming outputs' colors on the
+    /// LEDs, which blend with themselves, and every other output's base. The
+    /// base of an incoming output would pull a fade that had already sampled
+    /// its scene back toward the outgoing one.
+    fn fade_start(&self, base: &[ZoneColors], published: &[ZoneColors]) -> Vec<ZoneColors> {
+        let mut zones = self.held(published);
+        zones.extend(base.iter().filter(|zone| !self.contain(zone)).cloned());
+        zones
     }
 }
 
@@ -1328,46 +1375,76 @@ pub(crate) fn resolve_led_sampling(
         None
     };
     let mut blended_in_led_space = false;
-    if let Some(transition) = scene_snapshot.scene_runtime.active_transition.as_ref()
+    if (uses_scene_sampled_zones || samples_zone_set)
+        && let Some(transition) = scene_snapshot.scene_runtime.active_transition.as_ref()
         && let Some(transition_key) = scene_transition_key(transition)
-        && let Some(current_zones) = led_space_transition_zones
     {
         let transition_blend_start = Instant::now();
-        if sampling.zone_transition_planner.active_transition != Some(transition_key) {
-            sampling.zone_transition_planner.active_transition = Some(transition_key);
-            // record_published runs before each frame publishes, so the
-            // published frame still holds the previous frame's zones here:
-            // capturing them lazily costs one deep copy per transition instead
-            // of one per frame.
-            sampling.zone_transition_planner.transition_base = Some(
-                match sampling
-                    .zone_transition_planner
-                    .last_published_layout
-                    .as_ref()
-                {
-                    Some(published_layout) => RetainedZoneFrame {
-                        layout: Arc::clone(published_layout),
-                        zones: state.event_bus.frame_lane().borrow().zones.clone(),
-                    },
-                    None => RetainedZoneFrame {
-                        layout: Arc::clone(&layout),
-                        zones: current_zones.clone(),
-                    },
-                },
-            );
+        // record_published runs before each frame publishes, so the published
+        // frame still holds the previous frame's zones here.
+        let published_frame = state.event_bus.frame_lane().borrow();
+        let planner = &mut *sampling.zone_transition_planner;
+        if planner.active_transition != Some(transition_key) {
+            // Capturing the base lazily costs one deep copy per transition
+            // instead of one per frame. It is captured on the transition's
+            // first frame even when nothing of the incoming scene is sampled
+            // yet: it is the only record of the outputs the incoming scene
+            // does not light. With nothing published to start from, the base
+            // is the incoming scene's own first colors.
+            let base = match (
+                planner.last_published_layout.as_ref(),
+                led_space_transition_zones.as_ref(),
+            ) {
+                (Some(published_layout), _) => Some(RetainedZoneFrame {
+                    layout: Arc::clone(published_layout),
+                    zones: published_frame.zones.clone(),
+                }),
+                (None, Some(incoming_zones)) => Some(RetainedZoneFrame {
+                    layout: Arc::clone(&layout),
+                    zones: incoming_zones.clone(),
+                }),
+                (None, None) => None,
+            };
+            planner.active_transition = base.is_some().then_some(transition_key);
+            planner.transition_base = base;
         }
 
-        let planner = &mut *sampling.zone_transition_planner;
         if let Some(base) = planner.transition_base.as_ref() {
+            // An output only the outgoing scene lights is unassigned in the
+            // incoming one. `Off` leaves it black, so it fades out through
+            // the blend. The other policies say what it shows instead, and
+            // the output stage applies them from the first frame.
+            let base_layout = match scene_snapshot.scene_runtime.unassigned_behavior {
+                UnassignedBehavior::Off => &base.layout,
+                UnassignedBehavior::Hold | UnassignedBehavior::Fallback(_) => &layout,
+            };
             let transition_layout = cached_transition_layout(
                 &mut planner.transition_layout,
-                &base.layout,
+                base_layout,
                 &layout,
                 transition_key,
             );
+            let (from_zones, to_zones) = if let Some(incoming_zones) = led_space_transition_zones {
+                (Cow::Borrowed(base.zones.as_slice()), incoming_zones)
+            } else {
+                let incoming_outputs = IncomingOutputs::of(&layout);
+                // A zone set's frame was filled output by output above,
+                // unless it reuses the published one.
+                let held_zones = if samples_zone_set
+                    && !matches!(
+                        render_stage.led_sampling_strategy,
+                        LedSamplingStrategy::ReusePublished(_)
+                    ) {
+                    std::mem::take(sampling.output_artifacts.zones_mut())
+                } else {
+                    incoming_outputs.held(&published_frame.zones)
+                };
+                let from_zones = incoming_outputs.fade_start(&base.zones, &published_frame.zones);
+                (Cow::Owned(from_zones), held_zones)
+            };
             blend_scene_zone_frames(
-                &base.zones,
-                &current_zones,
+                &from_zones,
+                &to_zones,
                 transition_layout.as_ref(),
                 transition.eased_progress.clamp(0.0, 1.0),
                 &transition.color_interpolation,
@@ -1380,7 +1457,8 @@ pub(crate) fn resolve_led_sampling(
                 .sampled_us
                 .saturating_add(micros_between(transition_blend_start, Instant::now()));
         }
-    } else if retained_scene_zones.is_some() {
+    }
+    if !blended_in_led_space && retained_scene_zones.is_some() {
         render_stage.led_sampling_strategy =
             LedSamplingStrategy::ReusePublished(Arc::clone(&layout));
     }

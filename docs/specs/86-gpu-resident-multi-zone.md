@@ -336,6 +336,20 @@ idle frame or the black frame of a failed render, does the same with the
 black or screen frame it shows, so its LEDs fade there too. Single-zone to
 single-zone transitions keep today's canvas crossfade.
 
+The base is captured on the transition's first frame, which is usually too
+early for the incoming scene to have colors: an HTML effect's page is still
+loading, or the scene's first GPU sample is in flight. Until it has some, an
+output both scenes light holds the colors it shows, and one that only the
+incoming scene lights stays black.
+
+An output that only the outgoing scene lights is unassigned in the incoming
+one, whose policy (§4.3) decides its part in the fade. Under `Off` it fades
+out from the base with the transition's progress, from the first frame,
+whether or not the incoming scene has colors. The blend routes through the
+union of both layouts for this, so the output is not cleared to black while
+it fades. Under `Hold` it keeps its colors and under `Fallback` it follows
+the named zone, both from the first frame.
+
 The preview's canvas crossfade starts from the last picture of the outgoing
 scene. A scene kept on the GPU composes that picture only for frames that
 read it (§5.1), so the base is the picture the last such frame composed of
