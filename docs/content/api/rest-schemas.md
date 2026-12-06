@@ -2262,18 +2262,6 @@ One of these variants, told apart by `type`:
 | --- | --- |
 | `"cut"` | none |
 
-## Canvas
-
-<div class="schema-anchor" id="CanvasImageFormat"></div>
-
-### CanvasImageFormat
-
-Image encoding for a canvas capture.
-
-One of `jpeg`, `png`.
-
-Used by [`GET /api/v1/canvas/frame`](@/api/rest.md#get_canvas_frame) parameter.
-
 ## Assets
 
 <div class="schema-anchor" id="AssetScanStatus"></div>
@@ -4593,6 +4581,16 @@ One of these variants, told apart by `kind`:
 Blend mode used by authored layers and display faces.
 
 One of `replace`, `alpha`, `add`, `screen`, `multiply`, `overlay`, `soft_light`, `color_dodge`, `difference`, `tint`, `luma_reveal`.
+
+<div class="schema-anchor" id="CanvasImageFormat"></div>
+
+### CanvasImageFormat
+
+Image encoding for a canvas capture.
+
+One of `jpeg`, `png`.
+
+Used by [`GET /api/v1/canvas/frame`](@/api/rest.md#get_canvas_frame) parameter, [`GET /api/v1/scene/zones/{zone}/frame`](@/api/rest.md#get_zone_frame) parameter.
 
 <div class="schema-anchor" id="ComponentCanvasSize"></div>
 
