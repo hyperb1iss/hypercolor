@@ -1207,12 +1207,12 @@ fn previews_and_backdrops_show_each_output_from_its_class() {
     }
 }
 
-/// A zone's preview paints its outputs in the order the scene canvas does:
-/// LED outputs in zone order, then screens, the later box winning where two
-/// overlap. An output with no scoped layer takes its turn like any other,
-/// so its box covers an earlier scoped output's, as its LEDs say it should.
+/// A zone's preview is its base class with only the scoped boxes drawn
+/// over it. An output with no scoped layer draws nothing, LED output or
+/// screen, wherever it sits in the layout, so it never covers a scoped
+/// output's box; the scene canvas of a lone zone shows the same.
 #[test]
-fn a_zone_preview_paints_unscoped_outputs_in_their_turn() {
+fn a_zone_preview_never_covers_a_scoped_box_with_an_unscoped_one() {
     for backend in BACKENDS {
         let Some(mut rig) = Rig::new(backend) else {
             continue;
@@ -1231,8 +1231,9 @@ fn a_zone_preview_paints_unscoped_outputs_in_their_turn() {
                 scoped(color_fill_layer(RED), &["first"]),
             ],
         );
-        // The first output alone, where the second covers it, the second
-        // alone, where the screen covers the first, and no output at all.
+        // The first output alone, where the later second overlaps it, the
+        // second alone, where the later screen overlaps the first, and no
+        // output at all.
         let spots = [
             (0.3, 0.6),
             (0.5, 0.5),
@@ -1240,7 +1241,7 @@ fn a_zone_preview_paints_unscoped_outputs_in_their_turn() {
             (0.3, 0.35),
             (0.05, 0.05),
         ];
-        let expected = vec![rgb(RED), rgb(BLUE), rgb(BLUE), rgb(BLUE), rgb(BLUE)];
+        let expected = vec![rgb(RED), rgb(RED), rgb(BLUE), rgb(RED), rgb(BLUE)];
 
         rig.render(std::slice::from_ref(&scene), 1);
         rig.runtime.request_zone_pictures(|_| true);
@@ -1261,6 +1262,95 @@ fn a_zone_preview_paints_unscoped_outputs_in_their_turn() {
             expected,
             "{backend:?}: zone preview"
         );
+    }
+}
+
+/// A real default zone is a soup of overlapping boxes: input surfaces with
+/// overlays scoped to them, and large unscoped strips and a screen that
+/// cross all of them and come later in the layout. Every scoped overlay
+/// stays in the zone's preview and in a lone zone's scene canvas, the later
+/// of two overlapping scoped boxes wins, and the unscoped strips show the
+/// base. Each picture costs one compose pass per scoped box and none for an
+/// unscoped one.
+#[test]
+fn scoped_overlays_survive_a_soup_of_later_unscoped_boxes() {
+    let mut screen = matrix("screen", (0.75, 0.3), (0.1, 0.1), (1, 1));
+    screen.zone_name = Some(hypercolor_core::spatial::DISPLAY_ZONE_NAME.to_owned());
+    let scene = zone(
+        SCENE,
+        vec![
+            matrix("keyboard", (0.3, 0.5), (0.3, 0.2), (4, 2)),
+            matrix("push2", (0.45, 0.5), (0.2, 0.2), (4, 2)),
+            matrix("roli", (0.75, 0.3), (0.15, 0.15), (2, 2)),
+            matrix("strip_wide", (0.5, 0.5), (1.0, 0.3), (8, 1)),
+            matrix("strip_tall", (0.75, 0.5), (0.1, 1.0), (1, 8)),
+            screen,
+        ],
+        vec![
+            color_fill_layer(BLUE),
+            scoped(color_fill_layer(GREEN), &["keyboard"]),
+            scoped(color_fill_layer(MAGENTA), &["push2"]),
+            scoped(color_fill_layer(RED), &["roli"]),
+        ],
+    );
+    // The keyboard alone, where the later push2 overlaps it, the push2
+    // alone, the roli under the tall strip and the screen, the wide strip
+    // alone, and no output at all. Every scoped spot is under a strip.
+    let spots = [
+        (0.2, 0.5),
+        (0.4, 0.5),
+        (0.5, 0.5),
+        (0.75, 0.3),
+        (0.9, 0.5),
+        (0.05, 0.05),
+    ];
+    let expected = vec![
+        rgb(GREEN),
+        rgb(MAGENTA),
+        rgb(MAGENTA),
+        rgb(RED),
+        rgb(BLUE),
+        rgb(BLUE),
+    ];
+
+    for backend in BACKENDS {
+        let Some(mut rig) = Rig::new(backend) else {
+            continue;
+        };
+        rig.render(std::slice::from_ref(&scene), 1);
+        rig.runtime.request_zone_pictures(|_| true);
+        for _ in 0..FRAMES {
+            rig.render(std::slice::from_ref(&scene), 1);
+        }
+        let _ = rig.sparkleflinger.take_compose_dispatches_for_test();
+        let result = rig.render(std::slice::from_ref(&scene), 1);
+        let dispatches = rig.sparkleflinger.take_compose_dispatches_for_test();
+        assert_eq!(result.scope_class_count, 4, "{backend:?}");
+
+        assert_eq!(
+            rig.frame_colors(&result.scene_frame, &spots),
+            expected,
+            "{backend:?}: scene canvas"
+        );
+        let [(_, picture)] = &result.class_frames.pictures[..] else {
+            panic!("{backend:?}: the previewed zone should have one picture");
+        };
+        let picture = picture.clone();
+        assert_eq!(
+            rig.frame_colors(&picture, &spots),
+            expected,
+            "{backend:?}: zone preview"
+        );
+        // Every class's layers are unchanged, so each class reuses its held
+        // frame and the frame's compose passes are the two pictures': one
+        // per scoped box in each, over a ground the base class fills.
+        if backend == Backend::Gpu {
+            assert_eq!(
+                result.zone_composition_skips, 4,
+                "every class reuses its held frame"
+            );
+            assert_eq!(dispatches, Some(6), "three scoped boxes in each picture");
+        }
     }
 }
 

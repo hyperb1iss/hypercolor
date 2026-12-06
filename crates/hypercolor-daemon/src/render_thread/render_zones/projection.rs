@@ -139,12 +139,17 @@ pub(super) fn compose_authoritative_scene_canvas(
         {
             if let Some(classes) = multi_class(scope_classes, zone.id) {
                 // A lone zone at the scene's extent is the scene's own
-                // picture: its base class shows where no output sits.
+                // picture: its base class shows where no output sits, and
+                // lies under every box.
+                let ground = target_canvases
+                    .get(&ZoneClassKey::base(zone.id))
+                    .filter(|base| {
+                        lone_scene_zone
+                            && base.width() == scene_canvas.width()
+                            && base.height() == scene_canvas.height()
+                    });
                 if stratum == ProjectionStratum::Led
-                    && lone_scene_zone
-                    && let Some(base) = target_canvases.get(&ZoneClassKey::base(zone.id))
-                    && base.width() == scene_canvas.width()
-                    && base.height() == scene_canvas.height()
+                    && let Some(base) = ground
                 {
                     scene_canvas
                         .as_rgba_bytes_mut()
@@ -155,9 +160,12 @@ pub(super) fn compose_authoritative_scene_canvas(
                     zone,
                     classes,
                     target_canvases,
-                    scene_projection_cache.get(&zone.id),
-                    stratum,
-                    (scene_width, scene_height),
+                    ClassProjection {
+                        projection: scene_projection_cache.get(&zone.id),
+                        stratum,
+                        base_is_ground: ground.is_some(),
+                        scene_size: (scene_width, scene_height),
+                    },
                 );
                 continue;
             }
@@ -206,42 +214,55 @@ pub(super) fn compose_authoritative_scene_canvas(
     }
 }
 
+/// Which boxes of a zone with several scope classes one stratum draws.
+struct ClassProjection<'a> {
+    projection: Option<&'a CachedZoneProjection>,
+    stratum: ProjectionStratum,
+    /// The zone's base class already covers the scene canvas, so a
+    /// base-class box would draw it again over itself.
+    base_is_ground: bool,
+    scene_size: (u32, u32),
+}
+
 /// Rasterize one stratum of a zone with several scope classes, each
-/// output from its own class's canvas.
+/// output from its own class's canvas: base-class boxes first, then scoped
+/// ones, so an unscoped output never covers a scoped layer in the picture.
 fn compose_class_projections(
     scene_canvas: &mut Canvas,
     zone: &Zone,
     classes: &ZoneScopeClasses,
     target_canvases: &HashMap<ZoneClassKey, Canvas>,
-    projection: Option<&CachedZoneProjection>,
-    stratum: ProjectionStratum,
-    (scene_width, scene_height): (u32, u32),
+    pass: ClassProjection<'_>,
 ) {
-    let source_of = |output_index: usize| {
-        target_canvases.get(&ZoneClassKey::new(
-            zone.id,
-            classes.class_of_output(output_index),
-        ))
-    };
-    for (index, output) in zone.layout.zones.iter().enumerate() {
-        if ProjectionStratum::of(output) != stratum {
+    let (scene_width, scene_height) = pass.scene_size;
+    for base_boxes in [true, false] {
+        if base_boxes && pass.base_is_ground {
             continue;
         }
-        let Some(source) = source_of(index) else {
-            continue;
-        };
-        match projection.and_then(|projection| projection.zones.get(index)) {
-            Some(output_projection) => {
-                rasterize_zone_projection(scene_canvas, source, output_projection);
+        for (index, output) in zone.layout.zones.iter().enumerate() {
+            let class = classes.class_of_output(index);
+            if class.is_base() != base_boxes || ProjectionStratum::of(output) != pass.stratum {
+                continue;
             }
-            None => blit_zone_projection(
-                scene_canvas,
-                source,
-                output,
-                &zone.layout,
-                scene_width,
-                scene_height,
-            ),
+            let Some(source) = target_canvases.get(&ZoneClassKey::new(zone.id, class)) else {
+                continue;
+            };
+            match pass
+                .projection
+                .and_then(|projection| projection.zones.get(index))
+            {
+                Some(output_projection) => {
+                    rasterize_zone_projection(scene_canvas, source, output_projection);
+                }
+                None => blit_zone_projection(
+                    scene_canvas,
+                    source,
+                    output,
+                    &zone.layout,
+                    scene_width,
+                    scene_height,
+                ),
+            }
         }
     }
 }
@@ -280,6 +301,9 @@ pub(super) fn zones_support_projection_composition(
 ///
 /// `output_frame` gives the frame the output at an index of the zone's
 /// layout shows: its scope class's frame. An output with none adds no layer.
+/// Within each stratum the outputs `under` accepts land first, then the
+/// rest, each run in zone order: a zone with several scope classes puts its
+/// base-class boxes under its scoped ones.
 ///
 /// `display_layer_start` is the index where display-output layers begin. An
 /// LED output's layer is inserted there and the boundary advances, so LED
@@ -287,10 +311,15 @@ pub(super) fn zones_support_projection_composition(
 /// output's layer is pushed onto the end, in zone order. The capacity check
 /// covers every layer before any lands, and insertion shifts layers within
 /// that capacity, so a frame never allocates here.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a zone's projection lands in the pass's shared layer list"
+)]
 pub(super) fn append_projection_composition_layers_for_zone<'frame>(
     layers: &mut Vec<CompositionLayer>,
     display_layer_start: &mut usize,
     output_frame: impl Fn(usize) -> Option<&'frame ProducerFrame>,
+    under: impl Fn(usize) -> bool,
     zone: &Zone,
     projection: &CachedZoneProjection,
     scene_width: u32,
@@ -310,22 +339,25 @@ pub(super) fn append_projection_composition_layers_for_zone<'frame>(
         "display layers must start within the projected scene layers"
     );
     let mut led_insert_at = (*display_layer_start).min(layers.len());
-    for (index, output, window) in projection
-        .zones
-        .iter()
-        .enumerate()
-        .filter_map(|(index, output)| Some((index, output, output.window?)))
-    {
-        let Some(frame) = output_frame(index) else {
-            continue;
-        };
-        let layer = CompositionLayer::replace(frame.clone()).with_placement(window);
-        match output.stratum {
-            ProjectionStratum::Led => {
-                layers.insert(led_insert_at, layer);
-                led_insert_at += 1;
+    for lands_under in [true, false] {
+        for (index, output, window) in projection
+            .zones
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| under(*index) == lands_under)
+            .filter_map(|(index, output)| Some((index, output, output.window?)))
+        {
+            let Some(frame) = output_frame(index) else {
+                continue;
+            };
+            let layer = CompositionLayer::replace(frame.clone()).with_placement(window);
+            match output.stratum {
+                ProjectionStratum::Led => {
+                    layers.insert(led_insert_at, layer);
+                    led_insert_at += 1;
+                }
+                ProjectionStratum::DisplayBackdrop => layers.push(layer),
             }
-            ProjectionStratum::DisplayBackdrop => layers.push(layer),
         }
     }
     *display_layer_start = led_insert_at;
@@ -347,6 +379,7 @@ pub(super) fn projection_composition_layers_for_zone(
         &mut layers,
         &mut display_layer_start,
         |_| Some(frame),
+        |_| true,
         zone,
         projection,
         scene_width,

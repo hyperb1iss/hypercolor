@@ -404,6 +404,12 @@ impl GpuSparkleFlinger {
         self.spatial_sampler.area_resource_allocation_count()
     }
 
+    /// Compose passes dispatched since the last call.
+    #[cfg(test)]
+    pub(crate) fn take_compose_dispatch_count(&self) -> usize {
+        self.pipeline.compose_dispatch_count.take()
+    }
+
     #[cfg(test)]
     pub(crate) fn projected_bind_group_creation_count(&self) -> usize {
         self.projected_bind_group_creation_count.get()
