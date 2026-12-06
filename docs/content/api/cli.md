@@ -291,11 +291,19 @@ hypercolor brightness set 75
 hypercolor brightness set 40 --zone Theater
 ```
 
+Under `--json` each command prints what its route answers: `GET /api/v1/output`
+and `PATCH /api/v1/output` give the output resource (`power`, `brightness`);
+`get --zone` gives the zone's row from `GET /api/v1/scene/zones` (a
+`ZoneSummary`); `set --zone` gives the zone `PATCH /api/v1/scene/zones/{zone}`
+returns (a `ZoneResource`). Brightness on the wire is `0.0-1.0`.
+
 ### zones
 
-The live scene's lighting zones, each addressed by name or ID: an exact ID, an
-exact name in any case, or a unique part of a name. Screens' display zones are
-left out. An unknown zone exits `1` and lists the zones there are.
+The live scene's lighting zones, each addressed by its ID or its exact name in
+any case. A part of a name is refused, with a suggestion when it fits one zone,
+so a script stored with a name cannot drift to another zone after a rename;
+scripts should prefer the ID. Screens' display zones are left out. An unknown
+zone exits `1` and lists the zones there are.
 
 ```bash
 hypercolor zones list                          # Name, on or off, brightness, effect, members

@@ -73,11 +73,11 @@ Named resources use one deterministic selector policy: exact serialized ID, exac
 
 ### set_effect
 
-Replace one zone's whole-zone layers with one lighting effect: the zone named by `zone`, or the primary zone when it is omitted. Layers limited to some of the zone's outputs (see [`add_layer`](#add-layer)) stay above the new layer, so changing the base effect keeps a keyboard's own layer. The `query` argument resolves by exact effect ID, exact case-insensitive name, or a unique case-insensitive name substring. Use [`list_effects`](#list-effects) before applying when the catalog name is unknown.
+Replace one zone's whole-zone layers with one lighting effect: the zone named by `zone`, or the primary zone when it is omitted. Like turning a light on with an effect, it switches that zone on and resumes paused output. Layers limited to some of the zone's outputs (see [`add_layer`](#add-layer)) stay above the new layer, so changing the base effect keeps a keyboard's own layer. The `query` argument resolves by exact effect ID, exact case-insensitive name, or a unique case-insensitive name substring. Use [`list_effects`](#list-effects) before applying when the catalog name is unknown.
 
 - **Mutates state.** `read_only: false`, `destructive: true`, `idempotent: false`.
 - **Required:** `query` (string): effect ID, exact name, or unique name substring.
-- **Optional:** `zone` (string): zone ID or name, as [`hypercolor://zones`](@/agents/resources-reference.md) lists it; `controls` (object): parameter overrides keyed by control ID; `transition` (closed object): `{ "type": "cut" }`.
+- **Optional:** `zone` (string): zone ID, or its exact name in any case, as [`hypercolor://zones`](@/agents/resources-reference.md) lists it. A part of a name is refused with a suggestion, and automations should store the ID; `controls` (object): parameter overrides keyed by control ID; `transition` (closed object): `{ "type": "cut" }`.
 
 The schema is closed. The `transition` object accepts exactly one field and one value: `{ "type": "cut" }`. Omitting it also performs a cut. Any extra field or aspirational transition type is rejected instead of ignored.
 
@@ -178,12 +178,12 @@ The response carries `effects`, `total`, `has_more`, `limit`, and `offset`. The 
 
 ### set_color
 
-Set a solid color on one zone: the zone named by `zone`, or the primary zone when it is omitted. Under the hood this replaces that zone's whole-zone layers with the `solid_color` effect, keeping scoped layers above it as [`set_effect`](#set-effect) does; it is not a separate device mode. Mutates state, destructive, and non-idempotent.
+Set a solid color on one zone: the zone named by `zone`, or the primary zone when it is omitted. Like `set_effect`, it switches that zone on and resumes paused output. Under the hood this replaces that zone's whole-zone layers with the `solid_color` effect, keeping scoped layers above it as [`set_effect`](#set-effect) does; it is not a separate device mode. Mutates state, destructive, and non-idempotent.
 
 The `color` argument accepts CSS color names (`coral`, `dodgerblue`), hex (`#ff6ac1`), `rgb()`, `hsl()`, and natural-language descriptions (`warm sunset orange`, `deep ocean blue`), all resolved by the daemon's fuzzy color resolver.
 
 - **Required:** `color` (string).
-- **Optional:** `zone` (string): zone ID or name; `brightness` (integer, range 0-100): an override on the new solid-color layer.
+- **Optional:** `zone` (string): zone ID or exact name; `brightness` (integer, range 0-100): an override on the new solid-color layer.
 
 ```json
 { "name": "set_color", "arguments": { "color": "#e135ff", "brightness": 70 } }
@@ -196,13 +196,13 @@ The response has the same canonical `{ zone, transition, output }` shape as `set
 Pause or resume all output without discarding the active scene, layers, or controls. Mutates state, idempotent, and **not** destructive. Use it for a reversible blackout. Use [`clear_zone`](#clear-zone) only when the layer stack itself should be discarded.
 
 - **Required:** `state` (enum): `running` or `paused`.
-- **Optional:** `zone` (string): zone ID or name. With it, `paused` switches only that zone off and `running` switches it back on, through the zone's `enabled` flag; global output is untouched, and a zone stays dark while global output is paused.
+- **Optional:** `zone` (string): zone ID or exact name. With it, `paused` switches only that zone off and `running` switches it back on, through the zone's `enabled` flag; global output is untouched, and a zone stays dark while global output is paused.
 
 ```json
 { "name": "set_output_power", "arguments": { "state": "paused" } }
 ```
 
-The response echoes the resulting `state`, plus the `zone` (`id`, `name`) when the call named one. Pausing blacks out the rig while the render pipeline keeps its place, so resuming picks up exactly where it left off.
+The response echoes the resulting `state`. When the call named a zone it adds the `zone` (`id`, `name`) and `global_state`, global output power, since a zone that is on stays dark while that is `paused`. Pausing blacks out the rig while the render pipeline keeps its place, so resuming picks up exactly where it left off.
 
 ---
 
@@ -224,10 +224,10 @@ The response carries a `devices` array plus a `summary` with `total`, `connected
 
 ### set_brightness
 
-Set the global brightness level. Brightness is a **percentage from 0 to 100** (not a 0.0-1.0 float); the daemon normalizes it internally. Mutates state, idempotent.
+Set global brightness, or one zone's. Brightness is a **percentage from 0 to 100** (not a 0.0-1.0 float); the daemon normalizes it internally. Mutates state, idempotent.
 
 - **Required:** `brightness` (integer, range 0-100).
-- **Optional:** `zone` (string): zone ID or name. With it, the tool sets that zone's own brightness, which sits beneath the global level; without it, global brightness. The change is immediate, and there is no device target or fade duration.
+- **Optional:** `zone` (string): zone ID or exact name. With it, the tool sets that zone's own brightness, which sits beneath the global level; without it, global brightness. The change is immediate, and there is no device target or fade duration.
 
 ```json
 { "name": "set_brightness", "arguments": { "brightness": 35 } }

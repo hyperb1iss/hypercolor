@@ -4,7 +4,7 @@ description = "The five hypercolor:// MCP resources: ambient read-only context f
 weight = 30
 +++
 
-The MCP server exposes five **resources** under the `hypercolor://` URI scheme. Resources are read-only context an agent can pull at any time without spending a tool call. Where a tool like `get_status` is an explicit action, a resource is ambient knowledge the client subscribes to and re-reads when it needs the current picture. Point an assistant at `hypercolor://state` before it acts and it already knows the daemon is running, which effect is live, and how many devices are lit.
+The MCP server exposes six **resources** under the `hypercolor://` URI scheme. Resources are read-only context an agent can pull at any time without spending a tool call. Where a tool like `get_status` is an explicit action, a resource is ambient knowledge the client subscribes to and re-reads when it needs the current picture. Point an assistant at `hypercolor://state` before it acts and it already knows the daemon is running, which effect is live, and how many devices are lit.
 
 {% <callout type="info"> %}
 Resources are part of the same MCP server as the [tools](@/agents/tools-reference.md) and [prompts](@/agents/prompt-templates.md). The server is **off by default**, so enable it first per [MCP setup](@/agents/mcp-setup.md) before any `hypercolor://` URI resolves.
@@ -189,7 +189,7 @@ Lighting zones an agent can address by name.
 }
 ```
 
-`role` is `primary` for the zone content goes to when a tool names none. `brightness` is the zone's own 0-100 level, applied beneath global brightness, and `enabled` is its on switch. Pass a zone's `name` or `id` as `zone` to `set_effect`, `set_color`, `set_brightness`, or `set_output_power` to act on that zone alone.
+`role` is `primary` for the zone content goes to when a tool names none. `brightness` is the zone's own 0-100 level, applied beneath global brightness, and `enabled` is its on switch. Pass a zone's `id`, or its exact `name` in any case, as `zone` to `set_effect`, `set_color`, `set_brightness`, or `set_output_power` to act on that zone alone. Those tools refuse a part of a name, and an automation should store the `id` so a rename cannot retarget it.
 
 ## hypercolor://scenes
 
