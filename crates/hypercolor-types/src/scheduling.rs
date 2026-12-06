@@ -64,6 +64,10 @@ pub struct CpuScheduling {
 }
 
 /// What the startup scheduling correction found, did, and could not do.
+///
+/// `started`, `current`, and the refusals describe the thread that ran the
+/// correction. Threads that already existed beside it are corrected the
+/// same way and only counted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CpuSchedulingCorrection {
     /// Scheduling the process started with.
@@ -76,4 +80,12 @@ pub struct CpuSchedulingCorrection {
     /// Why lowering a positive nice value failed although the process
     /// limit allowed it, when it did.
     pub nice_refusal: Option<String>,
+    /// Other threads that were moved out of an idle or batch class or had
+    /// a positive nice value lowered.
+    pub other_threads_corrected: usize,
+    /// Other threads whose correction the kernel refused, or that could
+    /// not be read.
+    pub other_threads_refused: usize,
+    /// Why the other threads could not be listed, when they could not.
+    pub other_threads_unlisted: Option<String>,
 }

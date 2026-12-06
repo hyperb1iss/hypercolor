@@ -90,8 +90,9 @@ pub struct DaemonRunOptions {
     /// downstream build. It is needed before any listener is bound,
     /// because it decides whether a network bind is allowed.
     pub credential_authority: Option<Arc<dyn CredentialAuthority>>,
-    /// What the process host found and changed in the daemon's CPU
-    /// scheduling before any thread existed, logged once tracing is up.
+    /// What the process host found and changed in the CPU scheduling of
+    /// every existing thread before it started the runtime, logged once
+    /// tracing is up.
     /// `None` where the platform has no scheduling classes to correct.
     pub cpu_scheduling: Option<std::io::Result<CpuSchedulingCorrection>>,
 }

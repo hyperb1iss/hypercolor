@@ -302,6 +302,11 @@ pub fn run(extension_installers: &'static [&'static dyn DaemonExtensionInstaller
     // First, before any thread exists, so every thread's panic is recorded
     // and no dependency that saves and restores the hook can drop it.
     crate::panic_hook::install();
+    // Corrects this thread and every thread that already exists (jemalloc
+    // starts its background thread before `main`), ahead of the runtime and
+    // every other thread this process starts, so they all inherit the
+    // result. Reported once tracing is up.
+    let cpu_scheduling = hypercolor_linux_session::correct_cpu_scheduling();
     #[cfg(target_os = "macos")]
     let (mut args, macos_owner_argument) = {
         let matches = DaemonArgs::command().get_matches();
@@ -317,9 +322,6 @@ pub fn run(extension_installers: &'static [&'static dyn DaemonExtensionInstaller
     if let Some(DaemonCommand::History(command)) = args.command.take() {
         return run_history_command(command, args.config.take());
     }
-    // Still before any thread exists, so every thread the daemon spawns
-    // inherits the corrected class. Reported once tracing is up.
-    let cpu_scheduling = hypercolor_linux_session::correct_cpu_scheduling();
     #[cfg(target_os = "linux")]
     let service_status = {
         let claim = crate::launcher_claim::read_service_identity_claim(
