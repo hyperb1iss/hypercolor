@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use hypercolor_hal::database::ProtocolDatabase;
 use hypercolor_hal::protocol::Protocol;
 use hypercolor_types::device::DeviceTopologyHint;
-use hypercolor_types::key_layout::{KeyGrid, key_cell};
+use hypercolor_types::key_layout::{KEY_CELLS, KeyCell, KeyGrid, key_cell};
 
 #[path = "support/bragi_wire.rs"]
 mod bragi_wire;
@@ -120,7 +120,7 @@ struct HardwareKeymap {
 /// (`IS_K70CORERGB` in its daemon's `usb.h`) gives one keymap to 0x2B0A,
 /// 0x1BFF, and 0x1BFD, and 0x1BFF names itself a K70 Core RGB in its USB
 /// product string. None is checked on hardware.
-const CORSAIR_KEYMAPS: &[HardwareKeymap] = &[HardwareKeymap {
+const K70_CORE_RGB: HardwareKeymap = HardwareKeymap {
     product_ids: &[0x2B0A, 0x1BFF, 0x1BFD],
     keys: &[
         ("Escape", 41),
@@ -139,7 +139,148 @@ const CORSAIR_KEYMAPS: &[HardwareKeymap] = &[HardwareKeymap {
         ("NumpadEnter", 88),
         ("Numpad0", 98),
     ],
-}];
+};
+
+const CORSAIR_KEYMAPS: &[HardwareKeymap] = &[K70_CORE_RGB];
+
+/// Each key's usage on the USB HID Keyboard/Keypad page (0x07).
+const HID_USAGES: &[(&str, usize)] = &[
+    // Function row.
+    ("Escape", 0x29),
+    ("F1", 0x3A),
+    ("F2", 0x3B),
+    ("F3", 0x3C),
+    ("F4", 0x3D),
+    ("F5", 0x3E),
+    ("F6", 0x3F),
+    ("F7", 0x40),
+    ("F8", 0x41),
+    ("F9", 0x42),
+    ("F10", 0x43),
+    ("F11", 0x44),
+    ("F12", 0x45),
+    ("PrintScreen", 0x46),
+    ("ScrollLock", 0x47),
+    // Number row.
+    ("`", 0x35),
+    ("1", 0x1E),
+    ("2", 0x1F),
+    ("3", 0x20),
+    ("4", 0x21),
+    ("5", 0x22),
+    ("6", 0x23),
+    ("7", 0x24),
+    ("8", 0x25),
+    ("9", 0x26),
+    ("0", 0x27),
+    ("-", 0x2D),
+    ("=", 0x2E),
+    ("Backspace", 0x2A),
+    ("Insert", 0x49),
+    ("Home", 0x4A),
+    ("PageUp", 0x4B),
+    ("NumLock", 0x53),
+    ("NumpadDivide", 0x54),
+    ("NumpadMultiply", 0x55),
+    ("NumpadSubtract", 0x56),
+    // Tab row.
+    ("Tab", 0x2B),
+    ("q", 0x14),
+    ("w", 0x1A),
+    ("e", 0x08),
+    ("r", 0x15),
+    ("t", 0x17),
+    ("y", 0x1C),
+    ("u", 0x18),
+    ("i", 0x0C),
+    ("o", 0x12),
+    ("p", 0x13),
+    ("[", 0x2F),
+    ("]", 0x30),
+    ("\\", 0x31),
+    ("Delete", 0x4C),
+    ("End", 0x4D),
+    ("PageDown", 0x4E),
+    ("Numpad7", 0x5F),
+    ("Numpad8", 0x60),
+    ("Numpad9", 0x61),
+    ("NumpadAdd", 0x57),
+    // Caps Lock row.
+    ("CapsLock", 0x39),
+    ("a", 0x04),
+    ("s", 0x16),
+    ("d", 0x07),
+    ("f", 0x09),
+    ("g", 0x0A),
+    ("h", 0x0B),
+    ("j", 0x0D),
+    ("k", 0x0E),
+    ("l", 0x0F),
+    (";", 0x33),
+    ("'", 0x34),
+    ("Enter", 0x28),
+    ("Numpad4", 0x5C),
+    ("Numpad5", 0x5D),
+    ("Numpad6", 0x5E),
+    // Shift row.
+    ("ShiftLeft", 0xE1),
+    ("z", 0x1D),
+    ("x", 0x1B),
+    ("c", 0x06),
+    ("v", 0x19),
+    ("b", 0x05),
+    ("n", 0x11),
+    ("m", 0x10),
+    (",", 0x36),
+    (".", 0x37),
+    ("/", 0x38),
+    ("ShiftRight", 0xE5),
+    ("ArrowUp", 0x52),
+    ("Numpad1", 0x59),
+    ("Numpad2", 0x5A),
+    ("Numpad3", 0x5B),
+    ("NumpadEnter", 0x58),
+    // Bottom row.
+    ("ControlLeft", 0xE0),
+    ("MetaLeft", 0xE3),
+    ("AltLeft", 0xE2),
+    ("Space", 0x2C),
+    ("AltRight", 0xE6),
+    ("MetaRight", 0xE7),
+    ("ContextMenu", 0x65),
+    ("ControlRight", 0xE4),
+    ("ArrowLeft", 0x50),
+    ("ArrowDown", 0x51),
+    ("ArrowRight", 0x4F),
+    ("Numpad0", 0x62),
+    ("NumpadDecimal", 0x63),
+];
+
+/// The K70 Core RGB keys whose LED is not their HID usage. Every other
+/// key's LED index is its usage.
+///
+/// The modifiers' usages, 0xE0 to 0xE6, sit past the board's 123 LEDs, so
+/// they take LEDs 105 to 111 in usage order, as ckb-next's Bragi keymap
+/// also has them. The board has Fn where a full-size board has the right
+/// Windows key, so that key's cell lights Fn's LED, 122.
+const K70_CORE_RGB_NON_USAGE_LEDS: &[(&str, usize)] = &[
+    ("ControlLeft", 105),
+    ("ShiftLeft", 106),
+    ("AltLeft", 107),
+    ("MetaLeft", 108),
+    ("ControlRight", 109),
+    ("ShiftRight", 110),
+    ("AltRight", 111),
+    ("MetaRight", 122),
+];
+
+fn hid_usage(key: &str) -> usize {
+    HID_USAGES
+        .iter()
+        .find(|(name, _)| *name == key)
+        .map(|(_, usage)| *usage)
+        .unwrap_or_else(|| panic!("{key} has no HID usage in HID_USAGES"))
+}
 
 /// Every keyboard with a keymap, beside the keys of that keymap.
 fn razer_keymap_rows() -> impl Iterator<Item = (u16, &'static [KeyLed; 4])> {
@@ -198,6 +339,51 @@ fn led_position(column: u32, row: u32, columns: u32, rows: u32) -> (f32, f32) {
     )
 }
 
+/// A Corsair keyboard with a key grid, fitted to its matrix.
+struct CorsairKeyboard {
+    product_id: u16,
+    protocol: Box<dyn Protocol>,
+    grid: KeyGrid,
+    rows: u32,
+    columns: u32,
+}
+
+impl CorsairKeyboard {
+    fn new(product_id: u16) -> Self {
+        let protocol = protocol(CORSAIR, product_id);
+        let key_matrix = protocol
+            .capabilities()
+            .features
+            .key_matrix
+            .unwrap_or_else(|| panic!("{product_id:#06x} declares no key matrix"));
+        let (rows, columns) = matrix(protocol.as_ref())
+            .unwrap_or_else(|| panic!("{product_id:#06x} has no matrix segment"));
+        let grid = KeyGrid::for_matrix(key_matrix, rows, columns)
+            .unwrap_or_else(|| panic!("{product_id:#06x}: the key grid does not fit"));
+        Self {
+            product_id,
+            protocol,
+            grid,
+            rows,
+            columns,
+        }
+    }
+
+    /// The hardware LEDs a frame lit at `cell`'s position reaches on the
+    /// wire.
+    fn leds_lit_by(&self, cell: &KeyCell) -> Vec<usize> {
+        let (x, y) = self
+            .grid
+            .position(cell)
+            .unwrap_or_else(|| panic!("{:#06x}: {} has no position", self.product_id, cell.name));
+        let frame = frame_lit_at(x, y, self.rows, self.columns);
+        bragi_wire::lit_leds(&self.protocol.encode_frame(&frame))
+            .into_iter()
+            .map(|(led, _)| led)
+            .collect()
+    }
+}
+
 #[test]
 fn declared_razer_keyboards_put_keys_on_the_leds_their_keymaps_name() {
     for (product_id, keys) in razer_keymap_rows() {
@@ -231,32 +417,13 @@ fn declared_razer_keyboards_put_keys_on_the_leds_their_keymaps_name() {
 fn declared_corsair_keyboards_put_keys_on_the_leds_their_keymaps_name() {
     for keymap in CORSAIR_KEYMAPS {
         for &product_id in keymap.product_ids {
-            let protocol = protocol(CORSAIR, product_id);
-            let key_matrix = protocol
-                .capabilities()
-                .features
-                .key_matrix
-                .unwrap_or_else(|| panic!("{product_id:#06x} declares no key matrix"));
-            let (rows, columns) = matrix(protocol.as_ref())
-                .unwrap_or_else(|| panic!("{product_id:#06x} has no matrix segment"));
-            let grid = KeyGrid::for_matrix(key_matrix, rows, columns)
-                .unwrap_or_else(|| panic!("{product_id:#06x}: the key grid does not fit"));
-
+            let keyboard = CorsairKeyboard::new(product_id);
             for (key, led) in keymap.keys {
                 let (_, cell) = key_cell(key).expect("key is in the layout table");
-                let (x, y) = grid
-                    .position(cell)
-                    .unwrap_or_else(|| panic!("{product_id:#06x}: {key} has no position"));
-                let frame = frame_lit_at(x, y, rows, columns);
-                let lit: Vec<usize> = bragi_wire::lit_leds(&protocol.encode_frame(&frame))
-                    .into_iter()
-                    .map(|(lit, _)| lit)
-                    .collect();
                 assert_eq!(
-                    lit,
+                    keyboard.leds_lit_by(cell),
                     [*led],
-                    "{product_id:#06x}: {key} lands at ({x}, {y}), \
-                     its keymap names LED {led}"
+                    "{product_id:#06x}: {key}, its keymap names LED {led}"
                 );
             }
         }
@@ -334,5 +501,27 @@ fn corsair_bragi_keyboards_without_a_key_grid_declare_no_key_matrix() {
             "{}",
             descriptor.name
         );
+    }
+}
+
+/// Every key of the table on its LED: its HID usage, or its entry in
+/// `K70_CORE_RGB_NON_USAGE_LEDS`. Two keys whose LEDs trade places in the
+/// board's key grid fail here even when the sampled keymap skips both.
+#[test]
+fn every_k70_core_rgb_key_lands_on_its_own_led() {
+    for &product_id in K70_CORE_RGB.product_ids {
+        let keyboard = CorsairKeyboard::new(product_id);
+        for key in KEY_CELLS {
+            let led = K70_CORE_RGB_NON_USAGE_LEDS
+                .iter()
+                .find(|(name, _)| *name == key.name)
+                .map_or_else(|| hid_usage(key.name), |(_, led)| *led);
+            assert_eq!(
+                keyboard.leds_lit_by(key),
+                [led],
+                "{product_id:#06x}: {} should light LED {led}",
+                key.name
+            );
+        }
     }
 }
