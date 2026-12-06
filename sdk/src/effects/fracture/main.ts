@@ -133,6 +133,14 @@ export default canvas(
                 }
                 run++
                 lastStrike = time
+                // A contact that lifted and landed again inside one frame
+                // lets go of its earlier crack.
+                for (const entry of cracks) {
+                    if (entry.contact === strike.id) {
+                        entry.contact = null
+                        entry.releasedAt ??= time
+                    }
+                }
                 crack(strike.x, strike.y, 0.55 + strike.pressure * 0.45, strike.id)
                 lastTrail.set(strike.id, { x: strike.x, y: strike.y })
             }
