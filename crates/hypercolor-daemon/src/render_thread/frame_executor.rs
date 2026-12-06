@@ -654,6 +654,7 @@ pub(crate) async fn execute_frame(
         &mut render.sparkleflinger,
         &zone_preview_demand,
         &zone_preview_frames(&render_stage.zone_canvases, &render_stage.class_frames),
+        &render_stage.class_frames,
         &render_stage.active_display_zone_ids,
     );
     let preview_advance_us =

@@ -1038,8 +1038,12 @@ for people, built from class textures with an explicit overlap order:
   real default zone the large unscoped strips cross every input surface and
   come later in the layout. A lone zone's scene canvas is the same picture.
   The picture is kept in a texture of its own, made only on a frame the
-  zone's preview is due for a subscriber that selects it, so a new
-  subscriber's first due frame shows it.
+  zone's preview is due for a subscriber that selects it, and its preview
+  lane is kept between those frames. On the GPU a due frame publishes the
+  newest picture whose readback has landed, staged on that frame or an
+  earlier due one, so a new subscriber's first picture trails its first due
+  frame by the readback's latency, and later ones by up to one preview
+  interval.
 
 Both pictures place a box through `LayerPlacement::window`, on both backends.
 The box is turned in normalized units, as the sampler turns the output, so on a

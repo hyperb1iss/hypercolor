@@ -17,6 +17,7 @@ use hypercolor_driver_api::DeviceBackend;
 use hypercolor_types::config::RenderAccelerationMode;
 use hypercolor_types::device::DeviceId;
 use hypercolor_types::event::{FrameData, SceneChangeReason};
+use hypercolor_types::layer::LayerScope;
 use hypercolor_types::scene::{Scene, UnassignedBehavior};
 use tokio::sync::{Mutex, watch};
 
@@ -26,7 +27,9 @@ use crate::domain::scene::SceneService;
 use crate::domain::spatial::SpatialService;
 use crate::output_power::OutputPowerState;
 use crate::performance::PerformanceTracker;
-use crate::preview_runtime::PreviewRuntime;
+use crate::preview_runtime::{
+    PreviewPixelFormat, PreviewRuntime, PreviewStreamDemand, ZonePreviewSelection,
+};
 use crate::render_thread::failure_log::CapturedLogs;
 use crate::render_thread::frame_executor::execute_frame;
 use crate::render_thread::frame_policy::SkipDecision;
@@ -405,6 +408,126 @@ async fn the_scene_canvas_is_composed_only_for_a_frame_that_reads_it() {
             "the LEDs should be the same bytes with and without a preview"
         );
     }
+}
+
+/// A scoped zone's preview subscribed below the render rate keeps its GPU
+/// preview lane on the frames it is not due, and every due frame after the
+/// first publishes the zone. The zone's picture exists only on due frames,
+/// so a lane kept by the frame's preview list alone was dropped between
+/// them, cancelling the readback in flight and the latched preview.
+#[tokio::test]
+async fn a_scoped_zone_preview_below_the_render_rate_publishes_on_every_due_frame() {
+    let registry = builtin_registry();
+    let solid_id = builtin_effect_id(&registry, "solid_color");
+    let mut keys = point_zone("keys");
+    keys.position = NormalizedPosition::new(0.3, 0.5);
+    let mut case = point_zone("case");
+    case.position = NormalizedPosition::new(0.7, 0.5);
+    let mut desk = solid_zone("Desk", solid_id, [255, 0, 0], vec![keys, case]);
+    let mut overlay = super::gpu_zone_acceptance::color_fill_layer(Rgba::new(0, 255, 0, 255));
+    overlay.scope = Some(LayerScope {
+        outputs: vec!["keys".to_owned()],
+    });
+    desk.layers.push(overlay);
+    let lights = desk.layers[0].id;
+    let desk_id = desk.id;
+    let mut scene = make_scene("Scoped Desk");
+    scene.transition.duration_ms = 0;
+    scene.zones = vec![desk];
+    scene.unassigned_behavior = UnassignedBehavior::Off;
+    let Some(mut pipeline) = SteppedPipeline::start(
+        RenderAccelerationMode::Gpu,
+        vec![scene.clone()],
+        scene.id,
+        BackendManager::new(),
+    )
+    .await
+    else {
+        return;
+    };
+    pipeline
+        .frame_where("the keys and the case lit", |frame| {
+            zone_led(frame, "keys") == Some([0, 255, 0])
+                && zone_led(frame, "case") == Some([255, 0, 0])
+        })
+        .await;
+
+    let mut previews = pipeline
+        .state
+        .preview_runtime
+        .selected_zone_preview_receiver(
+            ZonePreviewSelection::from_zone_ids([desk_id]),
+            PreviewStreamDemand {
+                fps: 15,
+                format: PreviewPixelFormat::Rgba,
+                width: 0,
+                height: 0,
+            },
+        );
+    drop(previews.borrow_and_update());
+    let stage_count = |pipeline: &SteppedPipeline| {
+        pipeline
+            .runtime
+            .render
+            .sparkleflinger
+            .zone_preview_stage_count_for_test()
+            .expect("a GPU compositor counts its zone preview stages")
+    };
+    let mut first_stage = None;
+    let mut due_frames = 0;
+    let mut last_published = None;
+    for frame in 0..48_u8 {
+        // A new picture every frame, so every due frame has one to publish.
+        pipeline.zone_runtime().inject_effect_layer_frame_for_test(
+            lights,
+            ProducerFrame::Canvas(filled_canvas([frame.wrapping_mul(5), 0, 0])),
+        );
+        let staged_before = stage_count(&pipeline);
+        let _ = pipeline.frame().await;
+        let staged = stage_count(&pipeline) > staged_before;
+        let published = previews
+            .borrow_and_update()
+            .iter()
+            .find(|preview| preview.zone_id == desk_id)
+            .map(|preview| preview.frame.frame_number);
+        let fresh = published.is_some() && published != last_published;
+        last_published = published.or(last_published);
+        if first_stage.is_some() {
+            assert_eq!(
+                pipeline
+                    .runtime
+                    .render
+                    .sparkleflinger
+                    .zone_preview_lane_count_for_test(),
+                Some(1),
+                "frame {frame}: the zone's lane should survive a frame its preview is not due"
+            );
+            if staged {
+                due_frames += 1;
+                assert!(
+                    fresh,
+                    "frame {frame}: a due frame should publish the zone's preview"
+                );
+            }
+        } else if staged {
+            first_stage = Some(frame);
+        }
+    }
+    assert!(
+        due_frames >= 4,
+        "a 15 fps preview should be due several times in 48 frames, not {due_frames}"
+    );
+}
+
+/// A full-canvas frame of one color.
+fn filled_canvas(color: [u8; 3]) -> Canvas {
+    let mut canvas = Canvas::new(CANVAS.0, CANVAS.1);
+    for y in 0..CANVAS.1 {
+        for x in 0..CANVAS.0 {
+            canvas.set_pixel(x, y, Rgba::new(color[0], color[1], color[2], 255));
+        }
+    }
+    canvas
 }
 
 /// An effect that keeps failing before the scene ever rendered leaves no

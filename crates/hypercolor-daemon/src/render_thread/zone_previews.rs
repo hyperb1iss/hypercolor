@@ -133,10 +133,16 @@ pub(crate) fn zone_preview_selection(state: &RenderThreadState) -> ZonePreviewSe
 /// Stage a transport-sized preview of every selected GPU zone frame when a
 /// zone preview is due, and release preview resources of zones nobody
 /// watches.
+///
+/// A zone with several scope classes has a picture only on a frame its
+/// preview is due, so its lane is kept by the selection and the zone's
+/// classes instead: a lane dropped between due frames would cancel the
+/// readback in flight and its latched preview.
 pub(crate) fn stage_gpu_zone_previews(
     sparkleflinger: &mut SparkleFlinger,
     demand: &ZonePreviewDemand,
     zone_canvases: &[(ZoneId, ProducerFrame)],
+    class_frames: &ClassFrames,
     display_zone_ids: &[ZoneId],
 ) {
     if !demand.active {
@@ -146,6 +152,7 @@ pub(crate) fn stage_gpu_zone_previews(
     sparkleflinger.retain_zone_previews(|zone_id| {
         gpu_preview_zones(zone_canvases, display_zone_ids, &demand.selection)
             .any(|(id, _)| *id == zone_id)
+            || (demand.selection.includes(&zone_id) && class_frames.classes(zone_id).is_some())
     });
     if !demand.due {
         return;
