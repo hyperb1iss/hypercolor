@@ -16,7 +16,7 @@ use crate::components::silk_select::SilkSelect;
 use crate::components::zone_tabs::ZoneDot;
 use crate::icons::*;
 use crate::toasts;
-use crate::zones::ZonesContext;
+use crate::zones::{StudioZonePatch, ZonesContext};
 
 /// Flip one zone's `enabled` flag through the revision-guarded zone
 /// PATCH. While Studio is open the patch goes through its history, so
@@ -31,7 +31,13 @@ pub fn set_zone_enabled(zones_ctx: ZonesContext, zone_id: String, enabled: bool)
     // A Studio already gone leaves a callback that no longer runs; the
     // patch then writes directly.
     if let Some(patch) = zones_ctx.studio_zone_patch.try_get_value().flatten()
-        && patch.try_run((zone_id.clone(), request.clone())).is_some()
+        && patch
+            .try_run(StudioZonePatch {
+                zone_id: zone_id.clone(),
+                began: None,
+                after: request.clone(),
+            })
+            .is_some()
     {
         return;
     }

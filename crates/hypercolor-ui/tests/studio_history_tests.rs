@@ -13,8 +13,9 @@ use hypercolor_ui::pages::studio::history::{
     held_document, held_scene, light_neighbor, members_landed, members_replay_request,
     prepare_members_replay, refuses_step, rename_is_noop, replaced_layer_id, replay_announcement,
     replay_layer_moves, replayable_scope, resolve_deletion, restore_layer_requests, settles_by_key,
-    zone_patch_before,
+    zone_holds_patch, zone_patch_before,
 };
+use hypercolor_ui::zones::brightness::BrightnessDrag;
 use std::collections::HashSet;
 
 fn snapshot() -> LayoutEditorSnapshot {
@@ -418,6 +419,88 @@ fn a_zone_patch_remembers_only_the_fields_it_changes() {
             index: Some(2),
             ..Default::default()
         }
+    );
+}
+
+#[test]
+fn a_settled_drag_writes_nothing_more_once_the_scene_holds_it() {
+    let mut scene = scene();
+    scene.zones[0].brightness = 0.5;
+    scene.zones[0].enabled = false;
+    let zone = &scene.zones[0];
+    let dimmed = |brightness: f32| PatchZoneRequest {
+        brightness: Some(brightness),
+        ..Default::default()
+    };
+    // The drag's live writes already landed; to the slider's precision
+    // the scene holds it.
+    assert!(zone_holds_patch(zone, &dimmed(0.5)));
+    assert!(zone_holds_patch(zone, &dimmed(0.502)));
+    assert!(!zone_holds_patch(zone, &dimmed(0.51)));
+    assert!(zone_holds_patch(
+        zone,
+        &PatchZoneRequest {
+            enabled: Some(false),
+            brightness: Some(0.5),
+            ..Default::default()
+        }
+    ));
+    assert!(!zone_holds_patch(
+        zone,
+        &PatchZoneRequest {
+            enabled: Some(true),
+            ..Default::default()
+        }
+    ));
+    assert!(!zone_holds_patch(
+        zone,
+        &PatchZoneRequest {
+            index: Some(0),
+            ..Default::default()
+        }
+    ));
+}
+
+#[test]
+fn a_brightness_drag_is_one_history_step_and_undo_returns_to_its_start() {
+    // Forty frames of one drag, then the rest, as the slider hears them.
+    let mut drag = BrightnessDrag::default();
+    let mut journal = StudioJournal::default();
+    for frame in 0_u8..40 {
+        let value = 1.0 - f32::from(frame) * 0.01;
+        drag.input(ZONE_A, 1.0, value);
+        drag.sent(ZONE_A, value);
+        drag.answered(ZONE_A, true);
+    }
+    // Only the resting value reaches history.
+    let step = drag.settle(0.61).expect("the drag moved the zone");
+    let entry = StudioEdit::ZonePatched {
+        zone_id: step.zone_id.clone(),
+        before: PatchZoneRequest {
+            brightness: Some(step.from),
+            ..Default::default()
+        },
+        after: PatchZoneRequest {
+            brightness: Some(step.to),
+            ..Default::default()
+        },
+    };
+    journal.record(entry.clone());
+    assert_eq!(journal.recorded(), 1);
+    assert_eq!(journal.undo_edit(), Some(&entry));
+    match journal.undo_edit() {
+        Some(StudioEdit::ZonePatched { before, .. }) => {
+            assert_eq!(
+                before.brightness,
+                Some(1.0),
+                "undo goes back to where the drag began"
+            );
+        }
+        other => panic!("expected the brightness step, found {other:?}"),
+    }
+    assert_eq!(
+        replay_announcement(&entry, false, &zone_names, &whole_stand).as_deref(),
+        Some("Undid: changed the brightness of Case")
     );
 }
 

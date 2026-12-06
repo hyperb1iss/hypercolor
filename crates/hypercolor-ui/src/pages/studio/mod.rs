@@ -464,10 +464,18 @@ fn StudioWorkspace() -> impl IntoView {
         render_canvas_size,
     );
     provide_context(history);
-    // A zone paused from the sidebar is an undo step here too, the same
-    // one the tab menu's pause records.
-    let studio_zone_patch = Callback::new(move |(zone_id, request)| {
-        history.patch_zone(zone_id, request, "Couldn't update the zone");
+    // A zone turned off or dimmed from the sidebar is an undo step here
+    // too, the same one the tab menu's Power or Brightness records.
+    let studio_zone_patch = Callback::new(move |patch: crate::zones::StudioZonePatch| {
+        let crate::zones::StudioZonePatch {
+            zone_id,
+            began,
+            after,
+        } = patch;
+        match began {
+            Some(before) => history.settle_zone_drag(zone_id, before, after),
+            None => history.patch_zone(zone_id, after, "Couldn't update the zone"),
+        }
     });
     zones_ctx
         .studio_zone_patch

@@ -47,7 +47,17 @@ pub struct ZonesContext {
     pub refresh: Callback<()>,
     /// The zone patch Studio records as an undo step, while Studio is
     /// open. Elsewhere it is `None`, and a zone patch writes directly.
-    pub studio_zone_patch: StoredValue<Option<Callback<(String, api::zones::PatchZoneRequest)>>>,
+    pub studio_zone_patch: StoredValue<Option<Callback<StudioZonePatch>>>,
+}
+
+/// A zone change Studio's history records as one undo step.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StudioZonePatch {
+    pub zone_id: String,
+    /// Where a drag that already wrote as it went began. Without it the
+    /// patch is written now, and undo returns to the scene as it stands.
+    pub began: Option<api::zones::PatchZoneRequest>,
+    pub after: api::zones::PatchZoneRequest,
 }
 
 impl ZonesContext {

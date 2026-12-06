@@ -23,6 +23,7 @@ use super::{
 use crate::components::layer_panel::scope::is_screen_output;
 use crate::components::layout_builder::keyed::{self, Answer};
 use crate::components::layout_builder::writer;
+use crate::zones::brightness::same_brightness;
 use crate::{api, toasts};
 
 /// The move that filled a zone Studio made, as its receipt recorded it:
@@ -241,6 +242,23 @@ pub fn zone_patch_before(
     }
 }
 
+/// Whether `zone` already holds every field `patch` sets, to the
+/// precision a slider shows. A reorder needs the scene's zone order, so a
+/// patch that moves the zone never counts as held.
+#[must_use]
+pub fn zone_holds_patch(zone: &api::ZoneResource, patch: &PatchZoneRequest) -> bool {
+    patch.name.as_ref().is_none_or(|name| *name == zone.name)
+        && patch.enabled.is_none_or(|enabled| enabled == zone.enabled)
+        && patch
+            .brightness
+            .is_none_or(|brightness| same_brightness(brightness, zone.brightness))
+        && patch
+            .color
+            .as_ref()
+            .is_none_or(|color| *color == zone.color)
+        && patch.index.is_none()
+}
+
 /// Whether renaming `zone` to `draft` would change nothing: a blank draft,
 /// or one that matches the name its tab shows. A legacy "Default zone"
 /// shows as "Main", so leaving "Main" as it is renames nothing.
@@ -404,6 +422,38 @@ async fn patch_live_zone(scene_id: SceneId, zone_id: &str, request: &PatchZoneRe
         Written::Answered(Err(error)) => Wrote::Refused(error.to_string()),
         Written::Unknown(fence, key) => Wrote::Unknown(fence, key),
     }
+}
+
+/// Make sure the live scene holds `after` for the zone a drag wrote to.
+/// The drag's own last write can land between the read and this one and
+/// turn it stale, so a stale answer reads the scene once more.
+async fn settle_live_zone(scene_id: SceneId, zone_id: &str, after: &PatchZoneRequest) -> Wrote {
+    for _ in 0..2 {
+        let live = match live_scene(scene_id).await {
+            Ok(live) => live,
+            Err(reason) => return Wrote::Unread(reason),
+        };
+        let Some(zone) = live
+            .zones
+            .iter()
+            .find(|zone| zone.id.to_string() == zone_id)
+        else {
+            return Wrote::Denied("the zone is gone".to_owned());
+        };
+        if zone_holds_patch(zone, after) {
+            return Wrote::Landed;
+        }
+        match update_zone(zone_id, after, &Fence::of(&live)).await {
+            Written::Answered(Ok(api::zones::ZoneOutcome::Applied(_))) => return Wrote::Landed,
+            Written::Answered(Ok(api::zones::ZoneOutcome::Stale { .. })) => {}
+            Written::Answered(Err(error)) if refuses_step(&error) => {
+                return Wrote::Denied(error.to_string());
+            }
+            Written::Answered(Err(error)) => return Wrote::Refused(error.to_string()),
+            Written::Unknown(fence, key) => return Wrote::Unknown(fence, key),
+        }
+    }
+    Wrote::Refused("the scene changed elsewhere".to_owned())
 }
 
 /// The zone `zone_id` names in the live scene `scene_id`: `Err` when the
@@ -830,6 +880,84 @@ impl StudioHistory {
                         },
                     },
                 ),
+            }
+            self.release(generation).await;
+        });
+    }
+
+    /// Record a drag that wrote as it went (a brightness slider) as one
+    /// step from `before`, where it began. Its live writes went out on
+    /// their own, so this reads the scene as it stands and writes `after`
+    /// only when the scene does not hold it yet, fenced at that read.
+    pub fn settle_zone_drag(
+        self,
+        zone_id: String,
+        before: PatchZoneRequest,
+        after: PatchZoneRequest,
+    ) {
+        if before == after {
+            return;
+        }
+        self.when_free(super::Waiting::SettleZoneDrag {
+            zone_id,
+            before,
+            after,
+        });
+    }
+
+    pub(super) fn settle_zone_drag_now(
+        self,
+        zone_id: String,
+        before: PatchZoneRequest,
+        after: PatchZoneRequest,
+    ) {
+        let Some(scene) = self.current_scene() else {
+            return;
+        };
+        let Some(name) = scene
+            .zones
+            .iter()
+            .find(|zone| zone.id.to_string() == zone_id)
+            .map(|zone| zone.name.clone())
+        else {
+            return;
+        };
+        let scene_id = scene.id;
+        let Some(generation) = self.begin() else {
+            return;
+        };
+        spawn_local(async move {
+            let settled = settle_live_zone(scene_id, &zone_id, &after).await;
+            let not_kept = |reason: &str| {
+                toasts::toast_error(&format!("Couldn't keep the change to {name}: {reason}"));
+            };
+            if self.is_current(generation) {
+                match settled {
+                    Wrote::Landed => {
+                        self.journal.update(|journal| {
+                            journal.record(StudioEdit::ZonePatched {
+                                zone_id,
+                                before,
+                                after,
+                            });
+                        });
+                    }
+                    Wrote::Unread(reason) => not_kept(reason),
+                    Wrote::Refused(reason) | Wrote::Denied(reason) => not_kept(&reason),
+                    Wrote::Unknown(fence, key) => self.record_held(
+                        scene_id,
+                        format!("the change to {name}"),
+                        Pending {
+                            fence,
+                            key,
+                            write: HeldWrite::Patch {
+                                zone_id,
+                                before,
+                                after,
+                            },
+                        },
+                    ),
+                }
             }
             self.release(generation).await;
         });
