@@ -1511,6 +1511,16 @@ impl SparkleFlinger {
         }
     }
 
+    /// Full-target compose passes the GPU compositor dispatched since the
+    /// last call.
+    #[cfg(all(test, feature = "wgpu"))]
+    pub(crate) fn take_compose_dispatches_for_test(&self) -> Option<usize> {
+        match &self.backend {
+            SparkleFlingerBackend::Cpu(_) => None,
+            SparkleFlingerBackend::Gpu { gpu, .. } => Some(gpu.take_compose_dispatch_count()),
+        }
+    }
+
     #[cfg(all(test, feature = "wgpu"))]
     pub(crate) fn projected_bind_group_creation_count_for_test(&self) -> Option<usize> {
         match &self.backend {

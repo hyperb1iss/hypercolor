@@ -331,8 +331,17 @@ single-zone path reports a one-zone `SparkleFlingerZones` over its own
 stabilized scene frame for the length of the transition, so LEDs never sample
 the crossfaded composite, whose base is a preview image with overlap baked
 in. The `uses_scene_sampled_zones` check (`frame_sampling.rs:442-445`)
-extends to `SparkleFlingerZones`. Single-zone to single-zone transitions keep
-today's canvas crossfade. The preview's canvas transition base is unchanged.
+extends to `SparkleFlingerZones`. A frame that renders no scene of zones, an
+idle frame or the black frame of a failed render, does the same with the
+black or screen frame it shows, so its LEDs fade there too. Single-zone to
+single-zone transitions keep today's canvas crossfade.
+
+The preview's canvas crossfade starts from the last picture of the outgoing
+scene. A scene kept on the GPU composes that picture only for frames that
+read it (§5.1), so the base is the picture the last such frame composed of
+the same scene, which a watched scene composed at most one preview interval
+before the transition; a scene nothing watched has none, and its crossfade
+starts from the incoming scene's own first frame. LEDs never read it.
 
 ### 4.2 Retained scenes
 
@@ -785,9 +794,26 @@ without it:
   dedicated test, but reconciling a web-viewport layer starts a real Servo
   session, which the render-zone harness cannot host. Those layers render
   through the same effect-layer path the injected-frame tests cover.
-- Demand gating for the scene projection (§3.4, §5.1): a multi-zone scene
-  composes its projection every frame, even when no preview, capture, or
-  blended display consumes it.
+- Demand gating for the scene projection (§3.4, §5.1): done. A scene kept
+  on the GPU composes its projection only on a frame that makes a preview
+  surface from it (a `canvas` subscriber or canvas capture whose frame is
+  due, a `scene_canvas` receiver, a screen passthrough) or that a scene
+  transition crossfades. Any other frame composes none and carries the last
+  picture composed of the same scene, so a transition starts from it. A
+  frame that skips its scene pass under load and has a consumer composes
+  the picture from the class textures the retained pass kept, rather than
+  rendering the scene again. Those textures hold the retained pass's pixels
+  until a pass renders over them in place, which a pass that fails partway
+  does, so after a failed pass a skipped frame composes no picture until a
+  pass is retained again. Nor does it compose the scene canvas when the
+  scene cannot be projected on the GPU (a zone without a cached
+  projection) or the compositor refuses the projection. In either case its
+  consumers take the next picture composed.
+  LEDs and screens never read it, a fade out of a per-zone scene included
+  (§4.1). On the owner's rig of two zones and about 82
+  outputs this was 1.1 to 1.5 ms a frame of passes no surface showed. The
+  CPU reconstruction still composes every frame, since a build without
+  `wgpu` crossfades LEDs out of it (Spec 95 §5.11).
 - Live acceptance on the evidence rig against the branch build: the
   ten-minute hold with all display faces, frame `total_us` p95 against the
   single-zone scene, and the diagnose checks.

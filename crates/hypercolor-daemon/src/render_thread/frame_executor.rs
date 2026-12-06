@@ -581,6 +581,17 @@ pub(crate) async fn execute_frame(
     )
     .await;
     scene_snapshot.effect_demand.screen_capture_active = screen_input_active;
+    // Read once, before the scene pass: the pass composes a zone's picture
+    // only on a frame its preview is due, and staging and collection below
+    // agree with it and with publication's own cadence gate.
+    let zone_preview_demand = ZonePreviewDemand::for_frame(
+        state,
+        &frame_loop.publication_cadence,
+        scene_snapshot.scene_runtime.active_scene_id,
+    );
+    render
+        .render_zone_runtime
+        .request_zone_pictures(zone_preview_demand.pictured());
 
     let render_started_at = Instant::now();
     let render_started_us = micros_between(frame_start, render_started_at);
@@ -639,18 +650,11 @@ pub(crate) async fn execute_frame(
     let sample_dispatch_us = render_stage.sampled_us;
     // Staged behind the LED sampling dispatch so LED work leads the queue.
     let zone_preview_stage_start = Instant::now();
-    let zone_preview_demand = ZonePreviewDemand::for_frame(
-        state,
-        &frame_loop.publication_cadence,
-        scene_snapshot.scene_runtime.active_scene_id,
-    );
-    render
-        .render_zone_runtime
-        .request_zone_pictures(|zone_id| zone_preview_demand.shows(zone_id));
     stage_gpu_zone_previews(
         &mut render.sparkleflinger,
         &zone_preview_demand,
         &zone_preview_frames(&render_stage.zone_canvases, &render_stage.class_frames),
+        &render_stage.class_frames,
         &render_stage.active_display_zone_ids,
     );
     let preview_advance_us =

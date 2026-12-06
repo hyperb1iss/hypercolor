@@ -978,8 +978,8 @@ Per scene on the GPU backend. "Class" means a class beyond the base.
 | Stabilization | One texture copy per changed class per frame | Skipped when the class's composition key matches (Spec 86 §2.1) |
 | Sampling | One compute pass per class in the existing dispatch | Same encoder, submit, and readback |
 | Area tables | One summed-area scan per class texture whose outputs use area sampling | The scan runs per pass today (`gpu_sampling.rs:1308-1320`) |
-| Scene projection | One projection layer per output, every frame, for any scene with more than one sampling source | A one-zone scene with a class leaves the lone-zone path and starts paying this (`scene_assembly.rs:91-94`; Spec 86 §11.3) |
-| Zone preview | One retained RGBA texture at the zone extent, and one composite of the base class and at most one box per output per frame the preview is due | Only for a zone with more than one class, and only while a subscriber selects that zone |
+| Scene projection | One projection layer per output, for any scene with more than one sampling source, on each frame something reads the scene canvas: a due `canvas` frame or capture, a `scene_canvas` receiver, a scene transition | A one-zone scene with a class leaves the lone-zone path and starts paying this, one layer per scoped output over its base class (Spec 86 §11.3) |
+| Zone preview | One retained RGBA texture at the zone extent, and one composite of the base class and one box per scoped output per frame the preview is due | Only for a zone with more than one class that a subscriber selects |
 | Input | One `LayerPlacement` and one scope set per interactive scoped layer | Rebuilt when the layout or the layer changes |
 
 The class count is the number of distinct effective stacks, at most the number
@@ -1022,17 +1022,33 @@ for people, built from class textures with an explicit overlap order:
   frame per zone and adds one layer per output (`projection.rs:205-254`). It
   takes the output's class frame instead. Each box then shows what its LEDs
   show, in the existing order: LED outputs in zone order, then screens
-  (`projection.rs:63-88`). Where boxes overlap, the later one wins, in the
-  picture only. A lone zone with more than one class lays its base class under
-  the boxes (§5.4).
+  (`projection.rs:63-88`). Within each of those runs, a zone with more than
+  one class draws its base-class boxes first and its scoped boxes after
+  them, so none of its unscoped boxes covers one of its own scoped boxes
+  in that run. Zones still draw in zone order, and screens after every LED
+  output: in a canvas of several zones, a later zone's unscoped LED box
+  lands over an earlier zone's scoped one, and an unscoped screen box over
+  any scoped LED box it overlaps. Otherwise, where boxes overlap, the later
+  one wins, in the picture only.
+  A lone zone with more than one class lays its base class under the boxes
+  (§5.4) and then draws no base-class box at all: the base already lies
+  under everything.
 - **Zone preview.** Studio's per-zone preview (Spec 86 §5.2) for a zone with
   more than one class has no single frame that is its picture, so one is
-  composed at the zone's extent: the base class, then every output's box from
-  its own class in the scene canvas's order, LED outputs and then screens, the
-  later box winning. An output of the base class takes its turn like any
-  other, and paints again only where it follows a scoped box it overlaps. The
-  picture is kept in a texture of its own, made only while a subscriber selects
-  that zone, and first shown one frame after the subscription.
+  composed at the zone's extent: the base class everywhere, then the box of
+  every output outside the base class from its own class, LED outputs and
+  then screens, the later box winning among them. An output of the base
+  class draws nothing. Its box drawn over a scoped one would hide the scoped
+  layer from the picture, though the scoped output's LEDs show it, and on a
+  real default zone the large unscoped strips cross every input surface and
+  come later in the layout. A lone zone's scene canvas is the same picture.
+  The picture is kept in a texture of its own, made only on a frame the
+  zone's preview is due for a subscriber that selects it, and its preview
+  lane is kept between those frames. On the GPU a due frame publishes the
+  newest picture whose readback has landed, staged on that frame or an
+  earlier due one, so a new subscriber's first picture trails its first due
+  frame by the readback's latency, and later ones by up to one preview
+  interval.
 
 Both pictures place a box through `LayerPlacement::window`, on both backends.
 The box is turned in normalized units, as the sampler turns the output, so on a
@@ -1230,6 +1246,25 @@ pixel it draws, at more than 800 ms a frame, before any class exists.
 
 The hardware pass of W2, ten minutes on the evidence rig from a stored scene,
 is not in these numbers.
+
+**Pictures.** W2 first drew a base-class box again wherever it followed a
+scoped box it overlapped. On the owner's rig, where large unscoped strips
+cross the input surfaces and come later in the layout, that painted the
+base back over the scoped overlays: about none of two keyboards' overlays
+showed in the zone preview, 2% of a third and 63% of a fourth, while the
+hardware lit them all. It also cost a compose pass per such box. A
+base-class box now draws nothing in a zone preview or a lone zone's scene
+canvas and goes under the scoped boxes of its zone elsewhere, so each
+picture costs one compose pass per scoped box
+(`scoped_overlays_survive_a_soup_of_later_unscoped_boxes`).
+
+Both pictures were also composed on frames nothing read them on: the
+scene projection on every frame, though no UI surface shows the scene
+canvas of a multi-zone scene, at 1.1 to 1.5 ms a frame on the owner's two
+zones and about 82 outputs, and the zone picture on every frame while a
+subscriber selected the zone, at 0.26 ms. Each is now composed only for a
+frame that reads it (Spec 86 §11.3), and the LEDs are the same bytes
+either way (`pictures_are_composed_only_for_the_frames_that_read_them`).
 
 ---
 

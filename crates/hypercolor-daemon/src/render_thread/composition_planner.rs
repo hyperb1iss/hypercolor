@@ -102,6 +102,16 @@ impl CompositionPlanner {
         Some(TransitionHandoff { frame, opaque })
     }
 
+    /// Forget the frame a transition would start from, when the last frame
+    /// was no picture of its scene. A transition then fades from its own
+    /// first frame. A transition in progress keeps its base.
+    pub(crate) fn forget_stable_frame(&mut self) {
+        if self.active_transition.is_none() {
+            self.last_stable_frame = None;
+            self.last_stable_opaque = false;
+        }
+    }
+
     pub(crate) fn observe_composed_frame(
         &mut self,
         scene_runtime: &SceneRuntimeSnapshot,

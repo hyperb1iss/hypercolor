@@ -108,8 +108,23 @@ impl ClassFrames {
     }
 }
 
+/// How a scene pass's scene frame came to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScenePicture {
+    /// The pass composed it.
+    Composed,
+    /// Nothing read the scene canvas, so the pass composed none: the frame
+    /// is the last picture an earlier pass composed of the same scene.
+    Held,
+    /// Nothing read the scene canvas and no earlier pass of the scene
+    /// composed one: the frame is black and pictures nothing.
+    Absent,
+}
+
 pub(crate) struct ZoneResult {
     pub scene_frame: ProducerFrame,
+    /// Whether `scene_frame` is this pass's picture of the scene.
+    pub scene_picture: ScenePicture,
     /// The zone whose own frame is the scene frame: a lone scene zone at the
     /// scene extent. `None` when the scene frame is a picture of several
     /// zones, which no zone's screens or LEDs read as their own.
@@ -506,6 +521,7 @@ pub(crate) struct ZoneEffectError {
 pub(super) struct RetainedRenderZoneFrame {
     pub(super) dependency_key: SceneDependencyKey,
     pub(super) scene_frame: ProducerFrame,
+    pub(super) scene_picture: ScenePicture,
     pub(super) scene_frame_zone: Option<ZoneId>,
     pub(super) display_zone_frames: Vec<(ZoneId, PendingDisplayZoneFrame)>,
     pub(super) active_display_zone_ids: Vec<ZoneId>,

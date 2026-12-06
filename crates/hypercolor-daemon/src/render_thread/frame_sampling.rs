@@ -822,31 +822,45 @@ pub(crate) fn resolve_led_sampling(
         }
     };
     let transition_active = scene_snapshot.scene_runtime.active_transition.is_some();
+    // A transition that starts, one that interrupts another included, has
+    // sampled nothing of its incoming scene yet: a frame whose sample is in
+    // flight must not fade toward the interrupted transition's target.
+    if let Some(key) = scene_snapshot
+        .scene_runtime
+        .active_transition
+        .as_ref()
+        .and_then(scene_transition_key)
+        && sampling.zone_transition_planner.active_transition != Some(key)
+    {
+        sampling
+            .zone_transition_planner
+            .latest_zone_set_sample
+            .clear();
+    }
     // A transition out of a multi-zone scene must not sample the crossfade,
-    // whose base is a composited preview with overlap baked in: a single-zone
-    // incoming scene samples its own frame and blends in LED space instead.
+    // whose base is a composited preview with overlap baked in, composed
+    // only while something looks at it: a single-zone incoming scene, or the
+    // black or screen frame of a frame that renders none, samples its own
+    // frame and blends in LED space instead. A frame whose own frame cannot
+    // be sampled, an imported frame the compositor failed to copy, blends
+    // toward the last incoming colors it did sample, or holds when it has
+    // none.
     #[cfg(feature = "wgpu")]
     let gpu_sample_target = match gpu_sample_target {
         Some(GpuSampleTarget::Output {
             engine,
             prepared_zones,
-            fallback,
+            ..
         }) if transition_active && sampling.zone_transition_planner.last_published_per_zone => {
-            match render_stage
+            let set = render_stage
                 .led_transition_source
                 .as_ref()
                 .and_then(|frame| one_zone_transition_set(&engine, &prepared_zones, frame))
-            {
-                Some(set) => Some(GpuSampleTarget::Zones {
-                    set: Arc::new(set),
-                    fallback: None,
-                }),
-                None => Some(GpuSampleTarget::Output {
-                    engine,
-                    prepared_zones,
-                    fallback,
-                }),
-            }
+                .unwrap_or_else(|| held_transition_set(&engine, &prepared_zones));
+            Some(GpuSampleTarget::Zones {
+                set: Arc::new(set),
+                fallback: None,
+            })
         }
         other => other,
     };
@@ -1298,6 +1312,8 @@ pub(crate) fn resolve_led_sampling(
             zones => zones.map(<[ZoneColors]>::to_vec),
         }
     } else if samples_zone_set {
+        // A set that holds every output sampled nothing new: its colors are
+        // the published blend, and blending toward them would pin the fade.
         zone_set_transition_zones(
             sampling,
             gpu_sample_target.as_ref(),
@@ -1305,7 +1321,8 @@ pub(crate) fn resolve_led_sampling(
                 && !matches!(
                     render_stage.led_sampling_strategy,
                     LedSamplingStrategy::ReusePublished(_)
-                ),
+                )
+                && !held_set_target(gpu_sample_target.as_ref()),
         )
     } else {
         None
@@ -1505,6 +1522,39 @@ fn with_unassigned_fallback(
             })
         }
         other => other,
+    }
+}
+
+/// Whether `target` holds every output at its published colors, sampling
+/// nothing.
+#[cfg(feature = "wgpu")]
+fn held_set_target(target: Option<&GpuSampleTarget>) -> bool {
+    matches!(
+        target,
+        Some(GpuSampleTarget::Zones { set, .. })
+            if set.zones.iter().all(|zone| matches!(zone.source, ZoneSampleSource::Held))
+    )
+}
+
+#[cfg(not(feature = "wgpu"))]
+fn held_set_target(_target: Option<&GpuSampleTarget>) -> bool {
+    false
+}
+
+/// A single-zone scene's outputs held at their published colors, for a
+/// transition frame whose own frame cannot be sampled.
+#[cfg(feature = "wgpu")]
+fn held_transition_set(
+    engine: &SpatialEngine,
+    prepared_zones: &Arc<[PreparedZonePlan]>,
+) -> ZoneSamplingSet {
+    ZoneSamplingSet {
+        layout: engine.layout(),
+        zones: vec![ZoneSampling {
+            prepared_zones: Arc::clone(prepared_zones),
+            source: ZoneSampleSource::Held,
+        }],
+        gpu_textures: Vec::new(),
     }
 }
 

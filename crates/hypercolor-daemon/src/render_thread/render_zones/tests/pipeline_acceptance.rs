@@ -17,6 +17,7 @@ use hypercolor_driver_api::DeviceBackend;
 use hypercolor_types::config::RenderAccelerationMode;
 use hypercolor_types::device::DeviceId;
 use hypercolor_types::event::{FrameData, SceneChangeReason};
+use hypercolor_types::layer::LayerScope;
 use hypercolor_types::scene::{Scene, UnassignedBehavior};
 use tokio::sync::{Mutex, watch};
 
@@ -26,7 +27,9 @@ use crate::domain::scene::SceneService;
 use crate::domain::spatial::SpatialService;
 use crate::output_power::OutputPowerState;
 use crate::performance::PerformanceTracker;
-use crate::preview_runtime::PreviewRuntime;
+use crate::preview_runtime::{
+    PreviewPixelFormat, PreviewRuntime, PreviewStreamDemand, ZonePreviewSelection,
+};
 use crate::render_thread::failure_log::CapturedLogs;
 use crate::render_thread::frame_executor::execute_frame;
 use crate::render_thread::frame_policy::SkipDecision;
@@ -149,18 +152,33 @@ impl SteppedPipeline {
 
     /// Render one frame and return the frame it published.
     async fn frame(&mut self) -> FrameData {
-        let _ = self.state.render_loop.write().await.tick();
         // Every stepped frame renders: a budget-driven reuse decision would
         // skip the scene pass a case injected into.
+        self.frame_with(SkipDecision::None).await
+    }
+
+    /// Run one frame under `skip_decision` and return the frame it
+    /// published.
+    async fn frame_with(&mut self, skip_decision: SkipDecision) -> FrameData {
+        let _ = self.state.render_loop.write().await.tick();
         let _ = execute_frame(
             &self.state,
             &mut self.runtime,
             Instant::now(),
-            SkipDecision::None,
+            skip_decision,
         )
         .await;
         tokio::time::sleep(FRAME_PACING).await;
         self.state.event_bus.frame_lane().borrow().clone()
+    }
+
+    /// Compose passes the main compositor dispatched since the last call.
+    fn take_compose_dispatches(&mut self) -> usize {
+        self.runtime
+            .render
+            .sparkleflinger
+            .take_compose_dispatches_for_test()
+            .expect("a GPU pipeline counts its compose passes")
     }
 
     /// The color at the center of the frame the main compositor last
@@ -228,6 +246,8 @@ async fn gpu_multi_zone_render_failures_resume_from_retained_colors() {
     else {
         return;
     };
+    // The projection composes only for a frame something reads it on.
+    let _scene_canvas = pipeline.state.preview_runtime.scene_canvas_receiver();
     let lit = |frame: &FrameData| {
         zone_leds(frame, "zone_red") == Some(vec![[255, 0, 0]])
             && zone_leds(frame, "zone_blue") == Some(vec![[0, 0, 255]])
@@ -269,6 +289,578 @@ async fn gpu_multi_zone_render_failures_resume_from_retained_colors() {
             );
         }
     }
+}
+
+/// The scene canvas of a multi-zone scene is composed only for a frame
+/// something reads it on (Spec 86 §5.1). With nothing subscribed the frame
+/// dispatches no projection pass, and the LEDs are the same bytes whether a
+/// preview watches or not. A `canvas` subscriber that arrives on a frame
+/// that would reuse the last scene pass gets the scene's own picture as its
+/// first frame, never black, because a retained frame that made no picture
+/// is rendered again instead.
+#[tokio::test]
+async fn the_scene_canvas_is_composed_only_for_a_frame_that_reads_it() {
+    let registry = builtin_registry();
+    let solid_id = builtin_effect_id(&registry, "solid_color");
+    let mut scene = make_scene("Overlapping Zones");
+    scene.transition.duration_ms = 0;
+    scene.zones = overlapping_zones(solid_id, [255, 0, 0], [0, 0, 255]);
+    scene.unassigned_behavior = UnassignedBehavior::Off;
+    let Some(mut pipeline) = SteppedPipeline::start(
+        RenderAccelerationMode::Gpu,
+        vec![scene.clone()],
+        scene.id,
+        BackendManager::new(),
+    )
+    .await
+    else {
+        return;
+    };
+    let lit = |frame: &FrameData| {
+        zone_leds(frame, "zone_red") == Some(vec![[255, 0, 0]])
+            && zone_leds(frame, "zone_blue") == Some(vec![[0, 0, 255]])
+    };
+    pipeline.frame_where("both zones lit", lit).await;
+    for _ in 0..3 {
+        let _ = pipeline.frame().await;
+    }
+
+    // Nothing reads the scene canvas: no projection pass, and the zones'
+    // unchanged frames cost none either.
+    let _ = pipeline.take_compose_dispatches();
+    let mut unwatched = Vec::new();
+    for _ in 0..4 {
+        let frame = pipeline.frame().await;
+        assert_eq!(
+            pipeline.take_compose_dispatches(),
+            0,
+            "an unwatched scene canvas should cost no compose pass"
+        );
+        unwatched.push(frame.zones);
+    }
+
+    // A preview arrives on a frame that would reuse the last scene pass.
+    let mut canvas = pipeline.state.preview_runtime.canvas_receiver();
+    drop(canvas.borrow_and_update());
+    let mut watched = vec![pipeline.frame_with(SkipDecision::ReuseCanvas).await.zones];
+    for _ in 0..MAX_WAIT_FRAMES {
+        if canvas
+            .has_changed()
+            .expect("the canvas lane should stay open")
+        {
+            break;
+        }
+        watched.push(pipeline.frame().await.zones);
+    }
+    let first = canvas.borrow_and_update().clone();
+    assert_eq!((first.width, first.height), CANVAS, "the canvas frame size");
+    // Where both zones' outputs overlap the scene canvas shows the later
+    // zone, and nothing is drawn where no output sits.
+    let pixel = |x: u32, y: u32| {
+        let index = usize::try_from((y * CANVAS.0 + x) * 4).expect("pixel index fits usize");
+        [
+            first.rgba_bytes()[index],
+            first.rgba_bytes()[index + 1],
+            first.rgba_bytes()[index + 2],
+        ]
+    };
+    assert_eq!(
+        pixel(CANVAS.0 / 2, CANVAS.1 / 2),
+        [0, 0, 255],
+        "the first canvas frame should be the scene's picture"
+    );
+    assert_eq!(pixel(2, 2), [0, 0, 0], "no output sits in the corner");
+
+    // At the canvas preview's own cadence, a frame projects the scene only
+    // when its preview is due: one pass per output over the one-texel black
+    // ground the scene starts from, stretched to the canvas.
+    let mut due_frames = 0;
+    for _ in 0..12 {
+        let _ = pipeline.take_compose_dispatches();
+        watched.push(pipeline.frame().await.zones);
+        let passes = pipeline.take_compose_dispatches();
+        assert!(
+            passes == 0 || passes == 3,
+            "a frame projects both outputs over the ground or nothing, not {passes}"
+        );
+        due_frames += usize::from(passes == 3);
+    }
+    assert!(
+        (1..12).contains(&due_frames),
+        "a 15 fps preview is due on some frames of a 60 fps loop, not {due_frames} of 12"
+    );
+    drop(canvas);
+
+    // A scene canvas receiver reads every frame.
+    let _scene_canvas = pipeline.state.preview_runtime.scene_canvas_receiver();
+    for _ in 0..4 {
+        let _ = pipeline.take_compose_dispatches();
+        watched.push(pipeline.frame().await.zones);
+        assert_eq!(
+            pipeline.take_compose_dispatches(),
+            3,
+            "a scene canvas read every frame projects both outputs every frame"
+        );
+    }
+    for zones in unwatched.iter().chain(&watched) {
+        assert_eq!(
+            zones, &unwatched[0],
+            "the LEDs should be the same bytes with and without a preview"
+        );
+    }
+}
+
+/// A scoped zone's preview subscribed below the render rate keeps its GPU
+/// preview lane on the frames it is not due, and every due frame after the
+/// first publishes the zone. The zone's picture exists only on due frames,
+/// so a lane kept by the frame's preview list alone was dropped between
+/// them, cancelling the readback in flight and the latched preview.
+#[tokio::test]
+async fn a_scoped_zone_preview_below_the_render_rate_publishes_on_every_due_frame() {
+    let registry = builtin_registry();
+    let solid_id = builtin_effect_id(&registry, "solid_color");
+    let mut keys = point_zone("keys");
+    keys.position = NormalizedPosition::new(0.3, 0.5);
+    let mut case = point_zone("case");
+    case.position = NormalizedPosition::new(0.7, 0.5);
+    let mut desk = solid_zone("Desk", solid_id, [255, 0, 0], vec![keys, case]);
+    let mut overlay = super::gpu_zone_acceptance::color_fill_layer(Rgba::new(0, 255, 0, 255));
+    overlay.scope = Some(LayerScope {
+        outputs: vec!["keys".to_owned()],
+    });
+    desk.layers.push(overlay);
+    let lights = desk.layers[0].id;
+    let desk_id = desk.id;
+    let mut scene = make_scene("Scoped Desk");
+    scene.transition.duration_ms = 0;
+    scene.zones = vec![desk];
+    scene.unassigned_behavior = UnassignedBehavior::Off;
+    let Some(mut pipeline) = SteppedPipeline::start(
+        RenderAccelerationMode::Gpu,
+        vec![scene.clone()],
+        scene.id,
+        BackendManager::new(),
+    )
+    .await
+    else {
+        return;
+    };
+    pipeline
+        .frame_where("the keys and the case lit", |frame| {
+            zone_led(frame, "keys") == Some([0, 255, 0])
+                && zone_led(frame, "case") == Some([255, 0, 0])
+        })
+        .await;
+
+    let mut previews = pipeline
+        .state
+        .preview_runtime
+        .selected_zone_preview_receiver(
+            ZonePreviewSelection::from_zone_ids([desk_id]),
+            PreviewStreamDemand {
+                fps: 15,
+                format: PreviewPixelFormat::Rgba,
+                width: 0,
+                height: 0,
+            },
+        );
+    drop(previews.borrow_and_update());
+    let stage_count = |pipeline: &SteppedPipeline| {
+        pipeline
+            .runtime
+            .render
+            .sparkleflinger
+            .zone_preview_stage_count_for_test()
+            .expect("a GPU compositor counts its zone preview stages")
+    };
+    let mut first_stage = None;
+    let mut due_frames = 0;
+    let mut last_published = None;
+    for frame in 0..48_u8 {
+        // A new picture every frame, so every due frame has one to publish.
+        pipeline.zone_runtime().inject_effect_layer_frame_for_test(
+            lights,
+            ProducerFrame::Canvas(filled_canvas([frame.wrapping_mul(5), 0, 0])),
+        );
+        let staged_before = stage_count(&pipeline);
+        let _ = pipeline.frame().await;
+        let staged = stage_count(&pipeline) > staged_before;
+        let published = previews
+            .borrow_and_update()
+            .iter()
+            .find(|preview| preview.zone_id == desk_id)
+            .map(|preview| preview.frame.frame_number);
+        let fresh = published.is_some() && published != last_published;
+        last_published = published.or(last_published);
+        if first_stage.is_some() {
+            assert_eq!(
+                pipeline
+                    .runtime
+                    .render
+                    .sparkleflinger
+                    .zone_preview_lane_count_for_test(),
+                Some(1),
+                "frame {frame}: the zone's lane should survive a frame its preview is not due"
+            );
+            if staged {
+                due_frames += 1;
+                assert!(
+                    fresh,
+                    "frame {frame}: a due frame should publish the zone's preview"
+                );
+            }
+        } else if staged {
+            first_stage = Some(frame);
+        }
+    }
+    assert!(
+        due_frames >= 4,
+        "a 15 fps preview should be due several times in 48 frames, not {due_frames}"
+    );
+}
+
+/// A transition out of a multi-zone scene into one whose render fails with
+/// no retained frame fades the LEDs to the black frame it publishes: the
+/// colors fall monotonically from the outgoing scene's, pass through the
+/// middle, and reach black without a step at the end.
+#[tokio::test]
+async fn leds_fade_to_the_black_frame_of_a_failed_render() {
+    let registry = builtin_registry();
+    let solid_id = builtin_effect_id(&registry, "solid_color");
+    let mut lit_scene = make_scene("Lit");
+    lit_scene.transition.duration_ms = 0;
+    lit_scene.zones = overlapping_zones(solid_id, [255, 0, 0], [0, 0, 255]);
+    lit_scene.unassigned_behavior = UnassignedBehavior::Off;
+    let mut failing = make_scene("Failing");
+    // Long enough that one late frame on a slow runner is a small part of
+    // the fade: the step check below needs a frame over a second long to
+    // trip on a fade that is otherwise smooth.
+    failing.transition.duration_ms = 3000;
+    failing.zones = overlapping_zones(solid_id, [0, 255, 0], [255, 255, 0]);
+    failing.unassigned_behavior = UnassignedBehavior::Off;
+    let failing_zone = failing.zones[0].clone();
+    let Some(mut pipeline) = SteppedPipeline::start(
+        RenderAccelerationMode::Gpu,
+        vec![lit_scene.clone(), failing.clone()],
+        lit_scene.id,
+        BackendManager::new(),
+    )
+    .await
+    else {
+        return;
+    };
+    // The layout the black frame's LEDs are sampled through holds both
+    // outputs, as a rig's spatial layout does.
+    let rig_layout = zone_layout(vec![point_zone("zone_red"), point_zone("zone_blue")]);
+    pipeline
+        .state
+        .spatial_engine
+        .replace(SpatialEngine::new(rig_layout.clone()));
+    pipeline
+        .runtime
+        .scene
+        .render_state
+        .replace_spatial_engine(SpatialEngine::new(rig_layout));
+    pipeline
+        .frame_where("both zones lit", |frame| {
+            zone_led(frame, "zone_red") == Some([255, 0, 0])
+                && zone_led(frame, "zone_blue") == Some([0, 0, 255])
+        })
+        .await;
+
+    pipeline
+        .zone_runtime()
+        .fail_scene_renders_with_effect_error_for_test(Some(ZoneEffectError {
+            effect_id: solid_id.to_string(),
+            effect_name: "Solid Color".into(),
+            zone_id: failing_zone.id,
+            zone_name: failing_zone.name.clone(),
+            error: "renderer lost its device".into(),
+        }));
+    pipeline.activate(failing.id).await;
+    // Both series open on the lit color the zones held before the fade, so
+    // the step check below covers the first faded frame however late a slow
+    // runner delivers it.
+    let mut reds = vec![255];
+    let mut blues = vec![255];
+    for _ in 0..600 {
+        let frame = pipeline.frame().await;
+        reds.push(zone_led(&frame, "zone_red").map_or(0, |color| color[0]));
+        blues.push(zone_led(&frame, "zone_blue").map_or(0, |color| color[2]));
+        if reds.len() > 8 && reds.iter().rev().take(8).all(|red| *red == 0) {
+            break;
+        }
+    }
+    for (name, fade) in [("zone_red", &reds), ("zone_blue", &blues)] {
+        assert!(
+            fade.windows(2).all(|pair| pair[1] <= pair[0]),
+            "{name} should fade monotonically: {fade:?}"
+        );
+        assert_eq!(fade.last(), Some(&0), "{name} should end black: {fade:?}");
+        assert!(
+            fade.iter()
+                .filter(|value| (32..=223).contains(*value))
+                .count()
+                >= 2,
+            "{name} should pass through the middle of the fade: {fade:?}"
+        );
+        let largest_step = fade
+            .windows(2)
+            .map(|pair| pair[0] - pair[1])
+            .max()
+            .unwrap_or(0);
+        assert!(
+            largest_step <= 96,
+            "{name} should fade without a step, not one of {largest_step}: {fade:?}"
+        );
+    }
+}
+
+/// A frame that skips its scene pass under load reuses the last pass's
+/// LEDs whether or not a preview watches it. A preview that needs a picture
+/// the reused pass never composed gets one composed from that pass's class
+/// textures, not a fresh render of the scene, so the LEDs stay the reused
+/// ones.
+#[tokio::test]
+async fn a_skipped_pass_keeps_its_leds_with_a_preview_and_shows_the_retained_scene() {
+    let registry = builtin_registry();
+    let solid_id = builtin_effect_id(&registry, "solid_color");
+    let mut scene = make_scene("Overlapping Zones");
+    scene.transition.duration_ms = 0;
+    scene.zones = overlapping_zones(solid_id, [255, 0, 0], [0, 0, 255]);
+    scene.unassigned_behavior = UnassignedBehavior::Off;
+    let blue_lights = scene.zones[1].layers[0].id;
+    let Some(mut pipeline) = SteppedPipeline::start(
+        RenderAccelerationMode::Gpu,
+        vec![scene.clone()],
+        scene.id,
+        BackendManager::new(),
+    )
+    .await
+    else {
+        return;
+    };
+    let lit = |frame: &FrameData| {
+        zone_led(frame, "zone_red") == Some([255, 0, 0])
+            && zone_led(frame, "zone_blue") == Some([0, 0, 255])
+    };
+    pipeline.frame_where("both zones lit", lit).await;
+
+    // A shade the blue zone's effect never draws on its own.
+    let shade = [20, 200, 90];
+    let mut reused_leds = Vec::new();
+    for watched in [false, true] {
+        // Render the shade until the LEDs show it: a GPU sample can land a
+        // frame late, and a skipped pass keeps the published colors.
+        let mut shown = false;
+        for _ in 0..MAX_WAIT_FRAMES {
+            pipeline.zone_runtime().inject_effect_layer_frame_for_test(
+                blue_lights,
+                ProducerFrame::Canvas(filled_canvas(shade)),
+            );
+            if zone_led(&pipeline.frame().await, "zone_blue") == Some(shade) {
+                shown = true;
+                break;
+            }
+        }
+        assert!(shown, "watched {watched}: the shade should reach the LEDs");
+        pipeline.zone_runtime().inject_effect_layer_frame_for_test(
+            blue_lights,
+            ProducerFrame::Canvas(filled_canvas(shade)),
+        );
+        let _ = pipeline.frame().await;
+        // Nothing reads the scene canvas on the pass that rendered the
+        // shade, so the retained pass holds no picture of it.
+        let scene_canvas = watched.then(|| pipeline.state.preview_runtime.scene_canvas_receiver());
+        let mut reused = Vec::new();
+        for _ in 0..4 {
+            reused.push(pipeline.frame_with(SkipDecision::ReuseCanvas).await.zones);
+        }
+        assert_eq!(
+            reused.last().and_then(|zones| zones
+                .iter()
+                .find(|zone| zone.zone_id == "zone_blue")
+                .and_then(|zone| zone.colors.first().copied())),
+            Some(shade),
+            "watched {watched}: skipped passes should keep the shade the last pass rendered"
+        );
+        if watched {
+            assert_eq!(
+                pipeline.scene_output_center(),
+                shade,
+                "a skipped pass's preview should show the retained scene"
+            );
+        }
+        reused_leds.push(reused.pop());
+        drop(scene_canvas);
+        pipeline.frame_where("both zones lit again", lit).await;
+    }
+    assert_eq!(
+        reused_leds[0], reused_leds[1],
+        "skipped passes should publish the same LEDs with and without a preview"
+    );
+}
+
+/// A live edit of the incoming scene mid-fade reconciles its zones, which
+/// drops every zone's held frame, and while the edited layers load the
+/// zone set samples nothing and holds every output at its published
+/// colors. The fade keeps going toward the incoming colors it already
+/// sampled instead of blending toward those held colors, which would pull
+/// the LEDs back toward the outgoing scene.
+#[tokio::test]
+async fn a_fade_keeps_going_while_an_edited_incoming_scene_loads() {
+    let registry = builtin_registry();
+    let solid_id = builtin_effect_id(&registry, "solid_color");
+    let mut outgoing = make_scene("Outgoing");
+    outgoing.transition.duration_ms = 0;
+    outgoing.zones = overlapping_zones(solid_id, [255, 0, 0], [0, 0, 255]);
+    outgoing.unassigned_behavior = UnassignedBehavior::Off;
+    let mut incoming = make_scene("Incoming");
+    incoming.transition.duration_ms = 1500;
+    incoming.zones = overlapping_zones(solid_id, [0, 255, 0], [255, 255, 0]);
+    incoming.unassigned_behavior = UnassignedBehavior::Off;
+    let Some(mut pipeline) = SteppedPipeline::start(
+        RenderAccelerationMode::Gpu,
+        vec![outgoing.clone(), incoming.clone()],
+        outgoing.id,
+        BackendManager::new(),
+    )
+    .await
+    else {
+        return;
+    };
+    pipeline
+        .frame_where("the outgoing scene lit", |frame| {
+            zone_led(frame, "zone_red") == Some([255, 0, 0])
+        })
+        .await;
+
+    pipeline.activate(incoming.id).await;
+    let mut fade = Vec::new();
+    for _ in 0..6 {
+        fade.push(zone_led(&pipeline.frame().await, "zone_red"));
+    }
+    // The same scene with new layers, which load for a few frames.
+    let mut edited = incoming.clone();
+    for zone in &mut edited.zones {
+        for layer in &mut zone.layers {
+            layer.id = SceneLayerId::new();
+            pipeline
+                .zone_runtime()
+                .pend_effect_layer_renders_for_test(layer.id, 10);
+        }
+    }
+    pipeline.update_scene(edited).await;
+    for _ in 0..90 {
+        let led = zone_led(&pipeline.frame().await, "zone_red");
+        fade.push(led);
+        if fade.len() > 12
+            && fade
+                .iter()
+                .rev()
+                .take(6)
+                .all(|led| *led == Some([0, 255, 0]))
+        {
+            break;
+        }
+    }
+    let fade = fade
+        .into_iter()
+        .map(|led| led.expect("zone_red should stay lit through the fade"))
+        .collect::<Vec<_>>();
+    assert!(
+        fade.windows(2)
+            .all(|pair| pair[1][0] <= pair[0][0] && pair[1][1] >= pair[0][1]),
+        "zone_red should fade from red to green without turning back: {fade:?}"
+    );
+    assert_eq!(fade.last(), Some(&[0, 255, 0]), "{fade:?}");
+}
+
+/// A transition that interrupts another fades toward its own scene from
+/// its first frame. A frame whose LED sample is still in flight blends
+/// toward the incoming colors sampled last, and those belong to the
+/// interrupted transition until the new one samples its own.
+#[tokio::test]
+async fn an_interrupting_fade_never_heads_for_the_scene_it_interrupted() {
+    let registry = builtin_registry();
+    let solid_id = builtin_effect_id(&registry, "solid_color");
+    let scene = |name: &str, red: [u8; 3], blue: [u8; 3]| {
+        let mut scene = make_scene(name);
+        scene.transition.duration_ms = 2000;
+        scene.zones = overlapping_zones(solid_id, red, blue);
+        scene.unassigned_behavior = UnassignedBehavior::Off;
+        scene
+    };
+    let mut first = scene("First", [255, 0, 0], [0, 0, 255]);
+    first.transition.duration_ms = 0;
+    let interrupted = scene("Interrupted", [0, 255, 0], [255, 255, 0]);
+    let interrupting = scene("Interrupting", [0, 0, 255], [255, 0, 255]);
+    let Some(mut pipeline) = SteppedPipeline::start(
+        RenderAccelerationMode::Gpu,
+        vec![first.clone(), interrupted.clone(), interrupting.clone()],
+        first.id,
+        BackendManager::new(),
+    )
+    .await
+    else {
+        return;
+    };
+    pipeline
+        .frame_where("the first scene lit", |frame| {
+            zone_led(frame, "zone_red") == Some([255, 0, 0])
+        })
+        .await;
+
+    // Partway from red toward the interrupted scene's green.
+    // Stepped until the fade is well under way, however many frames a
+    // runner takes to get there, and no further.
+    pipeline.activate(interrupted.id).await;
+    let mut start = [0, 0, 0];
+    for _ in 0..600 {
+        start = zone_led(&pipeline.frame().await, "zone_red").unwrap_or_default();
+        if start[1] >= 48 {
+            break;
+        }
+    }
+    // The blend runs in Oklab, so a color between red and green can carry a
+    // rounding trace of blue; the held check below compares against it.
+    assert!(
+        (1..255).contains(&start[1]) && start[2] <= 4,
+        "the first fade should be partway: {start:?}"
+    );
+
+    // The next scene interrupts while every LED sample is in flight.
+    let withheld = WithheldReadbackPolls::hold(3);
+    pipeline.activate(interrupting.id).await;
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        held.push(zone_led(&pipeline.frame().await, "zone_red"));
+    }
+    drop(withheld);
+    // Each frame holds the colors the interrupted fade left, or has set
+    // off toward the interrupting scene's blue. A blend toward the
+    // interrupted scene's green leaves blue at nothing.
+    assert!(
+        held.iter()
+            .all(|led| led.is_some_and(|led| led == start || led[2] > start[2])),
+        "zone_red should not head for the interrupted scene from {start:?}: {held:?}"
+    );
+    pipeline
+        .frame_where("the interrupting scene lit", |frame| {
+            zone_led(frame, "zone_red") == Some([0, 0, 255])
+        })
+        .await;
+}
+
+/// A full-canvas frame of one color.
+fn filled_canvas(color: [u8; 3]) -> Canvas {
+    let mut canvas = Canvas::new(CANVAS.0, CANVAS.1);
+    for y in 0..CANVAS.1 {
+        for x in 0..CANVAS.0 {
+            canvas.set_pixel(x, y, Rgba::new(color[0], color[1], color[2], 255));
+        }
+    }
+    canvas
 }
 
 /// An effect that keeps failing before the scene ever rendered leaves no
@@ -612,6 +1204,8 @@ async fn failed_scene_switch_never_resumes_the_previous_scene() {
     else {
         return;
     };
+    // The scene canvas is composed only for a frame something reads it on.
+    let _scene_canvas = pipeline.state.preview_runtime.scene_canvas_receiver();
     pipeline
         .frame_where("the first scene lit", |frame| {
             zone_led(frame, "zone_red") == Some([255, 0, 0])

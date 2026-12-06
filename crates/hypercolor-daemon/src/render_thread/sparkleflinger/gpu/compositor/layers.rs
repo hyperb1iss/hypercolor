@@ -297,6 +297,10 @@ fn dispatch_compose_pass(
     width: u32,
     height: u32,
 ) {
+    #[cfg(test)]
+    pipeline
+        .compose_dispatch_count
+        .set(pipeline.compose_dispatch_count.get().saturating_add(1));
     pipeline.timings.compute(
         encoder,
         crate::render_thread::sparkleflinger::gpu::timing::GpuStage::Compose,

@@ -23,8 +23,8 @@ use super::frame_sampling::LedSamplingStrategy;
 use super::pipeline_runtime::{ComposeRuntime, FrameInputs};
 use super::producer_queue::{ProducerFrame, ProducerFrameState, ProducerQueue};
 use super::render_zones::{
-    ClassFrames, DisplayZoneCanvasFrame, PendingDisplayZoneFrame, ZoneContentRevision,
-    ZoneEffectError, ZoneResult,
+    ClassFrames, DisplayZoneCanvasFrame, PendingDisplayZoneFrame, ScenePicture,
+    ZoneContentRevision, ZoneEffectError, ZoneResult,
 };
 use super::scene_dependency::SceneDependencyKey;
 use super::scene_snapshot::FrameSceneSnapshot;
@@ -244,6 +244,10 @@ impl ComposeContext<'_> {
             .scene_snapshot
             .scene_runtime
             .dependency_key(registry.generation());
+        let scene_picture_wanted = self.scene_picture_wanted();
+        self.compose
+            .render_zone_runtime
+            .request_scene_picture(scene_picture_wanted);
         let (render_zone_result, effect_retained) = self.compose.reuse_or_render_scene(
             self.scene_snapshot,
             live_dependency_key,
@@ -311,6 +315,7 @@ impl ComposeContext<'_> {
         let producer_done_at = Instant::now();
         let producer_done_us = micros_between(stage_start, producer_done_at);
         let composition_start = producer_done_at;
+        let (led_sampling_strategy, led_transition_source) = self.frame_led_sampling(&source_frame);
         let compiled_plan = self.compose.composition_planner.compile_primary_frame(
             self.state.canvas_dims.width(),
             self.state.canvas_dims.height(),
@@ -348,10 +353,8 @@ impl ComposeContext<'_> {
             class_frames: ClassFrames::default(),
             scope_class_count: 0,
             active_display_zone_ids: display_lanes.active_lane_ids,
-            led_sampling_strategy: LedSamplingStrategy::SparkleFlinger(
-                self.scene_snapshot.spatial_engine.clone(),
-            ),
-            led_transition_source: None,
+            led_sampling_strategy,
+            led_transition_source,
             producer_render_us: 0,
             producer_scene_compose_us: 0,
             sampled_us: 0,
@@ -413,7 +416,18 @@ impl ComposeContext<'_> {
                     true,
                     self.interrupted_transition_base.take(),
                 );
-                let preview_request = self.preview_surface_request();
+                if render_zone_result.scene_picture == ScenePicture::Absent {
+                    // No picture of this scene exists, so a transition that
+                    // starts next fades from its own first frame, not black.
+                    self.compose.composition_planner.forget_stable_frame();
+                }
+                // Only a picture composed for this frame reaches a preview:
+                // a consumer that arrived after the pass was asked for one
+                // gets its first frame from the next pass, never an older
+                // picture.
+                let preview_request = (render_zone_result.scene_picture == ScenePicture::Composed)
+                    .then(|| self.preview_surface_request())
+                    .flatten();
                 let preview_surface_pressure = self.preview_surface_pressure();
                 let scene_canvas_forced_surface = self.scene_canvas_forced_surface();
                 let requires_full_composition = render_zone_requires_full_composition(
@@ -531,6 +545,8 @@ impl ComposeContext<'_> {
                         [0, 0, 0],
                     ));
                 let composition_start = Instant::now();
+                let (led_sampling_strategy, led_transition_source) =
+                    self.frame_led_sampling(&source_frame);
                 let compiled_plan = self.compose.composition_planner.compile_primary_frame(
                     self.state.canvas_dims.width(),
                     self.state.canvas_dims.height(),
@@ -565,10 +581,8 @@ impl ComposeContext<'_> {
                     class_frames: ClassFrames::default(),
                     scope_class_count: 0,
                     active_display_zone_ids: display_lanes.active_lane_ids,
-                    led_sampling_strategy: LedSamplingStrategy::SparkleFlinger(
-                        self.scene_snapshot.spatial_engine.clone(),
-                    ),
-                    led_transition_source: None,
+                    led_sampling_strategy,
+                    led_transition_source,
                     producer_render_us: 0,
                     producer_scene_compose_us: 0,
                     sampled_us: 0,
@@ -664,6 +678,44 @@ impl ComposeContext<'_> {
                 demand: self.state.preview_runtime.screen_canvas_demand(),
             },
         })
+    }
+
+    /// How the LEDs of a frame that renders no scene of zones sample `frame`,
+    /// the black or screen frame it shows: from the compositor output, and,
+    /// in a transition out of a scene sampled per zone, from `frame` itself,
+    /// so they fade toward it in LED space as a single-zone scene's do. The
+    /// crossfade they would otherwise sample starts from the outgoing
+    /// scene's picture, which exists only while something watches it.
+    fn frame_led_sampling(
+        &mut self,
+        frame: &ProducerFrame,
+    ) -> (LedSamplingStrategy, Option<ProducerFrame>) {
+        let strategy =
+            LedSamplingStrategy::SparkleFlinger(self.scene_snapshot.spatial_engine.clone());
+        let source = led_transition_source(
+            &strategy,
+            frame,
+            self.scene_snapshot
+                .scene_runtime
+                .active_transition
+                .is_some(),
+            self.compose.last_published_per_zone,
+            self.compose.sparkleflinger,
+        );
+        (strategy, source)
+    }
+
+    /// Whether anything reads this frame's scene canvas: the frame makes a
+    /// preview surface from it, for a `canvas` subscriber or capture whose
+    /// frame is due, a `scene_canvas` receiver, or a screen passthrough, or
+    /// a scene transition crossfades it.
+    fn scene_picture_wanted(&self) -> bool {
+        self.preview_surface_request().is_some()
+            || self
+                .scene_snapshot
+                .scene_runtime
+                .active_transition
+                .is_some()
     }
 
     fn preview_surface_pressure(&self) -> bool {
