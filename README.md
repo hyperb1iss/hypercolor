@@ -164,9 +164,9 @@ troubleshooting.
 - **Native Rust:** compiled-in CPU renderers for the built-in effects, with no browser in the
   frame path.
 
-### 🎨 61 Built-In Effects
+### 🎨 63 Built-In Effects
 
-Hypercolor ships 61 built-in effects across ambient, audio-reactive, shader, generative, and
+Hypercolor ships 63 built-in effects across ambient, audio-reactive, shader, generative, and
 interactive styles, plus 7 display faces for devices with LCD panels. Keystrike lights up
 under your keystrokes, and Touch Ripple throws light from wherever you touch a ROLI Lightpad
 or an Ableton Push 2. Fracture, Interference, and Overdrive are input overlays: dark until
