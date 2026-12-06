@@ -1,7 +1,8 @@
 use hypercolor_app::state::{
-    AppState, DaemonMessage, EffectInfo, StateUpdate, WsEventMessage, WsHello,
+    AppState, DaemonMessage, EffectInfo, StateUpdate, WsEventMessage, WsHello, ZoneInfo, led_zones,
 };
 use hypercolor_types::api::effects::EffectListResponse;
+use hypercolor_types::api::scene::ZoneListResponse;
 use hypercolor_types::api::system::{ServerInfo, SystemResource, SystemStatus};
 use hypercolor_types::api::{ApiResponse, ResponseMeta};
 use serde_json::json;
@@ -149,24 +150,201 @@ fn only_explicit_stops_are_destructive_lifecycle_events() {
     }
 }
 
-#[test]
-fn lifecycle_events_only_target_the_canonical_primary_zone() {
-    let primary = hypercolor_types::scene::ZoneId::new();
-    let secondary = hypercolor_types::scene::ZoneId::new();
-    let display = hypercolor_types::scene::ZoneId::new();
-    let message: WsEventMessage = serde_json::from_value(json!({
-        "type": "event",
-        "event": "effect_started",
-        "data": {
-            "zone_id": primary.to_string(),
-            "layer_id": hypercolor_types::layer::SceneLayerId::new().to_string()
-        }
-    }))
-    .expect("should parse lifecycle event");
+const DESK: &str = "0198c5b6-4444-7000-8000-00000000000a";
+const THEATER: &str = "0198c5b6-4444-7000-8000-00000000000b";
 
-    assert!(message.targets_zone(&primary));
-    assert!(!message.targets_zone(&secondary));
-    assert!(!message.targets_zone(&display));
+fn event(name: &str, data: serde_json::Value) -> WsEventMessage {
+    serde_json::from_value(json!({ "type": "event", "event": name, "data": data }))
+        .expect("should parse event")
+}
+
+fn zone_info(id: &str, name: &str, primary: bool, enabled: bool, brightness: u8) -> ZoneInfo {
+    ZoneInfo {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        primary,
+        enabled,
+        brightness,
+        effect: None,
+    }
+}
+
+fn two_zone_state() -> AppState {
+    AppState {
+        connected: true,
+        running: true,
+        zones: vec![
+            zone_info(DESK, "Default zone", true, true, 73),
+            zone_info(THEATER, "Theater", false, true, 60),
+        ],
+        ..AppState::default()
+    }
+}
+
+#[test]
+fn effect_events_report_for_every_zone() {
+    let started = event(
+        "effect_started",
+        json!({
+            "zone_id": THEATER,
+            "layer_id": hypercolor_types::layer::SceneLayerId::new().to_string(),
+            "effect": { "id": "bubbles", "name": "Bubble Garden" }
+        }),
+    );
+    assert!(matches!(
+        started.zone_lifecycle_update(),
+        Some(StateUpdate::EffectChanged { zone_id, id, name })
+            if zone_id == THEATER && id == "bubbles" && name == "Bubble Garden"
+    ));
+
+    let stopped = event(
+        "effect_stopped",
+        json!({ "zone_id": DESK, "reason": "stopped" }),
+    );
+    assert!(matches!(
+        stopped.zone_lifecycle_update(),
+        Some(StateUpdate::EffectStopped { zone_id }) if zone_id == DESK
+    ));
+
+    let replaced = event(
+        "effect_stopped",
+        json!({ "zone_id": DESK, "reason": "replaced" }),
+    );
+    assert!(replaced.zone_lifecycle_update().is_none());
+    let zoneless = event(
+        "effect_started",
+        json!({ "effect": { "id": "x", "name": "X" } }),
+    );
+    assert!(zoneless.zone_lifecycle_update().is_none());
+}
+
+#[test]
+fn zone_list_refreshes_on_led_zone_and_scene_events_only() {
+    for (role, kind, refreshes) in [
+        ("custom", "updated", true),
+        ("primary", "created", true),
+        ("custom", "removed", true),
+        ("custom", "controls_patched", false),
+        ("display", "updated", false),
+    ] {
+        let message = event(
+            "zone_changed",
+            json!({ "scene_id": "default", "zone_id": THEATER, "role": role, "kind": kind }),
+        );
+        assert_eq!(message.changes_zone_list(), refreshes, "{role} {kind}");
+    }
+
+    assert!(event("active_scene_changed", json!({})).changes_zone_list());
+    assert!(!event("effect_started", json!({ "zone_id": DESK })).changes_zone_list());
+    assert!(!event("brightness_changed", json!({ "new_value": 40 })).changes_zone_list());
+}
+
+#[test]
+fn zone_list_keeps_led_zones_in_scene_order() {
+    let raw = json!({
+        "data": {
+            "items": [
+                {
+                    "id": DESK, "name": "Default zone", "color": null, "role": "primary",
+                    "enabled": true, "brightness": 0.7333, "member_count": 59,
+                    "effect": { "id": "98709fad-bb33-4567-8954-f760b85316c2", "name": "Bubble Garden" }
+                },
+                {
+                    "id": THEATER, "name": "Theater", "color": null, "role": "custom",
+                    "enabled": false, "brightness": 0.6039, "member_count": 23, "effect": null
+                },
+                {
+                    "id": "63c3c74d-9d8f-5d54-a89f-f2c2679d84ec", "name": "Corsair iCUE LINK LCD",
+                    "color": null, "role": "display", "enabled": true, "brightness": 1.0,
+                    "member_count": 0, "effect": null
+                }
+            ],
+            "total": 3,
+            "page": null
+        },
+        "meta": {
+            "api_version": "1.0",
+            "request_id": "req_test",
+            "timestamp": "2026-12-06T00:00:00Z"
+        }
+    });
+    let envelope: ApiResponse<ZoneListResponse> =
+        serde_json::from_value(raw).expect("zone list should parse");
+
+    let zones = led_zones(envelope.data.items);
+
+    assert_eq!(
+        zones,
+        vec![
+            ZoneInfo {
+                effect: Some(EffectInfo {
+                    id: "98709fad-bb33-4567-8954-f760b85316c2".to_owned(),
+                    name: "Bubble Garden".to_owned(),
+                }),
+                ..zone_info(DESK, "Default zone", true, true, 73)
+            },
+            zone_info(THEATER, "Theater", false, false, 60),
+        ]
+    );
+}
+
+#[test]
+fn zone_updates_follow_every_led_zone_and_the_header_follows_the_primary() {
+    let mut state = two_zone_state();
+    state.paused = true;
+
+    state.apply_daemon_message(DaemonMessage::StateUpdate(StateUpdate::EffectChanged {
+        zone_id: THEATER.to_owned(),
+        id: "bubbles".to_owned(),
+        name: "Bubble Garden".to_owned(),
+    }));
+    assert_eq!(
+        state.zones[1]
+            .effect
+            .as_ref()
+            .map(|effect| effect.id.as_str()),
+        Some("bubbles")
+    );
+    assert!(
+        state.active_effect.is_none(),
+        "the header follows the primary"
+    );
+    assert!(
+        state.paused,
+        "a secondary zone's effect leaves the pause alone"
+    );
+
+    // A screen's face names a zone the tray does not list.
+    state.apply_daemon_message(DaemonMessage::StateUpdate(StateUpdate::EffectChanged {
+        zone_id: "63c3c74d-9d8f-5d54-a89f-f2c2679d84ec".to_owned(),
+        id: "temp".to_owned(),
+        name: "Pulse Temp".to_owned(),
+    }));
+    assert!(state.active_effect.is_none());
+
+    let mut renamed = state.zones.clone();
+    renamed[1].name = "Cinema".to_owned();
+    renamed[1].enabled = false;
+    renamed[0].effect = Some(EffectInfo {
+        id: "aurora".to_owned(),
+        name: "Aurora".to_owned(),
+    });
+    state.apply_daemon_message(DaemonMessage::StateUpdate(StateUpdate::ZonesChanged(
+        renamed,
+    )));
+    assert_eq!(state.zones[1].name, "Cinema");
+    assert!(!state.zones[1].enabled);
+    assert_eq!(
+        state
+            .active_effect
+            .as_ref()
+            .map(|effect| effect.name.as_str()),
+        Some("Aurora")
+    );
+
+    state.apply_daemon_message(DaemonMessage::Disconnected);
+    assert!(state.zones.is_empty());
+    assert!(!state.has_multiple_zones());
 }
 
 #[test]
@@ -255,12 +433,11 @@ fn state_update_applies_dynamic_tray_changes() {
     let mut state = AppState::default();
 
     state.apply_daemon_message(DaemonMessage::Connected(AppState {
-        connected: true,
-        running: true,
         brightness: 50,
-        ..AppState::default()
+        ..two_zone_state()
     }));
     state.apply_daemon_message(DaemonMessage::StateUpdate(StateUpdate::EffectChanged {
+        zone_id: DESK.to_owned(),
         id: "aurora".to_owned(),
         name: "Aurora".to_owned(),
     }));
@@ -327,10 +504,12 @@ fn effect_stop_clears_stale_pause_state() {
             id: "old".to_owned(),
             name: "Old".to_owned(),
         }),
-        ..AppState::default()
+        ..two_zone_state()
     };
 
-    state.apply_daemon_message(DaemonMessage::StateUpdate(StateUpdate::EffectStopped));
+    state.apply_daemon_message(DaemonMessage::StateUpdate(StateUpdate::EffectStopped {
+        zone_id: DESK.to_owned(),
+    }));
 
     assert!(!state.paused);
     assert!(state.active_effect.is_none());

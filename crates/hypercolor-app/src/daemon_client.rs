@@ -15,10 +15,9 @@ use hypercolor_types::api::devices::{DeviceListResponse, DeviceSummary};
 use hypercolor_types::api::drivers::{DriverListResponse, DriverSummary};
 use hypercolor_types::api::effects::{EffectListResponse, EffectSummary};
 use hypercolor_types::api::output::{OutputPowerMode, OutputResource};
-use hypercolor_types::api::scene::SceneDocument;
+use hypercolor_types::api::scene::{PatchZoneRequest, ZoneListResponse};
 use hypercolor_types::api::scenes::{SceneListResponse, SceneSummary};
 use hypercolor_types::api::system::{SystemResource, SystemStatus};
-use hypercolor_types::scene::{ZoneId, ZoneRole};
 use hypercolor_types::server::{DiscoveredServer, ServerIdentity};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
@@ -26,7 +25,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::state::{
     AppState, DaemonMessage, EffectInfo, SceneInfo, ServerEntry, StateUpdate, TrayCommand,
-    WsEventMessage, WsHello,
+    WsEventMessage, WsHello, ZoneInfo, led_zones,
 };
 
 /// Interval between reconnection attempts when the daemon is unreachable.
@@ -34,6 +33,10 @@ const RECONNECT_INTERVAL: Duration = Duration::from_secs(5);
 const DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 const SUBSCRIPTION_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long zone events gather before one zone list refetch answers them
+/// all. A slider drag elsewhere sends a zone event per tick; the menu needs
+/// the state the burst lands on, not every step of it.
+const ZONES_REFRESH_COALESCE: Duration = Duration::from_millis(150);
 const DEFAULT_HOST: &str = "localhost";
 const DEFAULT_PORT: u16 = 9420;
 
@@ -107,6 +110,11 @@ pub struct DaemonClient {
     tx: mpsc::Sender<DaemonMessage>,
     cmd_rx: tokio::sync::mpsc::UnboundedReceiver<TrayCommand>,
     http: reqwest::Client,
+    /// When the zone list refetch that answers pending zone events runs.
+    zones_refresh_at: Option<tokio::time::Instant>,
+    /// The zone list the tray thread last heard, so an unchanged refetch
+    /// does not rebuild the native menu. `None` forces the next one out.
+    last_zones: Option<Vec<ZoneInfo>>,
 }
 
 impl DaemonClient {
@@ -132,6 +140,8 @@ impl DaemonClient {
                 .timeout(HTTP_TIMEOUT)
                 .build()
                 .expect("failed to build reqwest client"),
+            zones_refresh_at: None,
+            last_zones: None,
         }
     }
 
@@ -187,12 +197,22 @@ impl DaemonClient {
                 .as_ref()
                 .map(|server| server.instance_id.clone());
         }
-        let _ = self.tx.send(DaemonMessage::Connected(state));
+        self.send_connected(state);
 
         info!("Connected to daemon WebSocket");
 
         loop {
+            let zones_due = self.zones_refresh_at;
             tokio::select! {
+                () = async move {
+                    match zones_due {
+                        Some(deadline) => tokio::time::sleep_until(deadline).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    self.zones_refresh_at = None;
+                    self.refresh_zones().await;
+                }
                 ws_msg = ws_read.next() => {
                     match ws_msg {
                         Some(Ok(Message::Text(text))) => {
@@ -278,6 +298,15 @@ impl DaemonClient {
                 }
             };
 
+        // Older daemons have no zone list; the tray then runs without one.
+        let zones = match self.fetch_zones().await {
+            Ok(zones) => zones,
+            Err(error) => {
+                debug!("Failed to fetch zones: {error}");
+                Vec::new()
+            }
+        };
+
         let active_effect = status.active_effect.and_then(|name| {
             effects
                 .iter()
@@ -297,12 +326,13 @@ impl DaemonClient {
             version: server.version,
         };
 
-        Ok(AppState {
+        let mut state = AppState {
             connected: true,
             running: status.running,
             paused: power.power == OutputPowerMode::Paused,
             brightness: status.global_brightness,
             active_effect,
+            zones: Vec::new(),
             active_scene_name: status.active_scene,
             scene_snapshot_locked: status.active_scene_snapshot_locked,
             device_count: status.device_count,
@@ -311,7 +341,56 @@ impl DaemonClient {
             server_identity: Some(server_identity.clone()),
             servers: self.known_servers.clone(),
             active_server: self.find_server_index(&server_identity.instance_id),
-        })
+        };
+        // The zone list names the primary zone's effect with its id, which
+        // the status's bare effect name cannot.
+        if !zones.is_empty() {
+            state
+                .apply_daemon_message(DaemonMessage::StateUpdate(StateUpdate::ZonesChanged(zones)));
+        }
+        Ok(state)
+    }
+
+    /// Hand the tray thread a full state and remember its zones as heard.
+    fn send_connected(&mut self, state: AppState) {
+        self.zones_refresh_at = None;
+        self.last_zones = Some(state.zones.clone());
+        let _ = self.tx.send(DaemonMessage::Connected(state));
+    }
+
+    /// Fetch the live scene's LED zones (`GET /api/v1/scene/zones`).
+    async fn fetch_zones(&self) -> anyhow::Result<Vec<ZoneInfo>> {
+        let url = format!("{}/api/v1/scene/zones", self.base_url);
+        let response = self.auth_request(self.http.get(&url)).send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            anyhow::bail!("GET /api/v1/scene/zones answered {status}");
+        }
+        let body: ApiResponse<ZoneListResponse> = response.json().await?;
+        Ok(led_zones(body.data.items))
+    }
+
+    /// Run one zone list refetch soon, answering every zone event that
+    /// arrives before it.
+    fn schedule_zones_refresh(&mut self) {
+        if self.zones_refresh_at.is_none() {
+            self.zones_refresh_at = Some(tokio::time::Instant::now() + ZONES_REFRESH_COALESCE);
+        }
+    }
+
+    /// Refetch the zone list and pass it on when it changed.
+    async fn refresh_zones(&mut self) {
+        match self.fetch_zones().await {
+            Ok(zones) => {
+                if self.last_zones.as_ref() != Some(&zones) {
+                    self.last_zones = Some(zones.clone());
+                    let _ = self
+                        .tx
+                        .send(DaemonMessage::StateUpdate(StateUpdate::ZonesChanged(zones)));
+                }
+            }
+            Err(error) => debug!("Failed to refresh tray zones: {error}"),
+        }
     }
 
     async fn fetch_status(&self) -> anyhow::Result<SystemStatus> {
@@ -343,35 +422,8 @@ impl DaemonClient {
         Ok(response.data)
     }
 
-    async fn fetch_primary_zone_id(&self) -> anyhow::Result<Option<ZoneId>> {
-        let url = format!("{}/api/v1/scene", self.base_url);
-        let response: ApiResponse<SceneDocument> = self
-            .auth_request(self.http.get(&url))
-            .send()
-            .await?
-            .json()
-            .await?;
-        let scene = response.data;
-        Ok(scene
-            .zones
-            .into_iter()
-            .find(|zone| zone.role == ZoneRole::Primary)
-            .map(|zone| zone.id))
-    }
-
-    async fn event_targets_primary_zone(&self, message: &WsEventMessage) -> bool {
-        match self.fetch_primary_zone_id().await {
-            Ok(Some(zone_id)) => message.targets_zone(&zone_id),
-            Ok(None) => false,
-            Err(error) => {
-                debug!("Failed to resolve primary zone for lifecycle event: {error}");
-                false
-            }
-        }
-    }
-
     /// Parse a WebSocket text message and send a state update if relevant.
-    async fn handle_ws_message(&self, text: &str) -> anyhow::Result<()> {
+    async fn handle_ws_message(&mut self, text: &str) -> anyhow::Result<()> {
         let Ok(msg) = serde_json::from_str::<WsEventMessage>(text) else {
             debug!("Ignoring unparseable WS message");
             return Ok(());
@@ -398,7 +450,18 @@ impl DaemonClient {
 
         if msg.requires_full_resync() {
             let state = self.fetch_initial_state().await?;
-            let _ = self.tx.send(DaemonMessage::Connected(state));
+            self.send_connected(state);
+            return Ok(());
+        }
+
+        if msg.changes_zone_list() {
+            self.schedule_zones_refresh();
+        }
+
+        // Effect lifecycle events report for every zone; the tray state
+        // keeps the LED zones' and lets screens' faces fall away.
+        if let Some(update) = msg.zone_lifecycle_update() {
+            let _ = self.tx.send(DaemonMessage::StateUpdate(update));
             return Ok(());
         }
 
@@ -433,23 +496,6 @@ impl DaemonClient {
                     },
                 }
             }
-            "effect_started" if self.event_targets_primary_zone(&msg).await => {
-                let effect_data = &msg.data["effect"];
-                let id = effect_data["id"].as_str().unwrap_or_default().to_owned();
-                let name = effect_data["name"].as_str().unwrap_or_default().to_owned();
-                if id.is_empty() && name.is_empty() {
-                    return Ok(());
-                }
-                Some(StateUpdate::EffectChanged { id, name })
-            }
-            "effect_started" => None,
-            "effect_stopped"
-                if msg.is_destructive_effect_stop()
-                    && self.event_targets_primary_zone(&msg).await =>
-            {
-                Some(StateUpdate::EffectStopped)
-            }
-            "effect_stopped" => None,
             "brightness_changed" => {
                 let new_value = msg.data["new_value"].as_u64().unwrap_or(0);
                 #[allow(clippy::cast_possible_truncation, clippy::as_conversions)]
@@ -532,6 +578,23 @@ impl DaemonClient {
                 }
                 false
             }
+            TrayCommand::SetZoneEnabled { zone_id, enabled } => {
+                let body = PatchZoneRequest {
+                    enabled: Some(enabled),
+                    ..PatchZoneRequest::default()
+                };
+                self.patch_zone(&zone_id, &body, "set zone power").await;
+                false
+            }
+            TrayCommand::SetZoneBrightness { zone_id, percent } => {
+                let body = PatchZoneRequest {
+                    brightness: Some(f32::from(percent.min(100)) / 100.0),
+                    ..PatchZoneRequest::default()
+                };
+                self.patch_zone(&zone_id, &body, "set zone brightness")
+                    .await;
+                false
+            }
             TrayCommand::OpenWebUi => {
                 let url = self.base_url.clone();
                 tokio::task::spawn_blocking(move || open_web_ui(&url));
@@ -540,6 +603,26 @@ impl DaemonClient {
             TrayCommand::SwitchServer(index) => self.switch_server(index),
             TrayCommand::RefreshServers => self.refresh_servers(false).await,
             TrayCommand::Quit => false,
+        }
+    }
+
+    /// Patch one zone without a revision fence: the tray sets an absolute
+    /// value, so the last writer wins. Success comes back as a zone event
+    /// that refreshes the menu; a failure resends the zone list so a check
+    /// mark the click already flipped snaps back to the daemon's state.
+    async fn patch_zone(&mut self, zone_id: &str, body: &PatchZoneRequest, action: &str) {
+        let url = format!(
+            "{}/api/v1/scene/zones/{}",
+            self.base_url,
+            percent_encode(zone_id)
+        );
+        if let Err(error) = self
+            .send_command(self.auth_request(self.http.patch(&url)).json(body), action)
+            .await
+        {
+            error!("Failed to {action} for zone {zone_id}: {error}");
+            self.last_zones = None;
+            self.schedule_zones_refresh();
         }
     }
 

@@ -4,6 +4,8 @@
 //! along with message types for cross-thread communication between the
 //! async daemon client and native app UI surfaces.
 
+use hypercolor_types::api::scene::ZoneSummary;
+use hypercolor_types::scene::ZoneRole;
 use hypercolor_types::server::{DiscoveredServer, ServerIdentity};
 use serde::Deserialize;
 
@@ -19,8 +21,11 @@ pub struct AppState {
     pub paused: bool,
     /// Global brightness percentage (0-100).
     pub brightness: u8,
-    /// Currently active effect, if any.
+    /// The effect the primary zone runs, if any.
     pub active_effect: Option<EffectInfo>,
+    /// The live scene's LED zones in scene order. Screens' display zones
+    /// are not zones to a user and never appear here.
+    pub zones: Vec<ZoneInfo>,
     /// Currently active scene name, if known.
     pub active_scene_name: Option<String>,
     /// Whether the active scene blocks live mutation.
@@ -49,6 +54,7 @@ impl AppState {
             paused: false,
             brightness: 0,
             active_effect: None,
+            zones: Vec::new(),
             active_scene_name: None,
             scene_snapshot_locked: false,
             device_count: 0,
@@ -69,6 +75,7 @@ impl AppState {
                 self.running = false;
                 self.paused = false;
                 self.active_effect = None;
+                self.zones.clear();
                 self.active_scene_name = None;
                 self.scene_snapshot_locked = false;
                 self.device_count = 0;
@@ -84,13 +91,17 @@ impl AppState {
 
     fn apply_state_update(&mut self, update: StateUpdate) {
         match update {
-            StateUpdate::EffectChanged { id, name } => {
-                self.active_effect = Some(EffectInfo { id, name });
-                self.paused = false;
+            StateUpdate::EffectChanged { zone_id, id, name } => {
+                self.zone_effect_changed(&zone_id, Some(EffectInfo { id, name }));
             }
-            StateUpdate::EffectStopped => {
-                self.active_effect = None;
-                self.paused = false;
+            StateUpdate::EffectStopped { zone_id } => {
+                self.zone_effect_changed(&zone_id, None);
+            }
+            StateUpdate::ZonesChanged(zones) => {
+                if let Some(zone) = header_zone(&zones) {
+                    self.active_effect.clone_from(&zone.effect);
+                }
+                self.zones = zones;
             }
             StateUpdate::SceneChanged {
                 name,
@@ -130,6 +141,36 @@ impl AppState {
             }
         }
     }
+
+    /// Whether the live scene has two or more LED zones, the point at which
+    /// the tray offers each zone its own power and brightness.
+    #[must_use]
+    pub fn has_multiple_zones(&self) -> bool {
+        self.zones.len() > 1
+    }
+
+    /// Record a zone's new effect. The primary zone's effect is also the
+    /// one the menu header and tooltip name, and a change there clears a
+    /// stale pause the way it always has.
+    fn zone_effect_changed(&mut self, zone_id: &str, effect: Option<EffectInfo>) {
+        let Some(index) = self.zones.iter().position(|zone| zone.id == zone_id) else {
+            return;
+        };
+        self.zones[index].effect.clone_from(&effect);
+        let is_header = header_zone(&self.zones).is_some_and(|zone| zone.id == zone_id);
+        if is_header {
+            self.active_effect = effect;
+            self.paused = false;
+        }
+    }
+}
+
+/// The zone the menu header follows: the primary zone, else the first.
+fn header_zone(zones: &[ZoneInfo]) -> Option<&ZoneInfo> {
+    zones
+        .iter()
+        .find(|zone| zone.primary)
+        .or_else(|| zones.first())
 }
 
 impl Default for AppState {
@@ -143,6 +184,55 @@ impl Default for AppState {
 pub struct EffectInfo {
     pub id: String,
     pub name: String,
+}
+
+/// One LED zone of the live scene, as the tray shows and drives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZoneInfo {
+    pub id: String,
+    pub name: String,
+    /// Whether this is the scene's primary zone.
+    pub primary: bool,
+    /// Whether the zone is on.
+    pub enabled: bool,
+    /// The zone's own brightness percentage (0-100), on top of the global
+    /// brightness.
+    pub brightness: u8,
+    /// The zone's effect, if it runs one.
+    pub effect: Option<EffectInfo>,
+}
+
+/// The tray's zones from `GET /api/v1/scene/zones`: the LED zones, in scene
+/// order, each screen's display zone left out.
+#[must_use]
+pub fn led_zones(summaries: Vec<ZoneSummary>) -> Vec<ZoneInfo> {
+    summaries
+        .into_iter()
+        .filter(|zone| zone.role != ZoneRole::Display)
+        .map(|zone| ZoneInfo {
+            id: zone.id.to_string(),
+            name: zone.name,
+            primary: zone.role == ZoneRole::Primary,
+            enabled: zone.enabled,
+            brightness: brightness_percent(zone.brightness),
+            effect: zone.effect.map(|effect| EffectInfo {
+                id: effect.id.to_string(),
+                name: effect.name,
+            }),
+        })
+        .collect()
+}
+
+/// A unit brightness as a whole percent, clamped to `0..=100`.
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::as_conversions,
+    reason = "the value is clamped to 0..=100 before narrowing"
+)]
+pub fn brightness_percent(brightness: f32) -> u8 {
+    (brightness.clamp(0.0, 1.0) * 100.0).round() as u8
 }
 
 /// Lightweight scene information for display in the tray menu.
@@ -176,10 +266,17 @@ pub enum DaemonMessage {
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub enum StateUpdate {
-    /// The active effect changed.
-    EffectChanged { id: String, name: String },
-    /// The active effect was stopped.
-    EffectStopped,
+    /// A zone started a new effect.
+    EffectChanged {
+        zone_id: String,
+        id: String,
+        name: String,
+    },
+    /// A zone's effect was stopped.
+    EffectStopped { zone_id: String },
+    /// The live scene's LED zones, refetched after a zone was added,
+    /// removed, renamed, turned on or off, or dimmed, or the scene changed.
+    ZonesChanged(Vec<ZoneInfo>),
     /// The active scene changed.
     SceneChanged {
         name: Option<String>,
@@ -218,6 +315,10 @@ pub enum TrayCommand {
     SetBrightness(u8),
     /// Set the reversible global output pause state.
     SetPaused(bool),
+    /// Turn one zone on or off.
+    SetZoneEnabled { zone_id: String, enabled: bool },
+    /// Set one zone's own brightness (0-100).
+    SetZoneBrightness { zone_id: String, percent: u8 },
     /// Open the web UI in the default browser.
     OpenWebUi,
     /// Switch the active daemon connection.
@@ -275,11 +376,56 @@ impl WsEventMessage {
             && self.data.get("reason").and_then(serde_json::Value::as_str) == Some("stopped")
     }
 
+    /// The zone an event names, as its wire id.
     #[must_use]
-    pub fn targets_zone(&self, zone_id: &hypercolor_types::scene::ZoneId) -> bool {
-        self.data
-            .get("zone_id")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|value| value == zone_id.to_string())
+    pub fn zone_id(&self) -> Option<&str> {
+        self.data.get("zone_id").and_then(serde_json::Value::as_str)
+    }
+
+    /// The zone lifecycle update an effect event reports, for whichever
+    /// zone it names. Display zones' faces arrive here too and fall away
+    /// in [`AppState`], which only tracks LED zones.
+    #[must_use]
+    pub fn zone_lifecycle_update(&self) -> Option<StateUpdate> {
+        if self.msg_type != "event" {
+            return None;
+        }
+        let zone_id = self.zone_id()?.to_owned();
+        match self.event.as_str() {
+            "effect_started" => {
+                let effect = &self.data["effect"];
+                let id = effect["id"].as_str().unwrap_or_default().to_owned();
+                let name = effect["name"].as_str().unwrap_or_default().to_owned();
+                (!id.is_empty() || !name.is_empty()).then_some(StateUpdate::EffectChanged {
+                    zone_id,
+                    id,
+                    name,
+                })
+            }
+            "effect_stopped" if self.is_destructive_effect_stop() => {
+                Some(StateUpdate::EffectStopped { zone_id })
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this event can change what the tray's zone list shows: an
+    /// LED zone added, removed, renamed, turned on or off, or dimmed, or a
+    /// different scene with different zones. Control patches and screens'
+    /// display zones change nothing the tray shows.
+    #[must_use]
+    pub fn changes_zone_list(&self) -> bool {
+        if self.msg_type != "event" {
+            return false;
+        }
+        match self.event.as_str() {
+            "zone_changed" => {
+                let role = self.data.get("role").and_then(serde_json::Value::as_str);
+                let kind = self.data.get("kind").and_then(serde_json::Value::as_str);
+                role != Some("display") && kind != Some("controls_patched")
+            }
+            "active_scene_changed" => true,
+            _ => false,
+        }
     }
 }
