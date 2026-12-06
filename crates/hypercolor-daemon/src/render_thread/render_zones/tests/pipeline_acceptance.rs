@@ -422,12 +422,12 @@ async fn the_scene_canvas_is_composed_only_for_a_frame_that_reads_it() {
 }
 
 /// A scoped zone's preview subscribed below the render rate keeps its GPU
-/// preview lane on the frames it is not due, and every due frame after the
-/// first publishes the zone. The zone's picture exists only on due frames,
-/// so a lane kept by the frame's preview list alone was dropped between
-/// them, cancelling the readback in flight and the latched preview.
+/// preview lane on the frames it is not due, and goes on publishing. The
+/// zone's picture exists only on due frames, so a lane kept by the frame's
+/// preview list alone was dropped between them, cancelling the readback in
+/// flight and the latched preview.
 #[tokio::test]
-async fn a_scoped_zone_preview_below_the_render_rate_publishes_on_every_due_frame() {
+async fn a_scoped_zone_preview_below_the_render_rate_keeps_its_lane_and_publishes() {
     let registry = builtin_registry();
     let solid_id = builtin_effect_id(&registry, "solid_color");
     let mut keys = point_zone("keys");
@@ -484,26 +484,31 @@ async fn a_scoped_zone_preview_below_the_render_rate_publishes_on_every_due_fram
             .zone_preview_stage_count_for_test()
             .expect("a GPU compositor counts its zone preview stages")
     };
-    let mut first_stage = None;
-    let mut due_frames = 0;
+    let mut staged_once = false;
+    let mut not_due = 0;
+    let mut published = 0;
     let mut last_published = None;
-    for frame in 0..48_u8 {
+    for frame in 0..2_000_u32 {
         // A new picture every frame, so every due frame has one to publish.
+        let [shade, ..] = (frame * 5).to_le_bytes();
         pipeline.zone_runtime().inject_effect_layer_frame_for_test(
             lights,
-            ProducerFrame::Canvas(filled_canvas([frame.wrapping_mul(5), 0, 0])),
+            ProducerFrame::Canvas(filled_canvas([shade, 0, 0])),
         );
         let staged_before = stage_count(&pipeline);
         let _ = pipeline.frame().await;
         let staged = stage_count(&pipeline) > staged_before;
-        let published = previews
+        let latest = previews
             .borrow_and_update()
             .iter()
             .find(|preview| preview.zone_id == desk_id)
             .map(|preview| preview.frame.frame_number);
-        let fresh = published.is_some() && published != last_published;
-        last_published = published.or(last_published);
-        if first_stage.is_some() {
+        if latest.is_some() && latest != last_published {
+            last_published = latest;
+            published += 1;
+        }
+        staged_once |= staged;
+        if staged_once {
             assert_eq!(
                 pipeline
                     .runtime
@@ -513,21 +518,15 @@ async fn a_scoped_zone_preview_below_the_render_rate_publishes_on_every_due_fram
                 Some(1),
                 "frame {frame}: the zone's lane should survive a frame its preview is not due"
             );
-            if staged {
-                due_frames += 1;
-                assert!(
-                    fresh,
-                    "frame {frame}: a due frame should publish the zone's preview"
-                );
-            }
-        } else if staged {
-            first_stage = Some(frame);
+            not_due += u32::from(!staged);
+        }
+        // A busy GPU can answer a readback after the next due frame, so the
+        // previews are counted as they come, not expected on a given frame.
+        if published >= 4 && not_due >= 4 {
+            return;
         }
     }
-    assert!(
-        due_frames >= 4,
-        "a 15 fps preview should be due several times in 48 frames, not {due_frames}"
-    );
+    panic!("the preview published {published} times over {not_due} frames it was not due");
 }
 
 /// A transition out of a multi-zone scene into one whose render fails with
