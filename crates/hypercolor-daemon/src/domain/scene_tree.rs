@@ -24,7 +24,6 @@ use hypercolor_types::api::scene::{
     ZoneLayoutResource, ZoneMember, ZoneMemberId, ZoneResource, ZoneSummary, ZoneViewOf,
 };
 use hypercolor_types::control::ControlValue;
-use hypercolor_types::effect::EffectId;
 use hypercolor_types::layer::{LayerScope, LayerSource, SceneLayer, SceneLayerId};
 use hypercolor_types::scene::{Scene, SceneId, UnassignedBehavior, Zone, ZoneId, ZoneRole};
 use hypercolor_types::spatial::{Output, SpatialLayout};
@@ -141,9 +140,10 @@ pub async fn read_zone(
 ///
 /// The zones are the ones `GET /scene` carries, in the same order: the
 /// scene's own zones, then one view per screen the scene stores no
-/// display zone for. Each zone's base effect is named from the catalog;
-/// an effect the catalog no longer knows is left out rather than named
-/// with a guess.
+/// display zone for. Each zone's effect is its effect layer, the one
+/// status reads and control patches address, named from the catalog; an
+/// effect the catalog no longer knows is left out rather than named with
+/// a guess.
 ///
 /// # Errors
 ///
@@ -161,7 +161,12 @@ pub async fn list_zones(ctx: &SceneTreeContext) -> Result<(Vec<ZoneSummary>, u64
                 .zones
                 .iter()
                 .chain(views.iter().map(|view| &view.zone))
-                .map(|zone| (zone_summary(zone), base_effect_id(zone)))
+                .map(|zone| {
+                    (
+                        zone_summary(zone),
+                        zone.effect_layer().and_then(SceneLayer::effect_id),
+                    )
+                })
                 .collect::<Vec<_>>();
             Ok::<_, DomainError>((rows, revision))
         })
@@ -184,7 +189,7 @@ pub async fn list_zones(ctx: &SceneTreeContext) -> Result<(Vec<ZoneSummary>, u64
     Ok((summaries, revision))
 }
 
-/// One zone's summary row, before its base effect is named.
+/// One zone's summary row, before its effect is named.
 fn zone_summary(zone: &Zone) -> ZoneSummary {
     ZoneSummary {
         id: zone.id,
@@ -196,18 +201,6 @@ fn zone_summary(zone: &Zone) -> ZoneSummary {
         member_count: zone.layout.zones.len(),
         effect: None,
     }
-}
-
-/// The effect a zone is lighting: the topmost enabled layer with no scope
-/// whose source is an effect. A summary reports what is lit, so a disabled
-/// layer is passed over for the enabled one beneath it.
-fn base_effect_id(zone: &Zone) -> Option<EffectId> {
-    zone.layers
-        .iter()
-        .rev()
-        .filter(|layer| layer.enabled)
-        .find(|layer| layer.scope.is_none() && matches!(layer.source, LayerSource::Effect { .. }))
-        .and_then(SceneLayer::effect_id)
 }
 
 /// Project the live scene onto the wire document: the scene's own zones,

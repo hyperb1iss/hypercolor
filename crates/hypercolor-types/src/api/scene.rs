@@ -275,14 +275,15 @@ pub struct ZoneSummary {
     pub brightness: f32,
     /// How many device segments the zone holds.
     pub member_count: usize,
-    /// The effect the zone is lighting: its topmost enabled effect layer
-    /// that covers the whole zone. `None` when it has none, or when the
+    /// The zone's effect: its topmost effect layer that covers the whole
+    /// zone, the layer status reports and control patches address, whether
+    /// or not that layer is enabled. `None` when it has none, or when the
     /// effect catalog no longer knows that effect.
     #[serde(default)]
     pub effect: Option<ZoneEffectSummary>,
 }
 
-/// The effect a zone is lighting, as its summary names it.
+/// A zone's effect, as its summary names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 pub struct ZoneEffectSummary {

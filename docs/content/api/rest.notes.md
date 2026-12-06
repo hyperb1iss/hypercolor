@@ -815,11 +815,11 @@ device segments and a layer stack. Fine-grained editing is live-tree-only under
 # GET /api/v1/scene/zones
 
 Lists the zones `GET /scene` carries, in the same order, display zones
-included, without their layer stacks or layouts. `effect` names the effect a
-zone is lighting: its topmost enabled layer that covers the whole zone and runs
-an effect. It is `null` when the zone has no such layer, or when the effect
-catalog no longer knows that effect. The response carries the scene fence as
-its `ETag`.
+included, without their layer stacks or layouts. `effect` names the zone's
+effect layer: its topmost layer that covers the whole zone and runs an effect,
+enabled or not, which is the layer status reports and control patches address.
+It is `null` when the zone has no such layer, or when the effect catalog no
+longer knows that effect. The response carries the scene fence as its `ETag`.
 
 # POST /api/v1/scene/zones
 

@@ -12,7 +12,7 @@ T = TypeVar("T", bound="ZoneEffectSummary")
 
 @_attrs_define
 class ZoneEffectSummary:
-    """The effect a zone is lighting, as its summary names it.
+    """A zone's effect, as its summary names it.
 
     Attributes:
         id (str):

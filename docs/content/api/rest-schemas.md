@@ -3501,7 +3501,7 @@ Used by [`POST /api/v1/scenes/snapshot`](@/api/rest.md#snapshot_scene) request.
 
 ### ZoneEffectSummary
 
-The effect a zone is lighting, as its summary names it.
+A zone's effect, as its summary names it.
 
 | Field | Type | Required |
 | --- | --- | --- |

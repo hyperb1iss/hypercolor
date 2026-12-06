@@ -3711,7 +3711,7 @@ async fn the_zone_list_summarizes_every_zone_of_the_live_tree() {
 }
 
 #[tokio::test]
-async fn a_zone_summary_names_the_effect_the_zone_is_lighting() {
+async fn a_zone_summary_names_the_layer_the_engine_calls_the_zone_effect() {
     let (state, _tmp) = isolated_state();
     let app = api::build_router(Arc::clone(&state), None);
     let aurora = seed_tree(&state).await;
@@ -3728,8 +3728,8 @@ async fn a_zone_summary_names_the_effect_the_zone_is_lighting() {
         .await;
     let forgotten = EffectId::new(Uuid::now_v7());
 
-    // Over Aurora: a disabled Ember layer, then a layer scoped to one
-    // output, then an enabled effect the catalog does not know.
+    // Over Aurora: an Ember layer scoped to one output, which is an
+    // overlay and never the zone's effect.
     let mut mutation = state.scene_manager.begin_mutation().await;
     let mut scene = mutation
         .scenes()
@@ -3747,26 +3747,47 @@ async fn a_zone_summary_names_the_effect_the_zone_is_lighting() {
             None,
         )
     };
-    let mut disabled = effect_layer(ember.id);
-    disabled.enabled = false;
     let mut scoped = effect_layer(ember.id);
     scoped.scope = Some(hypercolor_types::layer::LayerScope {
         outputs: vec!["out-a".to_owned()],
     });
-    primary.layers.push(disabled);
     primary.layers.push(scoped);
     mutation
         .update_scene(scene.clone())
-        .expect("layers should stack");
+        .expect("the overlay should stack");
     hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
         .await
-        .expect("layers should commit");
+        .expect("the overlay should commit");
 
     let list = list_zones(&app).await;
     assert_eq!(
         listed_zone(&list, &primary_id.to_string())["effect"],
         json!({ "id": aurora.to_string(), "name": "Aurora" }),
-        "a disabled layer and a scoped overlay are not what the zone is lighting"
+        "a scoped overlay is not the zone's effect"
+    );
+
+    // A disabled whole-zone Ember layer on top is the zone's effect: the
+    // one rule status and control patches use names it, enabled or not.
+    let mut disabled = effect_layer(ember.id);
+    disabled.enabled = false;
+    scene
+        .primary_zone_mut()
+        .expect("primary zone")
+        .layers
+        .push(disabled);
+    let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation
+        .update_scene(scene.clone())
+        .expect("the disabled layer should stack");
+    hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
+        .await
+        .expect("the disabled layer should commit");
+
+    let list = list_zones(&app).await;
+    assert_eq!(
+        listed_zone(&list, &primary_id.to_string())["effect"],
+        json!({ "id": ember.id.to_string(), "name": "Ember" }),
+        "the summary names the layer the engine addresses as the zone's effect"
     );
 
     let mut mutation = state.scene_manager.begin_mutation().await;
