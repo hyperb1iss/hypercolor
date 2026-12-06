@@ -9,6 +9,7 @@
 use std::time::Duration;
 
 use hypercolor_core::bus::CanvasFrame;
+use hypercolor_types::scene::{SceneId, ZoneId};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -16,6 +17,7 @@ use crate::api::ws::{CanvasStillFormat, encode_canvas_still};
 use crate::domain::DomainError;
 use crate::preview_runtime::{
     PreviewFrameReceiver, PreviewPixelFormat, PreviewRuntime, PreviewStreamDemand,
+    ZonePreviewSelection,
 };
 
 /// Most frames one capture may return.
@@ -185,6 +187,61 @@ pub async fn capture_canvas(
         }
     }
     Ok(captured)
+}
+
+/// Capture the selected zone while holding demand for that zone alone.
+pub(crate) async fn capture_zone(
+    preview: &PreviewRuntime,
+    scene: SceneId,
+    zone: ZoneId,
+    native_extent: (u32, u32),
+    request: CanvasCaptureRequest,
+) -> Result<CapturedCanvasFrame, DomainError> {
+    request.validate()?;
+    // A cached frame can outlive the last viewer if the render loop parks.
+    // Keep the first new camera request subscribed until rendering wakes.
+    let mut can_use_latest = preview.zone_preview_selection().includes(&zone);
+    let mut receiver = preview.selected_zone_preview_receiver(
+        ZonePreviewSelection::from_zone_ids([zone]),
+        PreviewStreamDemand {
+            fps: CAPTURE_DEMAND_FPS,
+            format: PreviewPixelFormat::Rgba,
+            width: 0,
+            height: 0,
+        },
+    );
+    let deadline = tokio::time::Instant::now() + FRESH_FRAME_TIMEOUT;
+    let mut waiting = true;
+    loop {
+        let frame = receiver
+            .borrow_and_update()
+            .iter()
+            .find(|item| item.scene_id == scene && item.zone_id == zone)
+            .map(|item| item.frame.clone());
+        if let Some(frame) = frame
+            && frame.width > 0
+            && frame.height > 0
+        {
+            // The GPU retains an old viewer's reduced readback while it
+            // stages the native one. Scale from native pixels so the output
+            // aspect and ETag do not depend on another viewer's dimensions.
+            let native = frame.width >= native_extent.0 && frame.height >= native_extent.1;
+            if (can_use_latest && native) || !waiting {
+                drop(receiver);
+                return encode(frame, false, &request).await;
+            }
+        }
+        if !waiting {
+            return Err(DomainError::service_unavailable(
+                "No preview frame is available for this zone",
+            ));
+        }
+        can_use_latest = true;
+        waiting = matches!(
+            tokio::time::timeout_at(deadline, receiver.changed()).await,
+            Ok(Ok(()))
+        );
+    }
 }
 
 /// Take the next frame the receiver has not seen yet, waiting for one when

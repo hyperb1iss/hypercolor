@@ -668,7 +668,7 @@ fn zone_request(
     Ok((zone_id, expected))
 }
 
-fn parse_zone_id(raw: &str) -> Result<ZoneId, DomainError> {
+pub(super) fn parse_zone_id(raw: &str) -> Result<ZoneId, DomainError> {
     raw.parse::<uuid::Uuid>()
         .map(ZoneId)
         .map_err(|_| DomainError::not_found(ResourceKind::Zone, raw))

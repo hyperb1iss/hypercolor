@@ -67,6 +67,10 @@ pub struct ZoneWritten {
 pub struct ZoneUpdated {
     /// The zone as it now stands.
     pub zone: Zone,
+    /// The zone as it stood in the scene this patch was applied to, so a
+    /// caller reporting a change reports its true predecessor even when
+    /// writes race.
+    pub previous: Zone,
     /// The scene revision the zone stands at.
     pub revision: SceneRevision,
     /// The commit receipt, or `None` when the patch matched what the
@@ -150,12 +154,14 @@ pub async fn update_zone(
     crate::domain::scene_tree::ensure_live_zone_mutable(&mutation, command.zone_id)?;
 
     let before = scene_zones(&mutation, scene_id).cloned();
+    let previous = zone_in_scene(&mutation, scene_id, command.zone_id)?;
     let zone = mutation
         .update_zone_meta(scene_id, command.zone_id, command.patch)
         .map_err(|error| zone_error(error, scene_id, Some(command.zone_id), None))?;
     if scene_zones(&mutation, scene_id) == before.as_ref() {
         return Ok(ZoneUpdated {
             zone,
+            previous,
             revision: mutation.base_revision(),
             commit: None,
         });
@@ -166,6 +172,7 @@ pub async fn update_zone(
 
     Ok(ZoneUpdated {
         zone,
+        previous,
         revision: commit.revision(),
         commit: Some(commit),
     })

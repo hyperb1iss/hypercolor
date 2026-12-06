@@ -35,7 +35,7 @@ The unit of assignment is a device **output**, not a whole physical device. A mu
 Creating zones and moving devices between them light up only when the running daemon advertises the matching capabilities. On a daemon without them you see just the Main zone, which is the complete, working baseline rather than a stripped-down mode.
 {% </callout> %}
 
-For the zone lifecycle (add, rename, color, pause, reorder, delete), see [zones](@/studio/zones.md). For moving devices between zones, see [device assignment](@/studio/device-assignment.md).
+For the zone lifecycle (add, rename, color, turn on or off, dim, reorder, delete), see [zones](@/studio/zones.md). For moving devices between zones, see [device assignment](@/studio/device-assignment.md).
 
 ## Layers and layout are what a zone holds
 

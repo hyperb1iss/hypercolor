@@ -48,6 +48,7 @@ use crate::icons::*;
 use crate::pointer_gesture::PointerEnd;
 use crate::storage;
 
+use crate::zones::StudioZoneChange;
 use crate::zones::surface::surfaces_from_zones;
 use composition_panel::CompositionPanel;
 use device_pane::DevicePane;
@@ -464,20 +465,23 @@ fn StudioWorkspace() -> impl IntoView {
         render_canvas_size,
     );
     provide_context(history);
-    // A zone paused from the sidebar is an undo step here too, the same
-    // one the tab menu's pause records.
-    let studio_zone_patch = Callback::new(move |(zone_id, request)| {
-        history.patch_zone(zone_id, request, "Couldn't update the zone");
+    // A zone turned off or dimmed from the sidebar is an undo step here
+    // too, the same one the tab menu's Power or Brightness records.
+    let studio_zone_change = Callback::new(move |change| match change {
+        StudioZoneChange::Patch { zone_id, after } => {
+            history.patch_zone(zone_id, after, "Couldn't update the zone");
+        }
+        StudioZoneChange::Dragged(step) => history.record_zone_drag(step),
     });
     zones_ctx
-        .studio_zone_patch
-        .set_value(Some(studio_zone_patch));
+        .studio_zone_change
+        .set_value(Some(studio_zone_change));
     on_cleanup(move || {
         // A Studio mounted since keeps its own registration.
-        zones_ctx.studio_zone_patch.try_update_value(|slot| {
+        zones_ctx.studio_zone_change.try_update_value(|slot| {
             if slot
                 .as_ref()
-                .is_some_and(|current| current.matches(&studio_zone_patch))
+                .is_some_and(|current| current.matches(&studio_zone_change))
             {
                 *slot = None;
             }

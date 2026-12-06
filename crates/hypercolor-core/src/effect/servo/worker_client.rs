@@ -508,16 +508,23 @@ impl ServoWorkerClient {
         producer_role: ServoProducerRole,
     ) -> Result<ServoSessionId> {
         let session_id = ServoSessionId(self.shared.next_id.fetch_add(1, Ordering::AcqRel));
-        self.create_session_with_role(session_id, width, height, producer_role)?;
+        self.create_session_with_role(
+            session_id,
+            width,
+            height,
+            producer_role,
+            WORKER_READY_TIMEOUT,
+        )?;
         Ok(session_id)
     }
 
-    pub(super) fn create_session_with_role(
+    fn create_session_with_role(
         &self,
         session_id: ServoSessionId,
         width: u32,
         height: u32,
         producer_role: ServoProducerRole,
+        timeout: Duration,
     ) -> Result<()> {
         let inserted = self.with_sessions(|sessions| {
             sessions
@@ -543,17 +550,19 @@ impl ServoWorkerClient {
             return Err(error);
         }
 
-        match response_rx.recv_timeout(WORKER_READY_TIMEOUT) {
+        match response_rx.recv_timeout(timeout) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(error)) => {
                 self.remove_session(session_id);
                 Err(error)
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.remove_session(session_id);
+                // The worker may still be creating its native rendering context.
+                // Queue teardown behind creation so a late success releases it.
+                self.destroy_session_detached(session_id)?;
                 bail!(
                     "timed out waiting for Servo session creation after {}ms",
-                    WORKER_READY_TIMEOUT.as_millis()
+                    timeout.as_millis()
                 )
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -916,6 +925,52 @@ mod tests {
         });
 
         assert_eq!(client.state(session_id), WorkerClientState::Idle);
+    }
+
+    #[test]
+    fn late_session_creation_is_retired_and_the_worker_accepts_a_retry() {
+        let (command_tx, command_rx) = mpsc::sync_channel(4);
+        let client =
+            ServoWorkerClient::new(command_tx, Arc::new(ServoWorkerClientSharedState::new()));
+        let role = ServoProducerRole::SceneHtml;
+        let abandoned = ServoSessionId(42);
+        let error = client
+            .create_session_with_role(abandoned, 32, 32, role, Duration::ZERO)
+            .expect_err("the worker has not replied");
+        assert!(!super::super::worker::servo_worker_is_fatal_error(&error));
+        assert!(!client.has_session(abandoned));
+
+        let WorkerCommand::CreateSession {
+            session_id,
+            response_tx,
+            ..
+        } = command_rx.try_recv().expect("pending creation")
+        else {
+            panic!("expected create")
+        };
+        assert_eq!(session_id, abandoned);
+        assert!(response_tx.send(Ok(())).is_err());
+        let WorkerCommand::DestroySession { session_id, .. } =
+            command_rx.try_recv().expect("late session cleanup")
+        else {
+            panic!("expected destroy")
+        };
+        assert_eq!(session_id, abandoned);
+
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let WorkerCommand::CreateSession { response_tx, .. } =
+                    command_rx.recv().expect("retry")
+                else {
+                    panic!("expected create")
+                };
+                response_tx.send(Ok(())).expect("confirm retry");
+            });
+            let retried = client
+                .create_session_only_with_role(32, 32, role)
+                .expect("retry succeeds");
+            assert!(client.has_session(retried));
+        });
     }
 
     #[test]

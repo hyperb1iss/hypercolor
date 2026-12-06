@@ -744,7 +744,7 @@ fn zone_steps_are_announced_by_what_they_did() {
     };
     assert_eq!(
         replay_announcement(&pause, true, &zone_names, &whole_stand).as_deref(),
-        Some("Redid: paused Case")
+        Some("Redid: turned Case off")
     );
     let deleted = StudioEdit::ZoneDeleted(Box::new(DeletedZone::of(&scene().zones[0], 0, 1)));
     assert_eq!(
@@ -778,7 +778,7 @@ fn a_legacy_main_zone_is_announced_and_renamed_by_the_name_its_tab_shows() {
     };
     assert_eq!(
         replay_announcement(&pause, false, &legacy, &whole_stand).as_deref(),
-        Some("Undid: paused Main")
+        Some("Undid: turned Main off")
     );
 
     let mut scene = scene();

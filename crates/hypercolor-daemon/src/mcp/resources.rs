@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 
 use crate::app_state::AppState;
-use crate::mcp::results::SceneListItem;
+use crate::mcp::results::{SceneListItem, ZoneListResult};
 use crate::resource_summary::{EffectListIncludes, effect_summary, scene_summary};
 
 /// Definition of a single MCP resource.
@@ -24,7 +24,7 @@ pub struct ResourceDefinition {
     pub priority: f32,
 }
 
-/// Build all 5 MCP resource definitions.
+/// Build all MCP resource definitions.
 pub fn build_resource_definitions() -> Vec<ResourceDefinition> {
     vec![
         ResourceDefinition {
@@ -45,6 +45,13 @@ pub fn build_resource_definitions() -> Vec<ResourceDefinition> {
             uri: "hypercolor://effects".into(),
             name: "Effect Catalog".into(),
             description: "Complete catalog of all available lighting effects with names, descriptions, categories, tags, and available control parameters. Updates when plugins add/remove effects.".into(),
+            mime_type: "application/json".into(),
+            priority: 0.8,
+        },
+        ResourceDefinition {
+            uri: "hypercolor://zones".into(),
+            name: "Lighting Zones".into(),
+            description: "The live scene's lighting zones, in scene order: each zone's ID, name, role, power, brightness (0-100), effect, and output count. Pass a zone's ID or exact name as `zone` to set_effect, set_color, set_brightness, or set_output_power to act on that zone alone.".into(),
             mime_type: "application/json".into(),
             priority: 0.8,
         },
@@ -83,6 +90,7 @@ pub async fn read_resource_with_state(uri: &str, state: &AppState) -> Option<Val
             .expect("typed MCP device resources should serialize"),
         ),
         "hypercolor://effects" => Some(read_effects_with_state(state).await),
+        "hypercolor://zones" => Some(read_zones_with_state(state).await),
         "hypercolor://scenes" => Some(read_scenes_with_state(state).await),
         "hypercolor://audio" => Some(read_audio_with_state(state)),
         _ => None,
@@ -96,6 +104,7 @@ pub fn is_valid_resource_uri(uri: &str) -> bool {
         "hypercolor://state"
             | "hypercolor://devices"
             | "hypercolor://effects"
+            | "hypercolor://zones"
             | "hypercolor://scenes"
             | "hypercolor://audio"
     )
@@ -120,6 +129,15 @@ async fn read_effects_with_state(state: &AppState) -> Value {
         "effects": effects,
         "total": effects.len()
     })
+}
+
+async fn read_zones_with_state(state: &AppState) -> Value {
+    let zones = super::payload::build_zone_list(state).await;
+    serde_json::to_value(ZoneListResult {
+        total: zones.len(),
+        zones,
+    })
+    .expect("typed MCP zone resources should serialize")
 }
 
 async fn read_scenes_with_state(state: &AppState) -> Value {

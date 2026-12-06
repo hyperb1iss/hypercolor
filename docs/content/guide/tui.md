@@ -51,7 +51,7 @@ Every screen shares the same persistent chrome shell:
 
 **Audio strip**: two rows of live audio data. The top row is a full-width spectrum bar chart colored by frequency band (coral for bass, yellow for mids, cyan for treble). The bottom row shows an 8-block level meter, four beat-detection dots, and BPM when detected. The whole strip collapses to a single "No audio" line when no audio source is configured; see [audio setup](@/guide/audio-setup.md).
 
-**Status bar**: gradient-colored active effect name on the left, clickable screen shortcuts and `?help` on the right. In a multi-zone scene it also shows the targeted zone name.
+**Status bar**: gradient-colored active effect name on the left, clickable screen shortcuts and `?help` on the right. In a multi-zone scene it also shows the targeted zone name, and with two or more LED zones that zone's own brightness beside it.
 
 ## Screens
 
@@ -75,7 +75,9 @@ The dashboard is the landing screen and the fastest way to see current system st
 
 It is divided into four panels, all resizable by dragging the divider lines with the mouse:
 
-**Now Playing** (top-left): the active effect name, description, author, category, feature badges (audio reactive, control count, preset count), and tags. Below those, a brightness gauge and live FPS readout. In a multi-zone scene, this panel lists each zone with its effect and enabled state. `[/]` cycles the zone target, and both the preview and every apply or control edit follow it. A display zone can be an edit target, but the preview stays on the Main zone while it is. Press `x` to toggle the targeted zone on or off.
+**Now Playing** (top-left): the active effect name, description, author, category, feature badges (audio reactive, control count, preset count), and tags. Below those, a brightness gauge and live FPS readout. In a multi-zone scene, this panel lists each zone with its effect and whether it is on. `[/]` cycles the zone target, and both the preview and every apply or control edit follow it. A display zone can be an edit target, but the preview stays on the Main zone while it is. Press `x` to turn the targeted zone on or off.
+
+With two or more LED zones, each LED zone's row also shows that zone's own brightness beside its on/off dot, and `{`/`}` step the targeted zone's brightness down or up by 5%. Zone brightness dims only that zone, on top of the whole-rig brightness, so the gauge below the rows reads **Rig** to tell the two apart. A screen's zone has no zone brightness: it keeps the screen's own. Holding `{` or `}` moves the row at once and sends the daemon a few writes a second, not one per key repeat. If the daemon refuses a write, as on a snapshot-locked scene, the zone shows its last confirmed brightness again, the TUI says so once, and the held key does nothing more until you let it go. The whole-rig brightness has no TUI key; set it from the tray, the web UI, or `hypercolor brightness set`.
 
 **Preview** (top-right): the live render streamed from the daemon over WebSocket. In a scene with more than one LED zone, it shows one zone at a time: the zone target, which starts on the Main zone. The panel title names that zone. A single-zone scene shows its scene canvas. The preview adapts automatically to the terminal's image protocol (Kitty, sixel, or Unicode half-blocks). If no canvas data has arrived yet, the panel shows a placeholder.
 
@@ -142,7 +144,7 @@ Press `z` (or `Z`) from any screen to expand the canvas preview to fill the enti
 
 In fullscreen mode, the preview transport is chosen automatically based on your terminal's capabilities and the render cost. In Kitty the TUI uses a fast direct-protocol path; in other terminals it falls back to the best graphics protocol the terminal advertises, and to Unicode block-character rendering where none is available.
 
-In a scene with more than one LED zone, `[`/`]` cycle the shown zone here too, and the status line names the zone and its scene.
+In a scene with more than one LED zone, `[`/`]` cycle the shown zone here too, `{`/`}` step its brightness, and the status line names the zone and its scene.
 
 Press `z` or `Esc` to return to the normal layout.
 
@@ -160,6 +162,8 @@ These work from any screen and any pane:
 | `C` | Open the scene picker modal |
 | `[` | Cycle the zone target and preview backward (multi-zone scenes) |
 | `]` | Cycle the zone target and preview forward (multi-zone scenes) |
+| `{` | Step the targeted zone's own brightness down 5% (two or more LED zones) |
+| `}` | Step the targeted zone's own brightness up 5% (two or more LED zones) |
 | `Esc` | Go back / close overlay |
 | `d/e/v` | Switch directly to Dashboard / Effects / Devices |
 
