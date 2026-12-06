@@ -32,7 +32,7 @@ use crate::pointer_gesture::{
     GestureEnd, PointerEnd, PointerGesture, Press, capture_pointer, holds_capture, listener_element,
 };
 use crate::toasts;
-use crate::zones::brightness::brightness_percent;
+use crate::zones::brightness::{brightness_percent, steps_slider};
 
 use super::StudioContext;
 use super::drag::{DragController, DropLook};
@@ -1023,7 +1023,12 @@ fn ZoneTabMenu(handles: StripHandles) -> impl IntoView {
                                     if menu_slider_keeps_key(&ev.key(), ev.shift_key(), in_entry) {
                                         ev.stop_propagation();
                                     }
+                                    if !in_entry && steps_slider(&ev.key()) {
+                                        brightness.hold_key(true);
+                                    }
                                 }
+                                on:keyup=move |_| brightness.hold_key(false)
+                                on:focusout=move |_| brightness.hold_key(false)
                             >
                                 <ValueSlider
                                     label=Signal::derive(move || {
@@ -1038,7 +1043,7 @@ fn ZoneTabMenu(handles: StripHandles) -> impl IntoView {
                                             brightness.input(zone_id, value);
                                         }
                                     }))
-                                    on_commit=Some(Callback::new(move |value: f32| brightness.settle(value)))
+                                    on_commit=Some(Callback::new(move |_: f32| brightness.committed()))
                                     label_class="sr-only"
                                 />
                             </div>

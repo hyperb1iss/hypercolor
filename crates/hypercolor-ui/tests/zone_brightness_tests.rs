@@ -58,7 +58,7 @@ fn a_scene_read_between_writes_never_pulls_the_thumb_back() {
 
     // Resting before the trailing write has gone out still holds, and
     // names no step yet.
-    assert_eq!(drag.settle(0.5), DragNews::default());
+    assert_eq!(drag.rest(), DragNews::default());
     drag.reconcile(THEATER);
     assert!(close(drag.shown(THEATER, 0.7), 0.5));
 
@@ -93,7 +93,7 @@ fn one_drag_comes_out_as_one_step_from_where_it_began() {
         assert_eq!(write(&mut drag, value).step, None, "no step mid-drag");
     }
     assert_eq!(
-        drag.settle(0.5).step,
+        drag.rest().step,
         Some(BrightnessStep {
             zone_id: THEATER.to_owned(),
             from: 0.8,
@@ -101,7 +101,7 @@ fn one_drag_comes_out_as_one_step_from_where_it_began() {
         })
     );
     // The drag is over: resting again names no second step.
-    assert_eq!(drag.settle(0.5), DragNews::default());
+    assert_eq!(drag.rest(), DragNews::default());
     assert_eq!(drag.rest(), DragNews::default());
     assert!(!drag.dragging());
 }
@@ -113,7 +113,7 @@ fn a_drag_that_ends_where_it_began_takes_no_step() {
     write(&mut drag, 0.6);
     drag.input(THEATER, 0.8, 0.8);
     write(&mut drag, 0.8);
-    assert_eq!(drag.settle(0.8).step, None);
+    assert_eq!(drag.rest().step, None);
     assert!(!drag.dragging());
 }
 
@@ -122,15 +122,12 @@ fn a_drag_right_after_another_begins_where_that_one_ended() {
     let mut drag = BrightnessDrag::default();
     drag.input(THEATER, 0.8, 0.5);
     write(&mut drag, 0.5);
-    assert!(drag.settle(0.5).step.is_some());
+    assert!(drag.rest().step.is_some());
 
     // The scene still says 0.8: its event for the first drag is not back.
     drag.input(THEATER, 0.8, 0.3);
     write(&mut drag, 0.3);
-    let step = drag
-        .settle(0.3)
-        .step
-        .expect("the second drag moved the zone");
+    let step = drag.rest().step.expect("the second drag moved the zone");
     assert!(close(step.from, 0.5));
     assert!(close(step.to, 0.3));
 }
@@ -143,11 +140,11 @@ fn moving_again_before_the_resting_write_lands_stays_one_step() {
     let mut drag = BrightnessDrag::default();
     drag.input(THEATER, 0.8, 0.5);
     drag.sent(THEATER, 0.5);
-    assert_eq!(drag.settle(0.5), DragNews::default());
+    assert_eq!(drag.rest(), DragNews::default());
     drag.input(THEATER, 0.8, 0.4);
     assert_eq!(drag.answered(THEATER, true).step, None);
     drag.sent(THEATER, 0.4);
-    assert_eq!(drag.settle(0.4), DragNews::default());
+    assert_eq!(drag.rest(), DragNews::default());
     let step = drag
         .answered(THEATER, true)
         .step
@@ -170,14 +167,14 @@ fn a_refusal_while_the_thumb_is_held_gives_the_scene_back_and_no_step() {
     assert!(!drag.answered(THEATER, false).refused, "said once per drag");
 
     // Letting go names no step and shows the scene again.
-    assert_eq!(drag.settle(0.35).step, None);
+    assert_eq!(drag.rest().step, None);
     assert!(close(drag.shown(THEATER, 0.8), 0.8));
     assert!(!drag.dragging());
 
     // The next drag begins from the scene, not from the refused value.
     drag.input(THEATER, 0.8, 0.6);
     write(&mut drag, 0.6);
-    let step = drag.settle(0.6).step.expect("the next drag moved the zone");
+    let step = drag.rest().step.expect("the next drag moved the zone");
     assert!(close(step.from, 0.8));
 }
 
@@ -186,7 +183,7 @@ fn a_refusal_after_letting_go_gives_the_scene_back_and_no_step() {
     let mut drag = BrightnessDrag::default();
     drag.input(THEATER, 0.8, 0.4);
     drag.sent(THEATER, 0.4);
-    assert_eq!(drag.settle(0.4), DragNews::default());
+    assert_eq!(drag.rest(), DragNews::default());
     let news = drag.answered(THEATER, false);
     assert!(news.refused);
     assert_eq!(news.step, None);
@@ -217,8 +214,36 @@ fn moving_to_another_zone_starts_clean() {
     assert_eq!(drag.answered(THEATER, true), DragNews::default());
     drag.sent(DESK, 0.9);
     drag.answered(DESK, true);
-    let step = drag.settle(0.9).step.expect("the desk drag moved the desk");
+    let step = drag.rest().step.expect("the desk drag moved the desk");
     assert_eq!(step.zone_id, DESK);
     assert!(close(step.from, 1.0));
     assert!(close(drag.shown(THEATER, 0.8), 0.8));
+}
+
+#[test]
+fn a_drag_never_rests_while_a_stepping_key_is_down() {
+    use hypercolor_ui::zones::brightness::{RestGate, steps_slider};
+    assert!(steps_slider("ArrowLeft") && steps_slider("PageDown") && steps_slider("Home"));
+    assert!(!steps_slider("Enter") && !steps_slider("Tab") && !steps_slider("Shift"));
+
+    // A pointer's one change starts the settle time, which then rests.
+    let mut gate = RestGate::default();
+    assert!(gate.change());
+    assert!(gate.due());
+    assert!(!gate.due(), "nothing waits twice");
+
+    // Under a held key neither a change nor a ValueSlider's commit rests;
+    // the release starts the settle time for what waited.
+    assert!(!gate.hold_key(true));
+    assert!(!gate.change());
+    assert!(!gate.commit());
+    assert!(!gate.due());
+    assert!(gate.hold_key(false));
+    assert!(gate.due());
+
+    // A release with nothing waiting, as when an arrow moved the menu's
+    // focus instead, starts nothing; a commit with no key down rests.
+    assert!(!gate.hold_key(true));
+    assert!(!gate.hold_key(false));
+    assert!(gate.commit());
 }

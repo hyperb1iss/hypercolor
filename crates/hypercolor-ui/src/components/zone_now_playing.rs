@@ -22,10 +22,10 @@ use crate::components::zone_tabs::{OFF_DIM, ZoneDot};
 use crate::icons::*;
 use crate::toasts;
 use crate::zones::brightness::{
-    BrightnessDrag, DragNews, brightness_from_percent, brightness_percent,
+    BrightnessDrag, DragNews, RestGate, brightness_from_percent, brightness_percent, steps_slider,
 };
 use crate::zones::{StudioZonePatch, ZonesContext};
-use hypercolor_leptos_ext::events::{Change, Input};
+use hypercolor_leptos_ext::events::Input;
 use hypercolor_leptos_ext::prelude::{TimeoutHandle, set_timeout};
 
 /// Turn one zone on or off through the revision-guarded zone PATCH.
@@ -89,8 +89,8 @@ pub struct ZoneBrightness {
     zones: ZonesContext,
     drag: RwSignal<BrightnessDrag>,
     push: StoredValue<BrightnessWrite, LocalStorage>,
-    /// A value the slider changed to, waiting out [`SETTLE`] for the next.
-    changed: StoredValue<Option<f32>>,
+    gate: StoredValue<RestGate>,
+    /// The settle time, while one runs.
     timer: StoredValue<Option<TimeoutHandle>, LocalStorage>,
 }
 
@@ -132,7 +132,7 @@ impl ZoneBrightness {
             zones,
             drag,
             push,
-            changed: StoredValue::new(None),
+            gate: StoredValue::new(RestGate::default()),
             timer: StoredValue::new_local(None),
         };
 
@@ -185,44 +185,56 @@ impl ZoneBrightness {
         self.push.with_value(|push| push((zone_id, value)));
     }
 
-    /// A bare range input changed to `value`. It says so on every key
-    /// repeat, so the drag rests only once no change has followed for
-    /// [`SETTLE`], the way [`crate::components::value_slider::ValueSlider`]
-    /// waits before it commits.
-    pub fn change(self, value: f32) {
-        self.changed.set_value(Some(value));
-        self.disarm();
-        self.timer
-            .set_value(Some(set_timeout(SETTLE, move || self.flush())));
-    }
-
-    /// The slider came to rest on `value`.
-    pub fn settle(self, value: f32) {
-        self.disarm();
-        let _ = self.changed.try_set_value(None);
-        if let Some(news) = self.drag.try_update(|drag| drag.settle(value)) {
-            record_step(self.zones, news);
+    /// A bare range input fired `change`, which a held key does on every
+    /// repeat: the drag rests once [`SETTLE`] passes with no other, the way
+    /// [`crate::components::value_slider::ValueSlider`] waits.
+    pub fn changed(self) {
+        if self.with_gate(RestGate::change) {
+            self.arm();
         }
     }
 
-    /// The slider let go without a resting value of its own: a change still
-    /// waiting rests now, and a drag that never said where it ended rests
-    /// on what it shows.
+    /// A `ValueSlider` committed, its own settle time already waited out.
+    pub fn committed(self) {
+        if self.with_gate(RestGate::commit) {
+            self.rest_now();
+        }
+    }
+
+    /// A key that steps the slider went down, or came up or lost focus. The
+    /// drag never rests while one is down, so a held key, whose first
+    /// repeat comes later than [`SETTLE`], is still one step.
+    pub fn hold_key(self, held: bool) {
+        if self.with_gate(|gate| gate.hold_key(held)) {
+            self.arm();
+        }
+    }
+
+    /// The slider let go without saying where, as when the menu holding it
+    /// closes: the drag rests on what it shows.
     pub fn rest(self) {
-        if let Some(value) = self.changed.try_update_value(Option::take).flatten() {
-            self.settle(value);
-            return;
-        }
+        let _ = self.gate.try_update_value(RestGate::clear);
+        self.rest_now();
+    }
+
+    fn rest_now(self) {
         self.disarm();
         if let Some(news) = self.drag.try_update(BrightnessDrag::rest) {
             record_step(self.zones, news);
         }
     }
 
-    fn flush(self) {
-        if let Some(value) = self.changed.try_update_value(Option::take).flatten() {
-            self.settle(value);
-        }
+    fn with_gate(self, change: impl FnOnce(&mut RestGate) -> bool) -> bool {
+        self.gate.try_update_value(change).unwrap_or(false)
+    }
+
+    fn arm(self) {
+        self.disarm();
+        let _ = self.timer.try_set_value(Some(set_timeout(SETTLE, move || {
+            if self.with_gate(RestGate::due) {
+                self.rest_now();
+            }
+        })));
     }
 
     fn disarm(self) {
@@ -401,11 +413,14 @@ pub fn SidebarZoneSelector() -> impl IntoView {
                                     brightness.input(id, brightness_from_percent(percent));
                                 }
                             }
-                            on:change=move |ev| {
-                                if let Some(percent) = Change::from_event(ev).value::<u8>() {
-                                    brightness.change(brightness_from_percent(percent));
+                            on:change=move |_| brightness.changed()
+                            on:keydown=move |ev: web_sys::KeyboardEvent| {
+                                if steps_slider(&ev.key()) {
+                                    brightness.hold_key(true);
                                 }
                             }
+                            on:keyup=move |_| brightness.hold_key(false)
+                            on:blur=move |_| brightness.hold_key(false)
                         />
                         <span class="w-9 shrink-0 text-right text-[11px] font-medium tabular-nums text-fg-primary">
                             {move || format!("{}%", percent.get())}

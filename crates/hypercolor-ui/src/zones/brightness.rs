@@ -94,26 +94,18 @@ impl BrightnessDrag {
         self.held = Some(value);
     }
 
-    /// The drag came to rest on `value`. Its step comes out here when every
-    /// write it sent has already landed, or later from [`Self::answered`].
-    pub fn settle(&mut self, value: f32) -> DragNews {
-        if self.origin.is_none() {
+    /// The drag came to rest on the value it shows. Its step comes out here
+    /// when every write it sent has already landed, or later from
+    /// [`Self::answered`]. Resting a drag that rests already, or none,
+    /// names nothing.
+    pub fn rest(&mut self) -> DragNews {
+        if self.origin.is_none() || self.resting {
             return DragNews::default();
         }
-        self.held = Some(value);
         self.resting = true;
         DragNews {
             step: self.finish(),
             refused: false,
-        }
-    }
-
-    /// The slider let go without saying where, as when the menu holding it
-    /// closes or it leaves the page: the drag rests on what it shows.
-    pub fn rest(&mut self) -> DragNews {
-        match (self.origin, self.resting, self.held) {
-            (Some(_), false, Some(value)) => self.settle(value),
-            _ => DragNews::default(),
         }
     }
 
@@ -208,5 +200,70 @@ impl BrightnessDrag {
 
     fn owns(&self, zone_id: &str) -> bool {
         self.zone_id.as_deref() == Some(zone_id)
+    }
+}
+
+/// Whether `key` steps a range input, so holding it down repeats changes.
+#[must_use]
+pub fn steps_slider(key: &str) -> bool {
+    matches!(
+        key,
+        "ArrowLeft"
+            | "ArrowRight"
+            | "ArrowUp"
+            | "ArrowDown"
+            | "PageUp"
+            | "PageDown"
+            | "Home"
+            | "End"
+    )
+}
+
+/// When a slider's drag has come to rest.
+///
+/// A pointer says `change` once, as it lets go, but a held key says it on
+/// every repeat, and waits longer before its first repeat than any settle
+/// time. So a change rests only after the settle time passes with no
+/// other, and never while a key that steps the slider is down. A
+/// `ValueSlider` waits out the settle time itself before it commits, and
+/// its commits pass through unless a key is down.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RestGate {
+    /// A change waits to rest.
+    waiting: bool,
+    key_held: bool,
+}
+
+impl RestGate {
+    /// The slider changed. Whether to start the settle time now.
+    pub fn change(&mut self) -> bool {
+        self.waiting = true;
+        !self.key_held
+    }
+
+    /// The slider committed after its own settle time. Whether the drag
+    /// rests now.
+    pub fn commit(&mut self) -> bool {
+        self.waiting = self.key_held;
+        !self.key_held
+    }
+
+    /// A key that steps the slider went down (`true`), or came up or lost
+    /// focus (`false`). Whether a change waited for that, so the settle
+    /// time starts now.
+    pub fn hold_key(&mut self, held: bool) -> bool {
+        let released = self.key_held && !held;
+        self.key_held = held;
+        released && self.waiting
+    }
+
+    /// The settle time passed. Whether the drag rests now.
+    pub fn due(&mut self) -> bool {
+        !self.key_held && std::mem::take(&mut self.waiting)
+    }
+
+    /// The slider is going away, or steers another zone now: nothing waits.
+    pub fn clear(&mut self) {
+        *self = Self::default();
     }
 }

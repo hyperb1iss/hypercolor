@@ -16,7 +16,7 @@ use hypercolor_ui::pages::studio::history::{
     replay_layer_moves, replayable_scope, resolve_deletion, restore_layer_requests, settles_by_key,
     zone_patch_before,
 };
-use hypercolor_ui::zones::brightness::{BrightnessDrag, DragNews};
+use hypercolor_ui::zones::brightness::{BrightnessDrag, DragNews, RestGate};
 use std::collections::HashSet;
 
 fn snapshot() -> LayoutEditorSnapshot {
@@ -423,35 +423,54 @@ fn a_zone_patch_remembers_only_the_fields_it_changes() {
     );
 }
 
-/// The sidebar's brightness slider under a held arrow key, millisecond by
-/// millisecond: the key repeats every 33 ms, each repeat fires `input`
-/// and `change`, writes go out on the 50 ms throttle (leading and
-/// trailing) and land 12 ms later, and the drag rests once no change has
-/// followed for the slider's settle time. Studio's history records each
-/// step the drag hands it, and writes nothing of its own.
-#[test]
-fn a_held_arrow_key_is_one_history_step_and_the_lights_end_where_the_thumb_did() {
+/// How a brightness slider tells its controller it changed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Slider {
+    /// The sidebar's bare range input: `change` on every repeat, and the
+    /// controller waits out the settle time.
+    Sidebar,
+    /// The zone menu's `ValueSlider`, which waits out the settle time
+    /// itself and then commits.
+    ZoneMenu,
+}
+
+/// One held arrow key on a brightness slider, millisecond by millisecond,
+/// through the same drag and rest gate the controller runs: the press,
+/// the half-second wait before a key repeats, 23 repeats 33 ms apart, and
+/// the release. Writes go out on the 50 ms throttle (leading and trailing)
+/// and land 12 ms later. Returns the journal Studio's history recorded,
+/// the values the daemon applied in order, and the last value keyed.
+fn hold_an_arrow_key(slider: Slider) -> (StudioJournal, Vec<f32>, f32) {
     const THROTTLE_MS: u64 = 50;
     const LATENCY_MS: u64 = 12;
+    const REPEAT_DELAY_MS: u64 = 500;
     const REPEAT_MS: u64 = 33;
-    const REPEATS: u64 = 24;
+    const REPEATS: u64 = 23;
     let settle_ms = u64::try_from(SETTLE.as_millis()).expect("a short settle time");
+    let release = REPEAT_DELAY_MS + REPEAT_MS * (REPEATS - 1) + 10;
+    let pressed = |now: u64| {
+        now == 0
+            || (now >= REPEAT_DELAY_MS
+                && now < release
+                && (now - REPEAT_DELAY_MS).is_multiple_of(REPEAT_MS))
+    };
 
     let mut drag = BrightnessDrag::default();
+    let mut gate = RestGate::default();
     let mut journal = StudioJournal::default();
-    let mut steps = 0;
-    // What the daemon applied, in the order it applied it.
-    let mut applied: Vec<f32> = Vec::new();
+    let mut applied = Vec::new();
     let mut landing: Vec<(u64, f32)> = Vec::new();
     let mut last_fire: Option<u64> = None;
     let mut trailing: Option<f32> = None;
-    let mut rest_at: Option<u64> = None;
-    let mut last_value = 1.0_f32;
+    // The controller's settle time, and the zone menu slider's own.
+    let mut due_at: Option<u64> = None;
+    let mut commit_at: Option<u64> = None;
+    let mut keyed = 1.0_f32;
+    let mut presses = 0_u8;
 
-    fn take(news: DragNews, journal: &mut StudioJournal, steps: &mut usize) {
+    fn record(news: DragNews, journal: &mut StudioJournal) {
         assert!(!news.refused);
         if let Some(step) = news.step {
-            *steps += 1;
             journal.record(StudioEdit::ZonePatched {
                 zone_id: step.zone_id,
                 before: PatchZoneRequest {
@@ -466,16 +485,13 @@ fn a_held_arrow_key_is_one_history_step_and_the_lights_end_where_the_thumb_did()
         }
     }
 
-    for now in 0..2_000_u64 {
-        // Writes landing now.
+    for now in 0..3_000_u64 {
         let (landed, out): (Vec<_>, Vec<_>) = landing.iter().partition(|(at, _)| *at == now);
         landing = out;
         for (_, value) in landed {
             applied.push(value);
-            let news = drag.answered(ZONE_A, true);
-            take(news, &mut journal, &mut steps);
+            record(drag.answered(ZONE_A, true), &mut journal);
         }
-        // The throttle's trailing call.
         if let (Some(fired), Some(value)) = (last_fire, trailing)
             && now >= fired + THROTTLE_MS
         {
@@ -484,49 +500,74 @@ fn a_held_arrow_key_is_one_history_step_and_the_lights_end_where_the_thumb_did()
             drag.sent(ZONE_A, value);
             landing.push((now + LATENCY_MS, value));
         }
-        // A key repeat: one input and one change.
-        if now % REPEAT_MS == 0 && now / REPEAT_MS < REPEATS {
-            let steps_down = u8::try_from(now / REPEAT_MS + 1).expect("few repeats");
-            let value = 1.0 - f32::from(steps_down) / 100.0;
-            last_value = value;
-            drag.input(ZONE_A, 1.0, value);
+        if now == 0 && gate.hold_key(true) {
+            due_at = Some(now + settle_ms);
+        }
+        if pressed(now) {
+            presses += 1;
+            keyed = 1.0 - f32::from(presses) / 100.0;
+            drag.input(ZONE_A, 1.0, keyed);
             if last_fire.is_none_or(|fired| now >= fired + THROTTLE_MS) {
                 last_fire = Some(now);
-                drag.sent(ZONE_A, value);
-                landing.push((now + LATENCY_MS, value));
+                drag.sent(ZONE_A, keyed);
+                landing.push((now + LATENCY_MS, keyed));
             } else {
-                trailing = Some(value);
+                trailing = Some(keyed);
             }
-            rest_at = Some(now + settle_ms);
+            match slider {
+                Slider::Sidebar => {
+                    if gate.change() {
+                        due_at = Some(now + settle_ms);
+                    }
+                }
+                Slider::ZoneMenu => commit_at = Some(now + settle_ms),
+            }
         }
-        // The settle time passing with no change since.
-        if rest_at == Some(now) {
-            rest_at = None;
-            let news = drag.settle(last_value);
-            take(news, &mut journal, &mut steps);
+        if now == release && gate.hold_key(false) {
+            due_at = Some(now + settle_ms);
+        }
+        if commit_at == Some(now) {
+            commit_at = None;
+            if gate.commit() {
+                due_at = None;
+                record(drag.rest(), &mut journal);
+            }
+        }
+        if due_at == Some(now) {
+            due_at = None;
+            if gate.due() {
+                record(drag.rest(), &mut journal);
+            }
         }
     }
+    assert!(!drag.dragging(), "{slider:?} left the drag running");
+    assert!((drag.shown(ZONE_A, keyed) - keyed).abs() < f32::EPSILON);
+    (journal, applied, keyed)
+}
 
-    assert_eq!(steps, 1, "one step for the whole held key");
-    assert_eq!(journal.recorded(), 1);
-    match journal.undo_edit() {
-        Some(StudioEdit::ZonePatched { before, after, .. }) => {
-            assert_eq!(before.brightness, Some(1.0), "undo goes back to the start");
-            assert_eq!(after.brightness, Some(last_value));
-        }
-        other => panic!("expected the brightness step, found {other:?}"),
+#[test]
+fn a_held_arrow_key_is_one_history_step_that_never_pulls_the_lights_back() {
+    for slider in [Slider::Sidebar, Slider::ZoneMenu] {
+        let (journal, applied, keyed) = hold_an_arrow_key(slider);
+        assert_eq!(journal.recorded(), 1, "{slider:?}");
+        let entry = journal.undo_edit().cloned().expect("the step");
+        let StudioEdit::ZonePatched { before, after, .. } = &entry else {
+            panic!("expected the brightness step, found {entry:?}");
+        };
+        assert_eq!(before.brightness, Some(1.0), "undo goes back to the start");
+        assert_eq!(after.brightness, Some(keyed), "{slider:?}");
+        // History writes nothing, so every value the daemon applied came
+        // from the key, in order, and the last is where the thumb ended.
+        assert_eq!(applied.last().copied(), Some(keyed), "{slider:?}");
+        assert!(
+            applied.windows(2).all(|pair| pair[1] < pair[0]),
+            "{slider:?}"
+        );
+        assert_eq!(
+            replay_announcement(&entry, false, &zone_names, &whole_stand).as_deref(),
+            Some("Undid: changed the brightness of Case")
+        );
     }
-    // Nothing went back over the lights: the last value applied is where
-    // the thumb ended, and every value applied before it was on the way.
-    assert_eq!(applied.last().copied(), Some(last_value));
-    assert!(applied.windows(2).all(|pair| pair[1] <= pair[0]));
-    assert!((drag.shown(ZONE_A, last_value) - last_value).abs() < f32::EPSILON);
-    assert!(!drag.dragging());
-    let entry = journal.undo_edit().cloned().expect("the step");
-    assert_eq!(
-        replay_announcement(&entry, false, &zone_names, &whole_stand).as_deref(),
-        Some("Undid: changed the brightness of Case")
-    );
 }
 
 #[test]
