@@ -161,6 +161,19 @@ impl ComponentProfileStore {
         device.default_attachment_profile()
     }
 
+    pub(crate) fn for_editing(
+        &self,
+        device: &DeviceInfo,
+        registry: &hypercolor_core::attachment::ComponentRegistry,
+    ) -> DeviceComponentProfile {
+        let mut profile = self.get_or_default(device);
+        hypercolor_core::attachment::normalize_attachment_profile_slots(device, &mut profile);
+        if let Some(stored) = self.get(&device.id.to_string()) {
+            resolution::recover_missing_slots(device, &stored.slots, &mut profile, registry);
+        }
+        profile
+    }
+
     /// Insert or replace a stored profile.
     pub fn update(&mut self, device_id: &str, profile: DeviceComponentProfile) {
         self.profiles.insert(device_id.to_owned(), profile);
