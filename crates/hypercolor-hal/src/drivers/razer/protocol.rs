@@ -7,8 +7,8 @@ use std::cmp::min;
 use std::time::Duration;
 
 use hypercolor_types::device::{
-    DeviceCapabilities, DeviceColorFormat, DeviceFeatures, DeviceTopologyHint, ScrollMode,
-    SegmentLayoutHint,
+    DeviceCapabilities, DeviceColorFormat, DeviceFeatures, DeviceTopologyHint, KeyMatrix,
+    ScrollMode, SegmentLayoutHint,
 };
 use tracing::warn;
 
@@ -54,6 +54,7 @@ pub struct RazerProtocol {
     activation_post_delay: Duration,
     supports_brightness: bool,
     supports_scroll_features: bool,
+    key_matrix: Option<KeyMatrix>,
     layout_hint: Option<SegmentLayoutHint>,
 }
 
@@ -88,6 +89,7 @@ impl RazerProtocol {
             activation_post_delay: Duration::ZERO,
             supports_brightness: true,
             supports_scroll_features: false,
+            key_matrix: None,
             layout_hint: None,
         }
     }
@@ -231,6 +233,17 @@ impl RazerProtocol {
     #[must_use]
     pub const fn with_scroll_features(mut self) -> Self {
         self.supports_scroll_features = true;
+        self
+    }
+
+    /// Declare the matrix a keyboard's key grid, one LED under each key.
+    ///
+    /// `leading_columns` counts the matrix columns left of the first key.
+    /// It differs between boards that share a matrix shape, so it is set
+    /// per device; see the keyboard descriptors.
+    #[must_use]
+    pub const fn with_key_matrix(mut self, leading_columns: u8) -> Self {
+        self.key_matrix = Some(KeyMatrix { leading_columns });
         self
     }
 
@@ -824,6 +837,7 @@ impl Protocol for RazerProtocol {
                 scroll_smart_reel: self.supports_scroll_features,
                 scroll_acceleration: self.supports_scroll_features,
                 max_display_frame_len: None,
+                key_matrix: self.key_matrix,
             },
         }
     }

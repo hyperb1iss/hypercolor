@@ -30,6 +30,7 @@ pub mod extensions;
 pub mod first_run;
 pub mod interaction_routing;
 pub mod interactive_preview;
+pub(crate) mod key_surfaces;
 pub mod launcher_claim;
 pub mod layout_auto_exclusions;
 pub mod layout_store;

@@ -276,6 +276,7 @@ impl DaemonState {
         self.spawn_effect_error_fallback_worker();
         self.spawn_effect_cover_keeper();
         self.spawn_output_static_hold_worker();
+        self.spawn_key_surface_worker();
         self.spawn_display_preference_sync_worker();
         self.spawn_driver_registration_reconciler();
         if config.discovery.background_enabled {
@@ -354,6 +355,10 @@ impl DaemonState {
             let _ = handle.await;
         }
         if let Some(handle) = self.output_static_hold_task.take() {
+            handle.abort();
+            let _ = handle.await;
+        }
+        if let Some(handle) = self.key_surface_task.take() {
             handle.abort();
             let _ = handle.await;
         }
@@ -1028,6 +1033,13 @@ impl DaemonState {
                 }
             }
         }));
+    }
+
+    fn spawn_key_surface_worker(&mut self) {
+        self.key_surface_task = Some(tokio::spawn(crate::key_surfaces::run(
+            self.device_registry.clone(),
+            self.interaction_routing.key_contacts().clone(),
+        )));
     }
 
     fn spawn_effect_cover_keeper(&mut self) {

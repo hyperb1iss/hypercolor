@@ -4,6 +4,7 @@
 //! into the effect pipeline. Each source produces [`InputData`] snapshots that
 //! the render loop consumes per frame.
 
+use super::host_fold::HostKeyObserver;
 use super::status::{SourceKind, SourceStatusError, SourceStatusHandle, SourceStatusReporter};
 use hypercolor_types::audio::AudioData;
 use hypercolor_types::canvas::{PublishedSurface, SurfaceResourceOwner};
@@ -1118,6 +1119,11 @@ pub trait InteractionSource:
     fn input_authorization_action(&self) -> Option<ProtectedSourceAuthorizationAction> {
         None
     }
+
+    /// Report the host keys this source holds down to `observer`.
+    ///
+    /// Sources that capture no host keyboard ignore it.
+    fn set_host_key_observer(&mut self, _observer: Option<Arc<dyn HostKeyObserver>>) {}
 }
 
 /// General-data source contract.

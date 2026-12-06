@@ -64,6 +64,15 @@ pub enum DeviceInputRegistryError {
     ChildClosed,
 }
 
+/// Capture facts carried onto the events one injected batch produces.
+#[derive(Clone, Copy, Debug)]
+pub struct DeviceInputStamp<'a> {
+    /// Capture time on the daemon's monotonic clock.
+    pub at_ms: u64,
+    /// Backend-native identity of the control behind the edges.
+    pub physical_code: Option<&'a str>,
+}
+
 struct HeldTouch {
     position: TouchPosition,
     segment: Option<Arc<str>>,
@@ -190,7 +199,11 @@ impl DeviceInputChildSlot {
             .read_publication_since(cursor, output)
     }
 
-    fn inject(&self, edges: &[DeviceInputEdge]) -> Result<(), DeviceInputRegistryError> {
+    fn inject(
+        &self,
+        edges: &[DeviceInputEdge],
+        stamp: Option<DeviceInputStamp<'_>>,
+    ) -> Result<(), DeviceInputRegistryError> {
         if !self.is_active() {
             return Err(DeviceInputRegistryError::ChildClosed);
         }
@@ -200,6 +213,10 @@ impl DeviceInputChildSlot {
         }
 
         let mut fold = self.fold();
+        if let Some(stamp) = stamp {
+            fold.at_ms = stamp.at_ms;
+            fold.physical_code = stamp.physical_code;
+        }
         for edge in edges {
             fold.apply(&mut state, edge);
         }
@@ -233,6 +250,7 @@ impl DeviceInputChildSlot {
             device_id: self.inner.device_id,
             source_id: &self.inner.source_id,
             at_ms: input_mono_ms(),
+            physical_code: None,
             events: Vec::new(),
             dropped: 0,
             changed: false,
@@ -547,7 +565,22 @@ impl DeviceInputAttachment {
     /// Returns [`DeviceInputRegistryError::ChildClosed`] once this
     /// attachment has closed or a newer one replaced it.
     pub fn inject(&self, edges: &[DeviceInputEdge]) -> Result<(), DeviceInputRegistryError> {
-        self.child.inject(edges)
+        self.child.inject(edges, None)
+    }
+
+    /// [`Self::inject`] for edges that restate input captured elsewhere,
+    /// which keep that capture's time and control identity.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DeviceInputRegistryError::ChildClosed`] once this
+    /// attachment has closed or a newer one replaced it.
+    pub fn inject_stamped(
+        &self,
+        edges: &[DeviceInputEdge],
+        stamp: DeviceInputStamp<'_>,
+    ) -> Result<(), DeviceInputRegistryError> {
+        self.child.inject(edges, Some(stamp))
     }
 
     /// Detach this incarnation without affecting a later attachment.
@@ -669,6 +702,7 @@ struct EdgeFold<'a> {
     device_id: DeviceId,
     source_id: &'a str,
     at_ms: u64,
+    physical_code: Option<&'a str>,
     events: Vec<TimedInputEvent>,
     dropped: u32,
     changed: bool,
@@ -812,6 +846,7 @@ impl EdgeFold<'_> {
                 segment: segment.map(str::to_owned),
             },
             self.at_ms,
+            self.physical_code,
         ));
     }
 
@@ -825,6 +860,7 @@ impl EdgeFold<'_> {
                 state,
             },
             self.at_ms,
+            self.physical_code,
         ));
     }
 }
@@ -862,12 +898,12 @@ fn build_child_snapshot(
     data
 }
 
-fn timed_event(event: InputEvent, at_ms: u64) -> TimedInputEvent {
+fn timed_event(event: InputEvent, at_ms: u64, physical_code: Option<&str>) -> TimedInputEvent {
     TimedInputEvent {
         event,
         at_ms,
         seq: 0,
-        physical_code: None,
+        physical_code: physical_code.map(str::to_owned),
         repeat_count: 1,
     }
 }

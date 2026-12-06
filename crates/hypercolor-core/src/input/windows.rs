@@ -15,7 +15,7 @@ use tracing::{info, warn};
 
 #[cfg(all(target_os = "windows", feature = "windows-capture-fixtures"))]
 use crate::input::host_fold::HostInputPublishOutcome;
-use crate::input::host_fold::{HostInputFold, HostInputSink};
+use crate::input::host_fold::{HostInputFold, HostInputSink, HostKeyObserver};
 use crate::input::traits::{
     InputData, InteractionData, InteractionDegradation, InteractionSource, InteractionSourceRole,
     ManagedSource, SourceRoleBinding,
@@ -396,6 +396,10 @@ impl SourceRoleBinding for WindowsHostInput {
 }
 
 impl InteractionSource for WindowsHostInput {
+    fn set_host_key_observer(&mut self, observer: Option<Arc<dyn HostKeyObserver>>) {
+        self.fold.set_key_observer(observer);
+    }
+
     fn interaction_diagnostics(&self) -> Option<crate::input::InteractionDiagnostics> {
         let worker_failure =
             self.session

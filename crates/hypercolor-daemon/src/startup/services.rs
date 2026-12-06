@@ -581,6 +581,8 @@ impl DaemonState {
             config.input.preview_route,
         );
         let device_input = interaction_routing.device_input().clone();
+        built_input_manager
+            .set_host_key_observer(Some(interaction_routing.key_contacts().observer()));
         let input_status = built_input_manager.source_status_registry();
         let screen_capacity_status = built_input_manager.screen_capacity_status_handle();
         let input_manager = built_input_manager;
@@ -1022,6 +1024,7 @@ impl DaemonState {
             effect_cover_keeper_task: None,
             display_preference_sync_task: None,
             output_static_hold_task: None,
+            key_surface_task: None,
             discovery_task: None,
             driver_reconcile_task: None,
             device_metrics_collector_task: None,

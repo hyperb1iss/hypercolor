@@ -295,6 +295,9 @@ pub struct DaemonState {
     pub(super) display_preference_sync_task: Option<tokio::task::JoinHandle<()>>,
     pub(super) output_static_hold_task: Option<tokio::task::JoinHandle<()>>,
 
+    /// Keeps host key touches pointed at the connected keyboards.
+    pub(super) key_surface_task: Option<tokio::task::JoinHandle<()>>,
+
     /// Periodic discovery worker task.
     pub(super) discovery_task: Option<tokio::task::JoinHandle<()>>,
 

@@ -41,6 +41,7 @@ fn device(source_id: &str, kind: RawDeviceKind, generation: u64) -> Arc<RawDevic
             },
             session_generation: 1,
             device_generation: generation,
+            usb_id: None,
         }),
     })
 }

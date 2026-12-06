@@ -10,6 +10,7 @@ pub mod device;
 pub mod evdev;
 mod graph;
 mod host_fold;
+pub mod key_contacts;
 pub mod macos;
 pub mod media;
 pub mod net;
@@ -30,6 +31,7 @@ pub use browser::{
 pub use device::{
     DeviceInputAttachment, DeviceInputChildSlot, DeviceInputHandle, DeviceInputPublicationId,
     DeviceInputRegistryError, DeviceInputRegistryHandle, DeviceInputRegistrySnapshot,
+    DeviceInputStamp,
 };
 pub use evdev::{DeviceOpenState, DeviceOpenStatus, EvdevHostInput};
 pub use graph::{
@@ -38,10 +40,11 @@ pub use graph::{
 };
 pub use host_fold::{
     HostInputFold, HostInputFoldDiagnostics, HostInputPublishOutcome, HostInputSample,
-    HostInputSink,
+    HostInputSink, HostKeyObserver, HostKeyPress,
 };
 #[doc(hidden)]
 pub use hypercolor_worker_retention::retention_service_identity as worker_retention_service_identity;
+pub use key_contacts::{KeyContacts, KeySurface};
 pub use macos::MacosHostInput;
 #[cfg(feature = "macos-native-fixtures")]
 pub use macos::{MacosHostInputFixture, MacosInputFixtureBackend};
@@ -764,6 +767,7 @@ struct InputManagerState {
     event_scratch: Vec<TimedInputEvent>,
     audio_capture_active: Option<bool>,
     source_capability_context: SourceCapabilityContext,
+    host_key_observer: Option<Arc<dyn HostKeyObserver>>,
     screen_capture_demand: Option<ScreenCaptureDemand>,
     screen_publication_demand: Option<ScreenPublicationDemandSnapshot>,
     screen_publication_source_snapshot: Vec<(u64, u64)>,
@@ -1687,6 +1691,14 @@ impl InputManager {
         self.with_detached_inner(|inner| inner.set_source_capability_context(context))
     }
 
+    /// Report the host keys held by interaction sources to `observer`.
+    ///
+    /// Applies to the sources registered now and to every one registered or
+    /// swapped in later.
+    pub fn set_host_key_observer(&self, observer: Option<Arc<dyn HostKeyObserver>>) {
+        self.with_inner(|inner| inner.set_host_key_observer(observer));
+    }
+
     pub fn set_source_capability_identity(
         &self,
         owner: impl Into<Arc<str>>,
@@ -1803,6 +1815,7 @@ impl InputManagerState {
                 owner: Arc::from("standalone"),
                 ..SourceCapabilityContext::default()
             },
+            host_key_observer: None,
             screen_capture_demand: None,
             screen_publication_demand: None,
             screen_publication_source_snapshot: Vec::new(),
@@ -1953,7 +1966,13 @@ impl InputManagerState {
             };
         }
 
-        let replacement = prepared.replacement.take();
+        let mut replacement = prepared.replacement.take();
+        if let Some(interaction) = replacement
+            .as_mut()
+            .and_then(ManagedInputSource::as_interaction_mut)
+        {
+            interaction.set_host_key_observer(self.host_key_observer.clone());
+        }
         if replacement.is_some() {
             self.next_source_slot_id = self
                 .next_source_slot_id
@@ -3000,6 +3019,16 @@ impl InputManagerState {
         Ok(())
     }
 
+    /// Report the host keys held by interaction sources to `observer`.
+    pub fn set_host_key_observer(&mut self, observer: Option<Arc<dyn HostKeyObserver>>) {
+        for source in &mut self.sources {
+            if let Some(interaction) = source.as_interaction_mut() {
+                interaction.set_host_key_observer(observer.clone());
+            }
+        }
+        self.host_key_observer = observer;
+    }
+
     /// Update capability identity without discarding retained feature probes.
     ///
     /// # Errors
@@ -3186,6 +3215,7 @@ impl InputManagerState {
             interaction
                 .set_capability_context(&self.source_capability_context)
                 .expect("new interaction source accepts retained capability status");
+            interaction.set_host_key_observer(self.host_key_observer.clone());
         }
         let id = self.next_source_slot_id;
         self.next_source_slot_id = self
