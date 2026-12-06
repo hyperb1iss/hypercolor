@@ -105,7 +105,8 @@ pub enum ZoneMutationError {
     /// assignment endpoints, not the layout endpoint.
     LayoutOutputMismatch,
     /// Another LED zone of the scene already has this name, compared
-    /// case-insensitively after trimming.
+    /// case-insensitively after trimming. Only zone create and rename
+    /// refuse it; stored scenes may still hold duplicates.
     DuplicateName {
         /// The requested name, trimmed.
         name: String,
@@ -2068,6 +2069,13 @@ fn zone_name_key(name: &str) -> String {
 /// than `except`, already has it. Display zones are named after their
 /// device, so several can share a name and none of them takes one from an
 /// LED zone.
+///
+/// This guards [`SceneManager::create_zone`] and the rename in
+/// [`SceneManager::update_zone_meta`] only. It is not a store invariant:
+/// whole-scene replace and import ([`SceneManager::update`],
+/// [`SceneManager::create`]) and the primary zone upsert, which names its
+/// zone [`DEFAULT_ZONE_NAME`], store names as given, so stored and
+/// imported scenes that already hold duplicates keep loading.
 fn ensure_led_zone_name_free(
     scene: &Scene,
     name: &str,
