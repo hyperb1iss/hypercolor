@@ -51,7 +51,7 @@ device route is `/api/v1/devices/{id}`, not `:id`.
   overwriting a concurrent edit. Control-value patches never use `If-Match`.
   See [Zone API and concurrency](@/studio/zone-api-and-concurrency.md#optimistic-concurrency).
 
-This reference covers 133 operations on 96 paths. It is generated from the daemon's [OpenAPI document](@/api/openapi.md), so it lists exactly what the router serves. Request and response types link to their definitions in [REST schemas](@/api/rest-schemas.md).
+This reference covers 134 operations on 97 paths. It is generated from the daemon's [OpenAPI document](@/api/openapi.md), so it lists exactly what the router serves. Request and response types link to their definitions in [REST schemas](@/api/rest-schemas.md).
 
 ## Shared error responses
 
@@ -230,6 +230,7 @@ entry gates, instead of sending a request that daemon would misread.
 | `zone-device-assignment` | serves the member assignment and removal routes |
 | `zone-layout-edit` | serves `PUT /scene/zones/{zone}/layout` |
 | `zone-preview-frames` | publishes per-zone preview frames |
+| `zone-frame-still` | serves a conditional still image from `GET /scene/zones/{zone}/frame` |
 | `scene-unassigned-behavior-write` | accepts `unassigned_behavior` on `PATCH /scene` |
 | `layer-scope` | accepts `scope` on the layer routes, limiting a layer to some of its zone's outputs |
 | `screen-layers` | renders a layer scoped only to screens at each panel's own size, as that screen's face |
@@ -1527,6 +1528,7 @@ other request gets `no-cache`. `If-None-Match` with the current `ETag` answers
 | --- | --- | --- | --- | --- |
 | `id` | path | string | yes |  |
 | `v` | query | string | no | The SHA-256 the cover URL names. When it matches the cover served, the response may be cached forever. |
+| `If-None-Match` | header | string | no | A previously returned ETag. A matching image returns 304. |
 
 **Responses**
 
@@ -1691,10 +1693,10 @@ Uploaded media assets.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `file` | binary | yes | The asset bytes, sent as a file part. Required. |
-| `name` | string | no | Display name; defaults to the uploaded file name. Omit the part rather than sending an empty or null value. |
-| `tags` | string | no | Tags, comma separated or as a JSON array of strings. Omit the part when there are none. |
-| `type` | string | no | Asset type hint (`lottie` or `stream`), overriding the `type` query parameter and content sniffing. Omit the part to let the daemon sniff. |
+| `file` | binary | yes | The asset bytes, sent as a file part. The file limit is 2 GiB. A stream URL descriptor may contain up to 1 MiB. Multipart framing permits up to 1 MiB of parser read-ahead. Images larger than 256 MiB are stored with their dimensions and an unscanned status, without a thumbnail. |
+| `name` | string | no | Display name, up to 1 MiB encoded. Defaults to the uploaded file name. Omit the part rather than sending an empty or null value. |
+| `tags` | string | no | Tags, comma separated or as a JSON array of strings, up to 1 MiB encoded. Omit the part when there are none. |
+| `type` | string | no | Asset type hint (`lottie` or `stream`), up to 1 MiB encoded, overriding the `type` query parameter and content sniffing. Omit the part to let the daemon sniff. |
 
 **Responses**
 
@@ -3246,6 +3248,28 @@ The default and display zones cannot be deleted through this route.
 | `zones` | array of [`ZoneResource`](@/api/rest-schemas.md#ZoneResource) | yes | Every authored zone with its full stack, declaration order. |
 
 </details>
+{% </api_endpoint> %}
+
+{% <api_endpoint method="GET" path="/api/v1/scene/zones/{zone}/frame" id="get_zone_frame" summary="Capture a still image of a live zone"> %}
+Fetch a JPEG of one live zone without opening a WebSocket. Use `width=320` for a camera thumbnail or `format=png` for lossless pixels. The camera serves the latest available preview for that scene and zone. The first camera request wakes an idle renderer. If rendering is quiet, it can return the last available image after a short wait. A zone with no published image returns 503. Send the previous `ETag` in `If-None-Match` to receive 304 when the encoded image is identical.
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `zone` | path | string | yes |  |
+| `format` | query | [`CanvasImageFormat`](@/api/rest-schemas.md#CanvasImageFormat) | no | Image encoding: `jpeg` (default) or `png`. |
+| `width` | query | integer (int32) | no | Output width in pixels. Omit or pass 0 for the canvas width; set only one side to keep the canvas aspect ratio. Never upscales. |
+| `height` | query | integer (int32) | no | Output height in pixels, with the same rules as `width`. |
+| `If-None-Match` | header | string | no | A previously returned ETag. A matching image returns 304. |
+
+**Responses**
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| `200` | `image/jpeg` or `image/png` bytes | Success |
+| `304` | none | Not modified: the copy the client holds is current |
+| `503` | [`ApiErrorBody`](@/api/rest-schemas.md#ApiErrorBody), no envelope | Service unavailable |
 {% </api_endpoint> %}
 
 {% <api_endpoint method="PUT" path="/api/v1/scene/zones/{zone}/layout" id="put_live_zone_layout" summary="Replace a live zone layout"> %}

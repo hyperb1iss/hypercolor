@@ -43,17 +43,22 @@ For the full audio pipeline and device setup, see [Audio setup](@/guide/audio-se
 
 When the active scene has more than one LED zone, the sidebar shows one selected-zone card. The card stays the same height as you add zones. Click its name to open a dropdown containing every LED zone; the list scrolls within a bounded panel rather than growing the sidebar.
 
-Selecting a zone moves the preview, transport, effect controls, and apply target together. The card shows that zone's color swatch, name, and current effect or layer label. An empty zone reads **No effect**. Paused zones are marked **(paused)** in the dropdown.
+Selecting a zone moves the preview, transport, effect controls, and apply target together. The card shows that zone's color swatch, name, and current effect or layer label. An empty zone reads **No effect**. Zones that are off are marked **(off)** in the dropdown.
 
 Use the arrow keys to move through the open list, Home or End to jump, and Enter to select. Escape closes the dropdown.
 
-### Pausing one zone
+### One zone's power and brightness
 
-The button beside the selector pauses or resumes the selected zone. Its tooltip names the target, such as **Pause Keyboard** or **Resume Desk**. Other zones keep rendering.
+The card has a row of controls under the selector, and they act on the selected zone only. Like the card, the row appears with the scene's second LED zone.
+
+- The **power button** turns the zone on or off. Its glyph is struck through while the zone is off, and its tooltip names the target, such as **Turn Keyboard off** or **Turn Desk on**. Other zones keep rendering.
+- The **brightness slider** dims the zone, and the percent beside it shows how far. The lights follow as you drag.
+
+Zone brightness multiplies with global brightness, so a zone at 50% while the whole rig is at 50% looks like a rig at 25%. To keep the two sliders apart, the global one below the transport buttons is labeled **All** whenever the zone row is there.
 
 The center transport button pauses or resumes all device output. Its tooltip reads **Pause all output** or **Resume all output**. Global brightness also applies to every zone.
 
-Under the hood, a per-zone pause flips that zone's `enabled` flag through a guarded zone PATCH, not the global stop. While Studio is open, the pause goes through Studio's history, so `Ctrl+Z` takes it back like a pause from the tab menu; on other pages it writes directly. If the scene changed underneath you between read and write, the toast reads **"Scene changed, try again"** and the panel reloads rather than clobbering someone else's edit. That optimistic-concurrency contract is shared across Studio; see [Zone API and concurrency](@/studio/zone-api-and-concurrency.md) for how the revision guard works.
+Under the hood, the power button flips that zone's `enabled` flag through a guarded zone PATCH, not the global stop. While Studio is open, power and brightness changes made here join Studio's history, so `Ctrl+Z` takes them back like changes from the tab menu, with a whole drag or held arrow key as one step; on other pages they are written with no undo step. A brightness drag carries no revision guard, so the newest value wins. If the daemon refuses it, a toast says so once and the slider returns to the zone's real brightness when you let go. For the power button, if the scene changed underneath you between read and write, the toast reads **"Scene changed, try again"** and the panel reloads rather than clobbering someone else's edit. That optimistic-concurrency contract is shared across Studio; see [Zone API and concurrency](@/studio/zone-api-and-concurrency.md) for how the revision guard works.
 
 ## The Studio Stage now-playing chip
 
@@ -65,7 +70,7 @@ The chip appears for every LED zone and every screen, because both carry a layer
 
 ## The preview's zone tabs
 
-In a multi-zone scene, the preview on the Dashboard and the Effects page shows a row of compact zone tabs in its info overlay, one per LED zone: the zone's identity dot, its name, and one status glyph, the same ones the Studio tabs use (a warning for a failed layer or a zone with no devices, a pause glyph for a paused zone). Below the tabs, a caption names what the selected zone is showing. With a single zone the tabs are hidden and the preview shows the effect's own title instead.
+In a multi-zone scene, the preview on the Dashboard and the Effects page shows a row of compact zone tabs in its info overlay, one per LED zone: the zone's identity dot, its name, and one status glyph, the same ones the Studio tabs use (a warning for a failed layer or a zone with no devices, a power-off glyph for a zone that is off). Below the tabs, a caption names what the selected zone is showing. With a single zone the tabs are hidden and the preview shows the effect's own title instead.
 
 The tabs choose the app's **target zone**. Selecting one moves the preview, the controls, the presets, and the target for the next effect apply together, and Studio opens on that zone next time. The arrow keys move between the tabs and select as they go. Hovering a tab reads **Show and edit** and the zone's name.
 
@@ -87,14 +92,16 @@ graph TD
     Tabs -->|select| Target[Target zone]
     Selector -->|select| Target
     Target --> Preview[Preview and transport]
-    Selector -->|pause / resume selected zone| PATCH[Guarded zone PATCH]
+    Selector -->|power of selected zone| PATCH[Guarded zone PATCH]
     PATCH -->|enabled flag| Scene
+    Selector -->|brightness of selected zone| Live[Live zone PATCH]
+    Live -->|brightness| Scene
     Chip[Stage now-playing chip] -->|click| Comp[Composition slide-over]
 {% </mermaid> %}
 
 ## Related pages
 
 - [Studio overview](@/studio/overview.md): the Scene, Zone, Layers, and Layout model.
-- [Zones](@/studio/zones.md): add, color, pause, and reorder the zones that partition your rig.
+- [Zones](@/studio/zones.md): add, color, turn off, dim, and reorder the zones that partition your rig.
 - [Effects and controls](@/studio/effects-and-controls.md): applying effects to a zone and tuning them live.
 - [Multi-zone walkthrough](@/studio/multi-zone-walkthrough.md): build a multi-zone scene step by step.

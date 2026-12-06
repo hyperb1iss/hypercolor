@@ -157,12 +157,16 @@ pub enum Commands {
     #[command(display_order = 2)]
     Effects(commands::effects::EffectsArgs),
 
-    /// Global output brightness (0-100)
+    /// Output brightness (0-100), global or one zone's
     #[command(display_order = 3)]
     Brightness(commands::brightness::BrightnessArgs),
 
-    /// Automated lighting triggers and schedules
+    /// Lighting zones: list them, switch one on or off, set its brightness
     #[command(display_order = 4)]
+    Zones(commands::zones::ZonesArgs),
+
+    /// Automated lighting triggers and schedules
+    #[command(display_order = 5)]
     Scenes(commands::scenes::ScenesArgs),
 
     // ── Devices ───────────────────────────────────────────────
@@ -428,6 +432,7 @@ pub async fn run_with_extensions(extensions: &[&dyn CliExtension]) -> Result<()>
         Commands::Library(args) => commands::library::execute(args, &client, &ctx).await,
         Commands::Layouts(args) => commands::layouts::execute(args, &client, &ctx).await,
         Commands::Brightness(args) => commands::brightness::execute(args, &client, &ctx).await,
+        Commands::Zones(args) => commands::zones::execute(args, &client, &ctx).await,
         Commands::Audio(args) => commands::audio::execute(args, &client, &ctx).await,
         Commands::Access(args) => commands::access::execute(args, &client, &ctx).await,
         Commands::Server(args) => commands::server::execute(args, &client, &ctx).await,

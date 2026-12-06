@@ -1,20 +1,29 @@
 //! User media asset endpoints — `/api/v1/assets`.
 
+mod multipart;
+pub use multipart::AssetMultipart;
+use multipart::Progress;
+
+use std::path::Path;
 use std::sync::Arc;
+
+use tempfile::NamedTempFile;
+use tokio::io::AsyncWriteExt;
 
 use axum::body::Bytes;
 use axum::extract::State;
-use axum::extract::multipart::MultipartError;
+use axum::extract::multipart::{Field, MultipartError};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use hypercolor_core::asset::{
     AssetEvent, AssetLibraryError, AssetLibraryLimits, AssetTypeHint, AssetUploadOptions,
+    StagedAssetUpload,
 };
 use hypercolor_types::asset::AssetId;
 use hypercolor_types::event::{AssetChangeKind, HypercolorEvent};
 
 use crate::api::envelope;
-use crate::api::extract::{ApiJson, ApiMultipart, ApiPath, ApiQuery};
+use crate::api::extract::{ApiJson, ApiPath, ApiQuery};
 use crate::app_state::AppState;
 use crate::domain::{DomainError, ResourceKind};
 
@@ -29,7 +38,7 @@ const ASSET_UPLOAD_FRAMING_ALLOWANCE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug)]
 struct ParsedUpload {
-    bytes: Vec<u8>,
+    spool: NamedTempFile,
     name: String,
     tags: Vec<String>,
     type_hint: Option<AssetTypeHint>,
@@ -59,9 +68,24 @@ pub async fn get_asset(
 pub async fn upload_asset(
     State(state): State<Arc<AppState>>,
     ApiQuery(query): ApiQuery<AssetUploadQuery>,
-    multipart: ApiMultipart,
+    multipart: AssetMultipart,
 ) -> Response {
-    let parsed = match parse_upload(multipart, query.r#type.as_deref()).await {
+    let (root, limits, policy) = {
+        let library = state.asset_library.read().await;
+        (
+            library.root().to_owned(),
+            library.limits(),
+            library.stream_url_policy().clone(),
+        )
+    };
+    let parsed = match parse_upload(
+        multipart,
+        query.r#type.as_deref(),
+        &root,
+        limits.hard_file_cap_bytes,
+    )
+    .await
+    {
         Ok(parsed) => parsed,
         Err(error) => return error.into_response(),
     };
@@ -70,15 +94,20 @@ pub async fn upload_asset(
     options.type_hint = parsed.type_hint;
     options.rename_duplicate = query.rename_duplicate;
 
-    let upsert = {
-        let mut library = state.asset_library.write().await;
-        match library.add_bytes(&parsed.bytes, options) {
-            Ok(upsert) => upsert,
-            Err(error) => return asset_error(error).into_response(),
-        }
+    let state_for_upload = Arc::clone(&state);
+    let upsert = match tokio::task::spawn_blocking(move || {
+        let upload = StagedAssetUpload::prepare(parsed.spool, options, limits, &policy)?;
+        let upsert = upload.publish(&mut state_for_upload.asset_library.blocking_write())?;
+        publish_asset_events(&state_for_upload, &upsert.events);
+        Ok::<_, AssetLibraryError>(upsert)
+    })
+    .await
+    {
+        Ok(Ok(upsert)) => upsert,
+        Ok(Err(error)) => return asset_error(error).into_response(),
+        Err(error) => return DomainError::Internal(error.into()).into_response(),
     };
 
-    publish_asset_events(state.as_ref(), &upsert.events);
     let response = AssetUploadResponse {
         record: upsert.record,
         duplicate: upsert.duplicate,
@@ -182,51 +211,70 @@ pub async fn get_asset_thumbnail(
 }
 
 async fn parse_upload(
-    mut multipart: ApiMultipart,
+    multipart: AssetMultipart,
     query_type_hint: Option<&str>,
+    root: &Path,
+    limit: u64,
 ) -> Result<ParsedUpload, DomainError> {
-    let mut file_bytes = None;
+    let AssetMultipart {
+        mut inner,
+        progress,
+    } = multipart;
+    let mut staged_file = None;
     let mut file_name = None;
     let mut display_name = None;
     let mut tags = Vec::new();
     let mut type_hint = parse_type_hint(query_type_hint).map_err(DomainError::malformed)?;
 
-    while let Some(field) = multipart
+    while let Some(mut field) = inner
         .next_field()
         .await
-        .map_err(|error| multipart_error_response("Failed to read multipart upload", error))?
+        .map_err(|error| progress.error("Failed to read multipart upload", error))?
     {
+        progress.consumed();
         let field_name = field.name().map(ToOwned::to_owned);
         match field_name.as_deref() {
             Some("file") => {
                 file_name = field.file_name().map(ToOwned::to_owned);
-                let bytes = field.bytes().await.map_err(|error| {
-                    multipart_error_response("Failed to read uploaded file", error)
-                })?;
-                file_bytes = Some(bytes.to_vec());
+                let temporary = NamedTempFile::new_in(root)
+                    .map_err(|error| DomainError::Internal(error.into()))?;
+                let (file, path) = temporary.into_parts();
+                let mut writer = tokio::fs::File::from_std(file);
+                let mut length = 0_u64;
+                while let Some(chunk) = progress.chunk(&mut field).await? {
+                    length += chunk.len() as u64;
+                    if length > limit {
+                        return Err(DomainError::PayloadTooLarge {
+                            limit_bytes: Some(limit),
+                        });
+                    }
+                    writer
+                        .write_all(&chunk)
+                        .await
+                        .map_err(|error| DomainError::Internal(error.into()))?;
+                }
+                writer
+                    .flush()
+                    .await
+                    .map_err(|error| DomainError::Internal(error.into()))?;
+                staged_file = Some(NamedTempFile::from_parts(writer.into_std().await, path));
             }
             Some("name") => {
-                display_name = Some(field.text().await.map_err(|error| {
-                    multipart_error_response("Failed to read asset name", error)
-                })?);
+                display_name = Some(bounded_field_text(field, &progress).await?);
             }
             Some("tags") => {
-                let raw = field.text().await.map_err(|error| {
-                    multipart_error_response("Failed to read asset tags", error)
-                })?;
+                let raw = bounded_field_text(field, &progress).await?;
                 tags = parse_tags(&raw).map_err(DomainError::malformed)?;
             }
             Some("type") => {
-                let raw = field.text().await.map_err(|error| {
-                    multipart_error_response("Failed to read asset type hint", error)
-                })?;
+                let raw = bounded_field_text(field, &progress).await?;
                 type_hint = parse_type_hint(Some(&raw)).map_err(DomainError::malformed)?;
             }
-            _ => {}
+            _ => while progress.chunk(&mut field).await?.is_some() {},
         }
     }
 
-    let Some(bytes) = file_bytes else {
+    let Some(spool) = staged_file else {
         // A multipart body missing a required part is structurally
         // incomplete, so it reads the same here as it does on the effect
         // upload route.
@@ -240,11 +288,35 @@ async fn parse_upload(
         .unwrap_or_else(|| "asset".to_owned());
 
     Ok(ParsedUpload {
-        bytes,
+        spool,
         name,
         tags,
         type_hint,
     })
+}
+
+async fn bounded_field_text(
+    mut field: Field<'_>,
+    progress: &Progress,
+) -> Result<String, DomainError> {
+    let encoding = field
+        .content_type()
+        .and_then(|raw| raw.parse::<mime::Mime>().ok())
+        .and_then(|mime| {
+            mime.get_param(mime::CHARSET)
+                .and_then(|charset| encoding_rs::Encoding::for_label(charset.as_str().as_bytes()))
+        })
+        .unwrap_or(encoding_rs::UTF_8);
+    let mut bytes = Vec::new();
+    while let Some(chunk) = progress.chunk(&mut field).await? {
+        if (bytes.len() + chunk.len()) as u64 > ASSET_UPLOAD_FRAMING_ALLOWANCE_BYTES {
+            return Err(DomainError::PayloadTooLarge {
+                limit_bytes: Some(ASSET_UPLOAD_FRAMING_ALLOWANCE_BYTES),
+            });
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(encoding.decode(&bytes).0.into_owned())
 }
 
 fn multipart_error_response(context: &str, error: MultipartError) -> DomainError {

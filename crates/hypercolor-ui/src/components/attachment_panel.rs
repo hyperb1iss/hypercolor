@@ -22,6 +22,19 @@ use crate::layout_geometry;
 use crate::layout_utils::channel_name_matches_slot_alias;
 use crate::toasts;
 
+fn binding_fits_slot(
+    binding: &api::ComponentBindingSummary,
+    slots: &[hypercolor_types::attachment::ComponentSlot],
+) -> bool {
+    slots.iter().any(|slot| {
+        slot.id == binding.slot_id
+            && binding
+                .led_offset
+                .checked_add(binding.effective_led_count)
+                .is_some_and(|end| end <= slot.led_count)
+    })
+}
+
 // ── Channel panel ───────────────────────────────────────────────────────────
 
 /// Channel panel — lists device channels with inline component editing.
@@ -130,7 +143,10 @@ pub fn WiringPanel(
                                 let slots = profile.slots.clone();
                                 let bindings = profile.bindings.clone();
 
-                                if slots.is_empty() {
+                                let missing = bindings.iter().filter(|binding| {
+                                    !binding_fits_slot(binding, &slots)
+                                }).cloned().collect::<Vec<_>>();
+                                if slots.is_empty() && missing.is_empty() {
                                     return view! {
                                         <div class="text-[10px] text-fg-tertiary/50 text-center py-4 px-4">
                                             "No channels"
@@ -141,6 +157,40 @@ pub fn WiringPanel(
                                 view! {
                                     // Stronger dividers — each channel reads as its own band
                                     <div class="divide-y divide-edge-subtle/60">
+                                        {(!missing.is_empty()).then(|| {
+                                            let names = missing.iter().map(|b| format!("{} ({})", b.name.as_deref().unwrap_or(&b.template_name), b.slot_id)).collect::<Vec<_>>().join(", ");
+                                            let did = did.clone();
+                                            view! {
+                                                <div class="px-4 py-3 text-xs">
+                                                    <p>{format!("Components on missing channels: {names}")}</p>
+                                                    <button type="button" class="text-accent" on:click=move |_| {
+                                                        let did = did.clone();
+                                                        let missing = missing.clone();
+                                                        leptos::task::spawn_local(async move {
+                                                            let result = async {
+                                                                let current = api::fetch_device_attachments(&did).await?;
+                                                                let bindings = current.bindings.into_iter()
+                                                                    .filter(|b| !missing.contains(b) || binding_fits_slot(b, &current.slots))
+                                                                    .map(|b| api::ComponentBinding {
+                                                                        slot_id: b.slot_id, template_id: b.template_id,
+                                                                        name: b.name, enabled: b.enabled, instances: b.instances, led_offset: b.led_offset,
+                                                                    }).collect();
+                                                                api::update_device_attachments(&did, &api::UpdateAttachmentsRequest { bindings, validate_only: false }).await
+                                                            }.await;
+                                                            match result {
+                                                                Ok(updated) => {
+                                                                    if let Some(dev) = device.get_untracked().filter(|d| d.id == did) {
+                                                                        sync_wiring_to_layout(dev, updated.suggested_zones, ctx.layouts_resource);
+                                                                        attachments.refetch();
+                                                                    }
+                                                                }
+                                                                Err(e) => toasts::toast_error(&format!("Could not remove components: {e}")),
+                                                            }
+                                                        });
+                                                    }>"Remove components on missing channels"</button>
+                                                </div>
+                                            }
+                                        })}
                                         {slots.into_iter().enumerate().map(|(slot_idx, slot)| {
                                             let slot_id = slot.id.clone();
 

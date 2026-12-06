@@ -3,13 +3,14 @@
 mod intent;
 
 use std::collections::BTreeMap;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek};
 
 use hypercolor_persistence::{AtomicWriteReservation, AtomicWriteWaitOutcome, PersistenceShutdown};
 use hypercolor_types::portable_setup::{PortableAsset, PortableBlob};
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
+use super::scan::{png_is_animated, scan_file_as};
 use super::*;
 use crate::portable_setup::SetupBlobStore;
 
@@ -199,7 +200,7 @@ impl AssetLibrary {
                     tags: asset.tags.clone(),
                     created_at: existing.map_or(now, |entry| entry.created_at),
                     modified_at: now,
-                    scan_status: AssetScanStatus::Ready,
+                    scan_status: scan.status,
                     warnings: self.warnings_for_new_asset(asset.content.byte_len),
                 }
             };
@@ -321,7 +322,7 @@ fn scan_file(
     file.rewind()?;
     let mut prefix = [0_u8; 12];
     let count = file.read(&mut prefix)?;
-    let mut mime = sniff_mime(&prefix[..count], None, policy);
+    let mut mime = sniff_binary_mime(&prefix[..count]);
     if is_png(&prefix[..count]) && png_is_animated(file)? {
         mime = Some("image/apng".into());
     }
@@ -343,55 +344,7 @@ fn scan_file(
     }
     let mime_type =
         mime.ok_or_else(|| anyhow::anyhow!("unsupported or unverifiable media signature"))?;
-    let mut scan = ScannedMetadata {
-        mime_type,
-        intrinsic_width: None,
-        intrinsic_height: None,
-        duration_us: None,
-        frame_count: None,
-    };
-    let thumbnail = if is_thumbnail_source(&scan.mime_type) {
-        file.rewind()?;
-        let image = image::ImageReader::new(BufReader::new(file))
-            .with_guessed_format()?
-            .decode()?;
-        let (width, height) = image.dimensions();
-        scan.intrinsic_width = Some(width);
-        scan.intrinsic_height = Some(height);
-        Some(image.thumbnail(thumbnail_size, thumbnail_size))
-    } else {
-        None
-    };
-    Ok((scan, thumbnail))
-}
-
-fn png_is_animated(file: &mut File) -> std::io::Result<bool> {
-    file.seek(SeekFrom::Start(8))?;
-    let length = file.metadata()?.len();
-    loop {
-        let mut header = [0_u8; 8];
-        if let Err(error) = file.read_exact(&mut header) {
-            if error.kind() == std::io::ErrorKind::UnexpectedEof {
-                return Ok(false);
-            }
-            return Err(error);
-        }
-        let chunk_len = u32::from_be_bytes(header[..4].try_into().expect("four-byte chunk length"));
-        let end = file
-            .stream_position()?
-            .saturating_add(u64::from(chunk_len))
-            .saturating_add(4);
-        if end > length {
-            return Ok(false);
-        }
-        if &header[4..] == b"acTL" {
-            return Ok(true);
-        }
-        if &header[4..] == b"IDAT" {
-            return Ok(false);
-        }
-        file.seek(SeekFrom::Start(end))?;
-    }
+    scan_file_as(file, mime_type, thumbnail_size, u64::MAX)
 }
 
 fn retire_file(source: &Path, destination: &Path) -> std::io::Result<()> {
@@ -414,7 +367,7 @@ fn retire_file(source: &Path, destination: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn digest_hex(digest: &[u8]) -> String {
+pub(super) fn digest_hex(digest: &[u8]) -> String {
     let mut result = String::with_capacity(digest.len() * 2);
     for byte in digest {
         write!(&mut result, "{byte:02x}").expect("String formatting");

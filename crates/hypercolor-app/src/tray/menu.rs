@@ -5,10 +5,10 @@
 
 use tauri::{
     Manager, Runtime,
-    menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
 };
 
-use crate::state::AppState;
+use crate::state::{AppState, ZoneInfo};
 
 /// Well-known menu item IDs for dispatching click events.
 pub mod ids {
@@ -37,6 +37,18 @@ pub mod ids {
     /// Prefix for dynamically generated brightness preset items.
     /// Suffix is the target percent (0/25/50/75/100).
     pub const BRIGHTNESS_PREFIX: &str = "brightness:";
+
+    /// Prefix for a zone's power item while the zone is off; clicking it
+    /// turns the zone on. Suffix is the zone id.
+    pub const ZONE_ON_PREFIX: &str = "zone_on:";
+
+    /// Prefix for a zone's power item while the zone is on; clicking it
+    /// turns the zone off. Suffix is the zone id.
+    pub const ZONE_OFF_PREFIX: &str = "zone_off:";
+
+    /// Prefix for a zone's brightness preset items. Suffix is
+    /// `<zone id>:<percent>`.
+    pub const ZONE_BRIGHTNESS_PREFIX: &str = "zone_brightness:";
 }
 
 /// Brightness preset percentages exposed in the tray submenu.
@@ -60,6 +72,8 @@ pub enum MenuAction {
     ActivateScene(String),
     SwitchServer(usize),
     SetBrightness(u8),
+    SetZoneEnabled { zone_id: String, enabled: bool },
+    SetZoneBrightness { zone_id: String, percent: u8 },
 }
 
 /// Platform-neutral tray menu description.
@@ -82,6 +96,8 @@ pub struct MenuItemModel {
     pub label: String,
     /// Whether the user can activate the item.
     pub enabled: bool,
+    /// `Some` for a checkable item, carrying whether it is checked.
+    pub checked: Option<bool>,
 }
 
 /// Platform-neutral submenu description.
@@ -99,6 +115,7 @@ impl MenuItemModel {
             id: id.into(),
             label: label.into(),
             enabled,
+            checked: None,
         }
     }
 }
@@ -199,6 +216,29 @@ fn dynamic_action_for_menu_id(id: &str) -> Option<MenuAction> {
     if let Some(percent) = id.strip_prefix(ids::BRIGHTNESS_PREFIX) {
         return percent.parse::<u8>().ok().map(MenuAction::SetBrightness);
     }
+    if let Some(zone_id) = id.strip_prefix(ids::ZONE_ON_PREFIX) {
+        return zone_action(zone_id, |zone_id| MenuAction::SetZoneEnabled {
+            zone_id,
+            enabled: true,
+        });
+    }
+    if let Some(zone_id) = id.strip_prefix(ids::ZONE_OFF_PREFIX) {
+        return zone_action(zone_id, |zone_id| MenuAction::SetZoneEnabled {
+            zone_id,
+            enabled: false,
+        });
+    }
+    if let Some(rest) = id.strip_prefix(ids::ZONE_BRIGHTNESS_PREFIX) {
+        let (zone_id, percent) = rest.rsplit_once(':')?;
+        let percent = percent
+            .parse::<u8>()
+            .ok()
+            .filter(|percent| *percent <= 100)?;
+        return zone_action(zone_id, |zone_id| MenuAction::SetZoneBrightness {
+            zone_id,
+            percent,
+        });
+    }
     if let Some(effect_id) = id.strip_prefix(ids::EFFECT_PREFIX) {
         return Some(MenuAction::ApplyEffect(effect_id.to_owned()));
     }
@@ -208,6 +248,10 @@ fn dynamic_action_for_menu_id(id: &str) -> Option<MenuAction> {
     id.strip_prefix(ids::SERVER_PREFIX)
         .and_then(|index| index.parse::<usize>().ok())
         .map(MenuAction::SwitchServer)
+}
+
+fn zone_action(zone_id: &str, action: impl FnOnce(String) -> MenuAction) -> Option<MenuAction> {
+    (!zone_id.is_empty()).then(|| action(zone_id.to_owned()))
 }
 
 fn build_connected_entries(entries: &mut Vec<MenuEntry>, state: &AppState) {
@@ -272,6 +316,9 @@ fn build_connected_entries(entries: &mut Vec<MenuEntry>, state: &AppState) {
 
     entries.push(MenuEntry::Separator);
     entries.push(brightness_submenu(state));
+    if state.has_multiple_zones() {
+        entries.push(zones_submenu(&state.zones));
+    }
 
     if state.paused {
         entries.push(item(ids::RESUME_OUTPUT, "Resume", true));
@@ -318,21 +365,56 @@ fn build_app_entries(entries: &mut Vec<MenuEntry>) {
 
 fn brightness_submenu(state: &AppState) -> MenuEntry {
     let current = state.brightness;
-    let entries: Vec<MenuEntry> = BRIGHTNESS_PRESETS
+    let label = format!("Brightness ({current}%)");
+    MenuEntry::Submenu(SubmenuModel::new(
+        label,
+        brightness_presets(current, |percent| {
+            format!("{}{percent}", ids::BRIGHTNESS_PREFIX)
+        }),
+    ))
+}
+
+/// The preset list every brightness submenu shares: one item per preset,
+/// the current value marked and disabled.
+fn brightness_presets(current: u8, id_for: impl Fn(u8) -> String) -> Vec<MenuEntry> {
+    BRIGHTNESS_PRESETS
         .iter()
         .map(|&percent| {
             let active = percent == current;
             let prefix = if active { "\u{25cf} " } else { "  " };
-            let label = format!("{prefix}{percent}%");
-            item(
-                format!("{}{percent}", ids::BRIGHTNESS_PREFIX),
-                label,
-                !active,
-            )
+            item(id_for(percent), format!("{prefix}{percent}%"), !active)
+        })
+        .collect()
+}
+
+/// Per-zone power and brightness, for a scene with two or more LED zones:
+/// one check item per zone (checked means on, a click flips it), then
+/// each zone's brightness presets in the global brightness menu's style.
+fn zones_submenu(zones: &[ZoneInfo]) -> MenuEntry {
+    let mut entries: Vec<MenuEntry> = zones
+        .iter()
+        .map(|zone| {
+            let prefix = if zone.enabled {
+                ids::ZONE_OFF_PREFIX
+            } else {
+                ids::ZONE_ON_PREFIX
+            };
+            MenuEntry::Item(MenuItemModel {
+                checked: Some(zone.enabled),
+                ..MenuItemModel::new(format!("{prefix}{}", zone.id), zone.name.clone(), true)
+            })
         })
         .collect();
-    let label = format!("Brightness ({current}%)");
-    MenuEntry::Submenu(SubmenuModel::new(label, entries))
+    entries.push(MenuEntry::Separator);
+    entries.extend(zones.iter().map(|zone| {
+        MenuEntry::Submenu(SubmenuModel::new(
+            format!("{} Brightness ({}%)", zone.name, zone.brightness),
+            brightness_presets(zone.brightness, |percent| {
+                format!("{}{}:{percent}", ids::ZONE_BRIGHTNESS_PREFIX, zone.id)
+            }),
+        ))
+    }));
+    MenuEntry::Submenu(SubmenuModel::new("Zones", entries))
 }
 
 fn servers_submenu(state: &AppState) -> MenuEntry {
@@ -371,13 +453,10 @@ where
     M: Manager<R>,
 {
     match entry {
-        MenuEntry::Item(item) => menu.append(&MenuItem::with_id(
-            manager,
-            item.id.as_str(),
-            item.label.as_str(),
-            item.enabled,
-            None::<&str>,
-        )?)?,
+        MenuEntry::Item(item) => match item.checked {
+            Some(checked) => menu.append(&check_item(manager, item, checked)?)?,
+            None => menu.append(&plain_item(manager, item)?)?,
+        },
         MenuEntry::Submenu(submenu) => menu.append(&build_submenu(manager, submenu)?)?,
         MenuEntry::Separator => menu.append(&PredefinedMenuItem::separator(manager)?)?,
     }
@@ -394,17 +473,47 @@ where
     M: Manager<R>,
 {
     match entry {
-        MenuEntry::Item(item) => submenu.append(&MenuItem::with_id(
-            manager,
-            item.id.as_str(),
-            item.label.as_str(),
-            item.enabled,
-            None::<&str>,
-        )?)?,
+        MenuEntry::Item(item) => match item.checked {
+            Some(checked) => submenu.append(&check_item(manager, item, checked)?)?,
+            None => submenu.append(&plain_item(manager, item)?)?,
+        },
         MenuEntry::Submenu(child) => submenu.append(&build_submenu(manager, child)?)?,
         MenuEntry::Separator => submenu.append(&PredefinedMenuItem::separator(manager)?)?,
     }
     Ok(())
+}
+
+fn plain_item<R, M>(manager: &M, item: &MenuItemModel) -> tauri::Result<MenuItem<R>>
+where
+    R: Runtime,
+    M: Manager<R>,
+{
+    MenuItem::with_id(
+        manager,
+        item.id.as_str(),
+        item.label.as_str(),
+        item.enabled,
+        None::<&str>,
+    )
+}
+
+fn check_item<R, M>(
+    manager: &M,
+    item: &MenuItemModel,
+    checked: bool,
+) -> tauri::Result<CheckMenuItem<R>>
+where
+    R: Runtime,
+    M: Manager<R>,
+{
+    CheckMenuItem::with_id(
+        manager,
+        item.id.as_str(),
+        item.label.as_str(),
+        item.enabled,
+        checked,
+        None::<&str>,
+    )
 }
 
 fn build_submenu<R, M>(manager: &M, model: &SubmenuModel) -> tauri::Result<Submenu<R>>

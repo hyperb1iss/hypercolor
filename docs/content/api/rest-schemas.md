@@ -2262,18 +2262,6 @@ One of these variants, told apart by `type`:
 | --- | --- |
 | `"cut"` | none |
 
-## Canvas
-
-<div class="schema-anchor" id="CanvasImageFormat"></div>
-
-### CanvasImageFormat
-
-Image encoding for a canvas capture.
-
-One of `jpeg`, `png`.
-
-Used by [`GET /api/v1/canvas/frame`](@/api/rest.md#get_canvas_frame) parameter.
-
 ## Assets
 
 <div class="schema-anchor" id="AssetScanStatus"></div>
@@ -2321,10 +2309,10 @@ send the literal text.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `file` | binary | yes | The asset bytes, sent as a file part. Required. |
-| `name` | string | no | Display name; defaults to the uploaded file name. Omit the part rather than sending an empty or null value. |
-| `tags` | string | no | Tags, comma separated or as a JSON array of strings. Omit the part when there are none. |
-| `type` | string | no | Asset type hint (`lottie` or `stream`), overriding the `type` query parameter and content sniffing. Omit the part to let the daemon sniff. |
+| `file` | binary | yes | The asset bytes, sent as a file part. The file limit is 2 GiB. A stream URL descriptor may contain up to 1 MiB. Multipart framing permits up to 1 MiB of parser read-ahead. Images larger than 256 MiB are stored with their dimensions and an unscanned status, without a thumbnail. |
+| `name` | string | no | Display name, up to 1 MiB encoded. Defaults to the uploaded file name. Omit the part rather than sending an empty or null value. |
+| `tags` | string | no | Tags, comma separated or as a JSON array of strings, up to 1 MiB encoded. Omit the part when there are none. |
+| `type` | string | no | Asset type hint (`lottie` or `stream`), up to 1 MiB encoded, overriding the `type` query parameter and content sniffing. Omit the part to let the daemon sniff. |
 
 Used by [`POST /api/v1/assets`](@/api/rest.md#upload_asset) request.
 
@@ -4593,6 +4581,16 @@ One of these variants, told apart by `kind`:
 Blend mode used by authored layers and display faces.
 
 One of `replace`, `alpha`, `add`, `screen`, `multiply`, `overlay`, `soft_light`, `color_dodge`, `difference`, `tint`, `luma_reveal`.
+
+<div class="schema-anchor" id="CanvasImageFormat"></div>
+
+### CanvasImageFormat
+
+Image encoding for a canvas capture.
+
+One of `jpeg`, `png`.
+
+Used by [`GET /api/v1/canvas/frame`](@/api/rest.md#get_canvas_frame) parameter, [`GET /api/v1/scene/zones/{zone}/frame`](@/api/rest.md#get_zone_frame) parameter.
 
 <div class="schema-anchor" id="ComponentCanvasSize"></div>
 

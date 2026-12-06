@@ -28,13 +28,13 @@ The active scene is shared app-wide and kept fresh over the WebSocket, so a scen
 The second row holds one tab per LED zone, in the scene's zone order. Each tab shows the zone's identity dot (its color, or a neutral dot when it has none), its name, and at most one status glyph:
 
 - A **warning triangle** when a layer on the zone failed to render, or when the zone has no devices yet.
-- A **pause glyph** when the zone is paused.
+- A **power-off glyph** when the zone is off.
 
 Hover a tab with a glyph for the reason; screen readers hear it as the tab's description, so the tab's name stays the zone's name. The selected tab carries the purple underline and the workspace's surface color, so it reads as joined to the pane and Stage below. Zone colors stay on the dots and never tint the tabs themselves.
 
 After the zone tabs comes the **+** button, which makes a new zone and opens its tab with the name ready to type over. It appears when the daemon supports zone creation. Screens have no tab of their own: each one lives in the zone that places it.
 
-The selected tab also carries a **⋯** button that opens the zone's menu: **Rename**, **Color**, **Pause zone** or **Resume zone**, **Move left**, **Move right**, and **Delete zone**. Right-clicking any tab opens the same menu, and double-clicking a tab renames it in place. Dragging a tab along the strip reorders the zones. See [Zones](@/studio/zones.md) for every zone action.
+The selected tab also carries a **⋯** button that opens the zone's menu: **Rename**, **Color**, **Power**, **Brightness** (once the scene has a second LED zone), **Move left**, **Move right**, and **Delete zone**. Right-clicking any tab opens the same menu, and double-clicking a tab renames it in place. Dragging a tab along the strip reorders the zones. See [Zones](@/studio/zones.md) for every zone action.
 
 When the strip runs out of room, tabs shrink to a minimum width and then the tail folds into a **N more** menu. The open tab always stays visible.
 
@@ -60,7 +60,7 @@ See [Device assignment](@/studio/device-assignment.md) for the device card, its 
 
 ### Other zones
 
-The **Other zones** section lists every other LED zone as one collapsed row: identity dot, name, and device count. Clicking a row expands it into compact device rows and never switches tabs; switching zones is the tab strip's job. A paused zone's row is dimmed.
+The **Other zones** section lists every other LED zone as one collapsed row: identity dot, name, and device count. Clicking a row expands it into compact device rows and never switches tabs; switching zones is the tab strip's job. The row of a zone that is off is dimmed.
 
 ### Unassigned
 
@@ -125,7 +125,7 @@ The panel is the same layer editor used everywhere layers are edited, so what yo
 
 ## The undo bar
 
-Deleting a zone shows a bar at the bottom of the Stage that reads **Deleted** and the zone's name, with an **Undo** button. It stays for eight seconds. Undo rebuilds the zone with its name, color, layers, brightness, paused state, position, and the devices it held. The bar and `Ctrl+Z` share one record, so a zone comes back once whichever you use. See [Zones](@/studio/zones.md#deleting-a-zone).
+Deleting a zone shows a bar at the bottom of the Stage that reads **Deleted** and the zone's name, with an **Undo** button. It stays for eight seconds. Undo rebuilds the zone with its name, color, layers, brightness, whether it was on, position, and the devices it held. The bar and `Ctrl+Z` share one record, so a zone comes back once whichever you use. See [Zones](@/studio/zones.md#deleting-a-zone).
 
 ## The narrow-viewport drawer
 
@@ -137,7 +137,7 @@ Tapping **Devices** slides the pane in from the left over a dark scrim. Opening 
 
 - [Studio overview](@/studio/overview.md): the Scene to Zone to Layers plus Layout model.
 - [Scenes](@/studio/scenes.md): switch, create, rename, and delete whole-rig configs.
-- [Zones](@/studio/zones.md): add, rename, color, pause, reorder, and delete zones.
+- [Zones](@/studio/zones.md): add, rename, color, turn on or off, dim, reorder, and delete zones.
 - [Device assignment](@/studio/device-assignment.md): the device card, moves, and Unassigned.
 - [Layers](@/studio/layers.md): the layer stack, blend modes, and health.
 - [Layouts](@/studio/layouts.md): the zone canvas, rig placement, Fit, and undo.

@@ -4,20 +4,21 @@ description = "The five hypercolor:// MCP resources: ambient read-only context f
 weight = 30
 +++
 
-The MCP server exposes five **resources** under the `hypercolor://` URI scheme. Resources are read-only context an agent can pull at any time without spending a tool call. Where a tool like `get_status` is an explicit action, a resource is ambient knowledge the client subscribes to and re-reads when it needs the current picture. Point an assistant at `hypercolor://state` before it acts and it already knows the daemon is running, which effect is live, and how many devices are lit.
+The MCP server exposes six **resources** under the `hypercolor://` URI scheme. Resources are read-only context an agent can pull at any time without spending a tool call. Where a tool like `get_status` is an explicit action, a resource is ambient knowledge the client subscribes to and re-reads when it needs the current picture. Point an assistant at `hypercolor://state` before it acts and it already knows the daemon is running, which effect is live, and how many devices are lit.
 
 {% <callout type="info"> %}
 Resources are part of the same MCP server as the [tools](@/agents/tools-reference.md) and [prompts](@/agents/prompt-templates.md). The server is **off by default**, so enable it first per [MCP setup](@/agents/mcp-setup.md) before any `hypercolor://` URI resolves.
 {% </callout> %}
 
-## The five resources
+## The six resources
 
-Every resource returns `application/json`. Each carries a priority hint between `0.0` and `1.0` that tells the client how valuable the context is relative to its budget. The set is fixed at five: there is no `layout` or `sensor` resource. Those live data points are reachable through the `get_layout` and `get_sensor_data` tools instead.
+Every resource returns `application/json`. Each carries a priority hint between `0.0` and `1.0` that tells the client how valuable the context is relative to its budget. The set is fixed at six: there is no `layout` or `sensor` resource. Those live data points are reachable through the `get_layout` and `get_sensor_data` tools instead.
 
 | URI                    | Name             | Priority | Updates                                      |
 | ---------------------- | ---------------- | -------- | -------------------------------------------- |
 | `hypercolor://state`   | System State     | 0.9      | On every state change                        |
 | `hypercolor://effects` | Effect Catalog   | 0.8      | When effects are added or removed            |
+| `hypercolor://zones`   | Lighting Zones   | 0.8      | When zones change                            |
 | `hypercolor://devices` | Device Inventory | 0.7      | When devices connect or disconnect           |
 | `hypercolor://scenes`  | Saved Scenes     | 0.6      | When scenes are created, changed, or deleted |
 | `hypercolor://audio`   | Audio Analysis   | 0.4      | ~10 Hz while audio is active                 |
@@ -66,6 +67,17 @@ Current daemon state. Read this first to orient before making any change.
     "source_graph_generation": 7,
     "sources": []
   },
+  "zones": [
+    {
+      "id": "019efd66-...",
+      "name": "Default zone",
+      "role": "primary",
+      "enabled": true,
+      "brightness": 73,
+      "effect": { "id": "...", "name": "Bubble Garden" },
+      "member_count": 59
+    }
+  ],
   "uptime_seconds": 4127,
   "version": "0.1.0"
 }
@@ -76,6 +88,7 @@ Field notes worth pinning:
 - `brightness` is an integer percentage from `0` to `100`, matching the `set_brightness` tool's scale, not a `0.0`-`1.0` float.
 - `fps.target` is the current adaptive tier (one of `10`, `20`, `30`, `45`, `60`). `fps.capacity` is a capacity estimate (theoretical throughput derived from smoothed frame time, capped at the tier), and `fps.actual` mirrors it; the measured delivery rate is `fps.delivered`. A gap between target and capacity is the first signal of render pressure. See the [render pipeline](@/architecture/render-pipeline.md) for how the controller shifts tiers.
 - `effect` is `null` when nothing is applied, otherwise an object with `id` and `name`.
+- `zones` is the same list as [`hypercolor://zones`](#hypercolor-zones).
 - `inputs.audio`, `inputs.screen`, and `inputs.input` report whether each input family is enabled. The remaining fields expose device-open counts, permission denials, an optional degradation code, source-graph generation, and per-source status.
 - `version` is the daemon's package version, baked in at build time.
 
@@ -150,6 +163,33 @@ Abridged entry:
 ```
 
 The `summary` block is the quick read: `total` is everything selected by the current view, `connected` counts renderable devices, and `total_leds` sums their LEDs. Each device also carries its full `origin` and `presentation` objects. The `segments` field is a count, not a scene-zone assignment. For connection troubleshooting, see [devices not found](@/troubleshooting/devices-not-found.md).
+
+## hypercolor://zones
+
+The live scene's lighting zones in scene order, the same list `get_status` carries. Screens' display zones are left out.
+
+{% <api_endpoint method="GET" path="hypercolor://zones"> %}
+Lighting zones an agent can address by name.
+{% </api_endpoint> %}
+
+```json
+{
+  "zones": [
+    {
+      "id": "01a24a7f-...",
+      "name": "Theater",
+      "role": "custom",
+      "enabled": true,
+      "brightness": 60,
+      "effect": { "id": "...", "name": "Bubble Garden" },
+      "member_count": 23
+    }
+  ],
+  "total": 1
+}
+```
+
+`role` is `primary` for the zone content goes to when a tool names none. `brightness` is the zone's own 0-100 level, applied beneath global brightness, and `enabled` is its on switch. Pass a zone's `id`, or its exact `name` in any case, as `zone` to `set_effect`, `set_color`, `set_brightness`, or `set_output_power` to act on that zone alone. Those tools refuse a part of a name, and an automation should store the `id` so a rename cannot retarget it.
 
 ## hypercolor://scenes
 

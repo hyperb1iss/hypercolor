@@ -275,6 +275,7 @@ pub fn build_pawnio_helper_command(
         asset_root.display().to_string(),
         "-BrokerExe".to_owned(),
         broker_executable.display().to_string(),
+        "-NoUserModules".to_owned(),
     ];
 
     if options.force_pawn_io {

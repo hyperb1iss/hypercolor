@@ -4,10 +4,10 @@
 //! active tab is Studio's selected zone. A screen has no tab: it is an
 //! output of the zone that places it. A tab renames in
 //! place on double-click; right-click (or the kebab on the active tab, or
-//! Shift+F10) opens its menu: Rename, Color, Pause or Resume, Move left,
-//! Move right, Delete. Tabs reorder by dragging along the strip. When the
-//! strip runs out of room, tabs shrink to a minimum width and then the
-//! tail folds into a "N more" menu.
+//! Shift+F10) opens its menu: Rename, Color, Power, Brightness (once the
+//! scene has a second zone), Move left, Move right, Delete. Tabs reorder
+//! by dragging along the strip. When the strip runs out of room, tabs
+//! shrink to a minimum width and then the tail folds into a "N more" menu.
 
 use std::collections::HashMap;
 
@@ -21,14 +21,18 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
 use crate::app::{CapabilitiesContext, WsContext};
+use crate::components::value_slider::{ValueFormat, ValueRange, ValueSlider};
+use crate::components::zone_now_playing::ZoneBrightness;
 use crate::components::zone_tabs::{
-    TabStatus, ZoneLabel, focus_soon, next_tab, status_description, surface_status, tab_title,
+    OFF_DIM, TabStatus, ZoneLabel, focus_soon, next_tab, status_description, surface_status,
+    tab_title,
 };
 use crate::icons::*;
 use crate::pointer_gesture::{
     GestureEnd, PointerEnd, PointerGesture, Press, capture_pointer, holds_capture, listener_element,
 };
 use crate::toasts;
+use crate::zones::brightness::brightness_percent;
 
 use super::StudioContext;
 use super::drag::{DragController, DropLook};
@@ -36,7 +40,8 @@ use super::drag_model::DropTarget;
 use super::surface::{Surface, surfaces_from_zones};
 use super::tab_model::{
     DeletePrompt, ZONE_COLOR_PRESETS, deletable, delete_prompt, drag_target, drop_slot,
-    fit_tab_count, nudge_target, split_overflow, zone_device_count,
+    fit_tab_count, menu_slider_keeps_key, nudge_target, split_overflow, zone_device_count,
+    zone_menu_offers_brightness,
 };
 use super::undo_notice::UndoNotice;
 use super::zone_controls::{
@@ -57,6 +62,8 @@ const ADD_BUTTON_PX: f64 = 36.0;
 const MENU_ITEM_CLASS: &str = "dropdown-option flex w-full items-center gap-2.5 rounded-md px-2.5 \
     py-1.5 text-left text-[12px] text-fg-secondary transition-colors hover:text-fg-primary \
     disabled:cursor-not-allowed disabled:opacity-40";
+/// The menu's right-hand readout of an item's current value.
+const MENU_VALUE_CLASS: &str = "font-mono text-[10px] tabular-nums text-fg-tertiary";
 const MENU_DANGER_CLASS: &str = "dropdown-option flex w-full items-center gap-2.5 rounded-md \
     px-2.5 py-1.5 text-left text-[12px] text-status-error transition-colors \
     disabled:cursor-not-allowed disabled:opacity-40";
@@ -808,22 +815,30 @@ fn ZoneTabMenu(handles: StripHandles) -> impl IntoView {
     let studio = expect_context::<StudioContext>();
     let menu = handles.menu;
     let colors_open = RwSignal::new(false);
+    let brightness_open = RwSignal::new(false);
     let menu_ref = NodeRef::<html::Div>::new();
-    // The rendered size, measured once open: rem-based widths grow with
-    // the root font size, so a fixed guess can spill off the window edge.
+    // The rendered size, measured as the menu opens and as Color or
+    // Brightness opens in it: rem-based widths grow with the root font
+    // size, so a fixed guess can spill off the window edge.
     let size = RwSignal::new((240.0_f64, 280.0_f64));
 
     Effect::new(move |_| {
         if menu.get().is_some() {
             colors_open.set(false);
-            request_animation_frame(move || {
-                if let Some(panel) = menu_ref.try_get_untracked().flatten() {
-                    let rect = panel.get_bounding_client_rect();
-                    let _ = size.try_set((rect.width(), rect.height()));
-                }
-                focus_first_item(menu_ref);
-            });
+            brightness_open.set(false);
+            request_animation_frame(move || focus_first_item(menu_ref));
         }
+    });
+    Effect::new(move |_| {
+        menu.track();
+        colors_open.track();
+        brightness_open.track();
+        request_animation_frame(move || {
+            if let Some(panel) = menu_ref.try_get_untracked().flatten() {
+                let rect = panel.get_bounding_client_rect();
+                let _ = size.try_set((rect.width(), rect.height()));
+            }
+        });
     });
 
     let zone = Memo::new(move |_| {
@@ -835,6 +850,24 @@ fn ZoneTabMenu(handles: StripHandles) -> impl IntoView {
                 .cloned()
         })
     });
+    let multi_zone = Memo::new(move |_| {
+        studio.active_scene.with(|scene| {
+            scene
+                .as_ref()
+                .is_some_and(|scene| zone_menu_offers_brightness(&scene.zones))
+        })
+    });
+    let menu_zone_id = Signal::derive(move || {
+        menu.with(|anchor| anchor.as_ref().map(|anchor| anchor.zone_id.clone()))
+    });
+    let brightness = ZoneBrightness::steering(menu_zone_id);
+    let shown_brightness = Signal::derive(move || {
+        menu_zone_id
+            .get()
+            .map_or(1.0, |zone_id| brightness.shown(&zone_id))
+    });
+    let enabled =
+        Memo::new(move |_| zone.with(|zone| zone.as_ref().is_none_or(|zone| zone.enabled)));
     let neighbors = Memo::new(move |_| {
         let Some(anchor) = menu.get() else {
             return (None, None);
@@ -949,29 +982,81 @@ fn ZoneTabMenu(handles: StripHandles) -> impl IntoView {
                     </Show>
                     <button
                         type="button"
-                        role="menuitem"
+                        role="menuitemcheckbox"
                         class=item
+                        aria-checked=move || enabled.get().to_string()
+                        title=move || if enabled.get() { "Turn this zone off" } else { "Turn this zone on" }
                         on:click=move |_| {
-                            let enabled = zone.get_untracked().is_some_and(|zone| zone.enabled);
+                            let enabled = enabled.get_untracked();
                             act(Box::new(move |zone_id| commit_zone_enabled(studio, &zone_id, !enabled)));
                         }
                     >
-                        {move || {
-                            if zone.get().is_some_and(|zone| zone.enabled) {
-                                view! {
-                                    <Icon icon=LuPause width="13px" height="13px" />
-                                    "Pause zone"
-                                }
-                                    .into_any()
-                            } else {
-                                view! {
-                                    <Icon icon=LuPlay width="13px" height="13px" />
-                                    "Resume zone"
-                                }
-                                    .into_any()
-                            }
-                        }}
+                        <Icon icon=LuPower width="13px" height="13px" />
+                        <span class="flex-1">"Power"</span>
+                        <span class=MENU_VALUE_CLASS aria-hidden="true">
+                            {move || if enabled.get() { "On" } else { "Off" }}
+                        </span>
                     </button>
+                    <Show when=move || multi_zone.get()>
+                        <button
+                            type="button"
+                            role="menuitem"
+                            class=item
+                            aria-expanded=move || brightness_open.get().to_string()
+                            on:click=move |_| brightness_open.update(|open| *open = !*open)
+                        >
+                            <Icon icon=LuSun width="13px" height="13px" />
+                            <span class="flex-1">"Brightness"</span>
+                            // The open slider carries its own readout.
+                            <span
+                                class=MENU_VALUE_CLASS
+                                class:invisible=move || brightness_open.get()
+                                aria-hidden="true"
+                            >
+                                {move || format!("{}%", brightness_percent(shown_brightness.get()))}
+                            </span>
+                        </button>
+                        <Show when=move || brightness_open.get()>
+                            <div
+                                class="-mx-0.5"
+                                class=(OFF_DIM, move || !enabled.get())
+                                data-zone-brightness=""
+                                on:keydown=move |ev: web_sys::KeyboardEvent| {
+                                    let in_entry = ev
+                                        .target()
+                                        .and_then(|target| target.dyn_into::<web_sys::HtmlInputElement>().ok())
+                                        .is_some_and(|input| input.type_() == "text");
+                                    if menu_slider_keeps_key(&ev.key(), ev.shift_key(), in_entry) {
+                                        ev.stop_propagation();
+                                    }
+                                    if !in_entry {
+                                        brightness.key_down(&ev);
+                                    }
+                                }
+                                on:keyup=move |ev| brightness.key_up(&ev, menu_zone_id.get_untracked().as_deref())
+                                on:focusout=move |_| brightness.blur(menu_zone_id.get_untracked().as_deref())
+                            >
+                                <ValueSlider
+                                    label=Signal::derive(move || {
+                                        format!("{} brightness", zone.get().map(|zone| zone.name).unwrap_or_default())
+                                    })
+                                    value=shown_brightness
+                                    range=ValueRange { min: 0.0, max: 1.0, step: 0.01 }
+                                    format=ValueFormat::percent()
+                                    default=Some(1.0)
+                                    on_input=Some(Callback::new(move |value: f32| {
+                                        if let Some(zone_id) = menu_zone_id.get_untracked() {
+                                            brightness.input(&zone_id, value);
+                                        }
+                                    }))
+                                    on_commit=Some(Callback::new(move |_: f32| {
+                                        brightness.let_go(menu_zone_id.get_untracked().as_deref());
+                                    }))
+                                    label_class="sr-only"
+                                />
+                            </div>
+                        </Show>
+                    </Show>
                     <button
                         type="button"
                         role="menuitem"
@@ -1369,7 +1454,10 @@ fn menu_items(menu_ref: NodeRef<html::Div>) -> Vec<web_sys::HtmlElement> {
         return Vec::new();
     };
     let Ok(nodes) = menu.query_selector_all(
-        "[role=menuitem]:not([disabled]), [role=menuitemradio]:not([disabled])",
+        "[role=menuitem]:not([disabled]), [role=menuitemradio]:not([disabled]), \
+         [role=menuitemcheckbox]:not([disabled]), [data-zone-brightness] input[type=range], \
+         [data-zone-brightness] [data-value-reset]:not(.invisible), \
+         [data-zone-brightness] [data-value-readout]",
     ) else {
         return Vec::new();
     };

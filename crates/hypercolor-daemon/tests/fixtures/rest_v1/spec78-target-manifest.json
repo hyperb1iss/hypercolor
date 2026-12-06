@@ -236,6 +236,12 @@
       ]
     },
     {
+      "path": "/api/v1/scene/zones/{zone}/frame",
+      "methods": [
+        "GET"
+      ]
+    },
+    {
       "path": "/api/v1/canvas/frame",
       "methods": [
         "GET"

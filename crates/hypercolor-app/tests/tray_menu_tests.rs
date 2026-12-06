@@ -1,7 +1,7 @@
 use std::net::{IpAddr, Ipv4Addr};
 
 use hypercolor_app::{
-    state::{AppState, EffectInfo, SceneInfo, ServerEntry},
+    state::{AppState, EffectInfo, SceneInfo, ServerEntry, ZoneInfo},
     supervisor::SupervisorFailure,
     tray::icons::{IconState, icon_state_for, icon_state_for_with_supervisor},
     tray::menu::{
@@ -199,6 +199,7 @@ fn connected_state() -> AppState {
             id: "aurora".to_owned(),
             name: "Aurora Borealis".to_owned(),
         }),
+        zones: Vec::new(),
         active_scene_name: Some("Movie Night".to_owned()),
         scene_snapshot_locked: true,
         device_count: 2,
@@ -267,6 +268,26 @@ fn assert_item(entries: &[MenuEntry], id: &str, label: &str, enabled: bool) {
     assert_eq!(item.enabled, enabled);
 }
 
+fn assert_check(entries: &[MenuEntry], id: &str, label: &str, checked: bool) {
+    let item = entries
+        .iter()
+        .find_map(|entry| match entry {
+            MenuEntry::Item(item) if item.id == id => Some(item),
+            _ => None,
+        })
+        .expect("check item should exist");
+
+    assert_eq!(item.label, label);
+    assert!(item.enabled);
+    assert_eq!(item.checked, Some(checked));
+}
+
+fn has_submenu(entries: &[MenuEntry], label: &str) -> bool {
+    entries
+        .iter()
+        .any(|entry| matches!(entry, MenuEntry::Submenu(submenu) if submenu.label == label))
+}
+
 fn assert_no_item(entries: &[MenuEntry], id: &str) {
     let has_item = entries.iter().any(|entry| match entry {
         MenuEntry::Item(item) => item.id == id,
@@ -324,4 +345,123 @@ fn the_tooltip_names_the_phase_a_failed_startup_reached() {
         tooltip_text(&AppState::disconnected(), None),
         "Hypercolor - Disconnected"
     );
+}
+
+const DESK: &str = "0198c5b6-4444-7000-8000-00000000000a";
+const THEATER: &str = "0198c5b6-4444-7000-8000-00000000000b";
+
+fn zone(id: &str, name: &str, primary: bool, enabled: bool, brightness: u8) -> ZoneInfo {
+    ZoneInfo {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        primary,
+        enabled,
+        brightness,
+        effect: None,
+    }
+}
+
+#[test]
+fn one_led_zone_has_no_zones_menu() {
+    let mut state = connected_state();
+    assert!(!has_submenu(&menu_model(&state), "Zones"));
+
+    state.zones = vec![zone(DESK, "Default zone", true, true, 100)];
+    assert!(!has_submenu(&menu_model(&state), "Zones"));
+}
+
+#[test]
+fn two_led_zones_get_power_checks_and_brightness_presets() {
+    let mut state = connected_state();
+    state.zones = vec![
+        zone(DESK, "Default zone", true, true, 73),
+        zone(THEATER, "Theater", false, false, 75),
+    ];
+
+    let entries = menu_model(&state);
+    // The global brightness and pause stay where they were.
+    assert!(has_submenu(&entries, "Brightness (80%)"));
+    assert_item(&entries, ids::RESUME_OUTPUT, "Resume", true);
+
+    let zones = find_submenu(&entries, "Zones");
+    assert_check(zones, &format!("zone_off:{DESK}"), "Default zone", true);
+    assert_check(zones, &format!("zone_on:{THEATER}"), "Theater", false);
+
+    let desk = find_submenu(zones, "Default zone Brightness (73%)");
+    assert_eq!(desk.len(), 5);
+    assert_item(desk, &format!("zone_brightness:{DESK}:75"), "  75%", true);
+    assert_item(desk, &format!("zone_brightness:{DESK}:0"), "  0%", true);
+
+    let theater = find_submenu(zones, "Theater Brightness (75%)");
+    assert_item(
+        theater,
+        &format!("zone_brightness:{THEATER}:75"),
+        "\u{25cf} 75%",
+        false,
+    );
+    assert_item(
+        theater,
+        &format!("zone_brightness:{THEATER}:100"),
+        "  100%",
+        true,
+    );
+}
+
+#[test]
+fn the_zones_menu_follows_zone_changes() {
+    let mut state = connected_state();
+    state.zones = vec![
+        zone(DESK, "Default zone", true, true, 100),
+        zone(THEATER, "Theater", false, true, 100),
+    ];
+    let before = menu_model(&state);
+    assert_check(
+        find_submenu(&before, "Zones"),
+        &format!("zone_off:{THEATER}"),
+        "Theater",
+        true,
+    );
+
+    state.zones[1].name = "Cinema".to_owned();
+    state.zones[1].enabled = false;
+    state.zones[1].brightness = 50;
+    let after = menu_model(&state);
+    let zones = find_submenu(&after, "Zones");
+    assert_check(zones, &format!("zone_on:{THEATER}"), "Cinema", false);
+    assert!(has_submenu(zones, "Cinema Brightness (50%)"));
+    assert_no_item(zones, &format!("zone_off:{THEATER}"));
+
+    state.zones.pop();
+    assert!(!has_submenu(&menu_model(&state), "Zones"));
+}
+
+#[test]
+fn zone_menu_ids_map_to_zone_actions() {
+    assert_eq!(
+        action_for_menu_id(&format!("zone_on:{THEATER}")),
+        Some(MenuAction::SetZoneEnabled {
+            zone_id: THEATER.to_owned(),
+            enabled: true,
+        })
+    );
+    assert_eq!(
+        action_for_menu_id(&format!("zone_off:{DESK}")),
+        Some(MenuAction::SetZoneEnabled {
+            zone_id: DESK.to_owned(),
+            enabled: false,
+        })
+    );
+    assert_eq!(
+        action_for_menu_id(&format!("zone_brightness:{THEATER}:25")),
+        Some(MenuAction::SetZoneBrightness {
+            zone_id: THEATER.to_owned(),
+            percent: 25,
+        })
+    );
+    assert_eq!(
+        action_for_menu_id(&format!("zone_brightness:{THEATER}:101")),
+        None
+    );
+    assert_eq!(action_for_menu_id("zone_brightness:50"), None);
+    assert_eq!(action_for_menu_id("zone_on:"), None);
 }

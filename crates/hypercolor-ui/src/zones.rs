@@ -8,6 +8,7 @@
 //! state — no page-local `fetch_active_scene` snapshots that go stale
 //! when a scene changes from another surface, another client, or the CLI.
 
+pub mod brightness;
 pub mod surface;
 
 use hypercolor_types::scene::ZoneRole;
@@ -17,7 +18,7 @@ use crate::api;
 use crate::app::WsContext;
 use crate::toasts;
 use crate::ws::SceneEventHint;
-use surface::{Surface, led_zone_count, surfaces_from_zones};
+use surface::{Surface, surfaces_from_zones};
 
 /// Zone-level view of the active scene, provided at the app root.
 #[derive(Clone, Copy)]
@@ -44,9 +45,21 @@ pub struct ZonesContext {
     pub focused_zone: RwSignal<Option<String>>,
     /// Refetch the shared active-scene resource.
     pub refresh: Callback<()>,
-    /// The zone patch Studio records as an undo step, while Studio is
-    /// open. Elsewhere it is `None`, and a zone patch writes directly.
-    pub studio_zone_patch: StoredValue<Option<Callback<(String, api::zones::PatchZoneRequest)>>>,
+    /// Takes a zone change into Studio's history, while Studio is open.
+    /// Elsewhere it is `None`, and a zone patch writes directly.
+    pub studio_zone_change: StoredValue<Option<Callback<StudioZoneChange>>>,
+}
+
+/// A zone change Studio's history records as one undo step.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StudioZoneChange {
+    /// Written by history now; undo returns to the scene as it stands.
+    Patch {
+        zone_id: String,
+        after: api::zones::PatchZoneRequest,
+    },
+    /// Already written by the drag that made it, so only recorded.
+    Dragged(brightness::BrightnessStep),
 }
 
 impl ZonesContext {
@@ -380,7 +393,7 @@ pub fn provide_scene_contexts(
     let multi_zone = Memo::new(move |_| {
         active_scene
             .get()
-            .is_some_and(|scene| led_zone_count(&scene.zones) > 1)
+            .is_some_and(|scene| surface::multi_led_zone(&scene.zones))
     });
 
     let refresh_active = Callback::new(move |()| active_read.refresh());
@@ -467,7 +480,7 @@ pub fn provide_scene_contexts(
         scene_resolved,
         focused_zone: RwSignal::new(None),
         refresh: refresh_active,
-        studio_zone_patch: StoredValue::new(None),
+        studio_zone_change: StoredValue::new(None),
     };
     let scenes_ctx = ScenesContext {
         scenes,

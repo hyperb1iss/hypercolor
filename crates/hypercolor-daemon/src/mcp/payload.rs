@@ -1,10 +1,11 @@
 use hypercolor_core::input::InteractionDegradation;
+use hypercolor_types::scene::ZoneRole;
 use serde_json::Value;
 
 use super::device_payload::inventory_device_payload;
 use super::results::{
     DeviceInventoryResult, DeviceInventorySummary, DeviceStatusSummary, EffectRef, FpsResult,
-    InputAvailability, InputStatusResult, InteractionAvailability, StatusResult,
+    InputAvailability, InputStatusResult, InteractionAvailability, StatusResult, ZoneStatusResult,
 };
 use super::tools::{brightness_percent, render_capacity_fps};
 use crate::app_state::AppState;
@@ -84,6 +85,7 @@ pub(crate) async fn build_status_payload(state: &AppState) -> StatusResult {
 
     let power = state.output_power.snapshot();
     let paused = power.reported_paused();
+    let zones = build_zone_list(state).await;
 
     StatusResult {
         running: !power.sleeping(),
@@ -116,9 +118,37 @@ pub(crate) async fn build_status_payload(state: &AppState) -> StatusResult {
             source_graph_generation: input.source_graph_generation,
             sources: input.sources,
         },
+        zones,
         uptime_seconds: state.start_time.elapsed().as_secs(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
     }
+}
+
+/// The live scene's lighting zones in scene order, display zones left out.
+pub(crate) async fn build_zone_list(state: &AppState) -> Vec<ZoneStatusResult> {
+    // Listing fails only when no scene is active, which the always-a-default
+    // invariant rules out; an empty list is the honest answer if it happens.
+    let Ok((zones, _revision)) =
+        crate::domain::scene_tree::list_zones(&state.domains.scene_tree).await
+    else {
+        return Vec::new();
+    };
+    zones
+        .into_iter()
+        .filter(|zone| zone.role != ZoneRole::Display)
+        .map(|zone| ZoneStatusResult {
+            id: zone.id.to_string(),
+            name: zone.name,
+            role: zone.role,
+            enabled: zone.enabled,
+            brightness: brightness_percent(zone.brightness),
+            effect: zone.effect.map(|effect| EffectRef {
+                id: effect.id.to_string(),
+                name: effect.name,
+            }),
+            member_count: zone.member_count,
+        })
+        .collect()
 }
 
 pub(crate) async fn build_device_inventory_payload(

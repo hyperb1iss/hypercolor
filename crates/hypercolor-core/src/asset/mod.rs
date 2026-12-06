@@ -8,5 +8,6 @@ pub use index::{
 };
 pub use library::{
     AssetLibrary, AssetLibraryError, AssetLibraryLimits, AssetMetadataUpdate, AssetTypeHint,
-    AssetUploadOptions, AssetUpsert, StreamUrlPolicy, stream_url_from_bytes_with_policy,
+    AssetUploadOptions, AssetUpsert, StagedAssetUpload, StreamUrlPolicy,
+    stream_url_from_bytes_with_policy,
 };

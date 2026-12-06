@@ -72,6 +72,15 @@ pub fn led_zone_count(zones: &[ZoneResource]) -> usize {
         .count()
 }
 
+/// Whether a scene offers a choice of LED zones. Screens do not count. No
+/// per-zone control shows until this holds (Design 73): the sidebar
+/// player's zone row and its "All" label read it through
+/// `ZonesContext::multi_zone`.
+#[must_use]
+pub fn multi_led_zone(zones: &[ZoneResource]) -> bool {
+    led_zone_count(zones) > 1
+}
+
 /// Build the surface list from the active scene's zones, in scene
 /// order. A display zone is a screen's stack, or a view of it, and is no
 /// surface of its own.

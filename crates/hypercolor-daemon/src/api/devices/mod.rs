@@ -194,12 +194,11 @@ pub async fn list_devices(
     let mut paged_items: Vec<(DeviceSummary, DeviceInfo)> =
         items.into_iter().skip(offset).take(limit).collect();
     if includes.attachments {
-        let profiles = state.attachment_profiles.read().await;
         let registry = state.attachment_registry.read().await;
+        let profiles = state.attachment_profiles.read().await;
         for (summary, info) in &mut paged_items {
-            let profile = profiles.get_or_default(info);
             summary.attachments = Some(attachments::summarize_attachment_profile(
-                info, profile, &registry,
+                info, &profiles, &registry,
             ));
         }
     }
@@ -749,14 +748,14 @@ pub async fn identify_attachment(
     let instance = body.as_ref().and_then(|b| b.instance);
 
     let on_frame = {
-        let profiles = state.attachment_profiles.read().await;
         let registry = state.attachment_registry.read().await;
+        let profiles = state.attachment_profiles.read().await;
         match build_attachment_identify_frame(
             &profiles,
             &registry,
             ComponentIdentifyTarget {
                 binding_index,
-                device_id,
+                device: &tracked.info,
                 instance,
                 slot_id: &slot_id,
             },
@@ -1575,7 +1574,7 @@ fn build_segment_identify_frame(
 /// Build a full-device LED frame with only a single attachment component lit.
 #[derive(Clone, Copy)]
 struct ComponentIdentifyTarget<'a> {
-    device_id: DeviceId,
+    device: &'a DeviceInfo,
     slot_id: &'a str,
     binding_index: usize,
     instance: Option<u32>,
@@ -1589,15 +1588,18 @@ fn build_attachment_identify_frame(
     color: [u8; 3],
 ) -> Result<Vec<[u8; 3]>, DomainError> {
     let ComponentIdentifyTarget {
-        device_id,
+        device,
         slot_id,
         binding_index,
         instance,
     } = target;
-    let device_key = device_id.to_string();
-    let profile = profiles
-        .get(&device_key)
-        .ok_or_else(|| DomainError::not_found(ResourceKind::AttachmentProfile, device_id))?;
+    if profiles.get(&device.id.to_string()).is_none() {
+        return Err(DomainError::not_found(
+            ResourceKind::AttachmentProfile,
+            device.id,
+        ));
+    }
+    let profile = profiles.for_editing(device, registry);
 
     let slot = profile
         .slots
@@ -1629,7 +1631,8 @@ fn build_attachment_identify_frame(
     } else {
         resolve_attachment_component_range(registry, slot_bindings.as_slice(), slot, binding_index)?
     };
-    let end = (start + led_count).min(total_leds);
+    let start = start.min(total_leds);
+    let end = start.saturating_add(led_count).min(total_leds);
 
     let mut frame = vec![[0_u8; 3]; total_leds];
     for led in &mut frame[start..end] {

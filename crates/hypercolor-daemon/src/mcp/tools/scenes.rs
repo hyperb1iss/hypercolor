@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use super::zones::{ZoneMatch, resolve_zone};
 use super::{ToolDefinition, ToolError, output_schema, serialize_result};
 use crate::app_state::AppState;
 use crate::domain::scene::{ActivateScene, CreateScene, activate_scene, create_scene};
@@ -15,7 +16,6 @@ use crate::resource_summary::scene_summary;
 use hypercolor_types::api::scene::{PatchControlsRequest, SceneDocument, SceneFence};
 use hypercolor_types::api::scenes::ActivatedSceneRef;
 use hypercolor_types::control::control_value_json_schema;
-use hypercolor_types::scene::ZoneRole;
 use hypercolor_types::scene::{SceneKind, SceneMutationMode};
 
 // ── Tool Definitions ──────────────────────────────────────────────────────
@@ -252,14 +252,7 @@ pub(super) async fn handle_clear_zone_with_state(
 
     let document = crate::domain::scene_tree::read_document(&state.domains.scene_tree).await?;
     let revision = document.revision;
-    let zone = resolve_zone(query, &document)?;
-    if zone.role == ZoneRole::Display {
-        return Err(ToolError::InvalidParam {
-            param: "zone".into(),
-            reason: "display zones are cleared through the display-face tools".into(),
-        });
-    }
-    let zone_id = zone.id;
+    let zone_id = resolve_zone(query, &document, ZoneMatch::Selector)?.id;
 
     let written = retry_resolved_scene_target(
         revision,
@@ -310,13 +303,7 @@ pub(super) async fn handle_adjust_controls_with_state(
 
     let document = crate::domain::scene_tree::read_document(&state.domains.scene_tree).await?;
     let revision = document.revision;
-    let zone = resolve_zone(zone_query, &document)?;
-    if zone.role == ZoneRole::Display {
-        return Err(ToolError::InvalidParam {
-            param: "zone".into(),
-            reason: "display-face controls are adjusted through the display tools".into(),
-        });
-    }
+    let zone = resolve_zone(zone_query, &document, ZoneMatch::Selector)?;
     let layer = resolve_layer(layer_query, &zone)?;
     let zone_id = zone.id;
     let layer_id = layer.id;
@@ -352,20 +339,6 @@ pub(super) async fn handle_adjust_controls_with_state(
         zone: written.zone,
         revision: written.revision,
     })
-}
-
-pub(super) fn resolve_zone(
-    query: &str,
-    document: &SceneDocument,
-) -> Result<hypercolor_types::api::scene::ZoneResource, ToolError> {
-    let candidates = document
-        .zones
-        .iter()
-        .cloned()
-        .map(|zone| SelectorCandidate::named(zone.id.to_string(), zone.name.clone(), zone))
-        .collect();
-    crate::mcp::selector::resolve(query, candidates)
-        .map_err(|error| ToolError::selector("zone", error))
 }
 
 fn resolve_layer(
@@ -495,7 +468,7 @@ mod tests {
     use hypercolor_types::api::scene::SceneDocument;
     use serde_json::json;
 
-    use super::{resolve_layer, resolve_zone, retry_resolved_scene_target};
+    use super::{ZoneMatch, resolve_layer, resolve_zone, retry_resolved_scene_target};
     use crate::domain::{DomainError, ResourceKind};
 
     fn scene_document(
@@ -550,7 +523,7 @@ mod tests {
             "00000000-0000-0000-0000-000000000021",
             "Glow",
         ));
-        let target = resolve_zone("desk", &initial)
+        let target = resolve_zone("desk", &initial, ZoneMatch::Selector)
             .expect("initial zone selector should resolve")
             .id;
         let attempts = Rc::new(RefCell::new(Vec::new()));
@@ -562,7 +535,7 @@ mod tests {
                 let replacement = Rc::clone(&replacement);
                 move || {
                     assert_eq!(
-                        resolve_zone("desk", &replacement)
+                        resolve_zone("desk", &replacement, ZoneMatch::Selector)
                             .expect("replacement selector should resolve")
                             .id
                             .to_string(),
@@ -613,7 +586,8 @@ mod tests {
         let new_layer = "00000000-0000-0000-0000-000000000012";
         let initial = scene_document(1, zone_id, "Desk", old_layer, "Glow");
         let replacement = Rc::new(scene_document(2, zone_id, "Desk", new_layer, "Glow"));
-        let zone = resolve_zone("desk", &initial).expect("zone selector should resolve");
+        let zone = resolve_zone("desk", &initial, ZoneMatch::Selector)
+            .expect("zone selector should resolve");
         let target = resolve_layer("glow", &zone)
             .expect("initial layer selector should resolve")
             .id;
@@ -625,7 +599,7 @@ mod tests {
             {
                 let replacement = Rc::clone(&replacement);
                 move || {
-                    let zone = resolve_zone("desk", &replacement)
+                    let zone = resolve_zone("desk", &replacement, ZoneMatch::Selector)
                         .expect("replacement zone selector should resolve");
                     assert_eq!(
                         resolve_layer("glow", &zone)

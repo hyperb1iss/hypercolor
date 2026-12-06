@@ -91,6 +91,7 @@ hypercolor
 │   ├── console
 │   └── install
 ├── brightness        {get | set}
+├── zones             {list | show | on | off | set}
 ├── scenes            {list | active | create | snapshot | activate | deactivate | delete | info}
 ├── devices           Discovery, pairing, hardware control
 │   ├── list
@@ -200,6 +201,7 @@ hypercolor effects activate plasma-engine --param hue_shift=120 --param density=
 | `-p`, `--param <KEY=VALUE>` | | Arbitrary control value. Repeatable. Values parse as JSON when valid, otherwise as a string. |
 | `--speed <0-100>` | | Speed-control shorthand. |
 | `--intensity <0-100>` | | Intensity-control shorthand. |
+| `--zone <name\|id>` | primary zone | Load the effect into this zone. |
 
 {% <callout type="tip"> %}
 `--param` values are parsed as JSON first. So `--param density=0.8` sends a
@@ -217,6 +219,10 @@ hypercolor effects patch --param speed=45 # Live-patch controls, no re-apply
 hypercolor effects reset                  # Restore controls to defaults
 hypercolor effects rescan                 # Re-scan the library for new effects
 ```
+
+`effects stop`, `patch`, and `reset` take `--zone <name|id>` too: `stop` then
+clears only that zone, and `patch` and `reset` edit that zone's effect instead
+of the primary zone's.
 
 `effects patch` updates the live effect without re-applying it. The CLI reads
 `GET /api/v1/scene`, resolves the real zone and layer ids, then calls
@@ -276,12 +282,40 @@ repeat the last one.
 
 ### brightness
 
-Global output brightness, clamped to `0-100`.
+Global output brightness, clamped to `0-100`. With `--zone`, one zone's own
+brightness instead, which sits beneath the global level.
 
 ```bash
 hypercolor brightness get
 hypercolor brightness set 75
+hypercolor brightness set 40 --zone Theater
 ```
+
+Under `--json` each command prints what its route answers: `GET /api/v1/output`
+and `PATCH /api/v1/output` give the output resource (`power`, `brightness`);
+`get --zone` gives the zone's row from `GET /api/v1/scene/zones` (a
+`ZoneSummary`); `set --zone` gives the zone `PATCH /api/v1/scene/zones/{zone}`
+returns (a `ZoneResource`). Brightness on the wire is `0.0-1.0`.
+
+### zones
+
+The live scene's lighting zones, each addressed by its ID or its exact name in
+any case. A part of a name is refused, with a suggestion when it fits one zone,
+so a script stored with a name cannot drift to another zone after a rename;
+scripts should prefer the ID. Screens' display zones are left out. An unknown
+zone exits `1` and lists the zones there are.
+
+```bash
+hypercolor zones list                          # Name, on or off, brightness, effect, members
+hypercolor zones show Theater
+hypercolor zones off Theater                   # Switch one zone off, keeping its effect
+hypercolor zones on Theater
+hypercolor zones set Theater --brightness 40 --name Den
+```
+
+`zones list --json` prints the `GET /api/v1/scene/zones` list without the
+display zones; `show` prints one of its rows, and `on`, `off`, and `set` print
+the zone the daemon returns.
 
 ### scenes
 

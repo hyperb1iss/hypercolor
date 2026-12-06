@@ -41,8 +41,8 @@ fn next_zone_tabs_id() -> u64 {
 pub enum TabStatus {
     /// Nothing to report.
     Clear,
-    /// The zone is disabled.
-    Paused,
+    /// The zone is turned off.
+    Off,
     /// A layer on the zone failed to render.
     LayerFailed,
     /// The zone holds no devices.
@@ -56,7 +56,7 @@ impl TabStatus {
     pub const fn note(self) -> Option<&'static str> {
         match self {
             Self::Clear => None,
-            Self::Paused => Some("Paused"),
+            Self::Off => Some("Off"),
             Self::LayerFailed => Some("A layer on this zone failed to render"),
             Self::NoDevices => Some("No devices in this zone yet"),
         }
@@ -69,12 +69,12 @@ impl TabStatus {
     }
 }
 
-/// Pick a tab's status glyph. A paused zone says so before anything else,
-/// because a disabled zone renders nothing whatever its layers report.
+/// Pick a tab's status glyph. A zone that is off says so before anything
+/// else, because it renders nothing whatever its layers report.
 #[must_use]
 pub const fn tab_status(enabled: bool, degraded: bool, member_count: usize) -> TabStatus {
     if !enabled {
-        TabStatus::Paused
+        TabStatus::Off
     } else if degraded {
         TabStatus::LayerFailed
     } else if member_count == 0 {
@@ -140,9 +140,16 @@ pub fn focus_soon(dom_id: String) {
     });
 }
 
-/// How a paused zone dims wherever it is drawn: its label in every tab,
-/// chip, and menu row, and the whole row where a row is the zone.
-pub const PAUSED_DIM: &str = "opacity-60";
+/// The glyph of a zone's power, as a state and on the button that changes
+/// it: on and off differ in shape, never in color alone.
+#[must_use]
+pub fn power_icon(on: bool) -> icondata::Icon {
+    if on { LuPower } else { LuPowerOff }
+}
+
+/// How a zone that is off dims wherever it is drawn: its label in every
+/// tab, chip, and menu row, and the whole row where a row is the zone.
+pub const OFF_DIM: &str = "opacity-60";
 
 /// The hover title of a zone's tab, the same in every strip: what a click
 /// does, then the status in words when there is one.
@@ -173,7 +180,7 @@ pub fn ZoneDot(#[prop(into)] color: Signal<Option<String>>) -> impl IntoView {
 
 /// One zone as every zone picker draws it: its dot, its name, and one
 /// optional status glyph with words for screen readers, all dimmed by
-/// [`PAUSED_DIM`] while the zone is paused. The zone color stays on the
+/// [`OFF_DIM`] while the zone is off. The zone color stays on the
 /// dot; it never tints the tab. The glyph tones read the semantic
 /// variables directly, like the dot.
 ///
@@ -191,7 +198,7 @@ pub fn ZoneLabel(
     view! {
         <span
             class="flex min-w-0 items-center gap-[0.5em]"
-            class=(PAUSED_DIM, move || status.get() == TabStatus::Paused)
+            class=(OFF_DIM, move || status.get() == TabStatus::Off)
         >
             <ZoneDot color=color />
             <span class="min-w-0 truncate">{move || name.get()}</span>
@@ -201,7 +208,7 @@ pub fn ZoneLabel(
                 let (icon, tone) = if status.is_warning() {
                     (LuTriangleAlert, "text-[var(--status-warning)]")
                 } else {
-                    (LuPause, "text-[var(--text-tertiary)]")
+                    (power_icon(false), "text-[var(--text-tertiary)]")
                 };
                 let words = match status_id.clone() {
                     Some(id) => view! {
@@ -232,13 +239,13 @@ pub fn status_description(status: TabStatus, status_id: &str) -> Option<String> 
 }
 
 /// [`ZoneLabel`] for a zone picked outside a tab strip, such as a target
-/// hint or a menu row, where only a pause is worth reporting.
+/// hint or a menu row, where only a zone being off is worth reporting.
 #[component]
 pub fn ZoneTabLabel(zone: Surface) -> impl IntoView {
     let status = if zone.enabled {
         TabStatus::Clear
     } else {
-        TabStatus::Paused
+        TabStatus::Off
     };
     view! {
         <ZoneLabel

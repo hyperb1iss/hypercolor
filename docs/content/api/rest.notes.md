@@ -214,6 +214,7 @@ entry gates, instead of sending a request that daemon would misread.
 | `zone-device-assignment` | serves the member assignment and removal routes |
 | `zone-layout-edit` | serves `PUT /scene/zones/{zone}/layout` |
 | `zone-preview-frames` | publishes per-zone preview frames |
+| `zone-frame-still` | serves a conditional still image from `GET /scene/zones/{zone}/frame` |
 | `scene-unassigned-behavior-write` | accepts `unassigned_behavior` on `PATCH /scene` |
 | `layer-scope` | accepts `scope` on the layer routes, limiting a layer to some of its zone's outputs |
 | `screen-layers` | renders a layer scoped only to screens at each panel's own size, as that screen's face |
@@ -938,6 +939,10 @@ else. `layer_moves` is only valid beside explicit `changes`.
 Omitting `If-Match` or sending `*` is rejected. A stale revision returns `412`.
 Explicit edits also validate their `before` states, so rebasing requires fresh
 member states from the current document.
+
+# GET /api/v1/scene/zones/{zone}/frame
+
+Fetch a JPEG of one live zone without opening a WebSocket. Use `width=320` for a camera thumbnail or `format=png` for lossless pixels. The camera serves the latest available preview for that scene and zone. The first camera request wakes an idle renderer. If rendering is quiet, it can return the last available image after a short wait. A zone with no published image returns 503. Send the previous `ETag` in `If-None-Match` to receive 304 when the encoded image is identical.
 
 # PUT /api/v1/scene/zones/{zone}/layout
 
