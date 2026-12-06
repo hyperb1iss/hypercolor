@@ -92,10 +92,17 @@ impl SceneZoneBrightness {
         }
     }
 
-    /// The factor the zone owning `output_id` applies, 1.0 when none does.
+    /// The factor the output `output_id` names routes at: its zone's, or
+    /// the fallback factor for a transient output no zone holds, or 1.0.
+    /// The zone comes first because an authored id may look like a
+    /// transient one.
     #[must_use]
     pub fn get(&self, output_id: &str) -> f32 {
-        self.by_output.get(output_id).copied().unwrap_or(1.0)
+        match self.by_output.get(output_id) {
+            Some(&factor) => factor,
+            None if is_unassigned_output_id(output_id) => self.unassigned,
+            None => 1.0,
+        }
     }
 
     /// The factor for the outputs no zone holds.
@@ -189,15 +196,9 @@ impl SceneZoneBrightnessState {
         }
     }
 
-    /// The factor for the output `output_id` names: its zone's, or the
-    /// fallback factor for a transient output no zone holds. The zone comes
-    /// first because an authored id may look like a transient one.
+    /// The factor the output `output_id` names routes at.
     pub(super) fn factor(&self, output_id: &str) -> f32 {
-        match self.table.by_output.get(output_id) {
-            Some(&factor) => factor,
-            None if is_unassigned_output_id(output_id) => self.table.unassigned(),
-            None => 1.0,
-        }
+        self.table.get(output_id)
     }
 
     pub(super) const fn generation(&self) -> u64 {

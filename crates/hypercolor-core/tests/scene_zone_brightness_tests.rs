@@ -347,6 +347,26 @@ async fn a_zone_dims_every_output_it_holds_whatever_the_output_is_called() {
     assert_eq!(dimmed, route(None, 0.5).await);
 }
 
+/// Releasing such an output from its zone leaves it on the fallback zone's
+/// factor, so the two tables route it differently and the router has to
+/// hear about it, even though the zone held it at full brightness.
+#[test]
+fn releasing_an_output_to_a_dimmed_fallback_zone_changes_its_route() {
+    let output = strip("__unassigned:custom", "mock:a", 4);
+    let fallback = zone("Shelf", 0.5, vec![strip("shelf", "mock:b", 4)]);
+    let behavior = UnassignedBehavior::Fallback(fallback.id);
+    let held = SceneZoneBrightness::from_zones(
+        &[fallback.clone(), zone("Desk", 1.0, vec![output.clone()])],
+        &behavior,
+    );
+    let released = SceneZoneBrightness::from_zones(&[fallback], &behavior);
+
+    assert!((held.get(&output.id) - 1.0).abs() < f32::EPSILON);
+    assert!((released.get(&output.id) - 0.5).abs() < f32::EPSILON);
+    assert!(!held.routes_like(&released));
+    assert!(SceneZoneBrightness::crossfade_differs(&held, &released));
+}
+
 #[test]
 fn display_zones_never_enter_the_table() {
     let mut display = zone("Screen", 0.25, vec![strip("lcd", "mock:lcd", 1)]);
