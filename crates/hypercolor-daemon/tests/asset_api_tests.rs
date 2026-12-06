@@ -342,3 +342,102 @@ async fn unsupported_upload_returns_415() {
     let body = body_json(response).await;
     assert_eq!(body["error"]["code"], "unsupported_media_type");
 }
+
+#[tokio::test]
+async fn chunked_video_upload_accepts_metadata_after_the_file() {
+    assert_chunked_video_upload(32 * 1024 * 1024).await;
+}
+
+#[tokio::test]
+#[ignore = "writes a 2 GiB media object"]
+async fn chunked_video_upload_accepts_the_full_file_limit() {
+    assert_chunked_video_upload(2 * 1024 * 1024 * 1024).await;
+}
+
+async fn assert_chunked_video_upload(length: usize) {
+    use axum::body::Bytes;
+    use futures_util::{StreamExt, stream};
+
+    let (state, _tempdir) = isolated_state_with_tempdir();
+    let app = test_app_with_state(Arc::clone(&state));
+    let start = Bytes::from_static(b"--asset\r\nContent-Disposition: form-data; name=\"file\"; filename=\"video.mp4\"\r\n\r\n\x00\x00\x00\x18ftypmp42");
+    let end = Bytes::from_static(b"\r\n--asset\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nFootage\r\n--asset--\r\n");
+    let block = Bytes::from(vec![0; 64 * 1024]);
+    let payload = length - 12; // The first frame includes the 12-byte MP4 signature.
+    let chunks = stream::iter(
+        std::iter::once(start)
+            .chain(std::iter::repeat_n(block.clone(), payload / block.len()))
+            .chain(std::iter::once(block.slice(..payload % block.len())))
+            .chain(std::iter::once(end)),
+    )
+    .map(Ok::<_, std::io::Error>);
+    let request = Request::post("/api/v1/assets")
+        .header("content-type", "multipart/form-data; boundary=asset")
+        .body(Body::from_stream(chunks))
+        .expect("chunked request");
+    let response = send(&app, request).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let json = body_json(response).await;
+    assert_eq!(json["data"]["byte_len"], length);
+    assert_eq!(json["data"]["name"], "Footage");
+    assert_eq!(json["data"]["mime_type"], "video/mp4");
+}
+
+#[tokio::test]
+async fn oversized_tags_report_the_text_part_limit() {
+    let (state, _tempdir) = isolated_state_with_tempdir();
+    let app = test_app_with_state(state);
+    let tags = "x".repeat(1024 * 1024 + 1);
+    let response = send(
+        &app,
+        multipart_upload_request(
+            "/api/v1/assets",
+            "sample.png",
+            &png_bytes([0; 4]),
+            &[("tags", &tags)],
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn interrupted_upload_discards_file_and_library_changes() {
+    use axum::body::Bytes;
+    use futures_util::stream;
+
+    let (state, _tempdir) = isolated_state_with_tempdir();
+    let app = test_app_with_state(Arc::clone(&state));
+    let root = state.asset_library.read().await.root().to_owned();
+    let contents = || {
+        std::fs::read_dir(&root)
+            .expect("library directory")
+            .map(|entry| entry.expect("read entry").file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = contents();
+    let chunks = stream::iter([
+        Ok(Bytes::from_static(b"--asset\r\nContent-Disposition: form-data; name=\"file\"; filename=\"partial.mp4\"\r\n\r\n")),
+        Ok(Bytes::from_static(&[0; 4096])),
+        Err(std::io::Error::other("connection interrupted")),
+    ]);
+    let request = Request::post("/api/v1/assets")
+        .header("content-type", "multipart/form-data; boundary=asset")
+        .body(Body::from_stream(chunks))
+        .expect("chunked request");
+    assert!(!send(&app, request).await.status().is_success());
+    assert_eq!(contents(), before);
+    assert!(state.asset_library.read().await.records().is_empty());
+}
+
+#[tokio::test]
+async fn oversized_multipart_headers_report_the_framing_limit() {
+    let (state, _tempdir) = isolated_state_with_tempdir();
+    let app = test_app_with_state(state);
+    let name = "x".repeat(1024 * 1024 + 1);
+    let request = multipart_upload_request("/api/v1/assets", &name, &png_bytes([0; 4]), &[]);
+    assert_eq!(
+        send(&app, request).await.status(),
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+}
