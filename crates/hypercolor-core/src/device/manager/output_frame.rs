@@ -8,7 +8,7 @@ use tracing::{debug, trace, warn};
 use super::output_color::{
     apply_output_brightness, prepare_output_for_led_ranges, remap_zone_colors, write_segment_colors,
 };
-use super::routing::{PlannedZoneRoute, attachment_segment_for_zone, is_unassigned_output_id};
+use super::routing::{PlannedZoneRoute, attachment_segment_for_zone};
 use super::{BackendManager, FrameWriteStats, UNMAPPED_LAYOUT_WARN_INTERVAL};
 
 impl BackendManager {
@@ -249,7 +249,7 @@ impl BackendManager {
             colors.len(),
         );
         let follows_at_once = scene_frame
-            && is_unassigned_output_id(zone_id)
+            && self.scene_zone_brightness.is_unassigned(zone_id)
             && self.scene_leds.follows_at_once(colors);
         let mismatch = {
             let staging = self.output.staging_buffer(&route.target_key);

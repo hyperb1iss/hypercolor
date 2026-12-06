@@ -102,6 +102,8 @@ fn transition(epoch: u64) -> TransitionIdentity {
 /// One scene's outputs, their colors, and what it does beside them.
 struct Scene {
     outputs: Vec<(Output, [u8; 3])>,
+    /// The output no zone of the scene holds, which follows one.
+    follower: Option<(Output, [u8; 3])>,
     brightness: f32,
     unassigned: UnassignedBehavior,
 }
@@ -110,6 +112,7 @@ impl Scene {
     fn new(outputs: Vec<(Output, [u8; 3])>) -> Self {
         Self {
             outputs,
+            follower: None,
             brightness: 1.0,
             unassigned: UnassignedBehavior::Off,
         }
@@ -154,14 +157,17 @@ impl Strip {
 
     /// Route one frame of `scene` and return what the LEDs were sent.
     async fn show(&mut self, scene: &Scene, fade: Option<(u64, f32)>) -> Vec<[u8; 3]> {
-        let outputs = scene
+        let held = scene
             .outputs
             .iter()
             .map(|(output, _)| output.clone())
             .collect::<Vec<_>>();
-        let colors = scene
-            .outputs
-            .iter()
+        let routed = scene.outputs.iter().chain(&scene.follower);
+        let outputs = routed
+            .clone()
+            .map(|(output, _)| output.clone())
+            .collect::<Vec<_>>();
+        let colors = routed
             .map(|(output, color)| ZoneColors {
                 zone_id: output.id.clone(),
                 colors: vec![
@@ -173,7 +179,7 @@ impl Strip {
             .collect::<Vec<_>>();
         self.manager
             .set_scene_zone_brightness(&Arc::new(SceneZoneBrightness::from_zones(
-                &[zone(scene.brightness, outputs.clone())],
+                &[zone(scene.brightness, held)],
                 &scene.unassigned,
             )));
         self.manager.set_scene_fade(
@@ -306,7 +312,8 @@ async fn an_output_that_follows_a_zone_shows_it_once_the_fade_moves() {
     let mut strip = Strip::new().await;
     let old = Scene::new(vec![(output("whole", 0, 8), RED)]);
     let follower = output("__unassigned:mock:strip", 4, 4);
-    let mut new = Scene::new(vec![(output("part", 0, 4), GREEN), (follower, BLACK)]);
+    let mut new = Scene::new(vec![(output("part", 0, 4), GREEN)]);
+    new.follower = Some((follower.clone(), BLACK));
     new.unassigned = UnassignedBehavior::Fallback(ZoneId::new());
     let before = strip.show(&old, None).await;
 
@@ -319,7 +326,7 @@ async fn an_output_that_follows_a_zone_shows_it_once_the_fade_moves() {
     // Its zone then flashes: the follower shows every frame of it, the dark
     // one too.
     for color in [GREEN, BLACK, BLUE] {
-        new.outputs[1].1 = color;
+        new.follower = Some((follower.clone(), color));
         let moving = strip.show(&new, Some((1, 0.25))).await;
         assert!(
             moving[..4].iter().all(|led| led[0] > 0),
@@ -329,15 +336,30 @@ async fn an_output_that_follows_a_zone_shows_it_once_the_fade_moves() {
     }
 }
 
+/// An output a zone holds fades like any other, even when its id looks like
+/// the ones the router gives the outputs no zone holds.
+#[tokio::test]
+async fn a_held_output_fades_whatever_its_id_looks_like() {
+    let mut strip = Strip::new().await;
+    strip
+        .show(&Scene::new(vec![(output("whole", 0, 8), RED)]), None)
+        .await;
+    let mut new = Scene::new(vec![(output("__unassigned:custom", 0, 8), GREEN)]);
+    new.unassigned = UnassignedBehavior::Fallback(ZoneId::new());
+    let shown = strip.show(&new, Some((1, 0.5))).await;
+    assert!(
+        shown.iter().all(|led| led[0] > 0 && led[1] > 0),
+        "halfway every LED should hold some of both colors: {shown:?}"
+    );
+}
+
 /// LEDs nothing has written have no color to fade from, so the first scene a
 /// rig shows is there at once even when it was activated with a transition.
 #[tokio::test]
 async fn leds_never_written_show_their_first_color_at_once() {
     let mut strip = Strip::new().await;
-    let mut first = Scene::new(vec![
-        (output("first", 0, 4), GREEN),
-        (output("__unassigned:mock:strip", 4, 4), GREEN),
-    ]);
+    let mut first = Scene::new(vec![(output("first", 0, 4), GREEN)]);
+    first.follower = Some((output("__unassigned:mock:strip", 4, 4), GREEN));
     first.unassigned = UnassignedBehavior::Fallback(ZoneId::new());
     for fade in [Some((1, 0.0)), Some((1, 0.5)), None] {
         assert_eq!(strip.show(&first, fade).await, vec![GREEN; 8], "{fade:?}");

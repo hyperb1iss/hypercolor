@@ -40,12 +40,12 @@ impl DeviceOutputBrightness {
 /// The brightness each scene zone applies to the outputs it owns, keyed by
 /// output id.
 ///
-/// Every LED zone output has an entry, full brightness included, so a
-/// crossfade can tell an output both scenes hold from one only the old or
-/// only the new scene holds. The router multiplies the factor into the
-/// same linear-light term as the master and device brightness, so a zone
-/// at 0.5 dims its outputs exactly as a master brightness of 0.5 would,
-/// and a zone at 1.0 encodes exactly as it would with no table at all.
+/// Every LED zone output has an entry, full brightness included, so an
+/// output no zone holds is one without an entry, whatever its id looks
+/// like. The router multiplies the factor into the same linear-light term
+/// as the master and device brightness, so a zone at 0.5 dims its outputs
+/// exactly as a master brightness of 0.5 would, and a zone at 1.0 encodes
+/// exactly as it would with no table at all.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneZoneBrightness {
     by_output: HashMap<String, f32>,
@@ -105,10 +105,9 @@ impl SceneZoneBrightness {
         }
     }
 
-    /// The factor for the outputs no zone holds.
-    #[must_use]
-    pub const fn unassigned(&self) -> f32 {
-        self.unassigned
+    /// Whether `output_id` names a transient output no zone holds.
+    fn is_unassigned(&self, output_id: &str) -> bool {
+        is_unassigned_output_id(output_id) && !self.by_output.contains_key(output_id)
     }
 
     /// Whether every output routes at full brightness.
@@ -159,6 +158,11 @@ impl SceneZoneBrightnessState {
     /// The factor the output `output_id` names routes at.
     pub(super) fn factor(&self, output_id: &str) -> f32 {
         self.table.get(output_id)
+    }
+
+    /// Whether `output_id` names a transient output no zone holds.
+    pub(super) fn is_unassigned(&self, output_id: &str) -> bool {
+        self.table.is_unassigned(output_id)
     }
 
     pub(super) const fn generation(&self) -> u64 {
