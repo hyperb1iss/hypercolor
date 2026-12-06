@@ -10,6 +10,7 @@ pub mod device;
 pub mod evdev;
 mod graph;
 mod host_fold;
+pub mod key_contacts;
 pub mod macos;
 pub mod media;
 pub mod net;
@@ -30,6 +31,7 @@ pub use browser::{
 pub use device::{
     DeviceInputAttachment, DeviceInputChildSlot, DeviceInputHandle, DeviceInputPublicationId,
     DeviceInputRegistryError, DeviceInputRegistryHandle, DeviceInputRegistrySnapshot,
+    DeviceInputStamp,
 };
 pub use evdev::{DeviceOpenState, DeviceOpenStatus, EvdevHostInput};
 pub use graph::{
@@ -42,6 +44,7 @@ pub use host_fold::{
 };
 #[doc(hidden)]
 pub use hypercolor_worker_retention::retention_service_identity as worker_retention_service_identity;
+pub use key_contacts::{KeyContacts, KeySurface};
 pub use macos::MacosHostInput;
 #[cfg(feature = "macos-native-fixtures")]
 pub use macos::{MacosHostInputFixture, MacosInputFixtureBackend};
