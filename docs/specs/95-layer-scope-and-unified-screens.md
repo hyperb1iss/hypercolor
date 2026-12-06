@@ -1031,8 +1031,10 @@ for people, built from class textures with an explicit overlap order:
   any scoped LED box it overlaps. Otherwise, where boxes overlap, the later
   one wins, in the picture only.
   A lone zone with more than one class lays its base class under the boxes
-  (§5.4) and then draws no base-class box at all: the base already lies
-  under everything.
+  (§5.4) and then draws no base-class box at all, LED output or screen: the
+  base already lies under everything. So there, unlike in a canvas of several
+  zones, a scoped LED box shows over an unscoped screen box it overlaps. The
+  picture exists to show the scoped layers, and no screen reads it (§5.10).
 - **Zone preview.** Studio's per-zone preview (Spec 86 §5.2) for a zone with
   more than one class has no single frame that is its picture, so one is
   composed at the zone's extent: the base class everywhere, then the box of

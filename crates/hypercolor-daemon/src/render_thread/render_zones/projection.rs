@@ -218,8 +218,9 @@ pub(super) fn compose_authoritative_scene_canvas(
 struct ClassProjection<'a> {
     projection: Option<&'a CachedZoneProjection>,
     stratum: ProjectionStratum,
-    /// The zone's base class already covers the scene canvas, so a
-    /// base-class box would draw it again over itself.
+    /// The zone's base class already covers the scene canvas, so no
+    /// base-class box is drawn, LED output or screen: it could only cover a
+    /// scoped box with the base.
     base_is_ground: bool,
     scene_size: (u32, u32),
 }

@@ -465,8 +465,9 @@ impl ZoneRuntime {
     /// base class shows where no output sits, as the zone's whole canvas
     /// did before any layer was scoped. It takes the place of the black
     /// the projection starts from, and then lies under every box already,
-    /// so a base-class box adds nothing. Within any other zone, base-class
-    /// boxes go under the scoped ones of the same stratum.
+    /// so a base-class box, LED output or screen, could only cover a scoped
+    /// one, and none is drawn. Within any other zone, base-class boxes go
+    /// under the scoped ones of the same stratum.
     pub(super) fn project_zone<'frame>(
         &self,
         zone: &Zone,
