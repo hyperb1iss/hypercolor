@@ -262,21 +262,12 @@ pub(super) fn reconcile_auto_layout_zones_for_device(
 
     let mut repaired = before_len.saturating_sub(layout.zones.len());
 
-    for (index, segment_info) in eligible_segments.iter().enumerate() {
+    for segment_info in &eligible_segments {
         let layout_hint = segment_info.layout_hint.as_ref();
         let expected_topology = layout_hint
             .and_then(|hint| hint.topology.clone())
             .unwrap_or_else(|| spatial_topology_for_segment(segment_info));
 
-        let (_, default_size) = auto_layout_geometry(
-            NormalizedPosition::new(0.5, 0.5),
-            index,
-            eligible_segments.len(),
-            &segment_info.topology,
-        );
-        let expected_size = layout_hint
-            .and_then(|hint| hint.size)
-            .unwrap_or(default_size);
         let expected_name = if eligible_segments.len() == 1 {
             device_info.name.clone()
         } else {
@@ -339,7 +330,10 @@ pub(super) fn reconcile_auto_layout_zones_for_device(
             }
             // Physical assemblies are fitted together on insertion. Their
             // canvas transform subsequently belongs to the user's layout.
-            if layout_hint.is_none_or(|hint| hint.placement.is_none()) && zone.size != expected_size
+            if let Some(expected_size) = layout_hint
+                .filter(|hint| hint.placement.is_none())
+                .and_then(|hint| hint.size)
+                && zone.size != expected_size
             {
                 zone.size = expected_size;
                 changed = true;
@@ -821,6 +815,17 @@ mod tests {
                 && zone.size.y >= 0.0
                 && zone.size.y <= 1.0
         }));
+    }
+
+    #[test]
+    fn rediscovery_preserves_the_authored_size_of_an_unhinted_strip() {
+        let device = device(vec![segment("Main", 60, DeviceTopologyHint::Strip)]);
+        let mut layout = layout();
+        append_auto_layout_zones_for_device(&mut layout, "wled:desk", &device);
+        let size = NormalizedPosition::new(0.61, 0.04);
+        layout.zones[0].size = size;
+        reconcile_auto_layout_zones_for_device(&mut layout, "wled:desk", &device);
+        assert_eq!(layout.zones[0].size, size);
     }
 
     #[test]
