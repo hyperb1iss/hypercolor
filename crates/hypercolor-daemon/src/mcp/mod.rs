@@ -177,7 +177,7 @@ impl ServerHandler for HypercolorMcpServer {
                     .with_website_url("https://github.com/hyperb1iss/hypercolor"),
             )
             .with_instructions(
-                "You are controlling Hypercolor, an RGB lighting system. Start with get_status or the hypercolor://state resource before making changes. Use list_effects to discover the effect catalog before applying visuals. The rig may be split into several zones, each with its own effect, brightness, and power; get_status and the hypercolor://zones resource list them by name. set_effect, set_color, set_brightness, and set_output_power take an optional zone (a name or ID): omitted, content goes to the primary zone and brightness and power apply to the whole rig. Use capture_canvas to see what is rendering after a change instead of assuming it looks right. To write or debug an HTML effect, install_effect it, apply it once with set_effect, then on each iteration read get_effect_console from console_after and look with capture_canvas; reinstalling under the same file_name hot swaps the running effect. Prefer structured tool arguments and resource reads over guessing current state.",
+                "You are controlling Hypercolor, an RGB lighting system. Start with get_status or the hypercolor://state resource before making changes. Use list_effects to discover the effect catalog before applying visuals. The rig may be split into several zones, each with its own effect, brightness, and power; get_status and the hypercolor://zones resource list them by name. set_effect, set_color, set_brightness, and set_output_power take an optional zone, its ID or its exact name in any case (a part of a name is refused, and automations should store the ID): omitted, content goes to the primary zone and brightness and power apply to the whole rig. Use capture_canvas to see what is rendering after a change instead of assuming it looks right. To write or debug an HTML effect, install_effect it, apply it once with set_effect, then on each iteration read get_effect_console from console_after and look with capture_canvas; reinstalling under the same file_name hot swaps the running effect. Prefer structured tool arguments and resource reads over guessing current state.",
             )
     }
 
@@ -323,7 +323,8 @@ const fn tool_error_status(error: &tools::ToolError) -> u16 {
         tools::ToolError::NotFound(_) => 404,
         tools::ToolError::MissingParam(_)
         | tools::ToolError::InvalidParam { .. }
-        | tools::ToolError::InvalidSelector { .. } => 400,
+        | tools::ToolError::InvalidSelector { .. }
+        | tools::ToolError::ZoneSelector { .. } => 400,
         tools::ToolError::Conflict(_) => 409,
         tools::ToolError::Internal(_) => 500,
     }

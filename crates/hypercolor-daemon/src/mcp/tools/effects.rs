@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::{Value, json};
 
 use super::scenes::retry_resolved_scene_target;
-use super::zones::{requested_zone, resolve_zone};
+use super::zones::{ZoneMatch, requested_zone, resolve_zone};
 use super::{
     ToolDefinition, ToolError, find_effect_metadata, output_schema, resolve_effect_selector,
     serialize_result,
@@ -35,7 +35,7 @@ pub(super) fn build_set_effect() -> ToolDefinition {
     ToolDefinition {
         name: "set_effect".into(),
         title: "Set Lighting Effect".into(),
-        description: "Replace one zone's whole-zone layers with one lighting effect: the zone named by `zone`, or the primary zone when it is omitted. Layers limited to some of the zone's outputs stay on top. The selector accepts an exact effect ID, exact name, or unique name substring. Use list_effects first if unsure what's available.".into(),
+        description: "Replace one zone's whole-zone layers with one lighting effect: the zone named by `zone`, or the primary zone when it is omitted. Like turning a light on with an effect, it switches that zone on and resumes paused output. Layers limited to some of the zone's outputs stay on top. The selector accepts an exact effect ID, exact name, or unique name substring. Use list_effects first if unsure what's available.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -45,7 +45,7 @@ pub(super) fn build_set_effect() -> ToolDefinition {
                 },
                 "zone": {
                     "type": "string",
-                    "description": "Zone ID or name, as get_status or hypercolor://zones lists it. Defaults to the primary zone."
+                    "description": "Zone ID, or its exact name in any case, as get_status or hypercolor://zones lists it. Defaults to the primary zone."
                 },
                 "controls": {
                     "type": "object",
@@ -180,7 +180,7 @@ pub(super) fn build_set_color() -> ToolDefinition {
     ToolDefinition {
         name: "set_color".into(),
         title: "Set Solid Color".into(),
-        description: "Set a solid color on one zone: the zone named by `zone`, or the primary zone when it is omitted. Accepts CSS color names ('coral', 'dodgerblue'), hex codes ('#ff6ac1'), RGB values ('rgb(255, 106, 193)'), HSL values ('hsl(330, 100%, 71%)'), or natural language descriptions ('warm sunset orange', 'deep ocean blue').".into(),
+        description: "Set a solid color on one zone: the zone named by `zone`, or the primary zone when it is omitted. Like turning a light on with a color, it switches that zone on and resumes paused output. Accepts CSS color names ('coral', 'dodgerblue'), hex codes ('#ff6ac1'), RGB values ('rgb(255, 106, 193)'), HSL values ('hsl(330, 100%, 71%)'), or natural language descriptions ('warm sunset orange', 'deep ocean blue').".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -190,7 +190,7 @@ pub(super) fn build_set_color() -> ToolDefinition {
                 },
                 "zone": {
                     "type": "string",
-                    "description": "Zone ID or name, as get_status or hypercolor://zones lists it. Defaults to the primary zone."
+                    "description": "Zone ID, or its exact name in any case, as get_status or hypercolor://zones lists it. Defaults to the primary zone."
                 },
                 "brightness": {
                     "type": "integer",
@@ -295,7 +295,7 @@ pub(super) async fn handle_add_layer_with_state(
 
     let document = crate::domain::scene_tree::read_document(&state.domains.scene_tree).await?;
     let zone = match params.get("zone").and_then(Value::as_str) {
-        Some(query) => resolve_zone(query, &document)?,
+        Some(query) => resolve_zone(query, &document, ZoneMatch::Selector)?,
         None => document
             .zones
             .iter()

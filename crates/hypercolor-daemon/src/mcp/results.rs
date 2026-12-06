@@ -76,6 +76,10 @@ pub(crate) struct OutputPowerResult {
     /// output power.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) zone: Option<ZoneRef>,
+    /// Global output power when the call switched a zone: a zone that is
+    /// on stays dark while this is `paused`. Absent otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) global_state: Option<hypercolor_types::api::output::OutputPowerMode>,
 }
 
 /// The zone a tool acted on.

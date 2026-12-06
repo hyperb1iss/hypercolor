@@ -51,7 +51,7 @@ pub fn build_resource_definitions() -> Vec<ResourceDefinition> {
         ResourceDefinition {
             uri: "hypercolor://zones".into(),
             name: "Lighting Zones".into(),
-            description: "The live scene's lighting zones, in scene order: each zone's ID, name, role, power, brightness (0-100), effect, and output count. Pass a zone's name or ID as `zone` to set_effect, set_color, set_brightness, or set_output_power to act on that zone alone.".into(),
+            description: "The live scene's lighting zones, in scene order: each zone's ID, name, role, power, brightness (0-100), effect, and output count. Pass a zone's ID or exact name as `zone` to set_effect, set_color, set_brightness, or set_output_power to act on that zone alone.".into(),
             mime_type: "application/json".into(),
             priority: 0.8,
         },

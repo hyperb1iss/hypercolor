@@ -36,7 +36,7 @@ pub(super) fn build_set_output_power() -> ToolDefinition {
     ToolDefinition {
         name: "set_output_power".into(),
         title: "Set Output Power".into(),
-        description: "Pause or resume all output without discarding the active effect, controls, preset provenance, or scene state. With `zone`, switch only that zone on (running) or off (paused), keeping its layers; a zone lights only while output is running.".into(),
+        description: "Pause or resume all output without discarding the active effect, controls, preset provenance, or scene state. With `zone`, switch only that zone on (running) or off (paused), keeping its layers; the result's `global_state` says whether output is running, since a zone lights only while it is.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -47,7 +47,7 @@ pub(super) fn build_set_output_power() -> ToolDefinition {
                 },
                 "zone": {
                     "type": "string",
-                    "description": "Zone ID or name, as get_status or hypercolor://zones lists it. Omit to pause or resume all output."
+                    "description": "Zone ID, or its exact name in any case, as get_status or hypercolor://zones lists it. Omit to pause or resume all output."
                 }
             },
             "required": ["state"],
@@ -158,6 +158,7 @@ pub(super) async fn handle_set_output_power_with_state(
                 OutputPowerMode::Paused
             },
             zone: Some(ZoneRef::of(&updated.zone)),
+            global_state: Some(output::get_output(&state.domains.output).power),
         });
     }
     let outcome = output::patch_output(
@@ -171,6 +172,7 @@ pub(super) async fn handle_set_output_power_with_state(
     serialize_result(OutputPowerResult {
         state: outcome.output.power,
         zone: None,
+        global_state: None,
     })
 }
 

@@ -61,7 +61,7 @@ pub(super) fn build_set_brightness() -> ToolDefinition {
                 },
                 "zone": {
                     "type": "string",
-                    "description": "Zone ID or name, as get_status or hypercolor://zones lists it. Omit to set global brightness."
+                    "description": "Zone ID, or its exact name in any case, as get_status or hypercolor://zones lists it. Omit to set global brightness."
                 }
             },
             "required": ["brightness"],
@@ -119,7 +119,7 @@ pub(super) async fn handle_set_brightness_with_state(
         return serialize_result(BrightnessResult {
             brightness: brightness_percent(updated.zone.brightness),
             scope: BrightnessScope::Zone,
-            previous_brightness: brightness_percent(zone.brightness),
+            previous_brightness: brightness_percent(updated.previous.brightness),
             zone: Some(ZoneRef::of(&updated.zone)),
         });
     }
