@@ -945,6 +945,11 @@ capture-screenshots *FLAGS:
 capture-faces *FLAGS:
     cd sdk && bun run capture:faces {{ FLAGS }}
 
+# Contact sheet of an input effect under scripted keys and touches (just effect-sheet fracture --device huntsman)
+effect-sheet name *FLAGS:
+    cd sdk && bun run build:effect src/effects/{{ name }}/main.ts
+    cd sdk && bun scripts/effect-sheet.ts {{ name }} {{ FLAGS }}
+
 # Generate the drafts approval gallery (drafts-browser.html at repo root)
 browse-drafts:
     cd sdk && bun run capture:browse
