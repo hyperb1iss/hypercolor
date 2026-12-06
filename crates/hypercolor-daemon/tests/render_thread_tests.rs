@@ -4660,9 +4660,11 @@ async fn mock_strips(names: &[&str]) -> (Arc<MockDeviceBackend>, Vec<DeviceId>, 
     ));
     let mut backend_manager = BackendManager::new();
     backend_manager.register_backend(backend.clone());
-    for (name, id) in names.iter().zip(&devices) {
-        backend.connect(id).await.expect("connect");
-        backend_manager.map_device(format!("mock:{name}"), "mock", *id);
+    for (name, info) in names.iter().zip(backend.device_infos()) {
+        backend.connect(&info.id).await.expect("connect");
+        let layout_id = format!("mock:{name}");
+        backend_manager.map_device(&layout_id, "mock", info.id);
+        assert!(backend_manager.set_device_zone_segments(&layout_id, info));
     }
     (backend, devices, backend_manager)
 }
@@ -4794,12 +4796,10 @@ async fn assert_zone_brightness_crossfades_with_the_scene(mode: RenderAccelerati
         every_channel(&room_last, &room_full, |last, full| last < full),
         "the room should settle at the dim scene's brightness: {trace}"
     );
-    // Where the old output ends differs by backend before zone brightness
-    // enters into it (the CPU path clears it, the GPU path leaves its last
-    // fade color), so only its ceiling is held here.
-    assert!(
-        every_channel(&old_last, &old_steady, |last, steady| last <= steady),
-        "the old scene's output never ends brighter than it was: {trace}"
+    assert_eq!(
+        old_last,
+        vec![[0, 0, 0]; 4],
+        "the old strip should fade to black: {trace}"
     );
     assert!(
         every_channel(&new_middle, &new_last, |middle, last| middle <= last)
