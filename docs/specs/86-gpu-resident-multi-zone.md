@@ -330,7 +330,9 @@ LEDs under another output id cross from color to color, and where two ranges
 only overlap, the incoming output drives the LEDs it has and the rest of the
 outgoing one fades out beside it. An LED's zone brightness fades with its
 color. A transition that interrupts another starts from the mix on the LEDs,
-and one that resumes after a static frame, such as the off color, from that.
+and one that resumes after a static frame, such as the off color, from that. An
+LED nothing has written yet has no color to fade from, so the first scene a
+daemon shows is there at once.
 
 **The clock.** A transition holds at progress 0, where every LED, screen, and
 preview shows the outgoing scene exactly, until the incoming scene has colors,

@@ -138,7 +138,7 @@ impl Strip {
         let mut manager = BackendManager::new();
         manager.register_backend(backend.clone());
         manager.map_device("mock:strip", "mock", device);
-        manager.set_device_zone_segments("mock:strip", &backend.device_infos()[0]);
+        assert!(manager.set_device_zone_segments("mock:strip", &backend.device_infos()[0]));
         Self {
             backend,
             device,
@@ -299,19 +299,43 @@ async fn held_leds_of_a_partly_lit_device_keep_their_colors() {
 async fn an_output_that_follows_a_zone_shows_it_once_the_fade_moves() {
     let mut strip = Strip::new().await;
     let old = Scene::new(vec![(output("whole", 0, 8), RED)]);
-    let mut follower = output("__unassigned:mock:strip", 4, 4);
-    follower.name = "follower".into();
-    let mut new = Scene::new(vec![(output("part", 0, 4), GREEN), (follower, GREEN)]);
+    let follower = output("__unassigned:mock:strip", 4, 4);
+    let mut new = Scene::new(vec![(output("part", 0, 4), GREEN), (follower, BLACK)]);
     new.unassigned = UnassignedBehavior::Fallback(ZoneId::new());
     let before = strip.show(&old, None).await;
 
     assert_eq!(strip.show(&new, Some((1, 0.0))).await, before, "at 0");
-    let moving = strip.show(&new, Some((1, 0.25))).await;
+    let colorless = strip.show(&new, Some((1, 0.1))).await;
     assert!(
-        moving[..4].iter().all(|led| led[0] > 0),
-        "the zone's own output is still fading: {moving:?}"
+        colorless[4..].iter().all(|led| led[0] > 128),
+        "a follower with no color yet fades with the rest: {colorless:?}"
     );
-    assert_eq!(moving[4..], [GREEN; 4], "the follower shows its zone");
+    // Its zone then flashes: the follower shows every frame of it, the dark
+    // one too.
+    for color in [GREEN, BLACK, BLUE] {
+        new.outputs[1].1 = color;
+        let moving = strip.show(&new, Some((1, 0.25))).await;
+        assert!(
+            moving[..4].iter().all(|led| led[0] > 0),
+            "the zone's own output is still fading: {moving:?}"
+        );
+        assert_eq!(moving[4..], [color; 4], "the follower shows its zone");
+    }
+}
+
+/// LEDs nothing has written have no color to fade from, so the first scene a
+/// rig shows is there at once even when it was activated with a transition.
+#[tokio::test]
+async fn leds_never_written_show_their_first_color_at_once() {
+    let mut strip = Strip::new().await;
+    let mut first = Scene::new(vec![
+        (output("first", 0, 4), GREEN),
+        (output("__unassigned:mock:strip", 4, 4), GREEN),
+    ]);
+    first.unassigned = UnassignedBehavior::Fallback(ZoneId::new());
+    for fade in [Some((1, 0.0)), Some((1, 0.5)), None] {
+        assert_eq!(strip.show(&first, fade).await, vec![GREEN; 8], "{fade:?}");
+    }
 }
 
 /// Zone brightness fades with the color of each LED, by the LED: an LED both

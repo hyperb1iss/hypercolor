@@ -17,7 +17,8 @@ use hypercolor_types::event::{FrameData, ZoneColors};
 #[derive(Default)]
 pub(crate) struct LedTransition {
     running: Option<TransitionIdentity>,
-    /// The published colors when the transition began.
+    /// The published colors when the transition began, empty when nothing
+    /// was published to fade from.
     base: Vec<ZoneColors>,
     /// The incoming scene's latest colors, empty until it samples some.
     incoming: Vec<ZoneColors>,
@@ -87,6 +88,9 @@ impl LedTransition {
             self.running = None;
             return true;
         };
+        if self.base.is_empty() {
+            return true;
+        }
         let base = self
             .base
             .iter()

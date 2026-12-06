@@ -65,24 +65,30 @@ impl SceneFade {
 pub(super) struct SceneLeds {
     fade: Option<SceneFade>,
     unassigned: UnassignedBehavior,
+    /// Whether the running transition's unassigned outputs show the zone they
+    /// follow.
+    following: bool,
 }
 
 impl SceneLeds {
     /// Whether an unassigned output shows the `colors` of the zone it follows
-    /// outright instead of fading to them: once the fade moves and the zone
-    /// has given it some.
-    pub(super) fn follows_at_once(&self, colors: &[[u8; 3]]) -> bool {
-        matches!(self.unassigned, UnassignedBehavior::Fallback(_))
+    /// outright instead of fading to them: from the first color the zone
+    /// gives it once the fade moves, whatever it gives after that.
+    pub(super) fn follows_at_once(&mut self, colors: &[[u8; 3]]) -> bool {
+        self.following |= matches!(self.unassigned, UnassignedBehavior::Fallback(_))
             && self.fade.as_ref().is_some_and(|fade| fade.progress > 0.0)
-            && colors.iter().any(|color| *color != BLACK)
+            && colors.iter().any(|color| *color != BLACK);
+        self.following
     }
 }
 
 impl BackendManager {
     /// Set the transition the next scene frames are part of, and what the
     /// scene does with the LEDs it leaves unassigned. A transition the router
-    /// has not seen starts from the colors on the LEDs. A static frame, such
-    /// as the off color, ends it, so one that resumes starts from that color.
+    /// has not seen starts from the colors on the LEDs. An LED nothing has
+    /// written yet has none to fade from and shows its new color at once. A
+    /// static frame, such as the off color, ends a transition, so one that
+    /// resumes starts from that color.
     pub fn set_scene_fade(&mut self, fade: Option<SceneFade>, unassigned: &UnassignedBehavior) {
         let current = self.scene_leds.fade.as_ref().map(|fade| fade.transition);
         if fade
@@ -90,6 +96,7 @@ impl BackendManager {
             .is_some_and(|fade| current != Some(fade.transition))
         {
             self.output.begin_fade();
+            self.scene_leds.following = false;
         }
         self.scene_leds.fade = fade;
         self.scene_leds.unassigned.clone_from(unassigned);
@@ -117,11 +124,16 @@ impl DeviceStagingBuffer {
                 self.output[led],
                 self.led_scale.get(led).copied().unwrap_or(1.0),
             );
-            if holds && !written.iter().any(|range| range.contains(&led)) {
-                target = self.shown.led(led);
+            if holds
+                && !written.iter().any(|range| range.contains(&led))
+                && let Some(shown) = self.shown.led(led)
+            {
+                target = shown;
             }
-            if let Some(fade) = scene.fade.as_ref() {
-                target = fade.blend_led(self.fade_base.led(led), target);
+            if let Some(fade) = scene.fade.as_ref()
+                && let Some(base) = self.fade_base.led(led)
+            {
+                target = fade.blend_led(base, target);
             }
             self.output[led] = target.0;
             self.scale_written_range(led, led + 1, target.1);
@@ -135,7 +147,7 @@ impl DeviceStagingBuffer {
     /// written to them.
     pub(super) fn skip_fade(&mut self, start: usize, end: usize) {
         let base = &mut self.fade_base;
-        base.colors.resize(base.colors.len().max(end), BLACK);
+        let end = end.min(base.colors.len());
         base.scale.resize(base.scale.len().max(end), 1.0);
         for led in start..end {
             base.colors[led] = self.output[led];
@@ -145,10 +157,8 @@ impl DeviceStagingBuffer {
 }
 
 impl LedFrame {
-    fn led(&self, index: usize) -> ([u8; 3], f32) {
-        (
-            self.colors.get(index).copied().unwrap_or(BLACK),
-            self.scale.get(index).copied().unwrap_or(1.0),
-        )
+    fn led(&self, index: usize) -> Option<([u8; 3], f32)> {
+        let scale = self.scale.get(index).copied().unwrap_or(1.0);
+        self.colors.get(index).map(|color| (*color, scale))
     }
 }
