@@ -210,26 +210,15 @@ impl SteppedPipeline {
         description: &str,
         predicate: impl Fn(&FrameData) -> bool,
     ) -> FrameData {
-        self.frame_within(MAX_WAIT_FRAMES, description, predicate)
-            .await
-    }
-
-    /// `frame_where` with its own bound, for a wait a whole fade long.
-    async fn frame_within(
-        &mut self,
-        frames: u32,
-        description: &str,
-        predicate: impl Fn(&FrameData) -> bool,
-    ) -> FrameData {
         let mut last = String::from("no frame published");
-        for _ in 0..frames {
+        for _ in 0..MAX_WAIT_FRAMES {
             let frame = self.frame().await;
             if predicate(&frame) {
                 return frame;
             }
             last = frame_summary(&frame);
         }
-        panic!("no frame within {frames} frames showed {description}; last: {last}");
+        panic!("no frame within {MAX_WAIT_FRAMES} frames showed {description}; last: {last}");
     }
 }
 
@@ -856,7 +845,7 @@ async fn an_interrupting_fade_never_heads_for_the_scene_it_interrupted() {
         .await;
 }
 
-/// Why the frames of a fade have no LED sample of the incoming scene.
+/// Why the first frames of a fade have no colors of the incoming scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Unsampled {
     /// Every layer is still loading, the way an HTML effect's page does on
@@ -868,439 +857,494 @@ enum Unsampled {
     InFlight,
 }
 
-/// A fade out of a scene that lights `leaving` red and `shared` blue, into
-/// one that lights `shared` green and `joining` yellow, from one zone or from
-/// a zone each.
-fn fade_between_different_outputs(incoming_zones: usize) -> (Scene, Scene) {
-    let registry = builtin_registry();
-    let solid_id = builtin_effect_id(&registry, "solid_color");
-    let mut outgoing = make_scene("Outgoing");
-    outgoing.transition.duration_ms = 0;
-    outgoing.zones = vec![
-        solid_zone("Leaving", solid_id, RED, vec![led_output("leaving", 1)]),
-        solid_zone("Shared", solid_id, BLUE, vec![led_output("shared", 1)]),
-    ];
-    outgoing.unassigned_behavior = UnassignedBehavior::Off;
-    let mut incoming = make_scene("Incoming");
-    incoming.transition.duration_ms = 4000;
-    incoming.zones = if incoming_zones == 1 {
-        vec![solid_zone(
-            "Whole Rig",
-            solid_id,
-            GREEN,
-            vec![led_output("shared", 1), led_output("joining", 1)],
-        )]
-    } else {
-        vec![
-            solid_zone("Shared", solid_id, GREEN, vec![led_output("shared", 1)]),
-            solid_zone("Joining", solid_id, YELLOW, vec![led_output("joining", 1)]),
-        ]
-    };
-    incoming.unassigned_behavior = UnassignedBehavior::Off;
-    (outgoing, incoming)
-}
+/// Frames a fade is kept without colors. A slow runner's frames have to fit
+/// the time a fade waits for them.
+const UNSAMPLED_FRAMES: usize = 3;
 
-/// Keep every layer of `scene` loading until `renders` renders asked for it,
-/// or let it render when that is 0.
-fn pend_scene(pipeline: &mut SteppedPipeline, scene: &Scene, renders: u32) {
-    for layer in scene.zones.iter().flat_map(|zone| &zone.layers) {
+/// Keep every layer of `zones` loading, or let them render.
+fn set_loading(pipeline: &mut SteppedPipeline, zones: &[Zone], loading: bool) {
+    for layer in zones.iter().flat_map(|zone| &zone.layers) {
         pipeline
             .zone_runtime()
-            .pend_effect_layer_renders_for_test(layer.id, renders);
+            .pend_effect_layer_renders_for_test(layer.id, if loading { u32::MAX } else { 0 });
     }
 }
 
-/// Whether no channel of `next` is brighter than in `previous`.
-fn no_brighter(previous: [u8; 3], next: [u8; 3]) -> bool {
-    previous
-        .iter()
-        .zip(next)
-        .all(|(previous, next)| next <= *previous)
+/// Two scenes on four one-LED devices. The outgoing one is blue on
+/// `leaving`, `shared`, and `renamed`, which it calls something else. The
+/// incoming one is green on `shared`, `renamed`, and `joining`. Each scene
+/// renders from one zone, or from a zone per output.
+struct FadeRig {
+    pipeline: SteppedPipeline,
+    backend: Arc<RecordingBackend>,
+    devices: HashMap<String, DeviceId>,
+    incoming: Scene,
+    /// The writes the rig had taken when the incoming scene was activated.
+    writes_before: usize,
 }
 
-/// An output only the outgoing scene lights fades out over the transition
-/// even while the incoming scene has no colors yet. Its page is still
-/// loading, or its first LED sample is in flight, on the first frames of most
-/// scene switches. Leaving those frames to the incoming scene's layout alone
-/// would unassign the outgoing scene's own outputs, and `Off` would turn them
-/// black at once. Meanwhile an output of both scenes holds its colors until
-/// the incoming scene has some, and one the incoming scene adds stays black.
-#[tokio::test]
-async fn outputs_of_the_outgoing_scene_fade_out_while_the_incoming_one_has_no_colors() {
-    let mut failures = Vec::new();
-    for incoming_zones in [2, 1] {
-        for unsampled in [
-            Unsampled::Loading,
-            Unsampled::LoadingWithSkippedPasses,
-            Unsampled::InFlight,
-        ] {
-            let case = format!("{unsampled:?} into {incoming_zones} zone(s)");
-            let (outgoing, incoming) = fade_between_different_outputs(incoming_zones);
-            let (backend, devices, backend_manager) =
-                recorded_rig(&[("leaving", 1), ("shared", 1), ("joining", 1)]);
-            let Some(mut pipeline) = SteppedPipeline::start(
-                RenderAccelerationMode::Gpu,
-                vec![outgoing.clone(), incoming.clone()],
-                outgoing.id,
-                backend_manager,
-            )
-            .await
-            else {
-                return;
+impl FadeRig {
+    /// `None` when a GPU pipeline cannot start and GPU tests are optional.
+    async fn start(
+        mode: RenderAccelerationMode,
+        zones: (usize, usize),
+        edit: impl FnOnce(&mut Scene),
+    ) -> Option<Self> {
+        let solid_id = builtin_effect_id(&builtin_registry(), "solid_color");
+        let scene = |name: &str, zone_count: usize, color, outputs: Vec<Output>| {
+            let mut scene = make_scene(name);
+            scene.unassigned_behavior = UnassignedBehavior::Off;
+            scene.zones = if zone_count == 1 {
+                vec![solid_zone(name, solid_id, color, outputs)]
+            } else {
+                outputs
+                    .into_iter()
+                    .map(|output| solid_zone(&output.id.clone(), solid_id, color, vec![output]))
+                    .collect()
             };
-            pipeline
-                .frame_where("the outgoing scene lit", |frame| {
-                    zone_led(frame, "leaving") == Some(RED)
-                        && zone_led(frame, "shared") == Some(BLUE)
-                })
-                .await;
-            for _ in 0..4 {
-                let _ = pipeline.frame().await;
-            }
-            let writes_before = backend.write_count();
+            scene
+        };
+        let mut renamed = led_output("renamed", 1);
+        renamed.id = "auto-renamed".into();
+        let mut outgoing = scene(
+            "Outgoing",
+            zones.0,
+            BLUE,
+            vec![led_output("leaving", 1), led_output("shared", 1), renamed],
+        );
+        outgoing.transition.duration_ms = 0;
+        let mut incoming = scene(
+            "Incoming",
+            zones.1,
+            GREEN,
+            ["shared", "renamed", "joining"]
+                .map(|id| led_output(id, 1))
+                .to_vec(),
+        );
+        incoming.transition.duration_ms = 1600;
+        edit(&mut incoming);
+        let (backend, devices, backend_manager) = recorded_rig(&[
+            ("leaving", 1),
+            ("shared", 1),
+            ("renamed", 1),
+            ("joining", 1),
+        ]);
+        let pipeline = SteppedPipeline::start(
+            mode,
+            vec![outgoing.clone(), incoming.clone()],
+            outgoing.id,
+            backend_manager,
+        )
+        .await?;
+        let mut rig = Self {
+            pipeline,
+            backend,
+            devices,
+            incoming,
+            writes_before: 0,
+        };
+        rig.step_until("the outgoing scene lit", |rig| {
+            ["leaving", "shared", "renamed"].map(|device| rig.shows(device)) == [BLUE; 3]
+        })
+        .await;
+        rig.writes_before = rig.backend.write_count();
+        Some(rig)
+    }
 
-            let withheld =
-                (unsampled == Unsampled::InFlight).then(|| WithheldReadbackPolls::hold(12));
-            if unsampled != Unsampled::InFlight {
-                pend_scene(&mut pipeline, &incoming, u32::MAX);
-            }
-            pipeline.activate(incoming.id).await;
-            // Stepped until the output is partway out, on the published
-            // frames and on its device, however few frames a slow runner
-            // gets the fade in.
-            let partway = |color: [u8; 3]| (1..=200).contains(&color[0]);
-            let mut unsampled_frames = Vec::new();
-            let mut faded_partway = false;
-            for index in 0..600 {
-                let skips = unsampled == Unsampled::LoadingWithSkippedPasses && index % 2 == 1;
-                let frame = if skips {
-                    pipeline.frame_with(SkipDecision::ReuseCanvas).await
-                } else {
-                    pipeline.frame().await
-                };
-                let sent = backend.writes_to_since(devices["leaving"], writes_before);
-                faded_partway = zone_led(&frame, "leaving").is_some_and(partway)
-                    && sent.last().is_some_and(|colors| partway(colors[0]));
-                let lost = zone_led(&frame, "leaving").is_none();
-                unsampled_frames.push(frame);
-                if faded_partway || lost {
-                    break;
-                }
-            }
-            let shown = |output: &str| {
-                unsampled_frames
-                    .iter()
-                    .map(|frame| zone_led(frame, output))
-                    .collect::<Vec<_>>()
-            };
-            let mut leaving = vec![Some(RED)];
-            leaving.extend(shown("leaving"));
-            let falls = |fade: &[Option<[u8; 3]>]| {
-                fade.windows(2).all(|pair| match (pair[0], pair[1]) {
-                    (Some(previous), Some(next)) => no_brighter(previous, next),
-                    _ => false,
-                })
-            };
-            if !faded_partway || !falls(&leaving) {
-                failures.push(format!("{case}: leaving should fade out: {leaving:?}"));
-            }
-            let sent = backend.writes_to_since(devices["leaving"], writes_before);
-            if !sent
-                .windows(2)
-                .all(|pair| no_brighter(pair[0][0], pair[1][0]))
-                || !sent.iter().any(|colors| partway(colors[0]))
-            {
-                failures.push(format!(
-                    "{case}: leaving's device should fade out: {sent:?}"
-                ));
-            }
-            if unsampled != Unsampled::InFlight {
-                let shared = shown("shared");
-                if shared.iter().any(|color| *color != Some(BLUE)) {
-                    failures.push(format!("{case}: shared should hold its blue: {shared:?}"));
-                }
-                let joining = shown("joining");
-                if joining.iter().any(|color| *color != Some(BLACK)) {
-                    failures.push(format!("{case}: joining should stay black: {joining:?}"));
-                }
-            }
+    /// Activate the incoming scene with `loading` of its zones held back.
+    async fn activate(&mut self, loading: &[Zone]) {
+        set_loading(&mut self.pipeline, loading, true);
+        self.pipeline.activate(self.incoming.id).await;
+    }
 
-            // The incoming scene's colors land and the rest of the fade
-            // blends toward them, without the leaving output turning back.
-            drop(withheld);
-            pend_scene(&mut pipeline, &incoming, 0);
-            let mut arrived = false;
-            for _ in 0..600 {
-                let frame = pipeline.frame().await;
-                leaving.push(zone_led(&frame, "leaving"));
-                arrived = zone_led(&frame, "shared").is_some_and(|color| color[1] > 0)
-                    && zone_led(&frame, "joining").is_some_and(|color| color[1] > 0);
-                if arrived {
-                    break;
-                }
-            }
-            if !arrived {
-                failures.push(format!("{case}: the incoming scene's colors never arrived"));
-            }
-            // The fade can end before a slow sample lands; the output is
-            // gone from then on.
-            while leaving.last() == Some(&None) {
-                leaving.pop();
-            }
-            if !falls(&leaving) {
-                failures.push(format!(
-                    "{case}: leaving should never turn back: {leaving:?}"
-                ));
+    /// The color `device` was sent last, black if none.
+    fn shows(&self, device: &str) -> [u8; 3] {
+        self.backend
+            .last_write_to_within(self.devices[device], usize::MAX)
+            .map_or(BLACK, |colors| colors[0])
+    }
+
+    /// Every color `device` was sent since the incoming scene was activated.
+    fn sent(&self, device: &str) -> Vec<[u8; 3]> {
+        self.backend
+            .writes_to_since(self.devices[device], self.writes_before)
+            .into_iter()
+            .map(|colors| colors[0])
+            .collect()
+    }
+
+    async fn step_until(&mut self, what: &str, done: impl Fn(&Self) -> bool) -> Vec<FrameData> {
+        let mut frames = Vec::new();
+        while frames.len() < 600 {
+            frames.push(self.pipeline.frame().await);
+            if done(self) {
+                return frames;
             }
         }
+        panic!(
+            "no frame showed {what}; since the switch: {:?}",
+            self.devices
+                .keys()
+                .map(|device| (device, self.sent(device)))
+                .collect::<Vec<_>>()
+        );
     }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+    async fn settle(&mut self) -> Vec<FrameData> {
+        self.step_until("the incoming scene settled", |rig| {
+            rig.shows("leaving") == BLACK
+                && ["shared", "renamed", "joining"].map(|device| rig.shows(device)) == [GREEN; 3]
+        })
+        .await
+    }
+
+    /// What every device was sent has to look like for a whole fade: the
+    /// leaving LED falls, the joining one rises, and no shared one goes dark
+    /// on the way, whatever its outputs are called.
+    fn assert_faded(&self, case: &str) {
+        let monotonic = |series: &[[u8; 3]], channel: usize| {
+            series.iter().any(|led| (1..255).contains(&led[channel]))
+        };
+        let leaving = self.sent("leaving");
+        assert!(
+            leaving.windows(2).all(|pair| pair[1][2] <= pair[0][2]) && monotonic(&leaving, 2),
+            "{case}: leaving should fade out: {leaving:?}"
+        );
+        let joining = self.sent("joining");
+        assert!(
+            joining.windows(2).all(|pair| pair[1][1] >= pair[0][1]) && monotonic(&joining, 1),
+            "{case}: joining should fade in: {joining:?}"
+        );
+        for device in ["shared", "renamed"] {
+            let sent = self.sent(device);
+            assert!(
+                sent.windows(2)
+                    .all(|pair| pair[1][2] <= pair[0][2] && pair[1][1] >= pair[0][1])
+                    && sent.iter().all(|led| led[1].max(led[2]) >= 96),
+                "{case}: {device} should cross from blue to green: {sent:?}"
+            );
+        }
+    }
 }
 
-/// An output only the outgoing scene lights is unassigned in the incoming
-/// one, and only `Off` makes it fade out. `Hold` leaves its device on the
-/// colors it shows, and `Fallback` sends it the followed zone's colors while
-/// the other outputs are still fading.
+/// A fade waits for the incoming scene's colors and then runs its whole
+/// length, on both backends and between scenes of one zone or several. Until
+/// the colors land every LED shows the outgoing scene exactly, and when they
+/// do nothing jumps: no frame is further along than the time since.
+#[tokio::test]
+async fn a_fade_holds_until_the_incoming_scene_has_colors() {
+    use RenderAccelerationMode::{Cpu, Gpu};
+    for (mode, zones, unsampled) in [
+        (Gpu, (3, 3), Unsampled::Loading),
+        (Gpu, (3, 3), Unsampled::LoadingWithSkippedPasses),
+        (Gpu, (3, 3), Unsampled::InFlight),
+        (Gpu, (3, 1), Unsampled::Loading),
+        (Gpu, (1, 1), Unsampled::Loading),
+        (Cpu, (3, 3), Unsampled::Loading),
+        (Cpu, (3, 3), Unsampled::LoadingWithSkippedPasses),
+        (Cpu, (1, 1), Unsampled::Loading),
+    ] {
+        let case = format!("{mode:?}, {zones:?} zones, {unsampled:?}");
+        let Some(mut rig) = FadeRig::start(mode, zones, |_| {}).await else {
+            return;
+        };
+        let incoming = rig.incoming.clone();
+        let mut waited_since = Instant::now();
+        if unsampled == Unsampled::InFlight {
+            let _withheld = WithheldReadbackPolls::hold(4);
+            rig.activate(&[]).await;
+            rig.pipeline.frame().await;
+        } else {
+            rig.activate(&incoming.zones).await;
+            for index in 0..UNSAMPLED_FRAMES {
+                waited_since = Instant::now();
+                let frame = if unsampled == Unsampled::LoadingWithSkippedPasses && index % 2 == 1 {
+                    rig.pipeline.frame_with(SkipDecision::ReuseCanvas).await
+                } else {
+                    rig.pipeline.frame().await
+                };
+                assert_eq!(
+                    zone_led(&frame, "shared"),
+                    Some(BLUE),
+                    "{case}: frame {index} publishes the outgoing color"
+                );
+            }
+            for (device, held) in [
+                ("leaving", BLUE),
+                ("shared", BLUE),
+                ("renamed", BLUE),
+                ("joining", BLACK),
+            ] {
+                let sent = rig.sent(device);
+                assert!(
+                    sent.iter().all(|led| *led == held),
+                    "{case}: {device} should wait on {held:?}: {sent:?}"
+                );
+            }
+            set_loading(&mut rig.pipeline, &incoming.zones, false);
+        }
+
+        let transition = &incoming.transition;
+        loop {
+            let frame = rig.pipeline.frame().await;
+            let green = zone_led(&frame, "shared").map_or(0, |led| led[1]);
+            // Progress is summed from the frames since the wait, so it never
+            // passes the time since, however the runner paces them.
+            let elapsed = waited_since.elapsed().as_secs_f32() * 1000.0
+                / f32::from(u16::try_from(transition.duration_ms).expect("a short fade"));
+            let furthest = hypercolor_core::device::SceneFade {
+                transition: hypercolor_core::scene::TransitionIdentity {
+                    epoch: 0,
+                    from_scene: incoming.id,
+                    to_scene: incoming.id,
+                },
+                progress: transition.easing.apply(elapsed.min(1.0)),
+                color_interpolation: transition.color_interpolation.clone(),
+            }
+            .blend(BLUE, GREEN)[1];
+            assert!(
+                green <= furthest.saturating_add(2),
+                "{case}: shared jumped to {green} where the fade is at most at {furthest}"
+            );
+            if green == 255 {
+                break;
+            }
+        }
+        rig.settle().await;
+        rig.assert_faded(&case);
+    }
+}
+
+/// A scene fades in as a whole: while one of its zones is still loading, the
+/// outputs of the zones that are ready wait with it.
+#[tokio::test]
+async fn a_fade_waits_for_every_zone_of_the_incoming_scene() {
+    for mode in [RenderAccelerationMode::Gpu, RenderAccelerationMode::Cpu] {
+        let Some(mut rig) = FadeRig::start(mode, (3, 3), |_| {}).await else {
+            return;
+        };
+        let late = rig.incoming.zones[2..].to_vec();
+        rig.activate(&late).await;
+        for _ in 0..UNSAMPLED_FRAMES {
+            rig.pipeline.frame().await;
+        }
+        let shared = rig.sent("shared");
+        assert!(
+            shared.iter().all(|led| *led == BLUE),
+            "{mode:?}: shared should wait for the zone beside it: {shared:?}"
+        );
+        set_loading(&mut rig.pipeline, &late, false);
+        rig.settle().await;
+        rig.assert_faded(&format!("{mode:?}"));
+    }
+}
+
+/// A scene that never loads holds the lights for two seconds and no longer:
+/// the fade then runs toward black, and the scene shows when it does load.
+#[tokio::test]
+async fn a_scene_that_never_loads_fades_to_black() {
+    for mode in [RenderAccelerationMode::Gpu, RenderAccelerationMode::Cpu] {
+        let Some(mut rig) = FadeRig::start(mode, (3, 3), |_| {}).await else {
+            return;
+        };
+        let incoming = rig.incoming.clone();
+        let activated = Instant::now();
+        rig.activate(&incoming.zones).await;
+        rig.step_until("the fade moving", |rig| rig.shows("shared") != BLUE)
+            .await;
+        assert!(
+            activated.elapsed() >= Duration::from_millis(1900),
+            "{mode:?}: the fade should have waited, not {:?}",
+            activated.elapsed()
+        );
+        rig.step_until("every LED black", |rig| {
+            ["leaving", "shared", "renamed", "joining"].map(|device| rig.shows(device))
+                == [BLACK; 4]
+        })
+        .await;
+        for device in ["leaving", "shared", "renamed"] {
+            let sent = rig.sent(device);
+            assert!(
+                sent.windows(2).all(|pair| pair[1][2] <= pair[0][2])
+                    && sent.iter().any(|led| (1..255).contains(&led[2])),
+                "{mode:?}: {device} should fade out: {sent:?}"
+            );
+        }
+        set_loading(&mut rig.pipeline, &incoming.zones, false);
+        rig.settle().await;
+    }
+}
+
+/// A transition that interrupts another holds the mix the other left on
+/// every LED, the ones its own scene does not light included, until its own
+/// scene has colors. One that interrupts a transition still waiting holds the
+/// scene before both.
+#[tokio::test]
+async fn an_interrupting_fade_holds_what_the_leds_show() {
+    for waiting in [false, true] {
+        let Some(mut rig) = FadeRig::start(RenderAccelerationMode::Gpu, (3, 3), |_| {}).await
+        else {
+            return;
+        };
+        let solid_id = builtin_effect_id(&builtin_registry(), "solid_color");
+        let mut interrupting = make_scene("Interrupting");
+        interrupting.unassigned_behavior = UnassignedBehavior::Off;
+        interrupting.transition.duration_ms = 1600;
+        interrupting.zones = vec![solid_zone(
+            "Shared",
+            solid_id,
+            RED,
+            vec![led_output("shared", 1)],
+        )];
+        let mut mutation = rig.pipeline.state.scene_manager.begin_mutation().await;
+        mutation
+            .create_scene(interrupting.clone())
+            .expect("the interrupting scene should be created");
+        rig.pipeline
+            .state
+            .scene_manager
+            .commit_mutation(mutation)
+            .await
+            .expect("the interrupting scene should commit");
+
+        let incoming = rig.incoming.clone();
+        rig.activate(if waiting { &incoming.zones } else { &[] })
+            .await;
+        if waiting {
+            rig.pipeline.frame().await;
+        } else {
+            rig.step_until("the first fade under way", |rig| {
+                rig.shows("joining")[1] > 0
+            })
+            .await;
+        }
+        let devices = ["leaving", "shared", "renamed", "joining"];
+        let mix = devices.map(|device| rig.shows(device));
+        set_loading(&mut rig.pipeline, &interrupting.zones, true);
+        rig.pipeline.activate(interrupting.id).await;
+        // A device can still be taking the frame before the interruption.
+        rig.pipeline.frame().await;
+        let held = devices.map(|device| rig.shows(device));
+        if waiting {
+            assert_eq!(held, mix, "a waiting fade left the first scene up");
+        }
+        for _ in 1..UNSAMPLED_FRAMES {
+            rig.pipeline.frame().await;
+            assert_eq!(
+                devices.map(|device| rig.shows(device)),
+                held,
+                "waiting {waiting}: every LED should hold while the new scene loads"
+            );
+        }
+        set_loading(&mut rig.pipeline, &interrupting.zones, false);
+        rig.step_until("the interrupting scene settled", |rig| {
+            devices.map(|device| rig.shows(device)) == [BLACK, RED, BLACK, BLACK]
+        })
+        .await;
+    }
+}
+
+/// A live edit of the incoming scene mid-fade, of one zone or every zone and
+/// with an output added, leaves its edited layers loading. The fade keeps
+/// going toward the colors each output last sampled, so none turns back.
+#[tokio::test]
+async fn an_edit_of_the_incoming_scene_never_turns_its_fade_back() {
+    for edited_zones in [1, 3] {
+        let Some(mut rig) = FadeRig::start(RenderAccelerationMode::Gpu, (3, 3), |_| {}).await
+        else {
+            return;
+        };
+        rig.activate(&[]).await;
+        rig.step_until("the fade under way", |rig| rig.shows("shared")[1] > 48)
+            .await;
+        let mut edited = rig.incoming.clone();
+        for layer in edited.zones[..edited_zones]
+            .iter_mut()
+            .flat_map(|zone| &mut zone.layers)
+        {
+            layer.id = SceneLayerId::new();
+        }
+        edited.zones[0].layout.zones.push(led_output("added", 1));
+        set_loading(&mut rig.pipeline, &edited.zones[..edited_zones], true);
+        rig.pipeline.update_scene(edited.clone()).await;
+        for _ in 0..UNSAMPLED_FRAMES {
+            rig.pipeline.frame().await;
+        }
+        set_loading(&mut rig.pipeline, &edited.zones, false);
+        rig.settle().await;
+        rig.assert_faded(&format!("{edited_zones} zones edited"));
+    }
+}
+
+/// What the incoming scene does with an output it does not light decides how
+/// that output leaves: `Hold` keeps its color, through the fade and after it,
+/// and `Fallback` sends it the followed zone's color once the fade moves,
+/// without going dark first.
 #[tokio::test]
 async fn outputs_the_incoming_scene_holds_or_follows_do_not_fade_out() {
-    for follows in [false, true] {
-        for unsampled in [Unsampled::Loading, Unsampled::InFlight] {
-            let case = format!("{unsampled:?}, follows a zone: {follows}");
-            let (outgoing, mut incoming) = fade_between_different_outputs(2);
-            // Far longer than the case runs, so a slow runner still sees the
-            // policy applied before the fade is over.
-            incoming.transition.duration_ms = 20_000;
-            incoming.unassigned_behavior = if follows {
-                UnassignedBehavior::Fallback(incoming.zones[0].id)
-            } else {
-                UnassignedBehavior::Hold
-            };
-            let (backend, devices, backend_manager) =
-                recorded_rig(&[("leaving", 1), ("shared", 1), ("joining", 1)]);
-            let Some(mut pipeline) = SteppedPipeline::start(
-                RenderAccelerationMode::Gpu,
-                vec![outgoing.clone(), incoming.clone()],
-                outgoing.id,
-                backend_manager,
-            )
+    for mode in [RenderAccelerationMode::Gpu, RenderAccelerationMode::Cpu] {
+        for follows in [false, true] {
+            let case = format!("{mode:?}, follows a zone: {follows}");
+            let Some(mut rig) = FadeRig::start(mode, (3, 3), |incoming| {
+                incoming.unassigned_behavior = if follows {
+                    UnassignedBehavior::Fallback(incoming.zones[0].id)
+                } else {
+                    UnassignedBehavior::Hold
+                };
+            })
             .await
             else {
                 return;
             };
-            pipeline
-                .frame_where("the outgoing scene lit", |frame| {
-                    zone_led(frame, "leaving") == Some(RED)
-                        && zone_led(frame, "shared") == Some(BLUE)
-                })
-                .await;
-            for _ in 0..4 {
-                let _ = pipeline.frame().await;
+            let incoming = rig.incoming.clone();
+            rig.activate(&incoming.zones).await;
+            for _ in 0..UNSAMPLED_FRAMES {
+                rig.pipeline.frame().await;
             }
-            let writes_before = backend.write_count();
-
-            let withheld =
-                (unsampled == Unsampled::InFlight).then(|| WithheldReadbackPolls::hold(12));
-            if unsampled == Unsampled::Loading {
-                pend_scene(&mut pipeline, &incoming, 12);
+            assert_eq!(rig.shows("leaving"), BLUE, "{case}: while loading");
+            set_loading(&mut rig.pipeline, &incoming.zones, false);
+            rig.step_until("the incoming scene settled", |rig| {
+                rig.shows("shared") == GREEN && rig.shows("joining") == GREEN
+            })
+            .await;
+            let sent = rig.sent("leaving");
+            if follows {
+                assert_eq!(sent.last(), Some(&GREEN), "{case}: {sent:?}");
+                assert!(
+                    sent.iter().all(|led| led[1].max(led[2]) >= 96),
+                    "{case}: leaving should not go dark: {sent:?}"
+                );
+            } else {
+                assert!(
+                    sent.iter().all(|led| *led == BLUE),
+                    "{case}: leaving should keep its color: {sent:?}"
+                );
             }
-            pipeline.activate(incoming.id).await;
-            let sent = |backend: &RecordingBackend| {
-                backend
-                    .writes_to_since(devices["leaving"], writes_before)
-                    .into_iter()
-                    .map(|colors| colors[0])
-                    .collect::<Vec<_>>()
-            };
-            let mut settled = false;
-            for _ in 0..600 {
-                let frame = pipeline.frame().await;
-                let fading =
-                    zone_led(&frame, "shared").is_some_and(|color| color != BLUE && color != GREEN);
-                settled = fading && (!follows || sent(&backend).last() == Some(&GREEN));
-                if settled {
-                    break;
-                }
-            }
-            drop(withheld);
-            let sent = sent(&backend);
-            assert!(settled, "{case}: leaving's device was sent {sent:?}");
-            assert!(
-                sent.iter().all(|color| if follows {
-                    [BLACK, GREEN].contains(color)
-                } else {
-                    *color == RED
-                }),
-                "{case}: leaving's device should take the incoming scene's policy at once, \
-                 not {sent:?}"
-            );
         }
     }
 }
 
-/// A transition that interrupts another while its own scene loads fades out
-/// every output only the interrupted blend was lighting, from the colors that
-/// blend left them at. An output the new scene also lights holds the blend's
-/// color and heads for neither scene until the new one has colors.
+/// A fade into a scene that renders nothing runs to black before the loop
+/// idles.
 #[tokio::test]
-async fn an_interrupting_fade_whose_scene_loads_fades_out_the_interrupted_outputs() {
-    let registry = builtin_registry();
-    let solid_id = builtin_effect_id(&registry, "solid_color");
-    let (first, interrupted) = fade_between_different_outputs(2);
-    let mut interrupting = make_scene("Interrupting");
-    interrupting.transition.duration_ms = 4000;
-    interrupting.zones = vec![
-        solid_zone("Shared", solid_id, RED, vec![led_output("shared", 1)]),
-        solid_zone("Added", solid_id, BLUE, vec![led_output("added", 1)]),
-    ];
-    interrupting.unassigned_behavior = UnassignedBehavior::Off;
-    let Some(mut pipeline) = SteppedPipeline::start(
-        RenderAccelerationMode::Gpu,
-        vec![first.clone(), interrupted.clone(), interrupting.clone()],
-        first.id,
-        BackendManager::new(),
-    )
-    .await
-    else {
-        return;
-    };
-    pipeline
-        .frame_where("the first scene lit", |frame| {
-            zone_led(frame, "leaving") == Some(RED) && zone_led(frame, "shared") == Some(BLUE)
+async fn a_fade_into_an_empty_scene_reaches_black() {
+    for mode in [RenderAccelerationMode::Gpu, RenderAccelerationMode::Cpu] {
+        let Some(mut rig) = FadeRig::start(mode, (3, 3), |incoming| incoming.zones.clear()).await
+        else {
+            return;
+        };
+        rig.activate(&[]).await;
+        rig.step_until("every LED black", |rig| {
+            ["leaving", "shared", "renamed"].map(|device| rig.shows(device)) == [BLACK; 3]
         })
         .await;
-    pipeline.activate(interrupted.id).await;
-    let start = pipeline
-        .frame_within(600, "the first fade under way", |frame| {
-            zone_led(frame, "joining").is_some_and(|color| color[0] >= 16)
-        })
-        .await;
-    let start_of = |output: &str| {
-        zone_led(&start, output)
-            .unwrap_or_else(|| panic!("{output} should be lit: {}", frame_summary(&start)))
-    };
-
-    pend_scene(&mut pipeline, &interrupting, u32::MAX);
-    pipeline.activate(interrupting.id).await;
-    let mut previous = [start_of("leaving"), start_of("joining")];
-    let mut fell = false;
-    for index in 0..600 {
-        let frame = pipeline.frame().await;
-        for (output, previous) in ["leaving", "joining"].into_iter().zip(&mut previous) {
-            let color = zone_led(&frame, output);
-            assert!(
-                color.is_some_and(|color| no_brighter(*previous, color)),
-                "loading frame {index}: {output} should keep fading out from {previous:?}, \
-                 not show {color:?}"
-            );
-            *previous = color.unwrap_or_default();
-        }
-        assert_eq!(
-            (zone_led(&frame, "shared"), zone_led(&frame, "added")),
-            (Some(start_of("shared")), Some(BLACK)),
-            "loading frame {index}: shared should hold the interrupted blend"
+        let sent = rig.sent("leaving");
+        assert!(
+            sent.windows(2).all(|pair| pair[1][2] <= pair[0][2])
+                && sent.iter().any(|led| (1..255).contains(&led[2])),
+            "{mode:?}: leaving should fade out: {sent:?}"
         );
-        fell = previous[0][0] < start_of("leaving")[0] && previous[1][0] < start_of("joining")[0];
-        if fell {
-            break;
-        }
     }
-    assert!(fell, "the interrupted outputs never faded: {previous:?}");
-
-    pend_scene(&mut pipeline, &interrupting, 0);
-    let settled = pipeline
-        .frame_within(600, "the interrupting scene lit", |frame| {
-            zone_led(frame, "shared") == Some(RED) && zone_led(frame, "added") == Some(BLUE)
-        })
-        .await;
-    assert!(
-        zone_led(&settled, "leaving").is_none_or(|color| no_brighter(previous[0], color))
-            && zone_led(&settled, "joining").is_none_or(|color| no_brighter(previous[1], color)),
-        "the interrupted outputs should be no brighter at the end: {}",
-        frame_summary(&settled)
-    );
-}
-
-/// A live edit of the incoming scene mid-fade that adds an output changes
-/// the shape of its LED frame, so the incoming colors already sampled no
-/// longer fit while the edited layers load. The outgoing scene's own output
-/// keeps fading out through it, and the output both scenes light stays where
-/// the fade had brought it instead of turning back.
-#[tokio::test]
-async fn an_edit_that_adds_an_output_mid_fade_keeps_the_outgoing_output_fading() {
-    let registry = builtin_registry();
-    let solid_id = builtin_effect_id(&registry, "solid_color");
-    let (outgoing, incoming) = fade_between_different_outputs(2);
-    let Some(mut pipeline) = SteppedPipeline::start(
-        RenderAccelerationMode::Gpu,
-        vec![outgoing.clone(), incoming.clone()],
-        outgoing.id,
-        BackendManager::new(),
-    )
-    .await
-    else {
-        return;
-    };
-    pipeline
-        .frame_where("the outgoing scene lit", |frame| {
-            zone_led(frame, "leaving") == Some(RED) && zone_led(frame, "shared") == Some(BLUE)
-        })
-        .await;
-    pipeline.activate(incoming.id).await;
-    let start = pipeline
-        .frame_within(600, "the fade under way", |frame| {
-            zone_led(frame, "joining").is_some_and(|color| color[0] >= 16)
-        })
-        .await;
-
-    let mut edited = incoming.clone();
-    for layer in edited.zones.iter_mut().flat_map(|zone| &mut zone.layers) {
-        layer.id = SceneLayerId::new();
-    }
-    edited.zones.push(solid_zone(
-        "Added",
-        solid_id,
-        BLUE,
-        vec![led_output("added", 1)],
-    ));
-    pend_scene(&mut pipeline, &edited, u32::MAX);
-    pipeline.update_scene(edited.clone()).await;
-    let mut leaving = vec![zone_led(&start, "leaving")];
-    let mut shared = vec![zone_led(&start, "shared")];
-    // The edit's first frames can still publish the fade it interrupted, so
-    // loading is under way once the added output has joined the frame.
-    let mut loading_frames = 0;
-    for _ in 0..600 {
-        let frame = pipeline.frame().await;
-        leaving.push(zone_led(&frame, "leaving"));
-        shared.push(zone_led(&frame, "shared"));
-        if zone_led(&frame, "added").is_some() {
-            loading_frames += 1;
-        }
-        if loading_frames >= 2 || leaving.last() == Some(&None) {
-            break;
-        }
-    }
-    assert!(
-        loading_frames >= 2
-            && leaving.windows(2).all(|pair| match (pair[0], pair[1]) {
-                (Some(previous), Some(next)) => no_brighter(previous, next),
-                _ => false,
-            }),
-        "leaving should keep fading out while the edit loads: {leaving:?}"
-    );
-    assert!(
-        shared.windows(2).all(|pair| match (pair[0], pair[1]) {
-            (Some(previous), Some(next)) => next[2] <= previous[2] && next[1] >= previous[1],
-            _ => false,
-        }),
-        "shared should not turn back toward blue while the edit loads: {shared:?}"
-    );
-    pend_scene(&mut pipeline, &edited, 0);
-    pipeline
-        .frame_within(600, "the edited scene lit", |frame| {
-            zone_led(frame, "shared") == Some(GREEN) && zone_led(frame, "added") == Some(BLUE)
-        })
-        .await;
 }
 
 /// A full-canvas frame of one color.
@@ -2671,7 +2715,6 @@ async fn run_shape_change(
 const RED: [u8; 3] = [255, 0, 0];
 const BLUE: [u8; 3] = [0, 0, 255];
 const GREEN: [u8; 3] = [0, 255, 0];
-const YELLOW: [u8; 3] = [255, 255, 0];
 const BLACK: [u8; 3] = [0, 0, 0];
 
 /// How a scene comes to light a different set of LEDs.

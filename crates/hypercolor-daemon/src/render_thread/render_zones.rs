@@ -74,8 +74,8 @@ use projection::{
     projection_composition_layers_for_zone, zone_local_position_for_scene_pixel,
 };
 pub(crate) use scope_classes::{ZoneClassKey, ZoneScopeClasses};
-pub(super) use zone_state::zone_is_active;
 use zone_state::{combined_led_state, empty_zone_layout};
+pub(super) use zone_state::{every_scene_zone_rendered, zone_is_active};
 
 /// Initial slot count for the full-resolution scene surface pool. Sized to absorb
 /// typical downstream pins: the canvas watch channel, display-output

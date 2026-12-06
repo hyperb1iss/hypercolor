@@ -7,6 +7,7 @@ use hypercolor_types::layer::LayerSource;
 use hypercolor_types::scene::{Zone, ZoneId};
 use hypercolor_types::spatial::{EdgeBehavior, SamplingMode, SpatialLayout};
 
+use super::super::producer_queue::ProducerFrame;
 use super::scope_classes::ZoneScopeClasses;
 
 pub(in crate::render_thread) fn zone_is_active(zone: &Zone) -> bool {
@@ -15,6 +16,17 @@ pub(in crate::render_thread) fn zone_is_active(zone: &Zone) -> bool {
 
 pub(super) fn zone_contributes_to_scene_canvas(zone: &Zone) -> bool {
     zone_is_active(zone) && zone.display_target.is_none()
+}
+
+/// Whether `frames` holds a frame of every zone that renders into the scene.
+pub(in crate::render_thread) fn every_scene_zone_rendered(
+    zones: &[Zone],
+    frames: &[(ZoneId, ProducerFrame)],
+) -> bool {
+    zones
+        .iter()
+        .filter(|zone| zone_contributes_to_scene_canvas(zone))
+        .all(|zone| frames.iter().any(|(zone_id, _)| *zone_id == zone.id))
 }
 
 pub(super) fn zone_publishes_direct_canvas(zone: &Zone) -> bool {

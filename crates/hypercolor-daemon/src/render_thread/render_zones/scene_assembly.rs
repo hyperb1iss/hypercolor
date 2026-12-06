@@ -85,8 +85,7 @@ impl ZoneRuntime {
         }
         // LEDs and screens read each zone's own textures, so a scene kept on
         // the GPU composes its scene canvas only for a frame that reads it
-        // (Spec 86 §5.1). The CPU reconstruction keeps composing: a build
-        // without `wgpu` crossfades LEDs out of it (Spec 95 §5.11).
+        // (Spec 86 §5.1). The CPU reconstruction composes on every frame.
         let compose_scene_picture = !gpu_resident || self.scene_picture_wanted;
         let project_scene_with_sparkleflinger = gpu_resident
             && compose_scene_picture

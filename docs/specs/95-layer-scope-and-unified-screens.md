@@ -731,12 +731,9 @@ scene's extent keeps its picture when it does: its base class frame is the
 ground of the scene canvas, in place of black, and each output's box is then
 drawn from its class (§5.9).
 
-**Transitions.** Spec 86 §4.1 blends in LED space when either scene is sampled
-per zone. A zone with more than one class is sampled per class, so it is on
-that path in both directions with no further test. A fade out of per-zone LEDs
-into a single-zone scene samples the incoming zone's own frame and blends that.
-When the incoming frame is on the CPU its colors are in hand, and the sampling
-set resolves with no GPU dispatch, on either compositor backend.
+**Transitions.** Spec 86 §4.1 blends every transition on the LEDs, from the
+incoming scene's own samples. A zone with more than one class is sampled per
+class, so no output passes through a layer outside its scope on the way.
 
 ### 5.5 Framing: one mapping from a layer's source to the zone
 
@@ -1189,12 +1186,6 @@ on its own, and scope classes then only swap the frame it reads.
 ### 5.11 As built in W2
 
 What W2 measured, and the limits it ships with.
-
-**Builds without `wgpu`.** In a build without the `wgpu` feature, which no
-release artifact is and only CI's CPU test and smoke lanes use, a fade out of a
-scene sampled per zone or per class into a single-zone scene samples the
-flattened crossfade, so an output outside a scope can pass through a scoped
-layer's color on the way.
 
 **Placement.** `layer_placement_tests` holds the property test: over
 random frames, canvas aspects and layer transforms, a source point survives
