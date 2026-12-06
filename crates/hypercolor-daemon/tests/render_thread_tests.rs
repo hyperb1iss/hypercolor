@@ -4593,11 +4593,20 @@ async fn assert_zone_brightness_scales_only_that_zones_outputs(mode: RenderAccel
     let blue_after = backend.last_colors(&blue_device);
 
     // The same dimming through the master brightness instead of the zone.
+    // The device shows full red in between, so the dimmed bytes it is held
+    // to below can only come from the master brightness.
+    patch_render_zone_brightness(&state, scene.id, red_zone, 1.0).await;
+    wait_for_device_colors(
+        &backend,
+        red_device,
+        "the red zone to return to full brightness",
+        |colors| colors == red_full.as_slice(),
+    )
+    .await;
     power_tx.send_replace(OutputPowerState {
         global_brightness: 0.5,
         ..OutputPowerState::default()
     });
-    patch_render_zone_brightness(&state, scene.id, red_zone, 1.0).await;
     let red_on_master = tokio::time::timeout(WAIT_DEADLINE, async {
         while backend.last_colors(&red_device).as_ref() != Some(&red_dimmed) {
             tokio::time::sleep(Duration::from_millis(10)).await;
