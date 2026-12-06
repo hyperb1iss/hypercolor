@@ -220,6 +220,57 @@ describe('overlay contacts', () => {
         expect(kinds('Keys and Mouse')).toEqual(['key', 'pointer'])
     })
 
+    test('a release with no physical code still ends the hold its press began', () => {
+        const contacts = createContacts()
+        const input = idle()
+        input.keyboard = {
+            events: [{ ...key('a', 'pressed'), physicalCode: 'evdev:key:30' }, key('s', 'pressed')],
+            keys: { a: true, s: true },
+            recent: ['a', 's'],
+        }
+        expect(contacts.read(input, 1, W, H).holds).toHaveLength(2)
+
+        input.keyboard = { events: [key('a', 'released')], keys: { s: true }, recent: [] }
+        const frame = contacts.read(input, 1.1, W, H)
+        expect(frame.lifts).toHaveLength(1)
+        expect(frame.holds.map((hold) => hold.id)).toEqual(['key:s'])
+    })
+
+    test('a touch that ends and begins again inside one frame restarts its hold', () => {
+        const contacts = createContacts()
+        const input = idle()
+        const pad = finger(4, 0.5, 0.5)
+        input.touch = { down: true, events: [touch(pad, 'began')], touches: [pad] }
+        expect(contacts.read(input, 1, W, H).holds[0].since).toBe(1)
+
+        input.touch = { down: true, events: [touch(pad, 'ended'), touch(pad, 'began')], touches: [pad] }
+        const frame = contacts.read(input, 2, W, H)
+        expect(frame.lifts).toHaveLength(1)
+        expect(frame.strikes).toHaveLength(1)
+        expect(frame.holds[0].since).toBe(2)
+    })
+
+    test('a click that ends and starts again inside one frame lifts and restarts its hold', () => {
+        const contacts = createContacts()
+        const input = idle()
+        input.mouse = {
+            ...input.mouse,
+            available: true,
+            down: true,
+            events: [click('pressed')],
+            mode: 'absolute',
+            nx: 0.5,
+            ny: 0.5,
+        }
+        expect(contacts.read(input, 1, W, H).holds[0].since).toBe(1)
+
+        input.mouse = { ...input.mouse, events: [click('released'), click('pressed')] }
+        const frame = contacts.read(input, 2, W, H)
+        expect(frame.lifts).toHaveLength(1)
+        expect(frame.strikes).toHaveLength(1)
+        expect(frame.holds[0].since).toBe(2)
+    })
+
     test('every key has a stable point inside the canvas', () => {
         for (const name of ['a', 'KeyQ', '/', 'Space', 'Enter', 'ArrowUp', 'F11', 'ShiftLeft']) {
             const point = keyPoint(name)

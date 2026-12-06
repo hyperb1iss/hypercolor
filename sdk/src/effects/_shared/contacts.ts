@@ -104,6 +104,7 @@ export function createContacts(): Contacts {
     const keyHolds = new Map<string, Hold>()
     const touchSince = new Map<string, number>()
     let pointerHold: Hold | null = null
+    let pointerButtons = 0
     // Set once a keyboard delivers its keys as touches under each key. From
     // then on the keyboard stream would only repeat those presses at
     // guessed points.
@@ -144,8 +145,11 @@ export function createContacts(): Contacts {
                     event.canvas.ny,
                     event.pressure,
                 )
-                if (event.phase === 'began') strikes.push(strike)
-                else lifts.push(strike)
+                if (event.phase === 'began') {
+                    strikes.push(strike)
+                    // A contact number reused inside one frame is a new press.
+                    touchSince.set(strike.id, time)
+                } else lifts.push(strike)
             }
             lastTouchSeq = seq
 
@@ -173,7 +177,9 @@ export function createContacts(): Contacts {
             for (const event of input.keyboard.events) {
                 seq = Math.max(seq, event.seq)
                 if (event.seq <= lastKeySeq || !hearsKeys) continue
-                const id = `key:${event.physicalCode ?? event.key}`
+                // Keyed by name: a release the host synthesizes carries no
+                // physical code, and it still has to find its press.
+                const id = `key:${event.key}`
                 if (event.state === 'pressed') {
                     const point = keyPoint(event.key, event.physicalCode)
                     const strike = at('key', id, point.nx, point.ny, 1)
@@ -204,10 +210,21 @@ export function createContacts(): Contacts {
             for (const event of mouse.events) {
                 seq = Math.max(seq, event.seq)
                 if (event.seq <= lastMouseSeq || event.kind !== 'button') continue
-                if (!hearsHost || !mouse.available || event.state !== 'pressed') continue
-                const strike = at('pointer', 'pointer', pointerNx, pointerNy, 1)
-                strikes.push(strike)
-                if (!pointerHold) pointerHold = { ...strike, since: time }
+                if (!hearsHost || !mouse.available) continue
+                if (event.state === 'pressed') {
+                    const strike = at('pointer', 'pointer', pointerNx, pointerNy, 1)
+                    strikes.push(strike)
+                    if (!pointerHold) pointerHold = { ...strike, since: time }
+                    pointerButtons++
+                } else if (event.state === 'released') {
+                    pointerButtons = Math.max(0, pointerButtons - 1)
+                    // A click that ends inside the frame still lifts, so a
+                    // press later in the same frame starts a hold of its own.
+                    if (pointerButtons === 0 && pointerHold) {
+                        lifts.push(at('pointer', 'pointer', pointerHold.nx, pointerHold.ny, 1))
+                        pointerHold = null
+                    }
+                }
             }
             lastMouseSeq = seq
             if (pointerHold) {
@@ -217,6 +234,7 @@ export function createContacts(): Contacts {
                 } else {
                     lifts.push(at('pointer', 'pointer', pointerHold.nx, pointerHold.ny, 1))
                     pointerHold = null
+                    pointerButtons = 0
                 }
             }
 
