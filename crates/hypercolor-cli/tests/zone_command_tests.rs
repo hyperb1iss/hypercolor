@@ -271,9 +271,9 @@ fn summaries() -> Vec<ZoneSummary> {
 }
 
 #[test]
-fn a_zone_resolves_by_id_or_by_name_in_any_case() {
+fn a_zone_resolves_by_id_or_by_its_exact_name_in_any_case() {
     let zones = summaries();
-    for query in [THEATER, "Theater", "  theater ", "THEATER", "thea"] {
+    for query in [THEATER, "Theater", "  theater ", "THEATER"] {
         let zone = resolve_zone(query, &zones).expect("the theater zone should resolve");
         assert_eq!(zone.id.to_string(), THEATER, "query {query:?}");
     }
@@ -287,25 +287,82 @@ fn a_zone_resolves_by_id_or_by_name_in_any_case() {
 }
 
 #[test]
-fn a_zone_that_matches_nothing_lists_the_lighting_zones() {
+fn a_zone_that_matches_nothing_lists_the_lighting_zones_in_scene_order() {
     let error = resolve_zone("attic", &summaries())
         .expect_err("an unknown zone should be refused")
         .to_string();
-    assert!(error.contains("No zone matches 'attic'"), "{error}");
-    assert!(error.contains("Default zone, Theater"), "{error}");
-    assert!(
-        !error.contains("Push"),
-        "screens are not lighting zones: {error}"
+    assert_eq!(
+        error, "No zone matches 'attic'; zones: Default zone, Theater",
+        "screens are not lighting zones"
     );
 }
 
 #[test]
-fn a_part_of_a_name_that_matches_two_zones_is_ambiguous() {
-    let error = resolve_zone("e", &summaries())
-        .expect_err("'e' is in both zone names")
+fn a_part_of_a_name_is_refused_and_a_unique_one_is_suggested() {
+    let zones = summaries();
+    let error = resolve_zone("thea", &zones)
+        .expect_err("a part of a name never selects a zone")
         .to_string();
-    assert!(error.contains("ambiguous"), "{error}");
-    assert!(error.contains("Default zone, Theater"), "{error}");
+    assert_eq!(
+        error,
+        "No zone matches 'thea' (did you mean 'Theater'?); zones: Default zone, Theater"
+    );
+    let error = resolve_zone("e", &zones)
+        .expect_err("a part of both names selects nothing")
+        .to_string();
+    assert_eq!(error, "No zone matches 'e'; zones: Default zone, Theater");
+}
+
+fn summary(id: &str, name: &str) -> ZoneSummary {
+    serde_json::from_value(json!({
+        "id": id,
+        "name": name,
+        "role": "custom",
+        "enabled": true,
+        "brightness": 1.0,
+        "member_count": 1,
+        "effect": null
+    }))
+    .expect("zone fixture should decode")
+}
+
+#[test]
+fn an_exact_name_wins_over_a_longer_name_that_contains_it() {
+    let bed = "019a0000-0000-7000-8000-0000000000b1";
+    let bedroom = "019a0000-0000-7000-8000-0000000000b2";
+    let zones = [summary(bedroom, "Bedroom"), summary(bed, "Bed")];
+
+    let picked = |query: &str| {
+        resolve_zone(query, &zones)
+            .map(|zone| zone.id.to_string())
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(picked("bed").as_deref(), Ok(bed));
+    assert_eq!(picked("BEDROOM").as_deref(), Ok(bedroom));
+    assert_eq!(
+        picked("bedr"),
+        Err("No zone matches 'bedr' (did you mean 'Bedroom'?); zones: Bedroom, Bed".to_owned())
+    );
+    assert!(
+        picked("room").is_err(),
+        "with Bed gone, 'room' must not switch off the bedroom"
+    );
+}
+
+#[test]
+fn a_stored_name_with_stray_spaces_still_matches_exactly() {
+    let desk = "019a0000-0000-7000-8000-0000000000d1";
+    let zones = [
+        summary("019a0000-0000-7000-8000-0000000000d2", "Desk Shelf"),
+        summary(desk, "Desk "),
+    ];
+    assert_eq!(
+        resolve_zone("Desk", &zones)
+            .expect("'Desk ' is the zone named Desk")
+            .id
+            .to_string(),
+        desk
+    );
 }
 
 #[test]
@@ -412,6 +469,35 @@ async fn zones_set_needs_something_to_change() -> Result<()> {
 
     assert_eq!(output.status.code(), Some(2), "a usage error");
     assert!(writes.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_part_of_a_zone_name_changes_nothing() -> Result<()> {
+    let daemon = StandIn::start().await?;
+    let mut failures = Vec::new();
+    for args in [
+        &["zones", "off", "thea"][..],
+        &["zones", "set", "thea", "--brightness", "10"],
+        &["brightness", "set", "10", "--zone", "thea"],
+        &["effects", "activate", "aurora", "--zone", "thea"],
+        &["effects", "stop", "--zone", "thea"],
+        &["effects", "reset", "--zone", "thea"],
+    ] {
+        let output = daemon.run("json", args).await?;
+        failures.push((
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        ));
+    }
+    let writes = daemon.writes().await;
+    daemon.stop().await?;
+
+    for (code, stderr) in failures {
+        assert_eq!(code, Some(1), "{stderr}");
+        assert!(stderr.contains("did you mean 'Theater'?"), "{stderr}");
+    }
+    assert!(writes.is_empty(), "nothing was sent: {writes:?}");
     Ok(())
 }
 

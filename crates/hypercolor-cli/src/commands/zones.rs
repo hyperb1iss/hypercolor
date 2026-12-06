@@ -82,19 +82,22 @@ pub async fn find_zone(client: &DaemonClient, query: &str) -> Result<ZoneSummary
     resolve_zone(query, &response.items).cloned()
 }
 
-/// Pick the lighting zone `query` names, by the rules the MCP tools use: an
-/// exact ID, then an exact name in any case, then a unique part of a name,
-/// after trimming. Display zones are never picked: each screen has one, and
-/// several share a name.
+/// Pick the lighting zone `query` names, by the rules the MCP tools that
+/// gained a `zone` use: an exact ID, or an exact name compared
+/// case-insensitively with both sides trimmed. A part of a name is never
+/// enough, so a stored command cannot drift to another zone after a rename;
+/// when it is a unique part of one name, the error suggests that zone.
+/// Display zones are never picked: each screen has one, and several share a
+/// name.
 ///
 /// # Errors
 ///
-/// Returns an error naming the available zones when nothing matches, the
-/// matches when a part of a name is ambiguous, or the reason when the query
-/// names a screen's display zone.
+/// Returns an error naming the lighting zones in scene order when nothing
+/// matches, the matches when two zones share the name, or the reason when
+/// the query names a screen's display zone.
 pub fn resolve_zone<'a>(query: &str, zones: &'a [ZoneSummary]) -> Result<&'a ZoneSummary> {
     let trimmed = query.trim();
-    let lowercase = trimmed.to_lowercase();
+    let key = name_key(trimmed);
     let (lighting, screens): (Vec<&ZoneSummary>, Vec<&ZoneSummary>) = zones
         .iter()
         .partition(|zone| zone.role != ZoneRole::Display);
@@ -106,56 +109,49 @@ pub fn resolve_zone<'a>(query: &str, zones: &'a [ZoneSummary]) -> Result<&'a Zon
     {
         return Ok(zone);
     }
-    let exact = lighting
+    let named = lighting
         .iter()
         .copied()
-        .filter(|zone| zone.name.to_lowercase() == lowercase)
+        .filter(|zone| name_key(&zone.name) == key)
         .collect::<Vec<_>>();
-    if let Some(zone) = single(query, &exact)? {
-        return Ok(zone);
+    match named.as_slice() {
+        [zone] => return Ok(*zone),
+        [] => {}
+        many => bail!("Zone '{trimmed}' is ambiguous: {}", zone_names(many)),
     }
     if let Some(screen) = screens
         .iter()
-        .find(|zone| zone.id.to_string() == trimmed || zone.name.to_lowercase() == lowercase)
+        .find(|zone| zone.id.to_string() == trimmed || name_key(&zone.name) == key)
     {
         bail!(
             "'{}' is a screen's display zone, not a lighting zone",
             screen.name
         );
     }
-    let partial = if lowercase.is_empty() {
+    if lighting.is_empty() {
+        bail!("No zone matches '{trimmed}'; the live scene has no lighting zones");
+    }
+    let partial = if key.is_empty() {
         Vec::new()
     } else {
         lighting
             .iter()
-            .copied()
-            .filter(|zone| zone.name.to_lowercase().contains(&lowercase))
-            .collect()
+            .filter(|zone| name_key(&zone.name).contains(&key))
+            .collect::<Vec<_>>()
     };
-    if let Some(zone) = single(query, &partial)? {
-        return Ok(zone);
-    }
-    if lighting.is_empty() {
-        bail!("No zone matches '{trimmed}': the live scene has no lighting zones");
-    }
+    let hint = match partial.as_slice() {
+        [zone] => format!(" (did you mean '{}'?)", zone.name),
+        _ => String::new(),
+    };
     bail!(
-        "No zone matches '{trimmed}'. Zones: {}",
+        "No zone matches '{trimmed}'{hint}; zones: {}",
         zone_names(&lighting)
     )
 }
 
-/// The one zone in `matches`, `None` when there are none, or an ambiguity
-/// error naming them.
-fn single<'a>(query: &str, matches: &[&'a ZoneSummary]) -> Result<Option<&'a ZoneSummary>> {
-    match matches {
-        [] => Ok(None),
-        [zone] => Ok(Some(*zone)),
-        many => bail!(
-            "Zone '{}' is ambiguous: {}. Use the full name or the ID",
-            query.trim(),
-            zone_names(many)
-        ),
-    }
+/// A zone name as uniqueness compares it: trimmed, in one case.
+fn name_key(name: &str) -> String {
+    name.trim().to_lowercase()
 }
 
 fn zone_names(zones: &[&ZoneSummary]) -> String {
