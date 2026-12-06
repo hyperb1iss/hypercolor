@@ -1320,6 +1320,7 @@ fn preview_render_context<'a>(
             audio: input.audio(),
             interaction: &input.routed.interaction,
             screen: input.screen(),
+            screen_starting: false,
             sensors: input.sensors(),
             input_availability: input.interaction_availability(),
             media: input.media(),

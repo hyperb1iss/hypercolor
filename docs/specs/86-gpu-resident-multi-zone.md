@@ -329,20 +329,39 @@ drives, so it does not matter what either scene calls its outputs. The same
 LEDs under another output id cross from color to color, and where two ranges
 only overlap, the incoming output drives the LEDs it has and the rest of the
 outgoing one fades out beside it. An LED's zone brightness fades with its
-color. A transition that interrupts another starts from the mix on the LEDs,
-and one that resumes after a static frame, such as the off color, from that. An
-LED nothing has written yet has no color to fade from, so the first scene a
-daemon shows is there at once.
+color, and each color has the share of the light it gives at that point, so
+none shows brighter than its own scene did. A transition that interrupts
+another starts from the mix on the LEDs, and one that resumes after a static
+frame, such as the off color, from that. An LED nothing has written yet has no
+color to fade from, so the first scene a daemon shows is there at once.
 
 **The clock.** A transition holds at progress 0, where every LED, screen, and
 preview shows the outgoing scene exactly, until the incoming scene has colors,
-and then runs its full duration (`render_thread/scene_state.rs`). A scene has
-colors once every zone that renders has a frame and the LED sample of those
-frames has landed, so a scene fades in whole instead of zone by zone. The black
-or screen frame of a frame that renders no zone, an idle frame or a failed
-render, counts as colors. The wait is at most two seconds. Past it the fade
-runs anyway, toward black on the LEDs that have no color yet, so a scene that
-never loads cannot freeze the lights. A cut waits for nothing.
+and then runs its full duration (`render_thread/scene_state.rs`). A cut waits
+for nothing.
+
+A scene has colors once no layer that draws in it is still loading and the LED
+sample of that content has landed, so a scene fades in whole instead of zone by
+zone or layer by layer. Whether a layer is loading is decided where it renders
+and reported as its `LayerHealth` (`render_zones/layer_rendering.rs`). What it
+draws meanwhile, a page's placeholder or nothing, is a stand-in, not content:
+
+| Layer | Loading while | Not waited for when |
+| --- | --- | --- |
+| Effect, web viewport | its renderer is warming (`EffectRenderer::is_warming`) or returns `Pending` | it is not installed, or its page failed |
+| Screen region, screen-reactive effect | capture is starting | capture is off, not allowed, or failed |
+| Media | it is not loaded, or a live stream has no frame | it is missing or failed |
+| Color fill | never | |
+
+A disabled or dormant layer, or one at no opacity, draws nothing and is not
+waited for. The black or screen frame of a frame that renders no zone, an idle
+frame or a failed render, counts as colors.
+
+While the fade waits, and while a live edit loads a layer again partway
+through, the LEDs of a zone with a loading layer hold the zone's last own
+colors instead of sampling its stand-in. The wait is at most two seconds. Past
+it the fade runs toward what the scene shows without the late layer, black
+where that is nothing, so a page that never loads cannot freeze the lights.
 
 **The target.** LEDs sample the incoming scene's own frames and never the
 composed crossfade, whose base is a picture with overlap baked in. A zone set

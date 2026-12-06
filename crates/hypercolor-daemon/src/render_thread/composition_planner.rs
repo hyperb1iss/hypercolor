@@ -391,6 +391,7 @@ mod tests {
                     to_scene: Some(hypercolor_types::scene::SceneId::new()),
                     progress: 0.25,
                     eased_progress: 0.5,
+                    awaits_content: true,
                     color_interpolation: hypercolor_types::scene::ColorInterpolation::Srgb,
                 }),
                 resolved_zones: vec![sample_zone()].into(),
@@ -464,6 +465,7 @@ mod tests {
                 to_scene: Some(hypercolor_types::scene::SceneId::new()),
                 progress: 0.5,
                 eased_progress: 0.5,
+                awaits_content: true,
                 color_interpolation: hypercolor_types::scene::ColorInterpolation::Srgb,
             }),
             resolved_zones: Vec::new().into(),
@@ -511,6 +513,7 @@ mod tests {
                 to_scene: Some(to_scene),
                 progress: 0.5,
                 eased_progress: 0.5,
+                awaits_content: true,
                 color_interpolation: hypercolor_types::scene::ColorInterpolation::Srgb,
             }),
             ..SceneRuntimeSnapshot::default()
@@ -536,6 +539,7 @@ mod tests {
                 to_scene: Some(next_scene),
                 progress: 0.0,
                 eased_progress: 0.0,
+                awaits_content: true,
                 color_interpolation: hypercolor_types::scene::ColorInterpolation::Srgb,
             }),
             ..SceneRuntimeSnapshot::default()
@@ -665,6 +669,7 @@ mod tests {
                 to_scene: Some(hypercolor_types::scene::SceneId::new()),
                 progress: 0.0,
                 eased_progress: 0.0,
+                awaits_content: true,
                 color_interpolation: hypercolor_types::scene::ColorInterpolation::Srgb,
             }),
             ..SceneRuntimeSnapshot::default()

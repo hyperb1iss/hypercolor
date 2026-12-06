@@ -25,6 +25,8 @@ pub(crate) struct SceneTransitionSnapshot {
     pub to_scene: Option<SceneId>,
     pub progress: f32,
     pub eased_progress: f32,
+    /// Whether LEDs hold a zone's last colors while it loads.
+    pub awaits_content: bool,
     pub color_interpolation: ColorInterpolation,
 }
 
@@ -51,6 +53,7 @@ impl Default for SceneTransitionSnapshot {
             to_scene: None,
             progress: 0.0,
             eased_progress: 0.0,
+            awaits_content: true,
             color_interpolation: ColorInterpolation::Srgb,
         }
     }
@@ -328,6 +331,7 @@ async fn snapshot_scene_runtime(
                 to_scene: Some(transition.to_scene),
                 progress: frame.progress,
                 eased_progress: frame.eased_progress,
+                awaits_content: frame.awaits_content,
                 color_interpolation: transition.spec.color_interpolation.clone(),
             },
         ),

@@ -848,11 +848,13 @@ async fn an_interrupting_fade_never_heads_for_the_scene_it_interrupted() {
 /// Why the first frames of a fade have no colors of the incoming scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Unsampled {
-    /// Every layer is still loading, the way an HTML effect's page does on
-    /// the first frames of a scene switch.
-    Loading,
-    /// Every layer is loading, and every other frame skips its scene pass.
-    LoadingWithSkippedPasses,
+    /// Every page is still loading, as an HTML effect's is on the first
+    /// frames of a scene switch, and draws its renderer's placeholder.
+    Placeholder,
+    /// Every page is loading, and every other frame skips its scene pass.
+    PlaceholderWithSkippedPasses,
+    /// Every layer reports `Pending` and draws nothing.
+    Pending,
     /// The layers rendered, and the GPU has not finished their samples.
     InFlight,
 }
@@ -861,12 +863,21 @@ enum Unsampled {
 /// the time a fade waits for them.
 const UNSAMPLED_FRAMES: usize = 3;
 
-/// Keep every layer of `zones` loading, or let them render.
+/// Keep every layer of `zones` on its page's placeholder, or let it render.
 fn set_loading(pipeline: &mut SteppedPipeline, zones: &[Zone], loading: bool) {
     for layer in zones.iter().flat_map(|zone| &zone.layers) {
         pipeline
             .zone_runtime()
-            .pend_effect_layer_renders_for_test(layer.id, if loading { u32::MAX } else { 0 });
+            .show_placeholder_for_test(layer.id, loading);
+    }
+}
+
+/// Keep every layer of `zones` without a frame, or let it render.
+fn set_pending(pipeline: &mut SteppedPipeline, zones: &[Zone], pending: bool) {
+    for layer in zones.iter().flat_map(|zone| &zone.layers) {
+        pipeline
+            .zone_runtime()
+            .pend_effect_layer_renders_for_test(layer.id, if pending { u32::MAX } else { 0 });
     }
 }
 
@@ -949,6 +960,29 @@ impl FadeRig {
         .await;
         rig.writes_before = rig.backend.write_count();
         Some(rig)
+    }
+
+    /// Store another scene, red on `shared` alone.
+    async fn add_scene(&self, name: &str, duration_ms: u64) -> Scene {
+        let solid_id = builtin_effect_id(&builtin_registry(), "solid_color");
+        let mut scene = make_scene(name);
+        scene.unassigned_behavior = UnassignedBehavior::Off;
+        scene.transition.duration_ms = duration_ms;
+        scene.zones = vec![
+            solid_zone(name, solid_id, RED, vec![led_output("shared", 1)]),
+            solid_zone("Elsewhere", solid_id, RED, vec![led_output("elsewhere", 1)]),
+        ];
+        let mut mutation = self.pipeline.state.scene_manager.begin_mutation().await;
+        mutation
+            .create_scene(scene.clone())
+            .expect("the scene should be created");
+        self.pipeline
+            .state
+            .scene_manager
+            .commit_mutation(mutation)
+            .await
+            .expect("the scene should commit");
+        scene
     }
 
     /// Activate the incoming scene with `loading` of its zones held back.
@@ -1035,14 +1069,17 @@ impl FadeRig {
 async fn a_fade_holds_until_the_incoming_scene_has_colors() {
     use RenderAccelerationMode::{Cpu, Gpu};
     for (mode, zones, unsampled) in [
-        (Gpu, (3, 3), Unsampled::Loading),
-        (Gpu, (3, 3), Unsampled::LoadingWithSkippedPasses),
+        (Gpu, (3, 3), Unsampled::Placeholder),
+        (Gpu, (3, 3), Unsampled::PlaceholderWithSkippedPasses),
+        (Gpu, (3, 3), Unsampled::Pending),
         (Gpu, (3, 3), Unsampled::InFlight),
-        (Gpu, (3, 1), Unsampled::Loading),
-        (Gpu, (1, 1), Unsampled::Loading),
-        (Cpu, (3, 3), Unsampled::Loading),
-        (Cpu, (3, 3), Unsampled::LoadingWithSkippedPasses),
-        (Cpu, (1, 1), Unsampled::Loading),
+        (Gpu, (3, 1), Unsampled::Placeholder),
+        (Gpu, (1, 1), Unsampled::Placeholder),
+        (Gpu, (1, 1), Unsampled::Pending),
+        (Cpu, (3, 3), Unsampled::Placeholder),
+        (Cpu, (3, 3), Unsampled::PlaceholderWithSkippedPasses),
+        (Cpu, (3, 3), Unsampled::Pending),
+        (Cpu, (1, 1), Unsampled::Placeholder),
     ] {
         let case = format!("{mode:?}, {zones:?} zones, {unsampled:?}");
         let Some(mut rig) = FadeRig::start(mode, zones, |_| {}).await else {
@@ -1055,10 +1092,16 @@ async fn a_fade_holds_until_the_incoming_scene_has_colors() {
             rig.activate(&[]).await;
             rig.pipeline.frame().await;
         } else {
-            rig.activate(&incoming.zones).await;
+            if unsampled == Unsampled::Pending {
+                set_pending(&mut rig.pipeline, &incoming.zones, true);
+                rig.activate(&[]).await;
+            } else {
+                rig.activate(&incoming.zones).await;
+            }
             for index in 0..UNSAMPLED_FRAMES {
                 waited_since = Instant::now();
-                let frame = if unsampled == Unsampled::LoadingWithSkippedPasses && index % 2 == 1 {
+                let skips = unsampled == Unsampled::PlaceholderWithSkippedPasses && index % 2 == 1;
+                let frame = if skips {
                     rig.pipeline.frame_with(SkipDecision::ReuseCanvas).await
                 } else {
                     rig.pipeline.frame().await
@@ -1082,6 +1125,7 @@ async fn a_fade_holds_until_the_incoming_scene_has_colors() {
                 );
             }
             set_loading(&mut rig.pipeline, &incoming.zones, false);
+            set_pending(&mut rig.pipeline, &incoming.zones, false);
         }
 
         let transition = &incoming.transition;
@@ -1149,7 +1193,8 @@ async fn a_scene_that_never_loads_fades_to_black() {
         };
         let incoming = rig.incoming.clone();
         let activated = Instant::now();
-        rig.activate(&incoming.zones).await;
+        set_pending(&mut rig.pipeline, &incoming.zones, true);
+        rig.activate(&[]).await;
         rig.step_until("the fade moving", |rig| rig.shows("shared") != BLUE)
             .await;
         assert!(
@@ -1170,8 +1215,188 @@ async fn a_scene_that_never_loads_fades_to_black() {
                 "{mode:?}: {device} should fade out: {sent:?}"
             );
         }
-        set_loading(&mut rig.pipeline, &incoming.zones, false);
+        set_pending(&mut rig.pipeline, &incoming.zones, false);
         rig.settle().await;
+    }
+}
+
+/// Which of a zone's layers comes late.
+#[derive(Clone, Copy, Debug)]
+enum LateLayer {
+    /// A layer over a red one that is ready.
+    Overlay,
+    /// A layer scoped to the zone's outputs, with nothing under it.
+    Scoped,
+}
+
+impl LateLayer {
+    /// Make the green layer of every zone of `scene` the late one.
+    fn add_to(self, scene: &mut Scene) {
+        for zone in &mut scene.zones {
+            match self {
+                Self::Overlay => zone.layers.insert(
+                    0,
+                    super::gpu_zone_acceptance::color_fill_layer(Rgba::new(255, 0, 0, 255)),
+                ),
+                Self::Scoped => {
+                    zone.layers[0].scope = Some(LayerScope {
+                        outputs: zone
+                            .layout
+                            .zones
+                            .iter()
+                            .map(|output| output.id.clone())
+                            .collect(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// A zone has colors when every layer that draws in it has its content. One
+/// that is ready under a late one, and the black a scoped layer leaves until
+/// it draws, are not what the scene shows, so the LEDs never see them.
+#[tokio::test]
+async fn a_fade_waits_for_every_layer_that_draws() {
+    for mode in [RenderAccelerationMode::Gpu, RenderAccelerationMode::Cpu] {
+        for (late, pending) in [
+            (LateLayer::Overlay, false),
+            (LateLayer::Overlay, true),
+            (LateLayer::Scoped, false),
+            (LateLayer::Scoped, true),
+        ] {
+            let case = format!("{mode:?}, {late:?}, pending: {pending}");
+            let Some(mut rig) =
+                FadeRig::start(mode, (3, 1), |incoming| late.add_to(incoming)).await
+            else {
+                return;
+            };
+            let set = if pending { set_pending } else { set_loading };
+            let incoming = rig.incoming.clone();
+            set(&mut rig.pipeline, &incoming.zones, true);
+            rig.activate(&[]).await;
+            for _ in 0..UNSAMPLED_FRAMES {
+                rig.pipeline.frame().await;
+            }
+            let shared = rig.sent("shared");
+            assert!(
+                shared.iter().all(|led| *led == BLUE),
+                "{case}: shared should wait for the late layer: {shared:?}"
+            );
+            set(&mut rig.pipeline, &incoming.zones, false);
+            rig.settle().await;
+            rig.assert_faded(&case);
+            let shared = rig.sent("shared");
+            assert!(
+                shared.iter().all(|led| led[0] <= 4),
+                "{case}: shared should never show the layer underneath: {shared:?}"
+            );
+        }
+    }
+}
+
+/// A fade that has waited two seconds for a layer goes ahead with the rest of
+/// the scene, so one stream that never connects costs the LEDs its own layer
+/// and not the ones under it.
+#[tokio::test]
+async fn a_fade_that_waited_for_nothing_shows_what_there_is() {
+    for mode in [RenderAccelerationMode::Gpu, RenderAccelerationMode::Cpu] {
+        let Some(mut rig) = FadeRig::start(mode, (3, 1), |incoming| {
+            LateLayer::Overlay.add_to(incoming);
+        })
+        .await
+        else {
+            return;
+        };
+        let incoming = rig.incoming.clone();
+        set_pending(&mut rig.pipeline, &incoming.zones, true);
+        let activated = Instant::now();
+        rig.activate(&[]).await;
+        rig.step_until("the fade moving", |rig| rig.shows("shared") != BLUE)
+            .await;
+        assert!(
+            activated.elapsed() >= Duration::from_millis(1900),
+            "{mode:?}: the fade should have waited, not {:?}",
+            activated.elapsed()
+        );
+        rig.step_until("the layer underneath", |rig| rig.shows("shared") == RED)
+            .await;
+        let shared = rig.sent("shared");
+        assert!(
+            shared.windows(2).all(|pair| pair[1][0] >= pair[0][0])
+                && shared.iter().any(|led| (1..255).contains(&led[0])),
+            "{mode:?}: shared should fade to the layer underneath: {shared:?}"
+        );
+    }
+}
+
+/// The same wait against a real page: an HTML effect whose script blocks for
+/// 500 ms before it draws. Three of them load one after another, still within
+/// the time a fade waits. Ignored because it hosts Servo in the test
+/// process, which can crash as the process exits after the test has passed.
+#[cfg(feature = "servo")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "hosts a real Servo page; run it on its own"]
+async fn a_fade_waits_for_a_real_page_to_load() {
+    let pages = tempfile::tempdir().expect("page directory should be created");
+    let page = pages.path().join("slow-green.html");
+    std::fs::write(
+        &page,
+        r#"<!doctype html><html><head><title>Slow Green</title>
+<meta description="Draws green after a slow start"/><meta publisher="test"/></head>
+<body style="margin:0"><canvas id="exCanvas" width="320" height="200"></canvas><script>
+const started = Date.now();
+while (Date.now() - started < 500) {}
+const context = document.getElementById("exCanvas").getContext("2d");
+function draw() {
+  context.fillStyle = "rgb(0,255,0)";
+  context.fillRect(0, 0, 320, 200);
+  requestAnimationFrame(draw);
+}
+draw();
+</script></body></html>"#,
+    )
+    .expect("the page should be written");
+    let entry = hypercolor_core::effect::load_html_effect_file(&page)
+        .expect("the page should be read")
+        .expect("the page should be an effect");
+    let effect_id = entry.metadata.id;
+    for mode in [RenderAccelerationMode::Gpu, RenderAccelerationMode::Cpu] {
+        for zones in [(3, 3), (1, 1)] {
+            let case = format!("{mode:?}, {zones:?} zones");
+            let Some(mut rig) = FadeRig::start(mode, zones, |incoming| {
+                for zone in &mut incoming.zones {
+                    set_effect_zone(zone, effect_id, HashMap::new());
+                }
+            })
+            .await
+            else {
+                return;
+            };
+            rig.pipeline
+                .state
+                .effect_registry
+                .write()
+                .await
+                .register(entry.clone());
+            let activated = Instant::now();
+            rig.activate(&[]).await;
+            rig.step_until("the fade moving", |rig| rig.shows("shared") != BLUE)
+                .await;
+            let waited = activated.elapsed();
+            rig.settle().await;
+            eprintln!("{case}: waited {waited:?}, shared {:?}", rig.sent("shared"));
+            assert!(
+                waited >= Duration::from_millis(450),
+                "{case}: the fade moved {waited:?} after activation, before the page drew"
+            );
+            rig.assert_faded(&case);
+            let shared = rig.sent("shared");
+            assert!(
+                shared.iter().all(|led| led[0] <= 4),
+                "{case}: shared should never show the page's placeholder: {shared:?}"
+            );
+        }
     }
 }
 
@@ -1186,27 +1411,7 @@ async fn an_interrupting_fade_holds_what_the_leds_show() {
         else {
             return;
         };
-        let solid_id = builtin_effect_id(&builtin_registry(), "solid_color");
-        let mut interrupting = make_scene("Interrupting");
-        interrupting.unassigned_behavior = UnassignedBehavior::Off;
-        interrupting.transition.duration_ms = 1600;
-        interrupting.zones = vec![solid_zone(
-            "Shared",
-            solid_id,
-            RED,
-            vec![led_output("shared", 1)],
-        )];
-        let mut mutation = rig.pipeline.state.scene_manager.begin_mutation().await;
-        mutation
-            .create_scene(interrupting.clone())
-            .expect("the interrupting scene should be created");
-        rig.pipeline
-            .state
-            .scene_manager
-            .commit_mutation(mutation)
-            .await
-            .expect("the interrupting scene should commit");
-
+        let interrupting = rig.add_scene("Interrupting", 1600).await;
         let incoming = rig.incoming.clone();
         rig.activate(if waiting { &incoming.zones } else { &[] })
             .await;

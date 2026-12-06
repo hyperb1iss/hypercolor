@@ -5,6 +5,9 @@ use hypercolor_core::spatial::SpatialEngine;
 pub(crate) struct TransitionFrame {
     pub(crate) progress: f32,
     pub(crate) eased_progress: f32,
+    /// Whether LEDs wait for the incoming scene's own content. Not once the
+    /// wait for it has run out: they take what the scene shows without it.
+    pub(crate) awaits_content: bool,
 }
 
 /// How long a transition waits for the incoming scene's first colors. A
@@ -20,6 +23,7 @@ pub(crate) struct FrameState {
     transition_identity: Option<TransitionIdentity>,
     transition_progress: f32,
     wait_left_secs: f32,
+    has_colors: bool,
 }
 
 impl FrameState {
@@ -39,11 +43,12 @@ impl FrameState {
             self.transition_identity = Some(identity);
             self.transition_progress = 0.0;
             self.wait_left_secs = INCOMING_COLORS_WAIT_SECS;
+            self.has_colors = false;
         }
 
         if plan.spec.duration_ms == 0 {
             self.transition_progress = 1.0;
-        } else if self.wait_left_secs > 0.0 {
+        } else if !self.has_colors && self.wait_left_secs > 0.0 {
             self.wait_left_secs -= delta_secs;
         } else {
             #[allow(clippy::cast_precision_loss, clippy::as_conversions)]
@@ -60,12 +65,13 @@ impl FrameState {
         Some(TransitionFrame {
             progress: self.transition_progress,
             eased_progress: plan.spec.easing.apply(self.transition_progress),
+            awaits_content: self.has_colors || self.wait_left_secs > 0.0,
         })
     }
 
     /// The incoming scene has colors: the transition runs from the next frame.
     pub(crate) fn note_incoming_colors(&mut self) {
-        self.wait_left_secs = 0.0;
+        self.has_colors = true;
     }
 }
 

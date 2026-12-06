@@ -335,7 +335,8 @@ impl ZoneRuntime {
             let frame = zone_frames
                 .iter()
                 .find(|(frame_key, _)| *frame_key == key)
-                .map(|(_, frame)| frame);
+                .map(|(_, frame)| frame)
+                .filter(|_| !self.holds_zone(zone.id));
             let source = match frame {
                 Some(ProducerFrame::GpuTexture(texture)) => {
                     gpu_textures.push(ZoneTextureSample {
@@ -347,8 +348,9 @@ impl ZoneRuntime {
                 Some(frame) if !producer_frame_is_gpu(frame) => {
                     cpu_zone_sample_source(spatial_engine, frame)
                 }
-                // A zone that has not produced a frame yet, or an imported GPU
-                // frame the sampler cannot bind directly.
+                // A zone that has not produced a frame yet or is held while it
+                // loads, or an imported GPU frame the sampler cannot bind
+                // directly.
                 _ => ZoneSampleSource::Held,
             };
             sampled.push(ZoneSampling {

@@ -630,6 +630,117 @@ fn stream_media_layer_reports_loading_until_first_frame() {
     ));
 }
 
+/// A layer whose content is still starting leaves its zone loading. One that
+/// has its content, cannot have any, or draws nothing does not.
+#[cfg(feature = "wgpu")]
+#[test]
+fn a_zone_loads_until_every_layer_that_draws_has_its_content() {
+    let registry = builtin_registry();
+    let effect = |stem: &str| {
+        SceneLayer::from_effect(
+            hypercolor_types::layer::SceneLayerId::new(),
+            builtin_effect_id(&registry, stem),
+            HashMap::new(),
+            HashMap::new(),
+            None,
+        )
+        .source
+    };
+    let region = || LayerSource::ScreenRegion {
+        viewport: hypercolor_types::viewport::ViewportRect::full(),
+    };
+    let tempdir = tempfile::tempdir().expect("test asset tempdir should be created");
+    let mut library =
+        AssetLibrary::open(tempdir.path().join("assets")).expect("asset library should open");
+    let asset_id = library
+        .add_bytes(&red_gif_bytes(), AssetUploadOptions::new("red.gif"))
+        .expect("GIF upload should be accepted")
+        .record
+        .id;
+    let library = Arc::new(RwLock::new(library));
+    let media = |asset_id| LayerSource::Media {
+        asset_id,
+        playback: MediaPlayback::default(),
+    };
+    /// What the layer waits for while the case renders.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Starting {
+        Nothing,
+        Screen,
+        Page,
+        Library,
+    }
+    use Starting::{Library, Nothing, Page, Screen};
+    for (what, source, starting, opacity, loads) in [
+        ("an effect", effect("solid_color"), Nothing, 1.0, false),
+        ("a loading page", effect("solid_color"), Page, 1.0, true),
+        (
+            "a loading page at no opacity",
+            effect("solid_color"),
+            Page,
+            0.0,
+            false,
+        ),
+        ("a region as capture starts", region(), Screen, 1.0, true),
+        ("a region without capture", region(), Nothing, 1.0, false),
+        (
+            "a cast as capture starts",
+            effect("screen_cast"),
+            Screen,
+            1.0,
+            true,
+        ),
+        (
+            "a cast without capture",
+            effect("screen_cast"),
+            Nothing,
+            1.0,
+            false,
+        ),
+        ("media", media(asset_id), Nothing, 1.0, false),
+        ("media not loaded yet", media(asset_id), Library, 1.0, true),
+        (
+            "missing media",
+            media(hypercolor_types::asset::AssetId::new()),
+            Nothing,
+            1.0,
+            false,
+        ),
+    ] {
+        let mut runtime = ZoneRuntime::with_asset_library(4, 4, Arc::clone(&library));
+        let mut zone = sample_zone(4, 4);
+        make_color_fill_zone(&mut zone);
+        let mut layer = zone.layers[0].clone();
+        layer.id = hypercolor_types::layer::SceneLayerId::new();
+        layer.source = source;
+        layer.opacity = opacity;
+        runtime.show_placeholder_for_test(layer.id, starting == Page);
+        zone.layers.push(layer);
+        let busy = (starting == Library)
+            .then(|| library.try_write().expect("nothing else holds the library"));
+        render_scene_for_test_with_screen_start(
+            &mut runtime,
+            std::slice::from_ref(&zone),
+            1,
+            0,
+            &HashMap::new(),
+            &registry,
+            &mut Vec::new(),
+            None,
+            starting == Screen,
+            &mut SparkleFlinger::cpu(),
+        )
+        .unwrap_or_else(|error| panic!("{what} should render: {error:#}"));
+        drop(busy);
+        assert_eq!(
+            runtime.scene_loading(std::slice::from_ref(&zone)),
+            loads,
+            "{what}: {:?}",
+            runtime.drain_layer_runtime_events()
+        );
+    }
+}
+
 #[test]
 fn note_effect_error_dedupes_until_cleared() {
     let mut runtime = ZoneRuntime::new(4, 4);

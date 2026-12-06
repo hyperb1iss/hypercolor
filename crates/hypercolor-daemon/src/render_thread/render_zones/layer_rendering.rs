@@ -11,7 +11,7 @@ use hypercolor_types::event::LayerHealth;
 use hypercolor_types::layer::{
     LayerSource, LayerTransform, MediaPlayback, SceneLayer, SceneLayerId,
 };
-use hypercolor_types::scene::Zone;
+use hypercolor_types::scene::{Zone, ZoneId};
 
 use super::ZoneRuntime;
 use super::effect_errors::render_layer_effect_error;
@@ -129,6 +129,7 @@ impl ZoneRuntime {
         let zone_size = (zone.layout.canvas_width, zone.layout.canvas_height);
         let mut layer_frames = Vec::new();
         let mut unavailable_source = false;
+        let mut loading = false;
         for (index, layer) in zone.layers.iter().enumerate() {
             if !layer.enabled {
                 continue;
@@ -148,145 +149,82 @@ impl ZoneRuntime {
                 context.elapsed_ms,
             )
             .apply_to_layer(&layer);
-            let frame = match &layer_runtime.source {
-                LayerSource::Effect { .. } => self.render_effect_layer_frame(
-                    zone,
-                    &layer_runtime,
-                    self.layer_touch(zone, index, &layer_runtime, framing),
-                    context,
-                )?,
+            // What the layer draws this pass, and whether that is its content
+            // or a stand-in. A layer whose content is still starting is
+            // `Loading`; one that cannot have any says why.
+            let (frame, health) = match &layer_runtime.source {
+                LayerSource::Effect { .. } => {
+                    self.render_effect_layer(zone, index, &layer_runtime, framing, context)?
+                }
                 #[cfg(feature = "servo")]
-                LayerSource::WebViewport { .. } => self.render_effect_layer_frame(
-                    zone,
-                    &layer_runtime,
-                    self.layer_touch(zone, index, &layer_runtime, framing),
-                    context,
-                )?,
-                LayerSource::ColorFill { rgba } => Some(color_fill_frame(
-                    &mut self.static_layer_surface_cache,
-                    width,
-                    height,
-                    *rgba,
-                )?),
+                LayerSource::WebViewport { .. } => {
+                    self.render_effect_layer(zone, index, &layer_runtime, framing, context)?
+                }
+                #[cfg(not(feature = "servo"))]
+                LayerSource::WebViewport { .. } => (
+                    Some(transparent_black_frame(
+                        &mut self.static_layer_surface_cache,
+                        width,
+                        height,
+                    )?),
+                    LayerHealth::Failed {
+                        reason: "web viewport layer source requires the servo feature".into(),
+                    },
+                ),
+                LayerSource::ColorFill { rgba } => (
+                    Some(color_fill_frame(
+                        &mut self.static_layer_surface_cache,
+                        width,
+                        height,
+                        *rgba,
+                    )?),
+                    LayerHealth::Active,
+                ),
                 LayerSource::Media { asset_id, playback } => {
-                    match self.render_media_layer_frame(
+                    let health = match self.render_media_layer_frame(
                         *asset_id,
                         layer_runtime.id,
                         playback,
                         context.elapsed_ms,
                         sparkleflinger,
                     ) {
-                        MediaLayerFrame::Ready { frame, health } => {
-                            self.layer_runtime.note_health(
-                                context.active_scene_id,
-                                zone.id,
-                                layer_runtime.id,
-                                health,
-                            );
-                            Some(frame)
-                        }
-                        MediaLayerFrame::Loading => {
-                            self.layer_runtime.note_health(
-                                context.active_scene_id,
-                                zone.id,
-                                layer_runtime.id,
-                                LayerHealth::Loading,
-                            );
-                            Some(transparent_black_frame(
-                                &mut self.static_layer_surface_cache,
-                                width,
-                                height,
-                            )?)
-                        }
+                        MediaLayerFrame::Ready { frame, health } => Ok((frame, health)),
+                        MediaLayerFrame::Loading => Err(LayerHealth::Loading),
+                        MediaLayerFrame::Failed(reason) => Err(LayerHealth::Failed { reason }),
                         MediaLayerFrame::Missing => {
-                            self.layer_runtime.note_health(
-                                context.active_scene_id,
-                                zone.id,
-                                layer_runtime.id,
-                                LayerHealth::AssetMissing,
-                            );
+                            let health = LayerHealth::AssetMissing;
+                            self.note_layer_health(zone, &layer_runtime, health, context);
                             unavailable_source = true;
                             continue;
                         }
-                        MediaLayerFrame::Failed(reason) => {
-                            self.layer_runtime.note_health(
-                                context.active_scene_id,
-                                zone.id,
-                                layer_runtime.id,
-                                LayerHealth::Failed { reason },
-                            );
-                            Some(transparent_black_frame(
-                                &mut self.static_layer_surface_cache,
-                                width,
-                                height,
-                            )?)
-                        }
-                    }
+                    };
+                    self.frame_or_transparent(health, (width, height))?
                 }
                 LayerSource::ScreenRegion { viewport } => {
-                    if let Some(frame) =
-                        screen_region_layer_frame(context.inputs.screen, *viewport)?
-                    {
-                        self.layer_runtime.note_health(
-                            context.active_scene_id,
-                            zone.id,
-                            layer_runtime.id,
-                            LayerHealth::Active,
-                        );
-                        Some(frame)
-                    } else {
-                        self.layer_runtime.note_health(
-                            context.active_scene_id,
-                            zone.id,
-                            layer_runtime.id,
-                            LayerHealth::Loading,
-                        );
-                        Some(transparent_black_frame(
-                            &mut self.static_layer_surface_cache,
-                            width,
-                            height,
-                        )?)
-                    }
-                }
-                #[cfg(not(feature = "servo"))]
-                LayerSource::WebViewport { .. } => {
-                    self.layer_runtime.note_health(
-                        context.active_scene_id,
-                        zone.id,
-                        layer_runtime.id,
-                        LayerHealth::Failed {
-                            reason: "web viewport layer source requires the servo feature".into(),
-                        },
-                    );
-                    Some(transparent_black_frame(
-                        &mut self.static_layer_surface_cache,
-                        width,
-                        height,
-                    )?)
+                    let health = screen_region_layer_frame(context.inputs.screen, *viewport)?
+                        .map(|frame| (frame, LayerHealth::Active))
+                        .ok_or_else(|| {
+                            if context.inputs.screen_starting {
+                                LayerHealth::Loading
+                            } else {
+                                LayerHealth::Failed {
+                                    reason: "screen capture is not available".into(),
+                                }
+                            }
+                        });
+                    self.frame_or_transparent(health, (width, height))?
                 }
             };
+            // A layer at no opacity draws nothing, so nothing waits for it.
+            loading |= health == LayerHealth::Loading && layer_runtime.opacity > 0.0;
+            self.note_layer_health(zone, &layer_runtime, health, context);
             let Some(frame) = frame else {
-                self.layer_runtime.note_health(
-                    context.active_scene_id,
-                    zone.id,
-                    layer_runtime.id,
-                    LayerHealth::Loading,
-                );
                 continue;
             };
-            if matches!(
-                &layer_runtime.source,
-                LayerSource::Effect { .. } | LayerSource::ColorFill { .. }
-            ) {
-                self.layer_runtime.note_health(
-                    context.active_scene_id,
-                    zone.id,
-                    layer_runtime.id,
-                    LayerHealth::Active,
-                );
-            }
             layer_frames.push((index, framing, layer_runtime, frame));
         }
+
+        self.note_zone_loading(zone.id, loading);
 
         // A plan that can only compose on the GPU, because the zone asks for
         // no CPU output or a layer is a GPU texture the CPU compositor cannot
@@ -672,21 +610,9 @@ impl ZoneRuntime {
                 .and_then(ProducerFrame::stable_identity)
                 .map(ZoneContentKey::Frame),
         );
-        if frame.is_some() {
-            self.layer_runtime.note_health(
-                context.active_scene_id,
-                zone.id,
-                layer.id,
-                LayerHealth::Active,
-            );
-        } else {
-            self.layer_runtime.note_health(
-                context.active_scene_id,
-                zone.id,
-                layer.id,
-                LayerHealth::Loading,
-            );
-        }
+        let health = self.effect_layer_health(zone, &layer, frame.is_some(), context);
+        self.note_zone_loading(zone.id, health == LayerHealth::Loading);
+        self.note_layer_health(zone, &layer, health, context);
         Ok(frame)
     }
 
@@ -724,6 +650,94 @@ impl ZoneRuntime {
         Ok(())
     }
 
+    fn note_layer_health(
+        &mut self,
+        zone: &Zone,
+        layer: &SceneLayer,
+        health: LayerHealth,
+        context: ZoneFrameContext<'_>,
+    ) {
+        self.layer_runtime
+            .note_health(context.active_scene_id, zone.id, layer.id, health);
+    }
+
+    /// The frame a layer rendered, or a transparent one in its place with the
+    /// reason it has none.
+    fn frame_or_transparent(
+        &mut self,
+        rendered: Result<(ProducerFrame, LayerHealth), LayerHealth>,
+        (width, height): (u32, u32),
+    ) -> Result<(Option<ProducerFrame>, LayerHealth)> {
+        let (frame, health) = match rendered {
+            Ok(rendered) => rendered,
+            Err(health) => (
+                transparent_black_frame(&mut self.static_layer_surface_cache, width, height)?,
+                health,
+            ),
+        };
+        Ok((Some(frame), health))
+    }
+
+    fn render_effect_layer(
+        &mut self,
+        zone: &Zone,
+        index: usize,
+        layer: &SceneLayer,
+        framing: LayerFraming,
+        context: ZoneFrameContext<'_>,
+    ) -> Result<(Option<ProducerFrame>, LayerHealth)> {
+        let touch = self.layer_touch(zone, index, layer, framing);
+        let frame = self.render_effect_layer_frame(zone, layer, touch, context)?;
+        let health = self.effect_layer_health(zone, layer, frame.is_some(), context);
+        Ok((frame, health))
+    }
+
+    /// Whether what an effect layer just rendered is its content. A page
+    /// draws a placeholder until its first frame, and an effect of the screen
+    /// has none of it to draw while capture starts.
+    fn effect_layer_health(
+        &self,
+        zone: &Zone,
+        layer: &SceneLayer,
+        rendered: bool,
+        context: ZoneFrameContext<'_>,
+    ) -> LayerHealth {
+        let awaits_screen = || {
+            context.inputs.screen_starting
+                && matches!(
+                    &layer.source,
+                    LayerSource::Effect { effect_id, .. }
+                        if context
+                            .registry
+                            .get(effect_id)
+                            .is_some_and(|entry| entry.metadata.screen_reactive)
+                )
+        };
+        if !rendered || self.effect_layer_warming(zone.id, layer.id) || awaits_screen() {
+            LayerHealth::Loading
+        } else {
+            LayerHealth::Active
+        }
+    }
+
+    fn effect_layer_warming(&self, zone_id: ZoneId, layer_id: SceneLayerId) -> bool {
+        #[cfg(all(test, feature = "wgpu"))]
+        if self.placeholder_effect_layers.contains(&layer_id) {
+            return true;
+        }
+        self.effect_pool.layer_warming(zone_id, layer_id)
+    }
+
+    /// Record whether a layer that draws in the zone is still loading. One is
+    /// enough to make the zone's frame a stand-in: LEDs sample the whole
+    /// stack, not a layer of it.
+    fn note_zone_loading(&mut self, zone_id: ZoneId, loading: bool) {
+        self.loading_zones.retain(|id| *id != zone_id);
+        if loading {
+            self.loading_zones.push(zone_id);
+        }
+    }
+
     fn note_unavailable_effect(
         &mut self,
         zone: &Zone,
@@ -733,14 +747,10 @@ impl ZoneRuntime {
         if !self.effect_pool.layer_unavailable(zone.id, layer.id) {
             return false;
         }
-        self.layer_runtime.note_health(
-            context.active_scene_id,
-            zone.id,
-            layer.id,
-            LayerHealth::Failed {
-                reason: "Effect is not installed".into(),
-            },
-        );
+        let health = LayerHealth::Failed {
+            reason: "Effect is not installed".into(),
+        };
+        self.note_layer_health(zone, layer, health, context);
         true
     }
 
@@ -779,6 +789,18 @@ impl ZoneRuntime {
         }
     }
 
+    /// Stands in for an HTML effect whose page is still loading: the layer
+    /// renders the moving placeholder `ServoRenderer` draws until its first
+    /// frame, and its renderer reports that it is warming.
+    #[cfg(all(test, feature = "wgpu"))]
+    pub(super) fn show_placeholder_for_test(&mut self, layer_id: SceneLayerId, shown: bool) {
+        if shown {
+            self.placeholder_effect_layers.insert(layer_id);
+        } else {
+            self.placeholder_effect_layers.remove(&layer_id);
+        }
+    }
+
     /// Render one effect layer. `touch` narrows the zone's device surfaces
     /// to the layer, so the page is told where a finger lands on its own
     /// source.
@@ -796,6 +818,21 @@ impl ZoneRuntime {
                 self.pending_effect_layers.remove(&layer.id);
             }
             return Ok(None);
+        }
+        #[cfg(all(test, feature = "wgpu"))]
+        if self.placeholder_effect_layers.contains(&layer.id) {
+            let mut canvas = hypercolor_types::canvas::Canvas::new(
+                zone.layout.canvas_width,
+                zone.layout.canvas_height,
+            );
+            let [shade, ..] = (context.elapsed_ms / 16).to_le_bytes();
+            canvas.fill(hypercolor_types::canvas::Rgba::new(
+                shade,
+                0,
+                shade.saturating_add(32),
+                255,
+            ));
+            return Ok(Some(ProducerFrame::Canvas(canvas)));
         }
         #[cfg(all(test, feature = "wgpu"))]
         if let Some(frame) = self.injected_effect_layer_frames.remove(&layer.id) {

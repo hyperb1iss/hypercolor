@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -28,7 +29,6 @@ use super::pipeline_runtime::SamplingRuntime;
 #[cfg(feature = "wgpu")]
 use super::producer_queue::GpuTextureFrame;
 use super::producer_queue::ProducerFrame;
-use super::render_zones::every_scene_zone_rendered;
 use super::scene_snapshot::{FrameSceneSnapshot, SceneTransitionSnapshot};
 use super::sparkleflinger::{PendingZoneSampling, ZoneSamplingDispatch, ZoneSamplingRequest};
 #[cfg(feature = "wgpu")]
@@ -473,9 +473,10 @@ pub(crate) struct LedSamplingOutcome {
     pub(crate) zone_shape_signature: u64,
     /// The sources of the zone set this frame's LEDs were resolved from.
     pub(crate) zone_sources: ZoneSourceCounts,
-    /// Whether the frame sampled every zone of its scene, so a transition
-    /// waiting for the scene's colors can run. The black or screen frame of
-    /// one that renders no zone counts: it is all the scene shows.
+    /// Whether the frame sampled its whole scene and nothing in it is still
+    /// loading, so a transition waiting for the scene's colors can run. The
+    /// black or screen frame of one that renders no zone counts: it is all
+    /// the scene shows.
     pub(crate) scene_has_colors: bool,
 }
 
@@ -668,16 +669,6 @@ pub(crate) fn resolve_led_sampling(
     if fade.is_some() {
         sample_cpu_transition_source(render_stage, sampling.output_artifacts.zones_mut());
     }
-    // A zone the CPU compositor has no frame of yet samples as black, so its
-    // colors say nothing of the scene.
-    let scene_loaded = !matches!(
-        render_stage.led_sampling_strategy,
-        LedSamplingStrategy::PreSampled(_)
-    ) || render_stage.led_transition_source.is_some()
-        || every_scene_zone_rendered(
-            &scene_snapshot.scene_runtime.resolved_zones,
-            &render_stage.zone_canvases,
-        );
     let gpu_sample_target = match &render_stage.led_sampling_strategy {
         LedSamplingStrategy::SparkleFlinger(spatial_engine) => Some(GpuSampleTarget::Output {
             engine: spatial_engine.clone(),
@@ -697,8 +688,8 @@ pub(crate) fn resolve_led_sampling(
     // LEDs never sample the composed crossfade, whose base is a picture of
     // the outgoing scene: in a transition a single-zone scene, or the black or
     // screen frame of a frame that renders none, samples its own frame. One
-    // that cannot be sampled, an imported frame the compositor failed to copy,
-    // holds.
+    // with none to sample, a zone held while it loads or an imported frame the
+    // compositor failed to copy, holds.
     #[cfg(feature = "wgpu")]
     let gpu_sample_target = match gpu_sample_target {
         Some(GpuSampleTarget::Output {
@@ -1151,14 +1142,22 @@ pub(crate) fn resolve_led_sampling(
         render_stage.led_sampling_strategy,
         LedSamplingStrategy::ReusePublished(_)
     );
-    let scene_has_colors = scene_loaded
+    let zones = &scene_snapshot.scene_runtime.resolved_zones;
+    let scene_has_colors = !sampling.render_zone_runtime.scene_loading(zones)
         && !holds
         && zone_sources.held == 0
         && (gpu_zone_sampling || zone_set_resolved_on_cpu || !samples_zone_set);
-    if sampling
-        .led_transition
-        .publish(fade.as_ref(), holds, sampling.output_artifacts.zones_mut())
-    {
+    let held_outputs = zones
+        .iter()
+        .filter(|zone| sampling.render_zone_runtime.holds_zone(zone.id))
+        .flat_map(|zone| zone.layout.zones.iter().map(|output| output.id.as_str()))
+        .collect::<HashSet<_>>();
+    if sampling.led_transition.publish(
+        fade.as_ref(),
+        holds,
+        &held_outputs,
+        sampling.output_artifacts.zones_mut(),
+    ) {
         render_stage.led_sampling_strategy = LedSamplingStrategy::PreSampled(Arc::clone(&layout));
     }
 

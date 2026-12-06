@@ -522,11 +522,38 @@ fn render_scene_for_test_with_screen_and_sparkleflinger(
     screen: Option<&Arc<ScreenBranchPublication>>,
     sparkleflinger: &mut SparkleFlinger,
 ) -> Result<ZoneResult> {
+    render_scene_for_test_with_screen_start(
+        runtime,
+        zones,
+        zones_revision,
+        elapsed_ms,
+        display_zone_target_fps,
+        registry,
+        zone_colors,
+        screen,
+        false,
+        sparkleflinger,
+    )
+}
+
+fn render_scene_for_test_with_screen_start(
+    runtime: &mut ZoneRuntime,
+    zones: &[Zone],
+    zones_revision: u64,
+    elapsed_ms: u64,
+    display_zone_target_fps: &HashMap<ZoneId, u32>,
+    registry: &EffectRegistry,
+    zone_colors: &mut Vec<ZoneColors>,
+    screen: Option<&Arc<ScreenBranchPublication>>,
+    screen_starting: bool,
+    sparkleflinger: &mut SparkleFlinger,
+) -> Result<ZoneResult> {
     let inputs = ZoneFrameInputs {
         delta_secs: 1.0 / 60.0,
         audio: &AudioData::silence(),
         interaction: &InteractionData::default(),
         screen,
+        screen_starting,
         sensors: &SystemSnapshot::empty(),
         input_availability: InputSourceAvailability::default(),
         media: None,

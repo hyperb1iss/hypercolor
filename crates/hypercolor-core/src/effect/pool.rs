@@ -419,6 +419,15 @@ impl EffectPool {
         self.slots.values().any(|slot| slot.renderer.is_warming())
     }
 
+    /// Whether one layer's renderer is still warming up, so what it last
+    /// drew is a placeholder. See [`EffectRenderer::is_warming`].
+    #[must_use]
+    pub fn layer_warming(&self, zone_id: ZoneId, layer_id: SceneLayerId) -> bool {
+        self.slots
+            .get(&EffectSlotKey::new(zone_id, layer_id))
+            .is_some_and(|slot| slot.renderer.is_warming())
+    }
+
     pub fn remove_zone(&mut self, zone_id: ZoneId) {
         if self.slots.keys().any(|key| key.zone_id == zone_id)
             || self.unavailable.iter().any(|key| key.zone_id == zone_id)
@@ -2207,6 +2216,12 @@ mod tests {
 
         second_warming.store(true, Ordering::SeqCst);
         assert!(pool.any_warming());
+        let warming = pool
+            .slots
+            .keys()
+            .filter(|key| pool.layer_warming(key.zone_id, key.layer_id))
+            .count();
+        assert_eq!(warming, 1, "each layer answers for its own renderer");
         second_warming.store(false, Ordering::SeqCst);
         first_warming.store(true, Ordering::SeqCst);
         assert!(pool.any_warming());
