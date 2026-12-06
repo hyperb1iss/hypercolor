@@ -532,7 +532,10 @@ async fn leds_fade_to_the_black_frame_of_a_failed_render() {
     lit_scene.zones = overlapping_zones(solid_id, [255, 0, 0], [0, 0, 255]);
     lit_scene.unassigned_behavior = UnassignedBehavior::Off;
     let mut failing = make_scene("Failing");
-    failing.transition.duration_ms = 600;
+    // Long enough that one late frame on a slow runner is a small part of
+    // the fade: the step check below needs a frame over a second long to
+    // trip on a fade that is otherwise smooth.
+    failing.transition.duration_ms = 3000;
     failing.zones = overlapping_zones(solid_id, [0, 255, 0], [255, 255, 0]);
     failing.unassigned_behavior = UnassignedBehavior::Off;
     let failing_zone = failing.zones[0].clone();
@@ -580,7 +583,7 @@ async fn leds_fade_to_the_black_frame_of_a_failed_render() {
     // runner delivers it.
     let mut reds = vec![255];
     let mut blues = vec![255];
-    for _ in 0..90 {
+    for _ in 0..600 {
         let frame = pipeline.frame().await;
         reds.push(zone_led(&frame, "zone_red").map_or(0, |color| color[0]));
         blues.push(zone_led(&frame, "zone_blue").map_or(0, |color| color[2]));
@@ -809,10 +812,15 @@ async fn an_interrupting_fade_never_heads_for_the_scene_it_interrupted() {
         .await;
 
     // Partway from red toward the interrupted scene's green.
+    // Stepped until the fade is well under way, however many frames a
+    // runner takes to get there, and no further.
     pipeline.activate(interrupted.id).await;
     let mut start = [0, 0, 0];
-    for _ in 0..10 {
+    for _ in 0..600 {
         start = zone_led(&pipeline.frame().await, "zone_red").unwrap_or_default();
+        if start[1] >= 48 {
+            break;
+        }
     }
     // The blend runs in Oklab, so a color between red and green can carry a
     // rounding trace of blue; the held check below compares against it.
