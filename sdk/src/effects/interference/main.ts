@@ -52,7 +52,7 @@ export default effect(
             tooltip:
                 'Two flat tones, and each new press takes the other one. Device buttons step through the palette. White turns the bands into windows for a Multiply or Luma Reveal layer.',
         }),
-        wavelength: num('Wavelength', [8, 40], 16, {
+        wavelength: num('Wavelength', [8, 60], 16, {
             group: 'Waves',
             step: 1,
             tooltip: 'Distance from one band to the next. Wider bands read better on sparse LEDs.',
