@@ -18,6 +18,7 @@ use tokio_util::sync::CancellationToken;
 use crate::action::Action;
 use crate::chrome::Chrome;
 use crate::client::rest::DaemonClient;
+use crate::client::rest::ZONE_WRITE_TIMEOUT;
 use crate::component::Component;
 use crate::event::{Event, EventReader};
 use crate::motion::{MotionSensitivity, MotionSystem};
@@ -30,7 +31,7 @@ use crate::state::{
     scene_has_multiple_led_zones, set_zone_effect_control, step_zone_brightness, zone_effect_layer,
 };
 use crate::theme_picker::ThemePicker;
-use crate::zone_brightness::{ZONE_BRIGHTNESS_SEND_WINDOW, ZoneBrightnessQueue};
+use crate::zone_brightness::{Settled, ZONE_BRIGHTNESS_SEND_WINDOW, ZoneBrightnessQueue};
 use opaline::widgets::ThemeSelectorAction;
 use ratatui_image::picker::Picker;
 
@@ -399,6 +400,13 @@ impl App {
 
     /// Handle a key event, returning an action to dispatch.
     fn handle_key_event(&mut self, key: KeyEvent) -> Option<Action> {
+        // Terminals repeat only the last key pressed, so any other key
+        // means a held brightness key was let go.
+        if !matches!(key.code, KeyCode::Char('{' | '}')) {
+            self.zone_brightness.release();
+        }
+        let zone_brightness = self.state.has_zone_brightness();
+
         // Theme picker captures all keys when open
         if let Some(picker) = self.theme_picker.as_mut() {
             match picker.handle_key(key) {
@@ -430,9 +438,7 @@ impl App {
             return match key.code {
                 KeyCode::Esc | KeyCode::Char('z' | 'Z') => Some(Action::ToggleFullscreenPreview),
                 KeyCode::Char('q') => Some(Action::Quit),
-                KeyCode::Char('[') => Some(Action::CycleZoneFocus { forward: false }),
-                KeyCode::Char(']') => Some(Action::CycleZoneFocus { forward: true }),
-                _ => None,
+                code => zone_key_action(code, zone_brightness),
             };
         }
 
@@ -466,10 +472,11 @@ impl App {
             KeyCode::Char('M' | 'm') => return Some(Action::CycleMotionSensitivity),
             KeyCode::Char('Z' | 'z') => return Some(Action::ToggleFullscreenPreview),
             KeyCode::Char('C' | 'c') => return Some(Action::ToggleScenePicker),
-            KeyCode::Char('[') => return Some(Action::CycleZoneFocus { forward: false }),
-            KeyCode::Char(']') => return Some(Action::CycleZoneFocus { forward: true }),
-            KeyCode::Char('{') => return Some(Action::StepZoneBrightness { up: false }),
-            KeyCode::Char('}') => return Some(Action::StepZoneBrightness { up: true }),
+            KeyCode::Char('[' | ']' | '{' | '}') => {
+                if let Some(action) = zone_key_action(key.code, zone_brightness) {
+                    return Some(action);
+                }
+            }
             KeyCode::Char(c) if c.is_ascii_alphabetic() => {
                 if let Some(screen) = ScreenId::from_key(c)
                     && self.screens.contains_key(&screen)
@@ -764,7 +771,7 @@ impl App {
             Action::ActiveSceneUpdated(scene) => {
                 // A refetch can race a held brightness key; the values this
                 // client is still writing win until the daemon confirms them.
-                let scene = self.zone_brightness.overlay(scene);
+                let scene = self.zone_brightness.land(scene);
                 if self.state.set_active_scene(Arc::clone(&scene)) {
                     let _ = self.action_tx.send(Action::ZoneFocusChanged(None));
                 }
@@ -1287,11 +1294,20 @@ impl App {
             return;
         };
         let zone_id = zone.id.to_string();
-        let next = step_zone_brightness(zone.brightness, up);
-        if (next - zone.brightness).abs() < f32::EPSILON {
+        let current = zone.brightness;
+        if !self.zone_brightness.press(&zone_id, up, Instant::now()) {
             return;
         }
-        self.zone_brightness.request(&zone_id, next);
+        let next = step_zone_brightness(current, up);
+        if (next - current).abs() < f32::EPSILON {
+            return;
+        }
+        self.zone_brightness.request(&zone_id, current, next);
+        self.show_zone_brightness(&zone_id, next);
+    }
+
+    /// Show `brightness` on one zone of the local scene, on every screen.
+    fn show_zone_brightness(&mut self, zone_id: &str, brightness: f32) {
         if let Some(scene) = self.state.active_scene.as_mut() {
             let scene = Arc::make_mut(scene);
             if let Some(zone) = scene
@@ -1299,7 +1315,7 @@ impl App {
                 .iter_mut()
                 .find(|zone| zone.id.to_string() == zone_id)
             {
-                zone.brightness = next;
+                zone.brightness = brightness;
             }
         }
         if let Some(scene) = self.state.active_scene.clone() {
@@ -1317,7 +1333,7 @@ impl App {
             let tx = self.action_tx.clone();
             tokio::spawn(async move {
                 let result = client
-                    .set_zone_brightness(&zone_id, brightness)
+                    .set_zone_brightness(&zone_id, brightness, ZONE_WRITE_TIMEOUT)
                     .await
                     .map_err(|error| error.to_string());
                 let _ = tx.send(Action::ZoneBrightnessSettled { zone_id, result });
@@ -1326,25 +1342,37 @@ impl App {
     }
 
     /// A zone brightness write came back. Success keeps the fence fresh
-    /// for the next guarded write; failure says so and resyncs the scene.
+    /// for the next guarded write. A refusal or timeout puts the zone back
+    /// on its last confirmed value at once, says so once per held key, and
+    /// resyncs the scene.
     fn settle_zone_brightness(
         &mut self,
         zone_id: &str,
         result: Result<&Option<SceneFence>, &String>,
     ) {
-        match result {
-            Ok(fence) => {
-                self.zone_brightness.settle(zone_id, true);
-                if let Some(fence) = fence {
-                    self.state.adopt_own_commit(fence);
-                }
+        let revision = self
+            .state
+            .active_scene
+            .as_ref()
+            .map_or(0, |scene| scene.revision);
+        let settled = self
+            .zone_brightness
+            .settle(zone_id, result.is_ok(), revision);
+        match (settled, result) {
+            (Settled::Written, Ok(Some(fence))) => {
+                self.state.adopt_own_commit(fence);
             }
-            Err(error) => {
-                self.zone_brightness.settle(zone_id, false);
-                let _ = self.action_tx.send(Action::Notify(Notification {
-                    message: format!("Zone brightness failed: {error}"),
-                    level: NotificationLevel::Error,
-                }));
+            (Settled::Written, _) => {}
+            (Settled::Refused { revert_to, report }, result) => {
+                if let Some(brightness) = revert_to {
+                    self.show_zone_brightness(zone_id, brightness);
+                }
+                if report && let Err(error) = result {
+                    let _ = self.action_tx.send(Action::Notify(Notification {
+                        message: format!("Zone brightness failed: {error}"),
+                        level: NotificationLevel::Error,
+                    }));
+                }
                 self.spawn_actions({
                     let client = self.client.clone();
                     async move {
@@ -1665,7 +1693,11 @@ impl App {
         use ratatui::text::{Line, Span};
         use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
-        let bindings = help_bindings(self.state.show_donate, self.available_screens());
+        let bindings = help_bindings(
+            self.state.show_donate,
+            self.available_screens(),
+            self.state.has_zone_brightness(),
+        );
 
         let width = 40u16.min(area.width.saturating_sub(4));
         let height = (bindings.len() as u16 + 2).min(area.height.saturating_sub(4));
@@ -1780,7 +1812,11 @@ impl App {
         let right_hint = if preview_zone_label.is_some()
             && self.active_effect_browser_simulator_id().is_none()
         {
-            "[/] zone \u{00B7} Z/Esc to exit "
+            if self.state.has_zone_brightness() {
+                "[/] zone \u{00B7} {/} bright \u{00B7} Z/Esc to exit "
+            } else {
+                "[/] zone \u{00B7} Z/Esc to exit "
+            }
         } else {
             "Z/Esc to exit "
         };
@@ -1822,12 +1858,32 @@ impl App {
     }
 }
 
-/// Every line of the keybinding help overlay as `(keys, what they do)`;
-/// an empty pair is a blank spacer line. The zone keys say they act on
-/// the target zone: the whole rig's brightness and pause live in the
-/// tray, the web UI, and `hypercolor brightness`.
+/// The zone keys, which work wherever a zone can be picked: `[`/`]` move
+/// the zone target, and `{`/`}` step its brightness once the scene has
+/// two or more LED zones (`zone_brightness`), the only time zones have
+/// their own.
 #[must_use]
-pub fn help_bindings(show_donate: bool, screens: &[ScreenId]) -> Vec<(String, String)> {
+pub fn zone_key_action(code: KeyCode, zone_brightness: bool) -> Option<Action> {
+    match code {
+        KeyCode::Char('[') => Some(Action::CycleZoneFocus { forward: false }),
+        KeyCode::Char(']') => Some(Action::CycleZoneFocus { forward: true }),
+        KeyCode::Char('{') if zone_brightness => Some(Action::StepZoneBrightness { up: false }),
+        KeyCode::Char('}') if zone_brightness => Some(Action::StepZoneBrightness { up: true }),
+        _ => None,
+    }
+}
+
+/// Every line of the keybinding help overlay as `(keys, what they do)`;
+/// an empty pair is a blank spacer line. The zone brightness keys show
+/// only while they do something (`zone_brightness`); the whole rig's
+/// brightness and pause live in the tray, the web UI, and
+/// `hypercolor brightness`.
+#[must_use]
+pub fn help_bindings(
+    show_donate: bool,
+    screens: &[ScreenId],
+    zone_brightness: bool,
+) -> Vec<(String, String)> {
     let mut bindings: Vec<(String, String)> = vec![
         ("q".to_string(), "Quit".to_string()),
         ("?".to_string(), "Toggle help".to_string()),
@@ -1837,9 +1893,11 @@ pub fn help_bindings(show_donate: bool, screens: &[ScreenId]) -> Vec<(String, St
         ("Z".to_string(), "Fullscreen preview".to_string()),
         ("C".to_string(), "Scene picker".to_string()),
         ("[/]".to_string(), "Cycle zone (view + edit)".to_string()),
-        ("{/}".to_string(), "Zone brightness -/+".to_string()),
-        ("Esc".to_string(), "Go back".to_string()),
     ];
+    if zone_brightness {
+        bindings.push(("{/}".to_string(), "Zone brightness -/+".to_string()));
+    }
+    bindings.push(("Esc".to_string(), "Go back".to_string()));
     if show_donate {
         bindings.push(("$".to_string(), "Sponsor project".to_string()));
     }

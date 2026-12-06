@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Cursor;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
@@ -954,7 +955,7 @@ async fn zone_brightness_is_unfenced_and_reports_its_commit() {
     );
 
     let fence = client_for(spawn_server(router).await)
-        .set_zone_brightness(ZONE_B, 0.75)
+        .set_zone_brightness(ZONE_B, 0.75, Duration::from_secs(5))
         .await
         .expect("set zone brightness");
 
@@ -981,11 +982,31 @@ async fn zone_brightness_failure_carries_the_daemon_reason() {
     );
 
     let error = client_for(spawn_server(router).await)
-        .set_zone_brightness(ZONE_B, 0.5)
+        .set_zone_brightness(ZONE_B, 0.5, Duration::from_secs(5))
         .await
         .expect_err("a missing zone should fail");
 
     assert!(error.to_string().contains("zone not found"), "{error}");
+}
+
+#[tokio::test]
+async fn zone_brightness_gives_up_on_a_write_that_never_answers() {
+    let router = Router::new().route(
+        "/api/v1/scene/zones/{zone}",
+        patch(|| async {
+            std::future::pending::<()>().await;
+            canonical_json(json!({"data": {}}))
+        }),
+    );
+
+    let started = std::time::Instant::now();
+    let error = client_for(spawn_server(router).await)
+        .set_zone_brightness(ZONE_B, 0.5, Duration::from_millis(100))
+        .await
+        .expect_err("a write that never answers should time out");
+
+    assert!(error.to_string().contains("timed out"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(5));
 }
 
 #[tokio::test]

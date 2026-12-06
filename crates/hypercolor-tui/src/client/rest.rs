@@ -1,5 +1,7 @@
 //! REST client for the Hypercolor daemon HTTP API.
 
+use std::time::Duration;
+
 use anyhow::{Context, Result};
 use bytes::Bytes;
 use hypercolor_types::api::controls::{
@@ -37,6 +39,9 @@ use crate::state::{
     CanvasFrame, ControlDefinition, ControlValue, DaemonState, DeviceSummary, EffectSummary,
     PresetTemplate, SceneSummary, SimulatedDisplay,
 };
+
+/// How long a zone brightness write may take before the TUI gives up on it.
+pub const ZONE_WRITE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// HTTP client for the daemon REST API.
 #[derive(Debug, Clone)]
@@ -326,7 +331,9 @@ impl DaemonClient {
     }
 
     /// Set one zone's brightness, `0.0..=1.0`, and return the scene fence
-    /// the write committed, read from the response's `ETag`.
+    /// the write committed, read from the response's `ETag`. Gives up after
+    /// `timeout`, so a write that never comes back cannot hold the zone's
+    /// one slot on the wire.
     ///
     /// Sent without `If-Match`. The value is absolute, so the last writer
     /// wins, and a fence would refuse every repeat of a held key after the
@@ -336,6 +343,7 @@ impl DaemonClient {
         &self,
         zone_id: &str,
         brightness: f32,
+        timeout: Duration,
     ) -> Result<Option<SceneFence>> {
         let url = format!(
             "{}/api/v1/scene/zones/{}",
@@ -346,19 +354,28 @@ impl DaemonClient {
             brightness: Some(brightness.clamp(0.0, 1.0)),
             ..PatchZoneRequest::default()
         };
-        let response = self
-            .auth_request(self.http.patch(&url))
-            .json(&body)
-            .send()
-            .await
-            .with_context(|| format!("Failed to set brightness for zone {zone_id}"))?;
-        let fence = response
-            .headers()
-            .get(reqwest::header::ETAG)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| SceneFence::parse(value).ok());
-        ensure_success(response, &format!("Zone brightness failed for {zone_id}")).await?;
-        Ok(fence)
+        tokio::time::timeout(timeout, async {
+            let response = self
+                .auth_request(self.http.patch(&url))
+                .json(&body)
+                .send()
+                .await
+                .with_context(|| format!("Failed to set brightness for zone {zone_id}"))?;
+            let fence = response
+                .headers()
+                .get(reqwest::header::ETAG)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| SceneFence::parse(value).ok());
+            ensure_success(response, &format!("Zone brightness failed for {zone_id}")).await?;
+            Ok(fence)
+        })
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "Zone brightness for {zone_id} timed out after {} ms",
+                timeout.as_millis()
+            )
+        })?
     }
 
     /// Patch effect controls through the real layer identity read from `/scene`.

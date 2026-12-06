@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use hypercolor_tui::action::Action;
-use hypercolor_tui::app::help_bindings;
+use hypercolor_tui::app::{help_bindings, zone_key_action};
 use hypercolor_tui::chrome::StatusBar;
 use hypercolor_tui::component::Component;
 use hypercolor_tui::screen::ScreenId;
@@ -16,7 +16,7 @@ use hypercolor_tui::state::{
     scene_has_multiple_led_zones, step_zone_brightness,
 };
 use hypercolor_tui::views::DashboardView;
-use hypercolor_tui::zone_brightness::ZoneBrightnessQueue;
+use hypercolor_tui::zone_brightness::{KEY_RELEASE_GAP, Settled, ZoneBrightnessQueue};
 use hypercolor_types::api::effects::EffectSourceKind;
 use hypercolor_types::effect::EffectCategory;
 use ratatui::Terminal;
@@ -255,14 +255,14 @@ fn held_key_repeats_coalesce_into_one_write_per_window() {
     let start = Instant::now();
 
     // Three repeats inside one render tick: one write, the newest value.
-    queue.request(DESK, 0.75);
-    queue.request(DESK, 0.80);
-    queue.request(DESK, 0.85);
+    queue.request(DESK, 0.70, 0.75);
+    queue.request(DESK, 0.75, 0.80);
+    queue.request(DESK, 0.80, 0.85);
     assert_eq!(queue.take_due(start, WINDOW), vec![(DESK.to_owned(), 0.85)]);
 
     // More repeats while it is on the wire wait for it.
-    queue.request(DESK, 0.90);
-    queue.request(DESK, 0.95);
+    queue.request(DESK, 0.85, 0.90);
+    queue.request(DESK, 0.90, 0.95);
     assert!(
         queue
             .take_due(start + Duration::from_millis(30), WINDOW)
@@ -271,7 +271,7 @@ fn held_key_repeats_coalesce_into_one_write_per_window() {
     assert_eq!(queue.pending(DESK), Some(0.95));
 
     // It came back fast, but the window still holds the next write.
-    queue.settle(DESK, true);
+    assert_eq!(queue.settle(DESK, true, 41), Settled::Written);
     assert!(
         queue
             .take_due(start + Duration::from_millis(40), WINDOW)
@@ -282,7 +282,7 @@ fn held_key_repeats_coalesce_into_one_write_per_window() {
         queue.take_due(start + WINDOW, WINDOW),
         vec![(DESK.to_owned(), 0.95)]
     );
-    queue.settle(DESK, true);
+    queue.settle(DESK, true, 42);
     assert!(queue.is_idle());
     assert!(queue.take_due(start + WINDOW * 3, WINDOW).is_empty());
 }
@@ -292,8 +292,8 @@ fn zones_write_independently_and_a_failure_drops_the_waiting_value() {
     let mut queue = ZoneBrightnessQueue::default();
     let start = Instant::now();
 
-    queue.request(DESK, 0.5);
-    queue.request(THEATER, 0.25);
+    queue.request(DESK, 0.45, 0.5);
+    queue.request(THEATER, 0.3, 0.25);
     let mut due = queue.take_due(start, WINDOW);
     due.sort_by(|left, right| left.0.cmp(&right.0));
     assert_eq!(
@@ -301,8 +301,14 @@ fn zones_write_independently_and_a_failure_drops_the_waiting_value() {
         vec![(DESK.to_owned(), 0.5), (THEATER.to_owned(), 0.25)]
     );
 
-    queue.request(DESK, 0.55);
-    queue.settle(DESK, false);
+    queue.request(DESK, 0.5, 0.55);
+    assert_eq!(
+        queue.settle(DESK, false, 41),
+        Settled::Refused {
+            revert_to: Some(0.45),
+            report: true,
+        }
+    );
     assert_eq!(queue.pending(DESK), None);
     assert!(queue.take_due(start + WINDOW, WINDOW).is_empty());
     assert_eq!(queue.pending(THEATER), Some(0.25));
@@ -313,11 +319,11 @@ fn a_refetch_keeps_values_still_being_written() {
     let mut queue = ZoneBrightnessQueue::default();
     let daemon_scene = two_led_zones();
 
-    let untouched = queue.overlay(&daemon_scene);
+    let untouched = queue.land(&daemon_scene);
     assert!(Arc::ptr_eq(&untouched, &daemon_scene));
 
-    queue.request(THEATER, 0.9);
-    let overlaid = queue.overlay(&daemon_scene);
+    queue.request(THEATER, 0.6, 0.9);
+    let overlaid = queue.land(&daemon_scene);
     let theater = overlaid
         .zones
         .iter()
@@ -330,8 +336,152 @@ fn a_refetch_keeps_values_still_being_written() {
 // ── Keys and help ────────────────────────────────────────────────
 
 #[test]
+fn a_refused_write_reverts_reports_once_and_stops_the_held_key() {
+    let mut queue = ZoneBrightnessQueue::default();
+    let start = Instant::now();
+    let repeat = Duration::from_millis(33);
+
+    // A snapshot-locked scene: the first write of a held key is refused.
+    assert!(queue.press(THEATER, true, start));
+    queue.request(THEATER, 0.6, 0.65);
+    assert_eq!(queue.take_due(start, WINDOW).len(), 1);
+    assert!(queue.press(THEATER, true, start + repeat));
+    queue.request(THEATER, 0.65, 0.7);
+    assert_eq!(
+        queue.settle(THEATER, false, 41),
+        Settled::Refused {
+            revert_to: Some(0.6),
+            report: true,
+        }
+    );
+
+    // The value waiting behind it went too, and the held key stops.
+    assert_eq!(queue.pending(THEATER), None);
+    assert!(!queue.press(THEATER, true, start + repeat * 2));
+    assert!(!queue.press(THEATER, true, start + repeat * 3));
+    assert!(queue.take_due(start + WINDOW * 2, WINDOW).is_empty());
+
+    // The refetch that follows carries the same revision: still stopped.
+    let _ = queue.land(&two_led_zones());
+    assert!(!queue.press(THEATER, true, start + repeat * 4));
+
+    // Let go and press again: the key works again, and one hold reports
+    // a refusal once however many writes it loses.
+    queue.release();
+    assert!(queue.press(THEATER, true, start + repeat * 5));
+    queue.request(THEATER, 0.6, 0.65);
+    assert_eq!(queue.take_due(start + WINDOW * 3, WINDOW).len(), 1);
+    assert!(matches!(
+        queue.settle(THEATER, false, 41),
+        Settled::Refused { report: true, .. }
+    ));
+    assert!(matches!(
+        queue.settle(THEATER, false, 41),
+        Settled::Refused { report: false, .. }
+    ));
+}
+
+#[test]
+fn a_refused_hold_resumes_after_a_pause_or_a_newer_scene() {
+    let mut queue = ZoneBrightnessQueue::default();
+    let start = Instant::now();
+
+    assert!(queue.press(THEATER, false, start));
+    queue.request(THEATER, 0.6, 0.55);
+    let _ = queue.take_due(start, WINDOW);
+    let _ = queue.settle(THEATER, false, 40);
+    assert!(!queue.press(THEATER, false, start + Duration::from_millis(30)));
+
+    // The scene moved on (unlocked elsewhere): a refetch at a newer
+    // revision lets the held key go on.
+    let _ = queue.land(&two_led_zones());
+    assert!(queue.press(THEATER, false, start + Duration::from_millis(60)));
+
+    // A gap longer than any repeat delay is a fresh press.
+    let _ = queue.settle(THEATER, false, 41);
+    assert!(!queue.press(THEATER, false, start + Duration::from_millis(90)));
+    assert!(queue.press(
+        THEATER,
+        false,
+        start + Duration::from_millis(90) + KEY_RELEASE_GAP
+    ));
+}
+
+#[test]
+fn a_held_key_stays_on_the_zone_it_started_on() {
+    let mut queue = ZoneBrightnessQueue::default();
+    let start = Instant::now();
+
+    assert!(queue.press(THEATER, true, start));
+    // Theater was deleted mid-hold and the target fell back to the desk.
+    assert!(!queue.press(DESK, true, start + Duration::from_millis(33)));
+    // The other key is another press.
+    assert!(queue.press(DESK, false, start + Duration::from_millis(66)));
+}
+
+#[test]
+fn a_timed_out_write_frees_the_zone() {
+    let mut queue = ZoneBrightnessQueue::default();
+    let start = Instant::now();
+
+    queue.request(DESK, 0.7, 0.75);
+    assert_eq!(queue.take_due(start, WINDOW).len(), 1);
+
+    // Until it settles, the zone's one slot on the wire stays taken.
+    queue.request(DESK, 0.75, 0.8);
+    assert!(queue.take_due(start + WINDOW * 5, WINDOW).is_empty());
+
+    assert!(matches!(
+        queue.settle(DESK, false, 41),
+        Settled::Refused {
+            revert_to: Some(0.7),
+            ..
+        }
+    ));
+    assert!(queue.is_idle());
+    // Nothing stays laid over the daemon's value.
+    let scene = two_led_zones();
+    assert!(Arc::ptr_eq(&queue.land(&scene), &scene));
+
+    queue.request(DESK, 0.7, 0.75);
+    assert_eq!(
+        queue.take_due(start + WINDOW * 6, WINDOW),
+        vec![(DESK.to_owned(), 0.75)]
+    );
+}
+
+#[test]
+fn zone_brightness_keys_act_only_with_two_led_zones() {
+    for live in [false, true] {
+        assert!(matches!(
+            zone_key_action(KeyCode::Char('['), live),
+            Some(Action::CycleZoneFocus { forward: false })
+        ));
+        assert!(matches!(
+            zone_key_action(KeyCode::Char(']'), live),
+            Some(Action::CycleZoneFocus { forward: true })
+        ));
+    }
+    assert!(zone_key_action(KeyCode::Char('{'), false).is_none());
+    assert!(zone_key_action(KeyCode::Char('}'), false).is_none());
+    assert!(matches!(
+        zone_key_action(KeyCode::Char('{'), true),
+        Some(Action::StepZoneBrightness { up: false })
+    ));
+    assert!(matches!(
+        zone_key_action(KeyCode::Char('}'), true),
+        Some(Action::StepZoneBrightness { up: true })
+    ));
+
+    assert!(state_with(two_led_zones(), None).has_zone_brightness());
+    assert!(!state_with(one_led_zone(), None).has_zone_brightness());
+    let single = help_bindings(false, &[ScreenId::Dashboard], false);
+    assert!(single.iter().all(|(keys, _)| keys != "{/}"), "{single:?}");
+}
+
+#[test]
 fn help_names_the_zone_keys_and_power_is_on_off() {
-    let bindings = help_bindings(false, &[ScreenId::Dashboard, ScreenId::EffectBrowser]);
+    let bindings = help_bindings(false, &[ScreenId::Dashboard, ScreenId::EffectBrowser], true);
     let find = |key: &str| {
         bindings
             .iter()

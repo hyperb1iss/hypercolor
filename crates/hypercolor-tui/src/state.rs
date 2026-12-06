@@ -93,6 +93,15 @@ impl AppState {
         focus_stale
     }
 
+    /// Whether zones have their own brightness: the live scene has two or
+    /// more LED zones. The zone brightness keys show and act only then.
+    #[must_use]
+    pub fn has_zone_brightness(&self) -> bool {
+        self.active_scene
+            .as_deref()
+            .is_some_and(scene_has_multiple_led_zones)
+    }
+
     /// The zone the zone brightness keys step: the zone target, when the
     /// scene has two or more LED zones and the target is one of them. A
     /// rig with one LED zone has one dimmer, the whole rig's, and a
