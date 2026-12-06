@@ -110,46 +110,6 @@ impl SceneZoneBrightness {
         self.unassigned >= 1.0 && self.by_output.values().all(|factor| *factor >= 1.0)
     }
 
-    /// The factors `progress` of the way through a crossfade from `from`
-    /// to `to`, by the same eased progress the colors blend with.
-    ///
-    /// An output both scenes hold moves from its old factor to its new
-    /// one. An output only the old scene holds keeps its old factor while
-    /// its color fades out, and one only the new scene holds takes its new
-    /// factor while its color fades in, so neither flashes brighter than
-    /// either scene ever showed it.
-    #[must_use]
-    pub fn crossfade(from: &Self, to: &Self, progress: f32) -> Self {
-        let progress = progress.clamp(0.0, 1.0);
-        let lerp = |start: f32, end: f32| (end - start).mul_add(progress, start);
-        let mut by_output = to
-            .by_output
-            .iter()
-            .map(|(output_id, &end)| {
-                let factor = from
-                    .by_output
-                    .get(output_id)
-                    .map_or(end, |&start| lerp(start, end));
-                (output_id.clone(), factor)
-            })
-            .collect::<HashMap<_, _>>();
-        for (output_id, &start) in &from.by_output {
-            by_output.entry(output_id.clone()).or_insert(start);
-        }
-        Self {
-            by_output,
-            unassigned: lerp(from.unassigned, to.unassigned),
-        }
-    }
-
-    /// Whether a crossfade from `from` to `to` routes any output at a
-    /// factor other than the one `to` alone gives it. When it does not,
-    /// the fade can hand the router `to` as it is.
-    #[must_use]
-    pub fn crossfade_differs(from: &Self, to: &Self) -> bool {
-        !from.agrees_with(to)
-    }
-
     /// Whether the router would route every output at the same factor
     /// under either table, whichever outputs each one lists.
     #[must_use]
