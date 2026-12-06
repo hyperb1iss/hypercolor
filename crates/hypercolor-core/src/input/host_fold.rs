@@ -43,25 +43,33 @@ pub struct HostKeyPress<'a> {
     pub at_ms: u64,
 }
 
-/// Follows the keys the fold holds down, edge by edge.
+/// Follows the keys the fold holds down.
 ///
-/// Every press the fold announces as a key event is reported once, and so
-/// is the release that ends it, whether the key lifted or the fold gave the
-/// hold up after a gap or a lost device. Automatic repeat is not reported,
-/// so a key already down when capture began has a release and no press.
-/// Calls arrive on the capture thread with the fold locked, so an observer
-/// must return quickly and must not call back into the fold.
+/// Every press the fold announces as a key event is reported once. Automatic
+/// repeat is not, so a key already down when capture began is never
+/// reported. Calls on an observer and on its holds arrive with the fold
+/// locked, so both must return quickly and must not call back into the fold.
 pub trait HostKeyObserver: Send + Sync {
     /// A key went down.
-    fn key_pressed(&self, press: HostKeyPress<'_>);
-
-    /// A key reported by [`Self::key_pressed`] is no longer held.
-    fn key_released(&self, source_id: &str, key: &str, at_ms: u64);
-
-    /// Nothing is held any more: a capture session began or ended, or this
-    /// observer was replaced. Arrives whether or not a key was held.
-    fn session_ended(&self);
+    ///
+    /// The fold keeps the returned hold beside the key for exactly as long
+    /// as it holds the key down, so whatever the hold stands for belongs to
+    /// that one press in that one capture. `None` follows the key no further.
+    fn key_pressed(&self, press: HostKeyPress<'_>) -> Option<Box<dyn HostKeyHold>>;
 }
+
+/// One press an observer follows until the fold lets go of its key.
+///
+/// The hold ends exactly once: released when the key lifts or the fold
+/// gives it up after a gap or a lost device, or dropped when the capture
+/// session ends or the observer is replaced.
+pub trait HostKeyHold: Send {
+    /// The key stopped being held at `at_ms` on the daemon's monotonic clock.
+    fn release(self: Box<Self>, at_ms: u64);
+}
+
+/// The keys one source holds down, each with the observer's hold on it.
+type HeldKeys = BTreeMap<Arc<str>, Option<Box<dyn HostKeyHold>>>;
 
 /// One frame-ready snapshot and its ordered discrete events.
 pub struct HostInputSample {
@@ -136,18 +144,23 @@ impl HostInputFold {
         }
     }
 
-    /// Report held-key edges to `observer` from now on.
+    /// Report key presses to `observer` from now on.
     ///
-    /// Holds reported to the observer being replaced end first, so it is
-    /// never left holding a key it will not see released.
+    /// The holds of the observer being replaced end first, so it is never
+    /// left following a key it will not see released.
     pub fn set_key_observer(&mut self, observer: Option<Arc<dyn HostKeyObserver>>) {
         let mut state = self
             .shared
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(previous) = std::mem::replace(&mut state.key_observer, observer) {
-            previous.session_ended();
+        for hold in state
+            .pressed_keys
+            .values_mut()
+            .flat_map(BTreeMap::values_mut)
+        {
+            *hold = None;
         }
+        state.key_observer = observer;
     }
 
     /// End the active session and make its publishers inert.
@@ -242,8 +255,8 @@ impl HostInputFold {
 
 impl Drop for HostInputFold {
     fn drop(&mut self) {
-        // A fold dropped mid-session still tells its observer nothing is
-        // held.
+        // A live sink shares the state, so dropping the fold alone would
+        // leave its holds standing.
         self.end_session();
     }
 }
@@ -294,7 +307,7 @@ struct HostInputFoldState {
     event_capacity: usize,
     events: VecDeque<TimedInputEvent>,
     dropped_events: u32,
-    pressed_keys: BTreeMap<Arc<str>, BTreeSet<Arc<str>>>,
+    pressed_keys: BTreeMap<Arc<str>, HeldKeys>,
     recent_keys: VecDeque<Arc<str>>,
     pressed_buttons: BTreeMap<Arc<str>, BTreeSet<Arc<str>>>,
     devices: BTreeMap<Arc<str>, Arc<HostInputDevice>>,
@@ -346,9 +359,6 @@ impl HostInputFoldState {
         self.coordinate_space_generations.clear();
         self.absolute_baselines.clear();
         self.diagnostics = HostInputFoldDiagnostics::default();
-        if let Some(observer) = &self.key_observer {
-            observer.session_ended();
-        }
     }
 
     fn fold_batch(&mut self, source_id: &Arc<str>, batch: HostInputBatch<'_>) {
@@ -469,7 +479,7 @@ impl HostInputFoldState {
         let held = self
             .pressed_keys
             .get(source_id)
-            .is_some_and(|keys| keys.contains(&identity.key));
+            .is_some_and(|keys| keys.contains_key(&identity.key));
         let edge = match signal {
             HostKeySignal::Edge { pressed, repeat } => Some((*pressed, *repeat)),
             HostKeySignal::AggregateState {
@@ -482,7 +492,7 @@ impl HostInputFoldState {
             } if self
                 .pressed_keys
                 .get(source_id)
-                .is_some_and(|keys| keys.contains(counterpart)) =>
+                .is_some_and(|keys| keys.contains_key(counterpart)) =>
             {
                 Some((false, HostRepeatEvidence::NotRepeat))
             }
@@ -506,14 +516,23 @@ impl HostInputFoldState {
                     self.pressed_keys
                         .entry(Arc::clone(source_id))
                         .or_default()
-                        .insert(Arc::clone(&identity.key));
+                        .insert(Arc::clone(&identity.key), None);
                 }
                 InputButtonState::Repeated
             } else {
+                let hold = self.key_observer.as_ref().and_then(|observer| {
+                    observer.key_pressed(HostKeyPress {
+                        source_id,
+                        usb_id,
+                        key: &identity.key,
+                        physical_code: &identity.physical_code,
+                        at_ms,
+                    })
+                });
                 self.pressed_keys
                     .entry(Arc::clone(source_id))
                     .or_default()
-                    .insert(Arc::clone(&identity.key));
+                    .insert(Arc::clone(&identity.key), hold);
                 self.recent_keys.push_back(Arc::clone(&identity.key));
                 while self.recent_keys.len() > self.event_capacity {
                     self.recent_keys.pop_front();
@@ -525,27 +544,17 @@ impl HostInputFoldState {
                 self.diagnostics.impossible_key_edges =
                     self.diagnostics.impossible_key_edges.saturating_add(1);
             }
-            if let Some(keys) = self.pressed_keys.get_mut(source_id) {
-                keys.remove(&identity.key);
+            if let Some(hold) = self
+                .pressed_keys
+                .get_mut(source_id)
+                .and_then(|keys| keys.remove(&identity.key))
+                .flatten()
+            {
+                hold.release(at_ms);
             }
             InputButtonState::Released
         };
 
-        if let Some(observer) = &self.key_observer {
-            match state {
-                InputButtonState::Pressed => observer.key_pressed(HostKeyPress {
-                    source_id,
-                    usb_id,
-                    key: &identity.key,
-                    physical_code: &identity.physical_code,
-                    at_ms,
-                }),
-                InputButtonState::Released => {
-                    observer.key_released(source_id, &identity.key, at_ms);
-                }
-                InputButtonState::Repeated => {}
-            }
-        }
         self.push_event(TimedInputEvent {
             event: InputEvent::Key {
                 source_id: source_id.to_string(),
@@ -708,9 +717,9 @@ impl HostInputFoldState {
 
     fn synthesize_releases(&mut self, source_id: &Arc<str>, at_ms: u64) {
         if let Some(keys) = self.pressed_keys.remove(source_id) {
-            for key in keys {
-                if let Some(observer) = &self.key_observer {
-                    observer.key_released(source_id, &key, at_ms);
+            for (key, hold) in keys {
+                if let Some(hold) = hold {
+                    hold.release(at_ms);
                 }
                 self.push_event(TimedInputEvent {
                     event: InputEvent::Key {
@@ -761,7 +770,7 @@ impl HostInputFoldState {
     fn union_pressed_keys(&self) -> Vec<String> {
         self.pressed_keys
             .values()
-            .flat_map(BTreeSet::iter)
+            .flat_map(BTreeMap::keys)
             .collect::<BTreeSet<_>>()
             .into_iter()
             .map(ToString::to_string)

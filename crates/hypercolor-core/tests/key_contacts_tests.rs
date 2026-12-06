@@ -473,6 +473,123 @@ fn a_keyboard_that_leaves_loses_its_publication_and_the_rest_keep_theirs() {
 }
 
 #[test]
+fn a_key_two_keyboards_hold_is_one_touch_until_both_let_go() {
+    let board = full_size(HUNTSMAN);
+    let rig = Rig::new(vec![board.clone()]);
+    // Neither is lit, so both land on the one board that is.
+    let first = host_keyboard("host:first", None);
+    let second = host_keyboard("host:second", None);
+
+    rig.publish(&[down(Some(&first), "a")], 10);
+    rig.publish(&[down(Some(&second), "a")], 20);
+    rig.publish(&[up(Some(&first), "a")], 30);
+
+    assert_eq!(
+        rig.touch_edges(&board),
+        vec![(contact("a"), TouchPhase::Began)]
+    );
+    assert_eq!(rig.touches(&board).len(), 1);
+
+    rig.publish(&[up(Some(&second), "a")], 40);
+    assert!(rig.touches(&board).is_empty());
+    assert_eq!(
+        rig.touch_edges(&board),
+        vec![
+            (contact("a"), TouchPhase::Began),
+            (contact("a"), TouchPhase::Ended),
+        ]
+    );
+    assert_eq!(rig.events(&board)[1].at_ms, 40);
+}
+
+#[test]
+fn a_key_held_across_a_rename_has_no_claim_on_the_renamed_keyboard() {
+    let board = full_size(HUNTSMAN);
+    let rig = Rig::new(vec![board.clone()]);
+    let first = host_keyboard("host:first", None);
+    let second = host_keyboard("host:second", None);
+    rig.publish(&[down(Some(&first), "a")], 10);
+
+    let renamed = KeySurface {
+        label: Arc::from("desk keyboard"),
+        ..board.clone()
+    };
+    rig.contacts.set_surfaces(vec![renamed.clone()]);
+    assert!(rig.touches(&renamed).is_empty());
+
+    // The first keyboard still holds the key, but its touch went with the
+    // publication it landed on.
+    rig.publish(&[down(Some(&second), "a")], 20);
+    assert_eq!(rig.touches(&renamed).len(), 1);
+    rig.publish(&[up(Some(&second), "a")], 30);
+    assert!(rig.touches(&renamed).is_empty());
+
+    rig.publish(&[up(Some(&first), "a")], 40);
+    assert_eq!(
+        rig.touch_edges(&renamed),
+        vec![
+            (contact("a"), TouchPhase::Began),
+            (contact("a"), TouchPhase::Ended),
+        ]
+    );
+}
+
+/// A live configuration change starts the new capture before the old one
+/// has stopped, and both number their devices alike.
+#[test]
+fn a_capture_that_ends_lets_go_of_its_own_keys_only() {
+    let board = full_size(HUNTSMAN);
+    let mut rig = Rig::new(vec![board.clone()]);
+    let host = host_keyboard("linux:evdev:s1:d1:/dev/input/event5", Some(HUNTSMAN));
+    let mut replacement = HostInputFold::new(64);
+    replacement.set_key_observer(Some(rig.contacts.observer()));
+    let replacement_sink = replacement.begin_session(
+        "linux:evdev",
+        HostInputCapabilities {
+            keyboard: true,
+            pointer: false,
+        },
+    );
+    let publish_replacement = |events: &[HostInputEvent], at_ms| {
+        assert_eq!(
+            replacement_sink.publish(HostInputBatch {
+                events,
+                pointer: None,
+                at_ms,
+                device_catalog_generation: 1,
+            }),
+            HostInputPublishOutcome::Published
+        );
+    };
+
+    // Only the old capture saw `s` go down; both saw `a`, and only the
+    // replacement saw `d`.
+    rig.publish(&[down(Some(&host), "s"), down(Some(&host), "a")], 10);
+    publish_replacement(&[down(Some(&host), "a"), down(Some(&host), "d")], 20);
+    rig.fold.end_session();
+
+    let held: Vec<_> = rig
+        .touches(&board)
+        .iter()
+        .map(|touch| touch.contact)
+        .collect();
+    let mut expected = vec![contact("a"), contact("d")];
+    expected.sort_unstable();
+    assert_eq!(held, expected);
+
+    publish_replacement(&[up(Some(&host), "a"), up(Some(&host), "d")], 30);
+    assert!(rig.touches(&board).is_empty());
+    assert_eq!(
+        rig.touch_edges(&board)
+            .iter()
+            .filter(|(_, phase)| *phase == TouchPhase::Began)
+            .count(),
+        3,
+        "the key both captures saw is one touch"
+    );
+}
+
+#[test]
 fn a_host_routed_consumer_receives_the_key_touch_like_any_device_touch() {
     let board = full_size(HUNTSMAN);
     let rig = Rig::new(vec![board.clone()]);
