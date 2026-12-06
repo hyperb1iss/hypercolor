@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Value, json};
 
-use super::scenes::{resolve_zone, retry_resolved_scene_target};
+use super::scenes::retry_resolved_scene_target;
+use super::zones::{requested_zone, resolve_zone};
 use super::{
     ToolDefinition, ToolError, find_effect_metadata, output_schema, resolve_effect_selector,
     serialize_result,
@@ -34,13 +35,17 @@ pub(super) fn build_set_effect() -> ToolDefinition {
     ToolDefinition {
         name: "set_effect".into(),
         title: "Set Lighting Effect".into(),
-        description: "Replace the primary zone's whole-zone layers with one lighting effect. Layers limited to some of the zone's outputs stay on top. The selector accepts an exact effect ID, exact name, or unique name substring. Use list_effects first if unsure what's available.".into(),
+        description: "Replace one zone's whole-zone layers with one lighting effect: the zone named by `zone`, or the primary zone when it is omitted. Layers limited to some of the zone's outputs stay on top. The selector accepts an exact effect ID, exact name, or unique name substring. Use list_effects first if unsure what's available.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
                 "query": {
                     "type": "string",
                     "description": "Effect ID, exact name, or unique name substring"
+                },
+                "zone": {
+                    "type": "string",
+                    "description": "Zone ID or name, as get_status or hypercolor://zones lists it. Defaults to the primary zone."
                 },
                 "controls": {
                     "type": "object",
@@ -175,13 +180,17 @@ pub(super) fn build_set_color() -> ToolDefinition {
     ToolDefinition {
         name: "set_color".into(),
         title: "Set Solid Color".into(),
-        description: "Set a solid color across the LED pipeline. Accepts CSS color names ('coral', 'dodgerblue'), hex codes ('#ff6ac1'), RGB values ('rgb(255, 106, 193)'), HSL values ('hsl(330, 100%, 71%)'), or natural language descriptions ('warm sunset orange', 'deep ocean blue').".into(),
+        description: "Set a solid color on one zone: the zone named by `zone`, or the primary zone when it is omitted. Accepts CSS color names ('coral', 'dodgerblue'), hex codes ('#ff6ac1'), RGB values ('rgb(255, 106, 193)'), HSL values ('hsl(330, 100%, 71%)'), or natural language descriptions ('warm sunset orange', 'deep ocean blue').".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
                 "color": {
                     "type": "string",
                     "description": "Color specification: name, hex, rgb(), hsl(), or natural language description"
+                },
+                "zone": {
+                    "type": "string",
+                    "description": "Zone ID or name, as get_status or hypercolor://zones lists it. Defaults to the primary zone."
                 },
                 "brightness": {
                     "type": "integer",
@@ -237,6 +246,7 @@ pub(super) async fn handle_set_effect_with_state(
         )
         .map_err(|error| ToolError::Conflict(error.to_string()))?;
     }
+    let target_zone = requested_zone(params, state).await?.map(|zone| zone.id);
 
     let applied = apply_effect(
         &state.domains.effects,
@@ -244,7 +254,7 @@ pub(super) async fn handle_set_effect_with_state(
             effect,
             controls: normalized_controls,
             preset_id: None,
-            target_zone: None,
+            target_zone,
             fence: None,
             transition: RequestedTransition::cut(),
             wake_output: true,
@@ -297,12 +307,6 @@ pub(super) async fn handle_add_layer_with_state(
                     .into(),
             })?,
     };
-    if zone.role == ZoneRole::Display {
-        return Err(ToolError::InvalidParam {
-            param: "zone".into(),
-            reason: "display zones take their layers through the display-face tools".into(),
-        });
-    }
     let scope = match params.get("outputs").and_then(Value::as_array) {
         Some(queries) => Some(resolve_scope(state, &zone, queries).await?),
         None => None,
@@ -478,6 +482,7 @@ pub(super) async fn handle_set_color_with_state(
         )
         .map_err(|error| ToolError::Conflict(error.to_string()))?;
     }
+    let target_zone = requested_zone(params, state).await?.map(|zone| zone.id);
 
     let applied = apply_effect(
         &state.domains.effects,
@@ -485,7 +490,7 @@ pub(super) async fn handle_set_color_with_state(
             effect: solid_effect.clone(),
             controls,
             preset_id: None,
-            target_zone: None,
+            target_zone,
             fence: None,
             transition: RequestedTransition::cut(),
             wake_output: true,

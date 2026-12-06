@@ -23,6 +23,7 @@ mod displays;
 mod effects;
 mod scenes;
 mod system;
+mod zones;
 
 /// Definition of a single MCP tool.
 #[derive(Debug, Clone)]

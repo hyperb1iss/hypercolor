@@ -69,7 +69,48 @@ pub(crate) struct CanvasCaptureFrameResult {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub(crate) struct OutputPowerResult {
+    /// Global output power, or the named zone's power: `running` when it
+    /// is on, `paused` when it is off.
     pub(crate) state: hypercolor_types::api::output::OutputPowerMode,
+    /// The zone that was switched. Absent when the call changed global
+    /// output power.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) zone: Option<ZoneRef>,
+}
+
+/// The zone a tool acted on.
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct ZoneRef {
+    pub(crate) id: String,
+    pub(crate) name: String,
+}
+
+/// One lighting zone of the live scene, as `get_status` and
+/// `hypercolor://zones` list it. Display zones are left out: each
+/// screen has its own, and they are driven through the display tools.
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct ZoneStatusResult {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    /// `primary` for the zone content goes to when a tool names none,
+    /// `custom` for every other lighting zone.
+    #[schema(value_type = String, pattern = "^(primary|custom)$")]
+    pub(crate) role: hypercolor_types::scene::ZoneRole,
+    /// Whether the zone is switched on.
+    pub(crate) enabled: bool,
+    /// The zone's own brightness, 0-100, applied beneath global brightness.
+    pub(crate) brightness: u8,
+    /// The effect the zone runs, when it runs one the catalog knows.
+    pub(crate) effect: Option<EffectRef>,
+    /// How many device outputs the zone holds.
+    pub(crate) member_count: usize,
+}
+
+/// The `hypercolor://zones` resource.
+#[derive(Debug, Serialize)]
+pub(crate) struct ZoneListResult {
+    pub(crate) zones: Vec<ZoneStatusResult>,
+    pub(crate) total: usize,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -110,12 +151,16 @@ pub(crate) struct BrightnessResult {
     pub(crate) brightness: u8,
     pub(crate) scope: BrightnessScope,
     pub(crate) previous_brightness: u8,
+    /// The zone whose brightness changed, when `scope` is `zone`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) zone: Option<ZoneRef>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum BrightnessScope {
     Global,
+    Zone,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -129,6 +174,8 @@ pub(crate) struct StatusResult {
     pub(crate) scene_count: usize,
     pub(crate) devices: DeviceStatusSummary,
     pub(crate) inputs: InputStatusResult,
+    /// The live scene's lighting zones, in scene order.
+    pub(crate) zones: Vec<ZoneStatusResult>,
     pub(crate) uptime_seconds: u64,
     pub(crate) version: String,
 }

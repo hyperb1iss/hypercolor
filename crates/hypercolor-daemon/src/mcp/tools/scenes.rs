@@ -2,6 +2,7 @@
 
 use serde_json::{Value, json};
 
+use super::zones::resolve_zone;
 use super::{ToolDefinition, ToolError, output_schema, serialize_result};
 use crate::app_state::AppState;
 use crate::domain::scene::{ActivateScene, CreateScene, activate_scene, create_scene};
@@ -15,7 +16,6 @@ use crate::resource_summary::scene_summary;
 use hypercolor_types::api::scene::{PatchControlsRequest, SceneDocument, SceneFence};
 use hypercolor_types::api::scenes::ActivatedSceneRef;
 use hypercolor_types::control::control_value_json_schema;
-use hypercolor_types::scene::ZoneRole;
 use hypercolor_types::scene::{SceneKind, SceneMutationMode};
 
 // ── Tool Definitions ──────────────────────────────────────────────────────
@@ -252,14 +252,7 @@ pub(super) async fn handle_clear_zone_with_state(
 
     let document = crate::domain::scene_tree::read_document(&state.domains.scene_tree).await?;
     let revision = document.revision;
-    let zone = resolve_zone(query, &document)?;
-    if zone.role == ZoneRole::Display {
-        return Err(ToolError::InvalidParam {
-            param: "zone".into(),
-            reason: "display zones are cleared through the display-face tools".into(),
-        });
-    }
-    let zone_id = zone.id;
+    let zone_id = resolve_zone(query, &document)?.id;
 
     let written = retry_resolved_scene_target(
         revision,
@@ -311,12 +304,6 @@ pub(super) async fn handle_adjust_controls_with_state(
     let document = crate::domain::scene_tree::read_document(&state.domains.scene_tree).await?;
     let revision = document.revision;
     let zone = resolve_zone(zone_query, &document)?;
-    if zone.role == ZoneRole::Display {
-        return Err(ToolError::InvalidParam {
-            param: "zone".into(),
-            reason: "display-face controls are adjusted through the display tools".into(),
-        });
-    }
     let layer = resolve_layer(layer_query, &zone)?;
     let zone_id = zone.id;
     let layer_id = layer.id;
@@ -352,20 +339,6 @@ pub(super) async fn handle_adjust_controls_with_state(
         zone: written.zone,
         revision: written.revision,
     })
-}
-
-pub(super) fn resolve_zone(
-    query: &str,
-    document: &SceneDocument,
-) -> Result<hypercolor_types::api::scene::ZoneResource, ToolError> {
-    let candidates = document
-        .zones
-        .iter()
-        .cloned()
-        .map(|zone| SelectorCandidate::named(zone.id.to_string(), zone.name.clone(), zone))
-        .collect();
-    crate::mcp::selector::resolve(query, candidates)
-        .map_err(|error| ToolError::selector("zone", error))
 }
 
 fn resolve_layer(

@@ -187,7 +187,7 @@ fn build_mood_lighting_messages(arguments: &Value) -> Value {
                 "role": "user",
                 "content": {
                     "type": "text",
-                    "text": format!("{audio_guidance} Choose one deterministic best match from the catalog for the requested mood and hardware. Call set_effect exactly once. Use the returned zone and layer identities with adjust_controls to tune the applied layer. Explain the selection and final controls without applying alternate candidates.")
+                    "text": format!("{audio_guidance} Choose one deterministic best match from the catalog for the requested mood and hardware. Call set_effect exactly once. The rig may have several zones, listed in hypercolor://zones: when the mood is for one space, pass that zone's name as zone; omitted, set_effect fills the primary zone. Use the returned zone and layer identities with adjust_controls to tune the applied layer. Explain the selection and final controls without applying alternate candidates.")
                 }
             }
         ]
@@ -300,7 +300,7 @@ fn build_setup_automation_messages(arguments: &Value) -> Value {
                 "role": "user",
                 "content": {
                     "type": "text",
-                    "text": "Hypercolor does not schedule or trigger scenes. Define the desired reusable state, then create_scene to make an empty named scene when needed. Activate that scene, choose one catalog effect, and call set_effect once. Use the returned zone and layer identities with adjust_controls for final tuning. Creating a scene does not capture the current output. The external scheduler must call activate_scene when its own conditions match."
+                    "text": "Hypercolor does not schedule or trigger scenes. Define the desired reusable state, then create_scene to make an empty named scene when needed. Activate that scene, choose one catalog effect, and call set_effect once. When the rig has several zones (hypercolor://zones lists them), an automation can drive one by name: set_effect, set_color, set_brightness, and set_output_power take a zone; without one, content goes to the primary zone and brightness and power apply to the whole rig. Use the returned zone and layer identities with adjust_controls for final tuning. Creating a scene does not capture the current output. The external scheduler must call activate_scene when its own conditions match."
                 }
             }
         ]
