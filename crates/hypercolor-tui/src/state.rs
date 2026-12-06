@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use hypercolor_types::api::effects::EffectSourceKind;
-pub use hypercolor_types::api::scene::{SceneDocument, ZoneResource};
+pub use hypercolor_types::api::scene::{SceneDocument, SceneFence, ZoneResource};
 pub use hypercolor_types::control::ControlValue;
 use hypercolor_types::effect::EffectCategory;
 use hypercolor_types::layer::{LayerSource, SceneLayer};
@@ -93,6 +93,41 @@ impl AppState {
         focus_stale
     }
 
+    /// The zone the zone brightness keys step: the zone target, when the
+    /// scene has two or more LED zones and the target is one of them. A
+    /// rig with one LED zone has one dimmer, the whole rig's, and a
+    /// screen's zone keeps the screen's own brightness.
+    #[must_use]
+    pub fn zone_brightness_target(&self) -> Option<&ZoneResource> {
+        let scene = self.active_scene.as_deref()?;
+        if !scene_has_multiple_led_zones(scene) {
+            return None;
+        }
+        self.target_zone().filter(|zone| is_led_zone(zone))
+    }
+
+    /// Take the scene revision a zone write of this client committed, so
+    /// the next fenced write does not trip over this client's own change.
+    ///
+    /// Adopted only when the write was the one commit since the revision
+    /// this client holds: a larger jump means another writer moved the
+    /// scene too, and only a refetch may claim to have seen that. Returns
+    /// whether the revision moved.
+    pub fn adopt_own_commit(&mut self, fence: &SceneFence) -> bool {
+        let Some(scene) = self.active_scene.as_mut() else {
+            return false;
+        };
+        let same_run = fence
+            .run_epoch
+            .as_deref()
+            .is_none_or(|run_epoch| run_epoch == scene.run_epoch);
+        if !same_run || scene.revision.checked_add(1) != Some(fence.revision) {
+            return false;
+        }
+        Arc::make_mut(scene).revision = fence.revision;
+        true
+    }
+
     /// Move the zone focus to the next or previous zone of the active
     /// scene, wrapping at either end. Returns the newly focused zone's
     /// name, or `None` when the scene has fewer than two zones.
@@ -162,8 +197,51 @@ pub fn scene_is_multi_zone(scene: &SceneDocument) -> bool {
 
 /// Whether a zone lights LEDs. Display zones drive LCD faces, which the
 /// preview never follows.
-fn is_led_zone(zone: &ZoneResource) -> bool {
+#[must_use]
+pub fn is_led_zone(zone: &ZoneResource) -> bool {
     zone.role != ZoneRole::Display
+}
+
+/// Whether the live scene has two or more LED zones, the point at which
+/// each zone gets its own preview, power, and brightness. Display zones
+/// never count: they are a screen each, not a zone a user picks.
+#[must_use]
+pub fn scene_has_multiple_led_zones(scene: &SceneDocument) -> bool {
+    scene.zones.iter().filter(|zone| is_led_zone(zone)).count() > 1
+}
+
+/// How far one zone brightness key press moves a zone, in percent.
+pub const ZONE_BRIGHTNESS_STEP_PERCENT: u8 = 5;
+
+/// A unit brightness as a whole percent, clamped to `0..=100`.
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::as_conversions,
+    reason = "the value is clamped to 0..=100 before narrowing"
+)]
+pub fn brightness_percent(brightness: f32) -> u8 {
+    (brightness.clamp(0.0, 1.0) * 100.0).round() as u8
+}
+
+/// The brightness one zone brightness key press moves `current` to: the
+/// next multiple of [`ZONE_BRIGHTNESS_STEP_PERCENT`] up or down, so a
+/// value set elsewhere (73%) lands on the grid (75% or 70%) instead of
+/// staying off it. Clamped to `0.0..=1.0`.
+#[must_use]
+pub fn step_zone_brightness(current: f32, up: bool) -> f32 {
+    let percent = brightness_percent(current);
+    let step = ZONE_BRIGHTNESS_STEP_PERCENT;
+    let next = if up {
+        (percent / step + 1).saturating_mul(step).min(100)
+    } else {
+        percent
+            .div_ceil(step)
+            .saturating_sub(1)
+            .saturating_mul(step)
+    };
+    f32::from(next) / 100.0
 }
 
 /// The zone a preview of `scene` shows, or `None` for the scene canvas.
@@ -179,7 +257,7 @@ pub fn preview_zone<'a>(
     scene: &'a SceneDocument,
     focused_zone: Option<&str>,
 ) -> Option<&'a ZoneResource> {
-    if scene.zones.iter().filter(|zone| is_led_zone(zone)).count() < 2 {
+    if !scene_has_multiple_led_zones(scene) {
         return None;
     }
     focused_zone

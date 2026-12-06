@@ -26,9 +26,11 @@ use crate::scene_picker::{ScenePicker, ScenePickerAction};
 use crate::screen::ScreenId;
 use crate::state::{
     AppState, CanvasFrame, ConnectionStatus, ControlValue, Notification, NotificationLevel,
-    PreviewSource, PreviewTarget, SimulatedDisplay, set_zone_effect_control, zone_effect_layer,
+    PreviewSource, PreviewTarget, SceneFence, SimulatedDisplay, is_led_zone,
+    scene_has_multiple_led_zones, set_zone_effect_control, step_zone_brightness, zone_effect_layer,
 };
 use crate::theme_picker::ThemePicker;
+use crate::zone_brightness::{ZONE_BRIGHTNESS_SEND_WINDOW, ZoneBrightnessQueue};
 use opaline::widgets::ThemeSelectorAction;
 use ratatui_image::picker::Picker;
 
@@ -76,6 +78,8 @@ pub struct App {
     action_tx: mpsc::UnboundedSender<Action>,
     /// Action receiver (drained each frame).
     action_rx: mpsc::UnboundedReceiver<Action>,
+    /// Zone brightness writes coalesced from key repeats.
+    zone_brightness: ZoneBrightnessQueue,
     /// What the live preview follows, published to the data bridge so the
     /// WebSocket subscription tracks the scene and the zone target.
     preview_target_tx: watch::Sender<PreviewTarget>,
@@ -167,6 +171,7 @@ impl App {
             notification: None,
             action_tx,
             action_rx,
+            zone_brightness: ZoneBrightnessQueue::default(),
             preview_target_tx: watch::Sender::new(PreviewTarget::SceneCanvas),
             client,
             data_cancel: CancellationToken::new(),
@@ -285,6 +290,10 @@ impl App {
                 self.process_action(&action);
                 self.view.render_dirty = true;
             }
+
+            // Held brightness keys go out here, at most one write per zone
+            // per send window, however fast the terminal repeats them.
+            self.flush_zone_brightness();
 
             // A scene update or a zone cycle can move the preview. A frame
             // held back from this drain then belongs to the old target.
@@ -459,6 +468,8 @@ impl App {
             KeyCode::Char('C' | 'c') => return Some(Action::ToggleScenePicker),
             KeyCode::Char('[') => return Some(Action::CycleZoneFocus { forward: false }),
             KeyCode::Char(']') => return Some(Action::CycleZoneFocus { forward: true }),
+            KeyCode::Char('{') => return Some(Action::StepZoneBrightness { up: false }),
+            KeyCode::Char('}') => return Some(Action::StepZoneBrightness { up: true }),
             KeyCode::Char(c) if c.is_ascii_alphabetic() => {
                 if let Some(screen) = ScreenId::from_key(c)
                     && self.screens.contains_key(&screen)
@@ -675,6 +686,7 @@ impl App {
                 self.motion.spectrum_channel().clear();
                 self.motion.canvas_color_channel().clear();
                 self.preview.clear();
+                self.zone_brightness.clear();
                 if was_connected {
                     self.notify(
                         format!("Connection lost: {reason}"),
@@ -750,12 +762,17 @@ impl App {
                 }
             }
             Action::ActiveSceneUpdated(scene) => {
-                if self.state.set_active_scene(scene.clone()) {
+                // A refetch can race a held brightness key; the values this
+                // client is still writing win until the daemon confirms them.
+                let scene = self.zone_brightness.overlay(scene);
+                if self.state.set_active_scene(Arc::clone(&scene)) {
                     let _ = self.action_tx.send(Action::ZoneFocusChanged(None));
                 }
                 if let Some(picker) = self.scene_picker.as_mut() {
                     picker.sync(&self.state);
                 }
+                self.forward_to_screens(&Action::ActiveSceneUpdated(scene), true);
+                return;
             }
             Action::CanvasFrameReceived(frame) => {
                 self.latest_canvas_frame = Some(frame.clone());
@@ -826,6 +843,7 @@ impl App {
             | Action::ActivateScene(_)
             | Action::DeactivateScene
             | Action::SetZoneEnabled { .. }
+            | Action::StepZoneBrightness { .. }
                 if !self.is_connected() =>
             {
                 self.notify_not_connected();
@@ -1016,6 +1034,11 @@ impl App {
                     return;
                 };
                 let revision = scene.revision;
+                let zone_name = scene
+                    .zones
+                    .iter()
+                    .find(|zone| zone.id.to_string() == *zone_id)
+                    .map_or_else(|| "Zone".to_owned(), |zone| zone.name.clone());
                 let enabled = *enabled;
                 self.spawn_actions({
                     let client = self.client.clone();
@@ -1033,11 +1056,10 @@ impl App {
                         }
                         match result {
                             Ok(()) => actions.push(Action::Notify(Notification {
-                                message: if enabled {
-                                    "Zone enabled".to_string()
-                                } else {
-                                    "Zone paused".to_string()
-                                },
+                                message: format!(
+                                    "{zone_name} {}",
+                                    if enabled { "on" } else { "off" }
+                                ),
                                 level: NotificationLevel::Info,
                             })),
                             Err(error) => actions.push(Action::Notify(Notification {
@@ -1048,6 +1070,10 @@ impl App {
                         Ok(actions)
                     }
                 });
+            }
+            Action::StepZoneBrightness { up } => self.step_zone_brightness(*up),
+            Action::ZoneBrightnessSettled { zone_id, result } => {
+                self.settle_zone_brightness(zone_id, result.as_ref());
             }
             Action::LoadDeviceControls(device_id) => {
                 self.spawn_command({
@@ -1220,7 +1246,12 @@ impl App {
                 | Action::SimulatorFrameCleared(_)
                 | Action::SpectrumUpdated(_)
         );
+        self.forward_to_screens(action, broadcast);
+    }
 
+    /// Hand an action to every screen (`broadcast`) or to the active one,
+    /// queueing whatever follow-up actions they answer with.
+    fn forward_to_screens(&mut self, action: &Action, broadcast: bool) {
         if broadcast {
             for screen in self.screens.values_mut() {
                 if let Ok(Some(follow_up)) = screen.update(action) {
@@ -1231,6 +1262,97 @@ impl App {
             && let Ok(Some(follow_up)) = screen.update(action)
         {
             let _ = self.action_tx.send(follow_up);
+        }
+    }
+
+    /// Move the target zone's brightness one notch, on screen at once and
+    /// on the wire through the coalescing queue.
+    fn step_zone_brightness(&mut self, up: bool) {
+        let Some(zone) = self.state.zone_brightness_target() else {
+            // Screens keep their own brightness; say so rather than
+            // swallow the key. A rig with one LED zone has no zone dimmer.
+            let screen_target = self.state.active_scene.as_deref().is_some_and(|scene| {
+                scene_has_multiple_led_zones(scene)
+                    && self
+                        .state
+                        .target_zone()
+                        .is_some_and(|zone| !is_led_zone(zone))
+            });
+            if screen_target {
+                self.notify(
+                    "Screens keep their own brightness; [/] picks a zone",
+                    NotificationLevel::Info,
+                );
+            }
+            return;
+        };
+        let zone_id = zone.id.to_string();
+        let next = step_zone_brightness(zone.brightness, up);
+        if (next - zone.brightness).abs() < f32::EPSILON {
+            return;
+        }
+        self.zone_brightness.request(&zone_id, next);
+        if let Some(scene) = self.state.active_scene.as_mut() {
+            let scene = Arc::make_mut(scene);
+            if let Some(zone) = scene
+                .zones
+                .iter_mut()
+                .find(|zone| zone.id.to_string() == zone_id)
+            {
+                zone.brightness = next;
+            }
+        }
+        if let Some(scene) = self.state.active_scene.clone() {
+            self.forward_to_screens(&Action::ActiveSceneUpdated(scene), true);
+        }
+    }
+
+    /// Send every zone brightness write that is due.
+    fn flush_zone_brightness(&mut self) {
+        let due = self
+            .zone_brightness
+            .take_due(Instant::now(), ZONE_BRIGHTNESS_SEND_WINDOW);
+        for (zone_id, brightness) in due {
+            let client = self.client.clone();
+            let tx = self.action_tx.clone();
+            tokio::spawn(async move {
+                let result = client
+                    .set_zone_brightness(&zone_id, brightness)
+                    .await
+                    .map_err(|error| error.to_string());
+                let _ = tx.send(Action::ZoneBrightnessSettled { zone_id, result });
+            });
+        }
+    }
+
+    /// A zone brightness write came back. Success keeps the fence fresh
+    /// for the next guarded write; failure says so and resyncs the scene.
+    fn settle_zone_brightness(
+        &mut self,
+        zone_id: &str,
+        result: Result<&Option<SceneFence>, &String>,
+    ) {
+        match result {
+            Ok(fence) => {
+                self.zone_brightness.settle(zone_id, true);
+                if let Some(fence) = fence {
+                    self.state.adopt_own_commit(fence);
+                }
+            }
+            Err(error) => {
+                self.zone_brightness.settle(zone_id, false);
+                let _ = self.action_tx.send(Action::Notify(Notification {
+                    message: format!("Zone brightness failed: {error}"),
+                    level: NotificationLevel::Error,
+                }));
+                self.spawn_actions({
+                    let client = self.client.clone();
+                    async move {
+                        let scene = client.get_active_scene().await?;
+                        Ok(vec![Action::ActiveSceneUpdated(Arc::new(scene))])
+                    }
+                });
+            }
         }
     }
 
@@ -1543,39 +1665,7 @@ impl App {
         use ratatui::text::{Line, Span};
         use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 
-        let mut bindings: Vec<(String, String)> = vec![
-            ("q".to_string(), "Quit".to_string()),
-            ("?".to_string(), "Toggle help".to_string()),
-            ("T".to_string(), "Theme picker".to_string()),
-            ("M".to_string(), "Motion sensitivity".to_string()),
-            ("Tab".to_string(), "Switch pane / control".to_string()),
-            ("Z".to_string(), "Fullscreen preview".to_string()),
-            ("C".to_string(), "Scene picker".to_string()),
-            ("[/]".to_string(), "Cycle zone (view + edit)".to_string()),
-            ("Esc".to_string(), "Go back".to_string()),
-        ];
-        if self.state.show_donate {
-            bindings.push(("$".to_string(), "Sponsor project".to_string()));
-        }
-        bindings.extend(self.available_screens().iter().copied().map(|screen| {
-            (
-                screen.key_hint().to_ascii_lowercase().to_string(),
-                screen.to_string(),
-            )
-        }));
-        bindings.extend([
-            (String::new(), String::new()),
-            (
-                "\u{2191}/\u{2193}".to_string(),
-                "Navigate up/down".to_string(),
-            ),
-            ("\u{2190}/\u{2192}".to_string(), "Adjust value".to_string()),
-            ("Enter".to_string(), "Apply / confirm".to_string()),
-            ("f".to_string(), "Toggle favorite".to_string()),
-            ("r".to_string(), "Reset controls".to_string()),
-            ("/".to_string(), "Search".to_string()),
-            ("g/G".to_string(), "Jump to top/bottom".to_string()),
-        ]);
+        let bindings = help_bindings(self.state.show_donate, self.available_screens());
 
         let width = 40u16.min(area.width.saturating_sub(4));
         let height = (bindings.len() as u16 + 2).min(area.height.saturating_sub(4));
@@ -1730,6 +1820,50 @@ impl App {
         let info = Paragraph::new(info_line).style(Style::default().bg(Color::Rgb(20, 20, 30)));
         frame.render_widget(info, info_area);
     }
+}
+
+/// Every line of the keybinding help overlay as `(keys, what they do)`;
+/// an empty pair is a blank spacer line. The zone keys say they act on
+/// the target zone: the whole rig's brightness and pause live in the
+/// tray, the web UI, and `hypercolor brightness`.
+#[must_use]
+pub fn help_bindings(show_donate: bool, screens: &[ScreenId]) -> Vec<(String, String)> {
+    let mut bindings: Vec<(String, String)> = vec![
+        ("q".to_string(), "Quit".to_string()),
+        ("?".to_string(), "Toggle help".to_string()),
+        ("T".to_string(), "Theme picker".to_string()),
+        ("M".to_string(), "Motion sensitivity".to_string()),
+        ("Tab".to_string(), "Switch pane / control".to_string()),
+        ("Z".to_string(), "Fullscreen preview".to_string()),
+        ("C".to_string(), "Scene picker".to_string()),
+        ("[/]".to_string(), "Cycle zone (view + edit)".to_string()),
+        ("{/}".to_string(), "Zone brightness -/+".to_string()),
+        ("Esc".to_string(), "Go back".to_string()),
+    ];
+    if show_donate {
+        bindings.push(("$".to_string(), "Sponsor project".to_string()));
+    }
+    bindings.extend(screens.iter().copied().map(|screen| {
+        (
+            screen.key_hint().to_ascii_lowercase().to_string(),
+            screen.to_string(),
+        )
+    }));
+    bindings.extend([
+        (String::new(), String::new()),
+        (
+            "\u{2191}/\u{2193}".to_string(),
+            "Navigate up/down".to_string(),
+        ),
+        ("\u{2190}/\u{2192}".to_string(), "Adjust value".to_string()),
+        ("Enter".to_string(), "Apply / confirm".to_string()),
+        ("x".to_string(), "Zone on/off (dashboard)".to_string()),
+        ("f".to_string(), "Toggle favorite".to_string()),
+        ("r".to_string(), "Reset controls".to_string()),
+        ("/".to_string(), "Search".to_string()),
+        ("g/G".to_string(), "Jump to top/bottom".to_string()),
+    ]);
+    bindings
 }
 
 async fn refresh_favorites(client: DaemonClient) -> anyhow::Result<Vec<Action>> {

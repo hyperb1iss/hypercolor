@@ -14,6 +14,7 @@ use hypercolor_types::api::envelope::ApiErrorBody;
 use hypercolor_types::api::library::{AddFavoriteRequest, FavoriteListResponse};
 use hypercolor_types::api::scene::{
     ApplyEffectRequest, PatchControlsRequest, PatchZoneRequest, ReplaceLayerRequest, SceneDocument,
+    SceneFence,
 };
 use hypercolor_types::api::scenes::{
     ActivateSceneRequest, SceneListResponse as ApiSceneListResponse,
@@ -322,6 +323,42 @@ impl DaemonClient {
             .await
             .with_context(|| format!("Failed to update zone {zone_id}"))?;
         ensure_success(response, &format!("Zone update failed for {zone_id}")).await
+    }
+
+    /// Set one zone's brightness, `0.0..=1.0`, and return the scene fence
+    /// the write committed, read from the response's `ETag`.
+    ///
+    /// Sent without `If-Match`. The value is absolute, so the last writer
+    /// wins, and a fence would refuse every repeat of a held key after the
+    /// first: each write moves the revision before the scene refetch that
+    /// would carry it lands.
+    pub async fn set_zone_brightness(
+        &self,
+        zone_id: &str,
+        brightness: f32,
+    ) -> Result<Option<SceneFence>> {
+        let url = format!(
+            "{}/api/v1/scene/zones/{}",
+            self.base_url,
+            path_segment(zone_id)
+        );
+        let body = PatchZoneRequest {
+            brightness: Some(brightness.clamp(0.0, 1.0)),
+            ..PatchZoneRequest::default()
+        };
+        let response = self
+            .auth_request(self.http.patch(&url))
+            .json(&body)
+            .send()
+            .await
+            .with_context(|| format!("Failed to set brightness for zone {zone_id}"))?;
+        let fence = response
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| SceneFence::parse(value).ok());
+        ensure_success(response, &format!("Zone brightness failed for {zone_id}")).await?;
+        Ok(fence)
     }
 
     /// Patch effect controls through the real layer identity read from `/scene`.

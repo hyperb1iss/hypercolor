@@ -935,6 +935,60 @@ async fn zone_mutations_use_live_scene_routes() {
 }
 
 #[tokio::test]
+async fn zone_brightness_is_unfenced_and_reports_its_commit() {
+    let router = Router::new().route(
+        "/api/v1/scene/zones/{zone}",
+        patch(
+            |Path(zone): Path<String>, headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(zone, ZONE_B);
+                // A held key sends a run of writes; a fence would refuse
+                // every one after the first.
+                assert!(headers.get(header::IF_MATCH).is_none());
+                assert_eq!(body, json!({"brightness": 0.75}));
+                (
+                    [(header::ETAG, "\"0198c5b6-1111-7000-8000-0000000000ff:43\"")],
+                    canonical_json(json!({"data": {}})),
+                )
+            },
+        ),
+    );
+
+    let fence = client_for(spawn_server(router).await)
+        .set_zone_brightness(ZONE_B, 0.75)
+        .await
+        .expect("set zone brightness");
+
+    let fence = fence.expect("the daemon names the commit");
+    assert_eq!(
+        fence.run_epoch.as_deref(),
+        Some("0198c5b6-1111-7000-8000-0000000000ff")
+    );
+    assert_eq!(fence.revision, 43);
+}
+
+#[tokio::test]
+async fn zone_brightness_failure_carries_the_daemon_reason() {
+    let router = Router::new().route(
+        "/api/v1/scene/zones/{zone}",
+        patch(|| async {
+            (
+                StatusCode::NOT_FOUND,
+                canonical_json(json!({
+                    "error": {"code": "not_found", "message": "zone not found", "details": null}
+                })),
+            )
+        }),
+    );
+
+    let error = client_for(spawn_server(router).await)
+        .set_zone_brightness(ZONE_B, 0.5)
+        .await
+        .expect_err("a missing zone should fail");
+
+    assert!(error.to_string().contains("zone not found"), "{error}");
+}
+
+#[tokio::test]
 async fn activate_and_deactivate_scene_hit_expected_routes() {
     let router = Router::new()
         .route(
