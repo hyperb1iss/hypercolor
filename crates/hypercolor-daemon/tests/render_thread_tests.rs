@@ -4676,6 +4676,133 @@ fn every_channel(left: &[[u8; 3]], right: &[[u8; 3]], check: impl Fn(u8, u8) -> 
             .all(|(left, right)| left.iter().zip(right).all(|(l, r)| check(*l, *r)))
 }
 
+/// A transition into a scene whose zone is dimmer fades the zone's
+/// brightness with the colors instead of snapping on the first frame, and
+/// an output only the old scene holds fades out from its own brightness
+/// instead of flashing to full. Sampled on the first transition frame,
+/// halfway through, and once it has settled.
+async fn assert_zone_brightness_crossfades_with_the_scene(mode: RenderAccelerationMode) {
+    const FADE: Duration = Duration::from_millis(4_000);
+    let (backend, devices, backend_manager) = mock_strips(&["room", "old", "new"]).await;
+    let (room, old, new) = (devices[0], devices[1], devices[2]);
+    let mut state = make_render_state(
+        idle_effect(),
+        SpatialEngine::new(test_layout(Vec::new())),
+        backend_manager,
+    );
+    state.render_acceleration_mode = mode;
+    let mut frame_rx = state.event_bus.frame_receiver();
+    let solid_id = {
+        let registry = state.effect_registry.read().await;
+        builtin_effect_id(&registry, "solid_color")
+    };
+    let lit_zone = |name: &str, output: &str, brightness: f32| {
+        let mut zone = custom_zone(
+            name,
+            solid_id,
+            solid_color_controls(200, 120, 60),
+            test_layout(vec![strip_zone(output, &format!("mock:{name}"), 4)]),
+        );
+        zone.brightness = brightness;
+        zone
+    };
+    let mut bright = make_scene("Bright");
+    bright.transition.duration_ms = 0;
+    bright.unassigned_behavior = UnassignedBehavior::Off;
+    bright.zones = vec![
+        lit_zone("room", "zone_room", 1.0),
+        lit_zone("old", "zone_old", 0.4),
+    ];
+    let mut dim = make_scene("Dim");
+    dim.transition.duration_ms = 4_000;
+    dim.unassigned_behavior = UnassignedBehavior::Off;
+    dim.zones = vec![
+        lit_zone("room", "zone_room", 0.2),
+        lit_zone("new", "zone_new", 0.6),
+    ];
+    install_render_scenes(&state, vec![bright.clone(), dim.clone()], bright.id).await;
+    {
+        let mut rl = state.render_loop.write().await;
+        rl.start();
+    }
+    let mut rt = RenderThread::spawn(state.clone());
+
+    let lit = |colors: &[[u8; 3]]| colors.len() == 4 && colors.iter().all(|led| *led != [0, 0, 0]);
+    let room_full = wait_for_device_colors(&backend, room, "the room to light", lit).await;
+    let old_steady = wait_for_device_colors(&backend, old, "the old zone to light", lit).await;
+
+    activate_render_scene(&state, dim.id).await;
+    let started = tokio::time::Instant::now();
+    wait_for_frame_where(&mut frame_rx, |frame| {
+        frame.zones.iter().any(|zone| zone.zone_id == "zone_new")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let room_first = backend.last_colors(&room).unwrap_or_default();
+    let old_first = backend.last_colors(&old).unwrap_or_default();
+
+    tokio::time::sleep_until(started + FADE / 2).await;
+    let room_middle = backend.last_colors(&room).unwrap_or_default();
+    let new_middle = backend.last_colors(&new).unwrap_or_default();
+
+    tokio::time::sleep_until(started + FADE + Duration::from_millis(750)).await;
+    let room_last = backend.last_colors(&room).unwrap_or_default();
+    let old_last = backend.last_colors(&old).unwrap_or_default();
+    let new_last = backend.last_colors(&new).unwrap_or_default();
+
+    {
+        let mut rl = state.render_loop.write().await;
+        rl.stop();
+    }
+    rt.shutdown().await.expect("shutdown");
+
+    let trace = format!(
+        "{mode:?}: room full {room_full:?}, first {room_first:?}, middle {room_middle:?}, \
+         last {room_last:?}; old steady {old_steady:?}, first {old_first:?}, last \
+         {old_last:?}; new middle {new_middle:?}, last {new_last:?}"
+    );
+    assert!(
+        every_channel(&room_first, &room_full, |first, full| first + 6 >= full),
+        "the room snapped dim on the first transition frame: {trace}"
+    );
+    assert!(
+        every_channel(&old_first, &old_steady, |first, steady| first <= steady + 2),
+        "the old scene's output flashed brighter as it began to fade: {trace}"
+    );
+    assert!(
+        every_channel(&room_middle, &room_full, |middle, full| middle + 5 < full)
+            && every_channel(&room_middle, &room_last, |middle, last| middle > last + 5),
+        "halfway through, the room should sit between its two brightnesses: {trace}"
+    );
+    assert!(
+        every_channel(&room_last, &room_full, |last, full| last < full),
+        "the room should settle at the dim scene's brightness: {trace}"
+    );
+    // Where the old output ends differs by backend before zone brightness
+    // enters into it (the CPU path clears it, the GPU path leaves its last
+    // fade color), so only its ceiling is held here.
+    assert!(
+        every_channel(&old_last, &old_steady, |last, steady| last <= steady),
+        "the old scene's output never ends brighter than it was: {trace}"
+    );
+    assert!(
+        every_channel(&new_middle, &new_last, |middle, last| middle <= last)
+            && new_last.iter().all(|led| *led != [0, 0, 0]),
+        "the new scene's output should fade in to its own brightness: {trace}"
+    );
+}
+
+#[tokio::test]
+async fn cpu_zone_brightness_crossfades_with_the_scene() {
+    assert_zone_brightness_crossfades_with_the_scene(RenderAccelerationMode::Cpu).await;
+}
+
+#[cfg(feature = "wgpu")]
+#[tokio::test]
+async fn gpu_zone_brightness_crossfades_with_the_scene() {
+    assert_zone_brightness_crossfades_with_the_scene(RenderAccelerationMode::Gpu).await;
+}
+
 fn canvas_frame_is_dark(frame: &CanvasFrame) -> bool {
     frame.width > 0
         && frame

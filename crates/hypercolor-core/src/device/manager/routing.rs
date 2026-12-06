@@ -260,7 +260,7 @@ impl BackendManager {
                     attachment: zone.attachment.clone(),
                     physical_led_count: mapping.physical_led_count,
                     output_brightness,
-                    scene_zone_brightness: self.scene_zone_brightness.get(&zone.id),
+                    scene_zone_brightness: self.scene_zone_brightness.factor(&zone.id),
                 })
             } else {
                 PlannedZoneRoute::Unmapped {
@@ -483,11 +483,19 @@ pub(super) fn unassigned_output_zone(
     }
 }
 
+const UNASSIGNED_OUTPUT_ID_PREFIX: &str = "__unassigned:";
+
 fn unassigned_output_zone_id(layout_device_id: &str, zone_name: Option<&str>) -> String {
     zone_name.map_or_else(
-        || format!("__unassigned:{layout_device_id}"),
-        |zone_name| format!("__unassigned:{layout_device_id}:{zone_name}"),
+        || format!("{UNASSIGNED_OUTPUT_ID_PREFIX}{layout_device_id}"),
+        |zone_name| format!("{UNASSIGNED_OUTPUT_ID_PREFIX}{layout_device_id}:{zone_name}"),
     )
+}
+
+/// Whether `output_id` names a transient output built for a connected
+/// device no zone holds.
+pub(super) fn is_unassigned_output_id(output_id: &str) -> bool {
+    output_id.starts_with(UNASSIGNED_OUTPUT_ID_PREFIX)
 }
 
 pub(super) fn should_use_ordered_routing(zone: &Output) -> bool {

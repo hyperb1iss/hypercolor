@@ -8,7 +8,6 @@ use hypercolor_core::asset::AssetLibrary;
 #[cfg(feature = "wgpu")]
 use hypercolor_core::bus::DisplayZoneOutputRoute;
 use hypercolor_core::bus::HypercolorBus;
-use hypercolor_core::device::SceneZoneBrightness;
 use hypercolor_core::effect::{EffectRegistry, InputSourceAvailability};
 use hypercolor_core::engine::FpsTier;
 use hypercolor_core::input::routing::{
@@ -64,9 +63,7 @@ use super::render_zones::{
     PreparedZoneReconcile, RenderSceneContext, ZoneFrameInputs, ZoneResult, ZoneRuntime,
 };
 use super::scene_dependency::SceneDependencyKey;
-use super::scene_snapshot::{
-    EffectDemand, FrameSceneSnapshot, SceneRuntimeSnapshot, SceneSnapshotCache,
-};
+use super::scene_snapshot::{EffectDemand, FrameSceneSnapshot, SceneSnapshotCache};
 use super::scene_state::RenderSceneState;
 use super::screen_canvas::ScreenZonesSnapshot;
 #[cfg(feature = "wgpu")]
@@ -79,6 +76,7 @@ use super::sparkleflinger::{
     PendingZoneSampling, SparkleFlinger, SparkleFlingerCanvasPreparation,
     SparkleFlingerSamplingPreparation,
 };
+use super::zone_brightness::SceneZoneBrightnessCache;
 use super::{RenderThreadState, micros_u32};
 use crate::interaction_routing::{
     InteractionRoutingControl, selected_host_statuses, selected_input_availability,
@@ -576,34 +574,6 @@ impl Default for OutputArtifactsState {
             unassigned_output_cache: UnassignedOutputCache::default(),
             scene_zone_brightness: SceneZoneBrightnessCache::default(),
         }
-    }
-}
-
-/// The brightness the active scene's zones apply to their outputs, rebuilt
-/// only when the resolved zones or their layout previews change, so a frame
-/// hands the router the same table it already compiled.
-#[derive(Default)]
-pub(crate) struct SceneZoneBrightnessCache {
-    key: Option<(u64, u64)>,
-    table: Arc<SceneZoneBrightness>,
-}
-
-impl SceneZoneBrightnessCache {
-    pub(crate) fn table(
-        &mut self,
-        scene_runtime: &SceneRuntimeSnapshot,
-    ) -> &Arc<SceneZoneBrightness> {
-        let key = (
-            scene_runtime.resolved_zones_revision,
-            scene_runtime.zone_layout_preview_generation,
-        );
-        if self.key != Some(key) {
-            self.table = Arc::new(SceneZoneBrightness::from_zones(
-                &scene_runtime.resolved_zones,
-            ));
-            self.key = Some(key);
-        }
-        &self.table
     }
 }
 

@@ -9,7 +9,7 @@ use hypercolor_core::device::{BackendManager, SceneZoneBrightness, SegmentRange}
 use hypercolor_driver_api::DeviceBackend;
 use hypercolor_types::device::DeviceId;
 use hypercolor_types::event::ZoneColors;
-use hypercolor_types::scene::{DisplayFaceTarget, Zone, ZoneId, ZoneRole};
+use hypercolor_types::scene::{DisplayFaceTarget, UnassignedBehavior, Zone, ZoneId, ZoneRole};
 use hypercolor_types::spatial::{
     EdgeBehavior, LedTopology, NormalizedPosition, Output, SamplingMode, SpatialLayout,
     StripDirection,
@@ -147,7 +147,10 @@ impl TwoDevices {
         manager.map_device("mock:a", "mock", self.a);
         manager.map_device("mock:b", "mock", self.b);
         if let Some(zones) = zones {
-            manager.set_scene_zone_brightness(&Arc::new(SceneZoneBrightness::from_zones(zones)));
+            manager.set_scene_zone_brightness(&Arc::new(SceneZoneBrightness::from_zones(
+                zones,
+                &UnassignedBehavior::Off,
+            )));
         }
 
         let frame = [colors("out_a", WARM, 4), colors("out_b", COOL, 4)];
@@ -218,7 +221,7 @@ async fn zone_brightness_multiplies_with_the_master_brightness() {
 async fn zones_at_full_brightness_route_byte_identical() {
     let rig = TwoDevices::new();
     let zones = TwoDevices::zones(1.0, 1.0);
-    assert!(SceneZoneBrightness::from_zones(&zones).is_empty());
+    assert!(SceneZoneBrightness::from_zones(&zones, &UnassignedBehavior::Off).is_full_brightness());
 
     for master in [1.0, 0.7] {
         assert_eq!(
@@ -283,8 +286,10 @@ async fn a_device_split_across_zones_dims_only_the_dimmed_zones_leds() {
                 Some(SegmentRange::new(2, 2)),
             );
             if let Some(zones) = zones {
-                manager
-                    .set_scene_zone_brightness(&Arc::new(SceneZoneBrightness::from_zones(&zones)));
+                manager.set_scene_zone_brightness(&Arc::new(SceneZoneBrightness::from_zones(
+                    &zones,
+                    &UnassignedBehavior::Off,
+                )));
             }
             write(&mut manager, &frame, &routing_layout, Path::Live(master));
             delivered(&backend, device).await
@@ -312,9 +317,11 @@ fn display_zones_never_enter_the_table() {
     display.role = ZoneRole::Display;
     display.display_target = Some(DisplayFaceTarget::new(DeviceId::new()));
 
-    let table = SceneZoneBrightness::from_zones(&[display]);
+    let display_id = display.id;
+    let table =
+        SceneZoneBrightness::from_zones(&[display], &UnassignedBehavior::Fallback(display_id));
 
-    assert!(table.is_empty());
+    assert!(table.is_full_brightness());
     assert!((table.get("lcd") - 1.0).abs() < f32::EPSILON);
 }
 
@@ -324,7 +331,12 @@ fn the_routing_plan_rebuilds_only_when_a_factor_changes() {
     manager.map_device("mock:a", "mock", DeviceId::new());
     manager.map_device("mock:b", "mock", DeviceId::new());
     let routing_layout = TwoDevices::layout();
-    let table = |a: f32| Arc::new(SceneZoneBrightness::from_zones(&TwoDevices::zones(a, 1.0)));
+    let table = |a: f32| {
+        Arc::new(SceneZoneBrightness::from_zones(
+            &TwoDevices::zones(a, 1.0),
+            &UnassignedBehavior::Off,
+        ))
+    };
 
     let full = manager.routed_output_signature(&routing_layout);
     let rebuilds = manager.routing_plan_rebuild_count();
@@ -346,4 +358,112 @@ fn the_routing_plan_rebuilds_only_when_a_factor_changes() {
     manager.set_scene_zone_brightness(&table(1.0));
     assert_ne!(manager.routed_output_signature(&routing_layout), dimmed);
     assert_eq!(manager.routing_plan_rebuild_count(), rebuilds + 2);
+}
+
+/// A device no zone holds, painted with the fallback zone's picture, takes
+/// that zone's brightness: it never outshines the zone it copies.
+#[tokio::test]
+async fn unassigned_outputs_take_the_fallback_zones_brightness() {
+    let zoned = DeviceId::new();
+    let unplaced = DeviceId::new();
+    let routing_layout = layout(vec![strip("out_a", "mock:a", 4)]);
+    let route = |table: Option<SceneZoneBrightness>, master: f32| {
+        let routing_layout = routing_layout.clone();
+        async move {
+            let backend = Arc::new(
+                MockDeviceBackend::new()
+                    .with_device(&mock_device(zoned, 4))
+                    .with_device(&mock_device(unplaced, 4)),
+            );
+            backend.connect(&zoned).await.expect("connect zoned");
+            backend.connect(&unplaced).await.expect("connect unplaced");
+            let mut manager = BackendManager::new();
+            manager.register_backend(backend.clone());
+            manager.map_device("mock:a", "mock", zoned);
+            manager.map_device_with_segment(
+                "mock:unplaced",
+                "mock",
+                unplaced,
+                Some(SegmentRange::new(0, 4)),
+            );
+            if let Some(table) = table {
+                manager.set_scene_zone_brightness(&Arc::new(table));
+            }
+            let unassigned = manager.unassigned_output_zones(&routing_layout);
+            assert_eq!(unassigned.len(), 1, "the unplaced device gets one output");
+            let mut full_layout = routing_layout.clone();
+            full_layout.zones.extend(unassigned.iter().cloned());
+            let frame = [colors("out_a", WARM, 4), colors(&unassigned[0].id, WARM, 4)];
+            write(&mut manager, &frame, &full_layout, Path::Live(master));
+            delivered(&backend, unplaced).await
+        }
+    };
+    let fallback = zone("A", 0.5, vec![strip("out_a", "mock:a", 4)]);
+    let fallback_id = fallback.id;
+    let zones = [fallback];
+
+    let painted = route(
+        Some(SceneZoneBrightness::from_zones(
+            &zones,
+            &UnassignedBehavior::Fallback(fallback_id),
+        )),
+        1.0,
+    )
+    .await;
+    let half = route(None, 0.5).await;
+    let off = route(
+        Some(SceneZoneBrightness::from_zones(
+            &zones,
+            &UnassignedBehavior::Off,
+        )),
+        1.0,
+    )
+    .await;
+    let full = route(None, 1.0).await;
+
+    assert_eq!(
+        painted, half,
+        "the fallback zone's 0.5 reaches the unplaced device"
+    );
+    assert_eq!(
+        off, full,
+        "without a fallback zone no zone brightness applies"
+    );
+}
+
+#[test]
+fn a_crossfade_moves_shared_outputs_and_holds_the_rest() {
+    let from_zone = zone(
+        "Old",
+        0.4,
+        vec![strip("shared", "mock:a", 1), strip("old", "mock:b", 1)],
+    );
+    let to_zone = zone(
+        "New",
+        0.2,
+        vec![strip("shared", "mock:a", 1), strip("new", "mock:c", 1)],
+    );
+    let to_id = to_zone.id;
+    let from = SceneZoneBrightness::from_zones(&[from_zone], &UnassignedBehavior::Off);
+    let to = SceneZoneBrightness::from_zones(&[to_zone], &UnassignedBehavior::Fallback(to_id));
+    let close = |actual: f32, expected: f32| (actual - expected).abs() < 1e-6;
+
+    assert!(SceneZoneBrightness::crossfade_differs(&from, &to));
+    for (progress, shared, unassigned) in [(0.0, 0.4, 1.0), (0.5, 0.3, 0.6), (1.0, 0.2, 0.2)] {
+        let fade = SceneZoneBrightness::crossfade(&from, &to, progress);
+        assert!(close(fade.get("shared"), shared), "shared at {progress}");
+        assert!(
+            close(fade.get("old"), 0.4),
+            "old-only keeps 0.4 at {progress}"
+        );
+        assert!(
+            close(fade.get("new"), 0.2),
+            "new-only takes 0.2 at {progress}"
+        );
+        assert!(
+            close(fade.unassigned(), unassigned),
+            "unassigned at {progress}"
+        );
+    }
+    assert!(!SceneZoneBrightness::crossfade_differs(&to, &to));
 }
