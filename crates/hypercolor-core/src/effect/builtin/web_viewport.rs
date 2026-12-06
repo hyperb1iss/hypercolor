@@ -147,8 +147,15 @@ impl WebViewportRenderer {
             && self.loaded_url.as_deref() != Some(self.url.as_str());
         if should_load {
             self.load_url_now()?;
+            // A frame of the old page can have landed since the URL changed.
+            self.preview_canvas = None;
         }
         Ok(())
+    }
+
+    /// Whether the page at the current URL has yet to show a frame, and can.
+    fn awaits_page(&self) -> bool {
+        !self.load_failed && (self.url_dirty_at.is_some() || self.preview_canvas.is_none())
     }
 
     fn maybe_reload(&mut self, time_secs: f64) -> anyhow::Result<()> {
@@ -284,6 +291,10 @@ impl EffectRenderer for WebViewportRenderer {
         }
 
         Ok(())
+    }
+
+    fn is_warming(&self) -> bool {
+        self.session.is_some() && self.awaits_page()
     }
 
     fn has_failed(&self) -> bool {
@@ -681,6 +692,29 @@ mod tests {
             "script did not match expected shape: {:?}",
             scripts[0]
         );
+    }
+
+    #[test]
+    fn a_page_is_awaited_until_it_shows_a_frame_or_fails() {
+        let frame = || Some(hypercolor_types::canvas::Canvas::new(1, 1));
+        let mut renderer = WebViewportRenderer::new();
+        assert!(renderer.awaits_page(), "nothing has landed yet");
+        renderer.preview_canvas = frame();
+        assert!(!renderer.awaits_page(), "the page shows");
+
+        apply_control(
+            &mut renderer,
+            "url",
+            ControlValue::Text("https://example.org".into()),
+        );
+        renderer.preview_canvas = frame();
+        assert!(renderer.awaits_page(), "a late frame of the old page");
+        renderer.url_dirty_at = None;
+        assert!(!renderer.awaits_page(), "the new page shows");
+
+        renderer.preview_canvas = None;
+        renderer.load_failed = true;
+        assert!(!renderer.awaits_page(), "the page cannot load");
     }
 
     #[test]

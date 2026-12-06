@@ -7,8 +7,8 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use hypercolor_core::asset::{AssetLibrary, AssetUploadOptions};
-use hypercolor_core::effect::FrameInput;
 use hypercolor_core::effect::builtin::create_builtin_renderer;
+use hypercolor_core::effect::{EffectRenderer, FrameInput};
 use hypercolor_core::input::InteractionData;
 use hypercolor_types::audio::AudioData;
 use hypercolor_types::canvas::{BYTES_PER_PIXEL, Canvas};
@@ -49,7 +49,10 @@ fn render_media_player_with_controls(
     for (name, value) in controls {
         renderer.as_mut().apply_test_control(name, value);
     }
+    render_frame(renderer.as_mut())
+}
 
+fn render_frame(renderer: &mut dyn EffectRenderer) -> Canvas {
     let audio = AudioData::silence();
     let interaction = InteractionData::default();
     let sensors = SystemSnapshot::empty();
@@ -101,6 +104,43 @@ fn media_player_renders_a_library_asset_resolved_by_id() {
         canvas_has_content(&canvas),
         "an asset resolved by id through the library should render visible media"
     );
+}
+
+/// A player that has yet to hear from a busy library draws black in place of
+/// its asset and says so. Once the library answers, with the asset or without
+/// one, what it draws is all it has.
+#[test]
+fn media_player_warms_until_the_library_answers() {
+    let tempdir = TempDir::new().expect("tempdir");
+    let mut library = AssetLibrary::open(tempdir.path().join("assets")).expect("open library");
+    let stored = library
+        .add_bytes(
+            &png_bytes([255, 0, 200, 255]),
+            AssetUploadOptions::new("clip.png"),
+        )
+        .expect("add asset")
+        .record
+        .id;
+    let library = Arc::new(RwLock::new(library));
+    for (asset, found) in [
+        (stored, true),
+        (hypercolor_types::asset::AssetId::new(), false),
+    ] {
+        let mut renderer = create_builtin_renderer("media_player").expect("media_player renderer");
+        renderer.bind_asset_library(Arc::clone(&library));
+        renderer
+            .as_mut()
+            .apply_test_control("asset", &ControlValue::Text(asset.to_string()));
+        let busy = library.try_write().expect("nothing else holds the library");
+        assert!(!canvas_has_content(&render_frame(renderer.as_mut())));
+        assert!(renderer.is_warming(), "found {found}: the library is busy");
+        drop(busy);
+        assert_eq!(canvas_has_content(&render_frame(renderer.as_mut())), found);
+        assert!(
+            !renderer.is_warming(),
+            "found {found}: the library answered"
+        );
+    }
 }
 
 #[test]
