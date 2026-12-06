@@ -97,7 +97,7 @@ pub async fn upload_asset(
     let state_for_upload = Arc::clone(&state);
     let upsert = match tokio::task::spawn_blocking(move || {
         let upload = StagedAssetUpload::prepare(parsed.spool, options, limits, &policy)?;
-        let upsert = upload.publish(&mut *state_for_upload.asset_library.blocking_write())?;
+        let upsert = upload.publish(&mut state_for_upload.asset_library.blocking_write())?;
         publish_asset_events(&state_for_upload, &upsert.events);
         Ok::<_, AssetLibraryError>(upsert)
     })
