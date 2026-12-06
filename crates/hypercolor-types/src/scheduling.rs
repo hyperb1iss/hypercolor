@@ -83,9 +83,11 @@ pub struct CpuSchedulingCorrection {
     /// Other threads that were moved out of an idle or batch class or had
     /// a positive nice value lowered.
     pub other_threads_corrected: usize,
-    /// Other threads whose correction the kernel refused, or that could
-    /// not be read.
+    /// Other threads whose correction the kernel refused, in class or in
+    /// nice value, or that could not be read.
     pub other_threads_refused: usize,
+    /// The refused threads that are still in an idle or batch class.
+    pub other_threads_background: usize,
     /// Why the other threads could not be listed, when they could not.
     pub other_threads_unlisted: Option<String>,
 }

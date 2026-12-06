@@ -76,6 +76,7 @@ struct Case {
     /// same class at the same nice value.
     other_threads: usize,
     others_refuse_class: bool,
+    others_refuse_nice: bool,
     unlisted: bool,
 }
 
@@ -90,6 +91,7 @@ impl Case {
             refuse_nice: false,
             other_threads: 0,
             others_refuse_class: false,
+            others_refuse_nice: false,
             unlisted: false,
         }
     }
@@ -101,6 +103,11 @@ impl Case {
 
     const fn others_refusing_class(mut self) -> Self {
         self.others_refuse_class = true;
+        self
+    }
+
+    const fn others_refusing_nice(mut self) -> Self {
+        self.others_refuse_nice = true;
         self
     }
 
@@ -138,6 +145,7 @@ impl Case {
         };
         let other = FakeThread {
             refuse_class: self.others_refuse_class,
+            refuse_nice: self.others_refuse_nice,
             ..thread.clone()
         };
         let others = vec![other; self.other_threads];
@@ -308,6 +316,27 @@ fn a_refused_other_thread_warns_even_when_the_calling_thread_moved() {
              kernel refused to move it{REMEDY}"
         ))
     );
+}
+
+#[test]
+fn an_other_thread_that_only_keeps_its_nice_is_counted_without_a_warning() {
+    for class in [CpuSchedulingClass::Normal, CpuSchedulingClass::Idle] {
+        let (_, report, current) = Case::new(class, 5)
+            .nice_limit(Some(20))
+            .other_threads(1)
+            .others_refusing_nice()
+            .run();
+
+        assert_eq!(current.class, CpuSchedulingClass::Normal);
+        assert!(
+            report
+                .summary
+                .ends_with("; other threads: 0 corrected, 1 refused"),
+            "{}",
+            report.summary
+        );
+        assert_eq!(report.warning, None, "{class}");
+    }
 }
 
 #[test]

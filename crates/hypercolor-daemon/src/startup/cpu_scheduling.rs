@@ -54,6 +54,7 @@ pub(crate) fn report(correction: &CpuSchedulingCorrection) -> CpuSchedulingRepor
         nice_refusal,
         other_threads_corrected,
         other_threads_refused,
+        other_threads_background,
         other_threads_unlisted,
     } = correction;
     let with_nice = started.nice > 0;
@@ -91,14 +92,14 @@ pub(crate) fn report(correction: &CpuSchedulingCorrection) -> CpuSchedulingRepor
             "Daemon is running in the {} CPU scheduling class{refusal}",
             current.class
         ))
-    } else if *other_threads_refused > 0 {
-        let (threads, them) = if *other_threads_refused == 1 {
+    } else if *other_threads_background > 0 {
+        let (threads, them) = if *other_threads_background == 1 {
             ("thread stays", "it")
         } else {
             ("threads stay", "them")
         };
         Some(format!(
-            "{other_threads_refused} daemon {threads} in an idle or batch CPU scheduling \
+            "{other_threads_background} daemon {threads} in an idle or batch CPU scheduling \
              class because the kernel refused to move {them}"
         ))
     } else {
