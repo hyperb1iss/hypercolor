@@ -1493,7 +1493,12 @@ async fn an_interrupting_fade_holds_what_the_leds_show() {
 #[tokio::test]
 async fn an_edit_of_the_incoming_scene_never_turns_its_fade_back() {
     for edited_zones in [1, 3] {
-        let Some(mut rig) = FadeRig::start(RenderAccelerationMode::Gpu, (3, 3), |_| {}).await
+        let Some(mut rig) = FadeRig::start(RenderAccelerationMode::Gpu, (3, 3), |incoming| {
+            // Long enough that the edit loads inside it on a slow runner: a
+            // settled scene shows a loading page's placeholder.
+            incoming.transition.duration_ms = 4000;
+        })
+        .await
         else {
             return;
         };
