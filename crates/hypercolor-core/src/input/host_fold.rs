@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use hypercolor_types::event::{InputButtonState, InputEvent, PointerScrollUnit, TimedInputEvent};
 use hypercolor_types::host_input::{
     HostInputBatch, HostInputCapabilities, HostInputDevice, HostInputEvent, HostKeyIdentity,
-    HostKeySignal, HostPointerMotion, HostPointerSnapshot, HostRepeatEvidence,
+    HostKeySignal, HostPointerMotion, HostPointerSnapshot, HostRepeatEvidence, HostUsbId,
 };
 
 use super::{InteractionBatch, InteractionData, MotionAggregate, PointerMode};
@@ -26,6 +26,41 @@ pub struct HostInputFoldDiagnostics {
     pub impossible_button_edges: u64,
     pub coordinate_space_resets: u64,
     pub device_catalog_generation: u64,
+}
+
+/// One key going down on the host, as the fold announced it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostKeyPress<'a> {
+    /// Capture source the key belongs to, as stamped on its key event.
+    pub source_id: &'a str,
+    /// The USB device the key is on, when the backend identified one.
+    pub usb_id: Option<HostUsbId>,
+    /// Canonical key name.
+    pub key: &'a str,
+    /// Backend-native identity of the key.
+    pub physical_code: &'a str,
+    /// Capture time on the daemon's monotonic clock.
+    pub at_ms: u64,
+}
+
+/// Follows the keys the fold holds down, edge by edge.
+///
+/// Every press the fold announces as a key event is reported once, and so
+/// is the release that ends it, whether the key lifted or the fold gave the
+/// hold up after a gap or a lost device. Automatic repeat is not reported,
+/// so a key already down when capture began has a release and no press.
+/// Calls arrive on the capture thread with the fold locked, so an observer
+/// must return quickly and must not call back into the fold.
+pub trait HostKeyObserver: Send + Sync {
+    /// A key went down.
+    fn key_pressed(&self, press: HostKeyPress<'_>);
+
+    /// A key reported by [`Self::key_pressed`] is no longer held.
+    fn key_released(&self, source_id: &str, key: &str, at_ms: u64);
+
+    /// Nothing is held any more: a capture session began or ended, or this
+    /// observer was replaced. Arrives whether or not a key was held.
+    fn session_ended(&self);
 }
 
 /// One frame-ready snapshot and its ordered discrete events.
@@ -98,6 +133,20 @@ impl HostInputFold {
             shared: Arc::clone(&self.shared),
             source_id,
             epoch,
+        }
+    }
+
+    /// Report held-key edges to `observer` from now on.
+    ///
+    /// Holds reported to the observer being replaced end first, so it is
+    /// never left holding a key it will not see released.
+    pub fn set_key_observer(&mut self, observer: Option<Arc<dyn HostKeyObserver>>) {
+        let mut state = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(previous) = std::mem::replace(&mut state.key_observer, observer) {
+            previous.session_ended();
         }
     }
 
@@ -191,6 +240,14 @@ impl HostInputFold {
     }
 }
 
+impl Drop for HostInputFold {
+    fn drop(&mut self) {
+        // A fold dropped mid-session still tells its observer nothing is
+        // held.
+        self.end_session();
+    }
+}
+
 impl Default for HostInputFold {
     fn default() -> Self {
         Self::new(InteractionBatch::MAX_EVENTS)
@@ -249,6 +306,7 @@ struct HostInputFoldState {
     coordinate_space_generations: BTreeMap<Arc<str>, u64>,
     absolute_baselines: BTreeMap<Arc<str>, (f32, f32, u64)>,
     diagnostics: HostInputFoldDiagnostics,
+    key_observer: Option<Arc<dyn HostKeyObserver>>,
 }
 
 impl HostInputFoldState {
@@ -271,6 +329,7 @@ impl HostInputFoldState {
             coordinate_space_generations: BTreeMap::new(),
             absolute_baselines: BTreeMap::new(),
             diagnostics: HostInputFoldDiagnostics::default(),
+            key_observer: None,
         }
     }
 
@@ -287,6 +346,9 @@ impl HostInputFoldState {
         self.coordinate_space_generations.clear();
         self.absolute_baselines.clear();
         self.diagnostics = HostInputFoldDiagnostics::default();
+        if let Some(observer) = &self.key_observer {
+            observer.session_ended();
+        }
     }
 
     fn fold_batch(&mut self, source_id: &Arc<str>, batch: HostInputBatch<'_>) {
@@ -316,7 +378,8 @@ impl HostInputFoldState {
                 signal,
             } => {
                 let source_id = event_source_id(device.as_ref(), fallback_source);
-                self.fold_key(source_id, identity, signal, at_ms);
+                let usb_id = device.as_ref().and_then(|device| device.usb_id);
+                self.fold_key(source_id, usb_id, identity, signal, at_ms);
             }
             HostInputEvent::Button {
                 device,
@@ -398,6 +461,7 @@ impl HostInputFoldState {
     fn fold_key(
         &mut self,
         source_id: &Arc<str>,
+        usb_id: Option<HostUsbId>,
         identity: &HostKeyIdentity,
         signal: &HostKeySignal,
         at_ms: u64,
@@ -467,6 +531,21 @@ impl HostInputFoldState {
             InputButtonState::Released
         };
 
+        if let Some(observer) = &self.key_observer {
+            match state {
+                InputButtonState::Pressed => observer.key_pressed(HostKeyPress {
+                    source_id,
+                    usb_id,
+                    key: &identity.key,
+                    physical_code: &identity.physical_code,
+                    at_ms,
+                }),
+                InputButtonState::Released => {
+                    observer.key_released(source_id, &identity.key, at_ms);
+                }
+                InputButtonState::Repeated => {}
+            }
+        }
         self.push_event(TimedInputEvent {
             event: InputEvent::Key {
                 source_id: source_id.to_string(),
@@ -630,6 +709,9 @@ impl HostInputFoldState {
     fn synthesize_releases(&mut self, source_id: &Arc<str>, at_ms: u64) {
         if let Some(keys) = self.pressed_keys.remove(source_id) {
             for key in keys {
+                if let Some(observer) = &self.key_observer {
+                    observer.key_released(source_id, &key, at_ms);
+                }
                 self.push_event(TimedInputEvent {
                     event: InputEvent::Key {
                         source_id: source_id.to_string(),
