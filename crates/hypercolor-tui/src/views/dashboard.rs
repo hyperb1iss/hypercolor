@@ -16,7 +16,8 @@ use crate::action::Action;
 use crate::component::Component;
 use crate::state::{
     CanvasPreviewState, ConnectionStatus, DaemonState, DeviceSummary, EffectSummary, SceneDocument,
-    ZoneResource, preview_zone, primary_zone, scene_is_multi_zone, scene_zone, zone_effect_id,
+    ZoneResource, brightness_percent, is_led_zone, preview_zone, primary_zone,
+    scene_has_multiple_led_zones, scene_is_multi_zone, scene_zone, zone_effect_id,
 };
 use crate::widgets::{ParamSlider, Split, SplitDirection};
 
@@ -119,6 +120,14 @@ impl DashboardView {
             .is_some_and(scene_is_multi_zone)
     }
 
+    /// Whether the active scene has two or more LED zones, the point at
+    /// which each zone shows and takes its own brightness.
+    fn multi_led_zone(&self) -> bool {
+        self.active_scene
+            .as_deref()
+            .is_some_and(scene_has_multiple_led_zones)
+    }
+
     /// The effect the focused zone runs, falling back to the primary
     /// zone — which is exactly what the deleted singleton described.
     fn active_effect(&self) -> Option<&EffectSummary> {
@@ -202,7 +211,7 @@ impl DashboardView {
         y = Self::render_separator(frame, x, y, max_y, content_w);
 
         // ── Daemon gauges ────────────────────────────
-        self.render_daemon_gauges(frame, x, y, max_y, content_w);
+        self.render_daemon_gauges(frame, x, y, max_y, content_w, "Bright");
     }
 
     /// Effect name with play indicator.
@@ -372,10 +381,15 @@ impl DashboardView {
 
     /// Multi-zone "Now Playing": targeted effect header, one row per zone,
     /// then the daemon gauges.
+    ///
+    /// With two or more LED zones each LED row carries the zone's own
+    /// brightness beside its power dot, in a fixed-width column so names
+    /// stay aligned, and the gauge below names itself the whole rig's.
     fn render_multi_zone_panel(&self, frame: &mut Frame, x: u16, y: u16, max_y: u16, w: u16) {
         let Some(scene) = self.active_scene.as_deref() else {
             return;
         };
+        let multi_led = self.multi_led_zone();
         let mut y = y;
 
         if let Some(effect) = self.active_effect() {
@@ -419,12 +433,17 @@ impl DashboardView {
             let mut spans = vec![
                 Span::styled(pointer, name_style),
                 Span::styled(dot, Style::default().fg(dot_color)),
+            ];
+            if multi_led {
+                spans.push(zone_brightness_span(zone));
+            }
+            spans.extend([
                 Span::styled(zone.name.clone(), name_style),
                 Span::styled(
                     format!(" \u{2014} {effect_label}"),
                     Style::default().fg(if zone.enabled { CORAL } else { DIM_GRAY }),
                 ),
-            ];
+            ]);
             if !zone.enabled {
                 spans.push(Span::styled(" [off]", Style::default().fg(ELECTRIC_YELLOW)));
             }
@@ -435,9 +454,14 @@ impl DashboardView {
         y = Self::render_separator(frame, x, y, max_y, w);
 
         if y < max_y {
+            let hint = if multi_led {
+                "[/] zone \u{00B7} {/} bright \u{00B7} x on/off"
+            } else {
+                "[/] cycle zone \u{00B7} x zone on/off"
+            };
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
-                    "[/] cycle zone \u{00B7} x pause zone",
+                    hint,
                     Style::default().fg(DIM_GRAY),
                 ))),
                 Rect::new(x, y, w, 1),
@@ -445,17 +469,28 @@ impl DashboardView {
             y += 1;
         }
 
-        self.render_daemon_gauges(frame, x, y, max_y, w);
+        // Beside per-zone brightness, the gauge says it is the whole rig's.
+        let gauge_label = if multi_led { "Rig" } else { "Bright" };
+        self.render_daemon_gauges(frame, x, y, max_y, w, gauge_label);
     }
 
-    /// Render brightness gauge and FPS indicator.
-    fn render_daemon_gauges(&self, frame: &mut Frame, x: u16, y: u16, max_y: u16, w: u16) {
+    /// Render the whole-rig brightness gauge, labelled `label`, and the FPS
+    /// indicator.
+    fn render_daemon_gauges(
+        &self,
+        frame: &mut Frame,
+        x: u16,
+        y: u16,
+        max_y: u16,
+        w: u16,
+        label: &str,
+    ) {
         let Some(ds) = &self.daemon_state else { return };
         let mut y = y;
 
         if y < max_y {
             let bright_norm = f32::from(ds.brightness) / 100.0;
-            let slider = ParamSlider::new("Bright", bright_norm).accent_color(ELECTRIC_PURPLE);
+            let slider = ParamSlider::new(label, bright_norm).accent_color(ELECTRIC_PURPLE);
             frame.render_widget(slider, Rect::new(x, y, w, 1));
             y += 1;
         }
@@ -781,7 +816,7 @@ impl Component for DashboardView {
             KeyCode::Enter => Ok(Some(Action::SwitchScreen(
                 crate::screen::ScreenId::DeviceManager,
             ))),
-            // Pause/resume the targeted zone (multi-zone scenes only)
+            // Turn the targeted zone on or off (multi-zone scenes only)
             KeyCode::Char('x') => {
                 if self.multi_zone()
                     && let Some(zone) = self.target_zone()
@@ -965,6 +1000,24 @@ impl DashboardView {
         let index = usize::from(row - first_row);
         (index < self.devices.len()).then_some(index)
     }
+}
+
+/// A zone's own brightness beside its power dot: a fixed four-column
+/// percent for an LED zone, blank for a screen's zone, which keeps the
+/// screen's own brightness.
+fn zone_brightness_span(zone: &ZoneResource) -> Span<'static> {
+    if !is_led_zone(zone) {
+        return Span::raw("     ");
+    }
+    let color = if zone.enabled {
+        ELECTRIC_PURPLE
+    } else {
+        DIM_GRAY
+    };
+    Span::styled(
+        format!("{:>3}% ", brightness_percent(zone.brightness)),
+        Style::default().fg(color),
+    )
 }
 
 /// Truncate a string to fit within `max_len` characters, appending `…` if needed.

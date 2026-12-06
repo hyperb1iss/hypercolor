@@ -50,6 +50,18 @@ pub fn target_for_action(action: &MenuAction) -> ActionTarget {
         MenuAction::SetBrightness(percent) => {
             ActionTarget::DaemonCommand(TrayCommand::SetBrightness(*percent))
         }
+        MenuAction::SetZoneEnabled { zone_id, enabled } => {
+            ActionTarget::DaemonCommand(TrayCommand::SetZoneEnabled {
+                zone_id: zone_id.clone(),
+                enabled: *enabled,
+            })
+        }
+        MenuAction::SetZoneBrightness { zone_id, percent } => {
+            ActionTarget::DaemonCommand(TrayCommand::SetZoneBrightness {
+                zone_id: zone_id.clone(),
+                percent: *percent,
+            })
+        }
     }
 }
 

@@ -16,6 +16,7 @@ pub mod theme;
 pub mod theme_picker;
 pub mod views;
 pub mod widgets;
+pub mod zone_brightness;
 
 /// Boot the TUI, taking over the terminal until the user quits.
 ///

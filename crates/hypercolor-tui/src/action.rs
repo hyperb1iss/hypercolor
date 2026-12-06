@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::screen::ScreenId;
 use crate::state::{
     CanvasFrame, ControlValue, DaemonState, DeviceSummary, EffectSummary, Notification,
-    PreviewSource, SceneDocument, SceneSummary, SimulatedDisplay, SpectrumSnapshot,
+    PreviewSource, SceneDocument, SceneFence, SceneSummary, SimulatedDisplay, SpectrumSnapshot,
 };
 use hypercolor_types::controls::{
     ApplyControlChangesResponse, ControlActionResult, ControlSurfaceDocument, ControlValueMap,
@@ -84,8 +84,16 @@ pub enum Action {
     CycleZoneFocus { forward: bool },
     /// Zone focus changed (broadcast so views can retarget). `None` = primary.
     ZoneFocusChanged(Option<String>),
-    /// Enable or disable a zone in the active scene.
+    /// Turn a zone of the active scene on or off.
     SetZoneEnabled { zone_id: String, enabled: bool },
+    /// Step the target zone's brightness one notch down or up.
+    StepZoneBrightness { up: bool },
+    /// A zone brightness write came back: the scene fence it committed,
+    /// when the daemon named one, or why it failed.
+    ZoneBrightnessSettled {
+        zone_id: String,
+        result: Result<Option<SceneFence>, String>,
+    },
 
     // ── Effect Browser ──────────────────────────────────────
     /// Apply an effect by ID.

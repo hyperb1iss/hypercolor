@@ -56,7 +56,8 @@ When the daemon is reachable the menu contains the following items, in order:
 | **Effects** | Submenu | One item per available effect; clicking applies it |
 | **Scenes** | Submenu | One item per saved scene; clicking activates it |
 | **Servers** | Submenu | Shown only when more than one daemon server is configured; see [Multi-server](#multi-server) |
-| **Brightness (`N%`)** | Submenu | Five presets: 0%, 25%, 50%, 75%, 100% |
+| **Brightness (`N%`)** | Submenu | Whole-rig brightness. Five presets: 0%, 25%, 50%, 75%, 100% |
+| **Zones** | Submenu | Shown only when the scene has two or more LED zones; see [Zones submenu](#zones-submenu) |
 | **Stop Effect** | Item | Shown only when an effect is active |
 | (separator) | — | — |
 | **Show Window** | Item | Raises and focuses the main window |
@@ -77,6 +78,14 @@ When the daemon is not reachable the header changes to `Hypercolor (Disconnected
 ## Brightness submenu
 
 The **Brightness** submenu exposes five presets: **0%, 25%, 50%, 75%, 100%**. The submenu label shows the current value, for example `Brightness (75%)`. The active preset has a filled-circle indicator (`●`). Choosing a preset sends a brightness command to the daemon immediately; the submenu label updates on the next state refresh.
+
+## Zones submenu
+
+When the live scene has two or more LED zones, a **Zones** submenu follows **Brightness**. Its first items are one check item per LED zone, named after the zone: checked means the zone is on, and clicking turns it off or back on. Screens' display zones are never listed.
+
+Below them, each zone has its own brightness submenu, for example `Theater Brightness (60%)`, with the same five presets and `●` marker as the whole-rig **Brightness** submenu. A zone's brightness dims only that zone, on top of the whole-rig brightness.
+
+The submenu follows the daemon: adding, removing, or renaming a zone, turning one on or off, or changing its brightness anywhere (the web UI, the TUI, Home Assistant) rebuilds it, and a scene with one LED zone shows no **Zones** submenu at all.
 
 ---
 
