@@ -1131,3 +1131,203 @@ fn a_new_custom_zone_shares_its_aligned_siblings_canvas() {
     );
     assert_eq!(led_canvases(&manager), vec![(640, 630); 3]);
 }
+
+// ── Zone names ───────────────────────────────────────────────────────────
+
+fn led_zone(name: &str, output: &str) -> hypercolor_types::scene::Zone {
+    hypercolor_types::scene::Zone {
+        id: ZoneId::new(),
+        name: name.to_owned(),
+        description: None,
+        layers: Vec::new(),
+        layout: sample_layout(output),
+        brightness: 1.0,
+        enabled: true,
+        color: None,
+        display_target: None,
+        role: ZoneRole::Custom,
+        controls_version: 0,
+        layers_version: 0,
+    }
+}
+
+fn rename(name: &str) -> ZoneMetaPatch {
+    ZoneMetaPatch {
+        name: Some(name.to_owned()),
+        ..ZoneMetaPatch::default()
+    }
+}
+
+fn zone_names(manager: &SceneManager) -> Vec<String> {
+    manager
+        .active_scene()
+        .expect("a scene should be active")
+        .zones
+        .iter()
+        .map(|zone| zone.name.clone())
+        .collect()
+}
+
+#[test]
+fn creating_an_led_zone_under_a_taken_name_is_refused() {
+    let (mut manager, [_, desk, _]) = three_zone_manager();
+    let before = zone_names(&manager);
+
+    for name in ["Desk", "desk", "  DESK  ", "\tDesk\n"] {
+        assert_eq!(
+            manager.create_zone(&SceneId::DEFAULT, name.to_owned(), None, (320, 200)),
+            Err(ZoneMutationError::DuplicateName {
+                name: name.trim().to_owned(),
+                holder: desk,
+            }),
+            "{name:?} is the desk zone's name"
+        );
+    }
+    assert_eq!(zone_names(&manager), before, "no zone was created");
+    manager
+        .create_zone(&SceneId::DEFAULT, "Desk lamp".to_owned(), None, (320, 200))
+        .expect("a different name is free");
+}
+
+#[test]
+fn renaming_an_led_zone_onto_a_taken_name_is_refused_whole() {
+    let (mut manager, [_, desk, shelf]) = three_zone_manager();
+
+    for name in ["Desk", " desk ", "DESK"] {
+        let refused = manager
+            .update_zone_meta(
+                &SceneId::DEFAULT,
+                shelf,
+                ZoneMetaPatch {
+                    name: Some(name.to_owned()),
+                    brightness: Some(0.25),
+                    index: Some(0),
+                    ..ZoneMetaPatch::default()
+                },
+            )
+            .expect_err("the desk zone holds that name");
+        assert_eq!(
+            refused,
+            ZoneMutationError::DuplicateName {
+                name: name.trim().to_owned(),
+                holder: desk,
+            }
+        );
+    }
+    let scene = manager.active_scene().expect("default scene");
+    let shelf_zone = scene
+        .zones
+        .iter()
+        .find(|zone| zone.id == shelf)
+        .expect("shelf zone");
+    assert_eq!(shelf_zone.name, "Shelf");
+    assert!(
+        (shelf_zone.brightness - 1.0).abs() < f32::EPSILON,
+        "a refused rename lands none of its patch"
+    );
+    assert_eq!(scene.zones.last().map(|zone| zone.id), Some(shelf));
+
+    let renamed = manager
+        .update_zone_meta(&SceneId::DEFAULT, shelf, rename("  SHELF "))
+        .expect("a zone may restyle its own name");
+    assert_eq!(renamed.name, "  SHELF ");
+}
+
+#[test]
+fn display_zones_neither_hold_nor_claim_led_zone_names() {
+    let mut manager = SceneManager::with_default();
+    let face = sample_effect("Face");
+    let first = store_display_zone(
+        &mut manager,
+        DeviceId::new(),
+        "Lian Li LCD",
+        &face,
+        HashMap::new(),
+        sample_layout("lcd-a"),
+    )
+    .expect("first screen");
+    let second = store_display_zone(
+        &mut manager,
+        DeviceId::new(),
+        "Lian Li LCD",
+        &face,
+        HashMap::new(),
+        sample_layout("lcd-b"),
+    )
+    .expect("a second screen of the same model");
+    assert_eq!(first.name, second.name);
+
+    let led = manager
+        .create_zone(
+            &SceneId::DEFAULT,
+            "Lian Li LCD Face".to_owned(),
+            None,
+            (320, 200),
+        )
+        .expect("a display zone's name does not hold an LED zone's");
+    manager
+        .update_zone_meta(&SceneId::DEFAULT, second.id, rename("lian li lcd face"))
+        .expect("a display zone may take any name");
+    assert_eq!(
+        manager.create_zone(
+            &SceneId::DEFAULT,
+            "LIAN LI LCD FACE".to_owned(),
+            None,
+            (320, 200),
+        ),
+        Err(ZoneMutationError::DuplicateName {
+            name: "LIAN LI LCD FACE".to_owned(),
+            holder: led,
+        }),
+        "the LED zone holds the name against other LED zones"
+    );
+}
+
+#[test]
+fn a_stored_scene_with_duplicate_names_still_loads_and_patches() {
+    let mut manager = SceneManager::with_default();
+    let mut scene = make_scene("Legacy");
+    let kitchen = led_zone("Kitchen", "kitchen-left");
+    let twin = led_zone(" kitchen", "kitchen-right");
+    scene.zones = vec![kitchen.clone(), twin.clone()];
+    let scene_id = scene.id;
+    manager
+        .create(scene)
+        .expect("a stored scene with twins loads");
+    manager.activate(&scene_id, None).expect("and activates");
+    assert_eq!(manager.resolved_zones().len(), 2, "both twins render");
+
+    let patched = manager
+        .update_zone_meta(
+            &scene_id,
+            twin.id,
+            ZoneMetaPatch {
+                name: Some(" kitchen".to_owned()),
+                brightness: Some(0.5),
+                ..ZoneMetaPatch::default()
+            },
+        )
+        .expect("a patch that keeps a twin's name lands");
+    assert!((patched.brightness - 0.5).abs() < f32::EPSILON);
+    assert_eq!(
+        manager
+            .update_zone_meta(&scene_id, twin.id, rename("KITCHEN"))
+            .map(|zone| zone.name),
+        Ok("KITCHEN".to_owned()),
+        "restyling a twin's own name keeps the scene as it was"
+    );
+    assert_eq!(
+        manager
+            .update_zone_meta(&scene_id, twin.id, rename("Pantry"))
+            .map(|zone| zone.name),
+        Ok("Pantry".to_owned())
+    );
+    assert_eq!(
+        manager.update_zone_meta(&scene_id, twin.id, rename("kitchen")),
+        Err(ZoneMutationError::DuplicateName {
+            name: "kitchen".to_owned(),
+            holder: kitchen.id,
+        }),
+        "once apart, the twins stay apart"
+    );
+}

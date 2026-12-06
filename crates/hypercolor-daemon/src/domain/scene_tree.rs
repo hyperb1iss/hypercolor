@@ -1274,6 +1274,9 @@ fn zone_layout_error(
         ZoneMutationError::LayoutOutputMismatch => DomainError::validation(
             "layout placements must name exactly the zone's current members, each once",
         ),
+        ZoneMutationError::DuplicateName { name, holder } => {
+            crate::domain::zone::duplicate_zone_name(&name, holder)
+        }
     }
 }
 

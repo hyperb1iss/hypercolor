@@ -3789,3 +3789,205 @@ async fn a_zone_summary_names_the_effect_the_zone_is_lighting() {
         "an effect the catalog no longer knows is not named"
     );
 }
+
+// ── Zone names ───────────────────────────────────────────────────────────
+
+async fn create_named_zone(app: &axum::Router, name: &str) -> axum::response::Response {
+    send(
+        app,
+        json_request(
+            "POST",
+            "/api/v1/scene/zones".into(),
+            json!({ "name": name }),
+        ),
+    )
+    .await
+}
+
+async fn assert_name_conflict(response: axum::response::Response, holder: &str) {
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["code"], "conflict");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("already named")),
+        "the refusal says why: {body}"
+    );
+    assert_eq!(body["error"]["details"], json!({ "zone_id": holder }));
+}
+
+#[tokio::test]
+async fn led_zone_names_are_unique_without_case_or_surrounding_spaces() {
+    let (state, _tmp) = isolated_state();
+    let app = api::build_router(Arc::clone(&state), None);
+    seed_tree(&state).await;
+
+    let desk = create_named_zone(&app, "Desk").await;
+    assert_eq!(desk.status(), StatusCode::CREATED);
+    let desk_id = body_json(desk).await["data"]["id"]
+        .as_str()
+        .expect("zone id")
+        .to_owned();
+    for name in ["Desk", "desk", "  DESK  "] {
+        assert_name_conflict(create_named_zone(&app, name).await, &desk_id).await;
+    }
+
+    let shelf = create_named_zone(&app, "Shelf").await;
+    assert_eq!(shelf.status(), StatusCode::CREATED);
+    let shelf_id = body_json(shelf).await["data"]["id"]
+        .as_str()
+        .expect("zone id")
+        .to_owned();
+    let before = read_document(&app).await["data"]["revision"].clone();
+    for name in ["Desk", " desk", "DESK "] {
+        let refused = send(
+            &app,
+            json_request(
+                "PATCH",
+                format!("/api/v1/scene/zones/{shelf_id}"),
+                json!({ "name": name, "brightness": 0.3 }),
+            ),
+        )
+        .await;
+        assert_name_conflict(refused, &desk_id).await;
+    }
+    let document = read_document(&app).await;
+    assert_eq!(
+        document["data"]["revision"], before,
+        "a refused rename commits nothing"
+    );
+    let list = list_zones(&app).await;
+    let shelf = listed_zone(&list, &shelf_id);
+    assert_eq!(shelf["name"], "Shelf");
+    assert_eq!(shelf["brightness"], json!(1.0));
+
+    let restyled = send(
+        &app,
+        json_request(
+            "PATCH",
+            format!("/api/v1/scene/zones/{shelf_id}"),
+            json!({ "name": "SHELF" }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        restyled.status(),
+        StatusCode::OK,
+        "a zone may restyle its own name"
+    );
+}
+
+/// Store a display zone for a fresh "Panel" screen on its own output, so
+/// several screens of the same model can stand side by side.
+async fn seed_panel_screen(state: &Arc<AppState>, effect_id: EffectId, output: &str) -> ZoneId {
+    let metadata = state
+        .domains
+        .effects
+        .metadata(effect_id)
+        .await
+        .expect("seeded effect");
+    let mut mutation = state.scene_manager.begin_mutation().await;
+    let zone_id = store_legacy_display_zone(
+        &mut mutation,
+        "Panel",
+        &metadata,
+        HashMap::new(),
+        sample_layout(vec![sample_output(output, None)]),
+        hypercolor_types::scene::DisplayFaceTarget::new(hypercolor_types::device::DeviceId::new()),
+    )
+    .expect("face assigns")
+    .id;
+    hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
+        .await
+        .expect("face should commit");
+    zone_id
+}
+
+#[tokio::test]
+async fn display_zones_are_exempt_from_the_zone_name_rule() {
+    let (state, _tmp) = isolated_state();
+    let app = api::build_router(Arc::clone(&state), None);
+    let effect_id = seed_tree(&state).await;
+    let first_panel = seed_panel_screen(&state, effect_id, "out-face-left").await;
+    let second_panel = seed_panel_screen(&state, effect_id, "out-face-right").await;
+
+    let led = create_named_zone(&app, "Panel Face").await;
+    assert_eq!(
+        led.status(),
+        StatusCode::CREATED,
+        "screens named after their device do not hold LED zone names"
+    );
+    let led_id = body_json(led).await["data"]["id"]
+        .as_str()
+        .expect("zone id")
+        .to_owned();
+
+    let list = list_zones(&app).await;
+    for id in [
+        first_panel.to_string(),
+        second_panel.to_string(),
+        led_id.clone(),
+    ] {
+        assert_eq!(listed_zone(&list, &id)["name"], "Panel Face");
+    }
+    assert_name_conflict(create_named_zone(&app, "panel face").await, &led_id).await;
+}
+
+#[tokio::test]
+async fn a_stored_scene_with_duplicate_zone_names_still_lists_and_patches() {
+    let (state, _tmp) = isolated_state();
+    let app = api::build_router(Arc::clone(&state), None);
+    seed_tree(&state).await;
+    let twin = |output: &str| hypercolor_types::scene::Zone {
+        id: ZoneId::new(),
+        name: "Kitchen".to_owned(),
+        description: None,
+        layers: Vec::new(),
+        layout: sample_layout(vec![sample_output(output, None)]),
+        brightness: 1.0,
+        enabled: true,
+        color: None,
+        display_target: None,
+        role: hypercolor_types::scene::ZoneRole::Custom,
+        controls_version: 0,
+        layers_version: 0,
+    };
+    let (left, right) = (twin("kitchen-left"), twin("kitchen-right"));
+    let mut mutation = state.scene_manager.begin_mutation().await;
+    let mut scene = mutation
+        .scenes()
+        .active_scene()
+        .cloned()
+        .expect("a scene is always active");
+    scene.zones.extend([left.clone(), right.clone()]);
+    mutation
+        .update_scene(scene)
+        .expect("a scene holding twins is stored as it is");
+    hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
+        .await
+        .expect("the twins should commit");
+
+    let list = list_zones(&app).await;
+    assert_eq!(listed_zone(&list, &left.id.to_string())["name"], "Kitchen");
+    assert_eq!(listed_zone(&list, &right.id.to_string())["name"], "Kitchen");
+
+    let patched = send(
+        &app,
+        json_request(
+            "PATCH",
+            format!("/api/v1/scene/zones/{}", right.id),
+            json!({ "name": "Kitchen", "brightness": 0.5 }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        patched.status(),
+        StatusCode::OK,
+        "a patch that keeps a stored twin's name lands"
+    );
+    let brightness = body_json(patched).await["data"]["brightness"]
+        .as_f64()
+        .expect("brightness");
+    assert!((brightness - 0.5).abs() < 1e-6);
+}

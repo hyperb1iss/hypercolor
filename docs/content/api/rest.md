@@ -3052,6 +3052,11 @@ its `ETag`.
 }
 ```
 
+LED zone names are unique within a scene, compared without case or
+surrounding spaces. A name another LED zone already has is `409 conflict`,
+with the holder in `details.zone_id`. Display zones are named after their
+device and take no part in the rule.
+
 **Parameters**
 
 | Name | In | Type | Required | Description |
@@ -3132,7 +3137,10 @@ Unknown fields are rejected.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="PATCH" path="/api/v1/scene/zones/{zone}" id="patch_live_zone" summary="Patch a live scene zone"> %}
-Updates a zone's name, enabled state, brightness, or color.
+Updates a zone's name, enabled state, brightness, or color. A rename to a name
+another LED zone of the scene already has is `409 conflict`, as on create, and
+lands none of the patch. A patch that keeps the zone's own name always passes,
+so a stored scene whose zones already share a name stays editable.
 
 ```json
 {
