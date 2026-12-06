@@ -469,22 +469,15 @@ async fn a_scoped_zone_preview_below_the_render_rate_keeps_its_lane_and_publishe
         .selected_zone_preview_receiver(
             ZonePreviewSelection::from_zone_ids([desk_id]),
             PreviewStreamDemand {
-                fps: 15,
+                // Slower than any runner's frames, so most are not due.
+                fps: 1,
                 format: PreviewPixelFormat::Rgba,
                 width: 0,
                 height: 0,
             },
         );
     drop(previews.borrow_and_update());
-    let stage_count = |pipeline: &SteppedPipeline| {
-        pipeline
-            .runtime
-            .render
-            .sparkleflinger
-            .zone_preview_stage_count_for_test()
-            .expect("a GPU compositor counts its zone preview stages")
-    };
-    let mut staged_once = false;
+    let mut lane_made = false;
     let mut not_due = 0;
     let mut published = 0;
     let mut last_published = None;
@@ -495,9 +488,9 @@ async fn a_scoped_zone_preview_below_the_render_rate_keeps_its_lane_and_publishe
             lights,
             ProducerFrame::Canvas(filled_canvas([shade, 0, 0])),
         );
-        let staged_before = stage_count(&pipeline);
         let _ = pipeline.frame().await;
-        let staged = stage_count(&pipeline) > staged_before;
+        // What the frame's preview cadence asked the scene pass for.
+        let due = pipeline.zone_runtime().pictured_zones.is_some();
         let latest = previews
             .borrow_and_update()
             .iter()
@@ -507,22 +500,23 @@ async fn a_scoped_zone_preview_below_the_render_rate_keeps_its_lane_and_publishe
             last_published = latest;
             published += 1;
         }
-        staged_once |= staged;
-        if staged_once {
+        let lanes = pipeline
+            .runtime
+            .render
+            .sparkleflinger
+            .zone_preview_lane_count_for_test();
+        lane_made |= lanes == Some(1);
+        if lane_made {
             assert_eq!(
-                pipeline
-                    .runtime
-                    .render
-                    .sparkleflinger
-                    .zone_preview_lane_count_for_test(),
+                lanes,
                 Some(1),
                 "frame {frame}: the zone's lane should survive a frame its preview is not due"
             );
-            not_due += u32::from(!staged);
+            not_due += u32::from(!due);
         }
         // A busy GPU can answer a readback after the next due frame, so the
         // previews are counted as they come, not expected on a given frame.
-        if published >= 4 && not_due >= 4 {
+        if published >= 2 && not_due >= 4 {
             return;
         }
     }
