@@ -4538,36 +4538,16 @@ where
 /// follows the master brightness curve: the zone at half brightness under
 /// a full master shows exactly what it shows at full brightness under a
 /// half master.
-#[tokio::test]
-async fn zone_brightness_scales_only_that_zones_outputs() {
-    let red_device = DeviceId::new();
-    let blue_device = DeviceId::new();
-    let strip = |name: &str, id: DeviceId| MockDeviceConfig {
-        name: name.into(),
-        led_count: 4,
-        topology: LedTopology::Strip {
-            count: 4,
-            direction: StripDirection::LeftToRight,
-        },
-        id: Some(id),
-    };
-    let backend = Arc::new(
-        MockDeviceBackend::new()
-            .with_device(&strip("Red Strip", red_device))
-            .with_device(&strip("Blue Strip", blue_device)),
-    );
-    backend.connect(&red_device).await.expect("connect");
-    backend.connect(&blue_device).await.expect("connect");
-    let mut backend_manager = BackendManager::new();
-    backend_manager.register_backend(backend.clone());
-    backend_manager.map_device("mock:red", "mock", red_device);
-    backend_manager.map_device("mock:blue", "mock", blue_device);
+async fn assert_zone_brightness_scales_only_that_zones_outputs(mode: RenderAccelerationMode) {
+    let (backend, devices, backend_manager) = mock_strips(&["red", "blue"]).await;
+    let (red_device, blue_device) = (devices[0], devices[1]);
 
     let mut state = make_render_state(
         idle_effect(),
         SpatialEngine::new(test_layout(Vec::new())),
         backend_manager,
     );
+    state.render_acceleration_mode = mode;
     let (power_tx, power_state) = watch::channel(OutputPowerState::default());
     state.power_state = power_state;
     let solid_id = {
@@ -4632,24 +4612,68 @@ async fn zone_brightness_scales_only_that_zones_outputs() {
     }
     rt.shutdown().await.expect("shutdown");
 
-    for (dimmed, full) in red_dimmed.iter().zip(&red_full) {
-        for (dimmed_channel, full_channel) in dimmed.iter().zip(full) {
-            assert!(
-                dimmed_channel < full_channel,
-                "every red channel should dim: {red_dimmed:?} against {red_full:?}"
-            );
-        }
-    }
+    assert!(
+        every_channel(&red_dimmed, &red_full, |dimmed, full| dimmed < full),
+        "{mode:?}: every red channel should dim: {red_dimmed:?} against {red_full:?}"
+    );
     assert_eq!(
         blue_after,
         Some(blue_full),
-        "dimming the red zone must leave the blue zone's bytes alone"
+        "{mode:?}: dimming the red zone must leave the blue zone's bytes alone"
     );
     assert!(
         red_on_master.is_ok(),
-        "the red zone at half brightness showed {red_dimmed:?}, but a half master \
-         brightness shows {red_last:?}"
+        "{mode:?}: the red zone at half brightness showed {red_dimmed:?}, but a half \
+         master brightness shows {red_last:?}"
     );
+}
+
+#[tokio::test]
+async fn cpu_zone_brightness_scales_only_that_zones_outputs() {
+    assert_zone_brightness_scales_only_that_zones_outputs(RenderAccelerationMode::Cpu).await;
+}
+
+/// The GPU-sampled path routes through the same table. It opens a wgpu
+/// adapter like every other GPU render test here.
+#[cfg(feature = "wgpu")]
+#[tokio::test]
+async fn gpu_zone_brightness_scales_only_that_zones_outputs() {
+    assert_zone_brightness_scales_only_that_zones_outputs(RenderAccelerationMode::Gpu).await;
+}
+
+/// One four-LED mock strip per name, each mapped as `mock:<name>`.
+async fn mock_strips(names: &[&str]) -> (Arc<MockDeviceBackend>, Vec<DeviceId>, BackendManager) {
+    let devices = names.iter().map(|_| DeviceId::new()).collect::<Vec<_>>();
+    let backend = Arc::new(names.iter().zip(&devices).fold(
+        MockDeviceBackend::new(),
+        |backend, (name, id)| {
+            backend.with_device(&MockDeviceConfig {
+                name: format!("{name} strip"),
+                led_count: 4,
+                topology: LedTopology::Strip {
+                    count: 4,
+                    direction: StripDirection::LeftToRight,
+                },
+                id: Some(*id),
+            })
+        },
+    ));
+    let mut backend_manager = BackendManager::new();
+    backend_manager.register_backend(backend.clone());
+    for (name, id) in names.iter().zip(&devices) {
+        backend.connect(id).await.expect("connect");
+        backend_manager.map_device(format!("mock:{name}"), "mock", *id);
+    }
+    (backend, devices, backend_manager)
+}
+
+/// Whether `check` holds for every channel of `left` against `right`.
+fn every_channel(left: &[[u8; 3]], right: &[[u8; 3]], check: impl Fn(u8, u8) -> bool) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .all(|(left, right)| left.iter().zip(right).all(|(l, r)| check(*l, *r)))
 }
 
 fn canvas_frame_is_dark(frame: &CanvasFrame) -> bool {
