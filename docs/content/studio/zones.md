@@ -1,12 +1,12 @@
 +++
 title = "Zones"
-description = "Zones are partitions of a scene, one tab each: add, rename, color, pause, reorder, and delete them, plus the Main zone and the Unassigned section."
+description = "Zones are partitions of a scene, one tab each: add, rename, color, turn on or off, dim, reorder, and delete them, plus the Main zone and the Unassigned section."
 weight = 40
 +++
 
 A **zone** is a partition of a scene. Each zone claims its own device outputs and owns its own layer stack and its own canvas, so it lights its slice of the rig independently. One scene can hold a single zone covering everything, or several zones that each drive a different slice of your hardware with a different look.
 
-Every LED zone is a tab in the Studio header, in the scene's zone order. The tab you open is the zone the device pane, the Stage, and the composition panel describe. This page covers the zone lifecycle (add, rename, recolor, pause, reorder, delete), the permanent **Main** zone, and the **Unassigned** section for hardware no zone has claimed.
+Every LED zone is a tab in the Studio header, in the scene's zone order. The tab you open is the zone the device pane, the Stage, and the composition panel describe. This page covers the zone lifecycle (add, rename, recolor, turn on or off, dim, reorder, delete), the permanent **Main** zone, and the **Unassigned** section for hardware no zone has claimed.
 
 {{< img path="img/ui/studio.webp" alt="The Studio zone tab strip with the Main tab open and a + after the tabs" />}}
 
@@ -24,13 +24,13 @@ A scene becomes **multi-zone** the moment it holds more than one LED zone. Then:
 
 - The tab strip shows a tab per zone, and the device pane lists the other zones under the open one.
 - The **Unassigned** section stays in the pane even when empty, as a place to move devices out to.
-- The Dashboard and Effects previews grow compact zone tabs, the sidebar's Now Playing panel shows a row per zone, and the command palette names the zone an apply lands in.
+- The Dashboard and Effects previews grow compact zone tabs, the sidebar's Now Playing panel shows a zone card with the selected zone's power and brightness, and the command palette names the zone an apply lands in.
 
 This progressive split keeps the simple case simple. You meet the multi-zone surfaces once you have more than one zone to compose.
 
 ## The Main zone
 
-The Main zone is the scene's **primary** zone, and it is permanent. You can rename it, recolor it, pause it, reorder it, and move devices in and out of it, but you cannot delete it: its **Delete zone** menu item is disabled. Every scene keeps one Main zone so there is always a home for your lights.
+The Main zone is the scene's **primary** zone, and it is permanent. You can rename it, recolor it, turn it on or off, reorder it, and move devices in and out of it, but you cannot delete it: its **Delete zone** menu item is disabled. Every scene keeps one Main zone so there is always a home for your lights.
 
 New scenes name it **Main**. A primary zone with a blank name, or with a name older versions seeded ("Primary" or "Default zone"), shows as **Main** too. Rename it and your name takes over immediately.
 
@@ -58,23 +58,27 @@ Making a zone is one step in Studio's undo history, and so is making one from a 
 
 The **+** button and the **A new zone** item appear only once the daemon reports it can create zones, so on a freshly started daemon they may take a moment to show up.
 
-## Zone settings: rename, color, pause, reorder
+## Zone settings: rename, color, power, brightness, reorder
 
-Every zone's settings live on its tab. Open the zone menu with the **⋯** button on the open tab, by right-clicking any tab, or with **Shift+F10** on a focused tab. The menu offers **Rename**, **Color**, **Pause zone** or **Resume zone**, **Move left**, **Move right**, and **Delete zone**. The Main zone has the same menu, so a single-zone scene can still rename or recolor its one zone.
+Every zone's settings live on its tab. Open the zone menu with the **⋯** button on the open tab, by right-clicking any tab, or with **Shift+F10** on a focused tab. The menu offers **Rename**, **Color**, **Power**, **Brightness** (once the scene has a second LED zone), **Move left**, **Move right**, and **Delete zone**. The Main zone has the same menu, so a single-zone scene can still rename or recolor its one zone.
 
 **Rename.** Choose **Rename**, double-click the tab, or press **F2** on a focused tab, and the tab becomes a text field. Press **Enter** or click away to commit, **Escape** to cancel. A blank or unchanged name is ignored rather than saved.
 
 **Color.** **Color** opens a row of eight identity swatches (Purple, Cyan, Coral, Green, Yellow, Blue, Orange, and Red), a custom color picker, and **No color**. The color tints the zone's dot on its tab, in the device pane, in the preview's zone tabs, and on its Now Playing row in the sidebar. It is an identity cue for the zone, not a lighting color, so it never changes what your LEDs display.
 
-**Pause and resume.** **Pause zone** stops the zone driving its devices while it keeps its layers, canvas, and color, so **Resume zone** brings it back exactly as it was. A paused zone's tab shows a pause glyph, and its row under **Other zones** is dimmed. The per-zone pause buttons in the sidebar's Now Playing panel flip the same switch; while Studio is open they are undo steps too.
+**Power.** **Power** shows **On** or **Off**, and choosing it switches the zone to the other. A zone that is off stops driving its devices but keeps its layers, canvas, color, and brightness, so turning it on brings it back exactly as it was. Its tab shows a power-off glyph, and its row under **Other zones** is dimmed. The power button in the sidebar's Now Playing panel flips the same switch; while Studio is open that is an undo step too.
+
+**Brightness.** **Brightness** shows the zone's percent and opens a slider inside the menu. It dims only the LEDs this zone owns, and they follow as you drag. Zone brightness multiplies with global brightness: a zone at 50% while the whole rig is at 50% looks like a rig at 25%. Screens keep their own display brightness. The item appears with the second LED zone, because a lone zone has the global slider already.
+
+Click the percent beside the slider to type a value, or double-click the slider to return to 100%. One drag is one undo step however far it travels, and so is one held arrow key. The sidebar's Now Playing panel has the same slider for the selected zone.
 
 **Reorder.** **Move left** and **Move right** step the zone one tab over; dragging a tab along the strip drops it anywhere. Tab order is the scene's zone order, which the preview's zone tabs and the sidebar rows follow too.
 
-Every rename, recolor, pause or resume, and reorder made in Studio is one step in the undo history, so `Ctrl+Z` takes it back and `Ctrl+Shift+Z` puts it back, in order with your device moves and canvas edits.
+Every rename, recolor, power change, brightness change, and reorder made in Studio is one step in the undo history, so `Ctrl+Z` takes it back and `Ctrl+Shift+Z` puts it back, in order with your device moves and canvas edits.
 
 {{< img path="img/ui/ui-studio-zones.webp" alt="The zone menu open on a Studio tab: Rename, Color, Pause zone, Move left, Move right, Delete zone" />}}
 
-**Per-zone brightness.** A zone carries its own `brightness` multiplier, clamped to `0.0`-`1.0`, on top of global output brightness. It dims the LEDs the zone owns on the same curve as the global brightness, so a zone at `0.5` looks exactly like the whole rig at `0.5`; screens keep their own display brightness. Studio has no control for it today; set it over the API with `PATCH /api/v1/scene/zones/{zone}` and a `brightness` field. See [zone API and concurrency](@/studio/zone-api-and-concurrency.md) for the route and its revision guard.
+**Brightness over the API.** The slider sets the zone's `brightness`, a multiplier clamped to `0.0`-`1.0` that you can also set with `PATCH /api/v1/scene/zones/{zone}`. It dims on the same curve as the global brightness, so a zone at `0.5` looks exactly like the whole rig at `0.5`. See [zone API and concurrency](@/studio/zone-api-and-concurrency.md) for the route and its revision guard.
 
 ## Deleting a zone
 
@@ -84,7 +88,7 @@ An empty zone deletes immediately. A zone that holds devices asks once first: th
 
 Either way, a bar at the bottom of the Stage then reads **Deleted** and the zone's name, with an **Undo** button, for eight seconds. The delete is also one step in the undo history, so `Ctrl+Z` works the same way after the bar has gone. The two share one record: whichever you use restores the zone, and the zone never comes back twice.
 
-Undo rebuilds the zone: its name, color, layers, brightness, paused state, its position among the tabs, and the devices it held, back where they sat on its canvas. A device you moved somewhere else in the meantime stays where you put it. When the deleted zone was open, the tab to its left (or, for the first tab, its right) opens in its place.
+Undo rebuilds the zone: its name, color, layers, brightness, whether it was on, its position among the tabs, and the devices it held, back where they sat on its canvas. A device you moved somewhere else in the meantime stays where you put it. When the deleted zone was open, the tab to its left (or, for the first tab, its right) opens in its place.
 
 {% <callout type="warning"> %}
 Deleting a zone releases its devices to Unassigned and removes its layer stack from the scene. Undo brings both back. Once you switch scenes or leave Studio the undo history is gone, so a delete is final from then on. The physical devices are never touched.
@@ -114,9 +118,9 @@ The cleanest fix for unclaimed hardware is usually to assign it. Each Unassigned
 
 ## How zone edits stay safe under concurrent changes
 
-Studio shares one active scene across every client, the CLI, and the MCP server. Two people, or you and an agent, can be editing the same scene at once. To keep edits from clobbering each other, every zone change carries the scene's current revision as a precondition.
+Studio shares one active scene across every client, the CLI, and the MCP server. Two people, or you and an agent, can be editing the same scene at once. To keep edits from clobbering each other, zone changes carry the scene's current revision as a precondition.
 
-If the scene changed somewhere else between when you loaded it and when your edit went out, your edit does not silently overwrite the newer state. Studio reloads the scene, shows a "Scene changed elsewhere. Reloaded, try again." toast, and lets you reapply your change against the fresh state. This applies to every zone action on this page: add, rename, color, pause, reorder, delete, and the Unassigned policy.
+If the scene changed somewhere else between when you loaded it and when your edit went out, your edit does not silently overwrite the newer state. Studio reloads the scene, shows a "Scene changed elsewhere. Reloaded, try again." toast, and lets you reapply your change against the fresh state. This applies to adding, renaming, recoloring, turning on or off, reordering, and deleting a zone, and to the Unassigned policy. A brightness drag is the exception: it carries no revision, so the newest value wins, the way it does for an effect's sliders.
 
 The full revision model, REST routes, and stale-retry semantics live in [zone API and concurrency](@/studio/zone-api-and-concurrency.md).
 

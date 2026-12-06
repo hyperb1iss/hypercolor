@@ -103,14 +103,17 @@ All three zones render at once, each from its own canvas. Use **[** and **]** to
 Every zone shares the daemon's global audio, screen-capture, and sensor inputs. An audio-reactive effect in one zone and a static effect in another both read the same audio; the static one ignores it. Per-zone input routing (a zone capturing its own monitor) is future work.
 {% </callout> %}
 
-## 7. Pause, rename, recolor, and reorder
+## 7. Rename, recolor, turn off, dim, and reorder
 
 Every zone setting lives on its tab. Right-click a tab, or click the **⋯** on the open tab:
 
 - **Rename** turns the tab into a text field. Double-clicking the tab does the same.
 - **Color** gives the zone an identity dot. Zone colors label the zone in Studio and elsewhere; they never change what your LEDs show.
-- **Pause zone** stops the zone driving its devices while keeping its layers and canvas. The tab shows a pause glyph until you choose **Resume zone**. The sidebar's Now Playing rows pause and resume zones too.
+- **Power** shows **On** or **Off** and switches the zone to the other. A zone that is off stops driving its devices while keeping its layers and canvas, and its tab shows a power-off glyph until you turn it on again.
+- **Brightness** opens a slider that dims this zone only. It multiplies with the global brightness, so the whole-rig slider still dims everything together.
 - **Move left** and **Move right** reorder the tabs. Dragging a tab along the strip works as well.
+
+The sidebar's Now Playing panel has the same power button and brightness slider for the selected zone, on every page. The global slider below them is labeled **All**.
 
 ## 8. Undo anything
 
@@ -120,10 +123,10 @@ Press `Ctrl+Z`, or use the **Undo** arrow button in the Stage header, to take ba
 
 - **Device moves:** each move, drop, Unassigned **+**, and **Remove from this zone**. Undoing a move puts the device back where it was, in its old zone.
 - **Canvas edits:** each drag, resize, field change, and **Fit**.
-- **Zone changes:** each new zone, rename, recolor, pause or resume, and reorder. A **Move to** ▸ **A new zone** is one step, zone and all, so one undo puts the device back and removes the zone. If a zone you made has gained devices or layers since, undo keeps it and says so, then carries on.
-- **Deleted zones:** a delete is a step like any other, and the **Deleted** bar's **Undo** button offers the same restore for eight seconds. The zone comes back with its name, color, layers, brightness, paused state, place among the tabs, and devices.
+- **Zone changes:** each new zone, rename, recolor, power change, and reorder, and each brightness drag or held arrow key as one step. A **Move to** ▸ **A new zone** is one step, zone and all, so one undo puts the device back and removes the zone. If a zone you made has gained devices or layers since, undo keeps it and says so, then carries on.
+- **Deleted zones:** a delete is a step like any other, and the **Deleted** bar's **Undo** button offers the same restore for eight seconds. The zone comes back with its name, color, layers, brightness, whether it was on, place among the tabs, and devices.
 
-Screen readers hear what each undo and redo did, such as "Undid: moved Razer Huntsman V2 back to Main" or "Redid: paused Main".
+Screen readers hear what each undo and redo did, such as "Undid: moved Razer Huntsman V2 back to Main" or "Redid: turned Main off".
 
 The undo history lasts while you stay in Studio on this scene. Switching scenes or leaving Studio starts it fresh.
 
@@ -157,7 +160,7 @@ All three zones render together and switch together when the scene changes. Chan
 
 ## Where to go next
 
-- [Zones](@/studio/zones.md): the full zone lifecycle: add, rename, color, pause, reorder, and delete.
+- [Zones](@/studio/zones.md): the full zone lifecycle: add, rename, color, turn on or off, dim, reorder, and delete.
 - [Device assignment](@/studio/device-assignment.md): every way to move devices and channels, and where arrivals land.
 - [Scenes](@/studio/scenes.md): creating, duplicating, and switching whole-rig configurations.
 - [Zone API and concurrency](@/studio/zone-api-and-concurrency.md): the REST routes and the single scene `revision` contract behind every move you just made.

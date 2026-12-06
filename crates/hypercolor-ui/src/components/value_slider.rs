@@ -321,6 +321,7 @@ pub fn ValueSlider(
                 type="range"
                 class="slider-silk min-w-0 flex-1 cursor-pointer"
                 aria-label=move || label.get()
+                aria-valuetext=move || format.write(shown.get())
                 min=range.min
                 max=range.max
                 step=range.step

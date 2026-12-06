@@ -92,6 +92,6 @@ The section only appears for effects that actually consume screen input, so a no
 
 - [Layers](@/studio/layers.md): stack effects and media, blend modes, opacity, reorder, per-layer health.
 - [Zones](@/studio/zones.md): partition your hardware into zones, each with its own canvas and its own looks.
-- [Now playing & transport](@/studio/now-playing-transport.md): the per-zone now-playing rows, the preview's zone tabs, and pause and resume.
+- [Now playing & transport](@/studio/now-playing-transport.md): the sidebar's zone card with its power and brightness, the preview's zone tabs, and pause and resume.
 - [Multi-zone walkthrough](@/studio/multi-zone-walkthrough.md): build a multi-zone scene and give each zone its own look.
 - [Effect controls reference](@/effects/controls.md): how effect authors define the control schema this panel renders.

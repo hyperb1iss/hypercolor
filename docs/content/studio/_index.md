@@ -49,7 +49,7 @@ New to Studio? Walk these pages in order.
 - [Overview](@/studio/overview.md): the Scene to Zone to Layers-plus-Layout model in full, and how it composes.
 - [Workspace tour](@/studio/workspace-tour.md): a guided pass over the scene picker, the zone tabs, the device pane, the Stage, and the composition panel.
 - [Scenes](@/studio/scenes.md): switch, create, duplicate, rename, and delete scenes with the scene picker; the Default scene.
-- [Zones](@/studio/zones.md): add, rename, color, pause, reorder, and delete zones from the tab strip; the Main zone.
+- [Zones](@/studio/zones.md): add, rename, color, turn on or off, dim, reorder, and delete zones from the tab strip; the Main zone.
 
 ## Compose your rig
 
@@ -58,7 +58,7 @@ New to Studio? Walk these pages in order.
 - [Layouts](@/studio/layouts.md): the zone canvas: placement from the rig, Fit, drag, resize, and rotate, live commit, and undo.
 - [Effects and controls](@/studio/effects-and-controls.md): apply effects to a zone and drive the live control panel inside a layer.
 - [Multi-zone walkthrough](@/studio/multi-zone-walkthrough.md): build a multi-zone scene step by step, from a new scene to a different look in every zone.
-- [Now playing and transport](@/studio/now-playing-transport.md): the now-playing chip, per-zone sidebar rows, the preview's zone tabs, and pause and resume.
+- [Now playing and transport](@/studio/now-playing-transport.md): the now-playing chip, the sidebar's zone card with its power and brightness, the preview's zone tabs, and pause and resume.
 
 ## Under the hood
 
