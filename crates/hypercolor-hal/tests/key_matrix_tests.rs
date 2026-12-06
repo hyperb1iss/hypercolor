@@ -8,6 +8,9 @@ use hypercolor_hal::protocol::Protocol;
 use hypercolor_types::device::DeviceTopologyHint;
 use hypercolor_types::key_layout::{KeyGrid, key_cell};
 
+#[path = "support/bragi_wire.rs"]
+mod bragi_wire;
+
 const RAZER: u16 = 0x1532;
 const CORSAIR: u16 = 0x1B1C;
 
@@ -100,6 +103,43 @@ const RAZER_KEYMAPS: &[Keymap] = &[
     },
 ];
 
+/// One Corsair Bragi keymap, and the keyboards it is given to.
+struct HardwareKeymap {
+    product_ids: &'static [u16],
+    /// A key and the hardware LED index under it.
+    keys: &'static [(&'static str, usize)],
+}
+
+/// Where `OpenRGB`'s K70 Core RGB keymap (`corsair_k70_layout` in
+/// `CorsairPeripheralV2Devices.cpp`) puts keys from every block of the
+/// board. Its values are hardware LED indices, not matrix cells, so a key
+/// is held to the LED that a frame lit at the key's cell reaches on the
+/// wire.
+///
+/// That project registers the keymap at 0x1BFD. 0x1BFF is absent from its
+/// list, and names itself a K70 Core RGB in its USB product string. None
+/// is checked on hardware.
+const CORSAIR_KEYMAPS: &[HardwareKeymap] = &[HardwareKeymap {
+    product_ids: &[0x1BFF, 0x1BFD],
+    keys: &[
+        ("Escape", 41),
+        ("F5", 62),
+        ("ScrollLock", 71),
+        ("`", 53),
+        ("Insert", 73),
+        ("PageDown", 78),
+        ("a", 4),
+        ("Enter", 40),
+        ("ArrowUp", 82),
+        ("Space", 44),
+        ("ControlRight", 109),
+        ("NumLock", 83),
+        ("Numpad5", 93),
+        ("NumpadEnter", 88),
+        ("Numpad0", 98),
+    ],
+}];
+
 /// Every keyboard with a keymap, beside the keys of that keymap.
 fn razer_keymap_rows() -> impl Iterator<Item = (u16, &'static [KeyLed; 4])> {
     RAZER_KEYMAPS.iter().flat_map(|keymap| {
@@ -125,6 +165,24 @@ fn matrix(protocol: &dyn Protocol) -> Option<(u32, u32)> {
             DeviceTopologyHint::Matrix { rows, cols } => Some((rows, cols)),
             _ => None,
         })
+}
+
+/// A frame of a `rows` by `columns` matrix lit only at the cell nearest
+/// `(x, y)`.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::as_conversions,
+    reason = "LED matrix dimensions are far below f32's exact integer range"
+)]
+fn frame_lit_at(x: f32, y: f32, rows: u32, columns: u32) -> Vec<[u8; 3]> {
+    let column = (x * (columns - 1) as f32).round() as usize;
+    let row = (y * (rows - 1) as f32).round() as usize;
+    let columns = columns as usize;
+    let mut frame = vec![[0; 3]; rows as usize * columns];
+    frame[row * columns + column] = [255; 3];
+    frame
 }
 
 #[expect(
@@ -169,6 +227,42 @@ fn declared_razer_keyboards_put_keys_on_the_leds_their_keymaps_name() {
 }
 
 #[test]
+fn declared_corsair_keyboards_put_keys_on_the_leds_their_keymaps_name() {
+    for keymap in CORSAIR_KEYMAPS {
+        for &product_id in keymap.product_ids {
+            let protocol = protocol(CORSAIR, product_id);
+            let key_matrix = protocol
+                .capabilities()
+                .features
+                .key_matrix
+                .unwrap_or_else(|| panic!("{product_id:#06x} declares no key matrix"));
+            let (rows, columns) = matrix(protocol.as_ref())
+                .unwrap_or_else(|| panic!("{product_id:#06x} has no matrix segment"));
+            let grid = KeyGrid::for_matrix(key_matrix, rows, columns)
+                .unwrap_or_else(|| panic!("{product_id:#06x}: the key grid does not fit"));
+
+            for (key, led) in keymap.keys {
+                let (_, cell) = key_cell(key).expect("key is in the layout table");
+                let (x, y) = grid
+                    .position(cell)
+                    .unwrap_or_else(|| panic!("{product_id:#06x}: {key} has no position"));
+                let frame = frame_lit_at(x, y, rows, columns);
+                let lit: Vec<usize> = bragi_wire::lit_leds(&protocol.encode_frame(&frame))
+                    .into_iter()
+                    .map(|(lit, _)| lit)
+                    .collect();
+                assert_eq!(
+                    lit,
+                    [*led],
+                    "{product_id:#06x}: {key} lands at ({x}, {y}), \
+                     its keymap names LED {led}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn only_keyboards_with_a_keymap_to_check_against_declare_a_key_matrix() {
     let declared: BTreeSet<(u16, u16)> = ProtocolDatabase::all()
         .iter()
@@ -183,13 +277,19 @@ fn only_keyboards_with_a_keymap_to_check_against_declare_a_key_matrix() {
         .collect();
     let checked: BTreeSet<(u16, u16)> = razer_keymap_rows()
         .map(|(product_id, _)| (RAZER, product_id))
+        .chain(
+            CORSAIR_KEYMAPS
+                .iter()
+                .flat_map(|keymap| keymap.product_ids)
+                .map(|product_id| (CORSAIR, *product_id)),
+        )
         .collect();
-    assert_eq!(checked.len(), 25);
+    assert_eq!(checked.len(), 27);
 
     assert_eq!(
         declared, checked,
-        "every declared key matrix needs keymap rows in RAZER_KEYMAPS, and \
-         every keyboard with rows there must declare one"
+        "every declared key matrix needs keymap rows in RAZER_KEYMAPS or \
+         CORSAIR_KEYMAPS, and every keyboard with rows there must declare one"
     );
 }
 
@@ -214,14 +314,22 @@ fn razer_keyboards_whose_keymap_does_not_fit_the_key_grid_declare_none() {
 }
 
 #[test]
-fn corsair_bragi_keyboards_declare_no_key_matrix() {
-    // The K70 Core RGB reports a 6 by 21 matrix, but that is its LED count
-    // laid out in hardware index order, not the order of its keys.
-    let k70_core = protocol(CORSAIR, 0x1BFF);
-    assert_eq!(matrix(k70_core.as_ref()), Some((6, 21)));
-    assert_eq!(k70_core.capabilities().features.key_matrix, None);
+fn corsair_bragi_keyboards_without_a_key_grid_declare_no_key_matrix() {
+    // The other K70 Core RGB reports the same 6 by 21 matrix, but no keymap
+    // names its PID, so it stays the LED count laid out in hardware order.
+    let unmapped = protocol(CORSAIR, 0x2B0A);
+    assert_eq!(matrix(unmapped.as_ref()), Some((6, 21)));
+    assert_eq!(unmapped.capabilities().features.key_matrix, None);
 
+    let mapped: BTreeSet<u16> = CORSAIR_KEYMAPS
+        .iter()
+        .flat_map(|keymap| keymap.product_ids)
+        .copied()
+        .collect();
     for descriptor in ProtocolDatabase::by_vendor(CORSAIR) {
+        if mapped.contains(&descriptor.product_id) {
+            continue;
+        }
         assert_eq!(
             (descriptor.protocol.build)()
                 .capabilities()

@@ -14,7 +14,7 @@ use hypercolor_hal::drivers::corsair::peripheral::types::{
     CorsairPeripheralTopology,
 };
 use hypercolor_hal::protocol::Protocol;
-use hypercolor_types::device::DeviceTopologyHint;
+use hypercolor_types::device::{DeviceTopologyHint, KeyMatrix};
 
 #[path = "support/bragi_wire.rs"]
 mod bragi_wire;
@@ -83,7 +83,7 @@ fn a_key_grid_frame_is_written_in_hardware_order_in_every_format() {
 }
 
 #[test]
-fn a_key_grid_presents_its_matrix() {
+fn a_key_grid_presents_its_matrix_and_declares_a_key_matrix() {
     let protocol = two_by_two(|config| config);
     let zones = protocol.zones();
     assert_eq!(zones.len(), 1);
@@ -91,6 +91,10 @@ fn a_key_grid_presents_its_matrix() {
     assert_eq!(
         zones[0].topology,
         DeviceTopologyHint::Matrix { rows: 2, cols: 2 }
+    );
+    assert_eq!(
+        protocol.capabilities().features.key_matrix,
+        Some(KeyMatrix { leading_columns: 0 })
     );
 }
 

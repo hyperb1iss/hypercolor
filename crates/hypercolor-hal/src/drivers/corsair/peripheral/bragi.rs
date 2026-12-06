@@ -7,7 +7,7 @@ use std::cmp::min;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use hypercolor_types::device::{DeviceCapabilities, DeviceFeatures};
+use hypercolor_types::device::{DeviceCapabilities, DeviceFeatures, KeyMatrix};
 use tracing::warn;
 
 use crate::protocol::{
@@ -325,7 +325,12 @@ impl Protocol for CorsairBragiProtocol {
             display_resolution: None,
             max_fps: self.config.max_fps,
             color_space: hypercolor_types::device::DeviceColorSpace::default(),
-            features: DeviceFeatures::default(),
+            features: DeviceFeatures {
+                // A key grid's first column is the key table's first, so
+                // no column leads the keys.
+                key_matrix: self.config.key_grid.map(|_| KeyMatrix::default()),
+                ..DeviceFeatures::default()
+            },
         }
     }
 
