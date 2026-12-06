@@ -699,6 +699,81 @@ async fn a_skipped_pass_keeps_its_leds_with_a_preview_and_shows_the_retained_sce
     );
 }
 
+/// A live edit of the incoming scene mid-fade reconciles its zones, which
+/// drops every zone's held frame, and while the edited layers load the
+/// zone set samples nothing and holds every output at its published
+/// colors. The fade keeps going toward the incoming colors it already
+/// sampled instead of blending toward those held colors, which would pull
+/// the LEDs back toward the outgoing scene.
+#[tokio::test]
+async fn a_fade_keeps_going_while_an_edited_incoming_scene_loads() {
+    let registry = builtin_registry();
+    let solid_id = builtin_effect_id(&registry, "solid_color");
+    let mut outgoing = make_scene("Outgoing");
+    outgoing.transition.duration_ms = 0;
+    outgoing.zones = overlapping_zones(solid_id, [255, 0, 0], [0, 0, 255]);
+    outgoing.unassigned_behavior = UnassignedBehavior::Off;
+    let mut incoming = make_scene("Incoming");
+    incoming.transition.duration_ms = 1500;
+    incoming.zones = overlapping_zones(solid_id, [0, 255, 0], [255, 255, 0]);
+    incoming.unassigned_behavior = UnassignedBehavior::Off;
+    let Some(mut pipeline) = SteppedPipeline::start(
+        RenderAccelerationMode::Gpu,
+        vec![outgoing.clone(), incoming.clone()],
+        outgoing.id,
+        BackendManager::new(),
+    )
+    .await
+    else {
+        return;
+    };
+    pipeline
+        .frame_where("the outgoing scene lit", |frame| {
+            zone_led(frame, "zone_red") == Some([255, 0, 0])
+        })
+        .await;
+
+    pipeline.activate(incoming.id).await;
+    let mut fade = Vec::new();
+    for _ in 0..6 {
+        fade.push(zone_led(&pipeline.frame().await, "zone_red"));
+    }
+    // The same scene with new layers, which load for a few frames.
+    let mut edited = incoming.clone();
+    for zone in &mut edited.zones {
+        for layer in &mut zone.layers {
+            layer.id = SceneLayerId::new();
+            pipeline
+                .zone_runtime()
+                .pend_effect_layer_renders_for_test(layer.id, 10);
+        }
+    }
+    pipeline.update_scene(edited).await;
+    for _ in 0..90 {
+        let led = zone_led(&pipeline.frame().await, "zone_red");
+        fade.push(led);
+        if fade.len() > 12
+            && fade
+                .iter()
+                .rev()
+                .take(6)
+                .all(|led| *led == Some([0, 255, 0]))
+        {
+            break;
+        }
+    }
+    let fade = fade
+        .into_iter()
+        .map(|led| led.expect("zone_red should stay lit through the fade"))
+        .collect::<Vec<_>>();
+    assert!(
+        fade.windows(2)
+            .all(|pair| pair[1][0] <= pair[0][0] && pair[1][1] >= pair[0][1]),
+        "zone_red should fade from red to green without turning back: {fade:?}"
+    );
+    assert_eq!(fade.last(), Some(&[0, 255, 0]), "{fade:?}");
+}
+
 /// A transition that interrupts another fades toward its own scene from
 /// its first frame. A frame whose LED sample is still in flight blends
 /// toward the incoming colors sampled last, and those belong to the
