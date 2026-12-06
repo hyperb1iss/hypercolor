@@ -366,8 +366,8 @@ export default canvas(
                 const y = (hit.y0 + (hit.y1 - hit.y0) * progress) * (height - 1) + 0.5
                 const release = ageS <= holdS ? 1 : (1 - (ageS - holdS) / RELEASE_S) ** 2
                 const swell = landing ? smoothstep(0.04, FLASH_S, ageS) : 1
-                const intensity = (0.5 + pressure * 0.4) * swell * release * gain
-                drawLight(ctx, set.bloom, x, y, baseRadius * (0.6 + pressure * 0.35), lightAlpha(intensity))
+                const intensity = (0.75 + pressure * 0.25) * swell * release * gain
+                drawLight(ctx, set.bloom, x, y, baseRadius * (1.0 + pressure * 0.5), lightAlpha(intensity))
             }
 
             // ── Release ring where the press lifted ──
