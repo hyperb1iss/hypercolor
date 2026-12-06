@@ -27,8 +27,10 @@ const MAX_CRACKS = 28
 const RING_STAGGER_S = 0.028
 /** A shard lands at full strength, then settles to its resting level. */
 const IMPACT_FLASH_S = 0.07
-/** Strikes that share a pair of tones before the palette steps on. */
-const TONE_HOLD = 5
+/** A pause this long between strikes ends a run, and the next run takes the next pair of tones. */
+const PHRASE_GAP_S = 0.35
+/** The longest a run keeps one pair, so nonstop typing still moves through the palette. */
+const RUN_LENGTH = 16
 
 function easeOutCubic(t: number): number {
     const inv = 1 - Math.max(0, Math.min(1, t))
@@ -42,17 +44,18 @@ export default canvas(
             default: 'SilkCircuit',
             group: 'Color',
             tooltip:
-                'Shard colors. Each strike takes the next two colors in the palette, and device buttons shift where it starts. White turns the shards into windows for a Multiply or Luma Reveal layer.',
+                'Shard colors. Each run of strikes takes the next two colors in the palette, and device buttons shift where it starts. White turns the shards into windows for a Multiply or Luma Reveal layer.',
         }),
         reach: num('Reach', [15, 100], 40, {
             group: 'Shape',
             step: 1,
             tooltip: 'How far each crack runs from the strike. Lighter touches crack a smaller area.',
         }),
-        shards: num('Shards', [5, 14], 7, {
+        shards: num('Shards', [3, 14], 7, {
             group: 'Shape',
             step: 1,
-            tooltip: 'How many pieces each strike breaks into. Fewer pieces are bigger and bolder.',
+            tooltip:
+                'How many pieces each strike breaks into. Fewer pieces are bigger and bolder, which reads better on a keyboard or a pad grid.',
         }),
         linger: num('Linger', [5, 100], 30, {
             group: 'Motion',
@@ -79,7 +82,9 @@ export default canvas(
         const contacts = createContacts()
         const cracks: Crack[] = []
         const lastTrail = new Map<string, { x: number; y: number }>()
-        let strikeCount = 0
+        let pair = -1
+        let run = 0
+        let lastStrike = Number.NEGATIVE_INFINITY
         let phase = 0
         let seed = 0x51c1
 
@@ -111,12 +116,8 @@ export default canvas(
                         seam: minSide * 0.011,
                         seed,
                     }),
-                    tones: [
-                        toneAt(tones, phase + strikeCount / TONE_HOLD),
-                        toneAt(tones, phase + strikeCount / TONE_HOLD + 1),
-                    ],
+                    tones: [toneAt(tones, phase + pair), toneAt(tones, phase + pair + 1)],
                 })
-                strikeCount++
                 while (cracks.length > MAX_CRACKS) cracks.shift()
             }
 
@@ -124,6 +125,14 @@ export default canvas(
             phase += frame.buttonPresses
 
             for (const strike of frame.strikes) {
+                // One run of strikes shares a pair of tones, so fast playing
+                // reads as two colors and not a walk through the palette.
+                if (time - lastStrike > PHRASE_GAP_S || run >= RUN_LENGTH) {
+                    pair++
+                    run = 0
+                }
+                run++
+                lastStrike = time
                 crack(strike.x, strike.y, 0.55 + strike.pressure * 0.45, strike.id)
                 lastTrail.set(strike.id, { x: strike.x, y: strike.y })
             }
@@ -173,22 +182,22 @@ export default canvas(
 
                     // Level: a full-strength impact, then a resting level that
                     // falls off toward the edge of the crack.
-                    const rest = 0.95 - shard.depth * 0.33
+                    const rest = 0.95 - shard.depth * 0.2
                     const impact = Math.max(0, 1 - (time - ignite) / IMPACT_FLASH_S)
                     const level = (rest + (1 - rest) * impact) * brightness
-                    // Coverage: solid for most of its life, then gone quickly.
-                    const alpha = dying < 0.6 ? 1 : 1 - ((dying - 0.6) / 0.4) ** 2
 
-                    // Dying shards slide outward, turn a little, and shrink.
+                    // Dying shards slide outward, turn a little, and shrink
+                    // to nothing at full strength. A shard never dims: a
+                    // faded flat color is a muddy one on LEDs.
                     const fly = easeOutCubic(dying)
                     const ox = shard.dx * entry.scatter * fly * (0.5 + shard.depth)
                     const oy = shard.dy * entry.scatter * fly * (0.5 + shard.depth)
                     const turn = (shard.roll - 0.5) * 0.6 * fly
-                    const scale = 1 - 0.15 * dying * dying
+                    const scale = dying < 0.4 ? 1 : 1 - ((dying - 0.4) / 0.6) ** 2
                     const cos = Math.cos(turn) * scale
                     const sin = Math.sin(turn) * scale
 
-                    ctx.fillStyle = toneCss(entry.tones[shard.tone], level, alpha)
+                    ctx.fillStyle = toneCss(entry.tones[shard.tone], level)
                     ctx.beginPath()
                     for (let i = 0; i < shard.points.length; i++) {
                         const px = shard.points[i].x - shard.cx
