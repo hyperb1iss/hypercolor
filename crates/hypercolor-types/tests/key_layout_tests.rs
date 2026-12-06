@@ -110,10 +110,24 @@ fn sixty_percent_board_has_no_function_row_or_navigation_cluster() {
     assert_position(board.position(cell("`")), (1.0 / 14.0, 0.0));
     assert_position(board.position(cell("a")), (2.0 / 14.0, 2.0 / 4.0));
     assert_position(board.position(cell("ControlRight")), (1.0, 1.0));
-    assert_eq!(board.position(cell("Escape")), None);
     assert_eq!(board.position(cell("F1")), None);
+    assert_eq!(board.position(cell("F12")), None);
     assert_eq!(board.position(cell("Insert")), None);
     assert_eq!(board.position(cell("ArrowLeft")), None);
+}
+
+#[test]
+fn a_board_without_a_function_row_keeps_escape_at_the_head_of_its_number_row() {
+    // A 60 percent board has Escape where the backtick key would be.
+    let sixty = grid(ONE_LEADING, 5, 15);
+    assert_position(sixty.position(cell("Escape")), (1.0 / 14.0, 0.0));
+    assert_eq!(sixty.position(cell("Escape")), sixty.position(cell("`")));
+    assert_position(grid(NO_LEADING, 5, 14).position(cell("Escape")), (0.0, 0.0));
+
+    // With a function row, Escape stays on it, above the backtick key.
+    let full = grid(NO_LEADING, 6, 21);
+    assert_position(full.position(cell("Escape")), (0.0, 0.0));
+    assert_position(full.position(cell("`")), (0.0, 1.0 / 5.0));
 }
 
 #[test]

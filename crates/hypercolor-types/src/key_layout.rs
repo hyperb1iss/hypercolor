@@ -19,8 +19,9 @@
 //!   the number pad and a 60 percent board (14 or 15) drops the navigation
 //!   cluster too, and neither squeezes the full table into itself.
 //! - A matrix of six or more rows has the function row as its first row. A
-//!   matrix of five rows has no function row and starts at the number row.
-//!   A matrix with fewer rows is not a key grid.
+//!   matrix of five rows has no function row and starts at the number row,
+//!   where Escape takes the first cell: a board that size has it in place
+//!   of the backtick key. A matrix with fewer rows is not a key grid.
 //!
 //! Positions follow the device touch-surface frame of
 //! [`TouchPosition`](crate::device_input::TouchPosition): `0` and `1` are the
@@ -211,11 +212,17 @@ impl KeyGrid {
     /// Where `cell` sits on the matrix, as `(x, y)` in `[0, 1]`.
     ///
     /// `None` when the board has no such key: its column lies past the
-    /// matrix's last, or it is on the function row of a board without one.
+    /// matrix's last, or it is a function key on a board with no function
+    /// row.
     #[must_use]
     pub fn position(&self, cell: &KeyCell) -> Option<(f32, f32)> {
         let column = self.leading_columns + u32::from(cell.column);
-        let row = u32::from(cell.row).checked_sub(self.missing_rows)?;
+        let row = match u32::from(cell.row).checked_sub(self.missing_rows) {
+            Some(row) => row,
+            // Escape, the function row's first cell, moves down a row.
+            None if cell.column == 0 => 0,
+            None => return None,
+        };
         if column >= self.columns || row >= self.rows {
             return None;
         }
