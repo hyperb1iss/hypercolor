@@ -41,6 +41,7 @@ use super::surface::{Surface, surfaces_from_zones};
 use super::tab_model::{
     DeletePrompt, ZONE_COLOR_PRESETS, deletable, delete_prompt, drag_target, drop_slot,
     fit_tab_count, menu_slider_keeps_key, nudge_target, split_overflow, zone_device_count,
+    zone_menu_offers_brightness,
 };
 use super::undo_notice::UndoNotice;
 use super::zone_controls::{
@@ -843,9 +844,13 @@ fn ZoneTabMenu(handles: StripHandles) -> impl IntoView {
                 .cloned()
         })
     });
-    // A lone zone's brightness is the global brightness, already on the
-    // sidebar; the item arrives with the second zone.
-    let multi_zone = Memo::new(move |_| handles.lights.with(|lights| lights.len() > 1));
+    let multi_zone = Memo::new(move |_| {
+        studio.active_scene.with(|scene| {
+            scene
+                .as_ref()
+                .is_some_and(|scene| zone_menu_offers_brightness(&scene.zones))
+        })
+    });
     let menu_zone_id = Signal::derive(move || {
         menu.with(|anchor| anchor.as_ref().map(|anchor| anchor.zone_id.clone()))
     });

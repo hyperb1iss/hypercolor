@@ -18,7 +18,7 @@ use crate::api;
 use crate::app::WsContext;
 use crate::toasts;
 use crate::ws::SceneEventHint;
-use surface::{Surface, led_zone_count, surfaces_from_zones};
+use surface::{Surface, surfaces_from_zones};
 
 /// Zone-level view of the active scene, provided at the app root.
 #[derive(Clone, Copy)]
@@ -392,7 +392,7 @@ pub fn provide_scene_contexts(
     let multi_zone = Memo::new(move |_| {
         active_scene
             .get()
-            .is_some_and(|scene| led_zone_count(&scene.zones) > 1)
+            .is_some_and(|scene| surface::multi_led_zone(&scene.zones))
     });
 
     let refresh_active = Callback::new(move |()| active_read.refresh());

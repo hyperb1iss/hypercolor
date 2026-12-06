@@ -240,3 +240,27 @@ fn every_strip_titles_a_tab_the_same_way() {
         "Show and edit Fans (no devices in this zone yet)"
     );
 }
+
+#[test]
+fn the_sidebar_zone_row_waits_for_a_second_led_zone() {
+    use hypercolor_ui::zones::surface::multi_led_zone;
+    // `ZonesContext::multi_zone` reads this, and the sidebar shows its zone
+    // card, power and brightness row, and "All" label only while it holds.
+    let main = zone_resource(ZoneId::new(), &["usb:hub"]);
+    let screen = |device: &str| ZoneResource {
+        role: ZoneRole::Display,
+        ..zone_resource(ZoneId::new(), &[device])
+    };
+    let lone = vec![
+        main.clone(),
+        screen("lcd-1"),
+        screen("lcd-2"),
+        screen("lcd-3"),
+    ];
+    assert!(!multi_led_zone(&lone), "screens are not a second zone");
+    assert!(!multi_led_zone(&[]));
+
+    let mut two = lone;
+    two.push(zone_resource(ZoneId::new(), &["wled:theater"]));
+    assert!(multi_led_zone(&two));
+}

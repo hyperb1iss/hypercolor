@@ -319,3 +319,21 @@ fn the_menu_slider_keeps_its_own_keys_and_leaves_the_menu_its_arrows() {
     }
     assert!(!menu_slider_keeps_key("Tab", false, true));
 }
+
+#[test]
+fn the_zone_menu_offers_brightness_only_once_a_second_led_zone_exists() {
+    use hypercolor_ui::pages::studio::tab_model::zone_menu_offers_brightness;
+    // One LED zone and its screens: the zone's brightness is the global
+    // one, so the menu keeps to Rename, Color, Power, Move, and Delete.
+    let lone = vec![
+        zone("Main", ZoneRole::Primary, &["usb:hub"]),
+        screen("LCD", DeviceId::new()),
+        screen("LCD", DeviceId::new()),
+    ];
+    assert!(!zone_menu_offers_brightness(&lone));
+    assert!(!zone_menu_offers_brightness(&[]));
+
+    let mut two = lone;
+    two.push(zone("Theater", ZoneRole::Custom, &["wled:theater"]));
+    assert!(zone_menu_offers_brightness(&two));
+}

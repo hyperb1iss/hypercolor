@@ -334,3 +334,11 @@ pub fn menu_slider_keeps_key(key: &str, shift: bool, in_text_entry: bool) -> boo
     matches!(key, "ArrowLeft" | "ArrowRight" | "PageUp" | "PageDown")
         || (shift && matches!(key, "ArrowUp" | "ArrowDown"))
 }
+
+/// Whether the zone menu offers Brightness. A lone LED zone's brightness
+/// is the global brightness the sidebar already holds, so the item waits
+/// for a second LED zone; screens do not count (Design 73).
+#[must_use]
+pub fn zone_menu_offers_brightness(zones: &[ZoneResource]) -> bool {
+    crate::zones::surface::multi_led_zone(zones)
+}
