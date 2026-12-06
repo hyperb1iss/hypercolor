@@ -358,6 +358,7 @@
     {
       "path": "/api/v1/scene/zones",
       "methods": [
+        "GET",
         "POST"
       ]
     },

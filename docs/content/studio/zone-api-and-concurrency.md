@@ -81,9 +81,17 @@ the canonical stop gesture and optionally accepts `If-Match`.
 
 ### Zones and members
 
+{% <api_endpoint method="GET" path="/api/v1/scene/zones"> %}
+List every zone of the live scene as a summary: id, name, color, role,
+enabled state, brightness, member count, and the zone's effect.
+Display zones are listed too, with `role` saying so.
+{% </api_endpoint> %}
+
 {% <api_endpoint method="POST" path="/api/v1/scene/zones"> %}
 Create a custom zone. The primary zone and display zones are created by their
-owning engine flows, not through this route.
+owning engine flows, not through this route. LED zone names are unique within a
+scene, compared without case or surrounding spaces, so a taken name answers
+`409`. Display zones are named after their device and are exempt.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="GET" path="/api/v1/scene/zones/{zone}"> %}
@@ -97,7 +105,8 @@ display zones together. An index past the end clamps to the last slot. Every
 field in one request lands in one commit. A patch that changes nothing, such as
 a move to the slot the zone already holds, keeps the revision and publishes no
 event. Studio's tab strip reorders zones with `index`, computed against the full
-zone order so Screens keep their place.
+zone order so Screens keep their place. A rename to another LED zone's name
+answers `409` and lands nothing.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="DELETE" path="/api/v1/scene/zones/{zone}"> %}

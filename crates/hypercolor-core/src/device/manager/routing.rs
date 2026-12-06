@@ -31,6 +31,7 @@ pub(super) struct DeviceMapping {
 pub(super) struct RoutingPlan {
     pub(super) layout_signature: u64,
     pub(super) mapping_generation: u64,
+    pub(super) scene_zone_brightness_generation: u64,
     pub(super) active_layout_device_ids: HashSet<String>,
     pub(super) active_target_keys: Vec<BackendDeviceKey>,
     pub(super) zone_routes: HashMap<String, PlannedZoneRoute>,
@@ -53,7 +54,11 @@ pub(super) struct CompiledZoneRoute {
     pub(super) segment: Option<SegmentRange>,
     pub(super) attachment: Option<OutputComponent>,
     pub(super) physical_led_count: Option<usize>,
-    pub(super) zone_brightness: f32,
+    /// The output's own brightness, applied to its sRGB bytes.
+    pub(super) output_brightness: f32,
+    /// The brightness of the scene zone that owns the output, applied in
+    /// linear light beside the master and device brightness.
+    pub(super) scene_zone_brightness: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -213,6 +218,7 @@ impl BackendManager {
         let needs_rebuild = self.routing_plan.as_ref().is_none_or(|plan| {
             plan.layout_signature != layout_signature
                 || plan.mapping_generation != self.routing_mapping_generation
+                || plan.scene_zone_brightness_generation != self.scene_zone_brightness.generation()
         });
 
         if needs_rebuild {
@@ -237,7 +243,7 @@ impl BackendManager {
 
         for zone in &layout.zones {
             active_layout_device_ids.insert(zone.device_id.clone());
-            let zone_brightness = normalized_zone_brightness(zone.brightness);
+            let output_brightness = normalized_zone_brightness(zone.brightness);
 
             let route = if let Some(mapping) = self.device_map.get(zone.device_id.as_str()) {
                 let target_key = (mapping.backend_id.clone(), mapping.device_id);
@@ -253,7 +259,8 @@ impl BackendManager {
                     ),
                     attachment: zone.attachment.clone(),
                     physical_led_count: mapping.physical_led_count,
-                    zone_brightness,
+                    output_brightness,
+                    scene_zone_brightness: self.scene_zone_brightness.factor(&zone.id),
                 })
             } else {
                 PlannedZoneRoute::Unmapped {
@@ -296,6 +303,7 @@ impl BackendManager {
         RoutingPlan {
             layout_signature,
             mapping_generation: self.routing_mapping_generation,
+            scene_zone_brightness_generation: self.scene_zone_brightness.generation(),
             active_layout_device_ids,
             active_target_keys: {
                 let mut active_target_keys = active_target_keys.into_iter().collect::<Vec<_>>();
@@ -333,6 +341,7 @@ impl BackendManager {
         let mut hasher = DefaultHasher::new();
         plan.layout_signature.hash(&mut hasher);
         plan.mapping_generation.hash(&mut hasher);
+        plan.scene_zone_brightness_generation.hash(&mut hasher);
         plan.active_target_keys.hash(&mut hasher);
         hasher.finish()
     }
@@ -474,11 +483,19 @@ pub(super) fn unassigned_output_zone(
     }
 }
 
+const UNASSIGNED_OUTPUT_ID_PREFIX: &str = "__unassigned:";
+
 fn unassigned_output_zone_id(layout_device_id: &str, zone_name: Option<&str>) -> String {
     zone_name.map_or_else(
-        || format!("__unassigned:{layout_device_id}"),
-        |zone_name| format!("__unassigned:{layout_device_id}:{zone_name}"),
+        || format!("{UNASSIGNED_OUTPUT_ID_PREFIX}{layout_device_id}"),
+        |zone_name| format!("{UNASSIGNED_OUTPUT_ID_PREFIX}{layout_device_id}:{zone_name}"),
     )
+}
+
+/// Whether `output_id` names a transient output built for a connected
+/// device no zone holds.
+pub(super) fn is_unassigned_output_id(output_id: &str) -> bool {
+    output_id.starts_with(UNASSIGNED_OUTPUT_ID_PREFIX)
 }
 
 pub(super) fn should_use_ordered_routing(zone: &Output) -> bool {

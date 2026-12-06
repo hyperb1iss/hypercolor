@@ -51,7 +51,7 @@ device route is `/api/v1/devices/{id}`, not `:id`.
   overwriting a concurrent edit. Control-value patches never use `If-Match`.
   See [Zone API and concurrency](@/studio/zone-api-and-concurrency.md#optimistic-concurrency).
 
-This reference covers 132 operations on 96 paths. It is generated from the daemon's [OpenAPI document](@/api/openapi.md), so it lists exactly what the router serves. Request and response types link to their definitions in [REST schemas](@/api/rest-schemas.md).
+This reference covers 133 operations on 96 paths. It is generated from the daemon's [OpenAPI document](@/api/openapi.md), so it lists exactly what the router serves. Request and response types link to their definitions in [REST schemas](@/api/rest-schemas.md).
 
 ## Shared error responses
 
@@ -3013,6 +3013,37 @@ Unknown fields are rejected.
 </details>
 {% </api_endpoint> %}
 
+{% <api_endpoint method="GET" path="/api/v1/scene/zones" id="list_live_zones" summary="List live scene zones"> %}
+Lists the zones `GET /scene` carries, in the same order, display zones
+included, without their layer stacks or layouts. `effect` names the zone's
+effect layer: its topmost layer that covers the whole zone and runs an effect,
+enabled or not, which is the layer status reports and control patches address.
+It is `null` when the zone has no such layer, or when the effect catalog no
+longer knows that effect. The response carries the scene fence as its `ETag`.
+
+**Responses**
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| `200` | `data`: [`ZoneSummaryListResponse`](@/api/rest-schemas.md#ZoneSummaryListResponse) | Success |
+
+<details>
+<summary>Item fields: <code>ZoneSummary</code></summary>
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `brightness` | number (float) | yes |  |
+| `color` | string or null | no |  |
+| `effect` | [`ZoneEffectSummary`](@/api/rest-schemas.md#ZoneEffectSummary) or null | no |  |
+| `enabled` | boolean | yes |  |
+| `id` | string | yes |  |
+| `member_count` | integer | yes | How many device segments the zone holds. |
+| `name` | string | yes |  |
+| `role` | string | no |  |
+
+</details>
+{% </api_endpoint> %}
+
 {% <api_endpoint method="POST" path="/api/v1/scene/zones" id="create_live_zone" summary="Create a live scene zone"> %}
 ```json
 {
@@ -3020,6 +3051,11 @@ Unknown fields are rejected.
   "color": "#80ffea"
 }
 ```
+
+LED zone names are unique within a scene, compared without case or
+surrounding spaces. A name another LED zone already has is `409 conflict`,
+with the holder in `details.zone_id`. Display zones are named after their
+device and take no part in the rule.
 
 **Parameters**
 
@@ -3101,7 +3137,10 @@ Unknown fields are rejected.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="PATCH" path="/api/v1/scene/zones/{zone}" id="patch_live_zone" summary="Patch a live scene zone"> %}
-Updates a zone's name, enabled state, brightness, or color.
+Updates a zone's name, enabled state, brightness, or color. A rename to a name
+another LED zone of the scene already has is `409 conflict`, as on create, and
+lands none of the patch. A patch that keeps the zone's own name always passes,
+so a stored scene whose zones already share a name stays editable.
 
 ```json
 {

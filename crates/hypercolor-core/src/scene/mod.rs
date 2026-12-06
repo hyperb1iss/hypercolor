@@ -104,6 +104,15 @@ pub enum ZoneMutationError {
     /// zone's stored outputs. Adds and drops route through the device
     /// assignment endpoints, not the layout endpoint.
     LayoutOutputMismatch,
+    /// Another LED zone of the scene already has this name, compared
+    /// case-insensitively after trimming. Only zone create and rename
+    /// refuse it; stored scenes may still hold duplicates.
+    DuplicateName {
+        /// The requested name, trimmed.
+        name: String,
+        /// The zone that already holds it.
+        holder: ZoneId,
+    },
 }
 
 /// Presentation fields that can be patched without touching effects,
@@ -659,6 +668,7 @@ impl SceneManager {
         if scene.blocks_runtime_mutation() {
             return Err(ZoneMutationError::SnapshotLocked);
         }
+        ensure_led_zone_name_free(scene, &name, None)?;
 
         let (canvas_width, canvas_height) = scene
             .zones
@@ -750,6 +760,14 @@ impl SceneManager {
         let Some(index) = scene.zones.iter().position(|zone| zone.id == zone_id) else {
             return Err(ZoneMutationError::ZoneMissing);
         };
+        // Only a rename is held to the rule: a patch that keeps the name a
+        // stored scene already shares with another zone still lands.
+        if let Some(name) = patch.name.as_deref() {
+            let zone = &scene.zones[index];
+            if zone.role != ZoneRole::Display && zone_name_key(name) != zone_name_key(&zone.name) {
+                ensure_led_zone_name_free(scene, name, Some(zone_id))?;
+            }
+        }
         let last_slot = scene.zones.len().saturating_sub(1);
         let destination = patch
             .index
@@ -2040,6 +2058,41 @@ pub fn primary_zone_follows_active_layout(scene: &Scene) -> bool {
 
 fn bump_zones_revision(scene: &mut Scene) {
     scene.zones_revision = scene.zones_revision.saturating_add(1);
+}
+
+/// The form two zone names are compared in.
+fn zone_name_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// Refuse `name` for an LED zone when another LED zone of `scene`, other
+/// than `except`, already has it. Display zones are named after their
+/// device, so several can share a name and none of them takes one from an
+/// LED zone.
+///
+/// This guards [`SceneManager::create_zone`] and the rename in
+/// [`SceneManager::update_zone_meta`] only. It is not a store invariant:
+/// whole-scene replace and import ([`SceneManager::update`],
+/// [`SceneManager::create`]) and the primary zone upsert, which names its
+/// zone [`DEFAULT_ZONE_NAME`], store names as given, so stored and
+/// imported scenes that already hold duplicates keep loading.
+fn ensure_led_zone_name_free(
+    scene: &Scene,
+    name: &str,
+    except: Option<ZoneId>,
+) -> Result<(), ZoneMutationError> {
+    let key = zone_name_key(name);
+    match scene.zones.iter().find(|zone| {
+        zone.role != ZoneRole::Display
+            && Some(zone.id) != except
+            && zone_name_key(&zone.name) == key
+    }) {
+        Some(holder) => Err(ZoneMutationError::DuplicateName {
+            name: name.trim().to_owned(),
+            holder: holder.id,
+        }),
+        None => Ok(()),
+    }
 }
 
 fn remap_zone_effect_ids(zone: &mut Zone, migrations: &HashMap<EffectId, EffectId>) -> usize {

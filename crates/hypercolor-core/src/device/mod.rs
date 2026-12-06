@@ -35,7 +35,7 @@ pub use hid_usage::HidUsageIndex;
 pub use lifecycle::{DeviceLifecycleManager, LifecycleAction};
 pub use manager::{
     AsyncWriteFailure, BackendIo, BackendManager, DeviceOutputStatistics, DirectControlGuard,
-    DisplayOutputLane, DisplayOutputStatistics, SegmentRange,
+    DisplayOutputLane, DisplayOutputStatistics, SceneZoneBrightness, SegmentRange,
 };
 pub use registry::{
     DeviceRegistry, PortableKeyCollision, PortableRebindError, PreparedDeviceOutput,

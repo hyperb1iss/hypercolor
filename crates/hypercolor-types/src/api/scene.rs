@@ -20,7 +20,9 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
+use crate::api::envelope::ListResponse;
 use crate::control::ControlValue;
+use crate::effect::EffectId;
 use crate::identity::LayoutId;
 use crate::layer::{
     BlendMode, LayerAdjust, LayerBinding, LayerScope, LayerSource, LayerTransform, SceneLayer,
@@ -249,6 +251,45 @@ pub struct ZoneResource {
     /// screen no zone places.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_of: Option<ZoneViewOf>,
+}
+
+/// Response for `GET /api/v1/scene/zones`.
+pub type ZoneListResponse = ListResponse<ZoneSummary>;
+
+/// One zone of the live scene as `GET /scene/zones` lists it: what a
+/// remote control needs to show and drive the zone, without its layer
+/// stack or layout. The list holds the zones `GET /scene` carries, in the
+/// same order, display zones included.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+pub struct ZoneSummary {
+    #[cfg_attr(feature = "schema", schema(value_type = String))]
+    pub id: ZoneId,
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schema(value_type = String))]
+    pub role: ZoneRole,
+    pub enabled: bool,
+    pub brightness: f32,
+    /// How many device segments the zone holds.
+    pub member_count: usize,
+    /// The zone's effect: its topmost effect layer that covers the whole
+    /// zone, the layer status reports and control patches address, whether
+    /// or not that layer is enabled. `None` when it has none, or when the
+    /// effect catalog no longer knows that effect.
+    #[serde(default)]
+    pub effect: Option<ZoneEffectSummary>,
+}
+
+/// A zone's effect, as its summary names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+pub struct ZoneEffectSummary {
+    #[cfg_attr(feature = "schema", schema(value_type = String))]
+    pub id: EffectId,
+    pub name: String,
 }
 
 /// Where a screen's view comes from: the zone that places the screen and

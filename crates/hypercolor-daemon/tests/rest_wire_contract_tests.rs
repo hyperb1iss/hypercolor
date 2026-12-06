@@ -774,6 +774,44 @@ async fn seed_zone_with_one_output(state: &Arc<AppState>) -> ZoneId {
 }
 
 #[tokio::test]
+async fn scene_zones_list_reports_a_complete_list_of_summaries() {
+    let (state, _tmp) = isolated_state();
+    let zone_id = seed_zone_with_one_output(&state).await;
+    let app = test_app(&state);
+
+    let response = send(&app, get("/api/v1/scene/zones")).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response.headers().contains_key(http::header::ETAG),
+        "the zone list carries the scene fence"
+    );
+    let json = body_json(response).await;
+    assert_envelope(&json);
+    assert_complete_list(&json["data"], 1);
+    let zone = &json["data"]["items"][0];
+    assert_keys(
+        zone,
+        &[
+            "id",
+            "name",
+            "color",
+            "role",
+            "enabled",
+            "brightness",
+            "member_count",
+            "effect",
+        ],
+        "zone summary",
+    );
+    assert_eq!(zone["id"], json!(zone_id.to_string()));
+    assert_eq!(zone["role"], json!("primary"));
+    assert_eq!(zone["member_count"], json!(1));
+    assert_keys(&zone["effect"], &["id", "name"], "zone summary effect");
+    assert_eq!(zone["effect"]["name"], json!("Base"));
+}
+
+#[tokio::test]
 async fn a_layer_carries_scope_only_when_it_has_one() {
     let (state, _tmp) = isolated_state();
     let zone_id = seed_zone_with_one_output(&state).await;

@@ -6,7 +6,7 @@ use hypercolor_types::spatial::SpatialLayout;
 use tracing::{debug, trace, warn};
 
 use super::output_color::{
-    apply_zone_brightness, prepare_output_for_led_ranges, remap_zone_colors, write_segment_colors,
+    apply_output_brightness, prepare_output_for_led_ranges, remap_zone_colors, write_segment_colors,
 };
 use super::routing::{PlannedZoneRoute, attachment_segment_for_zone};
 use super::{BackendManager, FrameWriteStats, UNMAPPED_LAYOUT_WARN_INTERVAL};
@@ -19,30 +19,48 @@ impl BackendManager {
     /// and enqueues one payload per device. Errors are
     /// collected but do not halt processing — every mapped device gets
     /// its data.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "frame routing keeps mapping, remap, segmented writes, and queue dispatch together so the hot-path ordering stays readable"
-    )]
+    ///
+    /// Static frames such as the off color route through here: neither
+    /// the master brightness nor the scene zone brightness applies.
     pub fn write_frame(
         &mut self,
         zone_colors: &[ZoneColors],
         layout: &SpatialLayout,
     ) -> FrameWriteStats {
-        self.write_frame_with_brightness(zone_colors, layout, 1.0, None)
+        self.write_routed_frame(zone_colors, layout, 1.0, None, false)
     }
 
-    /// Push frame color data to all mapped devices with optional per-device
-    /// output brightness scalars.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "frame routing keeps mapping, remap, segmented writes, queue dispatch together so the hot-path ordering stays readable"
-    )]
+    /// Push frame color data to all mapped devices, scaled by the master
+    /// brightness, the scene zone brightness set through
+    /// [`set_scene_zone_brightness`](Self::set_scene_zone_brightness), and
+    /// optional per-device output brightness scalars.
     pub fn write_frame_with_brightness(
         &mut self,
         zone_colors: &[ZoneColors],
         layout: &SpatialLayout,
         global_brightness: f32,
         device_brightness: Option<&HashMap<DeviceId, f32>>,
+    ) -> FrameWriteStats {
+        self.write_routed_frame(
+            zone_colors,
+            layout,
+            global_brightness,
+            device_brightness,
+            true,
+        )
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "frame routing keeps mapping, remap, segmented writes, queue dispatch together so the hot-path ordering stays readable"
+    )]
+    fn write_routed_frame(
+        &mut self,
+        zone_colors: &[ZoneColors],
+        layout: &SpatialLayout,
+        global_brightness: f32,
+        device_brightness: Option<&HashMap<DeviceId, f32>>,
+        scene_zone_brightness: bool,
     ) -> FrameWriteStats {
         self.output.begin_staging_frame();
         let plan = self.routing_plan(layout);
@@ -105,6 +123,7 @@ impl BackendManager {
                     zone_colors.zone_id.as_str(),
                     &zone_colors.colors,
                     &ordered.route,
+                    scene_zone_brightness,
                 );
             }
         } else {
@@ -113,7 +132,7 @@ impl BackendManager {
                     warn!(zone_id = %zc.zone_id, "zone not found in spatial layout");
                     continue;
                 };
-                self.route_zone_colors(&zc.zone_id, &zc.colors, route);
+                self.route_zone_colors(&zc.zone_id, &zc.colors, route, scene_zone_brightness);
             }
         }
 
@@ -162,6 +181,7 @@ impl BackendManager {
                 prepare_output_for_led_ranges(
                     &mut staging.output,
                     &staging.written_ranges,
+                    &staging.led_scale,
                     brightness,
                     color_space,
                 );
@@ -189,7 +209,13 @@ impl BackendManager {
         stats
     }
 
-    fn route_zone_colors(&mut self, zone_id: &str, colors: &[[u8; 3]], route: &PlannedZoneRoute) {
+    fn route_zone_colors(
+        &mut self,
+        zone_id: &str,
+        colors: &[[u8; 3]],
+        route: &PlannedZoneRoute,
+        scene_zone_brightness: bool,
+    ) {
         let PlannedZoneRoute::Mapped(route) = route else {
             let PlannedZoneRoute::Unmapped { layout_device_id } = route else {
                 unreachable!("only mapped or unmapped zone routes are compiled");
@@ -241,8 +267,14 @@ impl BackendManager {
                 if wrote_segment {
                     let start = segment.start;
                     let end = segment.end();
-                    apply_zone_brightness(&mut staging.output[start..end], route.zone_brightness);
+                    apply_output_brightness(
+                        &mut staging.output[start..end],
+                        route.output_brightness,
+                    );
                     staging.mark_written_range(start, end);
+                    if scene_zone_brightness {
+                        staging.scale_written_range(start, end, route.scene_zone_brightness);
+                    }
                 }
 
                 (!wrote_segment && segment.length > 0).then_some((
@@ -260,8 +292,11 @@ impl BackendManager {
                 let start = staging.output.len();
                 staging.output.extend_from_slice(remapped_colors);
                 let end = staging.output.len();
-                apply_zone_brightness(&mut staging.output[start..end], route.zone_brightness);
+                apply_output_brightness(&mut staging.output[start..end], route.output_brightness);
                 staging.mark_written_range(start, end);
+                if scene_zone_brightness {
+                    staging.scale_written_range(start, end, route.scene_zone_brightness);
+                }
                 None
             }
         };

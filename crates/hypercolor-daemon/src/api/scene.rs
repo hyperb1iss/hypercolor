@@ -114,6 +114,18 @@ pub async fn clear_scene(
 
 // ── Zones ────────────────────────────────────────────────────────────────
 
+/// `GET /api/v1/scene/zones` — every zone of the live scene, summarized.
+pub async fn list_zones(State(state): State<Arc<AppState>>) -> Response {
+    match scene_tree::list_zones(&state.domains.scene_tree).await {
+        Ok((zones, revision)) => with_revision(
+            state.scene_manager.run_epoch(),
+            envelope::ok(ListResponse::complete(zones)),
+            revision,
+        ),
+        Err(error) => error.into_response(),
+    }
+}
+
 /// `POST /api/v1/scene/zones` — create a zone.
 pub async fn create_zone(
     State(state): State<Arc<AppState>>,

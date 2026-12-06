@@ -74,7 +74,7 @@ Every rename, recolor, pause or resume, and reorder made in Studio is one step i
 
 {{< img path="img/ui/ui-studio-zones.webp" alt="The zone menu open on a Studio tab: Rename, Color, Pause zone, Move left, Move right, Delete zone" />}}
 
-**Per-zone brightness.** A zone carries its own `brightness` multiplier, clamped to `0.0`-`1.0`, on top of global output brightness. Studio has no control for it today; set it over the API with `PATCH /api/v1/scene/zones/{zone}` and a `brightness` field. See [zone API and concurrency](@/studio/zone-api-and-concurrency.md) for the route and its revision guard.
+**Per-zone brightness.** A zone carries its own `brightness` multiplier, clamped to `0.0`-`1.0`, on top of global output brightness. It dims the LEDs the zone owns on the same curve as the global brightness, so a zone at `0.5` looks exactly like the whole rig at `0.5`; screens keep their own display brightness. Studio has no control for it today; set it over the API with `PATCH /api/v1/scene/zones/{zone}` and a `brightness` field. See [zone API and concurrency](@/studio/zone-api-and-concurrency.md) for the route and its revision guard.
 
 ## Deleting a zone
 

@@ -76,6 +76,7 @@ use super::sparkleflinger::{
     PendingZoneSampling, SparkleFlinger, SparkleFlingerCanvasPreparation,
     SparkleFlingerSamplingPreparation,
 };
+use super::zone_brightness::SceneZoneBrightnessCache;
 use super::{RenderThreadState, micros_u32};
 use crate::interaction_routing::{
     InteractionRoutingControl, selected_host_statuses, selected_input_availability,
@@ -562,6 +563,7 @@ pub(crate) struct OutputArtifactsState {
     static_surface_cache: Vec<CachedStaticSurface>,
     recycled_frame: FrameData,
     pub(crate) unassigned_output_cache: UnassignedOutputCache,
+    pub(crate) scene_zone_brightness: SceneZoneBrightnessCache,
 }
 
 impl Default for OutputArtifactsState {
@@ -570,6 +572,7 @@ impl Default for OutputArtifactsState {
             static_surface_cache: Vec::new(),
             recycled_frame: FrameData::empty(),
             unassigned_output_cache: UnassignedOutputCache::default(),
+            scene_zone_brightness: SceneZoneBrightnessCache::default(),
         }
     }
 }

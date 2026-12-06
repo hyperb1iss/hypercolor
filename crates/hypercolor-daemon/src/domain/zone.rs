@@ -14,7 +14,7 @@ use crate::domain::commit::{SceneCommit, SceneRevision};
 use crate::domain::context::SceneContext;
 use crate::domain::scene::SceneMutation;
 use crate::domain::scene_tree::check_scene_fence;
-use crate::domain::{DomainError, ResourceKind};
+use crate::domain::{DomainError, DomainErrorDetails, ResourceKind};
 
 // ── Commands ─────────────────────────────────────────────────────────────
 
@@ -95,7 +95,8 @@ pub struct ZoneRemoved {
 ///
 /// [`DomainError::Validation`] for a blank name,
 /// [`DomainError::NotFound`] for an unknown scene,
-/// [`DomainError::Conflict`] for a snapshot-locked scene, and
+/// [`DomainError::Conflict`] for a snapshot-locked scene or a name another
+/// LED zone of the scene already has, and
 /// [`DomainError::PreconditionFailed`] for a stale scene revision or
 /// a concurrent scene mutation.
 pub async fn create_zone(
@@ -280,5 +281,18 @@ fn zone_error(
             "Zone layout must carry exactly the zone's current outputs; \
              add or remove outputs through the device endpoints",
         ),
+        ZoneMutationError::DuplicateName { name, holder } => duplicate_zone_name(&name, holder),
     }
+}
+
+/// Refuse a zone name another LED zone of the scene already has, naming
+/// the zone that holds it.
+pub(crate) fn duplicate_zone_name(name: &str, holder: ZoneId) -> DomainError {
+    DomainError::conflict_details(
+        format!(
+            "Another zone in this scene is already named '{name}'; \
+             zone names are compared without case or surrounding spaces"
+        ),
+        DomainErrorDetails::Zone { zone_id: holder },
+    )
 }

@@ -58,6 +58,7 @@ pub mod sparkleflinger;
 pub mod supervision;
 mod supervisor;
 mod unassigned_output;
+mod zone_brightness;
 mod zone_previews;
 
 use std::any::Any;

@@ -29,7 +29,8 @@ mod routing;
 mod warnings;
 
 pub use backend_io::BackendIo;
-use brightness::DeviceOutputBrightness;
+pub use brightness::SceneZoneBrightness;
+use brightness::{DeviceOutputBrightness, SceneZoneBrightnessState};
 use display_output::DisplayDeliveryAuthority;
 pub use display_output::{
     DisplayDeliverySupervisorStatistics, DisplayOutputLane, DisplayOutputStatistics,
@@ -103,6 +104,9 @@ pub struct BackendManager {
 
     /// User-configured per-device software output brightness state.
     output_brightness: DeviceOutputBrightness,
+
+    /// Brightness the active scene's zones apply to the outputs they own.
+    scene_zone_brightness: SceneZoneBrightnessState,
 
     /// Color model of each device that does not take linear-light bytes.
     output_color_spaces: HashMap<DeviceId, DeviceColorSpace>,

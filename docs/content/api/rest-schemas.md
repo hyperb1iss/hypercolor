@@ -3497,6 +3497,17 @@ Unknown fields are rejected.
 
 Used by [`POST /api/v1/scenes/snapshot`](@/api/rest.md#snapshot_scene) request.
 
+<div class="schema-anchor" id="ZoneEffectSummary"></div>
+
+### ZoneEffectSummary
+
+A zone's effect, as its summary names it.
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `id` | string | yes |
+| `name` | string | yes |
+
 <div class="schema-anchor" id="ZoneLayoutRequest"></div>
 
 ### ZoneLayoutRequest
@@ -3511,6 +3522,44 @@ in the same compact shape the zone resource reads back.
 Unknown fields are rejected.
 
 Used by [`PUT /api/v1/scene/zones/{zone}/layout`](@/api/rest.md#put_live_zone_layout) request.
+
+<div class="schema-anchor" id="ZoneSummary"></div>
+
+### ZoneSummary
+
+One zone of the live scene as `GET /scene/zones` lists it: what a
+remote control needs to show and drive the zone, without its layer
+stack or layout. The list holds the zones `GET /scene` carries, in the
+same order, display zones included.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `brightness` | number (float) | yes |  |
+| `color` | string or null | no |  |
+| `effect` | [`ZoneEffectSummary`](@/api/rest-schemas.md#ZoneEffectSummary) or null | no |  |
+| `enabled` | boolean | yes |  |
+| `id` | string | yes |  |
+| `member_count` | integer | yes | How many device segments the zone holds. |
+| `name` | string | yes |  |
+| `role` | string | no |  |
+
+<div class="schema-anchor" id="ZoneSummaryListResponse"></div>
+
+### ZoneSummaryListResponse
+
+Canonical list payload: honest pagination or none at all.
+
+`page: None` means the response is complete — no fabricated
+`limit`/`has_more` block pretending a paging contract that doesn't
+exist. `page: Some` means the endpoint genuinely pages.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `items` | array of [`ZoneSummary`](@/api/rest-schemas.md#ZoneSummary) | yes | The items. |
+| `page` | [`PageInfo`](@/api/rest-schemas.md#PageInfo) or null | no |  |
+| `total` | integer (int64) | yes | Total matching items (across all pages when paged). |
+
+Used by [`GET /api/v1/scene/zones`](@/api/rest.md#list_live_zones) response.
 
 ## Layouts
 
