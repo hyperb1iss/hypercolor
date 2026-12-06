@@ -45,20 +45,21 @@ pub struct ZonesContext {
     pub focused_zone: RwSignal<Option<String>>,
     /// Refetch the shared active-scene resource.
     pub refresh: Callback<()>,
-    /// The zone patch Studio records as an undo step, while Studio is
-    /// open. Elsewhere it is `None`, and a zone patch writes directly.
-    pub studio_zone_patch: StoredValue<Option<Callback<StudioZonePatch>>>,
+    /// Takes a zone change into Studio's history, while Studio is open.
+    /// Elsewhere it is `None`, and a zone patch writes directly.
+    pub studio_zone_change: StoredValue<Option<Callback<StudioZoneChange>>>,
 }
 
 /// A zone change Studio's history records as one undo step.
 #[derive(Clone, Debug, PartialEq)]
-pub struct StudioZonePatch {
-    pub zone_id: String,
-    /// Where a drag that already wrote as it went began: the step is then
-    /// only recorded, since the drag's own writes have landed. Without it
-    /// the patch is written now, and undo returns to the scene as it stands.
-    pub began: Option<api::zones::PatchZoneRequest>,
-    pub after: api::zones::PatchZoneRequest,
+pub enum StudioZoneChange {
+    /// Written by history now; undo returns to the scene as it stands.
+    Patch {
+        zone_id: String,
+        after: api::zones::PatchZoneRequest,
+    },
+    /// Already written by the drag that made it, so only recorded.
+    Dragged(brightness::BrightnessStep),
 }
 
 impl ZonesContext {
@@ -479,7 +480,7 @@ pub fn provide_scene_contexts(
         scene_resolved,
         focused_zone: RwSignal::new(None),
         refresh: refresh_active,
-        studio_zone_patch: StoredValue::new(None),
+        studio_zone_change: StoredValue::new(None),
     };
     let scenes_ctx = ScenesContext {
         scenes,

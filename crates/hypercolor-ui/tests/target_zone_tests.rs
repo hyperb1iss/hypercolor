@@ -17,7 +17,6 @@ fn surface(id: &str, role: ZoneRole) -> Surface {
         id: id.to_owned(),
         name: id.to_owned(),
         enabled: true,
-        brightness: 1.0,
         role,
         color: None,
         layer_ids: Vec::new(),

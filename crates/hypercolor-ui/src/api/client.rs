@@ -1026,11 +1026,15 @@ fn response_replayed(resp: &HttpResponse) -> bool {
 /// counterpart of [`Fence::if_match`]. `None` when the reply carries no
 /// fence the contract can read; nothing stands in for it.
 fn etag_revision(resp: &HttpResponse) -> Option<u64> {
+    etag_fence(resp).map(|fence| fence.revision)
+}
+
+/// [`etag_revision`] with the daemon run the revision belongs to.
+fn etag_fence(resp: &HttpResponse) -> Option<SceneFence> {
     resp.headers
         .iter()
         .find(|header| header.name.eq_ignore_ascii_case("etag"))
         .and_then(|header| SceneFence::parse(&header.value).ok())
-        .map(|fence| fence.revision)
 }
 
 /// Extract the authoritative version token from a `412` response body.
@@ -1236,13 +1240,14 @@ where
     send_json_discard(HttpMethod::Patch, url, Some(body)).await
 }
 
-/// [`patch_json_discard`], waiting no longer than `deadline` for the
+/// PATCH JSON body, discard the answer's data, and return the scene
+/// revision the write landed at. Waits no longer than `deadline` for the
 /// answer; past it the write reads as failed.
-pub async fn patch_json_discard_within<Req>(
+pub async fn patch_json_landed_within<Req>(
     url: &str,
     body: &Req,
     deadline: Duration,
-) -> ApiResult<()>
+) -> ApiResult<Fence>
 where
     Req: Serialize + ?Sized,
 {
@@ -1255,8 +1260,13 @@ where
         Some(deadline),
     )
     .await?;
-    ensure_success(resp)?;
-    Ok(())
+    let resp = ensure_success(resp)?;
+    let landed = etag_fence(&resp)
+        .ok_or_else(|| ApiError::Parse("the answer names no scene revision".to_owned()))?;
+    Ok(Fence {
+        revision: landed.revision,
+        run: landed.run_epoch.unwrap_or_default(),
+    })
 }
 
 /// DELETE `url`, parse envelope, return inner data. Used for deletes that

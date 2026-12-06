@@ -90,17 +90,17 @@ pub async fn update_zone_keyed(
     .map(|(zone, _)| zone)
 }
 
-/// Set a zone's brightness while a slider drags it. Like a control write
-/// it carries no fence: the newest value wins, and a fence would turn each
-/// write of a drag stale against the one before it. A write with no
-/// answer within [`client::LIVE_WRITE_DEADLINE`] fails, so a stalled daemon
-/// cannot keep a slider waiting on it.
-pub async fn set_zone_brightness(zone_id: &str, brightness: f32) -> ApiResult<()> {
+/// Set a zone's brightness while a slider drags it, and return the scene
+/// revision it landed at. Like a control write it carries no fence: the
+/// newest value wins, whatever else changed in the scene meanwhile. A write
+/// with no answer within [`client::LIVE_WRITE_DEADLINE`] fails, so a stalled
+/// daemon cannot keep a slider waiting on it.
+pub async fn set_zone_brightness(zone_id: &str, brightness: f32) -> ApiResult<Fence> {
     let request = PatchZoneRequest {
         brightness: Some(brightness),
         ..Default::default()
     };
-    client::patch_json_discard_within(
+    client::patch_json_landed_within(
         &format!("/api/v1/scene/zones/{}", path_segment(zone_id)),
         &request,
         client::LIVE_WRITE_DEADLINE,

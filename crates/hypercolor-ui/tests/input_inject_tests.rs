@@ -493,7 +493,6 @@ fn zone_state(zone_id: &str, effect_id: Option<&str>) -> ZoneEffectState {
             id: zone_id.to_owned(),
             name: zone_id.to_owned(),
             enabled: true,
-            brightness: 1.0,
             role: ZoneRole::Custom,
             color: None,
             layer_ids: Vec::new(),

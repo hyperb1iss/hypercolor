@@ -23,6 +23,7 @@ use super::{
 use crate::components::layer_panel::scope::is_screen_output;
 use crate::components::layout_builder::keyed::{self, Answer};
 use crate::components::layout_builder::writer;
+use crate::zones::brightness::BrightnessStep;
 use crate::{api, toasts};
 
 /// The move that filled a zone Studio made, as its receipt recorded it:
@@ -835,39 +836,32 @@ impl StudioHistory {
         });
     }
 
-    /// Record a drag that wrote as it went (a brightness slider) as one
-    /// step from `before`, where it began, to `after`, where it rested. The
-    /// drag's own writes put `after` in place and had all landed before
-    /// the drag asked for this, so the step only records: a write here
-    /// could pull the lights back from a newer drag. It waits its turn
-    /// behind whatever history is writing, so the journal stays in order.
-    pub fn record_zone_drag(
-        self,
-        zone_id: String,
-        before: PatchZoneRequest,
-        after: PatchZoneRequest,
-    ) {
-        if before == after {
-            return;
-        }
-        self.when_free(super::Waiting::RecordZoneDrag {
-            zone_id,
-            before,
-            after,
-        });
+    /// Record a finished brightness drag as one step. The drag's own writes
+    /// put its value in place, so the step only records: a write here could
+    /// pull the lights back from a newer drag. It waits its turn behind
+    /// whatever history is writing, so the journal stays in order, and a
+    /// drag made in another scene is left out, since scenes copied from one
+    /// another share zone ids and an undo here would change this one.
+    pub fn record_zone_drag(self, step: BrightnessStep) {
+        self.when_free(super::Waiting::RecordZoneDrag(step));
     }
 
-    pub(super) fn record_zone_drag_now(
-        self,
-        zone_id: String,
-        before: PatchZoneRequest,
-        after: PatchZoneRequest,
-    ) {
-        let _ = self.journal.try_update(|journal| {
+    pub(super) fn record_zone_drag_now(self, step: BrightnessStep) {
+        if self
+            .current_scene()
+            .is_none_or(|scene| scene.id != step.scene_id)
+        {
+            return;
+        }
+        let brightness = |value| PatchZoneRequest {
+            brightness: Some(value),
+            ..Default::default()
+        };
+        self.journal.update(|journal| {
             journal.record(StudioEdit::ZonePatched {
-                zone_id,
-                before,
-                after,
+                zone_id: step.zone_id,
+                before: brightness(step.from),
+                after: brightness(step.to),
             });
         });
     }

@@ -13,6 +13,7 @@ use std::collections::VecDeque;
 use super::placement::{self, Footprint};
 pub(crate) use crate::api::Fence;
 use crate::components::layout_builder::{keyed, writer};
+use crate::zones::brightness::BrightnessStep;
 use crate::{api, layout_history::LayoutEditorSnapshot, toasts};
 use hypercolor_types::api::scene::{
     EditMembersRequest, EditMembersResponse, LayerMove, MemberEdit, MemberPlacementHint,
@@ -604,12 +605,8 @@ enum Waiting {
         after: PatchZoneRequest,
         failure: &'static str,
     },
-    /// A drag that wrote as it went, to record as one step from `before`.
-    RecordZoneDrag {
-        zone_id: String,
-        before: PatchZoneRequest,
-        after: PatchZoneRequest,
-    },
+    /// A brightness drag that wrote as it went, to record as one step.
+    RecordZoneDrag(BrightnessStep),
     DeleteZone {
         zone_id: String,
         deleted: Callback<DeletedZone>,
@@ -664,7 +661,7 @@ impl Waiting {
                 | Self::Edit { .. }
                 | Self::CreateZone { .. }
                 | Self::PatchZone { .. }
-                | Self::RecordZoneDrag { .. }
+                | Self::RecordZoneDrag(_)
                 | Self::DeleteZone { .. }
                 | Self::LayerScope { .. }
                 | Self::AddLayers { .. }
@@ -680,7 +677,7 @@ impl Waiting {
             Self::CreateZone { outcome, .. } => outcome(NewZone::NotCreated),
             Self::Replay { .. }
             | Self::PatchZone { .. }
-            | Self::RecordZoneDrag { .. }
+            | Self::RecordZoneDrag(_)
             | Self::DeleteZone { .. }
             | Self::UndoDeletion(_)
             | Self::UnassignedBehavior(_)
@@ -1149,11 +1146,7 @@ impl StudioHistory {
                 after,
                 failure,
             } => self.patch_zone_now(zone_id, after, failure),
-            Waiting::RecordZoneDrag {
-                zone_id,
-                before,
-                after,
-            } => self.record_zone_drag_now(zone_id, before, after),
+            Waiting::RecordZoneDrag(step) => self.record_zone_drag_now(step),
             Waiting::DeleteZone { zone_id, deleted } => self.delete_zone_now(zone_id, deleted),
             Waiting::UndoDeletion(token) => self.undo_deletion_now(token),
             Waiting::UnassignedBehavior(behavior) => self.set_unassigned_behavior_now(behavior),
@@ -2598,6 +2591,52 @@ mod replay_tests {
                 after: Box::new(snapshot()),
             });
         });
+    }
+
+    #[test]
+    fn a_brightness_drag_is_recorded_only_in_the_scene_it_was_made_in() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let zone = "11111111-1111-4111-8111-111111111111";
+            let scene: api::SceneDocument = serde_json::from_value(serde_json::json!({
+                "id": "33333333-3333-4333-8333-333333333333", "name": "Movie", "kind": "named",
+                "is_default": false, "revision": 4,
+                "zones": [{ "id": zone, "name": "Main", "role": "primary", "enabled": true,
+                    "brightness": 1, "members": [], "layers": [] }],
+            }))
+            .expect("valid scene fixture");
+            let drag = |scene_id| BrightnessStep {
+                scene_id,
+                zone_id: zone.to_owned(),
+                from: 0.8,
+                to: 0.4,
+            };
+            let here = scene.id;
+            let history = history(Some(scene), false, None, zone);
+
+            // The scene this one was copied from has the same zone, and a
+            // drag there finishes after the switch.
+            history.record_zone_drag(drag(SceneId::new()));
+            assert_eq!(history.journal.with_untracked(StudioJournal::recorded), 0);
+
+            history.record_zone_drag(drag(here));
+            let brightness = |value| PatchZoneRequest {
+                brightness: Some(value),
+                ..Default::default()
+            };
+            history.journal.with_untracked(|journal| {
+                assert_eq!(journal.recorded(), 1);
+                assert_eq!(
+                    journal.undo_edit(),
+                    Some(&StudioEdit::ZonePatched {
+                        zone_id: zone.to_owned(),
+                        before: brightness(0.8),
+                        after: brightness(0.4),
+                    })
+                );
+            });
+        });
+        owner.cleanup();
     }
 
     #[test]

@@ -16,6 +16,7 @@ use crate::components::page_search_bar::PAGE_SEARCH_INPUT_ID;
 use crate::components::phone_now_playing::PhoneNowPlaying;
 use crate::components::scene_picker::active_saved_scene_id;
 use crate::components::sidebar::Sidebar;
+use crate::components::zone_now_playing::provide_zone_brightness;
 use crate::components::zone_tabs::ZoneTabLabel;
 use crate::icons::*;
 use crate::nav::{NavExtensionItems, nav_shortcut_path};
@@ -53,6 +54,8 @@ pub fn Shell(children: Children) -> impl IntoView {
     crate::preview_zone::follow_preview_zone();
     // The player state the sidebar and the phone strip share.
     provide_now_playing();
+    // The zone brightness drags the sidebar and Studio share.
+    provide_zone_brightness();
     let phone = crate::viewport::is_phone_layout();
 
     // Global keyboard shortcuts, heard on the window so they work before
