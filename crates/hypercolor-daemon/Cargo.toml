@@ -101,6 +101,8 @@ default = [
 servo = ["hypercolor-core/servo"]
 
 [dependencies]
+encoding_rs.workspace = true
+mime.workspace = true
 hypercolor-color = { workspace = true }
 hypercolor-gpu-frame = { workspace = true }
 hypercolor-types = { workspace = true, features = ["schema"] }

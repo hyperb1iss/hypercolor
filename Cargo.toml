@@ -110,7 +110,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 # Data structures
 crossbeam-queue = "0.3.14"
 uuid = { version = "1.26", features = ["v4", "v5", "v7", "serde"] }
+encoding_rs = "0.8"
+mime = "0.3"
 sha2 = "0.11"
+imagesize = { version = "0.15", default-features = false, features = ["webp", "gif", "png"] }
+struson = "0.8"
 hex = "0.4"
 subtle = "2.6"
 arc-swap = "1.9"

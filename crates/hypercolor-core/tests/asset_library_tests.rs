@@ -1,8 +1,9 @@
 use std::io::Cursor;
 
 use hypercolor_core::asset::{
-    AssetEvent, AssetLibrary, AssetLibraryLimits, AssetScanStatus, AssetTypeHint,
-    AssetUploadOptions, StreamUrlPolicy, stream_url_from_bytes_with_policy,
+    AssetEvent, AssetLibrary, AssetLibraryError, AssetLibraryLimits, AssetScanStatus,
+    AssetTypeHint, AssetUploadOptions, StagedAssetUpload, StreamUrlPolicy,
+    stream_url_from_bytes_with_policy,
 };
 use image::{ImageBuffer, ImageFormat, Rgba};
 use serde_json::json;
@@ -316,4 +317,132 @@ fn portable_import_refuses_conflicting_identity_without_changing_content() {
     );
     assert_eq!(library.get(id), Some(&first.record));
     assert_eq!(library.records().len(), 1);
+}
+
+#[test]
+fn staged_lottie_scans_escaped_and_duplicate_keys_across_large_strings() {
+    use std::io::Write;
+
+    let root = TempDir::new().expect("tempdir");
+    let mut library = AssetLibrary::open(root.path()).expect("open");
+    let mut spool = tempfile::NamedTempFile::new_in(root.path()).expect("stage");
+    spool.write_all(b"{\"").expect("start");
+    spool.write_all(&vec![b'x'; 256 * 1024]).expect("long name");
+    spool
+        .write_all(br#"":"payload","\u0076":1,"v":2,"\u006cayers":[]}"#)
+        .expect("fields");
+    let record = StagedAssetUpload::prepare(
+        spool,
+        AssetUploadOptions::new("motion.json"),
+        library.limits(),
+        library.stream_url_policy(),
+    )
+    .and_then(|upload| upload.publish(&mut library))
+    .expect("recognized Lottie")
+    .record;
+    assert_eq!(record.mime_type, "application/json");
+}
+
+#[test]
+fn staged_upload_refuses_malformed_json_and_releases_the_spool() {
+    use std::io::Write;
+
+    let root = TempDir::new().expect("tempdir");
+    let mut library = AssetLibrary::open(root.path()).expect("open");
+    let mut spool = tempfile::NamedTempFile::new_in(root.path()).expect("stage");
+    spool
+        .write_all(b"{\"layers\": [], \"v\": \"\xff\"}")
+        .expect("write invalid UTF-8");
+    let path = spool.path().to_owned();
+    let mut options = AssetUploadOptions::new("motion.json");
+    options.type_hint = Some(AssetTypeHint::Lottie);
+    let result = StagedAssetUpload::prepare(
+        spool,
+        options,
+        library.limits(),
+        library.stream_url_policy(),
+    )
+    .and_then(|upload| upload.publish(&mut library));
+    assert!(matches!(
+        result,
+        Err(AssetLibraryError::UnsupportedMediaType { .. })
+    ));
+    assert!(!path.exists());
+    assert!(library.records().is_empty());
+}
+
+#[test]
+fn staged_stream_descriptors_have_a_separate_text_limit() {
+    use std::io::Write;
+    let root = TempDir::new().expect("tempdir");
+    let mut library = AssetLibrary::open(root.path()).expect("open");
+    let mut options = AssetUploadOptions::new("camera.stream");
+    options.type_hint = Some(AssetTypeHint::Stream);
+    for (length, accepted) in [(1024 * 1024, true), (1024 * 1024 + 1, false)] {
+        let mut spool = tempfile::NamedTempFile::new_in(root.path()).expect("stage");
+        spool.write_all(b"https://1.1.1.1/video\n").expect("URL");
+        spool.write_all(&vec![b' '; length - 22]).expect("padding");
+        assert_eq!(
+            StagedAssetUpload::prepare(
+                spool,
+                options.clone(),
+                library.limits(),
+                library.stream_url_policy()
+            )
+            .and_then(|upload| upload.publish(&mut library))
+            .is_ok(),
+            accepted
+        );
+    }
+}
+
+#[test]
+fn staged_photos_keep_dimensions_and_previews_with_trailing_data() {
+    use image::DynamicImage;
+
+    let root = TempDir::new().expect("tempdir");
+    let mut library = AssetLibrary::open(root.path()).expect("library");
+    for (image, format) in [
+        (DynamicImage::new_rgb8(5, 7), ImageFormat::Jpeg),
+        (DynamicImage::new_luma8(5, 7), ImageFormat::Jpeg),
+        (DynamicImage::new_rgba8(5, 7), ImageFormat::WebP),
+    ] {
+        let mut spool = tempfile::NamedTempFile::new_in(root.path()).expect("spool");
+        image.write_to(spool.as_file_mut(), format).expect("encode");
+        spool.as_file().set_len(2 * 1024 * 1024).expect("pad image");
+        let record = StagedAssetUpload::prepare(
+            spool,
+            AssetUploadOptions::new("photo"),
+            library.limits(),
+            library.stream_url_policy(),
+        )
+        .and_then(|upload| upload.publish(&mut library))
+        .expect("upload image")
+        .record;
+        assert_eq!(record.intrinsic_width, Some(5));
+        assert_eq!(record.intrinsic_height, Some(7));
+        assert_eq!(record.scan_status, AssetScanStatus::Ready);
+        assert!(library.thumbnail_path(record.id).is_file());
+    }
+}
+
+#[test]
+fn staged_lottie_hint_takes_precedence_over_a_binary_marker() {
+    use std::io::Write;
+    let root = TempDir::new().expect("tempdir");
+    let mut library = AssetLibrary::open(root.path()).expect("library");
+    let mut spool = tempfile::NamedTempFile::new_in(root.path()).expect("spool");
+    spool.write_all(br#""abcftypabcd""#).expect("JSON string");
+    let mut options = AssetUploadOptions::new("animation");
+    options.type_hint = Some(AssetTypeHint::Lottie);
+    let record = StagedAssetUpload::prepare(
+        spool,
+        options,
+        library.limits(),
+        library.stream_url_policy(),
+    )
+    .and_then(|upload| upload.publish(&mut library))
+    .expect("hinted JSON")
+    .record;
+    assert_eq!(record.mime_type, "application/json");
 }

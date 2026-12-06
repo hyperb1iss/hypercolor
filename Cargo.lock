@@ -4536,6 +4536,7 @@ dependencies = [
  "hypercolor-windows-telemetry",
  "hypercolor-worker-retention",
  "image",
+ "imagesize",
  "libpulse-binding",
  "log",
  "mdns-sd",
@@ -4556,6 +4557,7 @@ dependencies = [
  "servo-base",
  "sha2 0.11.1",
  "stats_alloc",
+ "struson",
  "surfman",
  "sysinfo",
  "tar",
@@ -4590,6 +4592,7 @@ dependencies = [
  "cpal",
  "criterion",
  "dispatch2",
+ "encoding_rs",
  "fast_image_resize",
  "futures-util",
  "gif",
@@ -4622,6 +4625,7 @@ dependencies = [
  "image",
  "jsonschema",
  "mdns-sd",
+ "mime",
  "notify",
  "objc2",
  "objc2-app-kit",
@@ -12709,6 +12713,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "struson"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60403e492d4ad35ffec98a0f4a2e8a3c67220a10ffc3e8503fc0c2206241af22"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]

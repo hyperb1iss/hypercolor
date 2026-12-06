@@ -88,6 +88,8 @@ futures-util = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 sha2 = { workspace = true }
+imagesize = { workspace = true }
+struson = { workspace = true }
 arc-swap = { workspace = true }
 rayon = { workspace = true }
 toml = { workspace = true }
