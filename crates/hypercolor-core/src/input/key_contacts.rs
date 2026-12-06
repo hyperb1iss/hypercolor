@@ -20,20 +20,33 @@
 //! [`KEY_CELLS`](hypercolor_types::key_layout::KEY_CELLS), so it is stable
 //! for the life of the press, and its pressure is always full.
 //!
+//! Several keys can be behind one touch: two keyboards Hypercolor does not
+//! light can hold the same key, and a capture being replaced overlaps its
+//! replacement. So every press owns a hold on the touches it lands on, the
+//! fold that saw the press owns that hold, and a touch lasts from its first
+//! hold to its last. A hold names the input publication it landed on rather
+//! than the keyboard, so it has no claim on a later publication of the same
+//! keyboard.
+//!
 //! Nothing here captures input or creates demand: with host capture off no
 //! key reaches the observer, and the device publication stays silent until
 //! a consumer demands interaction, like any other device input.
 
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use hypercolor_types::device::DeviceId;
 use hypercolor_types::device_input::{DeviceInputEdge, TouchPosition};
 use hypercolor_types::host_input::HostUsbId;
-use hypercolor_types::key_layout::{KEY_CELLS, KeyGrid, key_cell};
+use hypercolor_types::key_layout::{KeyCell, KeyGrid, key_cell};
 use tracing::debug;
 
-use super::device::{DeviceInputAttachment, DeviceInputHandle, DeviceInputStamp};
-use super::host_fold::{HostKeyObserver, HostKeyPress};
+use super::device::{
+    DeviceInputAttachment, DeviceInputHandle, DeviceInputPublicationId, DeviceInputStamp,
+};
+use super::host_fold::{HostKeyHold, HostKeyObserver, HostKeyPress};
+use super::input_mono_ms;
 
 /// One keyboard a key press can land on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,26 +74,20 @@ pub struct KeyContacts {
 
 struct KeyContactsInner {
     device_input: DeviceInputHandle,
-    state: Mutex<KeyContactsState>,
-}
-
-#[derive(Default)]
-struct KeyContactsState {
-    surfaces: Vec<AttachedSurface>,
-    held: Vec<HeldKey>,
-}
-
-/// One key a capture source holds down, and the keyboards it touches.
-struct HeldKey {
-    source_id: Arc<str>,
-    contact: u32,
-    physical_code: Arc<str>,
-    devices: Vec<DeviceId>,
+    surfaces: Mutex<Vec<AttachedSurface>>,
 }
 
 struct AttachedSurface {
     surface: KeySurface,
     attachment: DeviceInputAttachment,
+    /// The touches on this publication, by contact.
+    touches: BTreeMap<u32, KeyTouch>,
+}
+
+struct KeyTouch {
+    position: TouchPosition,
+    /// Held keys keeping the touch down, never zero.
+    holds: usize,
 }
 
 impl KeyContacts {
@@ -90,7 +97,7 @@ impl KeyContacts {
         Self {
             inner: Arc::new(KeyContactsInner {
                 device_input,
-                state: Mutex::new(KeyContactsState::default()),
+                surfaces: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -104,9 +111,9 @@ impl KeyContacts {
     /// so a keyboard whose driver publishes input of its own must not be
     /// listed here.
     pub fn set_surfaces(&self, surfaces: Vec<KeySurface>) {
-        let mut state = self.inner.lock();
-        let mut previous = std::mem::take(&mut state.surfaces);
-        state.surfaces = surfaces
+        let mut attached = self.inner.lock();
+        let mut previous = std::mem::take(&mut *attached);
+        *attached = surfaces
             .into_iter()
             .map(|surface| {
                 let kept = previous
@@ -119,170 +126,147 @@ impl KeyContacts {
                         .device_input
                         .attach(surface.device_id, &surface.label),
                     surface,
+                    touches: BTreeMap::new(),
                 })
             })
             .collect();
         // Detached keyboards drop here; their publications close and the
         // router cancels what they held.
         drop(previous);
-        let KeyContactsState { surfaces, held } = &mut *state;
-        held.retain_mut(|key| {
-            key.devices.retain(|device_id| {
-                surfaces
-                    .iter()
-                    .any(|attached| attached.surface.device_id == *device_id)
-            });
-            !key.devices.is_empty()
-        });
     }
 
     /// The observer that feeds this bridge from host key capture.
     #[must_use]
     pub fn observer(&self) -> Arc<dyn HostKeyObserver> {
-        Arc::clone(&self.inner) as Arc<dyn HostKeyObserver>
+        Arc::new(self.clone())
     }
 }
 
 impl KeyContactsInner {
-    fn lock(&self) -> MutexGuard<'_, KeyContactsState> {
-        self.state
+    fn lock(&self) -> MutexGuard<'_, Vec<AttachedSurface>> {
+        self.surfaces
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
-impl HostKeyObserver for KeyContactsInner {
-    fn key_pressed(&self, press: HostKeyPress<'_>) {
-        let Some((index, _)) = key_cell(press.key) else {
-            return;
-        };
-        let Ok(contact) = u32::try_from(index) else {
-            return;
-        };
-        let mut state = self.lock();
+impl HostKeyObserver for KeyContacts {
+    fn key_pressed(&self, press: HostKeyPress<'_>) -> Option<Box<dyn HostKeyHold>> {
+        let (index, cell) = key_cell(press.key)?;
+        let contact = u32::try_from(index).ok()?;
+        let mut surfaces = self.inner.lock();
         let attributed = press.usb_id.is_some()
-            && state
-                .surfaces
+            && surfaces
                 .iter()
                 .any(|attached| attached.surface.usb_id == press.usb_id);
         let stamp = DeviceInputStamp {
             at_ms: press.at_ms,
             physical_code: Some(press.physical_code),
         };
-        let mut touched = Vec::new();
-        for attached in &state.surfaces {
-            let surface = &attached.surface;
-            if attributed && surface.usb_id != press.usb_id {
+        let mut publications = Vec::new();
+        for attached in surfaces.iter_mut() {
+            if attributed && attached.surface.usb_id != press.usb_id {
                 continue;
             }
-            let Some(position) = touch_position(surface.grid, index) else {
-                continue;
-            };
-            let edge = DeviceInputEdge::TouchBegan {
-                contact,
-                position,
-                segment: surface.segment.clone(),
-            };
-            if attached.attachment.inject_stamped(&[edge], stamp).is_ok() {
-                touched.push(surface.device_id);
-            } else {
-                debug!(
-                    device = %surface.device_id,
-                    "keyboard input publication closed; key touch dropped"
-                );
+            if attached.hold(contact, cell, stamp) {
+                publications.push(attached.attachment.publication_id());
             }
         }
-        state
-            .held
-            .retain(|key| !(key.contact == contact && *key.source_id == *press.source_id));
-        if !touched.is_empty() {
-            state.held.push(HeldKey {
-                source_id: Arc::from(press.source_id),
-                contact,
-                physical_code: Arc::from(press.physical_code),
-                devices: touched,
-            });
+        if publications.is_empty() {
+            return None;
         }
+        Some(Box::new(KeyHold {
+            contacts: Arc::clone(&self.inner),
+            contact,
+            physical_code: Arc::from(press.physical_code),
+            publications,
+            released_at_ms: None,
+        }))
     }
+}
 
-    fn key_released(&self, source_id: &str, key: &str, at_ms: u64) {
-        let Some((index, _)) = key_cell(key) else {
-            return;
-        };
-        let Ok(contact) = u32::try_from(index) else {
-            return;
-        };
-        let mut state = self.lock();
-        let Some(held) = state
-            .held
-            .iter()
-            .position(|key| key.contact == contact && *key.source_id == *source_id)
-        else {
-            return;
-        };
-        let held = state.held.swap_remove(held);
+/// One held key's share of the touches it landed on, given up on drop.
+struct KeyHold {
+    contacts: Arc<KeyContactsInner>,
+    contact: u32,
+    physical_code: Arc<str>,
+    publications: Vec<DeviceInputPublicationId>,
+    /// When the key lifted, if the capture saw it lift.
+    released_at_ms: Option<u64>,
+}
+
+impl HostKeyHold for KeyHold {
+    fn release(mut self: Box<Self>, at_ms: u64) {
+        self.released_at_ms = Some(at_ms);
+    }
+}
+
+impl Drop for KeyHold {
+    fn drop(&mut self) {
         let stamp = DeviceInputStamp {
-            at_ms,
-            physical_code: Some(&held.physical_code),
+            at_ms: self.released_at_ms.unwrap_or_else(input_mono_ms),
+            physical_code: Some(&self.physical_code),
         };
-        for device_id in held.devices {
-            // The same key held on another capture source keeps the touch.
-            let still_held = state
-                .held
-                .iter()
-                .any(|key| key.contact == contact && key.devices.contains(&device_id));
-            if !still_held {
-                state.end_touch(device_id, index, contact, Some(stamp));
-            }
-        }
-    }
-
-    fn session_ended(&self) {
-        let mut state = self.lock();
-        let held = std::mem::take(&mut state.held);
-        for key in held {
-            let Ok(index) = usize::try_from(key.contact) else {
-                continue;
-            };
-            for device_id in key.devices {
-                state.end_touch(device_id, index, key.contact, None);
+        for attached in self.contacts.lock().iter_mut() {
+            if self
+                .publications
+                .contains(&attached.attachment.publication_id())
+            {
+                attached.let_go(self.contact, stamp);
             }
         }
     }
 }
 
-impl KeyContactsState {
-    fn end_touch(
-        &self,
-        device_id: DeviceId,
-        index: usize,
-        contact: u32,
-        stamp: Option<DeviceInputStamp<'_>>,
-    ) {
-        let Some(attached) = self
-            .surfaces
-            .iter()
-            .find(|attached| attached.surface.device_id == device_id)
-        else {
+impl AttachedSurface {
+    /// Add a hold to `contact`, beginning its touch with the first one.
+    ///
+    /// Returns whether the key is on this keyboard and now holds its touch.
+    fn hold(&mut self, contact: u32, cell: &KeyCell, stamp: DeviceInputStamp<'_>) -> bool {
+        let slot = match self.touches.entry(contact) {
+            Entry::Occupied(mut touch) => {
+                touch.get_mut().holds += 1;
+                return true;
+            }
+            Entry::Vacant(slot) => slot,
+        };
+        let Some((x, y)) = self.surface.grid.position(cell) else {
+            return false;
+        };
+        let position = TouchPosition {
+            x,
+            y,
+            pressure: 1.0,
+        };
+        let edge = DeviceInputEdge::TouchBegan {
+            contact,
+            position,
+            segment: self.surface.segment.clone(),
+        };
+        if self.attachment.inject_stamped(&[edge], stamp).is_err() {
+            debug!(
+                device = %self.surface.device_id,
+                "keyboard input publication closed; key touch dropped"
+            );
+            return false;
+        }
+        slot.insert(KeyTouch { position, holds: 1 });
+        true
+    }
+
+    /// Give up one hold on `contact`, ending its touch with the last one.
+    fn let_go(&mut self, contact: u32, stamp: DeviceInputStamp<'_>) {
+        let Entry::Occupied(mut touch) = self.touches.entry(contact) else {
             return;
         };
-        let Some(position) = touch_position(attached.surface.grid, index) else {
+        touch.get_mut().holds -= 1;
+        if touch.get().holds > 0 {
             return;
-        };
-        let edge = [DeviceInputEdge::TouchEnded { contact, position }];
+        }
+        let KeyTouch { position, .. } = touch.remove();
         // A closed publication already cancelled the touch.
-        let _ = match stamp {
-            Some(stamp) => attached.attachment.inject_stamped(&edge, stamp),
-            None => attached.attachment.inject(&edge),
-        };
+        let _ = self
+            .attachment
+            .inject_stamped(&[DeviceInputEdge::TouchEnded { contact, position }], stamp);
     }
-}
-
-fn touch_position(grid: KeyGrid, index: usize) -> Option<TouchPosition> {
-    let (x, y) = grid.position(KEY_CELLS.get(index)?)?;
-    Some(TouchPosition {
-        x,
-        y,
-        pressure: 1.0,
-    })
 }

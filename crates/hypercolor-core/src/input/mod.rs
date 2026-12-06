@@ -40,7 +40,7 @@ pub use graph::{
 };
 pub use host_fold::{
     HostInputFold, HostInputFoldDiagnostics, HostInputPublishOutcome, HostInputSample,
-    HostInputSink, HostKeyObserver, HostKeyPress,
+    HostInputSink, HostKeyHold, HostKeyObserver, HostKeyPress,
 };
 #[doc(hidden)]
 pub use hypercolor_worker_retention::retention_service_identity as worker_retention_service_identity;
@@ -3019,7 +3019,7 @@ impl InputManagerState {
         Ok(())
     }
 
-    /// Report the host keys held by interaction sources to `observer`.
+    /// Report the host keys interaction sources press to `observer`.
     pub fn set_host_key_observer(&mut self, observer: Option<Arc<dyn HostKeyObserver>>) {
         for source in &mut self.sources {
             if let Some(interaction) = source.as_interaction_mut() {

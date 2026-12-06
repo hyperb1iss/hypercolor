@@ -4,8 +4,8 @@
 use std::sync::{Arc, Mutex};
 
 use hypercolor_core::input::{
-    HostInputFold, HostInputPublishOutcome, HostInputSink, HostKeyObserver, HostKeyPress,
-    InputData, InputManager, InteractionSource, InteractionSourceRole, ManagedSource,
+    HostInputFold, HostInputPublishOutcome, HostInputSink, HostKeyHold, HostKeyObserver,
+    HostKeyPress, InputData, InputManager, InteractionSource, InteractionSourceRole, ManagedSource,
     ManagedSourceKey, ManagedSourceRole, SourceRoleBinding, SourceSwapTarget,
 };
 use hypercolor_types::host_input::{
@@ -13,9 +13,9 @@ use hypercolor_types::host_input::{
     HostRepeatEvidence,
 };
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Recorder {
-    edges: Mutex<Vec<String>>,
+    edges: Arc<Mutex<Vec<String>>>,
 }
 
 impl Recorder {
@@ -29,16 +29,34 @@ impl Recorder {
 }
 
 impl HostKeyObserver for Recorder {
-    fn key_pressed(&self, press: HostKeyPress<'_>) {
-        self.record(format!("down {} {}", press.source_id, press.key));
+    fn key_pressed(&self, press: HostKeyPress<'_>) -> Option<Box<dyn HostKeyHold>> {
+        let key = format!("{} {}", press.source_id, press.key);
+        self.record(format!("down {key}"));
+        Some(Box::new(RecordedHold {
+            recorder: self.clone(),
+            key,
+            lifted: false,
+        }))
     }
+}
 
-    fn key_released(&self, source_id: &str, key: &str, _at_ms: u64) {
-        self.record(format!("up {source_id} {key}"));
+/// Records whether its key lifted or the fold dropped it still held.
+struct RecordedHold {
+    recorder: Recorder,
+    key: String,
+    lifted: bool,
+}
+
+impl HostKeyHold for RecordedHold {
+    fn release(mut self: Box<Self>, _at_ms: u64) {
+        self.lifted = true;
     }
+}
 
-    fn session_ended(&self) {
-        self.record("ended".to_owned());
+impl Drop for RecordedHold {
+    fn drop(&mut self) {
+        let end = if self.lifted { "up" } else { "dropped" };
+        self.recorder.record(format!("{end} {}", self.key));
     }
 }
 
@@ -128,13 +146,13 @@ fn tap(sink: &HostInputSink, key: &str, pressed: bool) {
     );
 }
 
-fn observer(recorder: &Arc<Recorder>) -> Arc<dyn HostKeyObserver> {
-    Arc::clone(recorder) as Arc<dyn HostKeyObserver>
+fn observer(recorder: &Recorder) -> Arc<dyn HostKeyObserver> {
+    Arc::new(recorder.clone())
 }
 
 #[test]
 fn a_source_registered_after_the_observer_reports_to_it() {
-    let recorder = Arc::new(Recorder::default());
+    let recorder = Recorder::default();
     let manager = InputManager::new();
     manager.set_host_key_observer(Some(observer(&recorder)));
     let (source, sink) = FoldSource::new("host");
@@ -150,7 +168,7 @@ fn a_source_registered_after_the_observer_reports_to_it() {
 
 #[test]
 fn a_source_registered_before_the_observer_reports_to_it() {
-    let recorder = Arc::new(Recorder::default());
+    let recorder = Recorder::default();
     let manager = InputManager::new();
     let (source, sink) = FoldSource::new("host");
     manager
@@ -167,7 +185,7 @@ fn a_source_registered_before_the_observer_reports_to_it() {
 
 #[test]
 fn a_source_swapped_in_reports_to_the_observer_and_the_old_one_lets_go() {
-    let recorder = Arc::new(Recorder::default());
+    let recorder = Recorder::default();
     let manager = InputManager::new();
     manager.set_host_key_observer(Some(observer(&recorder)));
     let (mut old, old_sink) = FoldSource::new("old");
@@ -192,21 +210,21 @@ fn a_source_swapped_in_reports_to_the_observer_and_the_old_one_lets_go() {
         .commit_source_swap(&mut prepared)
         .expect("swap commits");
     prepared.discard();
-    retirement.retire();
 
-    // Retiring the old source ends its session, so nothing stays held. The
-    // end is announced whenever a session closes, held keys or not.
-    let retired = recorder.take();
-    assert!(!retired.is_empty());
-    assert!(retired.iter().all(|edge| edge == "ended"), "{retired:?}");
+    // The replacement reports from the commit on, while the old source is
+    // still stopping. Retiring the old one drops its key and no other.
     tap(&new_sink, "b", true);
     assert_eq!(recorder.take(), ["down new b"]);
+    retirement.retire();
+    assert_eq!(recorder.take(), ["dropped old a"]);
+    tap(&new_sink, "b", false);
+    assert_eq!(recorder.take(), ["up new b"]);
 }
 
 #[test]
 fn replacing_the_observer_releases_the_old_one() {
-    let first = Arc::new(Recorder::default());
-    let second = Arc::new(Recorder::default());
+    let first = Recorder::default();
+    let second = Recorder::default();
     let manager = InputManager::new();
     manager.set_host_key_observer(Some(observer(&first)));
     let (source, sink) = FoldSource::new("host");
@@ -218,6 +236,8 @@ fn replacing_the_observer_releases_the_old_one() {
     manager.set_host_key_observer(Some(observer(&second)));
     tap(&sink, "b", true);
 
-    assert_eq!(first.take(), ["down host a", "ended"]);
+    assert_eq!(first.take(), ["down host a", "dropped host a"]);
     assert_eq!(second.take(), ["down host b"]);
+    tap(&sink, "a", false);
+    assert!(second.take().is_empty(), "the first observer's key");
 }
