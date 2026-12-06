@@ -297,3 +297,25 @@ fn zone_write_failures_read_as_words() {
         "Zone update failed: Hypercolor could not be reached"
     );
 }
+
+#[test]
+fn the_menu_slider_keeps_its_own_keys_and_leaves_the_menu_its_arrows() {
+    use hypercolor_ui::pages::studio::tab_model::menu_slider_keeps_key;
+    // Left and Right step the slider; the page keys take bigger steps.
+    for key in ["ArrowLeft", "ArrowRight", "PageUp", "PageDown"] {
+        assert!(menu_slider_keeps_key(key, false, false), "{key}");
+    }
+    // Up, Down, Home, and End move between menu items, and Escape and Tab
+    // close the menu, as they do on every other item.
+    for key in ["ArrowUp", "ArrowDown", "Home", "End", "Escape", "Tab"] {
+        assert!(!menu_slider_keeps_key(key, false, false), "{key}");
+    }
+    // Shift with Up or Down is the slider's ten-step jump.
+    assert!(menu_slider_keeps_key("ArrowUp", true, false));
+    assert!(menu_slider_keeps_key("ArrowDown", true, false));
+    // The typed value field keeps everything but Tab.
+    for key in ["ArrowUp", "Home", "Enter", "Escape", "a"] {
+        assert!(menu_slider_keeps_key(key, false, true), "{key}");
+    }
+    assert!(!menu_slider_keeps_key("Tab", false, true));
+}

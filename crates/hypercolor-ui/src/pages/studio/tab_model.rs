@@ -319,3 +319,18 @@ pub const ZONE_COLOR_PRESETS: [(&str, &str); 8] = [
     ("Orange", "#ff9e64"),
     ("Red", "#ff6363"),
 ];
+
+/// Whether a key pressed inside the zone menu's brightness slider is the
+/// slider's rather than the menu's. Left and Right step the slider and
+/// Page Up and Page Down take bigger steps; Up and Down, Home and End move
+/// between menu items as they do everywhere else in the menu, except that
+/// Shift with Up or Down is the slider's ten-step jump. Every key but Tab
+/// typed into the slider's value field stays in the field.
+#[must_use]
+pub fn menu_slider_keeps_key(key: &str, shift: bool, in_text_entry: bool) -> bool {
+    if in_text_entry {
+        return key != "Tab";
+    }
+    matches!(key, "ArrowLeft" | "ArrowRight" | "PageUp" | "PageDown")
+        || (shift && matches!(key, "ArrowUp" | "ArrowDown"))
+}

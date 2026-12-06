@@ -1,5 +1,7 @@
 //! Zone lifecycle mutations behind the Studio zone tab strip: create,
-//! rename, recolor, pause, reorder, and delete.
+//! rename, recolor, power, reorder, and delete. Brightness drags write
+//! live through [`crate::components::zone_now_playing::ZoneBrightness`]
+//! and reach history as one step when they come to rest.
 //!
 //! Every mutation carries the live scene's `revision` as the `If-Match`
 //! precondition; a `Stale` outcome reloads the scene so the user retries
