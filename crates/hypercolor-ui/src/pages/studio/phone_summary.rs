@@ -41,7 +41,7 @@ use crate::components::page_header::{HeaderToolbar, HeaderTrailing, PageAccent, 
 use crate::components::scene_picker::ScenePicker;
 use crate::components::section_label::{LabelSize, LabelTone, label_class};
 use crate::components::zone_now_playing::set_zone_enabled;
-use crate::components::zone_tabs::{OFF_DIM, ZoneDot};
+use crate::components::zone_tabs::{OFF_DIM, ZoneDot, power_icon};
 use crate::effect_search::IndexedEffect;
 use crate::icons::*;
 use crate::style_utils::category_accent_rgb;
@@ -554,7 +554,7 @@ fn ZoneCard(
                     aria-pressed=enabled.to_string()
                     on:click=move |_| set_zone_enabled(zones_ctx, zone_id.clone(), !enabled)
                 >
-                    <Icon icon=LuPower width="16px" height="16px" />
+                    <Icon icon=power_icon(enabled) width="16px" height="16px" />
                 </button>
             </div>
             <button

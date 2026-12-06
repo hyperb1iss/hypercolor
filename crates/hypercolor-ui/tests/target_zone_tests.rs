@@ -264,3 +264,9 @@ fn the_sidebar_zone_row_waits_for_a_second_led_zone() {
     two.push(zone_resource(ZoneId::new(), &["wled:theater"]));
     assert!(multi_led_zone(&two));
 }
+
+#[test]
+fn zone_power_reads_by_shape_and_not_by_color_alone() {
+    use hypercolor_ui::components::zone_tabs::power_icon;
+    assert_ne!(power_icon(true).data, power_icon(false).data);
+}

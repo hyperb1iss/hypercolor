@@ -18,8 +18,7 @@ use crate::api::zones::{PatchZoneRequest, ZoneOutcome};
 use crate::app::EffectsContext;
 use crate::components::silk_select::SilkSelect;
 use crate::components::value_slider::SETTLE;
-use crate::components::zone_tabs::{OFF_DIM, ZoneDot};
-use crate::icons::*;
+use crate::components::zone_tabs::{OFF_DIM, ZoneDot, power_icon};
 use crate::toasts;
 use crate::zones::brightness::{
     BrightnessDrag, DragNews, RestGate, brightness_from_percent, brightness_percent, steps_slider,
@@ -387,7 +386,11 @@ pub fn SidebarZoneSelector() -> impl IntoView {
                         }
                     >
                         <span class="flex" aria-hidden="true">
-                            <Icon icon=LuPower width="12px" height="12px" />
+                            <Icon
+                                icon=Signal::derive(move || power_icon(enabled.get()))
+                                width="12px"
+                                height="12px"
+                            />
                         </span>
                     </button>
                     <div

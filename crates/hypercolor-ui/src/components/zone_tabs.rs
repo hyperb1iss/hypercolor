@@ -140,6 +140,13 @@ pub fn focus_soon(dom_id: String) {
     });
 }
 
+/// The glyph of a zone's power, as a state and on the button that changes
+/// it: on and off differ in shape, never in color alone.
+#[must_use]
+pub fn power_icon(on: bool) -> icondata::Icon {
+    if on { LuPower } else { LuPowerOff }
+}
+
 /// How a zone that is off dims wherever it is drawn: its label in every
 /// tab, chip, and menu row, and the whole row where a row is the zone.
 pub const OFF_DIM: &str = "opacity-60";
@@ -201,7 +208,7 @@ pub fn ZoneLabel(
                 let (icon, tone) = if status.is_warning() {
                     (LuTriangleAlert, "text-[var(--status-warning)]")
                 } else {
-                    (LuPowerOff, "text-[var(--text-tertiary)]")
+                    (power_icon(false), "text-[var(--text-tertiary)]")
                 };
                 let words = match status_id.clone() {
                     Some(id) => view! {
