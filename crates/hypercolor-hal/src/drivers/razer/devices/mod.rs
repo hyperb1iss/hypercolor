@@ -115,7 +115,8 @@ pub fn build_huntsman_v2_protocol() -> Box<dyn Protocol> {
             LED_ID_BACKLIGHT,
         )
         .with_init_custom_effect()
-        .with_write_only_frame_uploads(),
+        .with_write_only_frame_uploads()
+        .with_key_matrix(1),
     )
 }
 
@@ -586,7 +587,8 @@ razer_matrix_builder!(
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
     (5, 15),
-    LED_ID_BACKLIGHT
+    LED_ID_BACKLIGHT,
+    .with_key_matrix(1)
 );
 razer_matrix_builder!(
     build_matrix_extended_modern_5x16_backlight_protocol,
@@ -594,7 +596,8 @@ razer_matrix_builder!(
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
     (5, 16),
-    LED_ID_BACKLIGHT
+    LED_ID_BACKLIGHT,
+    .with_key_matrix(1)
 );
 razer_matrix_builder!(
     build_matrix_extended_modern_2x9_zero_protocol,
@@ -626,7 +629,8 @@ razer_matrix_builder!(
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
     (6, 17),
-    LED_ID_ZERO
+    LED_ID_ZERO,
+    .with_key_matrix(0)
 );
 razer_matrix_builder!(
     build_matrix_extended_modern_6x18_backlight_protocol,
@@ -634,7 +638,8 @@ razer_matrix_builder!(
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
     (6, 18),
-    LED_ID_BACKLIGHT
+    LED_ID_BACKLIGHT,
+    .with_key_matrix(1)
 );
 razer_matrix_builder!(
     build_matrix_extended_modern_6x22_backlight_protocol,
@@ -642,7 +647,8 @@ razer_matrix_builder!(
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
     (6, 22),
-    LED_ID_BACKLIGHT
+    LED_ID_BACKLIGHT,
+    .with_key_matrix(1)
 );
 razer_matrix_builder!(
     build_matrix_extended_modern_8x23_backlight_protocol,
@@ -650,7 +656,8 @@ razer_matrix_builder!(
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
     (8, 23),
-    LED_ID_BACKLIGHT
+    LED_ID_BACKLIGHT,
+    .with_key_matrix(1)
 );
 razer_matrix_builder!(
     build_matrix_extended_extended_1x1_backlight_protocol,
@@ -762,7 +769,8 @@ razer_matrix_builder!(
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
     (5, 15),
-    LED_ID_BACKLIGHT
+    LED_ID_BACKLIGHT,
+    .with_key_matrix(1)
 );
 razer_matrix_builder!(
     build_matrix_extended_extended_6x17_backlight_protocol,
@@ -770,7 +778,8 @@ razer_matrix_builder!(
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
     (6, 17),
-    LED_ID_BACKLIGHT
+    LED_ID_BACKLIGHT,
+    .with_key_matrix(0)
 );
 razer_matrix_builder!(
     build_matrix_extended_extended_6x18_backlight_protocol,
@@ -778,7 +787,8 @@ razer_matrix_builder!(
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
     (6, 18),
-    LED_ID_BACKLIGHT
+    LED_ID_BACKLIGHT,
+    .with_key_matrix(1)
 );
 razer_matrix_builder!(
     build_matrix_extended_extended_6x19_backlight_protocol,
@@ -786,7 +796,8 @@ razer_matrix_builder!(
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
     (6, 19),
-    LED_ID_BACKLIGHT
+    LED_ID_BACKLIGHT,
+    .with_key_matrix(1)
 );
 razer_matrix_builder!(
     build_matrix_extended_extended_6x22_backlight_protocol,
@@ -794,7 +805,8 @@ razer_matrix_builder!(
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
     (6, 22),
-    LED_ID_BACKLIGHT
+    LED_ID_BACKLIGHT,
+    .with_key_matrix(1)
 );
 razer_matrix_builder!(
     build_matrix_extended_extended_9x22_backlight_protocol,
@@ -802,7 +814,8 @@ razer_matrix_builder!(
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
     (9, 22),
-    LED_ID_BACKLIGHT
+    LED_ID_BACKLIGHT,
+    .with_key_matrix(1)
 );
 razer_matrix_builder!(
     build_matrix_linear_extended_1x15_backlight_protocol,
@@ -874,7 +887,8 @@ razer_matrix_builder!(
     RazerLightingCommandSet::Standard,
     RazerMatrixType::Standard,
     (6, 22),
-    LED_ID_BACKLIGHT
+    LED_ID_BACKLIGHT,
+    .with_key_matrix(1)
 );
 razer_matrix_builder!(
     build_matrix_extended_extended_1x12_backlight_protocol,
@@ -898,7 +912,8 @@ razer_matrix_builder!(
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
     (5, 16),
-    LED_ID_BACKLIGHT
+    LED_ID_BACKLIGHT,
+    .with_key_matrix(1)
 );
 razer_matrix_builder!(
     build_matrix_wireless_6x17_zero_protocol,
@@ -906,7 +921,8 @@ razer_matrix_builder!(
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
     (6, 17),
-    LED_ID_ZERO
+    LED_ID_ZERO,
+    .with_key_matrix(0)
 );
 razer_matrix_builder!(
     build_matrix_wireless_6x22_zero_protocol,
@@ -914,7 +930,8 @@ razer_matrix_builder!(
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
     (6, 22),
-    LED_ID_ZERO
+    LED_ID_ZERO,
+    .with_key_matrix(1)
 );
 razer_laptop_builder!(
     build_matrix_standard_extended_1x1_laptop_protocol,

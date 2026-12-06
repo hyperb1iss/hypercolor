@@ -21,6 +21,7 @@ pub mod event;
 pub mod host_input;
 pub mod host_software;
 pub mod identity;
+pub mod key_layout;
 pub mod layer;
 pub mod library;
 pub mod lighting;
