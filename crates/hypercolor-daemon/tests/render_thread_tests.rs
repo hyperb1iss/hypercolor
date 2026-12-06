@@ -4761,8 +4761,24 @@ async fn assert_zone_brightness_crossfades_with_the_scene(mode: RenderAccelerati
          last {room_last:?}; old steady {old_steady:?}, first {old_first:?}, last \
          {old_last:?}; new middle {new_middle:?}, last {new_last:?}"
     );
+    // A snap lands the first frame on the dim scene's brightness. How far a
+    // real fade has moved by the first sampled frame depends on how long
+    // the runner took to deliver it, so the frame is held to the nearer end
+    // of the fade, not to a fixed distance from the start.
+    let room_first_nearer_full = room_first.len() == room_full.len()
+        && room_first.len() == room_last.len()
+        && room_first
+            .iter()
+            .zip(&room_full)
+            .zip(&room_last)
+            .all(|((first, full), last)| {
+                (0..3).all(|channel| {
+                    let first = i32::from(first[channel]);
+                    i32::from(full[channel]) - first < first - i32::from(last[channel])
+                })
+            });
     assert!(
-        every_channel(&room_first, &room_full, |first, full| first + 6 >= full),
+        room_first_nearer_full,
         "the room snapped dim on the first transition frame: {trace}"
     );
     assert!(
