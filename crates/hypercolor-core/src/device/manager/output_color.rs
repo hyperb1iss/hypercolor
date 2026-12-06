@@ -12,9 +12,14 @@ const LED_PERCEPTUAL_COMPENSATION_STRENGTH: f32 = 0.22;
 const LED_NEUTRAL_COMPENSATION_WEIGHT: f32 = 0.25;
 const LED_HEADROOM_WEIGHT_FLOOR: f32 = 0.1;
 
+/// Encode the written LEDs for the device, scaled by `brightness` in
+/// linear light. `led_scale`, when it holds anything, carries a further
+/// per-LED factor from the scene zone that wrote each LED; an LED past its
+/// end takes 1.0.
 pub(super) fn prepare_output_for_led_ranges(
     colors: &mut [[u8; 3]],
     written_ranges: &[Range<usize>],
+    led_scale: &[f32],
     brightness: f32,
     color_space: DeviceColorSpace,
 ) {
@@ -22,10 +27,22 @@ pub(super) fn prepare_output_for_led_ranges(
         // The Hue driver converts to xy itself and keeps the bytes it has
         // always been handed.
         DeviceColorSpace::Rgb | DeviceColorSpace::CieXy => {
-            prepare_ranges(colors, written_ranges, brightness, linear_to_output_u8);
+            prepare_ranges(
+                colors,
+                written_ranges,
+                led_scale,
+                brightness,
+                linear_to_output_u8,
+            );
         }
         DeviceColorSpace::Srgb => {
-            prepare_ranges(colors, written_ranges, brightness, lut::linear_to_srgb_u8);
+            prepare_ranges(
+                colors,
+                written_ranges,
+                led_scale,
+                brightness,
+                lut::linear_to_srgb_u8,
+            );
         }
     }
 }
@@ -33,6 +50,7 @@ pub(super) fn prepare_output_for_led_ranges(
 fn prepare_ranges(
     colors: &mut [[u8; 3]],
     written_ranges: &[Range<usize>],
+    led_scale: &[f32],
     brightness: f32,
     encode: impl Fn(f32) -> u8 + Copy,
 ) {
@@ -44,6 +62,11 @@ fn prepare_ranges(
     }
 
     if written_ranges.is_empty() {
+        return;
+    }
+
+    if !led_scale.is_empty() {
+        prepare_scaled_ranges(colors, written_ranges, led_scale, brightness, encode);
         return;
     }
 
@@ -84,39 +107,92 @@ fn prepare_output_for_leds_full_brightness(
     encode: impl Fn(f32) -> u8 + Copy,
 ) {
     for color in colors {
-        let [red_u8, green_u8, blue_u8] = *color;
-        if red_u8 == 0 && green_u8 == 0 && blue_u8 == 0 {
-            continue;
-        }
-
-        let mut red = decode_srgb_channel(red_u8);
-        let mut green = decode_srgb_channel(green_u8);
-        let mut blue = decode_srgb_channel(blue_u8);
-        apply_led_perceptual_compensation_channels(&mut red, &mut green, &mut blue);
-        *color = [encode(red), encode(green), encode(blue)];
+        prepare_led(color, 1.0, true, encode);
     }
 }
 
-/// Scale a zone's portion of the staging buffer by a per-zone brightness
-/// multiplier. sRGB u8 space scaling: the device output brightness is applied
-/// downstream in linear space by `prepare_output_for_leds_scaled`, so the final
-/// output is `linear(sRGB * zone) * device`. Not strictly gamma-correct for the
-/// zone factor, but the user tunes this by eye and the error is bounded at
-/// moderate brightness values.
-pub(super) fn apply_zone_brightness(colors: &mut [[u8; 3]], zone_brightness: f32) {
-    if zone_brightness >= 0.999 {
+/// The per-LED form of [`prepare_ranges`], for a frame where some scene
+/// zone sits below full brightness: each LED takes `brightness` times its
+/// own zone factor, on the same curve and with the same full-brightness
+/// cutoff, so an LED whose factor is 1.0 encodes exactly as it would
+/// without the lane.
+fn prepare_scaled_ranges(
+    colors: &mut [[u8; 3]],
+    written_ranges: &[Range<usize>],
+    led_scale: &[f32],
+    brightness: f32,
+    encode: impl Fn(f32) -> u8 + Copy,
+) {
+    for range in written_ranges {
+        let start = range.start.min(colors.len());
+        let end = range.end.min(colors.len());
+        if start >= end {
+            continue;
+        }
+        let scales = led_scale
+            .get(start..)
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .chain(std::iter::repeat(1.0));
+        for (color, scale) in colors[start..end].iter_mut().zip(scales) {
+            let led_brightness = brightness * scale;
+            if led_brightness <= 0.0 {
+                *color = [0, 0, 0];
+                continue;
+            }
+            prepare_led(color, led_brightness, led_brightness >= 0.999, encode);
+        }
+    }
+}
+
+/// Decode one sRGB LED, lift it for point-light perception, scale it in
+/// linear light unless it sits at full brightness, and encode it for the
+/// device. Black stays black.
+#[inline]
+fn prepare_led(
+    color: &mut [u8; 3],
+    brightness: f32,
+    full_brightness: bool,
+    encode: impl Fn(f32) -> u8 + Copy,
+) {
+    let [red_u8, green_u8, blue_u8] = *color;
+    if red_u8 == 0 && green_u8 == 0 && blue_u8 == 0 {
         return;
     }
-    if zone_brightness <= 0.0 {
+
+    let mut red = decode_srgb_channel(red_u8);
+    let mut green = decode_srgb_channel(green_u8);
+    let mut blue = decode_srgb_channel(blue_u8);
+    apply_led_perceptual_compensation_channels(&mut red, &mut green, &mut blue);
+    if !full_brightness {
+        red *= brightness;
+        green *= brightness;
+        blue *= brightness;
+    }
+    *color = [encode(red), encode(green), encode(blue)];
+}
+
+/// Scale an output's portion of the staging buffer by the output's own
+/// brightness multiplier. sRGB u8 space scaling: the device output brightness
+/// is applied downstream in linear space by `prepare_output_for_leds_scaled`,
+/// so the final output is `linear(sRGB * output) * device`. Not strictly
+/// gamma-correct for the output factor, but the user tunes this by eye and the
+/// error is bounded at moderate brightness values.
+pub(super) fn apply_output_brightness(colors: &mut [[u8; 3]], output_brightness: f32) {
+    if output_brightness >= 0.999 {
+        return;
+    }
+    if output_brightness <= 0.0 {
         colors.fill([0, 0, 0]);
         return;
     }
     for color in colors {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         {
-            color[0] = (f32::from(color[0]) * zone_brightness) as u8;
-            color[1] = (f32::from(color[1]) * zone_brightness) as u8;
-            color[2] = (f32::from(color[2]) * zone_brightness) as u8;
+            color[0] = (f32::from(color[0]) * output_brightness) as u8;
+            color[1] = (f32::from(color[1]) * output_brightness) as u8;
+            color[2] = (f32::from(color[2]) * output_brightness) as u8;
         }
     }
 }
@@ -211,19 +287,7 @@ fn prepare_output_for_leds_scaled(
     encode: impl Fn(f32) -> u8 + Copy,
 ) {
     for color in colors {
-        let [red_u8, green_u8, blue_u8] = *color;
-        if red_u8 == 0 && green_u8 == 0 && blue_u8 == 0 {
-            continue;
-        }
-
-        let mut red = decode_srgb_channel(red_u8);
-        let mut green = decode_srgb_channel(green_u8);
-        let mut blue = decode_srgb_channel(blue_u8);
-        apply_led_perceptual_compensation_channels(&mut red, &mut green, &mut blue);
-        red *= brightness;
-        green *= brightness;
-        blue *= brightness;
-        *color = [encode(red), encode(green), encode(blue)];
+        prepare_led(color, brightness, false, encode);
     }
 }
 

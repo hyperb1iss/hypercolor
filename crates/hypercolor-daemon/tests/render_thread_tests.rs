@@ -4481,6 +4481,177 @@ async fn a_followed_zone_that_stops_rendering_previews_dark() {
     rt.shutdown().await.expect("shutdown");
 }
 
+async fn patch_render_zone_brightness(
+    state: &RenderThreadState,
+    scene_id: SceneId,
+    zone_id: ZoneId,
+    brightness: f32,
+) {
+    let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation
+        .update_zone_meta(
+            scene_id,
+            zone_id,
+            ZoneMetaPatch {
+                brightness: Some(brightness),
+                ..ZoneMetaPatch::default()
+            },
+        )
+        .expect("the zone brightness should patch");
+    commit_render_mutation(state, mutation).await;
+}
+
+/// Wait until `device` shows colors that satisfy `predicate`, and return
+/// them; on timeout, panic with the last write it saw.
+async fn wait_for_device_colors<F>(
+    backend: &MockDeviceBackend,
+    device: DeviceId,
+    description: &str,
+    predicate: F,
+) -> Vec<[u8; 3]>
+where
+    F: Fn(&[[u8; 3]]) -> bool,
+{
+    tokio::time::timeout(WAIT_DEADLINE, async {
+        loop {
+            if let Some(colors) = backend
+                .last_colors(&device)
+                .filter(|colors| predicate(colors))
+            {
+                break colors;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "timed out waiting for {description}; last write was {:?}",
+            backend.last_colors(&device)
+        )
+    })
+}
+
+/// A zone's brightness reaches the LEDs of that zone and no others.
+/// Dimming one zone of a two-zone scene scales the bytes routed to its
+/// device while the other zone's device keeps its bytes, and the dimming
+/// follows the master brightness curve: the zone at half brightness under
+/// a full master shows exactly what it shows at full brightness under a
+/// half master.
+#[tokio::test]
+async fn zone_brightness_scales_only_that_zones_outputs() {
+    let red_device = DeviceId::new();
+    let blue_device = DeviceId::new();
+    let strip = |name: &str, id: DeviceId| MockDeviceConfig {
+        name: name.into(),
+        led_count: 4,
+        topology: LedTopology::Strip {
+            count: 4,
+            direction: StripDirection::LeftToRight,
+        },
+        id: Some(id),
+    };
+    let backend = Arc::new(
+        MockDeviceBackend::new()
+            .with_device(&strip("Red Strip", red_device))
+            .with_device(&strip("Blue Strip", blue_device)),
+    );
+    backend.connect(&red_device).await.expect("connect");
+    backend.connect(&blue_device).await.expect("connect");
+    let mut backend_manager = BackendManager::new();
+    backend_manager.register_backend(backend.clone());
+    backend_manager.map_device("mock:red", "mock", red_device);
+    backend_manager.map_device("mock:blue", "mock", blue_device);
+
+    let mut state = make_render_state(
+        idle_effect(),
+        SpatialEngine::new(test_layout(Vec::new())),
+        backend_manager,
+    );
+    let (power_tx, power_state) = watch::channel(OutputPowerState::default());
+    state.power_state = power_state;
+    let solid_id = {
+        let registry = state.effect_registry.read().await;
+        builtin_effect_id(&registry, "solid_color")
+    };
+    let mut scene = make_scene("Zone Brightness");
+    scene.transition.duration_ms = 0;
+    scene.unassigned_behavior = UnassignedBehavior::Off;
+    scene.zones = vec![
+        custom_zone(
+            "Red",
+            solid_id,
+            solid_color_controls(200, 120, 60),
+            test_layout(vec![strip_zone("zone_red", "mock:red", 4)]),
+        ),
+        custom_zone(
+            "Blue",
+            solid_id,
+            solid_color_controls(60, 120, 200),
+            test_layout(vec![strip_zone("zone_blue", "mock:blue", 4)]),
+        ),
+    ];
+    let red_zone = scene.zones[0].id;
+    install_render_scenes(&state, vec![scene.clone()], scene.id).await;
+    {
+        let mut rl = state.render_loop.write().await;
+        rl.start();
+    }
+    let mut rt = RenderThread::spawn(state.clone());
+
+    let lit = |colors: &[[u8; 3]]| colors.len() == 4 && colors.iter().all(|led| *led != [0, 0, 0]);
+    let red_full = wait_for_device_colors(&backend, red_device, "the red zone to light", lit).await;
+    let blue_full =
+        wait_for_device_colors(&backend, blue_device, "the blue zone to light", lit).await;
+
+    patch_render_zone_brightness(&state, scene.id, red_zone, 0.5).await;
+    let red_dimmed =
+        wait_for_device_colors(&backend, red_device, "the red zone to dim", |colors| {
+            colors != red_full.as_slice()
+        })
+        .await;
+    let blue_after = backend.last_colors(&blue_device);
+
+    // The same dimming through the master brightness instead of the zone.
+    power_tx.send_replace(OutputPowerState {
+        global_brightness: 0.5,
+        ..OutputPowerState::default()
+    });
+    patch_render_zone_brightness(&state, scene.id, red_zone, 1.0).await;
+    let red_on_master = tokio::time::timeout(WAIT_DEADLINE, async {
+        while backend.last_colors(&red_device).as_ref() != Some(&red_dimmed) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    let red_last = backend.last_colors(&red_device);
+
+    {
+        let mut rl = state.render_loop.write().await;
+        rl.stop();
+    }
+    rt.shutdown().await.expect("shutdown");
+
+    for (dimmed, full) in red_dimmed.iter().zip(&red_full) {
+        for (dimmed_channel, full_channel) in dimmed.iter().zip(full) {
+            assert!(
+                dimmed_channel < full_channel,
+                "every red channel should dim: {red_dimmed:?} against {red_full:?}"
+            );
+        }
+    }
+    assert_eq!(
+        blue_after,
+        Some(blue_full),
+        "dimming the red zone must leave the blue zone's bytes alone"
+    );
+    assert!(
+        red_on_master.is_ok(),
+        "the red zone at half brightness showed {red_dimmed:?}, but a half master \
+         brightness shows {red_last:?}"
+    );
+}
+
 fn canvas_frame_is_dark(frame: &CanvasFrame) -> bool {
     frame.width > 0
         && frame

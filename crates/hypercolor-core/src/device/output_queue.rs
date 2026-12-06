@@ -1454,12 +1454,31 @@ pub(super) struct DeviceStagingBuffer {
     pub(super) output: Vec<[u8; 3]>,
     pub(super) remap_scratch: Vec<[u8; 3]>,
     pub(super) written_ranges: Vec<Range<usize>>,
+    /// Linear brightness factor per LED, from the scene zone that wrote it.
+    /// Empty while every LED written this frame sits at full brightness.
+    pub(super) led_scale: Vec<f32>,
     pub(super) has_segmented_write: bool,
     pub(super) required_len: usize,
     pub(super) frame_generation: u64,
 }
 
 impl DeviceStagingBuffer {
+    /// Record the scene zone brightness for the LEDs in `start..end`.
+    ///
+    /// The lane stays empty until a dimmed write arrives, so a frame whose
+    /// zones are all at full brightness never touches it. Once it holds
+    /// anything, every write records its factor, so a later write over the
+    /// same LEDs replaces the factor along with the colors.
+    pub(super) fn scale_written_range(&mut self, start: usize, end: usize, scale: f32) {
+        if start >= end || (self.led_scale.is_empty() && scale >= 1.0) {
+            return;
+        }
+        if self.led_scale.len() < end {
+            self.led_scale.resize(end, 1.0);
+        }
+        self.led_scale[start..end].fill(scale);
+    }
+
     pub(super) fn mark_written_range(&mut self, start: usize, end: usize) {
         if start >= end {
             return;

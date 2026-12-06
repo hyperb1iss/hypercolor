@@ -689,6 +689,12 @@ pub(crate) async fn execute_frame(
             manager.routing_mapping_generation(),
             manager.layout_device_bindings(),
         );
+        manager.set_scene_zone_brightness(
+            render
+                .output_artifacts
+                .scene_zone_brightness
+                .table(&scene_snapshot.scene_runtime),
+        );
         let mut unassigned_output_planner = UnassignedOutputPlanner::new(
             &manager,
             &mut render.output_artifacts.unassigned_output_cache,
