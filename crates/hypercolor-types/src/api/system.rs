@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::scheduling::CpuScheduling;
+
 pub mod audit;
 pub mod conflicts;
 pub mod gpu_timing;
@@ -38,6 +40,10 @@ pub struct SystemStatus {
     /// Supervised render thread health. Absent from older daemons.
     #[serde(default)]
     pub render_supervision: RenderSupervisionStatus,
+    /// CPU scheduling of the daemon's main thread, which every render and
+    /// worker thread inherits. Absent where the platform does not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_scheduling: Option<CpuScheduling>,
     pub session_performance: SessionPerformanceStatus,
     pub latest_frame: Option<LatestFrameStatus>,
     pub effect_health: EffectHealthStatus,

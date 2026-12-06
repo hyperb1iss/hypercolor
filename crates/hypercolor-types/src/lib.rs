@@ -32,6 +32,7 @@ pub mod pairing;
 pub mod portable;
 pub mod portable_setup;
 pub mod scene;
+pub mod scheduling;
 pub mod sensor;
 pub mod server;
 pub mod service;

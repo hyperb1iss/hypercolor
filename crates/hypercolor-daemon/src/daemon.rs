@@ -11,6 +11,7 @@ use hypercolor_types::api::system::DaemonStartupPhase;
 use hypercolor_types::config::{
     HypercolorConfig, LogLevel, NetworkAccessMode, RenderAccelerationMode, ServoGpuImportMode,
 };
+use hypercolor_types::scheduling::CpuSchedulingCorrection;
 use hypercolor_types::service::ServiceStatus;
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::TcpListener;
@@ -89,6 +90,11 @@ pub struct DaemonRunOptions {
     /// downstream build. It is needed before any listener is bound,
     /// because it decides whether a network bind is allowed.
     pub credential_authority: Option<Arc<dyn CredentialAuthority>>,
+    /// What the process host found and changed in the CPU scheduling of
+    /// every existing thread before it started the runtime, logged once
+    /// tracing is up.
+    /// `None` where the platform has no scheduling classes to correct.
+    pub cpu_scheduling: Option<std::io::Result<CpuSchedulingCorrection>>,
 }
 
 /// Ownership handle for the exact sockets bound during daemon preparation.
@@ -709,6 +715,7 @@ pub async fn prepare(options: DaemonRunOptions, host: HostPorts) -> Result<Prepa
         log_level = %log_level,
         "Hypercolor daemon starting"
     );
+    crate::startup::cpu_scheduling::log_startup(options.cpu_scheduling.as_ref());
 
     info!(
         schema_version = config.schema_version,

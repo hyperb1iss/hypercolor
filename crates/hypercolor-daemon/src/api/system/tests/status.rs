@@ -506,3 +506,37 @@ async fn status_includes_latest_frame_surface_stats() {
         true
     );
 }
+
+async fn status_json(state: AppState) -> Value {
+    let response = get_status(State(Arc::new(state))).await;
+    let body = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("status body should read");
+    serde_json::from_slice(&body).expect("status should serialize")
+}
+
+#[tokio::test]
+async fn status_reports_cpu_scheduling_only_where_the_host_reads_it() {
+    // An isolated host has no scheduling to report, so the field is absent.
+    let isolated = status_json(AppState::builder().build()).await;
+    assert!(
+        isolated["data"].get("cpu_scheduling").is_none(),
+        "{}",
+        isolated["data"]
+    );
+
+    let reading = crate::startup::HostCapabilities {
+        cpu_scheduling: || {
+            Some(hypercolor_types::scheduling::CpuScheduling {
+                class: hypercolor_types::scheduling::CpuSchedulingClass::Idle,
+                nice: 5,
+            })
+        },
+        ..crate::startup::HostCapabilities::ISOLATED
+    };
+    let read = status_json(AppState::builder().with_capabilities(reading).build()).await;
+    assert_eq!(
+        read["data"]["cpu_scheduling"],
+        json!({ "class": "idle", "nice": 5 })
+    );
+}
