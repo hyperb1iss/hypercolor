@@ -681,6 +681,11 @@ pub const KEYED_WRITE_DEADLINE: Duration = Duration::from_secs(10);
 /// daemon cannot hold up what waits on the read.
 pub const SCENE_READ_DEADLINE: Duration = Duration::from_secs(10);
 
+/// How long a write that follows a slider drag waits for its answer. The
+/// slider holds its own value until every such write is answered, so one
+/// that never returns must count as refused rather than hold it forever.
+pub const LIVE_WRITE_DEADLINE: Duration = Duration::from_secs(5);
+
 /// What a write is fenced at: the scene revision it was based on, and the
 /// daemon run that revision belongs to (empty when the daemon names none).
 /// The daemon applies the write only while the scene still stands there.
@@ -1229,6 +1234,29 @@ where
     Req: Serialize + ?Sized,
 {
     send_json_discard(HttpMethod::Patch, url, Some(body)).await
+}
+
+/// [`patch_json_discard`], waiting no longer than `deadline` for the
+/// answer; past it the write reads as failed.
+pub async fn patch_json_discard_within<Req>(
+    url: &str,
+    body: &Req,
+    deadline: Duration,
+) -> ApiResult<()>
+where
+    Req: Serialize + ?Sized,
+{
+    let resp = send_request(
+        HttpMethod::Patch,
+        url,
+        Some(body),
+        None,
+        None,
+        Some(deadline),
+    )
+    .await?;
+    ensure_success(resp)?;
+    Ok(())
 }
 
 /// DELETE `url`, parse envelope, return inner data. Used for deletes that
