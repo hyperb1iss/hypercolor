@@ -93,6 +93,25 @@ Transport a state-changing request arrived on.
 
 One of `http`, `websocket`, `mcp`.
 
+<div class="schema-anchor" id="CpuScheduling"></div>
+
+### CpuScheduling
+
+A thread's CPU scheduling class and nice value.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `class` | [`CpuSchedulingClass`](@/api/rest-schemas.md#CpuSchedulingClass) | yes | Scheduling class. |
+| `nice` | integer (int32) | yes | Nice value, from -20 (most CPU) to 19 (least). The idle class ignores it. |
+
+<div class="schema-anchor" id="CpuSchedulingClass"></div>
+
+### CpuSchedulingClass
+
+The CPU scheduling class a thread runs in.
+
+One of `normal`, `batch`, `idle`, `realtime`, `unknown`.
+
 <div class="schema-anchor" id="DaemonStartupPhase"></div>
 
 ### DaemonStartupPhase
@@ -747,6 +766,7 @@ Used by [`GET /api/v1/system/sensors`](@/api/rest.md#get_sensors) response.
 | `capture_available` | boolean | yes |  |
 | `compositor_acceleration` | [`RenderAccelerationStatus`](@/api/rest-schemas.md#RenderAccelerationStatus) | yes |  |
 | `config_path` | string | yes |  |
+| `cpu_scheduling` | [`CpuScheduling`](@/api/rest-schemas.md#CpuScheduling) or null | no |  |
 | `data_dir` | string | yes |  |
 | `device_count` | integer | yes |  |
 | `effect_count` | integer | yes |  |

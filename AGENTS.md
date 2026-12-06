@@ -55,7 +55,7 @@ crates/
   hypercolor-pipewire-interop/     # Audited XDG Portal + PipeWire capture boundary (native on Linux, stubs elsewhere)
   hypercolor-linux-gpu-interop/    # Linux GL/Vulkan texture import boundary for Servo frames
   hypercolor-linux-input/          # Linux evdev host keyboard and pointer capture
-  hypercolor-linux-session/        # Linux session/power monitors, systemd notify, procfs, parent-death guard
+  hypercolor-linux-session/        # Linux session/power monitors, systemd notify, procfs, parent-death guard, startup CPU scheduling class
   hypercolor-macos-capture/        # macOS ScreenCaptureKit acquisition and retained frame ownership
   hypercolor-macos-gpu-interop/    # macOS IOSurface/Metal texture import boundary
   hypercolor-macos-input/          # macOS CGEventTap keyboard and pointer capture

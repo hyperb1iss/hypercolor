@@ -321,6 +321,7 @@ async fn system_status_with_privacy(
             .render_supervision()
             .snapshot()
             .status(include_private_diagnostics),
+        cpu_scheduling: (state.capabilities.cpu_scheduling)(),
         session_performance,
         latest_frame,
         effect_health,

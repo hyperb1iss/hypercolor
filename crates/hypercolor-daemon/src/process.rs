@@ -190,6 +190,7 @@ impl DaemonArgs {
             macos_daemon_session_attestation: None,
             service_status: None,
             credential_authority: None,
+            cpu_scheduling: None,
         }
     }
 }
@@ -316,6 +317,9 @@ pub fn run(extension_installers: &'static [&'static dyn DaemonExtensionInstaller
     if let Some(DaemonCommand::History(command)) = args.command.take() {
         return run_history_command(command, args.config.take());
     }
+    // Still before any thread exists, so every thread the daemon spawns
+    // inherits the corrected class. Reported once tracing is up.
+    let cpu_scheduling = hypercolor_linux_session::correct_cpu_scheduling();
     #[cfg(target_os = "linux")]
     let service_status = {
         let claim = crate::launcher_claim::read_service_identity_claim(
@@ -474,6 +478,7 @@ pub fn run(extension_installers: &'static [&'static dyn DaemonExtensionInstaller
     }
 
     let mut options = args.into_run_options();
+    options.cpu_scheduling = cpu_scheduling;
     // The bind decision in `prepare` needs the authority, and the macOS
     // path calls `prepare` directly rather than through
     // `run_with_extensions`.

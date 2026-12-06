@@ -10,6 +10,7 @@ from typing_extensions import Self
 from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
+    from ..models.cpu_scheduling import CpuScheduling
     from ..models.effect_health_status import EffectHealthStatus
     from ..models.input_status import InputStatus
     from ..models.latest_frame_status import LatestFrameStatus
@@ -64,6 +65,7 @@ class SystemStatus:
         version (str):
         active_effect (None | str | Unset):
         active_scene (None | str | Unset):
+        cpu_scheduling (CpuScheduling | None | Unset):
         latest_frame (LatestFrameStatus | None | Unset):
         macos_daemon_ownership (MacosDaemonOwnershipStatus | None | Unset):
         render_supervision (RenderSupervisionStatus | Unset): Health and recovery state of the supervised render thread.
@@ -98,14 +100,18 @@ class SystemStatus:
     version: str
     active_effect: None | str | Unset = UNSET
     active_scene: None | str | Unset = UNSET
+    cpu_scheduling: CpuScheduling | None | Unset = UNSET
     latest_frame: LatestFrameStatus | None | Unset = UNSET
     macos_daemon_ownership: MacosDaemonOwnershipStatus | None | Unset = UNSET
     render_supervision: RenderSupervisionStatus | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.cpu_scheduling import CpuScheduling
         from ..models.latest_frame_status import LatestFrameStatus
-        from ..models.macos_daemon_ownership_status import MacosDaemonOwnershipStatus
+        from ..models.macos_daemon_ownership_status import (
+            MacosDaemonOwnershipStatus,
+        )
 
         active_scene_snapshot_locked = self.active_scene_snapshot_locked
 
@@ -163,6 +169,14 @@ class SystemStatus:
         else:
             active_scene = self.active_scene
 
+        cpu_scheduling: dict[str, Any] | None | Unset
+        if isinstance(self.cpu_scheduling, Unset):
+            cpu_scheduling = UNSET
+        elif isinstance(self.cpu_scheduling, CpuScheduling):
+            cpu_scheduling = self.cpu_scheduling.to_dict()
+        else:
+            cpu_scheduling = self.cpu_scheduling
+
         latest_frame: dict[str, Any] | None | Unset
         if isinstance(self.latest_frame, Unset):
             latest_frame = UNSET
@@ -215,6 +229,8 @@ class SystemStatus:
             field_dict["active_effect"] = active_effect
         if active_scene is not UNSET:
             field_dict["active_scene"] = active_scene
+        if cpu_scheduling is not UNSET:
+            field_dict["cpu_scheduling"] = cpu_scheduling
         if latest_frame is not UNSET:
             field_dict["latest_frame"] = latest_frame
         if macos_daemon_ownership is not UNSET:
@@ -226,6 +242,7 @@ class SystemStatus:
 
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
+        from ..models.cpu_scheduling import CpuScheduling
         from ..models.effect_health_status import EffectHealthStatus
         from ..models.input_status import InputStatus
         from ..models.latest_frame_status import LatestFrameStatus
@@ -318,6 +335,23 @@ class SystemStatus:
 
         active_scene = _parse_active_scene(d.pop("active_scene", UNSET))
 
+        def _parse_cpu_scheduling(data: object) -> CpuScheduling | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                cpu_scheduling_type_0 = CpuScheduling.from_dict(data)
+
+                return cpu_scheduling_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(CpuScheduling | None | Unset, data)
+
+        cpu_scheduling = _parse_cpu_scheduling(d.pop("cpu_scheduling", UNSET))
+
         def _parse_latest_frame(data: object) -> LatestFrameStatus | None | Unset:
             if data is None:
                 return data
@@ -390,6 +424,7 @@ class SystemStatus:
             version=version,
             active_effect=active_effect,
             active_scene=active_scene,
+            cpu_scheduling=cpu_scheduling,
             latest_frame=latest_frame,
             macos_daemon_ownership=macos_daemon_ownership,
             render_supervision=render_supervision,

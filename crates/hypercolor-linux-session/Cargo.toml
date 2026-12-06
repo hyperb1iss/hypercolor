@@ -9,7 +9,10 @@ repository.workspace = true
 rust-version.workspace = true
 
 [lints.rust]
-# The parent-death arm runs inside Command::pre_exec, an unsafe hook.
+# The parent-death arm runs inside Command::pre_exec, an unsafe hook, and
+# the scheduling correction calls sched_getscheduler and
+# sched_setscheduler, which no safe wrapper in the tree exposes without
+# also rewriting the nice value.
 unsafe_code = "allow"
 
 [lints.clippy]
@@ -22,7 +25,9 @@ hypercolor-types = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 anyhow = { workspace = true }
+libc = { workspace = true }
 nix = { version = "0.31.3", features = ["process", "signal"] }
+rustix = { version = "1.1.5", features = ["process"] }
 sd-notify = "0.5"
 async-trait = { workspace = true }
 futures-core = { workspace = true }

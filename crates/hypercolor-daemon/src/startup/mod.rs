@@ -61,6 +61,7 @@ use crate::zone_layout_preview::ZoneLayoutPreviewStore;
 mod acceleration;
 pub mod banner;
 mod config;
+pub(crate) mod cpu_scheduling;
 mod discovery_worker;
 mod host;
 pub(crate) mod input_status_events;

@@ -222,6 +222,8 @@ from .coverage_bridge_device import CoverageBridgeDevice
 from .coverage_identity import CoverageIdentity
 from .coverage_identity_kind import CoverageIdentityKind
 from .coverage_native_device import CoverageNativeDevice
+from .cpu_scheduling import CpuScheduling
+from .cpu_scheduling_class import CpuSchedulingClass
 from .create_layer_request import CreateLayerRequest
 from .create_layout_request import CreateLayoutRequest
 from .create_layout_response_201 import CreateLayoutResponse201
@@ -851,6 +853,8 @@ __all__ = (
     "CoverageIdentity",
     "CoverageIdentityKind",
     "CoverageNativeDevice",
+    "CpuScheduling",
+    "CpuSchedulingClass",
     "CreateLayerRequest",
     "CreateLayoutRequest",
     "CreateLayoutResponse201",
