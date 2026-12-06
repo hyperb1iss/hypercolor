@@ -69,7 +69,7 @@ impl AppState {
     /// Apply a daemon client message to this state snapshot.
     pub fn apply_daemon_message(&mut self, message: DaemonMessage) {
         match message {
-            DaemonMessage::Connected(next_state) => *self = next_state,
+            DaemonMessage::Connected(next_state) => *self = *next_state,
             DaemonMessage::Disconnected => {
                 self.connected = false;
                 self.running = false;
@@ -91,12 +91,10 @@ impl AppState {
 
     fn apply_state_update(&mut self, update: StateUpdate) {
         match update {
-            StateUpdate::EffectChanged { zone_id, id, name } => {
-                self.zone_effect_changed(&zone_id, Some(EffectInfo { id, name }));
+            StateUpdate::EffectChanged { id, name } => {
+                self.header_effect_changed(Some(EffectInfo { id, name }));
             }
-            StateUpdate::EffectStopped { zone_id } => {
-                self.zone_effect_changed(&zone_id, None);
-            }
+            StateUpdate::EffectStopped => self.header_effect_changed(None),
             StateUpdate::ZonesChanged(zones) => {
                 if let Some(zone) = header_zone(&zones) {
                     self.active_effect.clone_from(&zone.effect);
@@ -149,28 +147,31 @@ impl AppState {
         self.zones.len() > 1
     }
 
-    /// Record a zone's new effect. The primary zone's effect is also the
-    /// one the menu header and tooltip name, and a change there clears a
-    /// stale pause the way it always has.
-    fn zone_effect_changed(&mut self, zone_id: &str, effect: Option<EffectInfo>) {
-        let Some(index) = self.zones.iter().position(|zone| zone.id == zone_id) else {
-            return;
-        };
-        self.zones[index].effect.clone_from(&effect);
-        let is_header = header_zone(&self.zones).is_some_and(|zone| zone.id == zone_id);
-        if is_header {
-            self.active_effect = effect;
-            self.paused = false;
+    /// Record the header zone's new effect: the one the menu header and
+    /// tooltip name. A change there clears a stale pause the way it always
+    /// has.
+    fn header_effect_changed(&mut self, effect: Option<EffectInfo>) {
+        if let Some(index) = header_zone_index(&self.zones) {
+            self.zones[index].effect.clone_from(&effect);
         }
+        self.active_effect = effect;
+        self.paused = false;
     }
+}
+
+/// Where in `zones` the zone the menu header follows sits: the primary
+/// zone, else the first.
+#[must_use]
+pub fn header_zone_index(zones: &[ZoneInfo]) -> Option<usize> {
+    zones
+        .iter()
+        .position(|zone| zone.primary)
+        .or_else(|| (!zones.is_empty()).then_some(0))
 }
 
 /// The zone the menu header follows: the primary zone, else the first.
 fn header_zone(zones: &[ZoneInfo]) -> Option<&ZoneInfo> {
-    zones
-        .iter()
-        .find(|zone| zone.primary)
-        .or_else(|| zones.first())
+    header_zone_index(zones).map(|index| &zones[index])
 }
 
 impl Default for AppState {
@@ -198,7 +199,8 @@ pub struct ZoneInfo {
     /// The zone's own brightness percentage (0-100), on top of the global
     /// brightness.
     pub brightness: u8,
-    /// The zone's effect, if it runs one.
+    /// The zone's effect, if it runs one. The tray reads only the header
+    /// zone's; the others are as of the last zone list.
     pub effect: Option<EffectInfo>,
 }
 
@@ -252,8 +254,9 @@ pub struct ServerEntry {
 /// Messages from the async daemon client to the tray UI thread.
 #[derive(Debug, Clone)]
 pub enum DaemonMessage {
-    /// Initial connection established; full state snapshot.
-    Connected(AppState),
+    /// Initial connection established; full state snapshot, boxed so the
+    /// small incremental messages do not each carry its size.
+    Connected(Box<AppState>),
     /// Connection to the daemon was lost.
     Disconnected,
     /// The set of discoverable servers changed.
@@ -266,14 +269,10 @@ pub enum DaemonMessage {
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub enum StateUpdate {
-    /// A zone started a new effect.
-    EffectChanged {
-        zone_id: String,
-        id: String,
-        name: String,
-    },
-    /// A zone's effect was stopped.
-    EffectStopped { zone_id: String },
+    /// The header zone (the primary zone) started a new effect.
+    EffectChanged { id: String, name: String },
+    /// The header zone's effect was stopped.
+    EffectStopped,
     /// The live scene's LED zones, refetched after a zone was added,
     /// removed, renamed, turned on or off, or dimmed, or the scene changed.
     ZonesChanged(Vec<ZoneInfo>),
@@ -382,31 +381,28 @@ impl WsEventMessage {
         self.data.get("zone_id").and_then(serde_json::Value::as_str)
     }
 
-    /// The zone lifecycle update an effect event reports, for whichever
-    /// zone it names. Display zones' faces arrive here too and fall away
-    /// in [`AppState`], which only tracks LED zones.
+    /// An effect lifecycle event: the zone it names, and the header update
+    /// it makes if that zone is the one the header follows. Which zone that
+    /// is, and whether the tray needs to hear it at all, is the
+    /// [`ZoneTracker`](crate::zone_tracker::ZoneTracker)'s call.
     #[must_use]
-    pub fn zone_lifecycle_update(&self) -> Option<StateUpdate> {
+    pub fn effect_lifecycle(&self) -> Option<(&str, StateUpdate)> {
         if self.msg_type != "event" {
             return None;
         }
-        let zone_id = self.zone_id()?.to_owned();
-        match self.event.as_str() {
+        let zone_id = self.zone_id()?;
+        let update = match self.event.as_str() {
             "effect_started" => {
                 let effect = &self.data["effect"];
                 let id = effect["id"].as_str().unwrap_or_default().to_owned();
                 let name = effect["name"].as_str().unwrap_or_default().to_owned();
-                (!id.is_empty() || !name.is_empty()).then_some(StateUpdate::EffectChanged {
-                    zone_id,
-                    id,
-                    name,
-                })
+                (!id.is_empty() || !name.is_empty())
+                    .then_some(StateUpdate::EffectChanged { id, name })?
             }
-            "effect_stopped" if self.is_destructive_effect_stop() => {
-                Some(StateUpdate::EffectStopped { zone_id })
-            }
-            _ => None,
-        }
+            "effect_stopped" if self.is_destructive_effect_stop() => StateUpdate::EffectStopped,
+            _ => return None,
+        };
+        Some((zone_id, update))
     }
 
     /// Whether this event can change what the tray's zone list shows: an

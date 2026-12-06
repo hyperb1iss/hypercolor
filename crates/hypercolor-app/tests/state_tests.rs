@@ -182,7 +182,7 @@ fn two_zone_state() -> AppState {
 }
 
 #[test]
-fn effect_events_report_for_every_zone() {
+fn effect_events_name_their_zone_and_the_header_update() {
     let started = event(
         "effect_started",
         json!({
@@ -192,8 +192,8 @@ fn effect_events_report_for_every_zone() {
         }),
     );
     assert!(matches!(
-        started.zone_lifecycle_update(),
-        Some(StateUpdate::EffectChanged { zone_id, id, name })
+        started.effect_lifecycle(),
+        Some((zone_id, StateUpdate::EffectChanged { id, name }))
             if zone_id == THEATER && id == "bubbles" && name == "Bubble Garden"
     ));
 
@@ -202,20 +202,20 @@ fn effect_events_report_for_every_zone() {
         json!({ "zone_id": DESK, "reason": "stopped" }),
     );
     assert!(matches!(
-        stopped.zone_lifecycle_update(),
-        Some(StateUpdate::EffectStopped { zone_id }) if zone_id == DESK
+        stopped.effect_lifecycle(),
+        Some((zone_id, StateUpdate::EffectStopped)) if zone_id == DESK
     ));
 
     let replaced = event(
         "effect_stopped",
         json!({ "zone_id": DESK, "reason": "replaced" }),
     );
-    assert!(replaced.zone_lifecycle_update().is_none());
+    assert!(replaced.effect_lifecycle().is_none());
     let zoneless = event(
         "effect_started",
         json!({ "effect": { "id": "x", "name": "X" } }),
     );
-    assert!(zoneless.zone_lifecycle_update().is_none());
+    assert!(zoneless.effect_lifecycle().is_none());
 }
 
 #[test]
@@ -289,38 +289,29 @@ fn zone_list_keeps_led_zones_in_scene_order() {
 }
 
 #[test]
-fn zone_updates_follow_every_led_zone_and_the_header_follows_the_primary() {
+fn header_updates_and_zone_lists_follow_the_primary_zone() {
     let mut state = two_zone_state();
     state.paused = true;
 
     state.apply_daemon_message(DaemonMessage::StateUpdate(StateUpdate::EffectChanged {
-        zone_id: THEATER.to_owned(),
         id: "bubbles".to_owned(),
         name: "Bubble Garden".to_owned(),
     }));
     assert_eq!(
-        state.zones[1]
+        state.zones[0]
             .effect
             .as_ref()
             .map(|effect| effect.id.as_str()),
         Some("bubbles")
     );
-    assert!(
-        state.active_effect.is_none(),
-        "the header follows the primary"
+    assert_eq!(
+        state
+            .active_effect
+            .as_ref()
+            .map(|effect| effect.name.as_str()),
+        Some("Bubble Garden")
     );
-    assert!(
-        state.paused,
-        "a secondary zone's effect leaves the pause alone"
-    );
-
-    // A screen's face names a zone the tray does not list.
-    state.apply_daemon_message(DaemonMessage::StateUpdate(StateUpdate::EffectChanged {
-        zone_id: "63c3c74d-9d8f-5d54-a89f-f2c2679d84ec".to_owned(),
-        id: "temp".to_owned(),
-        name: "Pulse Temp".to_owned(),
-    }));
-    assert!(state.active_effect.is_none());
+    assert!(!state.paused, "a header effect change clears a stale pause");
 
     let mut renamed = state.zones.clone();
     renamed[1].name = "Cinema".to_owned();
@@ -345,6 +336,37 @@ fn zone_updates_follow_every_led_zone_and_the_header_follows_the_primary() {
     state.apply_daemon_message(DaemonMessage::Disconnected);
     assert!(state.zones.is_empty());
     assert!(!state.has_multiple_zones());
+}
+
+#[test]
+fn without_a_zone_list_the_header_still_follows_effect_events() {
+    // A daemon from before the zone list route: no zones, no Zones menu,
+    // and the client hands over the primary zone's events as before.
+    let mut state = AppState {
+        connected: true,
+        active_effect: Some(EffectInfo {
+            id: "old".to_owned(),
+            name: "Old".to_owned(),
+        }),
+        ..AppState::default()
+    };
+    assert!(state.zones.is_empty());
+
+    state.apply_daemon_message(DaemonMessage::StateUpdate(StateUpdate::EffectChanged {
+        id: "aurora".to_owned(),
+        name: "Aurora".to_owned(),
+    }));
+    assert_eq!(
+        state
+            .active_effect
+            .as_ref()
+            .map(|effect| effect.name.as_str()),
+        Some("Aurora")
+    );
+    assert!(state.zones.is_empty());
+
+    state.apply_daemon_message(DaemonMessage::StateUpdate(StateUpdate::EffectStopped));
+    assert!(state.active_effect.is_none());
 }
 
 #[test]
@@ -432,12 +454,11 @@ fn parse_effect_list_response() {
 fn state_update_applies_dynamic_tray_changes() {
     let mut state = AppState::default();
 
-    state.apply_daemon_message(DaemonMessage::Connected(AppState {
+    state.apply_daemon_message(DaemonMessage::Connected(Box::new(AppState {
         brightness: 50,
         ..two_zone_state()
-    }));
+    })));
     state.apply_daemon_message(DaemonMessage::StateUpdate(StateUpdate::EffectChanged {
-        zone_id: DESK.to_owned(),
         id: "aurora".to_owned(),
         name: "Aurora".to_owned(),
     }));
@@ -507,9 +528,7 @@ fn effect_stop_clears_stale_pause_state() {
         ..two_zone_state()
     };
 
-    state.apply_daemon_message(DaemonMessage::StateUpdate(StateUpdate::EffectStopped {
-        zone_id: DESK.to_owned(),
-    }));
+    state.apply_daemon_message(DaemonMessage::StateUpdate(StateUpdate::EffectStopped));
 
     assert!(!state.paused);
     assert!(state.active_effect.is_none());
