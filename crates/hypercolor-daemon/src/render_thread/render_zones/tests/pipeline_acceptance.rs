@@ -699,6 +699,75 @@ async fn a_skipped_pass_keeps_its_leds_with_a_preview_and_shows_the_retained_sce
     );
 }
 
+/// A transition that interrupts another fades toward its own scene from
+/// its first frame. A frame whose LED sample is still in flight blends
+/// toward the incoming colors sampled last, and those belong to the
+/// interrupted transition until the new one samples its own.
+#[tokio::test]
+async fn an_interrupting_fade_never_heads_for_the_scene_it_interrupted() {
+    let registry = builtin_registry();
+    let solid_id = builtin_effect_id(&registry, "solid_color");
+    let scene = |name: &str, red: [u8; 3], blue: [u8; 3]| {
+        let mut scene = make_scene(name);
+        scene.transition.duration_ms = 2000;
+        scene.zones = overlapping_zones(solid_id, red, blue);
+        scene.unassigned_behavior = UnassignedBehavior::Off;
+        scene
+    };
+    let mut first = scene("First", [255, 0, 0], [0, 0, 255]);
+    first.transition.duration_ms = 0;
+    let interrupted = scene("Interrupted", [0, 255, 0], [255, 255, 0]);
+    let interrupting = scene("Interrupting", [0, 0, 255], [255, 0, 255]);
+    let Some(mut pipeline) = SteppedPipeline::start(
+        RenderAccelerationMode::Gpu,
+        vec![first.clone(), interrupted.clone(), interrupting.clone()],
+        first.id,
+        BackendManager::new(),
+    )
+    .await
+    else {
+        return;
+    };
+    pipeline
+        .frame_where("the first scene lit", |frame| {
+            zone_led(frame, "zone_red") == Some([255, 0, 0])
+        })
+        .await;
+
+    // Partway from red toward the interrupted scene's green.
+    pipeline.activate(interrupted.id).await;
+    let mut start = [0, 0, 0];
+    for _ in 0..10 {
+        start = zone_led(&pipeline.frame().await, "zone_red").unwrap_or_default();
+    }
+    assert!(
+        (1..255).contains(&start[1]) && start[2] == 0,
+        "the first fade should be partway: {start:?}"
+    );
+
+    // The next scene interrupts while every LED sample is in flight.
+    let withheld = WithheldReadbackPolls::hold(3);
+    pipeline.activate(interrupting.id).await;
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        held.push(zone_led(&pipeline.frame().await, "zone_red"));
+    }
+    drop(withheld);
+    // Each frame holds the colors the interrupted fade left, or has set
+    // off toward the interrupting scene's blue. A blend toward the
+    // interrupted scene's green leaves blue at nothing.
+    assert!(
+        held.iter()
+            .all(|led| led.is_some_and(|led| led == start || led[2] > start[2])),
+        "zone_red should not head for the interrupted scene from {start:?}: {held:?}"
+    );
+    pipeline
+        .frame_where("the interrupting scene lit", |frame| {
+            zone_led(frame, "zone_red") == Some([0, 0, 255])
+        })
+        .await;
+}
+
 /// A full-canvas frame of one color.
 fn filled_canvas(color: [u8; 3]) -> Canvas {
     let mut canvas = Canvas::new(CANVAS.0, CANVAS.1);

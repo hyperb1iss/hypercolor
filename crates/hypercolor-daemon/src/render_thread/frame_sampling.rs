@@ -822,6 +822,21 @@ pub(crate) fn resolve_led_sampling(
         }
     };
     let transition_active = scene_snapshot.scene_runtime.active_transition.is_some();
+    // A transition that starts, one that interrupts another included, has
+    // sampled nothing of its incoming scene yet: a frame whose sample is in
+    // flight must not fade toward the interrupted transition's target.
+    if let Some(key) = scene_snapshot
+        .scene_runtime
+        .active_transition
+        .as_ref()
+        .and_then(scene_transition_key)
+        && sampling.zone_transition_planner.active_transition != Some(key)
+    {
+        sampling
+            .zone_transition_planner
+            .latest_zone_set_sample
+            .clear();
+    }
     // A transition out of a multi-zone scene must not sample the crossfade,
     // whose base is a composited preview with overlap baked in, composed
     // only while something looks at it: a single-zone incoming scene, or the
