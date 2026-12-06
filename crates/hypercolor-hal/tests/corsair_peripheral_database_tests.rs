@@ -81,8 +81,8 @@ fn supported_bragi_usb_ids_are_registered_with_expected_led_counts() {
         (PID_K70_RGB_PRO, 193, BRAGI_JUMBO_PACKET_SIZE),
         (PID_K70_PRO, 193, BRAGI_JUMBO_PACKET_SIZE),
         (PID_K70_PRO_OPTICAL, 193, BRAGI_JUMBO_PACKET_SIZE),
-        (PID_K70_CORE_RGB, 123, BRAGI_PACKET_SIZE),
         // A color per cell of the key grid, over 123 hardware LEDs.
+        (PID_K70_CORE_RGB, 126, BRAGI_PACKET_SIZE),
         (PID_K70_CORE_RGB_VARIANT_2, 126, BRAGI_PACKET_SIZE),
         (PID_K70_CORE_RGB_VARIANT_3, 126, BRAGI_PACKET_SIZE),
         (PID_K70_CORE_RGB_TKL, 102, BRAGI_PACKET_SIZE),

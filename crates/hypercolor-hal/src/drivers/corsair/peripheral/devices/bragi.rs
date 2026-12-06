@@ -251,26 +251,11 @@ pub fn build_k70_pro_optical_protocol() -> Box<dyn Protocol> {
     ))
 }
 
+/// Every K70 Core RGB PID. `OpenRGB` registers the board's keymap at
+/// variant 3's PID only; ckb-next (`IS_K70CORERGB` in its daemon's
+/// `usb.h`) treats all three as one board with one keymap and 123 LEDs.
+/// Variant 2 names itself a K70 Core RGB in its USB product string.
 pub fn build_k70_core_rgb_protocol() -> Box<dyn Protocol> {
-    build_protocol(bragi_keyboard_config(
-        "Corsair K70 Core RGB",
-        BRAGI_PACKET_SIZE,
-        123,
-        KEYBOARD_123,
-    ))
-}
-
-/// The K70 Core RGB that names itself so in its USB product string. Its
-/// PID is not in `OpenRGB`'s list, which registers the board's keymap at
-/// variant 3's.
-pub fn build_k70_core_rgb_variant_2_protocol() -> Box<dyn Protocol> {
-    build_protocol(
-        bragi_keyboard_config("Corsair K70 Core RGB", BRAGI_PACKET_SIZE, 123, KEYBOARD_123)
-            .with_key_grid(&K70_CORE_RGB_KEY_GRID),
-    )
-}
-
-pub fn build_k70_core_rgb_variant_3_protocol() -> Box<dyn Protocol> {
     build_protocol(
         bragi_keyboard_config("Corsair K70 Core RGB", BRAGI_PACKET_SIZE, 123, KEYBOARD_123)
             .with_key_grid(&K70_CORE_RGB_KEY_GRID),
@@ -598,14 +583,14 @@ pub(super) static BRAGI_DESCRIPTORS: &[DeviceDescriptor] = &[
         name: "Corsair K70 Core RGB",
         packet_size: BRAGI_PACKET_SIZE,
         protocol_id: "corsair/bragi-k70-core-rgb-v2",
-        builder: build_k70_core_rgb_variant_2_protocol
+        builder: build_k70_core_rgb_protocol
     ),
     bragi_descriptor!(
         pid: PID_K70_CORE_RGB_VARIANT_3,
         name: "Corsair K70 Core RGB",
         packet_size: BRAGI_PACKET_SIZE,
         protocol_id: "corsair/bragi-k70-core-rgb-v3",
-        builder: build_k70_core_rgb_variant_3_protocol
+        builder: build_k70_core_rgb_protocol
     ),
     bragi_descriptor!(
         pid: PID_K70_CORE_RGB_TKL,

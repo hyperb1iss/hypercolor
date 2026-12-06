@@ -7,7 +7,7 @@ use hypercolor_hal::ProtocolDatabase;
 use hypercolor_hal::drivers::corsair::CORSAIR_VID;
 use hypercolor_hal::drivers::corsair::peripheral::bragi::CorsairBragiProtocol;
 use hypercolor_hal::drivers::corsair::peripheral::devices::{
-    PID_K70_CORE_RGB, PID_K70_CORE_RGB_VARIANT_2, PID_K70_CORE_RGB_VARIANT_3,
+    PID_K70_CORE_RGB, PID_K70_CORE_RGB_TKL, PID_K70_CORE_RGB_VARIANT_2, PID_K70_CORE_RGB_VARIANT_3,
 };
 use hypercolor_hal::drivers::corsair::peripheral::types::{
     BRAGI_NO_LED, BRAGI_PACKET_SIZE, BragiDeviceConfig, BragiKeyGrid, CorsairPeripheralClass,
@@ -119,7 +119,11 @@ fn a_key_grid_refuses_leds_past_the_lighting_resource() {
 
 #[test]
 fn k70_core_presents_a_six_by_twenty_one_key_grid() {
-    for product_id in [PID_K70_CORE_RGB_VARIANT_2, PID_K70_CORE_RGB_VARIANT_3] {
+    for product_id in [
+        PID_K70_CORE_RGB,
+        PID_K70_CORE_RGB_VARIANT_2,
+        PID_K70_CORE_RGB_VARIANT_3,
+    ] {
         let protocol = database_protocol(product_id);
         let cells = u32::try_from(K70_CORE_ROWS * K70_CORE_COLUMNS).expect("cells fit u32");
         assert_eq!(protocol.total_leds(), cells);
@@ -219,12 +223,12 @@ fn k70_core_leds_under_no_cell_stay_dark() {
 }
 
 #[test]
-fn a_k70_core_with_no_keymap_keeps_hardware_order() {
-    let protocol = database_protocol(PID_K70_CORE_RGB);
-    assert_eq!(protocol.total_leds(), 123);
+fn a_bragi_keyboard_with_no_keymap_keeps_hardware_order() {
+    let protocol = database_protocol(PID_K70_CORE_RGB_TKL);
+    assert_eq!(protocol.total_leds(), 102);
     assert_eq!(protocol.capabilities().features.key_matrix, None);
 
-    let mut frame = vec![[0; 3]; K70_CORE_HARDWARE_LEDS];
+    let mut frame = vec![[0; 3]; 102];
     frame[4] = [9, 9, 9];
     assert_eq!(lit_leds(&protocol.encode_frame(&frame)), [(4, [9, 9, 9])]);
 }
