@@ -352,51 +352,38 @@ fn remap_string_keys<T>(
 /// Carry stored slot ids onto freshly derived slots so bindings survive a
 /// segment rename.
 ///
-/// A slot is matched by its LED range when that range is unique among the
-/// stored slots. Zero-LED segments all share one `(start, 0)` range, so
-/// they are matched by name instead; an id that would collide with one
-/// already handed out keeps the derived id rather than merging two slots.
+/// A reported id belongs to its current connector even when LED ranges shift.
+/// A renamed slot may inherit an unused id by its stored name or unique range.
 fn merge_slots_preserving_ids(
     stored_slots: &[ComponentSlot],
     current_slots: &[ComponentSlot],
 ) -> Vec<ComponentSlot> {
-    let mut stored_by_range: HashMap<(u32, u32), Vec<&ComponentSlot>> = HashMap::new();
-    for slot in stored_slots {
-        stored_by_range
-            .entry((slot.led_start, slot.led_count))
-            .or_default()
-            .push(slot);
-    }
-
-    let mut taken_ids: HashSet<String> = HashSet::new();
+    let current_ids: HashSet<_> = current_slots.iter().map(|slot| slot.id.as_str()).collect();
+    let mut assigned = HashSet::new();
     current_slots
         .iter()
         .map(|slot| {
-            let previous_slot = match stored_by_range
-                .get(&(slot.led_start, slot.led_count))
-                .map(Vec::as_slice)
-            {
-                Some([only]) => Some(*only),
-                Some(candidates) => candidates
-                    .iter()
-                    .copied()
-                    .find(|candidate| candidate.name == slot.name)
-                    .or_else(|| {
-                        candidates
-                            .iter()
-                            .copied()
-                            .find(|candidate| candidate.id == slot.id)
-                    }),
-                None => None,
-            };
-
             let mut merged = slot.clone();
-            if let Some(previous_slot) = previous_slot
-                && !taken_ids.contains(&previous_slot.id)
-            {
-                merged.id.clone_from(&previous_slot.id);
+            if !stored_slots.iter().any(|old| old.id == slot.id) {
+                let available = |old: &&ComponentSlot| {
+                    !current_ids.contains(old.id.as_str()) && !assigned.contains(&old.id)
+                };
+                let mut ranges = stored_slots.iter().filter(available).filter(|old| {
+                    old.led_start == slot.led_start && old.led_count == slot.led_count
+                });
+                let by_name = stored_slots
+                    .iter()
+                    .filter(available)
+                    .find(|old| old.name == slot.name);
+                let previous = by_name.or_else(|| {
+                    let first = ranges.next()?;
+                    ranges.next().is_none().then_some(first)
+                });
+                if let Some(old) = previous {
+                    merged.id.clone_from(&old.id);
+                }
             }
-            taken_ids.insert(merged.id.clone());
+            assigned.insert(merged.id.clone());
             merged
         })
         .collect()

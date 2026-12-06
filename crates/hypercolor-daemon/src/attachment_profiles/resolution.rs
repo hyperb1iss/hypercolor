@@ -167,6 +167,12 @@ pub(super) fn recover_missing_slots(
             continue;
         }
         let mut matches = profile.slots.iter().filter_map(|slot| {
+            if previous
+                .iter()
+                .any(|old| old.id == slot.id && old.led_start != slot.led_start)
+            {
+                return None;
+            }
             let offset = start.checked_sub(slot.led_start)?;
             (len > 0
                 && offset.checked_add(len)? <= slot.led_count
