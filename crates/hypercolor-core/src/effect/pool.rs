@@ -37,6 +37,7 @@ pub struct EffectPool {
     unavailable: HashSet<EffectSlotKey>,
     asset_library: Option<Arc<RwLock<AssetLibrary>>>,
     generation: u64,
+    cpu_frames_only: bool,
 }
 
 /// Effect-pool changes with allocation and control validation completed.
@@ -103,7 +104,28 @@ impl EffectPool {
             unavailable: HashSet::new(),
             asset_library: None,
             generation: 0,
+            cpu_frames_only: false,
         }
+    }
+
+    /// A pool for a consumer that can use only CPU frames.
+    ///
+    /// A GPU-resident effect frame lives on the one device its renderer
+    /// imports into, and a compositor on any other device cannot read it.
+    /// Renderers in this pool render through the CPU canvas contract,
+    /// whatever GPU output they would otherwise prefer.
+    #[must_use]
+    pub fn cpu_frames_only() -> Self {
+        Self {
+            cpu_frames_only: true,
+            ..Self::new()
+        }
+    }
+
+    /// Whether this pool renders every effect to a CPU canvas.
+    #[must_use]
+    pub const fn renders_cpu_frames_only(&self) -> bool {
+        self.cpu_frames_only
     }
 
     #[must_use]
@@ -559,6 +581,19 @@ impl EffectPool {
                 layer.id
             )
         })?;
+        if self.cpu_frames_only {
+            let mut canvas = Canvas::try_new(slot.canvas_width, slot.canvas_height)?;
+            slot.render_into(
+                delta_secs,
+                audio,
+                interaction,
+                screen,
+                sensors,
+                sources,
+                &mut canvas,
+            )?;
+            return Ok(EffectRenderOutput::Cpu(canvas));
+        }
         slot.render_output(delta_secs, audio, interaction, screen, sensors, sources)
     }
 
@@ -592,6 +627,9 @@ impl EffectPool {
                 layer.id
             )
         })?;
+        if self.cpu_frames_only {
+            return slot.skip_frame(delta_secs, sensors);
+        }
         slot.advance_output(delta_secs, audio, interaction, screen, sensors, sources)
     }
 }
@@ -940,6 +978,24 @@ impl EffectSlot {
         Ok(())
     }
 
+    /// Count a frame the renderer is not asked to produce. Its clock and
+    /// sensor bindings move, and whatever output it holds stays as it was.
+    fn skip_frame(&mut self, delta_secs: f32, sensors: &SystemSnapshot) -> Result<()> {
+        self.advance_elapsed(delta_secs);
+        apply_sensor_bindings(
+            self.renderer.as_mut(),
+            &self.metadata,
+            &self.control_bindings,
+            &self.controls,
+            &mut self.binding_state,
+            &mut self.resolution_seq,
+            &mut self.controls_initialized,
+            sensors,
+        )?;
+        self.frame_number = self.frame_number.wrapping_add(1);
+        Ok(())
+    }
+
     fn advance_elapsed(&mut self, delta_secs: f32) -> f64 {
         let delta = Duration::try_from_secs_f32(delta_secs).unwrap_or_default();
         self.elapsed = self.elapsed.saturating_add(delta);
@@ -1096,10 +1152,10 @@ mod tests {
     use super::{EffectPool, EffectSlot, EffectSlotKey};
     use crate::effect::builtin::register_builtin_effects;
     use crate::effect::registry::EffectRegistry;
-    use crate::effect::traits::{EffectRenderer, FrameDataSources, FrameInput};
+    use crate::effect::traits::{EffectRenderOutput, EffectRenderer, FrameDataSources, FrameInput};
     use crate::input::InteractionData;
     use hypercolor_types::audio::AudioData;
-    use hypercolor_types::canvas::Canvas;
+    use hypercolor_types::canvas::{Canvas, Rgba};
     use hypercolor_types::control::{
         ControlDeltaBatch, ControlId, ControlSet, ControlValue, SetRevision,
     };
@@ -1238,6 +1294,43 @@ mod tests {
             assert_eq!(input.canvas_width, 32);
             assert_eq!(input.canvas_height, 16);
             self.advanced.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn apply_controls(&mut self, _batch: &ControlDeltaBatch<'_>) -> Result<()> {
+            Ok(())
+        }
+
+        fn destroy(&mut self) {}
+    }
+
+    /// A renderer with an output of its own, as a Servo page importing
+    /// GPU frames has: asked for that output it hands over nothing a CPU
+    /// consumer can read, and only its canvas render carries pixels.
+    struct OwnOutputSpyRenderer {
+        output_renders: Arc<AtomicU64>,
+        advances: Arc<AtomicU64>,
+    }
+
+    const OWN_OUTPUT_SPY_COLOR: Rgba = Rgba::new(255, 0, 128, 255);
+
+    impl EffectRenderer for OwnOutputSpyRenderer {
+        fn init(&mut self, _metadata: &EffectMetadata) -> Result<()> {
+            Ok(())
+        }
+
+        fn render_into(&mut self, _input: &FrameInput<'_>, target: &mut Canvas) -> Result<()> {
+            target.fill(OWN_OUTPUT_SPY_COLOR);
+            Ok(())
+        }
+
+        fn render_output(&mut self, _input: &FrameInput<'_>) -> Result<EffectRenderOutput> {
+            self.output_renders.fetch_add(1, Ordering::SeqCst);
+            Ok(EffectRenderOutput::Pending)
+        }
+
+        fn advance_output(&mut self, _input: &FrameInput<'_>) -> Result<()> {
+            self.advances.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
 
@@ -1456,6 +1549,36 @@ mod tests {
             canvas_width: 32,
             canvas_height: 16,
             renderer: Box::new(AdvanceSpyRenderer { advanced }),
+            controls: ControlSet::new(SetRevision::default()),
+            control_bindings: HashMap::new(),
+            controls_initialized: true,
+            binding_state: HashMap::new(),
+            resolution_seq: 0,
+            elapsed: Duration::ZERO,
+            frame_number: 0,
+            stack_index: 0,
+        }
+    }
+
+    fn own_output_spy_slot(
+        effect_id: EffectId,
+        output_renders: Arc<AtomicU64>,
+        advances: Arc<AtomicU64>,
+    ) -> EffectSlot {
+        let registry_metadata = spy_metadata(effect_id);
+        EffectSlot {
+            effect_id,
+            registry_metadata: registry_metadata.clone(),
+            registry_source_path: PathBuf::from("mock/own-output-spy.wgsl"),
+            registry_modified: SystemTime::UNIX_EPOCH,
+            metadata: registry_metadata,
+            display_descriptor: None,
+            canvas_width: 32,
+            canvas_height: 16,
+            renderer: Box::new(OwnOutputSpyRenderer {
+                output_renders,
+                advances,
+            }),
             controls: ControlSet::new(SetRevision::default()),
             control_bindings: HashMap::new(),
             controls_initialized: true,
@@ -2129,6 +2252,111 @@ mod tests {
                 .expect("slot should remain")
                 .frame_number,
             1
+        );
+    }
+
+    #[test]
+    fn cpu_frames_only_pool_renders_an_own_output_renderer_to_a_canvas() {
+        let output_renders = Arc::new(AtomicU64::new(0));
+        let advances = Arc::new(AtomicU64::new(0));
+        let effect_id = EffectId::new(uuid::Uuid::now_v7());
+        let zone_id = ZoneId::new();
+        let zone = render_zone(zone_id, effect_id);
+        let layer = zone
+            .layers
+            .clone()
+            .into_iter()
+            .next()
+            .expect("effect zone should expose its authored layer");
+        let key = EffectSlotKey::new(zone_id, layer.id);
+        let audio = AudioData::silence();
+        let interaction = InteractionData::default();
+        let sensors = hypercolor_types::sensor::SystemSnapshot::empty();
+
+        // The spy stands in for a renderer whose own output a CPU consumer
+        // cannot read: an ordinary pool gets that output, here nothing.
+        let mut pool = EffectPool::new();
+        assert!(!pool.renders_cpu_frames_only());
+        pool.slots.insert(
+            key,
+            own_output_spy_slot(
+                effect_id,
+                Arc::clone(&output_renders),
+                Arc::clone(&advances),
+            ),
+        );
+        let output = pool
+            .render_layer_output(
+                &zone,
+                &layer,
+                1.0 / 60.0,
+                &audio,
+                &interaction,
+                None,
+                &sensors,
+                FrameDataSources::default(),
+            )
+            .expect("an ordinary pool should render the renderer's own output");
+        assert!(matches!(output, EffectRenderOutput::Pending));
+        assert_eq!(output_renders.load(Ordering::SeqCst), 1);
+
+        let mut pool = EffectPool::cpu_frames_only();
+        assert!(pool.renders_cpu_frames_only());
+        pool.slots.insert(
+            key,
+            own_output_spy_slot(
+                effect_id,
+                Arc::clone(&output_renders),
+                Arc::clone(&advances),
+            ),
+        );
+        let output = pool
+            .render_layer_output(
+                &zone,
+                &layer,
+                1.0 / 60.0,
+                &audio,
+                &interaction,
+                None,
+                &sensors,
+                FrameDataSources::default(),
+            )
+            .expect("a CPU-only pool should render the renderer's canvas");
+        let canvas = output
+            .as_cpu_canvas()
+            .expect("a CPU-only pool should hand over a CPU canvas");
+        assert_eq!((canvas.width(), canvas.height()), (32, 16));
+        assert_eq!(canvas.get_pixel(31, 15), OWN_OUTPUT_SPY_COLOR);
+        assert_eq!(
+            output_renders.load(Ordering::SeqCst),
+            1,
+            "a CPU-only pool must not ask a renderer for its own output"
+        );
+
+        pool.advance_layer_output(
+            &zone,
+            &layer,
+            1.0 / 60.0,
+            &audio,
+            &interaction,
+            None,
+            &sensors,
+            FrameDataSources::default(),
+        )
+        .expect("advance should succeed");
+        assert_eq!(
+            advances.load(Ordering::SeqCst),
+            0,
+            "a CPU-only pool must not advance a renderer's own output"
+        );
+        let slot = pool.slots.get(&key).expect("slot should remain");
+        assert_eq!(
+            slot.frame_number, 2,
+            "render and advance each count a frame"
+        );
+        assert!(
+            slot.elapsed > Duration::from_millis(30),
+            "advance keeps the clock moving"
         );
     }
 
