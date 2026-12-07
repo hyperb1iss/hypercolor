@@ -151,6 +151,20 @@ impl SceneManager {
         })
     }
 
+    /// Release a zone from each locked scene that owns it, one beneath the
+    /// other, until its owner can be written to. A request that replaces a
+    /// zone's content does this first, so a locked scene stops speaking for
+    /// the zone and is not rewritten. The Default scene is never locked.
+    pub fn open_zone(&mut self, zone_id: ZoneId) -> OwnerChange {
+        let mut change = OwnerChange::default();
+        while let Some(owner) = self.led_owner(zone_id)
+            && self.ensure_unlocked(owner).is_err()
+        {
+            change = self.release_zones(&owner, &[zone_id]);
+        }
+        change
+    }
+
     /// Every active scene and what it covers, highest first. These entries
     /// are what [`Self::restore_stack`] takes.
     #[must_use]

@@ -1243,6 +1243,46 @@ fn power_and_brightness_turn_in_a_locked_scene_without_rewriting_it() {
 }
 
 #[test]
+fn opening_a_zone_releases_it_from_every_locked_scene_down_to_one_that_is_not() {
+    let mut rig = Rig::watching();
+    assert_eq!(
+        rig.manager.open_zone(rig.theater),
+        OwnerChange::default(),
+        "an open zone stays where it is"
+    );
+
+    rig.lock(rig.movie);
+    rig.lock(rig.studio);
+    let saved = (
+        rig.stored(rig.movie).clone(),
+        rig.stored(rig.studio).clone(),
+    );
+    let change = rig.manager.open_zone(rig.theater);
+    check(&rig.manager);
+    assert_eq!(
+        change,
+        OwnerChange {
+            zones: vec![rig.theater],
+            primary: false,
+        }
+    );
+    assert_eq!(rig.manager.zone_owner(rig.theater), Some(SceneId::DEFAULT));
+    assert_eq!(
+        rig.manager.active_scene_id(),
+        Some(&rig.studio),
+        "Movie Night had only that zone, and Studio Session still has the desk"
+    );
+    assert_eq!(
+        (rig.stored(rig.movie), rig.stored(rig.studio)),
+        (&saved.0, &saved.1)
+    );
+
+    assert!(rig.manager.open_zone(rig.desk).primary);
+    check(&rig.manager);
+    assert_eq!(rig.manager.open_zone(ZoneId::new()), OwnerChange::default());
+}
+
+#[test]
 fn a_dial_goes_with_the_zone_or_the_lock_it_was_kept_for() {
     let mut rig = rig();
     rig.lock(rig.studio);
