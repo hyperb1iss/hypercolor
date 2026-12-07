@@ -2661,20 +2661,17 @@ async fn add_layer_takes_a_face_only_on_screens_and_refuses_a_screens_view() {
             .find(|(_, surface)| surface.device_id == display_id)
             .map(|(layout_id, _)| layout_id.clone())
             .expect("a registered display is a known screen");
-        let mut scene = mutation
-            .scenes()
-            .active_scene()
-            .cloned()
-            .expect("active scene");
         let mut screen = scope_output("out-lcd", "Pump LCD", &layout_id);
         screen.zone_name = Some(hypercolor_core::spatial::DISPLAY_ZONE_NAME.to_owned());
-        scene
-            .primary_zone_mut()
-            .expect("primary zone")
-            .layout
-            .zones
-            .push(screen);
-        mutation.update_scene(scene).expect("place the screen");
+        let primary = mutation.primary_zone_id().expect("primary zone");
+        mutation
+            .assign_output(
+                SceneId::DEFAULT,
+                primary,
+                screen,
+                hypercolor_core::scene::OutputPlacement::Preserve,
+            )
+            .expect("place the screen");
         hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
             .await
             .expect("the placement should commit");

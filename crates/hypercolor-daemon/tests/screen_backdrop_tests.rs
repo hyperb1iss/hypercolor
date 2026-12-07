@@ -6,6 +6,9 @@
 //! These tests run the render thread and the display output thread together
 //! and read what reaches each panel.
 
+#[path = "support/rig.rs"]
+mod rig;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -643,15 +646,7 @@ impl Rig {
     /// Make `scene` the live scene of a running rig.
     async fn activate(&self, scene: &Scene) {
         let mut mutation = self.state.scene_manager.begin_mutation().await;
-        // A scene the rig has shown before is already registered.
-        let _ = mutation.create_scene(scene.clone());
-        mutation
-            .activate(
-                scene.id,
-                None,
-                hypercolor_types::event::SceneChangeReason::UserActivate,
-            )
-            .expect("scene should activate");
+        rig::show_scene(&mut mutation, scene);
         self.state
             .scene_manager
             .commit_mutation(mutation)
@@ -682,6 +677,9 @@ impl Rig {
         for kept in &self.kept_faces {
             manager.set_default_display_zone(kept.clone());
         }
+        manager
+            .restore_partition(rig::rig_of(&scene.zones))
+            .expect("the scene's zones are a rig");
         manager.create(scene.clone()).expect("create scene");
         manager.activate(&scene.id, None).expect("activate scene");
         let conversion = if convert {
@@ -2962,6 +2960,9 @@ fn a_zone_that_moves_its_screen_overrides_the_spatial_service_viewport() {
     scene.zones = split_zones(&layout, &["strip".to_owned()]);
     let scene_id = scene.id;
     let primary_id = scene.zones[0].id;
+    manager
+        .restore_partition(rig::rig_of(&scene.zones))
+        .expect("the scene's zones are a rig");
     manager.create(scene).expect("create scene");
     manager.activate(&scene_id, None).expect("activate scene");
 
@@ -3748,7 +3749,9 @@ impl Rig {
     /// activation does for a scene that follows a layout.
     async fn activate_on(&self, scene: &Scene, layout: &SpatialLayout) {
         let mut mutation = self.state.scene_manager.begin_mutation().await;
-        let _ = mutation.create_scene(scene.clone());
+        if mutation.scenes().get(&scene.id).is_none() {
+            rig::write_scene(&mut mutation, scene);
+        }
         mutation
             .activate(
                 scene.id,
@@ -3862,11 +3865,10 @@ async fn gpu_face_survives_its_screen_leaving_the_layout_and_returning() {
     face_survives_its_screen_leaving_the_layout_and_returning(RenderAccelerationMode::Gpu).await;
 }
 
-/// The shape of a rig whose stored layouts hold no screens: screens are
-/// placed only inside a scene's primary zone. Activating a scene that
-/// follows such a layout, and coming back, realigns each primary zone to a
-/// layout without the screen. The faces stay on the panel, and activating
-/// a scene twice changes nothing.
+/// The shape of a rig whose stored layouts hold no screens: the primary zone
+/// places the screen, and activating a scene that follows such a layout
+/// realigns the zone to it and takes the screen out. Every scene's face stays
+/// on the panel, and activating a scene twice changes nothing.
 async fn faces_survive_activating_scenes_that_follow_a_layout_without_screens(
     mode: RenderAccelerationMode,
 ) {
@@ -3876,8 +3878,8 @@ async fn faces_survive_activating_scenes_that_follow_a_layout_without_screens(
         .await;
     rig.surfaces = known_screens(&[(&screen, (PANEL, PANEL))]);
     let layout = moving_layout(&screen, false);
-    // Home places the screen in its own primary zone and holds its face
-    // as screen layers. Play follows the layout and holds a stored face.
+    // Home holds its face as screen layers of the zone that places the
+    // screen. Play follows the layout and holds a stored face.
     let home = placed_face_scene(&rig.effects, &screen, "Home");
     let mut play_zone = scene_zone(
         "Main",
@@ -3885,6 +3887,7 @@ async fn faces_survive_activating_scenes_that_follow_a_layout_without_screens(
         vec![rig.effects.columns()],
         Vec::new(),
     );
+    play_zone.id = home.zones[0].id;
     play_zone.layout = moving_layout(&screen, true);
     let mut play_face = blending_face_zone(
         &screen,
@@ -3928,7 +3931,7 @@ async fn faces_survive_activating_scenes_that_follow_a_layout_without_screens(
     let home_stored = rig.stored(&home).await;
     assert!(
         home_stored.display_zone_for(screen.device_id).is_some(),
-        "coming back realigned Home to the layout, and its face went with its screen"
+        "Home's face went with the screen when the zone that placed it gave it up"
     );
     assert_same_frame("Home after coming back", &home_frame, &back);
     running.stop().await;

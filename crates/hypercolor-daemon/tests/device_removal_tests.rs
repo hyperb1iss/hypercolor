@@ -1,3 +1,6 @@
+#[path = "support/rig.rs"]
+mod rig;
+
 use std::sync::Arc;
 
 use axum::extract::State;
@@ -81,6 +84,7 @@ async fn forgetting_absent_controller_prunes_default_and_saved_scenes_and_layout
         .expect("default scene")
         .clone();
     default.zones[0].layout.zones = outputs;
+    rig::install_rig(&mut mutation, &default.zones);
     mutation
         .update_scene(default.clone())
         .expect("update default");

@@ -3,6 +3,9 @@
 //! These tests prove that the render thread correctly orchestrates:
 //! Effect render → Spatial sample → Device push → Bus publish.
 
+#[path = "support/rig.rs"]
+mod rig;
+
 use std::collections::{HashMap, VecDeque};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
@@ -60,6 +63,7 @@ use hypercolor_core::input::{
 };
 #[cfg(feature = "wgpu")]
 use hypercolor_core::scene::interpolate_color;
+use hypercolor_core::scene::screens::screen_zone_id;
 use hypercolor_core::scene::{SceneManager, ZoneMetaPatch, make_scene};
 use hypercolor_core::spatial::SpatialEngine;
 use hypercolor_daemon::attachment_profiles::ComponentProfileStore;
@@ -633,7 +637,6 @@ fn custom_zone(
 }
 
 fn display_zone(
-    zone_id: ZoneId,
     device_id: DeviceId,
     effect_id: EffectId,
     controls: HashMap<String, ControlValue>,
@@ -647,7 +650,7 @@ fn display_zone(
         None,
     )];
     Zone {
-        id: zone_id,
+        id: screen_zone_id(device_id),
         name: "Display".into(),
         description: None,
         layers,
@@ -1796,31 +1799,16 @@ async fn install_render_scenes(
     scenes: impl IntoIterator<Item = Scene>,
     active_scene_id: SceneId,
 ) {
-    let mut mutation = state.scene_manager.begin_mutation().await;
-    for scene in scenes {
-        mutation
-            .create_scene(scene)
-            .expect("render scene should be created");
-    }
-    mutation
-        .activate(
-            active_scene_id,
-            None,
-            hypercolor_types::event::SceneChangeReason::UserActivate,
-        )
-        .expect("render scene should activate");
-    commit_render_mutation(state, mutation).await;
+    let active = scenes
+        .into_iter()
+        .find(|scene| scene.id == active_scene_id)
+        .expect("the active scene is one of the test's");
+    activate_render_scene(state, &active).await;
 }
 
-async fn activate_render_scene(state: &RenderThreadState, scene_id: SceneId) {
+async fn activate_render_scene(state: &RenderThreadState, scene: &Scene) {
     let mut mutation = state.scene_manager.begin_mutation().await;
-    mutation
-        .activate(
-            scene_id,
-            None,
-            hypercolor_types::event::SceneChangeReason::UserActivate,
-        )
-        .expect("render scene should activate");
+    rig::show_scene(&mut mutation, scene);
     commit_render_mutation(state, mutation).await;
 }
 
@@ -2340,6 +2328,8 @@ async fn render_thread_advances_active_scene_transitions() {
         solid_color_controls(0, 0, 255),
         test_layout(vec![strip_zone("zone_0", "mock:strip", 8)]),
     )];
+    // The scenes share the rig's one zone, as any two scenes do.
+    scene_b.zones[0].id = scene_a.zones[0].id;
     install_render_scenes(&state, vec![scene_a.clone(), scene_b.clone()], scene_a.id).await;
 
     {
@@ -2355,7 +2345,7 @@ async fn render_thread_advances_active_scene_transitions() {
     let initial_canvas = canvas_rx.borrow().clone();
     assert_eq!(&initial_canvas.rgba_bytes()[0..4], [255, 0, 0, 255]);
 
-    activate_render_scene(&state, scene_b.id).await;
+    activate_render_scene(&state, &scene_b).await;
     let blended_canvas = wait_for_canvas_where(&mut canvas_rx, |frame| {
         let pixel = &frame.rgba_bytes()[0..4];
         frame.frame_number > initial_canvas.frame_number
@@ -2721,7 +2711,7 @@ async fn assert_transition_out_of_overlapping_zones_blends_each_led_from_its_own
     })
     .await;
 
-    activate_render_scene(&state, single.id).await;
+    activate_render_scene(&state, &single).await;
     let blended = wait_for_frame_where(&mut frame_rx, |frame| {
         zone_led(frame, "zone_red").is_some_and(|color| color[1] > 0 && color != [0, 255, 0])
     })
@@ -2804,7 +2794,7 @@ async fn gpu_transition_out_of_overlapping_zones_into_a_gpu_scene_blends_each_le
     })
     .await;
 
-    activate_render_scene(&state, single.id).await;
+    activate_render_scene(&state, &single).await;
     let blended = wait_for_frame_where(&mut frame_rx, |frame| {
         zone_led(frame, "zone_red").is_some_and(|color| color[1] > 0 && color != [0, 255, 0])
     })
@@ -2885,7 +2875,7 @@ async fn gpu_transition_into_a_still_multi_zone_scene_keeps_every_led_lit() {
     })
     .await;
 
-    activate_render_scene(&state, second.id).await;
+    activate_render_scene(&state, &second).await;
     let mut darkest = [255_u8; 2];
     let mut saw_blend = false;
     let mut trace = Vec::new();
@@ -3137,7 +3127,7 @@ async fn gpu_single_zone_fallback_samples_through_a_scene_transition() {
     })
     .await;
 
-    activate_render_scene(&state, incoming.id).await;
+    activate_render_scene(&state, &incoming).await;
     let reached_green = tokio::time::timeout(WAIT_DEADLINE, async {
         while backend.last_colors(&device_id) != Some(vec![[0, 255, 0]; 4]) {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -3228,7 +3218,7 @@ async fn gpu_multi_zone_fallback_keeps_animating_through_a_led_space_fade() {
     })
     .await;
 
-    activate_render_scene(&state, incoming.id).await;
+    activate_render_scene(&state, &incoming).await;
     let lit = || {
         backend
             .last_colors(&device_id)
@@ -3346,14 +3336,14 @@ async fn gpu_interrupted_fade_through_overlapping_zones_keeps_each_led_its_own()
     })
     .await;
 
-    activate_render_scene(&state, zoned.id).await;
+    activate_render_scene(&state, &zoned).await;
     wait_for_frame_where(&mut frame_rx, |frame| {
         zone_led(frame, "zone_red").is_some_and(|color| color[0] > 0)
             && zone_led(frame, "zone_blue").is_some_and(|color| color[2] > 0)
     })
     .await;
 
-    activate_render_scene(&state, interrupting.id).await;
+    activate_render_scene(&state, &interrupting).await;
     let mut observed = Vec::new();
     let collected = tokio::time::timeout(WAIT_DEADLINE, async {
         while observed.len() < 30 {
@@ -3565,7 +3555,7 @@ async fn gpu_transition_into_overlapping_zones_blends_each_led_toward_its_own_co
     })
     .await;
 
-    activate_render_scene(&state, zoned.id).await;
+    activate_render_scene(&state, &zoned).await;
     // The scene's own blend path dips a step or two into the third channel
     // (Oklab between pure green and pure red is not perfectly blue-free);
     // blending through the other zone's color would go far past it.
@@ -3714,7 +3704,8 @@ async fn assert_scope_class_transition_blends_in_led_space(
     };
     first.transition.duration_ms = 0;
     second.transition.duration_ms = 2_000;
-    let (first_id, second_id) = (first.id, second.id);
+    let first_id = first.id;
+    let second = second.clone();
     let interpolation = second.transition.color_interpolation.clone();
     // What each LED shows before and after, in `zone_red`, `zone_blue` order.
     let (from, to) = if into_classes {
@@ -3734,7 +3725,7 @@ async fn assert_scope_class_transition_blends_in_led_space(
     })
     .await;
 
-    activate_render_scene(&state, second_id).await;
+    activate_render_scene(&state, &second).await;
     // The red LED's own path never needs blue, and the blue LED's never
     // needs red, beyond the step or two Oklab puts there.
     let red_path_blue = blend_path_peak(from[0], to[0], 2, &interpolation);
@@ -3913,7 +3904,7 @@ async fn unplaced_device_after_switching_to(
             backend.last_colors(&device_id)
         )
     });
-    activate_render_scene(&state, next.id).await;
+    activate_render_scene(&state, &next).await;
     let switched = wait_for_frame_where(&mut frame_rx, |frame| {
         zone_led(frame, "zone_green") == Some([0, 255, 0])
             && zone_led(frame, "zone_yellow") == Some([255, 255, 0])
@@ -4042,12 +4033,11 @@ async fn gpu_gaussian_zone_reaches_scene_consumers_that_arrive_late() {
     );
     accent.layout.canvas_width = 160;
     accent.layout.canvas_height = 100;
-    let face_id = ZoneId::new();
+    let face_id = screen_zone_id(display_id);
     let mut face_layout = test_layout(Vec::new());
     face_layout.canvas_width = 480;
     face_layout.canvas_height = 480;
     let mut face = display_zone(
-        face_id,
         display_id,
         solid_id,
         solid_color_controls(0, 0, 255),
@@ -4742,7 +4732,7 @@ async fn assert_zone_brightness_crossfades_with_the_scene(mode: RenderAccelerati
     let room_full = wait_for_device_colors(&backend, room, "the room to light", lit).await;
     let old_steady = wait_for_device_colors(&backend, old, "the old zone to light", lit).await;
 
-    activate_render_scene(&state, dim.id).await;
+    activate_render_scene(&state, &dim).await;
     let started = tokio::time::Instant::now();
     wait_for_frame_where(&mut frame_rx, |frame| {
         frame.zones.iter().any(|zone| zone.zone_id == "zone_new")
@@ -5528,12 +5518,11 @@ fn blended_face_scene(
     );
     right_zone.layout.canvas_width = 160;
     right_zone.layout.canvas_height = 100;
-    let face_id = ZoneId::new();
+    let face_id = screen_zone_id(display_id);
     let mut face_layout = test_layout(Vec::new());
     face_layout.canvas_width = 480;
     face_layout.canvas_height = 480;
     let mut face = display_zone(
-        face_id,
         display_id,
         solid_id,
         solid_color_controls(0, 255, 0),
@@ -5777,7 +5766,7 @@ async fn gpu_multi_zone_previews_hold_their_cadence_through_a_transition_beside_
     // The red face's stream closes once its scene leaves; the blue face's
     // stream opens when its scene goes live.
     drop(red_face_rx);
-    activate_render_scene(&state, blue_scene.id).await;
+    activate_render_scene(&state, &blue_scene).await;
     let mut blue_face_rx = state.event_bus.zone_canvas_sender(blue_face).subscribe();
     tokio::time::timeout(WAIT_DEADLINE, blue_face_rx.changed())
         .await
@@ -5968,12 +5957,11 @@ async fn late_zone_canvas_subscribers_see_last_display_face_frame() {
         let registry = state.effect_registry.read().await;
         builtin_effect_id(&registry, "solid_color")
     };
-    let zone_id = ZoneId::new();
     let display_id = DeviceId::new();
+    let zone_id = screen_zone_id(display_id);
 
     let mut scene = make_scene("Display Face Scene");
     scene.zones = vec![display_zone(
-        zone_id,
         display_id,
         solid_id,
         HashMap::from([(
@@ -6036,11 +6024,10 @@ async fn blended_display_faces_publish_authoritative_scene_canvas_on_gpu() {
         let registry = state.effect_registry.read().await;
         builtin_effect_id(&registry, "solid_color")
     };
-    let zone_id = ZoneId::new();
     let display_id = DeviceId::new();
+    let zone_id = screen_zone_id(display_id);
 
     let mut face_zone = display_zone(
-        zone_id,
         display_id,
         solid_id,
         HashMap::from([(
@@ -6122,14 +6109,13 @@ async fn render_thread_prunes_stale_zone_canvas_streams_when_face_zones_change()
         let registry = state.effect_registry.read().await;
         builtin_effect_id(&registry, "solid_color")
     };
-    let first_zone_id = ZoneId::new();
-    let second_zone_id = ZoneId::new();
-    let display_id = DeviceId::new();
+    let (first_display, second_display) = (DeviceId::new(), DeviceId::new());
+    let first_zone_id = screen_zone_id(first_display);
+    let second_zone_id = screen_zone_id(second_display);
 
     let mut first_scene = make_scene("Face Scene A");
     first_scene.zones = vec![display_zone(
-        first_zone_id,
-        display_id,
+        first_display,
         solid_id,
         HashMap::from([(
             "color".into(),
@@ -6141,8 +6127,7 @@ async fn render_thread_prunes_stale_zone_canvas_streams_when_face_zones_change()
 
     let mut second_scene = make_scene("Face Scene B");
     second_scene.zones = vec![display_zone(
-        second_zone_id,
-        display_id,
+        second_display,
         solid_id,
         HashMap::from([(
             "color".into(),
@@ -6180,7 +6165,7 @@ async fn render_thread_prunes_stale_zone_canvas_streams_when_face_zones_change()
     })
     .await;
 
-    activate_render_scene(&state, second_scene.id).await;
+    activate_render_scene(&state, &second_scene).await;
 
     let second_frame = wait_for_next_frame(&mut frame_rx, first_frame.frame_number).await;
     assert!(second_frame.frame_number > first_frame.frame_number);
@@ -6273,7 +6258,7 @@ async fn audio_capture_enabled_when_any_active_zone_is_reactive() {
 
     wait_for_audio_capture_transition(&transitions, true).await;
 
-    activate_render_scene(&state, solid_scene.id).await;
+    activate_render_scene(&state, &solid_scene).await;
 
     wait_for_audio_capture_transition(&transitions, false).await;
 
@@ -6356,7 +6341,7 @@ async fn render_thread_gates_screen_capture_to_screen_reactive_scene_groups() {
 
     wait_for_screen_capture_transition(&transitions, true).await;
 
-    activate_render_scene(&state, solid_scene.id).await;
+    activate_render_scene(&state, &solid_scene).await;
 
     wait_for_screen_capture_transition(&transitions, false).await;
 

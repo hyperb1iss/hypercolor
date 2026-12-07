@@ -3,6 +3,9 @@
 //! the face routes, each mapped onto the screen's layers in the zone that
 //! places it.
 
+#[path = "support/rig.rs"]
+mod test_rig;
+
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
@@ -561,7 +564,7 @@ async fn the_scene_lists_one_display_zone_per_connected_screen() {
 }
 
 #[tokio::test]
-async fn a_stored_display_zone_is_listed_under_its_own_id() {
+async fn a_stored_display_zone_is_listed_under_its_screens_id() {
     let rig = rig();
     let face = rig.face("clock").await;
     let screen = rig.screen("Pump", true).await;
@@ -592,7 +595,6 @@ async fn a_stored_display_zone_is_listed_under_its_own_id() {
         controls_version: 0,
         layers_version: 0,
     };
-    let stored_id = stored.id.to_string();
     rig.rewrite(|scene| scene.zones.push(stored)).await;
 
     let document = rig.ok(Method::GET, "/api/v1/scene", None).await;
@@ -603,22 +605,21 @@ async fn a_stored_display_zone_is_listed_under_its_own_id() {
         .filter(|zone| zone["role"] == "display")
         .collect::<Vec<_>>();
     assert_eq!(displays.len(), 1, "the stored zone stands for the screen");
-    assert_eq!(displays[0]["id"], stored_id);
+    assert_eq!(displays[0]["id"], screen.view);
     assert_eq!(displays[0]["enabled"], false, "its own flag");
     assert_eq!(displays[0]["display_target"]["blend_mode"], "add");
     assert!(displays[0].get("view_of").is_none());
 
-    let (status, _) = rig
-        .call(
+    let read = rig
+        .ok(
             Method::GET,
             &format!("/api/v1/scene/zones/{}", screen.view),
             None,
         )
         .await;
     assert_eq!(
-        status,
-        StatusCode::NOT_FOUND,
-        "the derived id addresses nothing while a stored zone exists"
+        &read, displays[0],
+        "a screen has one id, whether its stack is stored or a view"
     );
 }
 
@@ -942,13 +943,9 @@ async fn a_screen_placed_in_a_zone_that_follows_a_layout_stays_placed_across_sce
     for name in ["Desk", "Elsewhere"] {
         let mut scene = hypercolor_core::scene::make_scene(name);
         scene.layout_id = Some(bare.parse().expect("a layout id"));
-        scene
-            .zones
-            .push(hypercolor_core::scene::default_primary_zone(face_layout(
-                screen.device,
-            )));
         ids.push(scene.id);
         let mut mutation = rig.state.scene_manager.begin_mutation().await;
+        scene.zones = test_rig::blank_looks(mutation.scenes().zone_records());
         mutation
             .create_scene(scene)
             .expect("scene should be created");
@@ -1204,11 +1201,8 @@ async fn activating_a_scene_decides_once_against_the_layout_it_follows() {
     for (name, layout) in [("On Desk", &desk), ("On Bare", &bare)] {
         let mut scene = hypercolor_core::scene::make_scene(name);
         scene.layout_id = Some(layout.parse().expect("a layout id"));
-        scene
-            .zones
-            .push(hypercolor_core::scene::default_primary_zone(face_layout(
-                screen.device,
-            )));
+        scene.zones =
+            test_rig::blank_looks(rig.state.scene_manager.snapshot().await.zone_records());
         let mut stored = hypercolor_core::scene::screens::stored_display_zone(
             rig.state
                 .scene_manager
@@ -1650,23 +1644,19 @@ async fn activating_a_scene_whose_layout_renames_its_screen_keeps_the_face() {
     let desk = rig.layout("Desk", vec![screen_output(&screen)]).await;
     let mut other_name = screen_output(&screen);
     other_name.id = "lcd-under-another-name".to_owned();
-    let renamed = rig.layout("Renamed", vec![other_name.clone()]).await;
-    // Each scene holds the screen under the id of the layout the other
-    // one follows.
+    let renamed = rig.layout("Renamed", vec![other_name]).await;
+    // Both scenes hold the screen under the one id the rig has for it, and
+    // each follows a layout with its own.
+    rig.apply_layout(&desk).await;
     let mut scenes = Vec::new();
-    for (name, follows, held, now) in [
-        (
-            "Follows Renamed",
-            &renamed,
-            screen_output(&screen),
-            "lcd-under-another-name",
-        ),
-        ("Follows Desk", &desk, other_name, screen.output.as_str()),
+    for (name, follows, now) in [
+        ("Follows Renamed", &renamed, "lcd-under-another-name"),
+        ("Follows Desk", &desk, screen.output.as_str()),
     ] {
         let mut scene = hypercolor_core::scene::make_scene(name);
         scene.layout_id = Some(follows.parse().expect("a layout id"));
-        let mut primary = hypercolor_core::scene::default_primary_zone(face_layout(screen.device));
-        primary.layout.zones = vec![held.clone()];
+        scene.zones =
+            test_rig::blank_looks(rig.state.scene_manager.snapshot().await.zone_records());
         let mut layer = SceneLayer::from_effect(
             SceneLayerId::new(),
             face,
@@ -1675,10 +1665,13 @@ async fn activating_a_scene_whose_layout_renames_its_screen_keeps_the_face() {
             None,
         );
         layer.scope = Some(LayerScope {
-            outputs: vec![held.id.clone()],
+            outputs: vec![screen.output.clone()],
         });
-        primary.layers.push(layer.clone());
-        scene.zones.push(primary);
+        scene
+            .primary_zone_mut()
+            .expect("primary zone")
+            .layers
+            .push(layer.clone());
         scenes.push((scene.id, layer.id.to_string(), now.to_owned()));
         let mut mutation = rig.state.scene_manager.begin_mutation().await;
         mutation
@@ -1724,8 +1717,8 @@ async fn a_layer_write_that_makes_a_stored_zone_convertible_answers_with_the_vie
     let rig = rig();
     let face = rig.face("clock").await;
     let screen = rig.screen("Pump", true).await;
-    // A stored zone from an older build, under an id of its own, that
-    // cannot convert while its first layer is translucent.
+    // A stored zone that cannot convert while its first layer is
+    // translucent.
     let mut layer = SceneLayer::from_effect(
         SceneLayerId::new(),
         face,
@@ -1735,7 +1728,7 @@ async fn a_layer_write_that_makes_a_stored_zone_convertible_answers_with_the_vie
     );
     layer.opacity = 0.5;
     let layer_id = layer.id;
-    let stored_id = ZoneId::new();
+    let stored_id = screen_zone_id(screen.device);
     rig.rewrite(|scene| {
         scene.zones.push(Zone {
             id: stored_id,

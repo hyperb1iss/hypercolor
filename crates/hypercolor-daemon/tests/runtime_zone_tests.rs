@@ -1,5 +1,8 @@
 //! Exact native lighting targets and evidence from the owning persistence path.
 
+#[path = "support/rig.rs"]
+mod rig;
+
 use hypercolor_color::{LinearRgba, Rgb};
 use hypercolor_core::scene::default_primary_zone;
 use hypercolor_daemon::app_state::AppState;
@@ -83,11 +86,13 @@ async fn fixture() -> (AppState, tempfile::TempDir, Scene, RuntimeZoneTarget) {
         });
     let mut independent = primary.clone();
     independent.id = ZoneId::new();
+    independent.name = "independent".to_owned();
     independent.layout.zones.clear();
     independent.role = ZoneRole::Custom;
     independent.layers = vec![layer()];
     scene.zones = vec![primary, independent];
     let mut mutation = state.scene_manager.begin_mutation().await;
+    rig::install_rig(&mut mutation, &scene.zones);
     mutation.create_scene(scene.clone()).expect("seed scene");
     mutation
         .activate(scene.id, None, SceneChangeReason::UserActivate)

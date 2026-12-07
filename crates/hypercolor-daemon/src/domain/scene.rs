@@ -51,7 +51,7 @@ use hypercolor_types::layer::{BlendMode, LayerScope, LayerSource, SceneLayer, Sc
 use hypercolor_types::library::PresetId;
 use hypercolor_types::scene::{
     ColorInterpolation, EasingFunction, Scene, SceneId, SceneKind, SceneMutationMode,
-    ScenePriority, TransitionSpec, UnassignedBehavior, Zone, ZoneId,
+    ScenePriority, TransitionSpec, UnassignedBehavior, Zone, ZoneId, ZoneRecord,
 };
 use hypercolor_types::spatial::{EdgeBehavior, Output, SamplingMode, SpatialLayout};
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
@@ -1590,6 +1590,19 @@ impl SceneMutation {
             return;
         }
         self.candidate.sync_primary_zone_layout(layout);
+    }
+
+    /// Replace the rig's zones without scheduling a redundant store write.
+    ///
+    /// The restored zones are what the rig held before this write, so they
+    /// are what the write is settled against: a realign later in the same
+    /// mutation that takes a screen's output away finds the screen here.
+    pub fn restore_partition(&mut self, records: Vec<ZoneRecord>) -> Result<(), DomainError> {
+        self.candidate
+            .restore_partition(records)
+            .map_err(|error| DomainError::validation(format!("Invalid zones: {error}")))?;
+        self.screens_before = self.candidate.screen_placements();
+        Ok(())
     }
 
     /// Restore a persisted scene without scheduling a redundant store write.
@@ -3876,9 +3889,10 @@ mod screen_table_ordering_tests {
         let data_dir = tempdir.path().join("data");
         std::fs::create_dir_all(&data_dir).expect("temp data dir should be created");
         let state = Arc::new(AppState::new_with_data_dir(data_dir));
-        let scene = hypercolor_core::scene::make_scene("Desk");
+        let mut scene = hypercolor_core::scene::make_scene("Desk");
         let scene_id = scene.id;
         let mut mutation = state.domains.scene.begin_mutation().await;
+        scene.zones = crate::test_rig::blank_looks(mutation.scenes().zone_records());
         mutation
             .create_scene(scene)
             .expect("scene should be created");

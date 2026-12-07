@@ -6,6 +6,9 @@
 //! guards the short lock scopes, the durability receipt, and the
 //! ordering the commit sequencer imposes on publication.
 
+#[path = "support/rig.rs"]
+mod rig;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -64,27 +67,15 @@ fn isolated_state() -> (Arc<AppState>, tempfile::TempDir) {
 
 async fn seed_scene(state: &Arc<AppState>, scene: Scene) {
     let mut mutation = state.scene_manager.begin_mutation().await;
-    mutation
-        .create_scene(scene)
-        .expect("test scene should be created");
+    rig::write_scene(&mut mutation, &scene);
     commit_scene(&state.domains.scene, mutation)
         .await
         .expect("test scene should commit");
 }
 
 async fn seed_active_scene(state: &Arc<AppState>, scene: Scene) {
-    let scene_id = scene.id;
     let mut mutation = state.scene_manager.begin_mutation().await;
-    mutation
-        .create_scene(scene)
-        .expect("test scene should be created");
-    mutation
-        .activate(
-            scene_id,
-            None,
-            hypercolor_types::event::SceneChangeReason::UserActivate,
-        )
-        .expect("test scene should activate");
+    rig::show_scene(&mut mutation, &scene);
     commit_scene(&state.domains.scene, mutation)
         .await
         .expect("test scene should commit");
@@ -2091,6 +2082,7 @@ async fn a_restored_scene_is_what_the_restoring_write_is_settled_against() {
         .cloned()
         .expect("default scene");
     default_scene.zones = vec![primary];
+    rig::install_rig(&mut mutation, &default_scene.zones);
     mutation
         .restore_scene(default_scene)
         .expect("the scene should restore");

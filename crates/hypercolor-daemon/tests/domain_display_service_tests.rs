@@ -7,6 +7,9 @@
 //! layer deliberately does not, and that both commit rather than writing
 //! through.
 
+#[path = "support/rig.rs"]
+mod rig;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::SystemTime;
@@ -30,6 +33,7 @@ use hypercolor_types::scene::{
 use hypercolor_types::spatial::{EdgeBehavior, SamplingMode, SpatialLayout};
 use uuid::Uuid;
 
+use hypercolor_core::scene::OutputPlacement;
 use hypercolor_core::scene::screens::{ScreenStack, ScreenSurface, ScreenSurfaces};
 use hypercolor_core::spatial::DISPLAY_ZONE_NAME;
 use hypercolor_daemon::app_state::AppState;
@@ -289,18 +293,12 @@ async fn connect_screen(state: &AppState, name: &str, placed: bool) -> (DeviceId
 /// Give the primary zone an output, the way a client places a device.
 async fn place_output(state: &AppState, output: Output) {
     let mut mutation = state.scene_manager.begin_mutation().await;
-    let mut scene = mutation
-        .scenes()
-        .active_scene()
-        .cloned()
-        .expect("active scene");
-    scene
-        .primary_zone_mut()
-        .expect("the default scene has a primary zone")
-        .layout
-        .zones
-        .push(output);
-    mutation.update_scene(scene).expect("place the output");
+    let primary = mutation
+        .primary_zone_id()
+        .expect("a rig has a primary zone");
+    mutation
+        .assign_output(SceneId::DEFAULT, primary, output, OutputPlacement::Preserve)
+        .expect("place the output");
     commit_scene(&state.domains.scene, mutation)
         .await
         .expect("the placement should commit");
@@ -724,16 +722,8 @@ async fn display_face_mutations_conflict_on_a_snapshot_locked_scene() {
     let (device_id, _) = connect_screen(&state, "Kraken", true).await;
     let mut locked = named_scene("Locked");
     locked.mutation_mode = SceneMutationMode::Snapshot;
-    let locked_id = locked.id;
     let mut mutation = state.scene_manager.begin_mutation().await;
-    mutation.create_scene(locked).expect("create locked scene");
-    mutation
-        .activate(
-            locked_id,
-            None,
-            hypercolor_types::event::SceneChangeReason::UserActivate,
-        )
-        .expect("activate locked scene");
+    rig::show_scene(&mut mutation, &locked);
     commit_scene(&state.domains.scene, mutation)
         .await
         .expect("activation should commit");
@@ -1004,27 +994,32 @@ async fn syncing_screens_leaves_a_snapshot_locked_scene_as_stored() {
     locked.zones = vec![legacy_zone(device_id, effect.id)];
     let locked_id = locked.id;
     let mut mutation = state.scene_manager.begin_mutation().await;
-    mutation
-        .create_scene(locked.clone())
-        .expect("create locked scene");
-    mutation
-        .activate(
-            locked_id,
-            None,
-            hypercolor_types::event::SceneChangeReason::UserActivate,
-        )
-        .expect("activate locked scene");
+    rig::show_scene(&mut mutation, &locked);
     commit_scene(&state.domains.scene, mutation)
         .await
         .expect("activation should commit");
+    let stored = async || {
+        state
+            .scene_manager
+            .snapshot()
+            .await
+            .get(&locked_id)
+            .cloned()
+    };
+    let before = stored().await;
 
     sync_screen_surfaces(&state.domains.scene, surface(device_id))
         .await
         .expect("the sync should commit");
 
+    assert!(
+        before
+            .as_ref()
+            .is_some_and(|scene| scene.display_zone_for(device_id).is_some())
+    );
     assert_eq!(
-        active_scene(&state).await.zones,
-        locked.zones,
+        stored().await,
+        before,
         "a locked scene keeps its display zone"
     );
 }

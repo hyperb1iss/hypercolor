@@ -3,6 +3,9 @@
 //! Tests use `axum::Router` directly with tower's `ServiceExt` and
 //! `Request::builder()` — no TCP server needed.
 
+#[path = "support/rig.rs"]
+mod rig;
+
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::future::Future;
@@ -108,7 +111,7 @@ fn store_legacy_display_zone(
         .cloned()
         .expect("a scene is always active");
     let zone = hypercolor_types::scene::Zone {
-        id: hypercolor_types::scene::ZoneId::new(),
+        id: hypercolor_core::scene::screens::screen_zone_id(target.device_id),
         name: format!("{device_name} Face"),
         description: None,
         layers: vec![hypercolor_types::layer::SceneLayer::from_effect(
@@ -4046,16 +4049,7 @@ async fn activate_empty_test_scene_with_mode(
     };
 
     let mut mutation = state.scene_manager.begin_mutation().await;
-    mutation
-        .create_scene(scene.clone())
-        .expect("test scene should be created");
-    mutation
-        .activate(
-            scene.id,
-            None,
-            hypercolor_types::event::SceneChangeReason::UserActivate,
-        )
-        .expect("test scene should activate");
+    rig::show_scene(&mut mutation, &scene);
     hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
         .await
         .expect("test scene should commit");
@@ -4135,16 +4129,7 @@ async fn activate_display_face_test_scene_with_layers(
     };
 
     let mut mutation = state.scene_manager.begin_mutation().await;
-    mutation
-        .create_scene(scene.clone())
-        .expect("display face scene should be created");
-    mutation
-        .activate(
-            scene.id,
-            None,
-            hypercolor_types::event::SceneChangeReason::UserActivate,
-        )
-        .expect("display face scene should activate");
+    rig::show_scene(&mut mutation, &scene);
     hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
         .await
         .expect("display face scene should commit");

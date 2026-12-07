@@ -1,3 +1,6 @@
+#[path = "support/rig.rs"]
+mod rig;
+
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
@@ -41,7 +44,7 @@ fn store_legacy_display_zone(
         .cloned()
         .expect("a scene is always active");
     let zone = hypercolor_types::scene::Zone {
-        id: hypercolor_types::scene::ZoneId::new(),
+        id: hypercolor_core::scene::screens::screen_zone_id(target.device_id),
         name: format!("{device_name} Face"),
         description: None,
         layers: vec![hypercolor_types::layer::SceneLayer::from_effect(
@@ -722,7 +725,8 @@ async fn deleting_simulated_display_prunes_scene_display_zones_and_persists_clea
         )
         .expect("default simulator face should be assigned");
 
-        let named_scene = make_scene("Display Scene");
+        let mut named_scene = make_scene("Display Scene");
+        named_scene.zones = rig::blank_looks(mutation.scenes().zone_records());
         let named_scene_id = named_scene.id;
         mutation
             .create_scene(named_scene)

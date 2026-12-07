@@ -1,5 +1,8 @@
 //! Integration tests for daemon discovery scan scoping.
 
+#[path = "support/rig.rs"]
+mod rig;
+
 #[path = "support/discovery_metadata.rs"]
 mod discovery_metadata;
 
@@ -15,6 +18,7 @@ use hypercolor_core::config::ConfigManager;
 use hypercolor_core::device::{
     BackendManager, DeviceLifecycleManager, DeviceRegistry, UsbProtocolConfigStore,
 };
+use hypercolor_core::scene::screens::screen_zone_id;
 use hypercolor_core::scene::{SceneManager, make_scene};
 use hypercolor_core::spatial::SpatialEngine;
 use hypercolor_daemon::SceneTransactionQueue;
@@ -1421,7 +1425,7 @@ fn display_surface_zone(name: &str, device_id: DeviceId, layers: Vec<SceneLayer>
     let mut layout = empty_layout();
     layout.id = format!("zone-{name}");
     Zone {
-        id: ZoneId::new(),
+        id: screen_zone_id(device_id),
         name: name.to_owned(),
         description: Some(format!("Screen surface for {name}")),
         layers,
@@ -1591,10 +1595,10 @@ async fn complete_sweep_moves_display_zones_off_identities_minted_before_driver_
     ];
     let scene_id = scene.id;
     let legacy_push2_zone_id = scene.zones[0].id;
-    let face_zone_id = scene.zones[1].id;
-    let current_push2_zone_id = scene.zones[2].id;
+    let legacy_lcd_zone_id = scene.zones[1].id;
     let current_lcd_zone_id = scene.zones[3].id;
     let mut manager = SceneManager::with_default_layout(empty_layout());
+    scene.zones.extend(rig::blank_looks(manager.zone_records()));
     manager
         .create(scene)
         .expect("fixture scene should be valid");
@@ -1652,7 +1656,11 @@ async fn complete_sweep_moves_display_zones_off_identities_minted_before_driver_
     let scene = migrated.get(&scene_id).expect("migrated scene");
     assert!(scene.validate().is_ok(), "{:?}", scene.validate());
     assert_eq!(
-        scene.zones.len(),
+        scene
+            .zones
+            .iter()
+            .filter(|zone| zone.role == ZoneRole::Display)
+            .count(),
         2,
         "one display zone per physical display"
     );
@@ -1661,7 +1669,10 @@ async fn complete_sweep_moves_display_zones_off_identities_minted_before_driver_
     let [lcd] = display_zones_targeting(scene, stable_device_id(CURRENT_LCD))[..] else {
         panic!("the LCD should keep exactly one display zone");
     };
-    assert_eq!(lcd.id, face_zone_id, "the zone carrying the face survives");
+    assert_eq!(
+        lcd.id, current_lcd_zone_id,
+        "the zone carrying the face takes the live LCD's id"
+    );
     assert_eq!(
         lcd.layers.iter().map(|layer| layer.id).collect::<Vec<_>>(),
         vec![face_id],
@@ -1680,18 +1691,17 @@ async fn complete_sweep_moves_display_zones_off_identities_minted_before_driver_
         drain_scene_events(&mut events, scene_id),
         vec![
             SceneEventShape::Zone(
-                legacy_push2_zone_id,
+                current_lcd_zone_id,
                 ZoneRole::Display,
                 ZoneChangeKind::Updated
             ),
-            SceneEventShape::Zone(face_zone_id, ZoneRole::Display, ZoneChangeKind::Updated),
             SceneEventShape::Zone(
-                current_push2_zone_id,
+                legacy_push2_zone_id,
                 ZoneRole::Display,
                 ZoneChangeKind::Removed
             ),
             SceneEventShape::Zone(
-                current_lcd_zone_id,
+                legacy_lcd_zone_id,
                 ZoneRole::Display,
                 ZoneChangeKind::Removed
             ),

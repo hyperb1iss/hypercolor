@@ -1,3 +1,6 @@
+#[path = "support/rig.rs"]
+mod rig;
+
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
@@ -173,6 +176,7 @@ async fn install_media_scene(state: &Arc<AppState>, layers: Vec<SceneLayer>) -> 
     }];
 
     let mut mutation = state.scene_manager.begin_mutation().await;
+    rig::install_rig(&mut mutation, &scene.zones);
     mutation.create_scene(scene).expect("scene should create");
     hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
         .await
