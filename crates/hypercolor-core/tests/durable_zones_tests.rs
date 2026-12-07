@@ -673,7 +673,7 @@ fn a_fade_moves_the_zones_that_change_hands() {
     let mut rig = rig();
     let scope = |rig: &Rig| {
         let plan = rig.manager.transition_plan().expect("a fade");
-        (plan.to_scene, plan.scope.clone())
+        (plan.to_scene, plan.scope())
     };
 
     rig.activate(rig.studio);
@@ -724,16 +724,56 @@ fn a_cut_ends_only_a_fade_of_its_own_zones() {
     }
 }
 
+/// A zone that changes hands without a fade leaves the fade it was in. The
+/// rest of the fade goes on under the same plan, and what belongs to no zone
+/// leaves with the primary one.
 #[test]
-fn releasing_a_zone_ends_the_fade_that_was_moving_it() {
+fn a_cut_takes_its_zone_out_of_the_fade() {
+    for cuts_desk in [false, true] {
+        let mut rig = rig();
+        rig.activate(rig.studio);
+        let fade = rig.manager.transition_plan().map(TransitionPlan::identity);
+        let (cut, stays) = if cuts_desk {
+            (rig.desk, rig.theater)
+        } else {
+            (rig.theater, rig.desk)
+        };
+        rig.manager.release_zones(&rig.studio, &[cut]);
+        check(&rig.manager);
+        let plan = rig.manager.transition_plan().expect("the rest of the fade");
+        assert_eq!(Some(plan.identity()), fade, "cuts the desk: {cuts_desk}");
+        assert_eq!(plan.scope(), TransitionScope::zones([stays], !cuts_desk));
+
+        rig.manager.release_zones(&rig.studio, &[stays]);
+        check(&rig.manager);
+        assert!(
+            rig.manager.transition_plan().is_none(),
+            "nothing is left to fade"
+        );
+    }
+}
+
+/// A scene that took one zone from a fade is taken off again. The zone is
+/// cut, and the zones the first fade had are still on their way.
+#[test]
+fn taking_a_scene_off_leaves_an_earlier_fade_going() {
     let mut rig = rig();
     rig.activate(rig.studio);
-    assert!(rig.manager.transition_plan().is_some());
-    rig.manager.release_zones(&rig.studio, &[rig.theater]);
+    rig.activate(rig.movie);
+    rig.manager.deactivate_current();
+    check(&rig.manager);
+    let plan = rig
+        .manager
+        .transition_plan()
+        .expect("the desk is still on its way to Studio Session");
+    assert!(plan.scope().is_empty(), "nothing of Movie Night fades");
+    let fading = plan.fades.iter().map(|fade| fade.zone).collect::<Vec<_>>();
+    assert_eq!(fading, [rig.desk]);
+    rig.manager.delete(&rig.studio).expect("delete");
     check(&rig.manager);
     assert!(
         rig.manager.transition_plan().is_none(),
-        "Studio Session is still on for the desk, but the theater left it"
+        "the scene the desk was fading to is gone"
     );
 }
 

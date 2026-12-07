@@ -1764,7 +1764,8 @@ impl EffectDeltaClock {
 
     /// The time since effects last rendered. A change of scene does not
     /// forgive the frames skipped before it: an effect that runs on through
-    /// the change would fall behind by them.
+    /// the change would fall behind by them. One that starts with it is owed
+    /// none of them.
     fn take_render_delta(&mut self, frame_delta: Duration) -> f32 {
         let retained_delta = std::mem::take(&mut self.retained_delta);
         retained_delta.saturating_add(frame_delta).as_secs_f32()
@@ -1976,8 +1977,12 @@ impl ComposeRuntime<'_> {
             },
         };
         (
-            self.render_zone_runtime
-                .render_scene(context, self.sparkleflinger, zones),
+            self.render_zone_runtime.render_scene_after_skips(
+                frame_delta.as_secs_f32(),
+                context,
+                self.sparkleflinger,
+                zones,
+            ),
             false,
         )
     }

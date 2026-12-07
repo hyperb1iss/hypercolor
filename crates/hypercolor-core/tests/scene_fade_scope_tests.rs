@@ -823,3 +823,48 @@ async fn an_output_moved_into_the_scope_fades_from_what_it_shows() {
         "the lamp should cross from green, not the red it showed before: {lamp:?} then {moved:?}"
     );
 }
+
+/// What is cut out of a fade shows its own colors on that frame, the LEDs no
+/// zone holds as much as a zone's. The zone that stays goes on byte for byte
+/// as if nothing had been cut.
+#[tokio::test]
+async fn what_is_cut_out_of_a_fade_is_there_at_once() {
+    let devices: &[Device] = &[
+        ("sconces", 4, Wiring::Segments),
+        ("keys", 4, Wiring::Segments),
+        ("spare", 4, Wiring::Segments),
+    ];
+    let theater = zone("Theater", 1.0, vec![output("sconces", "sconces", 4)]);
+    let desk = zone("Desk", 0.6, vec![output("keys", "keys", 4)]);
+    let before = Frame::new(&[(&theater, RED), (&desk, RED)])
+        .unassigned(UnassignedBehavior::Fallback(desk.id));
+    let after = Frame::new(&[(&theater, BLUE), (&desk, GREEN)]);
+    let both = TransitionScope::zones([theater.id, desk.id], true);
+    let theater_alone = TransitionScope::zones([theater.id], false);
+    let mut rigs = Vec::new();
+    for _ in 0..3 {
+        let mut rig = Rig::new(devices).await;
+        rig.show(&before, None).await;
+        rigs.push(rig);
+    }
+    let [cut, whole, control] = &mut rigs[..] else {
+        unreachable!("three rigs were built");
+    };
+    let control = control.show(&after, None).await;
+    // Short of the end, where red on its way to black rounds to black.
+    for progress in [0.0, 0.1, 0.2, 0.3, 0.4] {
+        let scope = if progress < 0.15 {
+            &both
+        } else {
+            &theater_alone
+        };
+        let cut = cut.show(&after, Some((1, progress, scope))).await;
+        let whole = whole.show(&after, Some((1, progress, &both))).await;
+        assert_eq!(cut["sconces"], whole["sconces"], "at {progress}");
+        for device in ["keys", "spare"] {
+            assert_ne!(whole[device], control[device], "{device} at {progress}");
+            let expected = if progress < 0.15 { &whole } else { &control };
+            assert_eq!(cut[device], expected[device], "{device} at {progress}");
+        }
+    }
+}

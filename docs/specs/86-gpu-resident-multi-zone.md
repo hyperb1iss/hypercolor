@@ -401,18 +401,26 @@ while it runs.
   only those zones hold their LEDs while they load.
 - LED samples in flight at the switch are kept when the transition leaves a
   zone out. The zones left out take their colors from them, and nothing else
-  does. A lone zone that is left out is sampled from a texture even when its
-  pixels are on the CPU, because a sample taken on the CPU would reach its LEDs
-  a frame sooner than the ones before and after the transition.
-- A transition that interrupts another also takes over what the other had not
-  finished moving, which would jump to its end if it were left out.
+  does. A switch without a fade keeps them the same way. A lone zone that is
+  left out is sampled from a texture even when its pixels are on the CPU,
+  because a sample taken on the CPU would reach its LEDs a frame sooner than
+  the ones before and after the transition.
+- The plan lists every zone whose last change of hands was a fade
+  (`TransitionPlan::fades`), the ones earlier plans brought included. The clock
+  moves those it has not finished, so a transition that interrupts another
+  takes over what the other was still moving, and one that came and went
+  between two frames is not lost.
+- A zone that changes hands without a fade is off that list, whichever plan
+  brought it, and shows its own colors from the next sample. So does whatever
+  belongs to no zone when it is the primary zone. The rest of the fade goes on.
 
 **The published frame** shows the same fade by output id
 (`render_thread/led_transition.rs`). The scene's own latest colors are kept
 beside it: the router is sent them, and a frame with nothing fresh to sample
 holds them and not the blend, so a fade never turns back while a live edit of
-the incoming scene loads. A cut to another scene drops them with the fade. An
-output only the outgoing scene has is not in the published frame.
+the incoming scene loads. An output that is cut out of the fade holds what it
+shows until it is sampled, never the colors it was on its way to. An output
+only the outgoing scene has is not in the published frame.
 
 The preview's canvas crossfade starts from the last picture of the outgoing
 scene. A scene kept on the GPU composes that picture only for frames that
@@ -421,8 +429,9 @@ the same scene, which a watched scene composed at most one preview interval
 before the transition; a scene nothing watched has none, and its crossfade
 starts from the incoming scene's own first frame. When the transition leaves
 part of the picture alone, the canvas is the live one, and the old picture
-fades out over it in the boxes of the outputs that change hands. LEDs never
-read it.
+fades out over it in the boxes of the outputs that change hands. Where boxes
+overlap, the zone on top decides, each pixel fades once, and old pixels of a
+zone that goes on are never shown. LEDs never read it.
 
 ### 4.2 Retained scenes
 
