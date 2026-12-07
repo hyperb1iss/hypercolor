@@ -319,9 +319,10 @@ the zone the daemon returns.
 
 ### scenes
 
-Scenes are **whole-rig configurations**: an entire lighting setup you can switch
-to in one move. They are not per-room presets, and zones are a separate,
-finer-grained partition of the canvas.
+A scene is what your zones show, saved under a name. Zones are partitions of the
+rig and stay the same under every scene. Activating a scene changes the zones it
+covers, which is every zone for one made with these commands, and leaves any
+other zone as it is.
 
 ```bash
 hypercolor scenes list
@@ -329,7 +330,7 @@ hypercolor scenes active
 hypercolor scenes create "Movie Night" --description "Dim and warm"
 hypercolor scenes snapshot "Current Rig" --description "Captured live state"
 hypercolor scenes activate "Movie Night" --transition 250
-hypercolor scenes deactivate          # Return to the Default scene
+hypercolor scenes deactivate          # Back to the scene beneath it
 hypercolor scenes info "Movie Night"
 hypercolor scenes delete "Movie Night" --yes
 ```
@@ -340,10 +341,11 @@ hypercolor scenes delete "Movie Night" --yes
 | --- | --- | --- |
 | `--description <TEXT>` | | Human-readable description. |
 | `--enabled <BOOL>` | `true` | Whether the scene starts enabled. |
-| `--mutation-mode <MODE>` | `live` | `live` lets runtime actions rewrite the scene; `snapshot` freezes it. |
+| `--mutation-mode <MODE>` | `live` | `live` saves what you change while the scene is on into it; `snapshot` freezes it. |
 
-`scenes snapshot` captures the current runtime scene into a new snapshot-mode
-scene. It takes a name and optional `--description`.
+`scenes snapshot` saves what every zone shows as a new snapshot-mode scene. It
+takes a name and optional `--description`. To save, activate, or hand back some of
+your zones only, pass `zones` over [REST](@/api/rest.md#snapshot_scene).
 
 ## Devices
 

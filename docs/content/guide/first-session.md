@@ -393,7 +393,7 @@ Scene activation uses the transition stored in the scene. Pass
 `--transition <ms>` to override its duration for this activation only; the
 scene's stored transition is left untouched.
 
-**Return to the Default scene:**
+**Take the scene off again, back to what was on before it:**
 
 ```bash
 hypercolor scenes deactivate

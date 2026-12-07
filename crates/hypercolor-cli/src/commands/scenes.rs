@@ -28,11 +28,11 @@ pub enum SceneCommand {
     Active,
     /// Create a new scene.
     Create(SceneCreateArgs),
-    /// Snapshot the current runtime scene.
+    /// Save what every zone shows as a new scene.
     Snapshot(SceneSnapshotArgs),
     /// Manually activate a scene.
     Activate(SceneActivateArgs),
-    /// Return to the Default scene.
+    /// Take the active scene off, back to the one beneath it.
     Deactivate,
     /// Delete a scene.
     Delete(SceneDeleteArgs),
@@ -271,7 +271,7 @@ async fn execute_deactivate(client: &DaemonClient, ctx: &OutputContext) -> Resul
     match ctx.format {
         OutputFormat::Json => ctx.print_json(&response)?,
         OutputFormat::Plain | OutputFormat::Table => {
-            ctx.success("Returned to Default scene");
+            ctx.success(&format!("Scene off. Active scene: {}", response.name));
         }
     }
 
