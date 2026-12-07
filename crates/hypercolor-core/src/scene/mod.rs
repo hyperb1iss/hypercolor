@@ -14,6 +14,7 @@
 pub mod automation;
 mod display_collisions;
 mod layer_scope;
+pub mod partition;
 pub mod priority;
 pub mod screens;
 pub mod transition;
