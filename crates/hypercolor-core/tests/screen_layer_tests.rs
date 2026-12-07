@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use hypercolor_core::scene::screens::{
-    LegacyReason, ScenePlacements, ScreenSettle, ScreenStack, ScreenSurface, ScreenSurfaces,
+    LegacyReason, ScreenPlacements, ScreenSettle, ScreenStack, ScreenSurface, ScreenSurfaces,
     clear_screen_layers, convert_legacy_display_zones, is_screen_layer, remove_screen_from_layer,
     screen_placements, screen_stack, screen_view, screen_views, screen_zone_id, settle_screens,
     split_for_screen,
@@ -18,7 +18,7 @@ use hypercolor_types::device::DeviceId;
 use hypercolor_types::effect::{EffectCategory, EffectId, EffectMetadata, EffectSource};
 use hypercolor_types::layer::{BlendMode, LayerScope, LayerSource, SceneLayer, SceneLayerId};
 use hypercolor_types::scene::{
-    DisplayFaceTarget, Scene, SceneMutationMode, Zone, ZoneId, ZoneRole,
+    DisplayFaceTarget, Scene, SceneMutationMode, Zone, ZoneId, ZoneRecord, ZoneRole,
 };
 use hypercolor_types::spatial::{
     EdgeBehavior, LedTopology, NormalizedPosition, Output, SamplingMode, SpatialLayout,
@@ -213,14 +213,39 @@ fn scene(zones: Vec<Zone>) -> Scene {
     scene
 }
 
-/// A manager with the scene active and the rig's screens connected.
-fn active(rig: &Rig, scene: Scene) -> SceneManager {
+/// The partition of a rig that a scene covers whole.
+fn partition(scene: &Scene) -> Vec<ZoneRecord> {
+    scene
+        .zones
+        .iter()
+        .filter(|zone| zone.is_led_zone())
+        .map(Zone::record)
+        .collect()
+}
+
+/// A manager whose rig has the scene's zones, with the scene active.
+fn activated(scene: Scene) -> SceneManager {
     let mut manager = SceneManager::with_default();
+    manager
+        .restore_partition(partition(&scene))
+        .expect("the scene's zones are a partition");
     let id = scene.id;
     manager.create(scene).expect("scene should be created");
     manager.activate(&id, None).expect("scene should activate");
+    manager
+}
+
+/// [`activated`], with the rig's screens connected.
+fn active(rig: &Rig, scene: Scene) -> SceneManager {
+    let mut manager = activated(scene);
     manager.set_screen_surfaces(rig.surfaces.clone());
     manager
+}
+
+/// Settle a scene that covers its whole rig, after a write to its layouts.
+fn settle(scene: &mut Scene, rig: &Rig, held: &ScreenPlacements) -> ScreenSettle {
+    let zones = partition(scene);
+    settle_screens(scene, &zones, &rig.surfaces, held, &[])
 }
 
 fn display_zones(manager: &SceneManager) -> Vec<Zone> {
@@ -505,17 +530,20 @@ fn a_screens_zone_id_survives_a_move_between_zones() {
     let face = scoped(effect_layer(), &[PUMP_SCREEN]);
     let first = primary(vec![screen(PUMP_SCREEN, PUMP)], vec![face.clone()]);
     let second = custom("Desk", vec![strip("keys")], Vec::new());
+    let second_id = second.id;
     let authored = scene(vec![first, second]);
     let scene_id = authored.id;
     let mut manager = active(&rig, authored);
     let before = lowered_for(&manager, rig.pump).expect("derived zone");
 
-    let mut moved = manager.get(&scene_id).expect("scene").clone();
-    let output = moved.zones[0].layout.zones.remove(0);
-    let layer = moved.zones[0].layers.remove(0);
-    moved.zones[1].layout.zones.push(output);
-    moved.zones[1].layers.push(layer);
-    manager.update(moved).expect("scene should update");
+    manager
+        .assign_output_to_zone(
+            &scene_id,
+            second_id,
+            screen(PUMP_SCREEN, PUMP),
+            OutputPlacement::Preserve,
+        )
+        .expect("the screen should move");
 
     let after = lowered_for(&manager, rig.pump).expect("derived zone");
     assert_eq!(after.id, before.id);
@@ -1150,9 +1178,14 @@ fn a_face_for_a_screen_no_zone_places_is_stored_as_a_display_zone() {
     // Placing the screen converts the stored face, and the face keeps its
     // effect slot: the derived zone has the id the stored one had.
     let before = effect_slots(&manager);
-    let mut placed = manager.get(&scene_id).expect("scene").clone();
-    placed.zones[0].layout.zones.push(screen(PUMP_SCREEN, PUMP));
-    manager.update(placed).expect("scene should update");
+    manager
+        .assign_output_to_zone(
+            &scene_id,
+            owner.id,
+            screen(PUMP_SCREEN, PUMP),
+            OutputPlacement::Preserve,
+        )
+        .expect("the screen should be placed");
     let report = manager.convert_legacy_display_zones(&scene_id);
     assert_eq!(report.converted.len(), 1);
     assert_eq!(effect_slots(&manager), before);
@@ -1170,7 +1203,9 @@ fn a_display_zone_is_stored_only_for_a_known_screen_in_a_live_scene() {
         Err(ZoneMutationError::SnapshotLocked)
     );
 
-    let live = scene(vec![primary(vec![strip("keys")], Vec::new())]);
+    let mut live = manager.get(&locked_id).expect("locked scene").clone();
+    live.id = hypercolor_types::scene::SceneId::new();
+    live.mutation_mode = SceneMutationMode::Live;
     let live_id = live.id;
     manager.create(live).expect("scene should be created");
     assert_eq!(
@@ -1254,19 +1289,19 @@ fn every_reader_names_the_same_effect_for_a_zone_with_two_whole_zone_effects() {
 /// Take a screen's output out of a scene and settle it, as any write that
 /// removes the output does.
 fn unplace(scene: &mut Scene, rig: &Rig, output_id: &str) -> ScreenSettle {
-    let held = screen_placements(scene);
+    let held = screen_placements(&partition(scene));
     for zone in &mut scene.zones {
         zone.layout.zones.retain(|output| output.id != output_id);
     }
-    settle_screens(scene, &rig.surfaces, &held, &[])
+    settle(scene, rig, &held)
 }
 
 /// Give a zone a screen's output and settle it, as any write that adds
 /// the output does.
 fn place(scene: &mut Scene, rig: &Rig, zone: usize, output: Output) -> ScreenSettle {
-    let held = screen_placements(scene);
+    let held = screen_placements(&partition(scene));
     scene.zones[zone].layout.zones.push(output);
-    settle_screens(scene, &rig.surfaces, &held, &[])
+    settle(scene, rig, &held)
 }
 
 /// A scene with the counters a settle pass moves set aside, so two scenes
@@ -1343,13 +1378,7 @@ fn a_screen_whose_output_leaves_gets_its_layers_back_as_a_stored_display_zone() 
     assert_eq!(after.enabled, rendered.enabled);
 
     assert!(
-        !settle_screens(
-            &mut settled.clone(),
-            &rig.surfaces,
-            &ScenePlacements::default(),
-            &[]
-        )
-        .changed(),
+        !settle(&mut settled.clone(), &rig, &ScreenPlacements::default()).changed(),
         "a settled scene stays as it is"
     );
 }
@@ -1432,12 +1461,12 @@ fn a_layer_on_a_screen_and_leds_that_leave_together_is_not_read_as_a_face() {
         vec![strip("keys"), screen(PUMP_SCREEN, PUMP)],
         vec![effect_layer(), mixed.clone(), face.clone()],
     )]);
-    let held = screen_placements(&settled);
+    let held = screen_placements(&partition(&settled));
 
     // One write takes the keyboard and the screen away, as a layout
     // without the device does.
     settled.zones[0].layout.zones.clear();
-    settle_screens(&mut settled, &rig.surfaces, &held, &[]);
+    settle(&mut settled, &rig, &held);
 
     let stored = settled.display_zone_for(rig.pump).expect("stored zone");
     assert_eq!(
@@ -1514,14 +1543,9 @@ fn a_face_whose_device_is_not_known_yet_waits_and_is_stored_once_it_is() {
         vec![strip("keys"), screen(PUMP_SCREEN, PUMP)],
         vec![effect_layer(), face.clone()],
     )]);
-    let scene_id = authored.id;
     // The daemon has just started: the scene is active and no device has
     // been discovered.
-    let mut manager = SceneManager::with_default();
-    manager.create(authored).expect("scene should be created");
-    manager
-        .activate(&scene_id, None)
-        .expect("scene should activate");
+    let mut manager = activated(authored);
     let held = manager.screen_placements();
 
     // The startup realign takes a layout that does not hold the screen.
@@ -1768,6 +1792,7 @@ fn placing_unplacing_and_placing_a_screen_starts_no_renderer() {
     let rig = rig();
     let authored = scene(vec![primary(vec![strip("keys")], vec![effect_layer()])]);
     let scene_id = authored.id;
+    let owner_id = authored.zones[0].id;
     let mut manager = active(&rig, authored);
     manager
         .write_display_zone_face(
@@ -1783,16 +1808,20 @@ fn placing_unplacing_and_placing_a_screen_starts_no_renderer() {
 
     for placed in [true, false, true, false] {
         let held = manager.screen_placements();
-        let mut next = manager.get(&scene_id).expect("scene").clone();
         if placed {
-            next.zones[0].layout.zones.push(screen(PUMP_SCREEN, PUMP));
+            manager
+                .assign_output_to_zone(
+                    &scene_id,
+                    owner_id,
+                    screen(PUMP_SCREEN, PUMP),
+                    OutputPlacement::Preserve,
+                )
+                .expect("the screen should be placed");
         } else {
-            next.zones[0]
-                .layout
-                .zones
-                .retain(|output| output.id != PUMP_SCREEN);
+            manager
+                .unassign_output(&scene_id, PUMP_SCREEN)
+                .expect("the screen should leave");
         }
-        manager.update(next).expect("scene should update");
         assert!(manager.settle_screens(&held).changed());
 
         let stored = manager
@@ -2145,6 +2174,7 @@ fn nothing_restarts_a_faces_renderer_not_even_conversion() {
     let stored = legacy_zone(vec![face.clone()], DisplayFaceTarget::new(rig.pump));
     let owner = primary(vec![strip("keys"), screen(PUMP_SCREEN, PUMP)], Vec::new());
     let desk = custom("Desk", vec![strip("desk")], Vec::new());
+    let desk_id = desk.id;
     let authored = scene(vec![owner, desk, stored]);
     let scene_id = authored.id;
     let mut manager = active(&rig, authored);
@@ -2167,18 +2197,14 @@ fn nothing_restarts_a_faces_renderer_not_even_conversion() {
     assert_eq!(effect_slots(&manager), converted);
 
     // So does moving the screen, with its face, to another zone.
-    let mut moved = manager.get(&scene_id).expect("scene").clone();
-    let position = moved.zones[0]
-        .layout
-        .zones
-        .iter()
-        .position(|output| output.id == PUMP_SCREEN)
-        .expect("the screen's output");
-    let output = moved.zones[0].layout.zones.remove(position);
-    let layer = moved.zones[0].layers.remove(0);
-    moved.zones[1].layout.zones.push(output);
-    moved.zones[1].layers.push(layer);
-    manager.update(moved).expect("scene should update");
+    manager
+        .assign_output_to_zone(
+            &scene_id,
+            desk_id,
+            screen(PUMP_SCREEN, PUMP),
+            OutputPlacement::Preserve,
+        )
+        .expect("the screen should move");
     assert_eq!(effect_slots(&manager), converted);
     assert_eq!(
         display_zones(&manager).len(),

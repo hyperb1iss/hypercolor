@@ -29,9 +29,7 @@ use hypercolor_types::scene::{Scene, SceneId, UnassignedBehavior, Zone, ZoneId, 
 use hypercolor_types::spatial::{Output, SpatialLayout};
 
 use hypercolor_core::scene::screens::ScreenView;
-use hypercolor_core::scene::{
-    LayerMutationError, OutputPlacement, first_lighting_effect, primary_zone_follows_active_layout,
-};
+use hypercolor_core::scene::{LayerMutationError, OutputPlacement, first_lighting_effect};
 
 use crate::domain::commit::SceneCommit;
 use crate::domain::context::SceneContext;
@@ -799,7 +797,7 @@ async fn assign_members_workflow(
     if !scene.zones.iter().any(|zone| zone.id == command.zone_id) {
         return Err(DomainError::not_found(ResourceKind::Zone, command.zone_id));
     }
-    let follows_active_layout = followed_primary_zone(&scene) == Some(command.zone_id);
+    let follows_active_layout = followed_primary_zone(&mutation) == Some(command.zone_id);
     let minted = if follows_active_layout {
         rig_outputs(&ctx.layout.current(), &command.request.device_id, minted)
     } else {
@@ -941,7 +939,7 @@ async fn commit_membership(
     placed: Vec<(usize, Output)>,
 ) -> Result<ZoneWritten, DomainError> {
     let scene_id = previous.id;
-    let follows_active_layout = followed_primary_zone(previous) == Some(zone.id);
+    let follows_active_layout = followed_primary_zone(&mutation) == Some(zone.id);
     let (zone, owner) = mutation.settled_zone(zone);
     let commit = if follows_active_layout {
         ctx.layout
@@ -1017,7 +1015,7 @@ async fn set_zone_layout_workflow(
         .iter()
         .find(|zone| zone.id == zone_id)
         .ok_or_else(|| DomainError::not_found(ResourceKind::Zone, zone_id))?;
-    let follows_active_layout = followed_primary_zone(&scene) == Some(zone_id);
+    let follows_active_layout = followed_primary_zone(&mutation) == Some(zone_id);
     let previous_layout = stored_zone.layout.clone();
     let layout = layout_from_placements(&previous_layout, placements)?;
     let zone = mutation
@@ -1185,15 +1183,13 @@ async fn finish_view_mutation(
     })
 }
 
-/// The scene's primary zone, when it follows the active layout: the zone
+/// The rig's primary zone, when it follows the active layout: the zone
 /// every realign rebuilds from that layout, so a write that should last
 /// there has to reach the layout too.
-fn followed_primary_zone(scene: &Scene) -> Option<ZoneId> {
-    scene
-        .zones
-        .iter()
-        .find(|zone| zone.role == ZoneRole::Primary && zone.display_target.is_none())
-        .filter(|_| primary_zone_follows_active_layout(scene))
+fn followed_primary_zone(mutation: &SceneMutation) -> Option<ZoneId> {
+    mutation
+        .scenes()
+        .followed_primary_zone()
         .map(|zone| zone.id)
 }
 

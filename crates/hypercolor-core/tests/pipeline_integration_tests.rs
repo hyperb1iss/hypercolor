@@ -20,7 +20,7 @@ use hypercolor_core::effect::{EffectEntry, EffectRegistry, EffectRenderer, Frame
 use hypercolor_core::engine::{
     FpsController, FpsTier, RenderLoop, RenderLoopState, TierTransitionConfig,
 };
-use hypercolor_core::scene::{SceneManager, make_scene};
+use hypercolor_core::scene::{SceneManager, default_primary_zone, make_scene};
 use hypercolor_core::spatial::{sample_led, sample_zone};
 use hypercolor_driver_api::{DiscoveredDevice, DiscoveryBatch, DiscoveryConnectBehavior};
 use hypercolor_types::audio::AudioData;
@@ -34,7 +34,9 @@ use hypercolor_types::effect::{
     EffectCategory, EffectId, EffectMetadata, EffectSource, EffectState,
 };
 use hypercolor_types::event::{EventCategory, HypercolorEvent};
-use hypercolor_types::scene::{ColorInterpolation, EasingFunction, ScenePriority, TransitionSpec};
+use hypercolor_types::scene::{
+    ColorInterpolation, EasingFunction, Scene, ScenePriority, TransitionSpec, ZoneLook,
+};
 use hypercolor_types::spatial::{
     EdgeBehavior, NormalizedPosition, Output, SamplingMode, SpatialLayout,
 };
@@ -759,13 +761,33 @@ async fn event_bus_frame_data_watch_channel() {
 // TEST 6: Scene Manager + Transitions
 // ═════════════════════════════════════════════════════════════════════════════
 
+/// A rig with one zone and no scene.
+fn one_zone_manager() -> SceneManager {
+    let mut manager = SceneManager::new();
+    manager
+        .restore_partition(vec![default_primary_zone(make_layout(Vec::new())).record()])
+        .expect("one primary zone is a partition");
+    manager
+}
+
+/// A scene with an empty look for every zone of the rig.
+fn rig_scene(manager: &SceneManager, name: &str) -> Scene {
+    let mut scene = make_scene(name);
+    scene.zones = manager
+        .zone_records()
+        .iter()
+        .map(|record| record.with_look(ZoneLook::default()))
+        .collect();
+    scene
+}
+
 #[test]
 fn scene_manager_create_activate_transition() {
-    let mut manager = SceneManager::new();
+    let mut manager = one_zone_manager();
 
     // Create two scenes
-    let scene_a = make_scene("Ambient Glow");
-    let scene_b = make_scene("Party Mode");
+    let scene_a = rig_scene(&manager, "Ambient Glow");
+    let scene_b = rig_scene(&manager, "Party Mode");
 
     let id_a = scene_a.id;
     let id_b = scene_b.id;
@@ -802,17 +824,17 @@ fn scene_manager_create_activate_transition() {
 
 #[test]
 fn scene_manager_priority_stack_ordering() {
-    let mut manager = SceneManager::new();
+    let mut manager = one_zone_manager();
 
-    let mut ambient = make_scene("Ambient");
+    let mut ambient = rig_scene(&manager, "Ambient");
     ambient.priority = ScenePriority::AMBIENT;
     let ambient_id = ambient.id;
 
-    let mut user = make_scene("User Scene");
+    let mut user = rig_scene(&manager, "User Scene");
     user.priority = ScenePriority::USER;
     let user_id = user.id;
 
-    let mut alert = make_scene("Alert");
+    let mut alert = rig_scene(&manager, "Alert");
     alert.priority = ScenePriority::ALERT;
     let alert_id = alert.id;
 
@@ -1346,9 +1368,9 @@ fn canvas_sampling_area_average() {
 
 #[test]
 fn scene_manager_delete_active_scene() {
-    let mut manager = SceneManager::new();
+    let mut manager = one_zone_manager();
 
-    let scene = make_scene("Deletable");
+    let scene = rig_scene(&manager, "Deletable");
     let id = scene.id;
     manager.create(scene).expect("create");
     manager.activate(&id, None).expect("activate");

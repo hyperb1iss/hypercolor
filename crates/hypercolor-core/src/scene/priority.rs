@@ -1,20 +1,30 @@
-//! The scene stack: every active scene, highest priority first.
+//! The scene stack: every active scene and the zones each one claims.
 //!
-//! The highest entry is the active scene. When it is removed the next one
-//! takes over, so nothing has to remember what to restore.
+//! The highest-priority entry is the active scene. It need not speak for the
+//! whole rig: a zone shows the look of the highest entry that covers it, so
+//! an entry beneath the top keeps every zone the top leaves alone.
 
-use hypercolor_types::scene::{SceneId, ScenePriority};
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use hypercolor_types::scene::{SceneId, ScenePriority, ZoneId};
 
 // ── StackEntry ──────────────────────────────────────────────────────────
 
-/// One active scene.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One active scene. It is plain data, so a session saves the stack by
+/// saving its entries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StackEntry {
-    /// The scene this entry shows.
+    /// The scene whose looks this entry shows.
     pub scene_id: SceneId,
 
     /// Where the entry sits against the others.
     pub priority: ScenePriority,
+
+    /// The LED zones this activation claimed, each one a zone the scene
+    /// holds a look for.
+    pub coverage: BTreeSet<ZoneId>,
 }
 
 // ── PriorityStack ───────────────────────────────────────────────────────
@@ -23,7 +33,8 @@ pub struct StackEntry {
 /// recently pushed comes first.
 ///
 /// A scene is in the stack at most once, so the stack is never longer than
-/// the scene library.
+/// the scene library. The Default scene stays beneath every other entry: it
+/// covers the whole rig, and nothing under it could show.
 #[derive(Debug, Clone, Default)]
 pub struct PriorityStack {
     entries: Vec<StackEntry>,
@@ -36,17 +47,20 @@ impl PriorityStack {
         Self::default()
     }
 
-    /// Put a scene at the top of its priority, replacing the entry it
-    /// already had.
-    pub fn push(&mut self, scene_id: SceneId, priority: ScenePriority) {
-        self.remove(&scene_id);
+    /// Put an entry at the top of its priority, replacing the entry its
+    /// scene already had.
+    pub fn push(&mut self, entry: StackEntry) {
+        self.remove(&entry.scene_id);
+        let beneath = |held: &StackEntry| {
+            !entry.scene_id.is_default()
+                && (held.scene_id.is_default() || held.priority <= entry.priority)
+        };
         let index = self
             .entries
             .iter()
-            .position(|held| held.priority <= priority)
+            .position(beneath)
             .unwrap_or(self.entries.len());
-        self.entries
-            .insert(index, StackEntry { scene_id, priority });
+        self.entries.insert(index, entry);
     }
 
     /// Remove the highest entry. The next one becomes the active scene.
@@ -67,6 +81,20 @@ impl PriorityStack {
         self.entries.first()
     }
 
+    /// A scene's entry, when it is active.
+    #[must_use]
+    pub fn get(&self, scene_id: &SceneId) -> Option<&StackEntry> {
+        self.entries
+            .iter()
+            .find(|entry| entry.scene_id == *scene_id)
+    }
+
+    pub(super) fn get_mut(&mut self, scene_id: &SceneId) -> Option<&mut StackEntry> {
+        self.entries
+            .iter_mut()
+            .find(|entry| entry.scene_id == *scene_id)
+    }
+
     /// Whether no scene is active.
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -85,8 +113,8 @@ impl PriorityStack {
         &self.entries
     }
 
-    /// Clear all entries from the stack.
-    pub fn clear(&mut self) {
-        self.entries.clear();
+    /// Edit each entry in place, dropping those `keep` refuses.
+    pub(super) fn retain_mut(&mut self, keep: impl FnMut(&mut StackEntry) -> bool) {
+        self.entries.retain_mut(keep);
     }
 }

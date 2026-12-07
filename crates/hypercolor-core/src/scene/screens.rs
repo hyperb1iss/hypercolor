@@ -19,11 +19,12 @@ use std::collections::{BTreeMap, HashSet};
 use hypercolor_types::device::DeviceId;
 use hypercolor_types::layer::{BlendMode, LayerScope, LayerSource, SceneLayer, SceneLayerId};
 use hypercolor_types::scene::{
-    DisplayFaceTarget, Scene, SceneId, UnassignedBehavior, Zone, ZoneId, ZoneRole,
+    DisplayFaceTarget, Scene, SceneId, UnassignedBehavior, Zone, ZoneId, ZoneRecord, ZoneRole,
 };
 use hypercolor_types::spatial::{EdgeBehavior, Output, SamplingMode, SpatialLayout};
 use uuid::Uuid;
 
+use super::layer_scope::OutputMove;
 use crate::spatial::is_display_zone;
 
 /// One screen this rig knows: the physical device behind a layout device
@@ -183,6 +184,18 @@ fn output_is_screen_of(surfaces: &ScreenSurfaces, output: &Output, device_id: De
         && surfaces
             .get(&output.device_id)
             .is_some_and(|surface| surface.device_id == device_id)
+}
+
+/// Whether some zone of the rig places a screen. A scene that does not cover
+/// that zone has no placement for the screen, though the rig does.
+pub(super) fn rig_places(
+    rig: &[ZoneRecord],
+    surfaces: &ScreenSurfaces,
+    device_id: DeviceId,
+) -> bool {
+    rig.iter()
+        .flat_map(|zone| &zone.layout.zones)
+        .any(|output| output_is_screen_of(surfaces, output, device_id))
 }
 
 /// Where a screen's stack lives in a scene.
@@ -678,7 +691,7 @@ fn convert_zone(
     report.converted.push((legacy, owner_id));
 }
 
-/// One screen output a scene's zone held before a write.
+/// One screen output a zone held before a write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldScreen {
     /// The layout device id the output carried.
@@ -689,13 +702,13 @@ pub struct HeldScreen {
     pub zone_id: ZoneId,
 }
 
-/// The outputs a scene's zones held before a write: once the write has
+/// The outputs the rig's zones held before a write: once the write has
 /// removed one, this is the only record of what it was.
 ///
-/// It is read from the scene alone, with no table of known screens, so it
-/// is as good at startup, before any device is known, as later.
+/// It is read from the rig alone, with no table of known screens, so it is
+/// as good at startup, before any device is known, as later.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ScenePlacements {
+pub struct ScreenPlacements {
     /// Every screen output.
     pub screens: Vec<HeldScreen>,
     /// The id of every LED output. A layer that named one of these was a
@@ -703,15 +716,11 @@ pub struct ScenePlacements {
     pub leds: HashSet<String>,
 }
 
-/// Record the outputs a scene's zones hold.
+/// Record the outputs the rig's zones hold.
 #[must_use]
-pub fn screen_placements(scene: &Scene) -> ScenePlacements {
-    let mut held = ScenePlacements::default();
-    for zone in scene
-        .zones
-        .iter()
-        .filter(|zone| zone.display_target.is_none())
-    {
+pub fn screen_placements(rig: &[ZoneRecord]) -> ScreenPlacements {
+    let mut held = ScreenPlacements::default();
+    for zone in rig {
         for output in &zone.layout.zones {
             if is_display_zone(output) {
                 held.screens.push(HeldScreen {
@@ -766,7 +775,8 @@ pub struct WaitingScreen {
     pub layers: Vec<SceneLayerId>,
 }
 
-/// What settling a scene's screens did.
+/// What settling the screens of one scene did, or of every scene a write
+/// reached.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ScreenSettle {
     /// Screens whose output left every zone and whose layers went back
@@ -784,13 +794,37 @@ pub struct ScreenSettle {
     pub waiting: Vec<WaitingScreen>,
     /// Stored display zones that became screen layers, and the ones left.
     pub conversion: ScreenConversion,
+    /// Whether a scene that shows nowhere was changed. It has to be stored,
+    /// and nothing above says so.
+    pub hidden: bool,
 }
 
 impl ScreenSettle {
-    /// Whether the scene was changed at all.
+    /// Whether any scene was changed at all.
     #[must_use]
     pub fn changed(&self) -> bool {
-        !self.returned.is_empty() || !self.rescoped.is_empty() || self.conversion.changed()
+        !self.returned.is_empty()
+            || !self.rescoped.is_empty()
+            || self.conversion.changed()
+            || self.hidden
+    }
+
+    /// Add one scene's report, or only the fact of a change when the scene
+    /// shows nowhere.
+    pub(super) fn absorb(&mut self, report: Self, shows: bool) {
+        if !shows {
+            self.hidden |= report.changed();
+            return;
+        }
+        self.returned.extend(report.returned);
+        self.approximated.extend(report.approximated);
+        self.rescoped.extend(report.rescoped);
+        self.waiting.extend(report.waiting);
+        self.conversion
+            .converted
+            .extend(report.conversion.converted);
+        self.conversion.removed.extend(report.conversion.removed);
+        self.conversion.legacy.extend(report.conversion.legacy);
     }
 }
 
@@ -801,12 +835,15 @@ impl ScreenSettle {
 /// no zone places holds its stack as a stored display zone, so no layer
 /// scoped only to it is left dormant in the zone its output left.
 ///
-/// `held` is [`screen_placements`] of the scene before the write being
-/// settled, and `waiting` the departed screens an earlier settle could not
-/// store. For each screen output that is gone:
+/// `rig` is every zone of the rig, some of which the scene may not cover.
+/// `held` is [`screen_placements`] of the rig before the write being settled,
+/// and `waiting` the departed screens an earlier settle could not store. For
+/// each screen output that is gone from the rig:
 ///
 /// - Its device is still placed in the same zone under another id: the
 ///   layers follow it there.
+/// - Its device is placed in another zone: that zone's layers are its stack,
+///   and the ones it left behind are dormant.
 /// - Its device is placed nowhere: its layers go back into a stored
 ///   display zone exactly as lowering rendered them, the same layers in
 ///   the same order under the same ids, with the bottom enabled one's
@@ -834,8 +871,9 @@ impl ScreenSettle {
 /// [`ScreenSettle::approximated`].
 pub fn settle_screens(
     scene: &mut Scene,
+    rig: &[ZoneRecord],
     surfaces: &ScreenSurfaces,
-    held: &ScenePlacements,
+    held: &ScreenPlacements,
     waiting: &[WaitingScreen],
 ) -> ScreenSettle {
     let mut report = ScreenSettle::default();
@@ -855,16 +893,10 @@ pub fn settle_screens(
     }
     for screen in departed {
         let output_id = screen.held.output_id.as_str();
-        let still_held = scene
-            .zones
+        let still_held = rig
             .iter()
-            .filter(|zone| zone.display_target.is_none())
-            .any(|zone| {
-                zone.layout
-                    .zones
-                    .iter()
-                    .any(|output| output.id == output_id)
-            });
+            .flat_map(|zone| &zone.layout.zones)
+            .any(|output| output.id == output_id);
         let Some(index) = scene
             .zones
             .iter()
@@ -909,6 +941,7 @@ pub fn settle_screens(
             }
             // Placed by another zone: its layers there are its stack.
             Some(_) => {}
+            None if rig_places(rig, surfaces, device_id) => {}
             None => {
                 // A stored display zone is already the screen's whole
                 // stack. Layers it covered were never showing.
@@ -1140,6 +1173,54 @@ pub fn split_for_screen(zone: &mut Zone, layer_id: SceneLayerId, output_id: &str
     });
     zone.layers.insert(index + 1, copy);
     Some(index + 1)
+}
+
+/// Give each screen a move is about to take out of a zone its own copy of
+/// the screen layers it shares with screens that stay behind, so the carry
+/// that follows moves the copy with it. Without this the shared layer is
+/// narrowed and the moved screen arrives faceless. Layers whose screens all
+/// move to one zone are left whole: they carry as they are. A move to a zone
+/// the scene does not cover carries no layer, so it splits none.
+pub(super) fn split_shared_layers(scene: &mut Scene, moves: &[OutputMove]) {
+    let covered = scene
+        .zones
+        .iter()
+        .map(|zone| zone.id)
+        .collect::<HashSet<_>>();
+    for zone in &mut scene.zones {
+        let destination = |output_id: &str| {
+            moves
+                .iter()
+                .find(|moved| moved.from == zone.id && moved.output_id == output_id)
+                .filter(|moved| covered.contains(&moved.to))
+                .map_or(zone.id, |moved| moved.to)
+        };
+        let mut splits = Vec::new();
+        for layer in zone
+            .layers
+            .iter()
+            .filter(|layer| is_screen_layer(zone, layer))
+        {
+            let Some(scope) = &layer.scope else { continue };
+            let live = zone
+                .scoped_outputs(scope)
+                .map(|output| (output.id.clone(), destination(&output.id)))
+                .collect::<Vec<_>>();
+            if live.windows(2).all(|pair| pair[0].1 == pair[1].1) {
+                continue;
+            }
+            splits.extend(
+                live.into_iter()
+                    .filter(|(_, to)| *to != zone.id)
+                    .map(|(output_id, _)| (layer.id, output_id)),
+            );
+        }
+        for (layer_id, output_id) in splits {
+            if split_for_screen(zone, layer_id, &output_id).is_some() {
+                zone.layers_version = zone.layers_version.saturating_add(1);
+            }
+        }
+    }
 }
 
 /// Remove one screen from a zone's screen layers: layers scoped to it

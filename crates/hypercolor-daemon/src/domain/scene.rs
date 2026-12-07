@@ -1042,12 +1042,8 @@ impl SceneService {
         // and their zones announced here as a commit does. This runs on
         // the render thread, so it reads the two things the settle and
         // the announcement compare against and copies nothing else: both
-        // are empty for a scene with no screen.
-        let held_before = manager
-            .active_scene()
-            .map(|scene| (scene.id, screens::screen_placements(scene)))
-            .into_iter()
-            .collect::<HashMap<_, _>>();
+        // are empty for a rig with no screen.
+        let held_before = manager.screen_placements();
         let listed_before = listed_display_zones(&manager);
         manager.sync_primary_zone_layout(candidate_spatial_engine.layout().as_ref());
         let settled = manager.settle_screens(&held_before);
@@ -1264,11 +1260,11 @@ impl AdmittedSceneEffectIdMigration {
 /// locking, and abandoning the mutation costs a drop.
 #[derive(Debug)]
 pub struct SceneMutation {
-    /// The screen outputs each scene held when the mutation began. Once a
-    /// write removes an output, this is the only record of which screen
-    /// it was, which the settle pass needs to return that screen's layers
-    /// to a stored display zone.
-    screens_before: HashMap<SceneId, screens::ScenePlacements>,
+    /// The screen outputs the rig's zones held when the mutation began.
+    /// Once a write removes an output, this is the only record of which
+    /// screen it was, which the settle pass needs to return that screen's
+    /// layers to a stored display zone.
+    screens_before: screens::ScreenPlacements,
     candidate: SceneManager,
     base_revision: SceneRevision,
     /// The run `base_revision` belongs to, so a stale fence refusal can
@@ -1560,13 +1556,13 @@ impl SceneMutation {
         }
     }
 
-    /// Restore an explicitly empty runtime selection without falling back to
-    /// the synthesized default scene.
+    /// Restore a runtime selection that names no scene, which leaves the
+    /// Default scene alone in the stack.
     pub(crate) fn restore_inactive_selection(&mut self) {
         if let Some(id) = self.candidate.active_scene_id().copied() {
             self.retire_scene_previews(id);
         }
-        self.candidate.priority_stack_mut().clear();
+        self.candidate.restore_stack(Vec::new());
         self.candidate.invalidate_resolved_zones();
     }
 
@@ -1597,22 +1593,10 @@ impl SceneMutation {
     }
 
     /// Restore a persisted scene without scheduling a redundant store write.
-    ///
-    /// The restored scene is what the daemon held before this write, so it
-    /// is what the write is settled against: a realign later in the same
-    /// mutation that takes a screen's output away finds the screen here.
     pub fn restore_scene(&mut self, scene: Scene) -> Result<(), DomainError> {
-        let scene_id = scene.id;
-        let held = screens::screen_placements(&scene);
         self.candidate.update(scene).map_err(|error| {
             DomainError::Internal(anyhow::anyhow!("Failed to restore scene: {error}"))
-        })?;
-        if held.screens.is_empty() {
-            self.screens_before.remove(&scene_id);
-        } else {
-            self.screens_before.insert(scene_id, held);
-        }
-        Ok(())
+        })
     }
 
     // ── Scene library ────────────────────────────────────────────────

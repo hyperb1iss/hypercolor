@@ -95,7 +95,7 @@ async fn edit_members_workflow(
     let previous = active_scene(&mutation)?;
     if let Some(assignment) = request.assignment {
         ensure_live_zone_mutable(&mutation, assignment.zone_id)?;
-        let minted = if followed_primary_zone(&previous) == Some(assignment.zone_id) {
+        let minted = if followed_primary_zone(&mutation) == Some(assignment.zone_id) {
             rig_outputs(&ctx.layout.current(), &assignment.device_id, minted)
         } else {
             minted
@@ -281,7 +281,7 @@ async fn edit_members_workflow(
         }
     }
     let views = mutation.scenes().screen_views(&committed.id);
-    let commit = match followed_primary_zone(&previous) {
+    let commit = match followed_primary_zone(&mutation) {
         Some(zone_id) => {
             let (left, placed) = layout_edit(&changes, zone_id);
             ctx.layout
