@@ -1328,3 +1328,56 @@ async fn an_effect_over_a_locked_scene_replaced_what_was_showing() {
         .expect("an effect was replaced");
     assert_eq!(replaced.name, "Aurora");
 }
+
+/// A layout can be saved without being applied. Deleting an empty zone hands
+/// the layout back to the zone that is left, and what was only saved stays
+/// saved.
+#[tokio::test]
+async fn deleting_a_zone_keeps_a_layout_edit_that_is_only_saved() {
+    let home = Home::new().await;
+    let primary = home.primary().await;
+    let attic = home.create_zone("Attic").await;
+    let uri = format!("/api/v1/layouts/{}", home.layout);
+    let saved = [strip("desk", 0.9), strip("shelf", 0.5), strip("lamp", 0.1)];
+    home.ok(Method::PUT, &uri, json!({ "zones": saved })).await;
+    let mut placements = home.zone(&primary).await["layout"]["placements"].clone();
+    for placement in placements.as_array_mut().expect("placements") {
+        placement["position"]["y"] = json!(0.25);
+    }
+    home.ok(
+        Method::PUT,
+        &format!("/api/v1/scene/zones/{primary}/layout"),
+        json!({ "placements": placements }),
+    )
+    .await;
+    let shown = home.zone(&primary).await;
+
+    home.ok(
+        Method::DELETE,
+        &format!("/api/v1/scene/zones/{attic}"),
+        Value::Null,
+    )
+    .await;
+    let after = home.zone(&primary).await;
+    assert_eq!(after["layout"], shown["layout"], "the zone is as it was");
+    let mut held = home.get(&uri).await["zones"]
+        .as_array()
+        .expect("a layout lists its outputs")
+        .iter()
+        .map(|output| {
+            let at = &output["position"];
+            (text(&output["id"]), at["x"].clone(), at["y"].clone())
+        })
+        .collect::<Vec<_>>();
+    held.sort_by(|left, right| left.0.cmp(&right.0));
+    assert_eq!(
+        held,
+        [
+            ("desk".to_owned(), json!(0.9), json!(0.5)),
+            ("lamp".to_owned(), json!(0.1), json!(0.5)),
+            ("shelf".to_owned(), json!(0.5), json!(0.25)),
+        ],
+        "the desk was moved, the couch taken out and the lamp put in, only \
+         in the saved layout; the shelf follows the zone"
+    );
+}
