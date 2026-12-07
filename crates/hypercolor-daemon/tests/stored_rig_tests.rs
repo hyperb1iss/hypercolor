@@ -870,6 +870,41 @@ fn the_only_look_the_rig_has_no_zone_for_goes_to_the_primary_zone() {
     assert_eq!(home.copy(LOOKS_COPY), session);
 }
 
+/// A zone that is off, with nothing in it, was left so.
+#[test]
+fn a_look_the_rig_has_no_zone_for_does_not_replace_one_it_has() {
+    let home = Home::with(SCENES, SESSION);
+    home.open();
+    let mut store = parse(&read(&home.scenes()));
+    let zones = store["zones"].as_array_mut().expect("zones");
+    let gone = zones.pop().expect("a second zone")["id"].clone();
+    let kept = zones[0]["id"].clone();
+    store["scenes"] = json!({});
+    let mut session = parse(&read(&home.session()));
+    let lit = session["default_looks"]
+        .as_object()
+        .expect("looks")
+        .values()
+        .find(|look| look["layers"] != json!([]))
+        .cloned()
+        .expect("the Default scene shows something");
+    let id = |id: &Value| id.as_str().expect("an id").to_owned();
+    session["default_looks"][id(&gone)] = lit;
+    session["default_looks"][id(&kept)]["layers"] = json!([]);
+    session["default_looks"][id(&kept)]["enabled"] = json!(false);
+    let session = session.to_string();
+    home.write("data/scenes.json", &store.to_string());
+    home.write("state/runtime-state.json", &session);
+
+    let rig = home.open();
+
+    let [(_, look)] = session_of(&rig).default_looks.iter().collect::<Vec<_>>()[..] else {
+        panic!("one look for the one zone");
+    };
+    assert!(!look.enabled && look.layers.is_empty(), "{look:?}");
+    assert_eq!(home.copy(LOOKS_COPY), session);
+}
+
 // ── Files that are not for this release, or not whole ───────────────────
 
 #[test]

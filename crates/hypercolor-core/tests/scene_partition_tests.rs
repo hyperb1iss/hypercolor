@@ -74,6 +74,14 @@ fn component(id: &str, led_start: u32) -> Output {
     run(id, led_start, 16)
 }
 
+/// All of a shared channel, however long it is, from this many samples.
+fn whole(id: &str, samples: u32) -> Output {
+    Output {
+        attachment: None,
+        ..run(id, 0, samples)
+    }
+}
+
 /// `led_count` LEDs of a shared channel.
 fn run(id: &str, led_start: u32, led_count: u32) -> Output {
     Output {
@@ -554,15 +562,10 @@ fn zones_that_hold_only_some_leds_of_an_output_do_not_become_the_rigs() {
     for (shown, what) in [
         (run("strip", 0, 32), "a longer run"),
         (run("strip", 8, 16), "a run that starts further on"),
+        (whole("strip", 32), "the whole channel"),
         (
-            Output {
-                topology: LedTopology::Strip {
-                    count: 32,
-                    direction: StripDirection::LeftToRight,
-                },
-                ..minted("hub", "strip")
-            },
-            "the whole channel",
+            whole("strip", 16),
+            "the whole channel, which the few samples are stretched over",
         ),
     ] {
         let default = default_scene(vec![with_layers(
@@ -703,6 +706,39 @@ fn a_scoped_layer_tells_components_on_one_channel_apart_by_their_leds() {
             (layer(21).effect_id(), scoped(21, &["back-fan"]).scope),
         ]
     );
+}
+
+/// A layer on two components is a layer on the one they make together.
+#[test]
+fn components_that_are_one_in_another_scene_do_not_cost_it_its_zones() {
+    let default = default_scene(vec![with_layers(
+        zone(
+            zone_id(3),
+            "Main",
+            ZoneRole::Primary,
+            vec![component("left", 0), component("right", 16)],
+        ),
+        vec![scoped(21, &["left", "right"])],
+    )]);
+    let mut divided = hub_and_lamp(vec![run("ring", 0, 32)]);
+    divided.zones[1].layers = vec![layer(30)];
+
+    let rig = adopt(&default, None, std::slice::from_ref(&divided));
+
+    assert_eq!(rig.records, records(&divided.zones));
+    assert_eq!(rig.named_scenes, [divided.clone()]);
+    for led in 0..32 {
+        assert_eq!(
+            shown_on(&rig.default_scene, "usb:hub", led),
+            shown_on(&default, "usb:hub", led)
+        );
+    }
+
+    // On one of the two it cannot be a layer on the ring.
+    let mut default = default;
+    default.zones[0].layers = vec![scoped(21, &["left"])];
+    let rig = adopt(&default, None, &[divided]);
+    assert_eq!(rig.default_scene, default);
 }
 
 #[test]
@@ -1316,10 +1352,8 @@ fn cut_channels(random: &mut Random, output_id: &dyn Fn(usize) -> String) -> Vec
         let cut = random.pick(&CUTS);
         if cut.is_empty() {
             outputs.push(Output {
-                id: output_id(channel * 3),
                 device_id,
-                topology: run("", 0, CHANNEL_LEDS).topology,
-                ..output("hub")
+                ..whole(&output_id(channel * 3), *random.pick(&[8, CHANNEL_LEDS]))
             });
             continue;
         }
@@ -1602,11 +1636,7 @@ fn assert_the_rig_shows_what_it_showed(case: &Case, rig: &AdoptedRig) {
         .expect("no scene is lost");
     for output in led_zones(before).iter().flat_map(|zone| &zone.layout.zones) {
         let light = &output.device_id;
-        for led in output
-            .led_run()
-            .unwrap_or(0..output.topology.led_count())
-            .step_by(8)
-        {
+        for led in output.led_run().unwrap_or(0..CHANNEL_LEDS).step_by(8) {
             assert_eq!(
                 shown_on(after, light, led),
                 shown_on(before, light, led),
@@ -1848,4 +1878,145 @@ fn scenes_that_cover_part_of_a_shared_partition_are_left_alone() {
             assert_adopting_again_changes_nothing(&rig, Some(scene.id));
         }
     });
+}
+
+// ── A rig that takes another layout ─────────────────────────────────────
+
+/// The layout of a rig with one zone, which follows the active one.
+fn layout_of(outputs: Vec<Output>) -> SpatialLayout {
+    zone(zone_id(1), "Main", ZoneRole::Primary, outputs).layout
+}
+
+/// A layout some of whose outputs are not there.
+fn random_layout(random: &mut Random) -> SpatialLayout {
+    let suffix = random.below(3);
+    let mut outputs = cut_channels(random, &|light| format!("light-{light}@{suffix}"));
+    outputs.retain(|_| !random.one_in(5));
+    layout_of(outputs)
+}
+
+/// What every LED of every light shows in every scene.
+fn lighting(manager: &SceneManager) -> HashMap<(SceneId, String, u32), Vec<SceneLayer>> {
+    let mut shown = HashMap::new();
+    for scene in manager.list() {
+        for output in &manager.zone_records()[0].layout.zones {
+            let light = &output.device_id;
+            for led in (0..CHANNEL_LEDS).step_by(8) {
+                if let Some((.., layers)) = shown_on(scene, light, led) {
+                    shown.insert((scene.id, light.clone(), led), layers);
+                }
+            }
+        }
+    }
+    shown
+}
+
+/// The scope of every layer.
+fn scopes(manager: &SceneManager) -> HashMap<SceneLayerId, Option<LayerScope>> {
+    manager
+        .list()
+        .iter()
+        .flat_map(|scene| &scene.zones)
+        .flat_map(|zone| &zone.layers)
+        .map(|layer| (layer.id, layer.scope.clone()))
+        .collect()
+}
+
+/// A layer is on no output of another layout, except one it names already,
+/// with LEDs it was not on.
+fn assert_no_scope_is_wider(
+    home: &SpatialLayout,
+    scopes: &HashMap<SceneLayerId, Option<LayerScope>>,
+    away: &SpatialLayout,
+    manager: &SceneManager,
+) {
+    for (id, scope) in self::scopes(manager) {
+        let (Some(scope), Some(before)) = (scope, &scopes[&id]) else {
+            continue;
+        };
+        for output in &away.zones {
+            if !scope.contains(&output.id) || before.contains(&output.id) {
+                continue;
+            }
+            for led in output.led_run().unwrap_or(0..CHANNEL_LEDS) {
+                let was = home.zones.iter().find(|was| {
+                    was.device_id == output.device_id
+                        && was.led_run().is_none_or(|leds| leds.contains(&led))
+                });
+                assert!(
+                    was.is_some_and(|was| before.contains(&was.id)),
+                    "{output:?}"
+                );
+            }
+        }
+    }
+}
+
+fn rig_on(layout: &SpatialLayout, scenes: Vec<Vec<SceneLayer>>) -> SceneManager {
+    let mut manager = SceneManager::with_default_layout(layout.clone());
+    let record = manager.zone_records()[0].clone();
+    for layers in scenes {
+        let mut scene = make_scene("Scene");
+        scene.zones = vec![record.with_look(ZoneLook {
+            layers,
+            ..ZoneLook::default()
+        })];
+        manager.create(scene).expect("the scene is valid");
+    }
+    manager
+}
+
+#[test]
+fn a_layout_that_divides_a_scoped_component_unevenly_can_be_left_again() {
+    let home = layout_of(vec![component("a", 0), component("b", 16)]);
+    let uneven = layout_of(vec![run("d", 0, 24), run("c", 24, 8)]);
+    let other = layout_of(vec![run("x", 0, 8), run("y", 8, 24)]);
+    let mut manager = rig_on(
+        &home,
+        vec![vec![scoped(1, &["b"])], vec![scoped(2, &["a"])]],
+    );
+    let before = lighting(&manager);
+
+    for away in [&uneven, &other, &uneven] {
+        assert!(manager.sync_primary_zone_layout(away));
+        assert!(manager.sync_primary_zone_layout(&home));
+        assert_eq!(lighting(&manager), before);
+    }
+}
+
+#[test]
+fn any_other_layout_and_back_leaves_every_scene_lighting_the_same_leds() {
+    for seed in 0..4_000 {
+        let random = &mut Random(seed);
+        let home = random_layout(random);
+        let ids = members(&home);
+        let scenes = (0..3)
+            .map(|_| {
+                (0..random.below(4))
+                    .map(|_| {
+                        let id = u128::from(random.next() >> 1);
+                        if ids.is_empty() || random.one_in(4) {
+                            return layer(id);
+                        }
+                        let outputs = (0..=random.below(3))
+                            .map(|_| *random.pick(&ids))
+                            .collect::<Vec<_>>();
+                        scoped(id, &outputs)
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut manager = rig_on(&home, scenes);
+        let before = lighting(&manager);
+        let scopes = scopes(&manager);
+
+        for trip in 0..3 {
+            let away = random_layout(random);
+            manager.sync_primary_zone_layout(&away);
+            assert_no_scope_is_wider(&home, &scopes, &away, &manager);
+            manager.sync_primary_zone_layout(&home);
+            assert_eq!(lighting(&manager), before, "seed {seed}, trip {trip}");
+            assert_eq!(self::scopes(&manager), scopes, "seed {seed}, trip {trip}");
+        }
+    }
 }
