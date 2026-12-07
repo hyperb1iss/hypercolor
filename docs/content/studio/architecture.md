@@ -120,6 +120,8 @@ The rules behind the tab strip, the pane, placement, and moves live in Leptos-fr
 
 | Module | Rules |
 | --- | --- |
+| `zones/shown.rs` | Which scene each zone and screen shows, whose lock counts, and what the Effects page and Studio say about it |
+| `components/scene_picker/model.rs` | The scene picker's rows: which zones a scene covers, where it is on, what each row offers and sends, and the zones a new scene covers |
 | `pages/studio/tab_model.rs` | Which tabs fit and which overflow, reorder targets and the full-order `index`, keyboard stepping, delete eligibility and prompts, screen labels |
 | `pages/studio/screen_model.rs` | Where a screen's layers live and how each write addresses them, what the panel lists for a selection of screens, the chip and card wording, saved faces, where a new face goes, and what removing or copying one reaches |
 | `pages/studio/pane_model.rs` | The pane's sections, split-device hints, search and hit counts, when Unassigned shows, the policy select |

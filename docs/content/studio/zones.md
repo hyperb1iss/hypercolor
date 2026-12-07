@@ -26,6 +26,7 @@ Your rig becomes **multi-zone** the moment you add a second LED zone, in every s
 
 - The tab strip shows a tab per zone, and the device pane lists the other zones under the open one.
 - The **Unassigned** section stays in the pane even when empty, as a place to move devices out to.
+- The scene picker shows which zones each scene covers and where it is on, and can put a scene on in one zone or take it off some.
 - The Dashboard and Effects previews grow compact zone tabs, the sidebar's Now Playing panel shows a zone card with the selected zone's power and brightness, and the command palette names the zone an apply lands in.
 
 This progressive split keeps the simple case simple. You meet the multi-zone surfaces once you have more than one zone to compose.
@@ -64,7 +65,7 @@ The **+** button and the **A new zone** item appear only once the daemon reports
 
 Every zone's settings live on its tab. Open the zone menu with the **⋯** button on the open tab, by right-clicking any tab, or with **Shift+F10** on a focused tab. The menu offers **Rename**, **Color**, **Power**, **Brightness** (once there is a second LED zone), **Move left**, **Move right**, and **Delete zone**. The Main zone has the same menu, so you can rename or recolor it even when it is your only zone.
 
-Name, color, and order are the zone's own and the same in every scene. Power and brightness are part of what is on: switch scenes and they follow the new one. Under a snapshot-locked scene they still turn, without being saved into it.
+Name, color, and order are the zone's own and the same in every scene. Power and brightness are part of what is on: switch scenes and they follow the new one. Under a [locked scene](@/studio/scenes.md#locked-scenes) they still turn, without being saved into it.
 
 **Rename.** Choose **Rename**, double-click the tab, or press **F2** on a focused tab, and the tab becomes a text field. Press **Enter** or click away to commit, **Escape** to cancel. A blank or unchanged name is ignored rather than saved.
 
@@ -88,7 +89,7 @@ Every rename, recolor, power change, brightness change, and reorder made in Stud
 
 Choose **Delete zone** from the zone menu. The Main zone and the last LED zone cannot be deleted; for those the item is disabled and carries the reason, such as "The main zone can't be deleted".
 
-An empty zone deletes immediately. A zone that holds devices asks once first: the dialog names the zone and how many devices become unassigned, and offers **Keep zone** and **Delete zone**. **Keep zone** has focus, and **Escape** or a click outside the dialog also keeps the zone.
+An empty zone deletes immediately. A zone that holds devices asks once first: the dialog names the zone, how many devices become unassigned, and how many saved scenes lose what they show there, and offers **Keep zone** and **Delete zone**. **Keep zone** has focus, and **Escape** or a click outside the dialog also keeps the zone.
 
 Either way, a bar at the bottom of the Stage then reads **Deleted** and the zone's name, with an **Undo** button, for eight seconds. The delete is also one step in the undo history, so `Ctrl+Z` works the same way after the bar has gone. The two share one record: whichever you use restores the zone, and the zone never comes back twice.
 

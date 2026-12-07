@@ -41,15 +41,15 @@ For the full audio pipeline and device setup, see [Audio setup](@/guide/audio-se
 
 ## Selecting a zone in a multi-zone rig
 
-When the active scene has more than one LED zone, the sidebar shows one selected-zone card. The card stays the same height as you add zones. Click its name to open a dropdown containing every LED zone; the list scrolls within a bounded panel rather than growing the sidebar.
+When your rig has more than one LED zone, the sidebar shows one selected-zone card. The card stays the same height as you add zones. Click its name to open a dropdown containing every LED zone; the list scrolls within a bounded panel rather than growing the sidebar.
 
-Selecting a zone moves the preview, transport, effect controls, and apply target together. The card shows that zone's color swatch, name, and current effect or layer label. An empty zone reads **No effect**. Zones that are off are marked **(off)** in the dropdown.
+Selecting a zone moves the preview, transport, effect controls, and apply target together. The card shows that zone's color swatch, name, and current effect or layer label. An empty zone reads **No effect**. When the zone shows another scene than the one the scene picker names, that scene follows the effect, such as **Breathing · Evening**. Zones that are off are marked **(off)** in the dropdown.
 
 Use the arrow keys to move through the open list, Home or End to jump, and Enter to select. Escape closes the dropdown.
 
 ### One zone's power and brightness
 
-The card has a row of controls under the selector, and they act on the selected zone only. Like the card, the row appears with the scene's second LED zone.
+The card has a row of controls under the selector, and they act on the selected zone only. Like the card, the row appears with the second LED zone.
 
 - The **power button** turns the zone on or off. Its glyph is struck through while the zone is off, and its tooltip names the target, such as **Turn Keyboard off** or **Turn Desk on**. Other zones keep rendering.
 - The **brightness slider** dims the zone, and the percent beside it shows how far. The lights follow as you drag.
@@ -62,7 +62,7 @@ Under the hood, the power button flips that zone's `enabled` flag through a guar
 
 ## The Studio Stage now-playing chip
 
-The Stage header carries its own now-playing chip, and it does a different job from the sidebar's. It names the **top layer** of the open zone or screen: the layer's own name, else the name of the effect it runs, else its source kind. It reads **No layers** when the stack is empty, and a screen showing its display's stored default face adds a **Default** badge. Clicking the chip toggles the composition slide-over, the way layer editing opens in Studio, so the chip is your handle on the layer stack.
+The Stage header carries its own now-playing chip, and it does a different job from the sidebar's. It names the **top layer** of the open zone or screen: the layer's own name, else the name of the effect it runs, else its source kind. It reads **No layers** when the stack is empty, and a screen showing its display's stored default face adds a **Default** badge. When those layers belong to another scene than the one the scene picker names, the scene's name follows. Clicking the chip toggles the composition slide-over, the way layer editing opens in Studio, so the chip is your handle on the layer stack.
 
 The chip appears for every LED zone and every screen, because both carry a layer stack and both need a way to open the composition panel. For how the layer stack itself works, see [Layers](@/studio/layers.md).
 

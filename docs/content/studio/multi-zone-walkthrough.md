@@ -156,7 +156,7 @@ graph TD
     UN --> POL[Unassigned policy:<br/>off / hold / follow a zone]
 {% </mermaid> %}
 
-All three zones render together and switch together when the scene changes. Changing one zone's look never disturbs the others. Switch back to the scene you started from with the scene picker any time; `Desk Session` waits in the list with the looks you gave it. The devices you moved stay in their new zones, so give those zones a look in your other scenes as well.
+All three zones render together, and `Desk Session` covers all of them, so they switch together when you put it on. Changing one zone's look never disturbs the others. To switch one zone by itself, open its tab and save its look as a scene of its own: **New scene**, then **Some zones**. See [scenes that cover some of your zones](@/studio/scenes.md#scenes-that-cover-some-of-your-zones). Switch back to the scene you started from with the scene picker any time; `Desk Session` waits in the list with the looks you gave it. The devices you moved stay in their new zones, so give those zones a look in your other scenes as well.
 
 ## Where to go next
 
