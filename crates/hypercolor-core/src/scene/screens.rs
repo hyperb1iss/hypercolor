@@ -1110,12 +1110,18 @@ pub(super) fn stored_faces_of(
 /// its device sits right there. For each scope id the new outputs lack,
 /// the old output it named is matched by device and segment: when the
 /// segment is held exactly once on each side, the id is rewritten to the
-/// new output's. That is identity, not widening: the layer follows the
-/// same physical segment. With no match the id stays, as any id whose
-/// output left does. When either side holds the segment more than once,
-/// nothing says which one the layer means, so the id is left alone too:
-/// it is dormant until its own output returns, and a round trip through
-/// another layout brings it back where it was.
+/// new output's.
+///
+/// Components share a segment, each on a run of LEDs of its own, and two
+/// layouts can cut one segment differently. Where a side holds the segment
+/// more than once, the layer follows its LEDs: to every new output that has
+/// some of them and none of an old output outside the scope. That is
+/// identity, not widening.
+///
+/// With no match the id stays, as any id whose output left does. When two
+/// new outputs have the same LEDs, nothing says which one the layer means,
+/// so the id is left alone too: it is dormant until its own output returns,
+/// and a round trip through another layout brings it back where it was.
 ///
 /// Returns whether any scope changed.
 pub(super) fn follow_outputs(zone: &mut Zone, new: &[Output]) -> bool {
@@ -1125,31 +1131,45 @@ pub(super) fn follow_outputs(zone: &mut Zone, new: &[Output]) -> bool {
         let Some(scope) = layer.scope.as_mut() else {
             continue;
         };
-        let mut renamed = false;
-        for id in &mut scope.outputs {
-            if new.iter().any(|output| output.id == *id) {
-                continue;
+        let followers = |id: &String| {
+            let was = old
+                .iter()
+                .find(|output| output.id == *id)
+                .filter(|_| new.iter().all(|output| output.id != *id))?;
+            let whole = only(new.iter().filter(|output| output.shares_segment(was)))
+                .filter(|_| only(old.iter().filter(|output| output.shares_segment(was))).is_some());
+            if let Some(now) = whole {
+                return Some(vec![now.id.clone()]);
             }
-            let Some(was) = old.iter().find(|output| output.id == *id) else {
-                continue;
-            };
-            let same_segment = |output: &&Output| {
-                output.device_id == was.device_id && output.zone_name == was.zone_name
-            };
-            let mut now = new.iter().filter(same_segment);
-            if old.iter().filter(same_segment).count() == 1
-                && let (Some(now), None) = (now.next(), now.next())
-            {
-                id.clone_from(&now.id);
-                renamed = true;
-            }
-        }
-        if renamed {
-            *scope = scope.normalized();
+            let now = new
+                .iter()
+                .filter(|now| now.shares_leds(was) && old.iter().all(|was| was.id != now.id))
+                .filter(|now| {
+                    old.iter()
+                        .filter(|was| was.shares_leds(now))
+                        .all(|was| scope.contains(&was.id))
+                })
+                .filter(|now| only(new.iter().filter(|other| other.shares_leds(now))).is_some())
+                .map(|now| now.id.clone())
+                .collect::<Vec<_>>();
+            (!now.is_empty()).then_some(now)
+        };
+        let outputs = scope
+            .outputs
+            .iter()
+            .flat_map(|id| followers(id).unwrap_or_else(|| vec![id.clone()]))
+            .collect::<Vec<_>>();
+        if outputs != scope.outputs {
+            *scope = LayerScope { outputs }.normalized();
             changed = true;
         }
     }
     changed
+}
+
+/// The item of an iterator that has exactly one.
+fn only<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
+    items.next().filter(|_| items.next().is_none())
 }
 
 /// Take one screen out of a shared layer's scope and give it a copy of its

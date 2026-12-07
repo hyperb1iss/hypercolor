@@ -141,14 +141,15 @@ pub struct RenamedZone {
 ///   scene, the Default scene's zones are the records. A scene may cover
 ///   part of the rig, and the zones it leaves out still exist.
 /// - A scene that divides its outputs between zones wins over one that keeps
-///   them all in one zone. The single zone of an undivided scene is a copy
-///   of the active layout, not a partition anyone made, and taking it would
-///   drop the zones of every scene that has some. The Default scene is asked
+///   them all in one zone, if its zones can hold everything the scene on
+///   screen lights. The single zone of an undivided scene is a copy of the
+///   active layout, not a partition anyone made, and taking it would drop
+///   the zones of every scene that has some. The Default scene is asked
 ///   first, then the named scene that holds the most outputs.
 ///
 /// When the records come from another scene, the one on screen keeps showing
-/// what it shows. An output only it holds joins the primary record, and its
-/// one zone's look is copied to every record that holds outputs it lit.
+/// what it shows ([`place_outputs_of`]), and its one zone's look is copied
+/// to every record that holds outputs it lit.
 ///
 /// # What every scene keeps
 ///
@@ -178,11 +179,9 @@ pub fn adopt_partition(
     } else {
         on_screen
     };
-    let source = partition_source(&scenes, preferred);
-
-    let mut records = source.map_or_else(Vec::new, |source| records_of(&scenes[source]));
+    let (source, records) = partition_source(&scenes, preferred, on_screen).unzip();
+    let mut records: Vec<ZoneRecord> = records.unwrap_or_default();
     report.renamed = make_names_unique(&mut records);
-    place_outputs_of(&mut records, &scenes[on_screen]);
 
     if source != Some(preferred) {
         divide_along(&records, &mut scenes[on_screen]);
@@ -390,31 +389,34 @@ fn claim(record: &ZoneRecord, zone: &Zone) -> Option<(Likeness, Reverse<usize>)>
 
 /// How many of `members` are among `held`.
 fn shared_outputs(members: &[Output], held: &[Output]) -> usize {
+    let same =
+        |member: &Output, output: &Output| member.id == output.id || member.shares_leds(output);
     members
         .iter()
-        .filter(|member| held.iter().any(|output| same_lights(member, output)))
+        .filter(|member| held.iter().any(|output| same(member, output)))
         .count()
 }
 
-/// Whether two outputs of two layouts are the same LEDs.
-///
-/// Layouts mint their own output ids, so one segment can have two. The
-/// segment alone is not enough either: several components can share a
-/// channel, each on its own run of LEDs. An output that is no component has
-/// the whole segment.
-fn same_lights(left: &Output, right: &Output) -> bool {
-    let run = |output: &Output| {
-        let component = output.attachment.as_ref()?;
-        let start = component.led_start?;
-        Some(start..start.saturating_add(component.led_count?))
+/// Whether the outputs `held` have every LED of `output` between them.
+fn hold_all_leds(held: &[&Output], output: &Output) -> bool {
+    let Some(mut runs) = held
+        .iter()
+        .filter(|held| held.shares_segment(output))
+        .map(|held| held.led_run())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return true;
     };
-    left.id == right.id
-        || (left.device_id == right.device_id
-            && left.zone_name == right.zone_name
-            && match (run(left), run(right)) {
-                (Some(left), Some(right)) => left.start < right.end && right.start < left.end,
-                _ => true,
-            })
+    let wanted = output.led_run().unwrap_or(0..output.topology.led_count());
+    runs.sort_unstable_by_key(|run| run.start);
+    let held_to = runs.iter().fold(wanted.start, |held_to, run| {
+        if run.start <= held_to {
+            held_to.max(run.end)
+        } else {
+            held_to
+        }
+    });
+    !runs.is_empty() && held_to >= wanted.end
 }
 
 fn led_zones(scene: &Scene) -> impl Iterator<Item = &Zone> {
@@ -454,11 +456,17 @@ fn adds_no_zone(scene: &Scene, other: &Scene) -> bool {
     })
 }
 
-/// The scene whose zones become the records: the first that divides outputs
-/// between two zones, else the first that holds any output, else the first
-/// with an LED zone. `preferred` is asked first, then the Default scene, then
-/// the named scenes by how much of the rig they know.
-fn partition_source(scenes: &[Scene], preferred: usize) -> Option<usize> {
+/// The scene whose zones become the records, and those: the first that
+/// divides outputs between two zones, else the first that holds any output,
+/// else the first with an LED zone. `preferred` is asked first, then the
+/// Default scene, then the named scenes by how much of the rig they know.
+/// One whose zones cannot hold what the scene `on_screen` lights is passed
+/// over, which the scene on screen itself never is.
+fn partition_source(
+    scenes: &[Scene],
+    preferred: usize,
+    on_screen: usize,
+) -> Option<(usize, Vec<ZoneRecord>)> {
     let mut named = (DEFAULT_SCENE + 1..scenes.len()).collect::<Vec<_>>();
     named.sort_by_key(|index| {
         let scene = &scenes[*index];
@@ -473,9 +481,16 @@ fn partition_source(scenes: &[Scene], preferred: usize) -> Option<usize> {
     });
     let order = [preferred, DEFAULT_SCENE].into_iter().chain(named);
     [2, 1, 0].into_iter().find_map(|least| {
-        order.clone().find(|index| {
-            led_zones(&scenes[*index]).next().is_some() && holding_zones(&scenes[*index]) >= least
-        })
+        order
+            .clone()
+            .filter(|index| {
+                led_zones(&scenes[*index]).next().is_some()
+                    && holding_zones(&scenes[*index]) >= least
+            })
+            .find_map(|index| {
+                let mut records = records_of(&scenes[index]);
+                place_outputs_of(&mut records, &scenes[on_screen]).then_some((index, records))
+            })
     })
 }
 
@@ -547,30 +562,75 @@ fn make_names_unique(records: &mut [ZoneRecord]) -> Vec<RenamedZone> {
     renamed
 }
 
-/// Add every output of `scene` that no record holds to the primary record,
-/// where the scene placed it.
-fn place_outputs_of(records: &mut [ZoneRecord], scene: &Scene) {
-    let unplaced = led_zones(scene)
+/// Make the records hold every LED `scene` lights, and return whether they
+/// can.
+///
+/// An output a record has under the same id keeps its zone there, with the
+/// LEDs it has in `scene`. An output whose LEDs no record has joins the
+/// primary one, where the scene placed it. Neither is possible where an
+/// output the scene does not know has some of the same LEDs. Nor can an
+/// output that a layer is scoped to be part of a longer one, where the layer
+/// would have to leave the rest of it dark.
+fn place_outputs_of(records: &mut [ZoneRecord], scene: &Scene) -> bool {
+    let lit = led_zones(scene)
         .flat_map(|zone| &zone.layout.zones)
-        .filter(|output| {
-            !records
-                .iter()
-                .flat_map(|record| &record.layout.zones)
-                .any(|held| same_lights(held, output))
-        })
-        .cloned()
         .collect::<Vec<_>>();
-    let Some(primary) = records
+    let named = |id: &str| lit.iter().find(|output| output.id == id).copied();
+    let mut placed = Vec::new();
+    for held in records
         .iter_mut()
-        .find(|record| record.role == ZoneRole::Primary)
-    else {
-        return;
-    };
-    for output in unplaced {
-        if !primary.layout.zones.iter().any(|held| held.id == output.id) {
-            primary.layout.zones.push(output);
+        .flat_map(|record| &mut record.layout.zones)
+    {
+        if let Some(output) = named(&held.id)
+            && !(held.shares_segment(output) && held.led_run() == output.led_run())
+        {
+            held.clone_from(output);
+            placed.push(output);
         }
     }
+
+    let held = records
+        .iter()
+        .flat_map(|record| &record.layout.zones)
+        .collect::<Vec<_>>();
+    let (renamed, missing): (Vec<_>, Vec<_>) = lit
+        .iter()
+        .copied()
+        .filter(|output| held.iter().all(|held| held.id != output.id))
+        .partition(|output| hold_all_leds(&held, output));
+    let scoped = |output: &&&Output| {
+        led_zones(scene)
+            .flat_map(|zone| &zone.layers)
+            .filter_map(|layer| layer.scope.as_ref())
+            .any(|scope| scope.contains(&output.id))
+    };
+    if renamed.iter().filter(scoped).any(|output| {
+        held.iter()
+            .filter(|held| held.shares_leds(output))
+            .any(|held| !hold_all_leds(&[output], held))
+    }) {
+        return false;
+    }
+    placed.extend(&missing);
+    if held
+        .iter()
+        .filter(|held| named(&held.id).is_none())
+        .any(|held| placed.iter().any(|output| held.shares_leds(output)))
+    {
+        return false;
+    }
+    let missing = missing.into_iter().cloned().collect::<Vec<_>>();
+    if let Some(primary) = records
+        .iter_mut()
+        .find(|record| record.role == ZoneRole::Primary)
+    {
+        for output in missing {
+            if primary.layout.zones.iter().all(|held| held.id != output.id) {
+                primary.layout.zones.push(output);
+            }
+        }
+    }
+    true
 }
 
 /// Split the one zone that holds an undivided scene's outputs into a zone

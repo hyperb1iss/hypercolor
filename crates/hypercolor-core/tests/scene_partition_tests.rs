@@ -71,14 +71,23 @@ fn minted(id: &str, as_id: &str) -> Output {
 
 /// One of several components on a shared channel.
 fn component(id: &str, led_start: u32) -> Output {
+    run(id, led_start, 16)
+}
+
+/// `led_count` LEDs of a shared channel.
+fn run(id: &str, led_start: u32, led_count: u32) -> Output {
     Output {
         id: id.to_owned(),
+        topology: LedTopology::Strip {
+            count: led_count,
+            direction: StripDirection::LeftToRight,
+        },
         attachment: Some(OutputComponent {
             template_id: "fan".to_owned(),
             slot_id: "channel-1".to_owned(),
             instance: 0,
             led_start: Some(led_start),
-            led_count: Some(16),
+            led_count: Some(led_count),
             led_mapping: None,
         }),
         ..output("hub")
@@ -526,6 +535,174 @@ fn the_scene_on_screen_keeps_showing_what_it_shows_on_another_scenes_zones() {
         UnassignedBehavior::Fallback(DESK)
     );
     assert!(rig.report.is_empty(), "{:?}", rig.report);
+}
+
+/// A scene that gives one zone a run of the hub's LEDs and the other a lamp.
+fn hub_and_lamp(hub: Vec<Output>) -> Scene {
+    scene(
+        0x10,
+        "Divided",
+        vec![
+            zone(DESK, "Desk", ZoneRole::Primary, hub),
+            custom(THEATER, "Theater", &["lamp"]),
+        ],
+    )
+}
+
+#[test]
+fn zones_that_hold_only_some_leds_of_an_output_do_not_become_the_rigs() {
+    for (shown, what) in [
+        (run("strip", 0, 32), "a longer run"),
+        (run("strip", 8, 16), "a run that starts further on"),
+        (
+            Output {
+                topology: LedTopology::Strip {
+                    count: 32,
+                    direction: StripDirection::LeftToRight,
+                },
+                ..minted("hub", "strip")
+            },
+            "the whole channel",
+        ),
+    ] {
+        let default = default_scene(vec![with_layers(
+            zone(zone_id(3), "Main", ZoneRole::Primary, vec![shown]),
+            vec![layer(20)],
+        )]);
+
+        let rig = adopt(&default, None, &[hub_and_lamp(vec![component("fan", 0)])]);
+
+        assert_eq!(
+            partition(&rig.records),
+            [(zone_id(3), "Main", vec!["strip"])],
+            "{what}: every LED that was lit has a place"
+        );
+        assert_eq!(rig.default_scene, default, "{what}");
+    }
+}
+
+#[test]
+fn an_output_is_held_when_several_others_have_its_leds_between_them() {
+    let default = default_scene(vec![with_layers(
+        zone(
+            zone_id(3),
+            "Main",
+            ZoneRole::Primary,
+            vec![run("strip", 0, 32)],
+        ),
+        vec![layer(20)],
+    )]);
+
+    let rig = adopt(
+        &default,
+        None,
+        &[hub_and_lamp(vec![
+            component("back-fan", 16),
+            component("front-fan", 0),
+        ])],
+    );
+
+    assert_eq!(
+        partition(&rig.records),
+        [
+            (DESK, "Desk", vec!["back-fan", "front-fan"]),
+            (THEATER, "Theater", vec!["lamp"])
+        ]
+    );
+    assert_eq!(layer_ids(&rig.default_scene.zones[0]), [20]);
+}
+
+/// An output keeps its id when its component is resized, in the layout that
+/// is being edited and in no other.
+#[test]
+fn an_output_has_the_leds_it_has_on_screen() {
+    let default = default_scene(vec![with_layers(
+        zone(
+            zone_id(3),
+            "Main",
+            ZoneRole::Primary,
+            vec![run("front-fan", 0, 24), run("back-fan", 24, 24)],
+        ),
+        vec![layer(20)],
+    )]);
+
+    let rig = adopt(
+        &default,
+        None,
+        &[hub_and_lamp(vec![
+            component("front-fan", 0),
+            component("back-fan", 16),
+        ])],
+    );
+
+    assert_eq!(
+        partition(&rig.records),
+        [
+            (DESK, "Desk", vec!["front-fan", "back-fan"]),
+            (THEATER, "Theater", vec!["lamp"])
+        ]
+    );
+    assert_eq!(rig.records[0].layout.zones, default.zones[0].layout.zones);
+
+    // A component the scene on screen does not know is in the way.
+    let rig = adopt(
+        &default,
+        None,
+        &[hub_and_lamp(vec![
+            component("front-fan", 0),
+            component("pump", 32),
+        ])],
+    );
+    assert_eq!(
+        partition(&rig.records),
+        [(zone_id(3), "Main", vec!["front-fan", "back-fan"])]
+    );
+}
+
+#[test]
+fn a_scoped_layer_tells_components_on_one_channel_apart_by_their_leds() {
+    let default = default_scene(vec![with_layers(
+        zone(
+            zone_id(3),
+            "Main",
+            ZoneRole::Primary,
+            vec![component("out-1", 0), component("out-2", 16)],
+        ),
+        vec![layer(20), scoped(21, &["out-2"])],
+    )]);
+    let divided = scene(
+        0x10,
+        "Divided",
+        vec![
+            zone(
+                DESK,
+                "Front",
+                ZoneRole::Primary,
+                vec![component("front-fan", 0)],
+            ),
+            zone(
+                THEATER,
+                "Back",
+                ZoneRole::Custom,
+                vec![component("back-fan", 16)],
+            ),
+        ],
+    );
+
+    let rig = adopt(&default, None, std::slice::from_ref(&divided));
+
+    assert_eq!(rig.records, records(&divided.zones));
+    let back = &rig.default_scene.zones[1];
+    assert_eq!(
+        back.layers
+            .iter()
+            .map(|layer| (layer.effect_id(), layer.scope.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (layer(20).effect_id(), None),
+            (layer(21).effect_id(), scoped(21, &["back-fan"]).scope),
+        ]
+    );
 }
 
 #[test]
@@ -1002,6 +1179,8 @@ impl Random {
 }
 
 const LIGHTS: usize = 12;
+const CHANNELS: usize = 4;
+const CHANNEL_LEDS: u32 = 32;
 const ZONE_NAMES: [&str; 6] = ["Main", " main", "Desk", "Theater", "Shelf", "Shelf 2"];
 
 /// What a generated set may contain.
@@ -1011,6 +1190,9 @@ enum Wildness {
     Valid,
     /// Scenes that validate, each layout naming its outputs itself.
     MintedIds,
+    /// Scenes that validate, each layout cutting shared channels into
+    /// components as it likes.
+    Runs,
     /// Scenes no build writes: outputs in two zones, any number of primary
     /// zones, two zones with one id, two display zones for a screen.
     Broken,
@@ -1054,6 +1236,35 @@ fn random_layers(random: &mut Random, output_id: &dyn Fn(usize) -> String) -> Ve
         .collect()
 }
 
+/// Every channel, whole or in up to three runs. An id is the place of a run
+/// on its channel, so in two layouts it can be other LEDs.
+fn cut_channels(random: &mut Random, output_id: &dyn Fn(usize) -> String) -> Vec<Output> {
+    const CUTS: [&[u32]; 6] = [&[], &[32], &[16, 16], &[8, 24], &[8, 8, 16], &[16, 8, 8]];
+    let mut outputs = Vec::new();
+    for channel in 0..CHANNELS {
+        let device_id = format!("usb:channel-{channel}");
+        let cut = random.pick(&CUTS);
+        if cut.is_empty() {
+            outputs.push(Output {
+                id: output_id(channel * 3),
+                device_id,
+                topology: run("", 0, CHANNEL_LEDS).topology,
+                ..output("hub")
+            });
+            continue;
+        }
+        let mut start = 0;
+        for (place, length) in cut.iter().enumerate() {
+            outputs.push(Output {
+                device_id: device_id.clone(),
+                ..run(&output_id(channel * 3 + place), start, *length)
+            });
+            start += length;
+        }
+    }
+    outputs
+}
+
 fn random_zones(
     random: &mut Random,
     wildness: Wildness,
@@ -1061,11 +1272,18 @@ fn random_zones(
     devices: &[DeviceId],
 ) -> Vec<Zone> {
     let suffix = match wildness {
-        Wildness::MintedIds => format!("@{}", random.below(3)),
+        Wildness::MintedIds | Wildness::Runs => format!("@{}", random.below(3)),
         Wildness::Valid | Wildness::Broken => String::new(),
     };
     let output_id = |light: usize| format!("light-{light}{suffix}");
     let broken = wildness == Wildness::Broken;
+    let lights: Vec<Output> = if wildness == Wildness::Runs {
+        cut_channels(random, &output_id)
+    } else {
+        (0..LIGHTS)
+            .map(|light| minted(&format!("light-{light}"), &output_id(light)))
+            .collect()
+    };
 
     let mut zones: Vec<Zone> = Vec::new();
     let primary = if random.one_in(6) { 9 } else { random.below(4) };
@@ -1089,17 +1307,15 @@ fn random_zones(
         zone.layers_version = random.next() % 100;
         zones.push(zone);
     }
-    let held = random.below(LIGHTS + 1);
-    let mut lights = (0..LIGHTS).collect::<Vec<_>>();
+    let held = random.below(lights.len() + 1);
+    let mut lights = lights;
     random.shuffle(&mut lights);
     let spread = 1 + random.below(zones.len().max(1));
     for light in lights.into_iter().take(held) {
         for _ in 0..if broken && random.one_in(4) { 2 } else { 1 } {
             let index = random.below(spread);
             if let Some(zone) = zones.get_mut(index) {
-                zone.layout
-                    .zones
-                    .push(minted(&format!("light-{light}"), &output_id(light)));
+                zone.layout.zones.push(light.clone());
             }
         }
     }
@@ -1219,13 +1435,14 @@ fn assert_one_partition(case: &Case, rig: &AdoptedRig) {
         outputs.len(),
         "no output is in two zones"
     );
-    let lights = rig
-        .records
-        .iter()
-        .flat_map(|record| &record.layout.zones)
-        .map(|output| &output.device_id)
-        .collect::<HashSet<_>>();
-    assert_eq!(lights.len(), outputs.len(), "no light is in two zones");
+    let mut lights = Vec::<&Output>::new();
+    for output in rig.records.iter().flat_map(|record| &record.layout.zones) {
+        assert!(
+            lights.iter().all(|light| !light.shares_leds(output)),
+            "no LED is in two outputs"
+        );
+        lights.push(output);
+    }
 
     let names = rig
         .records
@@ -1280,15 +1497,14 @@ fn assert_scenes_are_looks_over_the_records(rig: &AdoptedRig) {
     );
 }
 
-/// What one light shows in a scene: its zone's brightness and power, and the
-/// layers that reach it, without the ids and scopes that only address them.
-fn shown_on(scene: &Scene, light: &str) -> Option<(f32, bool, Vec<SceneLayer>)> {
+/// What one LED of a light shows in a scene: its zone's brightness and power,
+/// and the layers that reach it, without the ids and scopes that only address
+/// them.
+fn shown_on(scene: &Scene, light: &str, led: u32) -> Option<(f32, bool, Vec<SceneLayer>)> {
     led_zones(scene).into_iter().find_map(|zone| {
-        let output = zone
-            .layout
-            .zones
-            .iter()
-            .find(|output| output.device_id == light)?;
+        let output = zone.layout.zones.iter().find(|output| {
+            output.device_id == light && output.led_run().is_none_or(|leds| leds.contains(&led))
+        })?;
         let layers = zone
             .layers
             .iter()
@@ -1314,12 +1530,19 @@ fn assert_the_rig_shows_what_it_showed(case: &Case, rig: &AdoptedRig) {
         .chain(&rig.named_scenes)
         .find(|scene| scene.id == before.id)
         .expect("no scene is lost");
-    for light in led_zones(before)
-        .iter()
-        .flat_map(|zone| &zone.layout.zones)
-        .map(|output| &output.device_id)
-    {
-        assert_eq!(shown_on(after, light), shown_on(before, light), "{light}");
+    for output in led_zones(before).iter().flat_map(|zone| &zone.layout.zones) {
+        let light = &output.device_id;
+        for led in output
+            .led_run()
+            .unwrap_or(0..output.topology.led_count())
+            .step_by(8)
+        {
+            assert_eq!(
+                shown_on(after, light, led),
+                shown_on(before, light, led),
+                "LED {led} of {light}"
+            );
+        }
     }
 }
 
@@ -1339,7 +1562,7 @@ fn assert_adopting_again_changes_nothing(rig: &AdoptedRig, active: Option<SceneI
 
 #[test]
 fn any_set_of_scenes_gets_one_partition_and_keeps_it() {
-    for wildness in [Wildness::Valid, Wildness::MintedIds] {
+    for wildness in [Wildness::Valid, Wildness::MintedIds, Wildness::Runs] {
         for_any_set(wildness, |case, _| {
             let rig = case.adopt();
             assert_one_partition(case, &rig);
@@ -1358,7 +1581,7 @@ fn any_set_of_scenes_gets_one_partition_and_keeps_it() {
 /// adopted and the session as it was.
 #[test]
 fn a_session_adopted_after_its_scenes_comes_out_the_same() {
-    for wildness in [Wildness::Valid, Wildness::MintedIds] {
+    for wildness in [Wildness::Valid, Wildness::MintedIds, Wildness::Runs] {
         for_any_set(wildness, |case, _| {
             let rig = case.adopt();
             let mut report = AdoptionReport::default();
@@ -1504,7 +1727,7 @@ fn every_zone_is_kept_with_its_layers_or_reported() {
 
 #[test]
 fn the_order_of_scenes_and_of_their_zones_does_not_matter() {
-    for wildness in [Wildness::Valid, Wildness::MintedIds] {
+    for wildness in [Wildness::Valid, Wildness::MintedIds, Wildness::Runs] {
         for_any_set(wildness, |case, random| {
             let rig = case.adopt();
             let mut shuffled = Case {
