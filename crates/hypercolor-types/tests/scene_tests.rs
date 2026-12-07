@@ -6,8 +6,8 @@ use hypercolor_types::effect::EffectId;
 use hypercolor_types::layer::{BlendMode, LayerScope, SceneLayer, SceneLayerId};
 use hypercolor_types::scene::{
     ActionKind, AutomationRule, ColorInterpolation, DisplayFaceTarget, EasingFunction, Scene,
-    SceneId, SceneKind, SceneMutationMode, ScenePriority, SceneScope, TransitionSpec,
-    TriggerSource, UnassignedBehavior, Zone, ZoneAssignment, ZoneId, ZoneRole,
+    SceneId, SceneKind, SceneMutationMode, ScenePriority, TransitionSpec, TriggerSource,
+    UnassignedBehavior, Zone, ZoneId, ZoneLook, ZoneRole,
 };
 use hypercolor_types::spatial::{
     EdgeBehavior, LedTopology, NormalizedPosition, Output, SamplingMode, SpatialLayout,
@@ -488,111 +488,52 @@ fn scene_validate_rejects_duplicate_display_device_ids() {
     );
 }
 
-// ── SceneScope ───────────────────────────────────────────────────────────
+// ── Zone Record and Look ─────────────────────────────────────────────────
 
 #[test]
-fn scope_full_json_round_trip() {
-    let scope = SceneScope::Full;
-    let json = serde_json::to_string(&scope).expect("serialize");
-    let restored: SceneScope = serde_json::from_str(&json).expect("deserialize");
-    assert!(matches!(restored, SceneScope::Full));
+fn a_record_and_a_look_join_back_into_the_zone_they_came_from() {
+    let mut zone = sample_zone("Theater", "strip:left", EffectId::from(Uuid::now_v7()));
+    zone.description = Some("Behind the couch".to_owned());
+    zone.color = Some("#80ffea".to_owned());
+    zone.brightness = 0.6;
+    zone.enabled = false;
+    zone.controls_version = 4;
+    zone.layers_version = 7;
+    assert!(zone.is_led_zone());
+
+    assert_eq!(zone.record().with_look(zone.look()), zone);
 }
 
 #[test]
-fn scope_pc_only_json_round_trip() {
-    let scope = SceneScope::PcOnly;
-    let json = serde_json::to_string(&scope).expect("serialize");
-    let restored: SceneScope = serde_json::from_str(&json).expect("deserialize");
-    assert!(matches!(restored, SceneScope::PcOnly));
-}
+fn a_record_stores_nothing_a_scene_decides() {
+    let zone = sample_zone("Theater", "strip:left", EffectId::from(Uuid::now_v7()));
+    let mut other = zone.clone();
+    other.layers.clear();
+    other.brightness = 0.1;
+    other.enabled = false;
+    other.layers_version = 9;
 
-#[test]
-fn scope_room_only_json_round_trip() {
-    let scope = SceneScope::RoomOnly;
-    let json = serde_json::to_string(&scope).expect("serialize");
-    let restored: SceneScope = serde_json::from_str(&json).expect("deserialize");
-    assert!(matches!(restored, SceneScope::RoomOnly));
-}
-
-#[test]
-fn scope_devices_holds_ids() {
-    let scope = SceneScope::Devices(vec!["dev-a".into(), "dev-b".into()]);
-    if let SceneScope::Devices(ids) = &scope {
-        assert_eq!(ids.len(), 2);
-        assert_eq!(ids[0], "dev-a");
-    } else {
-        panic!("Expected Devices variant");
+    assert_eq!(zone.record(), other.record());
+    let stored = serde_json::to_value(zone.record()).expect("serialize");
+    for look_field in ["layers", "brightness", "enabled", "display_target"] {
+        assert!(stored.get(look_field).is_none(), "{look_field}");
     }
 }
 
 #[test]
-fn scope_zones_holds_names() {
-    let scope = SceneScope::Zones(vec!["kb:main".into(), "strip:left".into()]);
-    if let SceneScope::Zones(names) = &scope {
-        assert_eq!(names.len(), 2);
-    } else {
-        panic!("Expected Zones variant");
-    }
+fn a_look_with_no_fields_is_an_empty_zone_that_is_on() {
+    let look: ZoneLook = serde_json::from_str("{}").expect("deserialize");
+    assert_eq!(look, ZoneLook::default());
+    assert!(look.enabled && look.layers.is_empty());
+    assert!((look.brightness - 1.0).abs() < f32::EPSILON);
 }
 
 #[test]
-fn scope_devices_json_round_trip() {
-    let scope = SceneScope::Devices(vec!["a".into(), "b".into()]);
-    let json = serde_json::to_string(&scope).expect("serialize");
-    let restored: SceneScope = serde_json::from_str(&json).expect("deserialize");
-    if let SceneScope::Devices(ids) = restored {
-        assert_eq!(ids, vec!["a", "b"]);
-    } else {
-        panic!("Expected Devices variant after round-trip");
-    }
-}
-
-// ── ZoneAssignment ───────────────────────────────────────────────────────
-
-#[test]
-fn zone_assignment_with_brightness() {
-    let za = ZoneAssignment {
-        zone_name: "strip:ceiling".into(),
-        effect_name: "static".into(),
-        parameters: HashMap::from([("color".into(), "#e135ff".into())]),
-        brightness: Some(0.5),
-    };
-    assert_eq!(za.brightness, Some(0.5));
-    assert_eq!(
-        za.parameters.get("color").map(String::as_str),
-        Some("#e135ff")
-    );
-}
-
-#[test]
-fn zone_assignment_without_brightness() {
-    let za = ZoneAssignment {
-        zone_name: "mouse:scroll".into(),
-        effect_name: "breathing".into(),
-        parameters: HashMap::new(),
-        brightness: None,
-    };
-    assert!(za.brightness.is_none());
-    assert!(za.parameters.is_empty());
-}
-
-#[test]
-fn zone_assignment_json_round_trip() {
-    let original = ZoneAssignment {
-        zone_name: "kb:function_row".into(),
-        effect_name: "ripple".into(),
-        parameters: HashMap::from([
-            ("speed".into(), "0.8".into()),
-            ("color".into(), "#80ffea".into()),
-        ]),
-        brightness: Some(1.0),
-    };
-    let json = serde_json::to_string(&original).expect("serialize");
-    let restored: ZoneAssignment = serde_json::from_str(&json).expect("deserialize");
-    assert_eq!(restored.zone_name, original.zone_name);
-    assert_eq!(restored.effect_name, original.effect_name);
-    assert_eq!(restored.parameters, original.parameters);
-    assert_eq!(restored.brightness, original.brightness);
+fn a_stored_display_zone_is_not_an_led_zone() {
+    let mut zone = sample_zone("Pump", "pump:lcd", EffectId::from(Uuid::now_v7()));
+    zone.role = ZoneRole::Display;
+    zone.display_target = Some(DisplayFaceTarget::new(DeviceId::new()));
+    assert!(!zone.is_led_zone());
 }
 
 // ── TransitionSpec ───────────────────────────────────────────────────────
