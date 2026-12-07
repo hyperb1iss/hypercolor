@@ -639,6 +639,37 @@ async fn one_zone_is_deactivated_and_the_rest_stay() {
     );
 }
 
+/// Dimming a zone and then picking an effect is two requests, and the first
+/// may land on a locked scene that the second takes the zone off.
+#[tokio::test]
+async fn an_effect_keeps_the_brightness_of_the_zone_it_takes_off_a_locked_scene() {
+    let (home, theater) = Home::with_theater().await;
+    for effect in ["Aurora", "Ember"] {
+        home.effect(effect).await;
+    }
+    home.apply("Aurora", &theater).await;
+    home.post(
+        "/api/v1/scenes/snapshot",
+        json!({ "name": "Movie Night", "zones": ["Theater"] }),
+    )
+    .await;
+    home.post("/api/v1/scenes/Movie%20Night/activate", json!({}))
+        .await;
+    home.ok(
+        Method::PATCH,
+        &format!("/api/v1/scene/zones/{theater}"),
+        json!({ "brightness": 0.25 }),
+    )
+    .await;
+
+    home.apply("Ember", &theater).await;
+    let zone = home.zone(&theater).await;
+    assert_eq!(zone["scene"]["name"], "Default");
+    assert_eq!(zone["brightness"], json!(0.25));
+    let saved = home.saved("Movie%20Night").await;
+    assert_eq!(saved["zones"][0]["brightness"], json!(1.0));
+}
+
 /// Two saved scenes are on, one over the other. Deactivating shows the one
 /// beneath, and putting the Default scene on takes off both.
 #[tokio::test]

@@ -1408,12 +1408,23 @@ fn opening_a_zone_releases_it_from_every_locked_scene_down_to_one_that_is_not() 
 
     rig.lock(rig.movie);
     rig.lock(rig.studio);
+    let dimmed = ZoneMetaPatch {
+        brightness: Some(0.25),
+        ..ZoneMetaPatch::default()
+    };
+    rig.manager
+        .update_zone_meta(&rig.movie, rig.theater, dimmed)
+        .expect("a locked scene's zone dims");
     let saved = (
         rig.stored(rig.movie).clone(),
         rig.stored(rig.studio).clone(),
     );
     let change = rig.manager.open_zone(rig.theater);
     check(&rig.manager);
+    assert!(
+        (rig.live_zone(rig.theater).brightness - 0.25).abs() < f32::EPSILON,
+        "new content does not change how bright the zone is"
+    );
     assert_eq!(
         change,
         OwnerChange {

@@ -18,7 +18,9 @@ use hypercolor_types::scene::{
 
 use super::rig::{covered_zones, zone_in, zone_in_mut};
 use super::transition::ZoneFade;
-use super::{PriorityStack, SceneManager, ScenePlanSnapshot, StackEntry, TransitionPlan, screens};
+use super::{
+    PriorityStack, SceneManager, ScenePlanSnapshot, StackEntry, TransitionPlan, ZoneDials, screens,
+};
 
 /// The zones a change of the stack handed from one scene to another.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -191,12 +193,29 @@ impl SceneManager {
     /// other, until its owner can be written to. A request that replaces a
     /// zone's content does this first, so a locked scene stops speaking for
     /// the zone and is not rewritten. The Default scene is never locked.
+    ///
+    /// Only the content is being replaced, so the zone keeps the power and
+    /// brightness it has, and not those of the scene it falls to.
     pub fn open_zone(&mut self, zone_id: ZoneId) -> OwnerChange {
+        let dials = self
+            .active_scene()
+            .and_then(|live| zone_in(live, zone_id))
+            .map(|zone| ZoneDials {
+                brightness: Some(zone.brightness),
+                enabled: Some(zone.enabled),
+            });
         let mut change = OwnerChange::default();
         while let Some(owner) = self.led_owner(zone_id)
             && self.ensure_unlocked(owner).is_err()
         {
             change = self.release_zones(&owner, &[zone_id]);
+        }
+        if !change.zones.is_empty()
+            && let Some(dials) = dials
+            && let Some(look) = self.live_look_mut(zone_id)
+        {
+            dials.turn(look);
+            self.refresh();
         }
         change
     }
