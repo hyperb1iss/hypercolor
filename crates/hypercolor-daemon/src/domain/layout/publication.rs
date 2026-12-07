@@ -202,18 +202,6 @@ impl LayoutPublication {
         self.spatial.replace(spatial);
     }
 
-    #[cfg(feature = "persistence-test-hooks")]
-    pub(super) async fn active_primary_ids(&self) -> (SceneId, hypercolor_types::scene::ZoneId) {
-        let scenes = self.scenes.snapshot().await;
-        let scene = scenes
-            .active_scene()
-            .expect("layout fixture should have an active scene");
-        let zone = scene
-            .primary_zone()
-            .expect("layout fixture active scene should have a primary zone");
-        (scene.id, zone.id)
-    }
-
     pub(super) async fn restore_startup_layout(
         &self,
         layout: SpatialLayout,
@@ -224,7 +212,7 @@ impl LayoutPublication {
             .map_err(|error| DomainError::validation(error.to_string()))?;
         self.spatial.replace(prepared);
         let mut mutation = self.scenes.begin_mutation().await;
-        mutation.sync_primary_layout(&layout);
+        mutation.realign_primary_layout(&layout);
         self.scenes.commit_mutation(mutation).await?;
         Ok(())
     }

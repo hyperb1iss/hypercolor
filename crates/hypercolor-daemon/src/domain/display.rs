@@ -232,8 +232,8 @@ fn face_layer(stack: ScreenStack<'_>) -> Option<&SceneLayer> {
 ///
 /// # Errors
 ///
-/// [`DomainError::Conflict`] when the active scene is snapshot-locked or
-/// a concurrent scene mutation lands first, and
+/// [`DomainError::Conflict`] when the scene that speaks for the screen is
+/// locked or a concurrent scene mutation lands first, and
 /// [`DomainError::NotFound`] for a device that is not a known screen.
 pub async fn set_display_face(
     ctx: &EffectContext,
@@ -245,13 +245,13 @@ pub async fn set_display_face(
     let (effect, controls, _admission) = admitted.into_parts();
     let scene = ctx.scene_context();
     let mut mutation = scene.begin_mutation().await;
-    let scene_id = mutation.active_scene_for_runtime_mutation("assigning a display face")?;
     // A face may be the first thing written for a display the surface
     // table has not seen yet, so the write reads the registry itself. It
     // reads after the mutation begins: the commit lands only if nothing
     // else committed since, so this table cannot take a newer one back.
     let surfaces = scene.known_screen_surfaces().await;
     mutation.set_screen_surfaces(surfaces);
+    let scene_id = mutation.editable_screen(device_id, "assigning a display face")?;
     let stack = mutation.scenes().active_screen_stack(device_id);
     let change = if stack.is_some_and(|stack| !stack.layers().is_empty()) {
         ZoneChangeKind::Updated
@@ -325,7 +325,7 @@ pub async fn clear_display_face(
     device_id: DeviceId,
 ) -> Result<DisplayFaceCleared, DomainError> {
     let mut mutation = ctx.begin_mutation().await;
-    let scene_id = mutation.active_scene_for_runtime_mutation("removing a display face")?;
+    let scene_id = mutation.editable_screen(device_id, "removing a display face")?;
     mutation.remove_legacy_display_zone(scene_id, device_id);
     let placed = mutation
         .scenes()
@@ -377,8 +377,7 @@ pub async fn patch_display_composition(
 ) -> Result<Option<DisplayZoneWritten>, DomainError> {
     let device_id = command.device_id;
     let mut mutation = ctx.begin_mutation().await;
-    let scene_id =
-        mutation.active_scene_for_runtime_mutation("updating display face composition")?;
+    let scene_id = mutation.editable_screen(device_id, "updating display face composition")?;
     let Some(stack) = mutation.scenes().active_screen_stack(device_id) else {
         return Ok(None);
     };
@@ -453,7 +452,7 @@ pub async fn patch_display_face_controls(
     let device_id = command.device_id;
     let scene = ctx.scene_context();
     let mut mutation = scene.begin_mutation().await;
-    let scene_id = mutation.active_scene_for_runtime_mutation("updating display face controls")?;
+    let scene_id = mutation.editable_screen(device_id, "updating display face controls")?;
     let Some(stack) = mutation.scenes().active_screen_stack(device_id) else {
         return Ok(None);
     };

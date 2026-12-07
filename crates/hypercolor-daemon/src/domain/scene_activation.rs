@@ -138,16 +138,13 @@ pub async fn activate_selected_fields(
     let mut expected = command.expected;
     let mut context = None;
     if let Some(transition) = command.context {
-        let admission = media.evaluate(&expected.scene);
-        if let Some(message) = admission.rejection_message() {
-            return Err(DomainError::validation(message.to_owned()));
-        }
         mutation.set_screen_surfaces(display);
         mutation.activate(
             expected.scene.id,
             Some(transition),
             SceneChangeReason::UserActivate,
         )?;
+        let estimated_cost_us = media.admit(mutation.live_scene()?)?;
         // The selected layout is published right after this commit, so the
         // primary zone is aligned with it here and each screen's stack is
         // placed once, against the outputs the scene will have.
@@ -169,11 +166,7 @@ pub async fn activate_selected_fields(
             revision: commit.revision(),
         };
         ctx.scene
-            .apply_media_soft_admission(
-                expected.scene.id,
-                &expected.scene.name,
-                admission.estimated_cost_us,
-            )
+            .apply_media_soft_admission(expected.scene.id, &expected.scene.name, estimated_cost_us)
             .await;
         context = Some(commit);
     }

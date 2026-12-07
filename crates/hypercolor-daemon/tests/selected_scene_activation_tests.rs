@@ -1,5 +1,8 @@
 #![cfg(feature = "persistence-test-hooks")]
 
+#[path = "support/rig.rs"]
+mod rig;
+
 use hypercolor_daemon::app_state::AppState;
 use hypercolor_daemon::domain::scene::commit_scene;
 use hypercolor_daemon::domain::scene_activation::{
@@ -402,6 +405,7 @@ async fn selected_context_enforces_media_caps_but_brightness_does_not_activate_m
     }
     expected.scene.zones = vec![zone];
     let mut mutation = state.scene_manager.begin_mutation().await;
+    rig::install_rig(&mut mutation, &expected.scene.zones);
     mutation
         .update_scene(expected.scene.clone())
         .expect("authored scene");

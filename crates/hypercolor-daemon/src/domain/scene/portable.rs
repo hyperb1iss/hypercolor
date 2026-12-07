@@ -173,7 +173,7 @@ impl PreparedPortableScenes {
             .expect("unpublished scene candidate");
         if let PortableSceneSelection::Apply(selected) = selection {
             let previous = candidate.active_scene_id().copied();
-            candidate.priority_stack_mut().clear();
+            candidate.restore_stack(Vec::new());
             if let Some(id) = selected {
                 let mut transition = candidate
                     .get(&id)

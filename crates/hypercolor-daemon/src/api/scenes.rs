@@ -13,7 +13,7 @@ use hypercolor_types::scene::{SceneId, SceneKind};
 use crate::api::envelope;
 use crate::api::extract::{ApiJson, ApiPath};
 use crate::app_state::AppState;
-use crate::domain::{DomainError, DomainErrorDetails, ResourceKind};
+use crate::domain::{DomainError, ResourceKind};
 use crate::resource_summary::scene_summary;
 
 // ── Request / Response Types ─────────────────────────────────────────────
@@ -86,6 +86,7 @@ pub async fn create_scene(
             description: body.description,
             enabled: body.enabled,
             mutation_mode: body.mutation_mode,
+            zones: None,
             metadata: HashMap::new(),
         },
     )
@@ -108,6 +109,7 @@ pub async fn snapshot_scene(
         crate::domain::scene::SnapshotScene {
             name: body.name,
             description: body.description,
+            zones: None,
         },
     )
     .await
@@ -202,32 +204,15 @@ pub async fn activate_scene(
     body: Option<ApiJson<ActivateSceneRequest>>,
 ) -> Response {
     let request = body.map(|ApiJson(body)| body).unwrap_or_default();
-    // The media-cap violation body is a frozen v1 shape, so the adapter
-    // renders it from the shared evaluation rather than from the service's
-    // error text. The service enforces the same rule regardless.
-    let (scene_id, admission) = {
-        let manager = state.scene_manager.snapshot().await;
-        let Some(scene_id) = resolve_scene_id(&manager, &id) else {
-            return DomainError::not_found(ResourceKind::Scene, &id).into_response();
-        };
-        let Some(scene) = manager.get(&scene_id) else {
-            return DomainError::not_found(ResourceKind::Scene, &id).into_response();
-        };
-        let admission = state.domains.scene.evaluate_media_admission(scene).await;
-        (scene_id, admission)
+    let Some(scene_id) = resolve_scene_id(&state.scene_manager.snapshot().await, &id) else {
+        return DomainError::not_found(ResourceKind::Scene, &id).into_response();
     };
-    if let Some(violation) = admission.violation {
-        return DomainError::validation_details(
-            violation.message.clone(),
-            DomainErrorDetails::MediaAdmission(Box::new(violation)),
-        )
-        .into_response();
-    }
 
     let activated = match crate::domain::scene::activate_scene(
         &state.domains.scene_library,
         crate::domain::scene::ActivateScene {
             scene_id,
+            zones: None,
             transition_ms: request.transition_ms,
         },
     )

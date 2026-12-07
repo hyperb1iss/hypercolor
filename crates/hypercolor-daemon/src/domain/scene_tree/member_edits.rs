@@ -88,14 +88,15 @@ async fn edit_members_workflow(
     let layout_guard = ctx.layout.acquire_update_guard().await;
     let mut mutation = ctx.scene.begin_mutation().await;
     check_scene_fence(&mutation, Some(&fence))?;
-    let scene_id = mutation.active_scene_for_runtime_mutation("editing zone memberships")?;
+    let scene_id = mutation.live_scene_id()?;
     if scene_id != request.scene_id {
         return Err(DomainError::conflict("the active scene changed"));
     }
     let previous = active_scene(&mutation)?;
+    let previous_zones = mutation.scenes().zone_records().to_vec();
     if let Some(assignment) = request.assignment {
         ensure_live_zone_mutable(&mutation, assignment.zone_id)?;
-        let minted = if followed_primary_zone(&previous) == Some(assignment.zone_id) {
+        let minted = if followed_primary_zone(&mutation) == Some(assignment.zone_id) {
             rig_outputs(&ctx.layout.current(), &assignment.device_id, minted)
         } else {
             minted
@@ -181,8 +182,11 @@ async fn edit_members_workflow(
         });
     }
 
-    // A replay names its layer moves. A forward edit plans them here, from
-    // the zones as they stand, against everything the edit moves at once.
+    // The moves are planned from the zones as they stand, against everything
+    // the edit moves at once. Planning carries the layers of the looks that
+    // are not on show, in the saved scenes among them, so a replay plans too
+    // and then names its own moves for what is.
+    let planned = mutation.plan_output_moves(scene_id, &output_moves(&changes));
     let layer_moves = if let Some(replayed) = request.layer_moves {
         for moved in &replayed {
             ensure_live_zone_mutable(&mutation, moved.from.zone_id)?;
@@ -200,7 +204,7 @@ async fn edit_members_workflow(
             })
             .collect()
     } else {
-        mutation.plan_output_moves(scene_id, &output_moves(&changes))
+        planned
     };
 
     // Remove the complete touched set first, allowing a move between zones
@@ -281,7 +285,7 @@ async fn edit_members_workflow(
         }
     }
     let views = mutation.scenes().screen_views(&committed.id);
-    let commit = match followed_primary_zone(&previous) {
+    let commit = match followed_primary_zone(&mutation) {
         Some(zone_id) => {
             let (left, placed) = layout_edit(&changes, zone_id);
             ctx.layout
@@ -296,7 +300,7 @@ async fn edit_members_workflow(
     ctx.layout
         .sync_runtime_connectivity(ctx.scene.layout_runtime())
         .await;
-    reconcile_member_exclusions(ctx, scene_id, &previous.zones).await;
+    reconcile_member_exclusions(ctx, &previous_zones).await;
     Ok(EditMembersResponse {
         document: live_scene_document(&committed, &views, commit.revision(), ctx.scene.run_epoch()),
         changes,

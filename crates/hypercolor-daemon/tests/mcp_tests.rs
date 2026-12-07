@@ -2035,8 +2035,20 @@ async fn stateful_set_effect_rejects_unknown_transition_fields_and_types() {
     }
 }
 
+async fn scene_named(state: &AppState, name: &str) -> hypercolor_types::scene::Scene {
+    state
+        .scene_manager
+        .snapshot()
+        .await
+        .list()
+        .into_iter()
+        .find(|scene| scene.name == name)
+        .cloned()
+        .expect("the scene is stored")
+}
+
 #[tokio::test]
-async fn stateful_set_effect_conflicts_when_snapshot_scene_is_active() {
+async fn stateful_set_effect_opens_the_zone_a_snapshot_scene_owns() {
     let (state, _tmp) = isolated_state_with_tempdir();
     let state = Arc::new(state);
     insert_test_effect(&state, "Aurora").await;
@@ -2063,7 +2075,9 @@ async fn stateful_set_effect_conflicts_when_snapshot_scene_is_active() {
     .await
     .expect("scene activation should succeed");
 
-    let error = execute_tool_with_state(
+    let saved = scene_named(&state, "Focus").await;
+
+    execute_tool_with_state(
         "set_effect",
         &json!({
             "query": "aurora",
@@ -2071,15 +2085,16 @@ async fn stateful_set_effect_conflicts_when_snapshot_scene_is_active() {
         state.as_ref(),
     )
     .await
-    .expect_err("snapshot scenes should reject MCP effect mutation");
+    .expect("an effect goes into a zone a snapshot scene owns");
 
-    match error {
-        ToolError::Conflict(message) => {
-            assert!(message.contains("snapshot mode"));
-            assert_eq!(ToolError::Conflict(message).error_code(), -32000);
-        }
-        other => panic!("expected snapshot conflict, got {other:?}"),
-    }
+    assert_eq!(scene_named(&state, "Focus").await, saved);
+    let manager = state.scene_manager.snapshot().await;
+    let primary = manager
+        .active_scene()
+        .and_then(hypercolor_types::scene::Scene::primary_zone)
+        .expect("the live scene has a primary zone");
+    assert_eq!(primary.layers.len(), 1);
+    assert_eq!(manager.zone_owner(primary.id), Some(SceneId::DEFAULT));
 }
 
 #[tokio::test]
@@ -2661,20 +2676,17 @@ async fn add_layer_takes_a_face_only_on_screens_and_refuses_a_screens_view() {
             .find(|(_, surface)| surface.device_id == display_id)
             .map(|(layout_id, _)| layout_id.clone())
             .expect("a registered display is a known screen");
-        let mut scene = mutation
-            .scenes()
-            .active_scene()
-            .cloned()
-            .expect("active scene");
         let mut screen = scope_output("out-lcd", "Pump LCD", &layout_id);
         screen.zone_name = Some(hypercolor_core::spatial::DISPLAY_ZONE_NAME.to_owned());
-        scene
-            .primary_zone_mut()
-            .expect("primary zone")
-            .layout
-            .zones
-            .push(screen);
-        mutation.update_scene(scene).expect("place the screen");
+        let primary = mutation.primary_zone_id().expect("primary zone");
+        mutation
+            .assign_output(
+                SceneId::DEFAULT,
+                primary,
+                screen,
+                hypercolor_core::scene::OutputPlacement::Preserve,
+            )
+            .expect("place the screen");
         hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
             .await
             .expect("the placement should commit");

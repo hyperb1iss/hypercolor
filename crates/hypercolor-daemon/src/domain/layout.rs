@@ -23,7 +23,7 @@ use hypercolor_types::api::layouts::LayoutSummary;
 use hypercolor_types::canvas::SurfaceDescriptor;
 use hypercolor_types::device::DeviceId;
 use hypercolor_types::event::HypercolorEvent;
-use hypercolor_types::scene::{SceneId, Zone, ZoneId};
+use hypercolor_types::scene::{Zone, ZoneId, ZoneRecord};
 use hypercolor_types::spatial::{Output, SamplingMode, SpatialLayout};
 #[cfg(feature = "persistence-test-hooks")]
 use tokio::sync::{Notify, RwLock, Semaphore};
@@ -216,10 +216,6 @@ impl<'a> LayoutTestFixture<'a> {
 
     pub fn replace_current(&self, layout: SpatialLayout) {
         self.context.publication.replace_current(layout);
-    }
-
-    pub async fn active_primary_ids(&self) -> (SceneId, ZoneId) {
-        self.context.publication.active_primary_ids().await
     }
 
     pub fn append_auto_zones(
@@ -840,9 +836,8 @@ impl LayoutContext {
     /// Reconcile discovery exclusions after zone layouts change.
     pub async fn reconcile_zone_auto_exclusions(
         &self,
-        scene_id: SceneId,
-        previous_zones: &[Zone],
-        updated_zones: &[Zone],
+        previous_zones: &[ZoneRecord],
+        updated_zones: &[ZoneRecord],
     ) {
         let context = self.clone();
         let previous_zones = previous_zones.to_vec();
@@ -850,7 +845,7 @@ impl LayoutContext {
         if let Err(error) = crate::audit_log::spawn_attributed(async move {
             context
                 .exclusions
-                .reconcile_zones(scene_id, &previous_zones, &updated_zones)
+                .reconcile_zones(&previous_zones, &updated_zones)
                 .await;
         })
         .await
@@ -860,10 +855,10 @@ impl LayoutContext {
     }
 
     /// Drop discovery exclusions owned by a removed zone.
-    pub async fn remove_zone_auto_exclusions(&self, scene_id: SceneId, zone_id: ZoneId) {
+    pub async fn remove_zone_auto_exclusions(&self, zone_id: ZoneId) {
         let context = self.clone();
         if let Err(error) = crate::audit_log::spawn_attributed(async move {
-            context.exclusions.remove_zone(scene_id, zone_id).await;
+            context.exclusions.remove_zone(zone_id).await;
         })
         .await
         {

@@ -4,17 +4,19 @@
 //! This module is the orchestration layer that sits between the effect
 //! pipeline and the event-driven automation system. It manages:
 //!
-//! - **Scene CRUD** — create, read, update, delete scenes.
-//! - **Activation** — activate a scene with a transition, track the active scene.
-//! - **Deactivation** — deactivate the current scene, restoring the previous one.
-//! - **Transitions** — immutable activation plans via [`TransitionPlan`].
-//! - **Priority stacking** — conflict resolution via [`PriorityStack`].
-//! - **Automation** — rule evaluation via [`AutomationEngine`].
+//! - **The rig's zones**: one record per LED zone, shared by every scene.
+//! - **Scene CRUD**: create, read, update, delete scenes.
+//! - **Activation**: which scene each zone shows, via [`PriorityStack`].
+//! - **The live scene**: what the rig shows, composed from the active scenes.
+//! - **Transitions**: immutable activation plans via [`TransitionPlan`].
+//! - **Automation**: rule evaluation via [`AutomationEngine`].
 
 pub mod automation;
 mod display_collisions;
 mod layer_scope;
+mod live;
 pub mod priority;
+mod rig;
 pub mod screens;
 pub mod transition;
 
@@ -22,13 +24,15 @@ pub use automation::AutomationEngine;
 pub use layer_scope::{
     OutputMove, check_introduced_scope, first_lighting_effect, plan_layer_carry,
 };
-pub use priority::{PriorityStack, StackEntry};
+pub use live::OwnerChange;
+pub use priority::{PriorityStack, StackEntry, ZoneDials};
+pub use rig::OutputPlacement;
 pub use transition::{
     TransitionIdentity, TransitionPlan, TransitionScope, interpolate_color, interpolate_oklab,
     interpolate_srgb,
 };
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
@@ -41,14 +45,17 @@ use hypercolor_types::layer::{BlendMode, LayerSource, SceneLayer, SceneLayerId};
 use hypercolor_types::library::PresetId;
 use hypercolor_types::scene::{
     ColorInterpolation, DisplayFaceTarget, EasingFunction, Scene, SceneId, SceneKind,
-    SceneMutationMode, ScenePriority, TransitionSpec, UnassignedBehavior, Zone, ZoneId, ZoneRole,
+    SceneMutationMode, ScenePriority, TransitionSpec, UnassignedBehavior, Zone, ZoneId, ZoneRecord,
+    ZoneRole,
 };
-use hypercolor_types::spatial::{NormalizedPosition, Output, SpatialLayout};
+use hypercolor_types::spatial::SpatialLayout;
 
-/// The name a scene's primary zone is born with.
+use rig::{covered_zones, join_zones, zone_in};
+
+/// The name the rig's primary zone is born with.
 pub const DEFAULT_ZONE_NAME: &str = "Main";
-/// The description a scene's primary zone is born with.
-pub const DEFAULT_ZONE_DESCRIPTION: &str = "The scene's main zone.";
+/// The description the rig's primary zone is born with.
+pub const DEFAULT_ZONE_DESCRIPTION: &str = "The rig's main zone.";
 
 /// Error variants for precondition-checked layer mutations.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,7 +104,9 @@ pub enum ZoneMutationError {
     ZoneMissing,
     /// No device zone exists with the requested id.
     OutputMissing,
-    /// The scene is snapshot-locked and cannot be structurally edited.
+    /// The scene that holds the look or the screen being edited is
+    /// snapshot-locked. No edit of what an LED zone is gets this answer, and
+    /// neither does a live zone's power or brightness.
     SnapshotLocked,
     /// The requested mutation is invalid for the zone's role.
     InvalidRole { role: ZoneRole },
@@ -105,9 +114,8 @@ pub enum ZoneMutationError {
     /// zone's stored outputs. Adds and drops route through the device
     /// assignment endpoints, not the layout endpoint.
     LayoutOutputMismatch,
-    /// Another LED zone of the scene already has this name, compared
-    /// case-insensitively after trimming. Only zone create and rename
-    /// refuse it; stored scenes may still hold duplicates.
+    /// Another LED zone of the rig already has this name, compared
+    /// case-insensitively after trimming.
     DuplicateName {
         /// The requested name, trimmed.
         name: String,
@@ -126,7 +134,7 @@ pub struct ZoneMetaPatch {
     pub brightness: Option<f32>,
     pub enabled: Option<bool>,
     pub make_primary: Option<bool>,
-    /// Move the zone to this position in the scene's zone order, clamped
+    /// Move the zone to this position in the rig's zone order, clamped
     /// to the last slot.
     pub index: Option<usize>,
 }
@@ -151,25 +159,29 @@ pub struct ScenePlanSnapshot {
 
 /// Central scene lifecycle manager.
 ///
-/// Owns the scene store, the priority stack, and immutable transition plans.
-/// Render-local frame state owns clocks and transition progress.
+/// Owns the rig's zones, the scene store, the priority stack, and immutable
+/// transition plans. Render-local frame state owns clocks and transition
+/// progress.
 #[derive(Debug, Clone)]
 pub struct SceneManager {
-    /// All registered scenes, keyed by [`SceneId`].
+    /// The rig's LED zones, in the rig's order.
+    zones: Vec<ZoneRecord>,
+
+    /// All registered scenes, keyed by [`SceneId`]. Each zone a scene covers
+    /// is its look joined with a copy of the zone's record; see [`rig`].
     scenes: HashMap<SceneId, Scene>,
 
-    /// Priority stack for active scene arbitration.
+    /// The active scenes and the zones each one claims.
     priority_stack: PriorityStack,
+
+    /// What the stack resolves to; see [`Self::active_scene`].
+    live: Option<Arc<Scene>>,
 
     /// Most recently admitted transition plan (if any).
     transition_plan: Option<TransitionPlan>,
 
     /// Identity source for immutable transition plans.
     transition_epoch: u64,
-
-    /// History of previously active scene IDs, most recent first.
-    /// Used for restore-previous semantics.
-    activation_history: Vec<SceneId>,
 
     /// Cached active zones for cheap frame snapshot reads.
     resolved_zones: Arc<[Zone]>,
@@ -194,15 +206,16 @@ pub struct SceneManager {
 }
 
 impl SceneManager {
-    /// Create a new scene manager with no scenes.
+    /// Create a new scene manager with no zones and no scenes.
     #[must_use]
     pub fn new() -> Self {
         Self {
+            zones: Vec::new(),
             scenes: HashMap::new(),
             priority_stack: PriorityStack::new(),
+            live: None,
             transition_plan: None,
             transition_epoch: 0,
-            activation_history: Vec::new(),
             resolved_zones: Arc::default(),
             resolved_zones_revision: 0,
             default_display_zones: Vec::new(),
@@ -216,23 +229,18 @@ impl SceneManager {
         Self::with_default_layout(empty_default_spatial_layout())
     }
 
+    /// Create a manager for a rig with one zone, which has this layout, and
+    /// the Default scene on it.
     #[must_use]
     pub fn with_default_layout(layout: SpatialLayout) -> Self {
         let mut manager = Self::new();
-        manager.install_default_scene(layout);
-        manager
-    }
-
-    fn install_default_scene(&mut self, layout: SpatialLayout) {
-        if self.scenes.contains_key(&SceneId::DEFAULT) {
-            return;
-        }
-
+        let primary = default_primary_zone(layout);
+        manager.zones = vec![primary.record()];
         let default = Scene {
             id: SceneId::DEFAULT,
             name: "Default".to_owned(),
             description: Some("Auto-managed default scene.".to_owned()),
-            zones: vec![default_primary_zone(layout)],
+            zones: vec![primary],
             zones_revision: 0,
             transition: TransitionSpec {
                 duration_ms: 1_000,
@@ -248,28 +256,65 @@ impl SceneManager {
             kind: SceneKind::Ephemeral,
             mutation_mode: SceneMutationMode::Live,
         };
-        self.scenes.insert(default.id, default);
-        self.priority_stack
-            .push(SceneId::DEFAULT, ScenePriority::AMBIENT);
-        self.refresh_resolved_zones();
+        manager.priority_stack.push(StackEntry {
+            scene_id: default.id,
+            priority: default.priority,
+            coverage: BTreeSet::new(),
+            screens: true,
+            dials: BTreeMap::new(),
+        });
+        manager.scenes.insert(default.id, default);
+        manager.refresh();
+        manager
     }
 
     // ── CRUD ────────────────────────────────────────────────────────
 
-    /// Register a new scene. Returns an error if a scene with the same
-    /// ID already exists.
+    /// Register a new scene.
+    ///
+    /// The scene contributes what it shows. What each of its LED zones is,
+    /// and their order, is written from the rig, and a display zone takes
+    /// its screen's id.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an id that is taken, an LED zone the rig does not have, and
+    /// anything [`Scene::validate`] does.
     pub fn create(&mut self, scene: Scene) -> Result<()> {
         if self.scenes.contains_key(&scene.id) {
             bail!("scene already exists: {}", scene.id);
         }
-        if let Err(errors) = scene.validate() {
-            bail!("scene '{}' is invalid: {}", scene.name, errors.join("; "));
-        }
+        let scene = self.admit(scene)?;
         self.scenes.insert(scene.id, scene);
         Ok(())
     }
 
-    /// Retrieve a scene by ID.
+    /// Bring a scene from outside into the rig's terms.
+    fn admit(&self, mut scene: Scene) -> Result<Scene> {
+        let mut seen = HashSet::new();
+        for zone in scene.zones.iter().filter(|zone| zone.is_led_zone()) {
+            if !self.zones.iter().any(|record| record.id == zone.id) {
+                bail!(
+                    "scene '{}' names zone '{}' ({}), which this rig does not have",
+                    scene.name,
+                    zone.name,
+                    zone.id
+                );
+            }
+            if !seen.insert(zone.id) {
+                bail!("scene '{}' names zone {} twice", scene.name, zone.id);
+            }
+        }
+        screens::adopt_screen_zone_ids(&mut scene);
+        scene.zones = join_zones(&self.zones, &scene.zones, scene.id.is_default());
+        if let Err(errors) = scene.validate() {
+            bail!("scene '{}' is invalid: {}", scene.name, errors.join("; "));
+        }
+        Ok(scene)
+    }
+
+    /// Retrieve a stored scene by ID. For what the rig shows under the
+    /// active scene's id, see [`Self::addressed_scene`].
     #[must_use]
     pub fn get(&self, id: &SceneId) -> Option<&Scene> {
         self.scenes.get(id)
@@ -281,8 +326,16 @@ impl SceneManager {
         self.scenes.values().collect()
     }
 
-    /// Update an existing scene in-place. Returns an error if the scene
-    /// does not exist.
+    /// Replace a stored scene, which contributes what [`Self::create`] says.
+    ///
+    /// A zone left out is one the scene stops covering, except in the Default
+    /// scene, where it gets an empty look. An active scene that covered all
+    /// it held still does.
+    ///
+    /// # Errors
+    ///
+    /// Refuses an unknown scene, a change of kind, a new name for the Default
+    /// scene, and what [`Self::create`] refuses.
     pub fn update(&mut self, scene: Scene) -> Result<()> {
         let Some(existing) = self.scenes.get(&scene.id) else {
             bail!("scene not found: {}", scene.id);
@@ -293,20 +346,20 @@ impl SceneManager {
         if scene.id.is_default() && scene.name != existing.name {
             bail!("default scene cannot be renamed");
         }
-        if let Err(errors) = scene.validate() {
-            bail!("scene '{}' is invalid: {}", scene.name, errors.join("; "));
+        let scene = self.admit(scene)?;
+        if let Some(entry) = self.priority_stack.get_mut(&scene.id)
+            && entry.coverage == covered_zones(existing)
+        {
+            entry.coverage = covered_zones(&scene);
         }
-        let scene_id = scene.id;
-        let active_scene_id = self.active_scene_id().copied();
-        self.scenes.insert(scene_id, scene);
-        if active_scene_id == Some(scene_id) {
-            self.refresh_resolved_zones();
-        }
+        self.scenes.insert(scene.id, scene);
+        self.refresh();
         Ok(())
     }
 
-    /// Delete a scene by ID. Also removes it from the priority stack
-    /// if it was active. Returns an error if the scene does not exist.
+    /// Delete a scene by ID. If it was active, each zone it owned goes to
+    /// the next scene that covers it. Returns an error if the scene does not
+    /// exist.
     pub fn delete(&mut self, id: &SceneId) -> Result<Scene> {
         if id.is_default() {
             bail!("cannot delete default scene");
@@ -317,9 +370,8 @@ impl SceneManager {
             .remove(id)
             .ok_or_else(|| anyhow::anyhow!("scene not found: {id}"))?;
 
-        self.priority_stack.remove(id);
-        self.activation_history.retain(|sid| sid != id);
-        self.refresh_resolved_zones();
+        self.waiting_screens.remove(id);
+        self.refresh();
 
         Ok(scene)
     }
@@ -328,129 +380,6 @@ impl SceneManager {
     #[must_use]
     pub fn scene_count(&self) -> usize {
         self.scenes.len()
-    }
-
-    // ── Activation ──────────────────────────────────────────────────
-
-    /// Activate a scene, pushing it onto the priority stack.
-    ///
-    /// If a transition spec is provided it overrides the scene's default.
-    /// If another scene is currently active, a transition is started
-    /// between them.
-    pub fn activate(
-        &mut self,
-        id: &SceneId,
-        transition_override: Option<TransitionSpec>,
-    ) -> Result<()> {
-        let scene = self
-            .scenes
-            .get(id)
-            .ok_or_else(|| anyhow::anyhow!("scene not found: {id}"))?;
-
-        let spec = transition_override.unwrap_or_else(|| scene.transition.clone());
-        let priority = scene.priority;
-        let to_id = scene.id;
-
-        // Capture from-state before pushing.
-        let from_state = self.active_scene_id().copied();
-        // Record history.
-        if let Some(prev_id) = from_state {
-            self.activation_history.insert(0, prev_id);
-        }
-
-        self.priority_stack.push(to_id, priority);
-
-        // Start transition if there's a from-scene.
-        if let Some(from_id) = from_state {
-            if spec.duration_ms > 0 {
-                self.transition_epoch = self.transition_epoch.saturating_add(1);
-                self.transition_plan = Some(TransitionPlan::new(
-                    self.transition_epoch,
-                    from_id,
-                    to_id,
-                    spec,
-                ));
-            } else {
-                // Instant activation — no transition.
-                self.transition_plan = None;
-            }
-        } else {
-            self.transition_plan = None;
-        }
-
-        self.refresh_resolved_zones();
-
-        Ok(())
-    }
-
-    /// Deactivate the currently active scene, restoring the previous one.
-    ///
-    /// If there is no active scene, this is a no-op.
-    pub fn deactivate_current(&mut self) {
-        if self.priority_stack.len() == 1 && self.active_scene_id().is_some_and(SceneId::is_default)
-        {
-            return;
-        }
-
-        let popped = self.priority_stack.pop();
-        if let Some(entry) = popped {
-            // If there was a previous scene in history, try to restore it.
-            // The priority stack already exposes the next entry via peek().
-            // We also clear the transition since we're switching instantly.
-            self.transition_plan = None;
-
-            // Remove from history if present.
-            self.activation_history.retain(|sid| *sid != entry.scene_id);
-        }
-
-        self.refresh_resolved_zones();
-    }
-
-    /// Get the currently active scene ID (top of the priority stack).
-    #[must_use]
-    pub fn active_scene_id(&self) -> Option<&SceneId> {
-        self.priority_stack.peek().map(|e| &e.scene_id)
-    }
-
-    /// Get the currently active scene.
-    #[must_use]
-    pub fn active_scene(&self) -> Option<&Scene> {
-        self.active_scene_id().and_then(|id| self.scenes.get(id))
-    }
-
-    /// Get the cached active zones for cheap frame snapshots.
-    #[must_use]
-    pub fn resolved_zones(&self) -> Arc<[Zone]> {
-        Arc::clone(&self.resolved_zones)
-    }
-
-    /// Monotonic revision of the cached active zones.
-    #[must_use]
-    pub fn resolved_zones_revision(&self) -> u64 {
-        self.resolved_zones_revision
-    }
-
-    /// Capture one commit-stable resolved plan for lock-free frame work.
-    #[must_use]
-    pub fn plan_snapshot(&self, generation: u64) -> ScenePlanSnapshot {
-        ScenePlanSnapshot {
-            generation,
-            active_scene_id: self.active_scene_id().copied(),
-            active_scene_name: self.active_scene().map(|scene| scene.name.clone()),
-            transition: self.transition_plan.clone(),
-            zones: self.resolved_zones(),
-            zones_revision: self.resolved_zones_revision,
-            unassigned_behavior: self
-                .active_scene()
-                .map(|scene| scene.unassigned_behavior.clone())
-                .unwrap_or_default(),
-        }
-    }
-
-    /// Invalidate caches derived from the active zones when an
-    /// external dependency changes without mutating the scene graph itself.
-    pub fn invalidate_resolved_zones(&mut self) {
-        self.resolved_zones_revision = self.resolved_zones_revision.saturating_add(1);
     }
 
     /// Replace effect identities throughout authored and runtime-only scene state.
@@ -481,7 +410,7 @@ impl SceneManager {
                 migrated += zone_migrated;
             }
         }
-        self.refresh_resolved_zones();
+        self.refresh();
         self.invalidate_resolved_zones();
         migrated
     }
@@ -502,19 +431,25 @@ impl SceneManager {
         layout_device_ids: &HashMap<String, String>,
         physical_device_ids: &HashMap<DeviceId, DeviceId>,
     ) -> usize {
-        let mut migrated = 0;
+        let mut migrated = self
+            .zones
+            .iter_mut()
+            .map(|record| remap_layout_device_ids(&mut record.layout, layout_device_ids))
+            .sum::<usize>();
         for scene in self.scenes.values_mut() {
             let retargeted =
                 display_collisions::retargeted_display_zones(&scene.zones, physical_device_ids);
             let mut scene_migrated = scene
                 .zones
                 .iter_mut()
+                .filter(|zone| !zone.is_led_zone())
                 .map(|zone| {
                     remap_zone_device_bindings(zone, layout_device_ids, physical_device_ids)
                 })
                 .sum::<usize>();
             scene_migrated +=
                 display_collisions::collapse_retargeted_display_zones(scene, &retargeted);
+            screens::adopt_screen_zone_ids(scene);
             if scene_migrated > 0 {
                 bump_zones_revision(scene);
                 migrated += scene_migrated;
@@ -534,41 +469,19 @@ impl SceneManager {
             &retargeted_defaults,
         );
         if migrated > 0 {
-            self.refresh_resolved_zones();
+            self.publish_records();
             self.invalidate_resolved_zones();
         }
         migrated
     }
 
-    // ── Transition ──────────────────────────────────────────────────
+    // ── Looks ───────────────────────────────────────────────────────
 
-    /// Get the latest immutable transition plan, if activation requested one.
-    #[must_use]
-    pub fn transition_plan(&self) -> Option<&TransitionPlan> {
-        self.transition_plan.as_ref()
-    }
-
-    // ── Priority Stack Access ───────────────────────────────────────
-
-    /// Get a reference to the priority stack.
-    #[must_use]
-    pub fn priority_stack(&self) -> &PriorityStack {
-        &self.priority_stack
-    }
-
-    /// Get a mutable reference to the priority stack.
-    pub fn priority_stack_mut(&mut self) -> &mut PriorityStack {
-        &mut self.priority_stack
-    }
-
-    // ── History ─────────────────────────────────────────────────────
-
-    /// Get the activation history (most recent first).
-    #[must_use]
-    pub fn activation_history(&self) -> &[SceneId] {
-        &self.activation_history
-    }
-
+    /// Apply an effect to the primary zone, in the scene that owns it.
+    ///
+    /// A primary zone that follows the active layout takes
+    /// `full_scope_layout` first, and a rig with no zone gets a primary zone
+    /// with that layout.
     pub fn upsert_primary_zone(
         &mut self,
         effect: &EffectMetadata,
@@ -576,513 +489,53 @@ impl SceneManager {
         active_preset_id: Option<PresetId>,
         full_scope_layout: SpatialLayout,
     ) -> Result<&Zone> {
-        let scene = self
-            .active_scene_mut()
-            .ok_or_else(|| anyhow::anyhow!("no active scene"))?;
-        let custom_zones_present = scene_has_custom_led_zones(scene);
-        let next_primary_layout = if custom_zones_present {
-            scene
-                .primary_zone()
-                .map(|zone| zone.layout.clone())
-                .unwrap_or_else(|| unclaimed_primary_layout(scene, full_scope_layout))
-        } else {
-            full_scope_layout
-        };
-
-        let mut structural_changed = false;
-        if let Some(zone) = scene.primary_zone_mut() {
-            let control_bindings = carried_control_bindings(zone, effect.id);
-            replace_effect_layer_stack(
-                zone,
-                effect.id,
-                controls,
-                control_bindings,
-                active_preset_id,
-            );
-            if zone.layout != next_primary_layout {
-                replace_zone_layout(zone, next_primary_layout);
-                structural_changed = true;
-            }
-            zone.enabled = true;
-            zone.display_target = None;
-            zone.role = ZoneRole::Primary;
-            // Preserve the internal control generation for compatibility
-            // observers. Wire clients are fenced by the replacement's new
-            // immutable layer id and the scene document revision.
-            zone.controls_version = zone.controls_version.saturating_add(1);
-        } else {
-            let mut zone = Zone {
-                id: ZoneId::new(),
-                name: DEFAULT_ZONE_NAME.to_owned(),
-                description: Some(DEFAULT_ZONE_DESCRIPTION.to_owned()),
-                layers: Vec::new(),
-                layout: next_primary_layout,
-                brightness: 1.0,
-                enabled: true,
-                color: None,
-                display_target: None,
-                role: ZoneRole::Primary,
-                controls_version: 0,
-                layers_version: 0,
-            };
-            replace_effect_layer_stack(
-                &mut zone,
-                effect.id,
-                controls,
-                HashMap::new(),
-                active_preset_id,
-            );
-            scene.zones.push(zone);
-            structural_changed = true;
+        if self.active_scene_id().is_none() {
+            bail!("no active scene");
         }
-
-        if structural_changed {
-            bump_zones_revision(scene);
+        if self.zones.is_empty() {
+            self.add_zone(default_primary_zone(full_scope_layout).record());
+        } else if self.followed_primary_zone().is_some() {
+            self.sync_primary_zone_layout(&full_scope_layout);
         }
-
-        self.refresh_resolved_zones();
-        Ok(self
-            .active_scene()
-            .and_then(Scene::primary_zone)
-            .expect("primary zone should exist after upsert"))
-    }
-
-    /// Create an empty `Custom` LED zone in the target scene.
-    ///
-    /// The zone takes the canvas its LED siblings share, which every layout
-    /// publication keeps on the active layout's canvas. Reading it from the
-    /// scene, rather than from a size the caller sampled earlier, keeps a
-    /// resize that lands between the two from leaving the new zone behind.
-    /// `fallback_canvas` is used only when the scene has no LED zone yet.
-    pub fn create_zone(
-        &mut self,
-        scene_id: &SceneId,
-        name: String,
-        color: Option<String>,
-        fallback_canvas: (u32, u32),
-    ) -> Result<ZoneId, ZoneMutationError> {
-        let active_scene_id = self.active_scene_id().copied();
-        let scene = self
-            .scenes
-            .get_mut(scene_id)
-            .ok_or(ZoneMutationError::SceneMissing)?;
-        if scene.blocks_runtime_mutation() {
-            return Err(ZoneMutationError::SnapshotLocked);
-        }
-        ensure_led_zone_name_free(scene, &name, None)?;
-
-        let (canvas_width, canvas_height) = scene
+        let primary = self
             .zones
             .iter()
-            .find(|zone| zone.display_target.is_none())
-            .map_or(fallback_canvas, |zone| {
-                (zone.layout.canvas_width, zone.layout.canvas_height)
-            });
-        let id = ZoneId::new();
-        scene.zones.push(Zone {
-            id,
-            name,
-            description: None,
-            layers: Vec::new(),
-            layout: empty_scene_zone_layout(id, canvas_width, canvas_height),
-            brightness: 1.0,
-            enabled: true,
-            color,
-            display_target: None,
-            role: ZoneRole::Custom,
-            controls_version: 0,
-            layers_version: 0,
-        });
-        bump_zones_revision(scene);
-        if active_scene_id == Some(*scene_id) {
-            self.refresh_resolved_zones();
-        }
-        Ok(id)
+            .find(|zone| zone.role == ZoneRole::Primary)
+            .map(|zone| zone.id)
+            .ok_or_else(|| anyhow::anyhow!("the rig has no primary zone"))?;
+        self.apply_effect_to_zone(primary, effect, controls, active_preset_id)
     }
 
-    pub fn delete_zone(
-        &mut self,
-        scene_id: &SceneId,
-        zone_id: ZoneId,
-    ) -> Result<(), ZoneMutationError> {
-        let active_scene_id = self.active_scene_id().copied();
-        let scene = self
-            .scenes
-            .get_mut(scene_id)
-            .ok_or(ZoneMutationError::SceneMissing)?;
-        if scene.blocks_runtime_mutation() {
-            return Err(ZoneMutationError::SnapshotLocked);
-        }
-        let Some(index) = scene.zones.iter().position(|zone| zone.id == zone_id) else {
-            return Err(ZoneMutationError::ZoneMissing);
-        };
-        let role = scene.zones[index].role;
-        if role != ZoneRole::Custom {
-            return Err(ZoneMutationError::InvalidRole { role });
-        }
-
-        // The zone's lighting goes with it. Its screens are unplaced, and
-        // an unplaced screen keeps its stack in a stored display zone.
-        let removed = scene.zones.remove(index);
-        let faces =
-            screens::stored_faces_of(*scene_id, &removed, &self.screen_surfaces, |device_id| {
-                scene.display_zone_for(device_id).is_some()
-                    || screens::screen_placement(scene, &self.screen_surfaces, device_id).is_some()
-            });
-        scene.zones.extend(faces);
-        bump_zones_revision(scene);
-        if active_scene_id == Some(*scene_id) {
-            self.refresh_resolved_zones();
-        }
-        Ok(())
-    }
-
-    /// Patch a zone's metadata, role, and position in one step.
+    /// Choose what outputs that belong to no zone do under a scene. For the
+    /// active scene's id that is the scene that owns the primary zone, since
+    /// it speaks for them.
     ///
-    /// A promotion to primary and a move to a different slot are
-    /// structural, so they bump `zones_revision` and are refused on a
-    /// snapshot scene. A move to the slot the zone already holds changes
-    /// nothing.
-    pub fn update_zone_meta(
-        &mut self,
-        scene_id: &SceneId,
-        zone_id: ZoneId,
-        patch: ZoneMetaPatch,
-    ) -> Result<Zone, ZoneMutationError> {
-        let active_scene_id = self.active_scene_id().copied();
-        let scene = self
-            .scenes
-            .get_mut(scene_id)
-            .ok_or(ZoneMutationError::SceneMissing)?;
-        let role_change = patch.make_primary == Some(true);
-        if role_change && scene.blocks_runtime_mutation() {
-            return Err(ZoneMutationError::SnapshotLocked);
-        }
-        let Some(index) = scene.zones.iter().position(|zone| zone.id == zone_id) else {
-            return Err(ZoneMutationError::ZoneMissing);
-        };
-        // Only a rename is held to the rule: a patch that keeps the name a
-        // stored scene already shares with another zone still lands.
-        if let Some(name) = patch.name.as_deref() {
-            let zone = &scene.zones[index];
-            if zone.role != ZoneRole::Display && zone_name_key(name) != zone_name_key(&zone.name) {
-                ensure_led_zone_name_free(scene, name, Some(zone_id))?;
-            }
-        }
-        let last_slot = scene.zones.len().saturating_sub(1);
-        let destination = patch
-            .index
-            .map(|requested| requested.min(last_slot))
-            .filter(|&destination| destination != index);
-        if destination.is_some() && scene.blocks_runtime_mutation() {
-            return Err(ZoneMutationError::SnapshotLocked);
-        }
-
-        if role_change {
-            for zone in &mut scene.zones {
-                if zone.role == ZoneRole::Primary {
-                    zone.role = ZoneRole::Custom;
-                }
-            }
-            let zone = &mut scene.zones[index];
-            zone.role = ZoneRole::Primary;
-            zone.display_target = None;
-        }
-        let index = match destination {
-            Some(destination) => {
-                let zone = scene.zones.remove(index);
-                scene.zones.insert(destination, zone);
-                destination
-            }
-            None => index,
-        };
-        if role_change || destination.is_some() {
-            bump_zones_revision(scene);
-        }
-
-        let zone = &mut scene.zones[index];
-        if let Some(name) = patch.name {
-            zone.name = name;
-        }
-        if let Some(description) = patch.description {
-            zone.description = description;
-        }
-        if let Some(color) = patch.color {
-            zone.color = color;
-        }
-        if let Some(brightness) = patch.brightness {
-            zone.brightness = brightness.clamp(0.0, 1.0);
-        }
-        if let Some(enabled) = patch.enabled {
-            zone.enabled = enabled;
-        }
-        let zone = zone.clone();
-        if active_scene_id == Some(*scene_id) {
-            self.refresh_resolved_zones();
-        }
-        Ok(zone)
-    }
-
-    /// Move one output into a zone. See [`Self::assign_outputs_to_zone`].
-    pub fn assign_output_to_zone(
-        &mut self,
-        scene_id: &SceneId,
-        zone_id: ZoneId,
-        device_zone: Output,
-        placement: OutputPlacement,
-    ) -> Result<Vec<LayerMove>, ZoneMutationError> {
-        self.assign_outputs_to_zone(scene_id, zone_id, vec![device_zone], placement)
-    }
-
-    /// Move a set of outputs into a zone as one membership edit.
+    /// # Errors
     ///
-    /// Scoped layers follow their outputs: every layer of a zone that
-    /// loses outputs is handled against the whole set leaving it, as
-    /// [`plan_layer_carry`] describes, so a device moved with all its
-    /// outputs keeps a layer scoped to them. Returns each layer that
-    /// moved or was narrowed.
-    pub fn assign_outputs_to_zone(
-        &mut self,
-        scene_id: &SceneId,
-        zone_id: ZoneId,
-        outputs: Vec<Output>,
-        placement: OutputPlacement,
-    ) -> Result<Vec<LayerMove>, ZoneMutationError> {
-        let active_scene_id = self.active_scene_id().copied();
-        let scene = self
-            .scenes
-            .get(scene_id)
-            .ok_or(ZoneMutationError::SceneMissing)?;
-        if scene.blocks_runtime_mutation() {
-            return Err(ZoneMutationError::SnapshotLocked);
-        }
-        let target_index = scene
-            .zones
-            .iter()
-            .position(|zone| zone.id == zone_id)
-            .ok_or(ZoneMutationError::ZoneMissing)?;
-
-        let owner_of = |scene: &Scene, output_id: &str| {
-            scene.zones.iter().position(|zone| {
-                zone.layout
-                    .zones
-                    .iter()
-                    .any(|output| output.id == output_id)
-            })
-        };
-        let moves = outputs
-            .iter()
-            .filter_map(|output| {
-                let owner = owner_of(scene, &output.id)?;
-                (owner != target_index).then(|| OutputMove {
-                    output_id: output.id.clone(),
-                    from: scene.zones[owner].id,
-                    to: zone_id,
-                })
-            })
-            .collect::<Vec<_>>();
-        let layer_moves = self.plan_output_moves(*scene_id, &moves);
-        let scene = self
-            .scenes
-            .get_mut(scene_id)
-            .ok_or(ZoneMutationError::SceneMissing)?;
-
-        for device_zone in outputs {
-            if owner_of(scene, &device_zone.id) == Some(target_index) {
-                if let Some(zone) = scene.zones[target_index]
-                    .layout
-                    .zones
-                    .iter_mut()
-                    .find(|zone| zone.id == device_zone.id)
-                {
-                    *zone = device_zone;
-                }
-            } else {
-                for zone in &mut scene.zones {
-                    zone.layout.zones.retain(|zone| zone.id != device_zone.id);
-                }
-                let slot = scene.zones[target_index].layout.zones.len();
-                let mut moved = device_zone;
-                match placement {
-                    OutputPlacement::AutoGrid => reset_device_zone_placement(&mut moved, slot),
-                    OutputPlacement::Preserve => {
-                        moved.display_order = i32::try_from(slot).unwrap_or(0);
-                    }
-                }
-                scene.zones[target_index].layout.zones.push(moved);
-            }
-        }
-        layer_scope::execute_layer_moves(scene, &layer_moves);
-
-        bump_zones_revision(scene);
-        if active_scene_id == Some(*scene_id) {
-            self.refresh_resolved_zones();
-        }
-        Ok(layer_moves)
-    }
-
-    pub fn unassign_output(
-        &mut self,
-        scene_id: &SceneId,
-        device_zone_id: &str,
-    ) -> Result<(), ZoneMutationError> {
-        let active_scene_id = self.active_scene_id().copied();
-        let scene = self
-            .scenes
-            .get_mut(scene_id)
-            .ok_or(ZoneMutationError::SceneMissing)?;
-        if scene.blocks_runtime_mutation() {
-            return Err(ZoneMutationError::SnapshotLocked);
-        }
-        let mut removed = false;
-        for zone in &mut scene.zones {
-            let previous_len = zone.layout.zones.len();
-            zone.layout.zones.retain(|zone| zone.id != device_zone_id);
-            removed |= zone.layout.zones.len() != previous_len;
-        }
-        if !removed {
-            return Err(ZoneMutationError::OutputMissing);
-        }
-        bump_zones_revision(scene);
-        if active_scene_id == Some(*scene_id) {
-            self.refresh_resolved_zones();
-        }
-        Ok(())
-    }
-
+    /// Refuses a missing or locked scene, and a fallback that is not an LED
+    /// zone of the rig.
     pub fn set_unassigned_behavior(
         &mut self,
         scene_id: &SceneId,
         behavior: UnassignedBehavior,
     ) -> Result<UnassignedBehavior, ZoneMutationError> {
-        let active_scene_id = self.active_scene_id().copied();
-        let scene = self
-            .scenes
-            .get_mut(scene_id)
-            .ok_or(ZoneMutationError::SceneMissing)?;
-        if scene.blocks_runtime_mutation() {
-            return Err(ZoneMutationError::SnapshotLocked);
-        }
+        let live = self.active_scene_id() == Some(scene_id);
+        let speaker = self.rig_owner().filter(|_| live).unwrap_or(*scene_id);
+        self.ensure_unlocked(speaker)?;
         if let UnassignedBehavior::Fallback(zone_id) = behavior
-            && !scene
-                .zones
-                .iter()
-                .any(|zone| zone.id == zone_id && zone.display_target.is_none())
+            && !self.zones.iter().any(|zone| zone.id == zone_id)
         {
             return Err(ZoneMutationError::ZoneMissing);
         }
-        scene.unassigned_behavior = behavior;
-        bump_zones_revision(scene);
-        let behavior = scene.unassigned_behavior.clone();
-        if active_scene_id == Some(*scene_id) {
-            self.refresh_resolved_zones();
+        if let Some(scene) = self.scenes.get_mut(&speaker) {
+            scene.unassigned_behavior = behavior.clone();
+            bump_zones_revision(scene);
+        }
+        self.refresh();
+        if live {
             self.invalidate_resolved_zones();
         }
         Ok(behavior)
-    }
-
-    /// Apply a placement-only update to a zone's [`SpatialLayout`].
-    ///
-    /// This is a placement *merge*, never a replace. The request may
-    /// move, resize, rotate, restyle, or reorder the outputs the zone
-    /// already owns and may retune the zone's canvas dimensions and
-    /// sampling defaults — but it can neither add nor drop an output nor
-    /// re-bind one to different hardware. Adds and drops route through
-    /// the device assignment endpoints (§8); topology and component
-    /// binding route through device and component config. A request
-    /// whose output-id set differs from the zone's stored set is
-    /// rejected with [`ZoneMutationError::LayoutOutputMismatch`].
-    pub fn update_zone_layout(
-        &mut self,
-        scene_id: &SceneId,
-        zone_id: ZoneId,
-        layout: SpatialLayout,
-    ) -> Result<Zone, ZoneMutationError> {
-        let active_scene_id = self.active_scene_id().copied();
-        let scene = self
-            .scenes
-            .get_mut(scene_id)
-            .ok_or(ZoneMutationError::SceneMissing)?;
-        if scene.blocks_runtime_mutation() {
-            return Err(ZoneMutationError::SnapshotLocked);
-        }
-        let index = scene
-            .zones
-            .iter()
-            .position(|zone| zone.id == zone_id)
-            .ok_or(ZoneMutationError::ZoneMissing)?;
-
-        // The request must carry exactly the outputs the zone owns. Adds
-        // and drops are not placement edits — they route through the
-        // device endpoints, which keep scene-wide exclusivity intact.
-        let stored_ids = scene.zones[index]
-            .layout
-            .zones
-            .iter()
-            .map(|zone| zone.id.as_str())
-            .collect::<HashSet<_>>();
-        let request_ids = layout
-            .zones
-            .iter()
-            .map(|zone| zone.id.as_str())
-            .collect::<HashSet<_>>();
-        if request_ids.len() != layout.zones.len() || stored_ids != request_ids {
-            return Err(ZoneMutationError::LayoutOutputMismatch);
-        }
-
-        // Placement and visual fields come from the request, keyed by
-        // output id; identity and hardware-binding fields are preserved
-        // from the stored output so no request can re-bind hardware or
-        // rewrite LED topology. The request's output order is adopted —
-        // vector order is the canvas tie-breaker for equal `display_order`
-        // and drives ordered routing, so a reorder is a real placement
-        // edit, not a no-op.
-        let zone = &mut scene.zones[index];
-        let mut stored = zone
-            .layout
-            .zones
-            .drain(..)
-            .map(|zone| (zone.id.clone(), zone))
-            .collect::<HashMap<_, _>>();
-        zone.layout.zones = layout
-            .zones
-            .into_iter()
-            .filter_map(|incoming| {
-                let mut merged = stored.remove(&incoming.id)?;
-                merged.name = incoming.name;
-                merged.position = incoming.position;
-                merged.size = incoming.size;
-                merged.rotation = incoming.rotation;
-                merged.scale = incoming.scale;
-                merged.display_order = incoming.display_order;
-                merged.orientation = incoming.orientation;
-                merged.shape = incoming.shape;
-                merged.shape_preset = incoming.shape_preset;
-                merged.sampling_mode = incoming.sampling_mode;
-                merged.edge_behavior = incoming.edge_behavior;
-                merged.brightness = incoming.brightness;
-                Some(merged)
-            })
-            .collect();
-        // Sampling defaults are mutable; the layout's own identity (id,
-        // name, description, version) is preserved from the stored layout.
-        // An LED zone's canvas follows the active layout's, so only a
-        // display zone takes the request's canvas.
-        if zone.display_target.is_some() {
-            zone.layout.canvas_width = layout.canvas_width;
-            zone.layout.canvas_height = layout.canvas_height;
-        }
-        zone.layout.default_sampling_mode = layout.default_sampling_mode;
-        zone.layout.default_edge_behavior = layout.default_edge_behavior;
-
-        let updated = zone.clone();
-        // Exclusivity holds by construction: the output-id set is
-        // unchanged and no other zone is touched.
-        bump_zones_revision(scene);
-        if active_scene_id == Some(*scene_id) {
-            self.refresh_resolved_zones();
-        }
-        Ok(updated)
     }
 
     pub fn patch_display_zone_target(
@@ -1091,8 +544,7 @@ impl SceneManager {
         blend_mode: Option<BlendMode>,
         opacity: Option<f32>,
     ) -> Option<&Zone> {
-        let scene = self.active_scene_mut()?;
-        let zone = scene.zones.iter_mut().find(|zone| zone.id == zone_id)?;
+        let zone = self.live_look_mut(zone_id)?;
         let current_target = zone.display_target.clone()?;
         let mut next_target = DisplayFaceTarget {
             blend_mode: blend_mode.unwrap_or(current_target.blend_mode),
@@ -1104,9 +556,8 @@ impl SceneManager {
             next_target.opacity = 1.0;
         }
         zone.display_target = Some(next_target);
-        self.refresh_resolved_zones();
-        self.active_scene()
-            .and_then(|active| active.zones.iter().find(|zone| zone.id == zone_id))
+        self.refresh();
+        zone_in(self.active_scene()?, zone_id)
     }
 
     /// Insert a new layer into a zone's stack.
@@ -1225,7 +676,8 @@ impl SceneManager {
     /// # Errors
     ///
     /// [`LayerMutationError::LayerMoveStale`] when a layer is not at the
-    /// slot its move names with the scope it names,
+    /// slot its move names with the scope it names, or when the two zones of
+    /// a move belong to different scenes, between which no layer moves,
     /// [`LayerMutationError::ScopeOutputMissing`] when a move introduces a
     /// scope id its destination does not hold, and the stack's refusals
     /// for an unknown zone, a repeated layer, or an index out of range.
@@ -1235,16 +687,21 @@ impl SceneManager {
         scene_id: SceneId,
         moves: &[LayerMove],
     ) -> Result<Vec<ZoneId>, LayerMutationError> {
-        let active_scene_id = self.active_scene_id().copied();
         let scene = self
-            .scenes
-            .get_mut(&scene_id)
+            .addressed_scene(&scene_id)
             .ok_or(LayerMutationError::SceneMissing)?;
         layer_scope::validate_layer_moves(scene, moves)?;
-        let touched = layer_scope::execute_layer_moves(scene, moves);
-        if !touched.is_empty() && active_scene_id == Some(scene_id) {
-            self.refresh_resolved_zones();
+        for moved in moves {
+            let [from, to] =
+                [moved.from, moved.to].map(|slot| self.look_scene(scene_id, slot.zone_id));
+            if from != to {
+                return Err(LayerMutationError::LayerMoveStale {
+                    layer_id: moved.layer_id,
+                });
+            }
         }
+        let touched = self.execute_layer_moves(scene_id, moves);
+        self.refresh();
         Ok(touched)
     }
 
@@ -1384,34 +841,23 @@ impl SceneManager {
 
     #[must_use]
     pub fn remove_display_zones_for_device(&mut self, device_id: DeviceId) -> Vec<(SceneId, Zone)> {
-        let active_scene_id = self.active_scene_id().copied();
-        let mut removed_zones = Vec::new();
-
-        for scene in self.scenes.values_mut() {
-            let mut index = 0;
-            while index < scene.zones.len() {
-                let matches_device = scene.zones[index].role == ZoneRole::Display
-                    && scene.zones[index]
-                        .display_target
-                        .as_ref()
-                        .is_some_and(|target| target.device_id == device_id);
-                if matches_device {
-                    removed_zones.push((scene.id, scene.zones.remove(index)));
-                } else {
-                    index += 1;
-                }
-            }
+        let removed = self
+            .scene_ids()
+            .into_iter()
+            .filter_map(|id| Some((id, self.take_display_zone(id, device_id)?)))
+            .collect::<Vec<_>>();
+        if !removed.is_empty() {
+            self.refresh();
         }
+        removed
+    }
 
-        if active_scene_id.is_some_and(|scene_id| {
-            removed_zones
-                .iter()
-                .any(|(removed_scene_id, _)| *removed_scene_id == scene_id)
-        }) {
-            self.refresh_resolved_zones();
-        }
-
-        removed_zones
+    fn take_display_zone(&mut self, scene_id: SceneId, device_id: DeviceId) -> Option<Zone> {
+        let scene = self.scenes.get_mut(&scene_id)?;
+        let zone_id = scene.display_zone_for(device_id)?.id;
+        let index = scene.zones.iter().position(|zone| zone.id == zone_id)?;
+        bump_zones_revision(scene);
+        Some(scene.zones.remove(index))
     }
 
     pub fn patch_zone_controls(
@@ -1419,8 +865,7 @@ impl SceneManager {
         zone_id: ZoneId,
         updates: HashMap<String, ControlValue>,
     ) -> Option<&Zone> {
-        let scene = self.active_scene_mut()?;
-        let zone = scene.zones.iter_mut().find(|zone| zone.id == zone_id)?;
+        let zone = self.live_look_mut(zone_id)?;
         let mut effect_layers = zone.layers.iter().enumerate().filter_map(|(index, layer)| {
             matches!(layer.source, LayerSource::Effect { .. }).then_some(index)
         });
@@ -1434,16 +879,13 @@ impl SceneManager {
         controls.extend(updates);
         zone.layers_version = zone.layers_version.saturating_add(1);
         zone.controls_version = zone.controls_version.saturating_add(1);
-        self.refresh_resolved_zones();
-        self.active_scene()
-            .and_then(|active| active.zones.iter().find(|zone| zone.id == zone_id))
+        self.refresh();
+        zone_in(self.active_scene()?, zone_id)
     }
 
-    /// Apply an effect to a named (non-Primary) zone — the
-    /// zone-targeted counterpart of [`Self::upsert_primary_zone`]. Sets
-    /// the zone's effect, controls, and preset; the zone's layout,
-    /// role, and device assignment are left untouched. The zone must
-    /// already exist — an effect apply never creates a zone.
+    /// Apply an effect to a zone, in the scene that owns it. Sets the
+    /// zone's effect, controls, and preset, and turns it on. The zone must
+    /// already exist: an effect apply never creates one.
     pub fn apply_effect_to_zone(
         &mut self,
         zone_id: ZoneId,
@@ -1451,14 +893,9 @@ impl SceneManager {
         controls: HashMap<String, ControlValue>,
         active_preset_id: Option<PresetId>,
     ) -> Result<&Zone> {
-        let scene = self
-            .active_scene_mut()
-            .ok_or_else(|| anyhow::anyhow!("no active scene"))?;
-        let zone = scene
-            .zones
-            .iter_mut()
-            .find(|zone| zone.id == zone_id)
-            .ok_or_else(|| anyhow::anyhow!("zone {zone_id:?} is not in the active scene"))?;
+        let zone = self
+            .live_look_mut(zone_id)
+            .ok_or_else(|| anyhow::anyhow!("zone {zone_id:?} is not in the live scene"))?;
         if zone.role == ZoneRole::Display {
             anyhow::bail!("zone {zone_id:?} is a display face, not an LED zone");
         }
@@ -1471,11 +908,13 @@ impl SceneManager {
             active_preset_id,
         );
         zone.enabled = true;
-        // Keep compatibility observers aligned with the source replacement.
+        // Preserve the internal control generation for compatibility
+        // observers. Wire clients are fenced by the replacement's new
+        // immutable layer id and the scene document revision.
         zone.controls_version = zone.controls_version.saturating_add(1);
-        self.refresh_resolved_zones();
+        self.refresh();
         self.active_scene()
-            .and_then(|scene| scene.zones.iter().find(|zone| zone.id == zone_id))
+            .and_then(|scene| zone_in(scene, zone_id))
             .ok_or_else(|| anyhow::anyhow!("zone vanished after effect apply"))
     }
 
@@ -1487,92 +926,27 @@ impl SceneManager {
     /// is a face waiting for its device: its screen left before the device
     /// was known, so its scope names no output, and it is kept.
     pub fn clear_zone_effect(&mut self, zone_id: ZoneId) -> Option<&Zone> {
-        let scene_id = *self.active_scene_id()?;
+        let owner = self.zone_owner(zone_id)?;
         let waiting = self
             .waiting_screens
-            .get(&scene_id)
+            .get(&owner)
             .into_iter()
             .flatten()
             .filter(|screen| screen.held.zone_id == zone_id)
             .flat_map(|screen| screen.layers.iter().copied())
             .collect::<Vec<_>>();
-        let scene = self.active_scene_mut()?;
-        let zone = scene.zones.iter_mut().find(|zone| zone.id == zone_id)?;
+        let zone = self.live_look_mut(zone_id)?;
         if layer_scope::clear_lighting_layers(zone, &waiting) {
             zone.layers_version = zone.layers_version.saturating_add(1);
         }
         // Keep the internal generation aligned with the cleared source.
         zone.controls_version = zone.controls_version.saturating_add(1);
-        self.refresh_resolved_zones();
-        self.active_scene()
-            .and_then(|active| active.zones.iter().find(|zone| zone.id == zone_id))
+        self.refresh();
+        zone_in(self.active_scene()?, zone_id)
     }
 
-    /// Align the active scene's LED zones with the supplied layout.
-    ///
-    /// The primary zone's layout is a snapshot taken when an effect is
-    /// applied. When the active spatial layout changes, that snapshot goes
-    /// stale and the render pipeline stops seeing the real device zones. Call
-    /// this after applying a new active layout to keep the primary zone in
-    /// sync. In a scene with custom LED zones every LED zone keeps its own
-    /// placements, but its canvas follows the layout's, so a resolution
-    /// change reaches every zone and no zone keeps a shape of its own.
-    /// Display zones are left alone: they render at their face's size.
-    ///
-    /// Returns `true` if any zone's layout changed.
-    pub fn sync_primary_zone_layout(&mut self, layout: &SpatialLayout) -> bool {
-        let Some(scene) = self.active_scene_mut() else {
-            return false;
-        };
-        let custom = scene_has_custom_led_zones(scene);
-        let mut changed = false;
-        for zone in &mut scene.zones {
-            changed |= align_led_zone(zone, layout, custom);
-        }
-        if changed {
-            bump_zones_revision(scene);
-            self.refresh_resolved_zones();
-        }
-        changed
-    }
-
-    /// Build the active render zones that would result from synchronizing the
-    /// primary layout, without changing scene state.
-    #[must_use]
-    pub fn resolved_zones_for_primary_layout(&self, layout: &SpatialLayout) -> (Arc<[Zone]>, u64) {
-        let Some(scene) = self.active_scene() else {
-            return (
-                Arc::clone(&self.resolved_zones),
-                self.resolved_zones_revision,
-            );
-        };
-        let custom = scene_has_custom_led_zones(scene);
-
-        let mut changed = false;
-        let zones = self
-            .resolved_zones
-            .iter()
-            .cloned()
-            .map(|mut zone| {
-                changed |= align_led_zone(&mut zone, layout, custom);
-                zone
-            })
-            .collect::<Vec<_>>();
-        if changed {
-            (zones.into(), self.resolved_zones_revision.saturating_add(1))
-        } else {
-            (
-                Arc::clone(&self.resolved_zones),
-                self.resolved_zones_revision,
-            )
-        }
-    }
-
-    fn active_scene_mut(&mut self) -> Option<&mut Scene> {
-        let scene_id = *self.active_scene_id()?;
-        self.scenes.get_mut(&scene_id)
-    }
-
+    /// Edit a zone's stack in the named scene, or in the scene that owns the
+    /// zone when the named scene is the active one.
     fn mutate_zone_layers<F>(
         &mut self,
         scene_id: SceneId,
@@ -1583,15 +957,11 @@ impl SceneManager {
     where
         F: FnOnce(&mut Zone) -> Result<(), LayerMutationError>,
     {
-        let active_scene_id = self.active_scene_id().copied();
-        let scene = self
-            .scenes
-            .get_mut(&scene_id)
-            .ok_or(LayerMutationError::SceneMissing)?;
-        let zone = scene
-            .zones
-            .iter_mut()
-            .find(|zone| zone.id == zone_id)
+        if !self.scenes.contains_key(&scene_id) {
+            return Err(LayerMutationError::SceneMissing);
+        }
+        let zone = self
+            .look_mut(scene_id, zone_id)
             .ok_or(LayerMutationError::ZoneMissing)?;
         if let Some(expected) = expected_version
             && expected != zone.layers_version
@@ -1606,42 +976,12 @@ impl SceneManager {
         zone.layers_version = zone.layers_version.saturating_add(1);
         let new_version = zone.layers_version;
 
-        if active_scene_id == Some(scene_id) {
-            self.refresh_resolved_zones();
-        }
+        self.refresh();
         let current = self
-            .scenes
-            .get(&scene_id)
-            .and_then(|scene| scene.zones.iter().find(|zone| zone.id == zone_id))
+            .addressed_scene(&scene_id)
+            .and_then(|scene| zone_in(scene, zone_id))
             .ok_or(LayerMutationError::ZoneMissing)?;
         Ok((current, new_version))
-    }
-
-    /// Rebuild the zone list the render thread consumes: the active
-    /// scene lowered (see [`screens`]), then each kept face whose screen
-    /// the scene leaves alone.
-    fn refresh_resolved_zones(&mut self) {
-        let mut next_zones: Vec<Zone> = self
-            .active_scene()
-            .map(|scene| screens::lower_zones(scene, &self.screen_surfaces))
-            .unwrap_or_default();
-        for default_zone in &self.default_display_zones {
-            let Some(target) = default_zone.display_target.as_ref() else {
-                continue;
-            };
-            let covered = self.active_scene().is_some_and(|scene| {
-                let stack = screens::screen_stack(scene, &self.screen_surfaces, target.device_id);
-                stack.assigned() || stack.rendering()
-            });
-            if !covered {
-                next_zones.push(default_zone.clone());
-            }
-        }
-        let next_zones = Arc::<[Zone]>::from(next_zones);
-        if self.resolved_zones.as_ref() != next_zones.as_ref() {
-            self.resolved_zones_revision = self.resolved_zones_revision.saturating_add(1);
-        }
-        self.resolved_zones = next_zones;
     }
 
     // ── Screens ─────────────────────────────────────────────────────
@@ -1652,7 +992,7 @@ impl SceneManager {
             return false;
         }
         self.screen_surfaces = surfaces;
-        self.refresh_resolved_zones();
+        self.refresh();
         true
     }
 
@@ -1662,7 +1002,7 @@ impl SceneManager {
         &self.screen_surfaces
     }
 
-    /// Where a screen's stack lives in the active scene.
+    /// Where a screen's stack lives in the live scene.
     #[must_use]
     pub fn active_screen_stack(&self, device_id: DeviceId) -> Option<screens::ScreenStack<'_>> {
         self.active_scene()
@@ -1676,27 +1016,28 @@ impl SceneManager {
         scene_id: &SceneId,
         device_id: DeviceId,
     ) -> Option<screens::ScreenView> {
-        let scene = self.scenes.get(scene_id)?;
+        let scene = self.addressed_scene(scene_id)?;
         screens::screen_view(scene, &self.screen_surfaces, device_id)
     }
 
     /// The views a scene lists. See [`screens::screen_views`].
     #[must_use]
     pub fn screen_views(&self, scene_id: &SceneId) -> Vec<screens::ScreenView> {
-        self.scenes.get(scene_id).map_or_else(Vec::new, |scene| {
-            screens::screen_views(scene, &self.screen_surfaces)
-        })
+        self.addressed_scene(scene_id)
+            .map_or_else(Vec::new, |scene| {
+                screens::screen_views(scene, &self.screen_surfaces)
+            })
     }
 
     /// The screen a zone id is the view of, when it is one.
     #[must_use]
     pub fn screen_of_view(&self, scene_id: &SceneId, zone_id: ZoneId) -> Option<DeviceId> {
-        let scene = self.scenes.get(scene_id)?;
+        let scene = self.addressed_scene(scene_id)?;
         screens::known_screens(&self.screen_surfaces)
             .into_iter()
             .map(|surface| surface.device_id)
             .filter(|device_id| scene.display_zone_for(*device_id).is_none())
-            .find(|device_id| screens::screen_zone_id(*scene_id, *device_id) == zone_id)
+            .find(|device_id| screens::screen_zone_id(*device_id) == zone_id)
     }
 
     /// Rewrite a scene's stored display zones into screen layers where the
@@ -1705,93 +1046,34 @@ impl SceneManager {
         &mut self,
         scene_id: &SceneId,
     ) -> screens::ScreenConversion {
-        let active_scene_id = self.active_scene_id().copied();
         let Some(scene) = self.scenes.get_mut(scene_id) else {
             return screens::ScreenConversion::default();
         };
         let report = screens::convert_legacy_display_zones(scene, &self.screen_surfaces);
-        if report.changed() && active_scene_id == Some(*scene_id) {
-            self.refresh_resolved_zones();
+        if report.changed() {
+            self.refresh();
         }
         report
     }
 
-    /// Plan the scoped layers that follow a set of output moves, to apply
-    /// once the outputs have moved. Every membership edit plans here, so
-    /// each one treats a shared face the same way: a screen that moves
-    /// away from screens it shares a layer with is given its own copy
-    /// first, and the plan carries the copy with it.
-    pub fn plan_output_moves(&mut self, scene_id: SceneId, moves: &[OutputMove]) -> Vec<LayerMove> {
-        self.split_shared_screen_layers(scene_id, moves);
-        self.scenes
-            .get(&scene_id)
-            .map(|scene| plan_layer_carry(scene, moves))
-            .unwrap_or_default()
-    }
-
-    /// Give each screen a move is about to take out of a zone its own copy
-    /// of the screen layers it shares with screens that stay behind, so
-    /// the carry that follows moves the copy with it. Without this the
-    /// shared layer is narrowed and the moved screen arrives faceless.
-    /// Layers whose screens all move to one zone are left whole: they
-    /// carry as they are.
-    fn split_shared_screen_layers(&mut self, scene_id: SceneId, moves: &[OutputMove]) {
-        let Some(scene) = self.scenes.get(&scene_id) else {
-            return;
-        };
-        let mut splits: Vec<(ZoneId, SceneLayerId, String)> = Vec::new();
-        for zone in &scene.zones {
-            let destination = |output_id: &str| {
-                moves
-                    .iter()
-                    .find(|moved| moved.from == zone.id && moved.output_id == output_id)
-                    .map_or(zone.id, |moved| moved.to)
-            };
-            for layer in zone
-                .layers
-                .iter()
-                .filter(|layer| screens::is_screen_layer(zone, layer))
-            {
-                let Some(scope) = &layer.scope else { continue };
-                let live = zone
-                    .scoped_outputs(scope)
-                    .map(|output| output.id.clone())
-                    .collect::<Vec<_>>();
-                let mut destinations = live.iter().map(|id| destination(id));
-                let first = destinations.next();
-                if destinations.all(|to| Some(to) == first) {
-                    continue;
-                }
-                splits.extend(
-                    live.iter()
-                        .filter(|id| destination(id) != zone.id)
-                        .map(|id| (zone.id, layer.id, id.clone())),
-                );
-            }
-        }
-        for (zone_id, layer_id, output_id) in splits {
-            let _ = self.edit_zone_layers(scene_id, zone_id, |zone| {
-                screens::split_for_screen(zone, layer_id, &output_id)
-                    .map(|_| ())
-                    .ok_or(LayerMutationError::LayerMissing { layer_id })
-            });
-        }
-    }
-
-    /// The outputs each scene's zones hold, to settle a write against.
-    /// See [`screens::screen_placements`].
+    /// The outputs the rig's zones hold, to settle a write against. Empty
+    /// when no zone places a screen.
     #[must_use]
-    pub fn screen_placements(&self) -> HashMap<SceneId, screens::ScenePlacements> {
-        self.scenes
-            .iter()
-            .map(|(scene_id, scene)| (*scene_id, screens::screen_placements(scene)))
-            .filter(|(_, held)| !held.screens.is_empty())
-            .collect()
+    pub fn screen_placements(&self) -> screens::ScreenPlacements {
+        let held = screens::screen_placements(&self.zones);
+        if held.screens.is_empty() {
+            return screens::ScreenPlacements::default();
+        }
+        held
     }
 
-    /// Put every known screen's stack of the active scene where its
-    /// placement says it belongs, given the outputs each scene held before
-    /// the write being settled. See [`screens::settle_screens`].
+    /// Put every known screen's stack where its placement says it belongs,
+    /// given the outputs the rig held before the write being settled. See
+    /// [`screens::settle_screens`].
+    ///
+    /// The active scenes are settled on every write. A write that moved a
+    /// screen is settled in every scene, since it moved in all of them. The
+    /// report lists what changed in the scenes that show somewhere.
     ///
     /// A screen whose output left while its device was unknown is kept
     /// here and offered again on every later settle, so a face dropped by
@@ -1799,30 +1081,45 @@ impl SceneManager {
     /// as the device is.
     pub fn settle_screens(
         &mut self,
-        held_before: &HashMap<SceneId, screens::ScenePlacements>,
+        held_before: &screens::ScreenPlacements,
     ) -> screens::ScreenSettle {
-        let Some(scene_id) = self.active_scene_id().copied() else {
-            return screens::ScreenSettle::default();
-        };
-        let Some(scene) = self.scenes.get_mut(&scene_id) else {
-            return screens::ScreenSettle::default();
-        };
-        let none = screens::ScenePlacements::default();
-        let held = held_before.get(&scene_id).unwrap_or(&none);
-        let waiting = self.waiting_screens.remove(&scene_id).unwrap_or_default();
-        let report = screens::settle_screens(scene, &self.screen_surfaces, held, &waiting);
-        if !report.waiting.is_empty() {
-            self.waiting_screens
-                .insert(scene_id, report.waiting.clone());
+        let moved = screens::screen_placements(&self.zones).screens != held_before.screens;
+        let showing = self
+            .zones
+            .iter()
+            .filter_map(|zone| self.zone_owner(zone.id))
+            .chain(self.active_scene_id().copied())
+            .collect::<HashSet<_>>();
+        let mut settled = screens::ScreenSettle::default();
+        for id in self.scene_ids() {
+            let waiting = self.waiting_screens.remove(&id).unwrap_or_default();
+            if !moved && waiting.is_empty() && self.priority_stack.get(&id).is_none() {
+                continue;
+            }
+            let Some(scene) = self.scenes.get_mut(&id) else {
+                continue;
+            };
+            let report = screens::settle_screens(
+                scene,
+                &self.zones,
+                &self.screen_surfaces,
+                held_before,
+                &waiting,
+            );
+            if !report.waiting.is_empty() {
+                self.waiting_screens.insert(id, report.waiting.clone());
+            }
+            settled.absorb(report, showing.contains(&id));
         }
-        if report.changed() {
-            self.refresh_resolved_zones();
+        if settled.changed() {
+            self.refresh();
         }
-        report
+        settled
     }
 
     /// Make sure a scene stores a display zone for a known screen, and
-    /// return its id.
+    /// return its id. For the active scene's id that is the scene
+    /// [`Self::screen_owner`] names.
     ///
     /// This is the stack of a screen that no zone places: with no output
     /// to scope a layer to, its layers are stored as a display zone, the
@@ -1846,25 +1143,28 @@ impl SceneManager {
             .find(|surface| surface.device_id == device_id)
             .cloned()
             .ok_or(ZoneMutationError::OutputMissing)?;
-        let active_scene_id = self.active_scene_id().copied();
+        let holder = self.screen_scene(*scene_id, device_id);
+        self.ensure_unlocked(holder)?;
         let scene = self
             .scenes
-            .get_mut(scene_id)
+            .get_mut(&holder)
             .ok_or(ZoneMutationError::SceneMissing)?;
-        if scene.blocks_runtime_mutation() {
-            return Err(ZoneMutationError::SnapshotLocked);
-        }
         if let Some(zone) = scene.display_zone_for(device_id) {
             return Ok(zone.id);
         }
-        let zone = screens::stored_display_zone(*scene_id, &surface);
+        let zone = screens::stored_display_zone(&surface);
         let zone_id = zone.id;
         scene.zones.push(zone);
         bump_zones_revision(scene);
-        if active_scene_id == Some(*scene_id) {
-            self.refresh_resolved_zones();
-        }
+        self.refresh();
         Ok(zone_id)
+    }
+
+    /// The stored scene that a write naming `scene_id` and a screen lands in.
+    fn screen_scene(&self, scene_id: SceneId, device_id: DeviceId) -> SceneId {
+        self.screen_owner(device_id)
+            .filter(|_| self.active_scene_id() == Some(&scene_id))
+            .unwrap_or(scene_id)
     }
 
     /// Make one face the whole stack of a scene's stored display zone,
@@ -1883,15 +1183,8 @@ impl SceneManager {
         target: DisplayFaceTarget,
     ) -> Result<&Zone, ZoneMutationError> {
         let zone_id = self.ensure_display_zone(scene_id, device_id)?;
-        let active_scene_id = self.active_scene_id().copied();
-        let scene = self
-            .scenes
-            .get_mut(scene_id)
-            .ok_or(ZoneMutationError::SceneMissing)?;
-        let zone = scene
-            .zones
-            .iter_mut()
-            .find(|zone| zone.id == zone_id)
+        let zone = self
+            .look_mut(*scene_id, zone_id)
             .ok_or(ZoneMutationError::ZoneMissing)?;
         let control_bindings = carried_control_bindings(zone, effect.id);
         replace_effect_layer_stack(zone, effect.id, controls, control_bindings, None);
@@ -1899,35 +1192,22 @@ impl SceneManager {
         zone.enabled = true;
         zone.controls_version = zone.controls_version.saturating_add(1);
         zone.layers_version = zone.layers_version.saturating_add(1);
-        if active_scene_id == Some(*scene_id) {
-            self.refresh_resolved_zones();
-        }
-        self.scenes
-            .get(scene_id)
-            .and_then(|scene| scene.zones.iter().find(|zone| zone.id == zone_id))
+        self.refresh();
+        self.addressed_scene(scene_id)
+            .and_then(|scene| zone_in(scene, zone_id))
             .ok_or(ZoneMutationError::ZoneMissing)
     }
 
-    /// Remove a scene's stored display zone for one device.
+    /// Remove a scene's stored display zone for one device. For the active
+    /// scene's id that is the zone the screen shows.
     pub fn remove_legacy_display_zone(
         &mut self,
         scene_id: &SceneId,
         device_id: DeviceId,
     ) -> Option<Zone> {
-        let active_scene_id = self.active_scene_id().copied();
-        let scene = self.scenes.get_mut(scene_id)?;
-        let index = scene.zones.iter().position(|zone| {
-            zone.role == ZoneRole::Display
-                && zone
-                    .display_target
-                    .as_ref()
-                    .is_some_and(|target| target.device_id == device_id)
-        })?;
-        let removed = scene.zones.remove(index);
-        bump_zones_revision(scene);
-        if active_scene_id == Some(*scene_id) {
-            self.refresh_resolved_zones();
-        }
+        let holder = self.screen_scene(*scene_id, device_id);
+        let removed = self.take_display_zone(holder, device_id)?;
+        self.refresh();
         Some(removed)
     }
 
@@ -1988,7 +1268,7 @@ impl SceneManager {
         } else {
             self.default_display_zones.push(zone);
         }
-        self.refresh_resolved_zones();
+        self.refresh();
     }
 
     /// Remove the runtime default face zone for a display, if present.
@@ -2001,7 +1281,7 @@ impl SceneManager {
         });
         let removed = self.default_display_zones.len() != before;
         if removed {
-            self.refresh_resolved_zones();
+            self.refresh();
         }
         removed
     }
@@ -2045,55 +1325,8 @@ pub fn default_primary_zone(layout: SpatialLayout) -> Zone {
     }
 }
 
-/// Whether the scene's primary zone covers the full scope and so follows
-/// the active spatial layout.
-///
-/// Until a custom LED zone exists, effect applies and layout publications
-/// rewrite the primary zone's layout from the active layout, so a placement
-/// that should last belongs in that layout. Once a custom LED zone claims
-/// outputs, the primary zone's layout is scene-local.
-#[must_use]
-pub fn primary_zone_follows_active_layout(scene: &Scene) -> bool {
-    !scene_has_custom_led_zones(scene)
-}
-
 fn bump_zones_revision(scene: &mut Scene) {
     scene.zones_revision = scene.zones_revision.saturating_add(1);
-}
-
-/// The form two zone names are compared in.
-fn zone_name_key(name: &str) -> String {
-    name.trim().to_lowercase()
-}
-
-/// Refuse `name` for an LED zone when another LED zone of `scene`, other
-/// than `except`, already has it. Display zones are named after their
-/// device, so several can share a name and none of them takes one from an
-/// LED zone.
-///
-/// This guards [`SceneManager::create_zone`] and the rename in
-/// [`SceneManager::update_zone_meta`] only. It is not a store invariant:
-/// whole-scene replace and import ([`SceneManager::update`],
-/// [`SceneManager::create`]) and the primary zone upsert, which names its
-/// zone [`DEFAULT_ZONE_NAME`], store names as given, so stored and
-/// imported scenes that already hold duplicates keep loading.
-fn ensure_led_zone_name_free(
-    scene: &Scene,
-    name: &str,
-    except: Option<ZoneId>,
-) -> Result<(), ZoneMutationError> {
-    let key = zone_name_key(name);
-    match scene.zones.iter().find(|zone| {
-        zone.role != ZoneRole::Display
-            && Some(zone.id) != except
-            && zone_name_key(&zone.name) == key
-    }) {
-        Some(holder) => Err(ZoneMutationError::DuplicateName {
-            name: name.trim().to_owned(),
-            holder: holder.id,
-        }),
-        None => Ok(()),
-    }
 }
 
 fn remap_zone_effect_ids(zone: &mut Zone, migrations: &HashMap<EffectId, EffectId>) -> usize {
@@ -2115,18 +1348,26 @@ fn remap_zone_effect_ids(zone: &mut Zone, migrations: &HashMap<EffectId, EffectI
         .sum()
 }
 
-fn remap_zone_device_bindings(
-    zone: &mut Zone,
+fn remap_layout_device_ids(
+    layout: &mut SpatialLayout,
     layout_device_ids: &HashMap<String, String>,
-    physical_device_ids: &HashMap<DeviceId, DeviceId>,
 ) -> usize {
     let mut migrated = 0;
-    for output in &mut zone.layout.zones {
+    for output in &mut layout.zones {
         if let Some(canonical) = layout_device_ids.get(&output.device_id) {
             output.device_id.clone_from(canonical);
             migrated += 1;
         }
     }
+    migrated
+}
+
+fn remap_zone_device_bindings(
+    zone: &mut Zone,
+    layout_device_ids: &HashMap<String, String>,
+    physical_device_ids: &HashMap<DeviceId, DeviceId>,
+) -> usize {
+    let mut migrated = remap_layout_device_ids(&mut zone.layout, layout_device_ids);
     if let Some(target) = zone.display_target.as_mut()
         && let Some(canonical) = physical_device_ids.get(&target.device_id)
     {
@@ -2134,77 +1375,6 @@ fn remap_zone_device_bindings(
         migrated += 1;
     }
     migrated
-}
-
-/// Replace a zone's layout whole, carrying its layer scopes across to the
-/// outputs the new layout holds for the same device segments.
-fn replace_zone_layout(zone: &mut Zone, layout: SpatialLayout) {
-    if screens::follow_outputs(zone, &layout.zones) {
-        zone.layers_version = zone.layers_version.saturating_add(1);
-    }
-    zone.layout = layout;
-}
-
-/// Align one zone with the active layout: a primary zone in a scene without
-/// custom LED zones takes the layout whole; any other LED zone keeps its
-/// placements and takes the layout's canvas. Display zones are untouched.
-fn align_led_zone(zone: &mut Zone, layout: &SpatialLayout, custom_scene: bool) -> bool {
-    if zone.display_target.is_some() {
-        return false;
-    }
-    if !custom_scene {
-        if zone.role == ZoneRole::Primary && zone.layout != *layout {
-            replace_zone_layout(zone, layout.clone());
-            return true;
-        }
-        return false;
-    }
-    if zone.layout.canvas_width == layout.canvas_width
-        && zone.layout.canvas_height == layout.canvas_height
-    {
-        return false;
-    }
-    zone.layout.canvas_width = layout.canvas_width;
-    zone.layout.canvas_height = layout.canvas_height;
-    true
-}
-
-fn scene_has_custom_led_zones(scene: &Scene) -> bool {
-    scene
-        .zones
-        .iter()
-        .any(|zone| zone.role == ZoneRole::Custom && zone.display_target.is_none())
-}
-
-fn unclaimed_primary_layout(scene: &Scene, mut full_scope_layout: SpatialLayout) -> SpatialLayout {
-    let claimed = scene
-        .zones
-        .iter()
-        .filter(|zone| zone.role == ZoneRole::Custom && zone.display_target.is_none())
-        .flat_map(|zone| zone.layout.zones.iter().map(|zone| zone.id.as_str()))
-        .collect::<HashSet<_>>();
-    full_scope_layout
-        .zones
-        .retain(|zone| !claimed.contains(zone.id.as_str()));
-    full_scope_layout
-}
-
-fn empty_scene_zone_layout(
-    zone_id: ZoneId,
-    canvas_width: u32,
-    canvas_height: u32,
-) -> SpatialLayout {
-    SpatialLayout {
-        id: format!("zone-{zone_id}"),
-        name: "Zone Layout".to_owned(),
-        description: None,
-        canvas_width,
-        canvas_height,
-        zones: Vec::new(),
-        default_sampling_mode: hypercolor_types::spatial::SamplingMode::Bilinear,
-        default_edge_behavior: hypercolor_types::spatial::EdgeBehavior::Clamp,
-        version: 1,
-    }
 }
 
 fn empty_default_spatial_layout() -> SpatialLayout {
@@ -2219,38 +1389,6 @@ fn empty_default_spatial_layout() -> SpatialLayout {
         default_edge_behavior: hypercolor_types::spatial::EdgeBehavior::Clamp,
         version: 1,
     }
-}
-
-/// How [`SceneManager::assign_output_to_zone`] places an output that lands in a
-/// zone it did not previously belong to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OutputPlacement {
-    /// Drop the output into the target zone's next grid slot, discarding
-    /// whatever geometry it arrived with.
-    AutoGrid,
-
-    /// Keep the caller's position, size, rotation, and scale. Only
-    /// `display_order` is reassigned, so the output stacks predictably
-    /// against whatever the zone already holds.
-    Preserve,
-}
-
-/// Place a freshly assigned output at a modest default size, cascaded by
-/// its slot in the target zone so successive adds neither stack on one
-/// spot nor blanket the whole canvas. `size` is a normalized extent and
-/// `position` is the box center, so a 0.2 x 0.15 box centered inside the
-/// canvas stays small and movable; the user repositions from there.
-fn reset_device_zone_placement(zone: &mut Output, slot: usize) {
-    const COLS: usize = 5;
-    let col = (slot % COLS) as f32;
-    let row = (slot / COLS) as f32;
-    let x = (0.2 + col * 0.15).min(0.9);
-    let y = (0.2 + row * 0.2).clamp(0.1, 0.9);
-    zone.position = NormalizedPosition::new(x, y);
-    zone.size = NormalizedPosition::new(0.2, 0.15);
-    zone.rotation = 0.0;
-    zone.scale = 1.0;
-    zone.display_order = i32::try_from(slot).unwrap_or(0);
 }
 
 /// Replace a zone's whole-zone layers with a freshly identified effect

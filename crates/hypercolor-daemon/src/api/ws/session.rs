@@ -2130,13 +2130,8 @@ pub(super) fn validated_zone_layout_preview(
 ) -> Result<SpatialLayout, WsProtocolError> {
     validate_layout_sampling_radii(&layout).map_err(WsProtocolError::invalid_request)?;
 
-    if scene.blocks_runtime_mutation() {
-        return Err(WsProtocolError::invalid_request(format!(
-            "Scene '{}' is snapshot locked",
-            scene.name
-        )));
-    }
-
+    // Where a lighting zone's outputs sit is the rig's, so no scene's lock
+    // stands in the way of trying a layout.
     let Some(zone) = scene.zones.iter().find(|zone| zone.id == zone_id) else {
         return Err(WsProtocolError::invalid_request(format!(
             "Zone not found: {zone_id}"
@@ -2419,6 +2414,7 @@ mod zone_layout_preview_race_tests {
             activate_scene(
                 &activation_state.domains.scene_library,
                 ActivateScene {
+                    zones: None,
                     scene_id: next_scene_id,
                     transition_ms: None,
                 },

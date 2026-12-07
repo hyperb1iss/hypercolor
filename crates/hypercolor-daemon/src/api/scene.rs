@@ -82,7 +82,9 @@ pub async fn patch_scene(
 
 /// `POST /api/v1/scene/deactivate` — return to the default scene.
 pub async fn deactivate_scene(State(state): State<Arc<AppState>>) -> Response {
-    if let Err(error) = crate::domain::scene::deactivate_scene(&state.domains.scene_library).await {
+    if let Err(error) =
+        crate::domain::scene::deactivate_scene(&state.domains.scene_library, None).await
+    {
         return error.into_response();
     }
     get_scene(State(state)).await

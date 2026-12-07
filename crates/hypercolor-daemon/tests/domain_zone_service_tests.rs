@@ -3,6 +3,9 @@
 //! These pin the canonical zone identity and metadata services that remain
 //! after the stored-scene fine-grained API is retired.
 
+#[path = "support/rig.rs"]
+mod rig;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -78,6 +81,7 @@ async fn seeded_scene(state: &AppState) -> SceneId {
         .push(hypercolor_core::scene::default_primary_zone(layout));
     let scene_id = scene.id;
     let mut mutation = state.scene_manager.begin_mutation().await;
+    rig::install_rig(&mut mutation, &scene.zones);
     mutation
         .create_scene(scene)
         .expect("scene should be created");

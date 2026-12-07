@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use hypercolor_core::scene::screens::screen_zone_id;
 use hypercolor_core::scene::{SceneManager, make_scene};
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::device::DeviceId;
@@ -150,7 +151,7 @@ fn store_display_zone(
 ) -> Option<Zone> {
     let mut scene = manager.active_scene().cloned()?;
     let zone = Zone {
-        id: ZoneId::new(),
+        id: screen_zone_id(device_id),
         name: format!("{device_name} Face"),
         description: None,
         layers: vec![SceneLayer::from_effect(
@@ -374,7 +375,7 @@ fn inserting_layer_preserves_authored_display_face_before_media() {
     let effect = sample_effect("Clock");
     let mut scene = make_scene("Desk");
     let scene_id = scene.id;
-    let zone_id = ZoneId::new();
+    let zone_id = screen_zone_id(device_id);
     scene.zones = vec![Zone {
         id: zone_id,
         name: "Pump LCD".to_owned(),
