@@ -245,6 +245,7 @@ pub(super) async fn handle_set_effect_with_state(
             fence: None,
             transition: RequestedTransition::cut(),
             wake_output: true,
+            unattended: false,
         },
         MutationContext::mcp(),
     )
@@ -460,6 +461,7 @@ pub(super) async fn handle_set_color_with_state(
             fence: None,
             transition: RequestedTransition::cut(),
             wake_output: true,
+            unattended: false,
         },
         MutationContext::mcp(),
     )

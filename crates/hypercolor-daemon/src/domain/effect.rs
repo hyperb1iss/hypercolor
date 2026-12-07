@@ -926,6 +926,9 @@ pub struct ApplyEffect {
     /// Whether the post-commit output wake belongs to this gesture.
     /// Playlist advancement preserves the existing power state.
     pub wake_output: bool,
+    /// Whether nobody asked for this apply, as when a playlist moves on. It
+    /// leaves a zone a locked scene owns to that scene.
+    pub unattended: bool,
 }
 
 /// The outcome of loading an effect.
@@ -972,7 +975,8 @@ pub struct EffectErrorFallbackApplied {
 ///
 /// [`DomainError::Validation`] for a display face, an unimplemented
 /// transition, or a zone that refuses the effect, and
-/// [`DomainError::Conflict`] when a concurrent scene mutation lands first.
+/// [`DomainError::Conflict`] when a concurrent scene mutation lands first or
+/// an unattended apply meets a locked scene.
 pub async fn apply_effect(
     ctx: &EffectContext,
     command: ApplyEffect,
@@ -1015,6 +1019,9 @@ pub async fn apply_effect(
     // Setting a zone's effect replaces what it shows, which always works: a
     // locked scene that owns the zone lets go of it, unchanged.
     if let Some(zone_id) = command.target_zone.or(primary_zone_id) {
+        if command.unattended {
+            mutation.editable_zone(zone_id, "putting an effect in its zone")?;
+        }
         mutation.open_zone(zone_id);
     }
     let scene_id = mutation.live_scene_id()?;

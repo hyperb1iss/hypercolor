@@ -418,6 +418,7 @@ async fn apply_command(state: &AppState, effect: &EffectMetadata) -> ApplyEffect
         fence: None,
         transition: RequestedTransition::cut(),
         wake_output: true,
+        unattended: false,
     }
 }
 

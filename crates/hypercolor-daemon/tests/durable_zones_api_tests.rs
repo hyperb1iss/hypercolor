@@ -852,3 +852,60 @@ async fn a_zone_is_addressed_by_name_in_a_path() {
     assert_eq!(status, StatusCode::NOT_FOUND, "a part of a name: {missing}");
     assert_eq!(missing["error"]["code"], "zone_not_found");
 }
+
+/// A playlist moves on by itself, so it waits for a zone a locked scene was
+/// given after the playlist started.
+#[tokio::test]
+async fn a_running_playlist_leaves_a_locked_scene_alone() {
+    let home = Home::new().await;
+    for effect in ["Aurora", "Ember", "Tide"] {
+        home.effect(effect).await;
+    }
+    let primary = home.primary().await;
+    home.apply("Tide", &primary).await;
+    home.post("/api/v1/scenes/snapshot", json!({ "name": "Movie Night" }))
+        .await;
+    let item = |effect: &str| json!({ "target": { "type": "effect", "effect": effect }, "duration_ms": 20 });
+    let playlist = home
+        .post(
+            "/api/v1/library/playlists",
+            json!({
+                "name": "Cycle",
+                "loop_enabled": true,
+                "items": [item("Aurora"), item("Ember")]
+            }),
+        )
+        .await;
+    let playlist = format!("/api/v1/library/playlists/{}", text(&playlist["id"]));
+    home.post(&format!("{playlist}/activate"), Value::Null)
+        .await;
+
+    home.post("/api/v1/scenes/Movie%20Night/activate", json!({}))
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(
+        home.shown().await,
+        [row("Main", "Movie Night", Some("Tide"))],
+        "ten turns of the playlist later"
+    );
+
+    home.post("/api/v1/scene/deactivate", Value::Null).await;
+    let mut played = std::collections::BTreeSet::new();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while played.len() < 2 {
+            played.extend(home.shown().await.into_iter().filter_map(|row| row.2));
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the playlist goes on where it was");
+    home.post("/api/v1/scenes/Movie%20Night/activate", json!({}))
+        .await;
+    home.post(&format!("{playlist}/activate"), Value::Null)
+        .await;
+    assert_eq!(
+        home.shown().await[0].1,
+        "Default",
+        "starting it is a request, and takes the zone"
+    );
+}

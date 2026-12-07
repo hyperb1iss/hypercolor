@@ -293,6 +293,7 @@ pub async fn apply_effect(
             fence,
             transition,
             wake_output: true,
+            unattended: false,
         },
         MutationContext::api(),
     )
