@@ -622,6 +622,111 @@ fn a_damaged_session_costs_a_restore_and_is_kept() {
     assert_eq!(home.copy(SESSION_COPY), "{ not a session");
 }
 
+// ── Files of two releases ───────────────────────────────────────────────
+
+/// Every scene that can be on screen when the upgrade happens, and what the
+/// upgrade makes of the files.
+fn upgrades() -> Vec<(Home, Vec<(String, String)>)> {
+    let scenes = captured(SCENES);
+    scenes
+        .iter()
+        .map(|scene| Some(scene.id))
+        .chain([None, Some(SceneId::DEFAULT), Some(SceneId::new())])
+        .map(|active| {
+            let home = Home::showing(active);
+            let done = Home::showing(active);
+            done.open();
+            (home, done.files())
+        })
+        .collect()
+}
+
+fn content<'a>(files: &'a [(String, String)], name: &str) -> &'a str {
+    files
+        .iter()
+        .find(|(candidate, _)| candidate == name)
+        .map(|(_, content)| content.as_str())
+        .expect("the file exists")
+}
+
+/// The files as JSON, since equal documents can order a map differently.
+fn documents(files: &[(String, String)]) -> Vec<(&str, Value)> {
+    files
+        .iter()
+        .map(|(name, content)| (name.as_str(), parse(content)))
+        .collect()
+}
+
+#[test]
+fn a_crash_before_the_first_write_changes_nothing_about_the_upgrade() {
+    for (home, done) in upgrades() {
+        home.open_as(Access::ReadOnly)
+            .expect("the copies are made and nothing is written");
+
+        home.open();
+
+        assert_eq!(documents(&home.files()), documents(&done));
+    }
+}
+
+#[test]
+fn a_crash_after_the_store_is_written_changes_nothing_about_the_upgrade() {
+    for (home, done) in upgrades() {
+        home.write("data/scenes.json", content(&done, "data/scenes.json"));
+        home.write(SCENES_COPY, content(&done, SCENES_COPY));
+        home.write(SESSION_COPY, content(&done, SESSION_COPY));
+
+        home.open();
+
+        assert_eq!(documents(&home.files()), documents(&done));
+    }
+}
+
+#[test]
+fn a_crash_after_both_are_written_leaves_the_upgrade_done() {
+    for (home, done) in upgrades() {
+        for (name, content) in &done {
+            home.write(name, content);
+        }
+
+        home.open();
+
+        assert_eq!(home.files(), done);
+    }
+}
+
+#[test]
+fn an_old_store_put_back_under_a_new_session_keeps_what_the_session_shows() {
+    for (home, done) in upgrades() {
+        let session = content(&done, "state/runtime-state.json");
+        home.write("state/runtime-state.json", session);
+
+        let rig = home.open();
+
+        let expected: RuntimeSessionSnapshot = {
+            let mut session = parse(session);
+            session
+                .as_object_mut()
+                .expect("an object")
+                .remove("schema_version");
+            serde_json::from_value(session).expect("a session")
+        };
+        let (zones, gone) = expected.default_zones(rig.manager.zone_records());
+        assert_eq!(zones.len(), expected.default_looks.len() + 1);
+        assert!(gone.is_empty(), "every look finds its zone again");
+        assert_eq!(rig.session.as_ref(), Some(&expected));
+        assert_eq!(
+            parse(&read(&home.session())),
+            parse(session),
+            "the session is this release's already"
+        );
+        assert_eq!(
+            parse(&read(&home.scenes())),
+            parse(content(&done, "data/scenes.json"))
+        );
+    }
+}
+
 // ── Files that are not for this release, or not whole ───────────────────
 
 #[test]
