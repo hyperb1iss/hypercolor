@@ -53,7 +53,7 @@ Fit is the fix for a zone whose devices sit small in a corner while the effect p
 
 A zone's layout is part of your rig, so an edit is true in every scene. Which layout it changes depends on how many LED zones you have:
 
-- **With one LED zone**, the Main zone's canvas is the active named layout. Moving a device there updates that layout, which also seeds the placement of devices joining zones later. Adding a device or a screen to the zone updates the layout too, so it is still there after a restart. Removing a screen takes its box out of the layout the same way. Removing a light does not change the layout: the light stays in your rig and returns to the zone the next time the zone is rebuilt from the layout, which an effect change, applying a layout, and a restart all do.
+- **With one LED zone**, the Main zone's canvas is the active named layout. Moving a device there updates that layout, which also seeds the placement of devices joining zones later. Adding a device or a screen to the zone updates the layout too, so it is still there after a restart. Removing a screen takes its box out of the layout the same way. Removing a light does not change the layout: the light stays in your rig and returns to the zone the next time the zone is rebuilt from the layout, which applying a layout, activating a scene that has one, and a restart all do.
 - **With more than one LED zone**, every zone keeps its own canvas and the named layout is left alone. Moving a fan in the Keyboard zone changes the Keyboard zone, in every scene, and no other zone.
 
 When you delete the last zone besides Main, Main's canvas becomes the active named layout as it stands, so nothing on screen moves.

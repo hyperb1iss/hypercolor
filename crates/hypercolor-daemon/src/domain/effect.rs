@@ -1007,8 +1007,6 @@ pub async fn apply_effect(
         )));
     }
 
-    let layout = ctx.full_scope_layout();
-
     let mut mutation = ctx.scene.begin_mutation().await;
     crate::domain::scene_tree::check_scene_fence(&mutation, command.fence.as_ref())?;
 
@@ -1016,6 +1014,14 @@ pub async fn apply_effect(
     // upsert path; a named non-primary zone is effect-set in place and
     // keeps its own layout.
     let primary_zone_id = mutation.primary_zone_id();
+    // "Previous" is whatever showed in the *target* zone, so a change in
+    // zone 2 never claims the primary's effect was replaced. It is read
+    // before a locked scene lets go of the zone and shows another one.
+    let previous_effect = command
+        .target_zone
+        .or(primary_zone_id)
+        .and_then(|zone_id| mutation.zone_effect(zone_id))
+        .and_then(|effect_id| effect_refs.get(&effect_id).cloned());
     // Setting a zone's effect replaces what it shows, which always works: a
     // locked scene that owns the zone lets go of it, unchanged.
     if let Some(zone_id) = command.target_zone.or(primary_zone_id) {
@@ -1028,13 +1034,6 @@ pub async fn apply_effect(
     let named_target = command
         .target_zone
         .filter(|id| Some(*id) != primary_zone_id);
-
-    // "Previous" is whatever ran in the *target* zone, so a change in
-    // zone 2 never claims the primary's effect was replaced.
-    let previous_effect = named_target
-        .or(primary_zone_id)
-        .and_then(|zone_id| mutation.zone_effect(zone_id))
-        .and_then(|effect_id| effect_refs.get(&effect_id).cloned());
 
     let (zone, zone_change) = if let Some(zone_id) = named_target {
         let zone = mutation.apply_effect_to_zone(
@@ -1056,7 +1055,7 @@ pub async fn apply_effect(
             &metadata,
             controls,
             command.preset_id,
-            layout,
+            ctx.full_scope_layout(),
             meta.trigger,
             previous_effect.clone(),
         )?;

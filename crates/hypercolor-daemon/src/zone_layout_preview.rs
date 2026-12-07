@@ -73,6 +73,11 @@ impl ZoneLayoutPreviewStore {
             .await
     }
 
+    /// The zones that have a preview.
+    pub(crate) async fn zones(&self) -> Vec<ZoneId> {
+        self.layouts.read().await.keys().copied().collect()
+    }
+
     /// Keep the previews of the zones `keep` answers for, as a scene commit
     /// does for the zones whose layout it leaves alone.
     pub(crate) async fn retain_zones(&self, keep: impl Fn(ZoneId) -> bool) -> bool {

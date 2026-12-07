@@ -792,6 +792,17 @@ impl LayoutContext {
             .await
     }
 
+    /// The panels among `outputs` whose device has not been seen yet.
+    pub(crate) async fn absent_screen_surfaces(
+        &self,
+        runtime: &LayoutRuntime,
+        outputs: &[Output],
+    ) -> hypercolor_core::scene::screens::ScreenSurfaces {
+        self.convergence
+            .absent_screen_surfaces(runtime.discovery(), outputs)
+            .await
+    }
+
     /// Every registered screen, as the scene manager's surface table.
     pub(crate) async fn known_screen_surfaces(
         &self,

@@ -1720,6 +1720,7 @@ fn make_render_state(
     let event_bus = Arc::new(HypercolorBus::new());
     let mut scene_manager = SceneManager::with_default();
     if let Some(metadata) = active_effect.metadata.as_ref() {
+        scene_manager.sync_primary_zone_layout(spatial_engine.layout().as_ref());
         scene_manager
             .upsert_primary_zone(
                 metadata,
@@ -1819,6 +1820,7 @@ async fn install_render_effect(
     layout: SpatialLayout,
 ) {
     let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&layout);
     mutation
         .upsert_primary_zone(
             metadata,
@@ -6828,6 +6830,7 @@ async fn pipeline_async_write_failures_enter_reconnect_flow() {
         .metadata
         .clone()
         .expect("builtin effect should expose metadata");
+    scene_manager.sync_primary_zone_layout(&layout);
     scene_manager
         .upsert_primary_zone(
             &metadata,
@@ -7324,6 +7327,7 @@ impl TransientFailurePipeline {
             .clone()
             .expect("builtin effect should expose metadata");
         let mut scene_manager = SceneManager::with_default();
+        scene_manager.sync_primary_zone_layout(&layout);
         scene_manager
             .upsert_primary_zone(
                 &metadata,
@@ -8893,6 +8897,7 @@ async fn release_sleep_clears_published_frame_and_canvas_once() {
         .metadata
         .clone()
         .expect("builtin effect should expose metadata");
+    scene_manager.sync_primary_zone_layout(&layout);
     scene_manager
         .upsert_primary_zone(
             &metadata,

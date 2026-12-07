@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use hypercolor_core::scene::screens::ScreenSurfaces;
 use hypercolor_core::scene::{
     LayerMutationError, OutputMove, OutputPlacement, SceneManager, plan_layer_carry,
 };
@@ -124,6 +125,7 @@ struct Rig {
 
 fn rig() -> Rig {
     let mut manager = SceneManager::with_default();
+    manager.sync_primary_zone_layout(&layout(&[KEYS, LOGO, STRIP, SCREEN]));
     let main = manager
         .upsert_primary_zone(
             &effect("Bubbles"),
@@ -986,6 +988,7 @@ fn unassigning_a_scoped_output_keeps_the_scope_and_readding_revives_it() {
 #[test]
 fn a_followed_layout_that_drops_an_output_keeps_the_scope() {
     let mut manager = SceneManager::with_default();
+    manager.sync_primary_zone_layout(&layout(&[KEYS, STRIP]));
     let main = manager
         .upsert_primary_zone(
             &effect("Bubbles"),
@@ -1023,7 +1026,7 @@ fn deleting_a_zone_removes_its_scoped_layers_and_frees_its_outputs() {
     assert_eq!(rig.stack(rig.desk), vec![layer]);
 
     rig.manager
-        .delete_zone(&SCENE, rig.desk)
+        .delete_zone(&SCENE, rig.desk, &ScreenSurfaces::new())
         .expect("delete the custom zone");
 
     let scene = rig.scene();

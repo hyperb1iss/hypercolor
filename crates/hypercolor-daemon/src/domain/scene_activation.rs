@@ -185,6 +185,15 @@ pub async fn activate_selected_fields(
         if let Some(admitted) = &result.admitted_scene {
             expected = admitted.clone();
         }
+        // The context step put the rig on this layout ahead of it.
+        if result.publication.is_err()
+            && context.is_some()
+            && let Some(guard) = &layout_guard
+            && let Some(returned) =
+                super::scene::return_to_active_layout(ctx, guard, expected.scene.id).await
+        {
+            expected = returned;
+        }
         Some(result)
     } else {
         None

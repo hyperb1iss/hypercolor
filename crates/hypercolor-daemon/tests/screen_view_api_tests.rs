@@ -1992,6 +1992,148 @@ async fn deleting_a_zone_answers_with_the_views_it_committed() {
     assert_eq!(view["layers"][0]["source"]["effect_id"], face.to_string());
 }
 
+/// A panel that has not been seen since the daemon started is still the
+/// panel its output names, so deleting its zone keeps the face every scene
+/// has for it, and the face is there once the panel is.
+#[tokio::test]
+async fn deleting_a_zone_keeps_the_faces_of_a_panel_that_was_never_plugged_in() {
+    let rig = rig();
+    let live_face = rig.face("clock").await;
+    let saved_face = rig.face("gauge").await;
+    let screen = rig.screen("Pump", false).await;
+    let desk = rig
+        .ok(
+            Method::POST,
+            "/api/v1/scene/zones",
+            Some(json!({ "name": "Desk" })),
+        )
+        .await;
+    rig.edit_members(json!([{
+        "before": null,
+        "after": { "zone_id": desk["id"], "index": 0, "output": screen_output(&screen) },
+    }]))
+    .await;
+    rig.put_face(&screen, saved_face, "scene").await;
+    let saved = rig
+        .ok(
+            Method::POST,
+            "/api/v1/scenes/snapshot",
+            Some(json!({ "name": "Saved" })),
+        )
+        .await;
+    rig.put_face(&screen, live_face, "scene").await;
+
+    let registry = &rig.state.device_registry;
+    registry
+        .remove(&screen.device)
+        .await
+        .expect("the panel was registered");
+    rig.state.domains.display.sync_connected_surfaces().await;
+    rig.ok(
+        Method::DELETE,
+        &format!("/api/v1/scene/zones/{}", desk["id"].as_str().expect("id")),
+        None,
+    )
+    .await;
+
+    activate_simulated_displays(
+        &rig.state.driver_host().discovery_runtime(),
+        &rig.state.simulated_displays,
+    )
+    .await
+    .expect("the panel comes back");
+    rig.state.domains.display.sync_connected_surfaces().await;
+    assert_eq!(
+        rig.get_face(&screen).await["effect"]["id"],
+        live_face.to_string()
+    );
+    let saved_id = saved["id"].as_str().expect("scene id");
+    rig.ok(
+        Method::POST,
+        &format!("/api/v1/scenes/{saved_id}/activate"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        rig.get_face(&screen).await["effect"]["id"],
+        saved_face.to_string()
+    );
+}
+
+/// The scene that says what a screen shows can be one that has nothing to do
+/// with the zone that places the screen. Its face is replaced and cleared
+/// there, and the locked scene beneath keeps its own.
+#[tokio::test]
+async fn a_face_is_written_in_the_scene_that_shows_it_and_nowhere_else() {
+    let rig = rig();
+    let studio_face = rig.face("clock").await;
+    let movie_face = rig.face("gauge").await;
+    let next_face = rig.face("dial").await;
+    let screen = rig.screen("Pump", false).await;
+    for name in ["Desk", "Theater"] {
+        let zone = json!({ "name": name });
+        rig.ok(Method::POST, "/api/v1/scene/zones", Some(zone))
+            .await;
+    }
+    let desk = rig.ok(Method::GET, "/api/v1/scene/zones/Desk", None).await;
+    rig.edit_members(json!([{
+        "before": null,
+        "after": { "zone_id": desk["id"], "index": 0, "output": screen_output(&screen) },
+    }]))
+    .await;
+    rig.put_face(&screen, studio_face, "scene").await;
+    let studio = rig
+        .ok(
+            Method::POST,
+            "/api/v1/scenes/snapshot",
+            Some(json!({ "name": "Studio", "zones": ["Desk"] })),
+        )
+        .await;
+    let studio = format!("/api/v1/scenes/{}", studio["id"].as_str().expect("id"));
+    let movie = rig
+        .ok(
+            Method::POST,
+            "/api/v1/scenes",
+            Some(json!({ "name": "Movie", "zones": ["Theater"] })),
+        )
+        .await;
+    let movie = format!("/api/v1/scenes/{}", movie["id"].as_str().expect("id"));
+    let mut document = rig.ok(Method::GET, &movie, None).await;
+    document["zones"]
+        .as_array_mut()
+        .expect("zones")
+        .push(json!({
+            "name": "Pump",
+            "role": "display",
+            "enabled": true,
+            "brightness": 1.0,
+            "display_target": { "device_id": screen.device },
+            "layers": [{ "source": { "type": "effect", "effect_id": movie_face.to_string() } }],
+        }));
+    rig.ok(Method::PUT, &movie, Some(document)).await;
+    for scene in [&studio, &movie] {
+        rig.ok(Method::POST, &format!("{scene}/activate"), None)
+            .await;
+    }
+    let shown = async || rig.get_face(&screen).await["effect"]["id"].clone();
+    let saved = async || rig.ok(Method::GET, &studio, None).await["zones"].clone();
+    let studio_zones = saved().await;
+    assert_eq!(shown().await, movie_face.to_string());
+
+    rig.put_face(&screen, next_face, "scene").await;
+    assert_eq!(shown().await, next_face.to_string());
+    assert_eq!(saved().await, studio_zones, "replacing the face");
+
+    let face = format!("/api/v1/displays/{}/face?scope=scene", screen.device);
+    rig.ok(Method::DELETE, &face, None).await;
+    assert_eq!(shown().await, studio_face.to_string(), "it was beneath");
+    assert_eq!(saved().await, studio_zones, "clearing the face");
+
+    let (status, _) = rig.call(Method::DELETE, &face, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "now Studio's would go");
+    assert_eq!(saved().await, studio_zones);
+}
+
 // ── Events for a view ────────────────────────────────────────────────────
 
 /// The display zones a commit published a change for, with the kind.

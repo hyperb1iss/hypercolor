@@ -1063,8 +1063,8 @@ fn store_screen_stack(
 /// Store the faces of the screens a zone places, for a zone that is about
 /// to be deleted: deleting a zone unplaces its screens, and an unplaced
 /// screen keeps its stack in a stored display zone. Lighting layers go
-/// with the zone. A screen whose device is not known, or that already has
-/// a stored display zone, has nothing stored here.
+/// with the zone. A screen whose device `surfaces` does not name, or that
+/// already has a stored display zone, has nothing stored here.
 pub(super) fn stored_faces_of(
     zone: &Zone,
     surfaces: &ScreenSurfaces,

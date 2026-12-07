@@ -6,12 +6,13 @@
 //! zone together, and the stack-wide gestures (apply, clear) leave the
 //! layers they are not about alone.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use hypercolor_types::api::scene::{LayerMove, LayerSlot};
 use hypercolor_types::effect::EffectId;
 use hypercolor_types::layer::{LayerScope, SceneLayer, SceneLayerId};
-use hypercolor_types::scene::{Scene, Zone, ZoneId};
+use hypercolor_types::scene::{Scene, Zone, ZoneId, ZoneRecord};
 use hypercolor_types::spatial::Output;
 
 use super::LayerMutationError;
@@ -383,13 +384,84 @@ pub(super) fn validate_layer_moves(
     Ok(())
 }
 
+/// Refuse a layer move that the outputs an edit moves do not account for.
+///
+/// Membership is the rig's, so an edit of it lands under a locked scene, and
+/// the layers that go along with it are all it may change there. A move may
+/// drop the ids of outputs that leave the layer's zone, add the ids of
+/// outputs that arrive in it, and follow an output it names to another zone.
+/// The layers that stay in a zone stay in order.
+///
+/// # Errors
+///
+/// [`LayerMutationError::LayerMoveUnrelated`] naming the first such layer.
+pub(super) fn check_related(
+    scene: &Scene,
+    moves: &[LayerMove],
+    outputs: &[OutputMove],
+) -> Result<(), LayerMutationError> {
+    for moved in moves {
+        let (from, to) = (moved.from.zone_id, moved.to.zone_id);
+        let goes = |id: &String, wanted: &dyn Fn(&OutputMove) -> bool| {
+            outputs
+                .iter()
+                .any(|output| output.output_id == *id && output.from != output.to && wanted(output))
+        };
+        let (before, after) = (&moved.scope_before, &moved.scope_after);
+        let dropped = || before.outputs.iter().filter(|id| !after.contains(id));
+        let added = || after.outputs.iter().filter(|id| !before.contains(id));
+        let related = dropped().all(|id| goes(id, &|output| output.from == from))
+            && added().all(|id| goes(id, &|output| output.to == to))
+            && if from == to {
+                dropped().chain(added()).next().is_some()
+            } else {
+                before
+                    .outputs
+                    .iter()
+                    .any(|id| goes(id, &|output| output.from == from && output.to == to))
+            };
+        if !related {
+            return Err(LayerMutationError::LayerMoveUnrelated {
+                layer_id: moved.layer_id,
+            });
+        }
+    }
+
+    let mut moved_scene = scene.clone();
+    execute_layer_moves(&mut moved_scene, moves);
+    for (before, after) in scene.zones.iter().zip(&moved_scene.zones) {
+        let stays = |id: SceneLayerId| {
+            !moves.iter().any(|moved| {
+                moved.layer_id == id
+                    && moved.from.zone_id != moved.to.zone_id
+                    && [moved.from.zone_id, moved.to.zone_id].contains(&before.id)
+            })
+        };
+        let staying = |zone: &Zone| {
+            zone.layers
+                .iter()
+                .map(|layer| layer.id)
+                .filter(|id| stays(*id))
+                .collect::<Vec<_>>()
+        };
+        if let Some((_, layer_id)) = staying(before)
+            .into_iter()
+            .zip(staying(after))
+            .find(|(was, now)| was != now)
+        {
+            return Err(LayerMutationError::LayerMoveUnrelated { layer_id });
+        }
+    }
+    Ok(())
+}
+
 /// Carry out layer moves that are known to fit the scene: a plan from
 /// [`plan_layer_carry`], or a set [`validate_layer_moves`] accepted.
 ///
 /// Every moved layer leaves its stack first, then each lands at its final
 /// index in ascending order, so an index always names a position in the
-/// finished stack. Returns the zones whose stacks changed.
-pub(super) fn execute_layer_moves(scene: &mut Scene, moves: &[LayerMove]) -> Vec<ZoneId> {
+/// finished stack.
+pub(super) fn execute_layer_moves(scene: &mut Scene, moves: &[LayerMove]) {
     let mut lifted: HashMap<(ZoneId, SceneLayerId), SceneLayer> = HashMap::new();
     let mut touched = Vec::new();
     for moved in moves {
@@ -438,5 +510,100 @@ pub(super) fn execute_layer_moves(scene: &mut Scene, moves: &[LayerMove]) -> Vec
             zone.layers_version = zone.layers_version.saturating_add(1);
         }
     }
-    touched
+}
+
+/// How many places a scene's layers can be put back to. An undo history is
+/// shorter.
+const REMEMBERED_STACKS: usize = 100;
+
+/// The stacks one scene has had while outputs moved between zones and nobody
+/// edited the scene.
+///
+/// Moving an output moves the layers that name it in every scene, and the
+/// rule that decides how is not reversible: a layer lands on top, and a face
+/// two screens share becomes two. A receipt reverses it for the layers on
+/// show and knows nothing of the rest. So the stacks are kept here with the
+/// zones that held the outputs they name, and an edit that puts those outputs
+/// back puts the stacks back.
+#[derive(Debug, Clone)]
+pub(super) struct StackHistory {
+    states: Vec<Arc<StackState>>,
+    /// The one the scene has now.
+    current: usize,
+}
+
+#[derive(Debug, PartialEq)]
+struct StackState {
+    stacks: Vec<(ZoneId, Vec<SceneLayer>)>,
+    /// Every output a scope names, with the zone that held it.
+    holders: BTreeMap<String, Option<ZoneId>>,
+}
+
+impl StackState {
+    fn of(scene: &Scene, rig: &[ZoneRecord]) -> Self {
+        let zones = || scene.zones.iter().filter(|zone| zone.is_led_zone());
+        Self {
+            stacks: zones().map(|zone| (zone.id, zone.layers.clone())).collect(),
+            holders: zones()
+                .flat_map(|zone| &zone.layers)
+                .filter_map(|layer| layer.scope.as_ref())
+                .flat_map(|scope| &scope.outputs)
+                .map(|id| (id.clone(), holder(rig, id)))
+                .collect(),
+        }
+    }
+
+    fn fits(&self, rig: &[ZoneRecord]) -> bool {
+        self.holders
+            .iter()
+            .all(|(id, zone)| holder(rig, id) == *zone)
+    }
+}
+
+fn holder(rig: &[ZoneRecord], output_id: &str) -> Option<ZoneId> {
+    rig.iter()
+        .find(|zone| zone.layout.zones.iter().any(|held| held.id == output_id))
+        .map(|zone| zone.id)
+}
+
+impl StackHistory {
+    /// Take up a scene that outputs are about to move in, going on from what
+    /// is remembered when the scene still has it, or else starting over.
+    pub(super) fn resume(known: Option<Self>, scene: &Scene, rig: &[ZoneRecord]) -> Self {
+        let now = StackState::of(scene, rig);
+        known
+            .filter(|known| *known.states[known.current] == now)
+            .unwrap_or_else(|| Self {
+                states: vec![Arc::new(now)],
+                current: 0,
+            })
+    }
+
+    /// Once the outputs have moved: put back the stacks the scene had when
+    /// they were where they are now, or remember the ones it has. Without
+    /// `recall` the scene keeps what the edit gave it either way.
+    pub(super) fn settle(&mut self, scene: &mut Scene, rig: &[ZoneRecord], recall: bool) {
+        let known = self.states.iter().position(|state| state.fits(rig));
+        if let Some(known) = known {
+            self.current = known;
+            if !recall {
+                self.states[known] = Arc::new(StackState::of(scene, rig));
+                return;
+            }
+            for (zone_id, layers) in &self.states[known].stacks {
+                if let Some(zone) = scene.zones.iter_mut().find(|zone| zone.id == *zone_id)
+                    && zone.layers != *layers
+                {
+                    zone.layers.clone_from(layers);
+                    zone.layers_version = zone.layers_version.saturating_add(1);
+                }
+            }
+            return;
+        }
+        if self.states.len() == REMEMBERED_STACKS {
+            self.states.remove(0);
+        }
+        self.states.push(Arc::new(StackState::of(scene, rig)));
+        self.current = self.states.len() - 1;
+    }
 }

@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::ToolError;
 use crate::app_state::AppState;
-use crate::domain::zone_selector::{ZoneCandidate, ZoneSelectorError, select_zone};
+use crate::domain::zone_selector::{ZoneCandidate, ZoneSelectorError, select_zone, select_zones};
 use crate::mcp::results::ZoneRef;
 use crate::mcp::selector::{SelectorCandidateDetail, SelectorError};
 
@@ -50,16 +50,9 @@ pub(super) async fn requested_zones(
         return Ok(None);
     };
     let document = crate::domain::scene_tree::read_document(&state.domains.scene_tree).await?;
-    queries
-        .iter()
-        .filter_map(Value::as_str)
-        .map(|query| {
-            select_zone(query, &document.zones, ZoneMatch::Exact)
-                .map(|zone| zone.id)
-                .map_err(|error| zone_error("zones", error))
-        })
-        .collect::<Result<Vec<_>, _>>()
+    select_zones(queries.iter().filter_map(Value::as_str), &document.zones)
         .map(Some)
+        .map_err(|error| zone_error("zones", error))
 }
 
 /// The JSON schema of an optional `zones` argument.

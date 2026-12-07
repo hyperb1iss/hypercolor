@@ -156,6 +156,7 @@ async fn transaction_preserves_layout_evidence_until_dependents_are_durable() {
     .expect("initial legacy layout");
 
     let mut manager = SceneManager::with_default_layout(legacy_layout.clone());
+    let primary_zone = manager.zone_records()[0].id;
     let mut named = make_scene("Imported Linux scene");
     let mut named_zone = default_primary_zone(legacy_layout.clone());
     named_zone.display_target = Some(DisplayFaceTarget::new(legacy_physical_id));
@@ -465,11 +466,13 @@ async fn transaction_preserves_layout_evidence_until_dependents_are_durable() {
     assert_eq!(
         named_scene_changes,
         vec![
+            format!("zone {primary_zone} {:?}", ZoneChangeKind::Updated),
             format!("zone {canonical_screen} {:?}", ZoneChangeKind::Created),
             format!("zone {legacy_screen} {:?}", ZoneChangeKind::Removed),
             format!("library {:?}", SceneLibraryChangeKind::Updated),
         ],
-        "a screen's zone goes by its device, so another takes its place"
+        "the live scene hears about the rig's zone, and a screen's zone goes \
+         by its device, so another takes its place"
     );
     context.journal.clear().expect("clear migration journal");
     assert!(

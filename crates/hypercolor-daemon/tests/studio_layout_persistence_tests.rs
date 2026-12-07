@@ -88,7 +88,7 @@ async fn rig_with_running_effect() -> Rig {
 }
 
 /// Store `layout`, persist the store the way a running daemon keeps it,
-/// and publish it as the active layout.
+/// and publish it as the active layout, which the rig's only zone follows.
 async fn install_active_layout(state: &AppState, layouts_path: &Path, layout: SpatialLayout) {
     let fixture = state.domains.layout.test_fixture();
     let stored = {
@@ -104,6 +104,11 @@ async fn install_active_layout(state: &AppState, layouts_path: &Path, layout: Sp
     )
     .expect("layout store should be written");
     fixture.replace_current(layout);
+    let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&state.domains.layout.current());
+    hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
+        .await
+        .expect("the zone should follow the layout");
 }
 
 /// Run `work` to completion, retiring every layout publication it queues
@@ -972,6 +977,7 @@ async fn a_save_adopts_members_neither_layout_holds_yet() {
     let glow = effect("Glow");
     register(&rig.state, &glow).await;
     let mut mutation = rig.state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&zone_layout);
     mutation
         .upsert_primary_zone(
             &glow,

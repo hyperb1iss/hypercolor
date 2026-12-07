@@ -42,6 +42,7 @@ use hypercolor_types::spatial::{
 };
 use uuid::Uuid;
 
+use hypercolor_daemon::LayoutTransactionRejection;
 use hypercolor_daemon::app_state::AppState;
 use hypercolor_daemon::domain::commit::CommitDurability;
 use hypercolor_daemon::domain::effect::{ApplyEffect, RequestedTransition, apply_effect};
@@ -1198,6 +1199,59 @@ async fn activation_applies_a_named_layout_without_reentering_its_guard() {
         state.spatial_engine.snapshot().layout().id,
         layout_id.as_str()
     );
+}
+
+/// A scene is on whether or not its layout could be published, and the rig
+/// has the outputs of the layout that is.
+#[tokio::test]
+async fn a_layout_that_is_not_published_leaves_the_rig_on_the_active_one() {
+    let (state, _tempdir) = isolated_state();
+    let created = state
+        .domains
+        .layout
+        .create(hypercolor_types::api::layouts::CreateLayoutRequest {
+            name: "Refused Layout".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .expect("the layout should create");
+    let mut scene = named_scene("layout scene");
+    scene.layout_id = Some(LayoutId::new(created.id).expect("valid layout id"));
+    let scene_id = scene.id;
+    seed_scene(&state, scene).await;
+    let active = state.spatial_engine.snapshot().layout().as_ref().clone();
+
+    let activation = activate_scene(
+        &state.domains.scene_library,
+        ActivateScene {
+            zones: None,
+            scene_id,
+            transition_ms: None,
+        },
+    );
+    tokio::pin!(activation);
+    let activated = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            tokio::select! {
+                result = &mut activation => break result,
+                () = tokio::time::sleep(Duration::from_millis(1)) => {
+                    state
+                        .layout_publication_test_executor()
+                        .reject_next_layout_publication(LayoutTransactionRejection::RendererStopped);
+                }
+            }
+        }
+    })
+    .await
+    .expect("the activation should finish")
+    .expect("the activation should commit");
+
+    assert!(!activated.layout.applied);
+    let manager = state.scene_manager.snapshot().await;
+    assert_eq!(manager.active_scene_id(), Some(&scene_id));
+    assert_eq!(state.spatial_engine.snapshot().layout().as_ref(), &active);
+    assert_eq!(manager.zone_records()[0].layout.id, active.id);
+    assert_eq!(manager.zone_records()[0].layout.zones, active.zones);
 }
 
 #[tokio::test]

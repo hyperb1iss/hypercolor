@@ -537,3 +537,21 @@ pub struct Notification {
     pub message: String,
     pub level: NotificationLevel,
 }
+
+impl Notification {
+    /// What putting the Default scene on did, given the scene that is live
+    /// afterwards: one of a higher priority stays on over it.
+    #[must_use]
+    pub fn returned_to_default(live: Option<&SceneDocument>) -> Self {
+        match live {
+            Some(scene) if !scene.is_default => Self {
+                message: format!("Default scene is on beneath {}", scene.name),
+                level: NotificationLevel::Warning,
+            },
+            _ => Self {
+                message: "Returned to Default scene".to_owned(),
+                level: NotificationLevel::Success,
+            },
+        }
+    }
+}

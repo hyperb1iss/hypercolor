@@ -207,6 +207,7 @@ async fn rig() -> Rig {
     let bubbles = register(&state, "Bubbles").await;
     let ripple = register(&state, "Ripple").await;
     let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&layout());
     let main = mutation
         .upsert_primary_zone(
             &bubbles,
@@ -643,6 +644,72 @@ async fn a_replayed_layer_move_cannot_widen_a_scope_to_a_non_member() {
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let body = body_json(response).await;
     assert_eq!(body["error"]["details"]["unknown_member"], "out-elsewhere");
+}
+
+/// The lock of a saved scene holds against a receipt that says more than the
+/// edit does: repositioning one output is no reason to rescope a layer.
+#[tokio::test]
+async fn a_replayed_layer_move_the_edit_does_not_explain_is_refused() {
+    let rig = rig().await;
+    let keys = rig.add(rig.main, &[KEYS]).await;
+    let mut mutation = rig.state.scene_manager.begin_mutation().await;
+    let mut locked = rig.scene().await;
+    locked.id = SceneId::new();
+    locked.name = "Locked".to_owned();
+    locked.kind = hypercolor_types::scene::SceneKind::Named;
+    locked.mutation_mode = hypercolor_types::scene::SceneMutationMode::Snapshot;
+    let locked_id = locked.id;
+    mutation.create_scene(locked).expect("locked scene");
+    mutation
+        .activate(
+            locked_id,
+            None,
+            hypercolor_types::event::SceneChangeReason::UserActivate,
+        )
+        .expect("activate");
+    commit_scene(&rig.state.domains.scene, mutation)
+        .await
+        .expect("commit");
+    let saved = rig
+        .state
+        .scene_manager
+        .snapshot()
+        .await
+        .get(&locked_id)
+        .cloned();
+    let before = rig.member(rig.main, LOGO).await;
+    let mut after = before.clone();
+    after.output.position.x = 0.6;
+    let slot = LayerSlot {
+        zone_id: rig.main,
+        index: 1,
+    };
+
+    let response = rig
+        .edit(&EditMembersRequest {
+            scene_id: locked_id,
+            changes: vec![MemberEdit {
+                before: Some(before),
+                after: Some(after),
+            }],
+            assignment: None,
+            layer_moves: Some(vec![LayerMove {
+                layer_id: keys,
+                from: slot,
+                to: slot,
+                scope_before: scope(&[KEYS]),
+                scope_after: scope(&[LOGO]),
+            }]),
+        })
+        .await;
+
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["details"]["layer_id"], json!(keys));
+    assert_eq!(
+        rig.state.scene_manager.snapshot().await.get(&locked_id),
+        saved.as_ref()
+    );
 }
 
 #[tokio::test]

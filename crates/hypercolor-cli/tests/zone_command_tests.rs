@@ -313,6 +313,16 @@ fn a_zone_resolves_by_id_or_by_its_exact_name_in_any_case() {
 }
 
 #[test]
+fn an_id_in_capitals_is_that_zones_id_whatever_another_zone_is_called() {
+    let mut zones = summaries();
+    let shouted = THEATER.to_uppercase();
+    assert_ne!(shouted, THEATER, "the fixture's id has a letter in it");
+    zones[0].name.clone_from(&shouted);
+    let zone = resolve_zone(&shouted, &zones).expect("the theater zone should resolve");
+    assert_eq!(zone.id.to_string(), THEATER);
+}
+
+#[test]
 fn a_zone_that_matches_nothing_lists_the_lighting_zones_in_scene_order() {
     let error = resolve_zone("attic", &summaries())
         .expect_err("an unknown zone should be refused")
