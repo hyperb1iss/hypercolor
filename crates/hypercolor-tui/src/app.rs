@@ -1013,10 +1013,12 @@ impl App {
                     async move {
                         client.return_to_default_scene().await?;
                         let mut actions = refresh_status_and_scene(client).await?;
-                        actions.push(Action::Notify(Notification {
-                            message: "Returned to Default scene".to_string(),
-                            level: NotificationLevel::Success,
-                        }));
+                        let live = actions.iter().find_map(|action| match action {
+                            Action::ActiveSceneUpdated(scene) => Some(scene.as_ref()),
+                            _ => None,
+                        });
+                        let notice = Notification::returned_to_default(live);
+                        actions.push(Action::Notify(notice));
                         Ok(actions)
                     }
                 });
