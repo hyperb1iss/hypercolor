@@ -1,6 +1,6 @@
 //! Integration tests for daemon startup orchestration.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -2763,6 +2763,71 @@ async fn assert_locked_scene_keeps_its_outputs(crashed_starts: usize) {
         "which has taken the outputs the scene was lighting"
     );
     assert_eq!(render_layout.zones.len(), captured.zones.len());
+}
+
+/// v0.10.0 kept the devices a user took out of a zone under the scene and the
+/// zone, and looked them up by the active scene's primary zone.
+#[tokio::test]
+async fn a_device_taken_out_of_a_zone_stays_out_of_the_zone_that_takes_its_place() {
+    let guard = TestDataDirGuard::new();
+    let (strip, lamp) = ("usb:strip", "usb:lamp");
+    let layout = |outputs| SpatialLayout {
+        zones: outputs,
+        ..empty_layout()
+    };
+    let emptied = hypercolor_core::scene::default_primary_zone(layout(Vec::new()));
+    let mut scene = hypercolor_core::scene::make_scene("Fuller");
+    scene.zones = vec![hypercolor_core::scene::default_primary_zone(layout(vec![
+        test_zone("strip", strip),
+    ]))];
+    let (emptied_id, kept_id) = (emptied.id, scene.zones[0].id);
+    let exclusions = guard.data_dir.join("layout-auto-exclusions.json");
+    write_scene_store(&guard.scenes_path(), [scene]);
+    write_old_session(
+        &guard.runtime_state_path(),
+        &runtime_state::ZonedSession {
+            active_scene_id: Some(SceneId::DEFAULT.to_string()),
+            default_scene_zones: vec![emptied],
+            ..runtime_state::ZonedSession::default()
+        },
+    );
+    std::fs::write(
+        &exclusions,
+        serde_json::json!([{
+            "scope": "zone",
+            "scene_id": SceneId::DEFAULT,
+            "zone_id": emptied_id,
+            "excluded_device_ids": [strip, lamp],
+        }])
+        .to_string(),
+    )
+    .expect("exclusions should write");
+
+    let config = default_config();
+    let temp = temp_config_file();
+    let state = DaemonState::initialize(
+        boot_config(&config),
+        config_manager_for(&config, temp.path()),
+        guard.host(),
+    )
+    .expect("initialization should succeed");
+
+    let scenes = state.scene_manager.snapshot().await;
+    assert_eq!(
+        scenes
+            .zone_records()
+            .iter()
+            .map(|zone| zone.id)
+            .collect::<Vec<_>>(),
+        [kept_id]
+    );
+    drop(scenes);
+    let key = hypercolor_daemon::layout_auto_exclusions::LayoutAutoExclusionKey::zone;
+    assert_eq!(
+        hypercolor_daemon::layout_auto_exclusions::load(&exclusions).expect("exclusions load"),
+        HashMap::from([(key(kept_id), HashSet::from([lamp.to_owned()]))]),
+        "the strip is in the zone, so it was let back in"
+    );
 }
 
 #[tokio::test]

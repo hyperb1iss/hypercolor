@@ -428,7 +428,7 @@ impl DaemonState {
         let layouts_path = ConfigManager::data_dir().join("layouts.json");
         let layout_auto_exclusions_path =
             ConfigManager::data_dir().join("layout-auto-exclusions.json");
-        let layout_resources = crate::domain::layout::LayoutContextResources::load(
+        let mut layout_resources = crate::domain::layout::LayoutContextResources::load(
             layouts_path,
             layout_auto_exclusions_path,
             &default_layout,
@@ -454,6 +454,9 @@ impl DaemonState {
                 crate::stored_rig::Access::Update
             },
         )?;
+        if !portable_restore_pending {
+            layout_resources.rehome_exclusions(rig.manager.zone_records());
+        }
         // A fresh run: a new epoch, so no fence from an earlier run passes,
         // and revisions that start at the clock.
         let scene_run = crate::domain::scene_run::SceneRun::from_clock();
