@@ -778,12 +778,11 @@ under `/scene/zones`. A zone is named by `id`, or by `name` when it has no id,
 and one the rig does not have is `422`: create it with `POST /scene/zones`
 first. A zone left out of the body is one the scene stops covering.
 
-Each zone that was read carries the `scene` it shows, and one that names another
-scene is not about this one. The live document from `GET /scene` can list such
-zones, since several scenes can be on at once. The replacement ignores what such
-a zone says and keeps what this scene has stored for it, so a scene that does not
-cover the zone still does not. To copy a look from another scene, leave `scene`
-out.
+Send back what `GET /scenes/{id}` answered, not the live document from
+`GET /scene`. Several scenes can be on at once, and the live document then lists
+zones that show other scenes than this one. Each zone that was read carries the
+`scene` it shows, and a body with a zone that names another scene is `422` and
+changes nothing. To copy a look from another scene, leave `scene` out.
 
 Existing layer ids must already belong to this scene. Omit a layer's id only
 when creating the layer, and the daemon mints it.

@@ -1119,70 +1119,63 @@ async fn a_strip_that_goes_and_comes_back_leaves_saved_scenes_as_they_were() {
     }
 }
 
-/// The live document lists every zone of the rig with the scene it shows.
-/// Sent back to one scene, it is about that scene's zones and no others.
+/// The live document can show several scenes at once. Sent to one of them it
+/// is refused whole, with the address of the document that can be sent back,
+/// and while every zone in it shows that scene it replaces the scene.
 #[tokio::test]
-async fn the_live_document_replaces_only_what_the_scene_shows_in_it() {
+async fn the_live_document_is_refused_while_it_shows_other_scenes() {
     let (home, theater) = Home::with_theater().await;
     let primary = home.primary().await;
     for effect in ["Aurora", "Ember"] {
         home.effect(effect).await;
     }
-    let scene = home
-        .post(
-            "/api/v1/scenes",
-            json!({ "name": "Movie", "zones": [theater] }),
-        )
-        .await;
-    let movie = format!("/api/v1/scenes/{}", text(&scene["id"]));
-    home.post("/api/v1/scenes/Movie/activate", json!({})).await;
-    home.apply("Aurora", &theater).await;
-    let covers = async |name: &str| {
-        home.get("/api/v1/scenes").await["items"]
-            .as_array()
-            .expect("scenes")
-            .iter()
-            .find(|scene| scene["name"] == name)
-            .expect("the scene is stored")["covers"]
-            .clone()
-    };
-    let echo = async |uri: &str, dim: f64| {
-        let mut live = home.get("/api/v1/scene").await;
-        for zone in live["zones"].as_array_mut().expect("zones") {
-            zone["brightness"] = json!(dim);
-        }
-        home.ok(Method::PUT, uri, live).await
-    };
-
-    // The primary zone shows Default, first with nothing in it.
-    let replaced = echo(&movie, 0.5).await;
-    assert_eq!(replaced["zones"].as_array().map(Vec::len), Some(1));
-    assert_eq!(replaced["zones"][0]["brightness"], json!(0.5));
-    assert_eq!(covers("Movie").await, json!([theater]));
-    home.apply("Ember", &primary).await;
-    echo(&movie, 0.25).await;
-    assert_eq!(covers("Movie").await, json!([theater]));
-    let shown = [
-        row("Main", "Default", Some("Ember")),
-        row("Theater", "Movie", Some("Aurora")),
-    ];
-    assert_eq!(home.shown().await, shown);
-
-    // A scene that has a look for a zone another one is on in keeps it.
-    let saved = home
-        .post("/api/v1/scenes/snapshot", json!({ "name": "Both" }))
-        .await;
-    let both = format!("/api/v1/scenes/{}", text(&saved["id"]));
-    home.post("/api/v1/scenes/Both/activate", json!({})).await;
-    home.post("/api/v1/scenes/Movie/activate", json!({})).await;
-    let before = home.saved(&text(&saved["id"])).await;
-    let mut live = home.get("/api/v1/scene").await;
-    for field in ["id", "name", "mutation_mode", "layout_id"] {
-        live[field] = before[field].clone();
+    for zone in [&primary, &theater] {
+        home.apply("Aurora", zone).await;
     }
-    home.ok(Method::PUT, &both, live).await;
-    let after = home.saved(&text(&saved["id"])).await;
-    assert_eq!(after["zones"], before["zones"]);
+    let movie = home
+        .post("/api/v1/scenes/snapshot", json!({ "name": "Movie" }))
+        .await;
+    let movie_id = text(&movie["id"]);
+    assert!(movie["layout_id"].is_string(), "it recalls the layout");
+    let uri = format!("/api/v1/scenes/{movie_id}");
+    home.apply("Ember", &primary).await;
+    home.post(
+        "/api/v1/scenes/Movie/activate",
+        json!({ "zones": ["Theater"] }),
+    )
+    .await;
+    let saved = home.saved(&movie_id).await;
+    let store = home.scene_store();
+    let live = home.get("/api/v1/scene").await;
+    assert_eq!(live["id"], json!(movie_id), "it goes by the scene on top");
+
+    let mut by_name = live.clone();
+    by_name["zones"][0]["name"] = json!("main");
+    by_name["zones"][0]
+        .as_object_mut()
+        .expect("a zone")
+        .remove("id");
+    for document in [live, by_name] {
+        let (status, refused) = home.call(Method::PUT, &uri, document).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        assert_eq!(refused["error"]["details"]["field"], "zones");
+        let message = text(&refused["error"]["message"]);
+        assert!(
+            message.contains("live document") && message.contains(&format!("GET {uri}")),
+            "{message}"
+        );
+        assert_eq!(home.saved(&movie_id).await, saved);
+        assert_eq!(home.scene_store(), store, "the store's bytes");
+    }
+
+    home.post("/api/v1/scenes/Movie/activate", json!({})).await;
+    let mut whole = home.get("/api/v1/scene").await;
+    whole["description"] = json!("Lights down");
+    home.ok(Method::PUT, &uri, whole).await;
+    let mut replaced = home.saved(&movie_id).await;
+    assert_eq!(replaced["description"], "Lights down");
+    replaced["description"] = saved["description"].clone();
+    assert_eq!(replaced, saved, "and nothing else");
 }
 
 /// Clearing takes an optional body, and a request that is not JSON is
