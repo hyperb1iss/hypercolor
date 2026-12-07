@@ -20,6 +20,10 @@ class SceneSummary:
         id (str):
         name (str):
         activation_brightness (float | None | Unset): Brightness applied on activation, when the scene sets one.
+        active_zones (list[str] | Unset): The lighting zones that show this scene now. Empty when it is not
+            active, or when scenes above it own every zone it covers.
+        covers (list[str] | Unset): The lighting zones the scene has a look for. Activating it changes
+            these and leaves every other zone alone.
         description (None | str | Unset):
         enabled (bool | Unset): Whether the scene participates in activation. Defaults true for
             daemons that predate the field.
@@ -32,6 +36,8 @@ class SceneSummary:
     id: str
     name: str
     activation_brightness: float | None | Unset = UNSET
+    active_zones: list[str] | Unset = UNSET
+    covers: list[str] | Unset = UNSET
     description: None | str | Unset = UNSET
     enabled: bool | Unset = UNSET
     layout_id: None | str | Unset = UNSET
@@ -49,6 +55,14 @@ class SceneSummary:
             activation_brightness = UNSET
         else:
             activation_brightness = self.activation_brightness
+
+        active_zones: list[str] | Unset = UNSET
+        if not isinstance(self.active_zones, Unset):
+            active_zones = self.active_zones
+
+        covers: list[str] | Unset = UNSET
+        if not isinstance(self.covers, Unset):
+            covers = self.covers
 
         description: None | str | Unset
         if isinstance(self.description, Unset):
@@ -78,6 +92,10 @@ class SceneSummary:
         )
         if activation_brightness is not UNSET:
             field_dict["activation_brightness"] = activation_brightness
+        if active_zones is not UNSET:
+            field_dict["active_zones"] = active_zones
+        if covers is not UNSET:
+            field_dict["covers"] = covers
         if description is not UNSET:
             field_dict["description"] = description
         if enabled is not UNSET:
@@ -109,6 +127,10 @@ class SceneSummary:
             d.pop("activation_brightness", UNSET)
         )
 
+        active_zones = cast(list[str], d.pop("active_zones", UNSET))
+
+        covers = cast(list[str], d.pop("covers", UNSET))
+
         def _parse_description(data: object) -> None | str | Unset:
             if data is None:
                 return data
@@ -137,6 +159,8 @@ class SceneSummary:
             id=id,
             name=name,
             activation_brightness=activation_brightness,
+            active_zones=active_zones,
+            covers=covers,
             description=description,
             enabled=enabled,
             layout_id=layout_id,
