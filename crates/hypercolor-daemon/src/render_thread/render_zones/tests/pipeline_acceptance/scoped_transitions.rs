@@ -3,6 +3,7 @@
 //! the whole frame pipeline, so it covers the desk's renderers and their phase
 //! as much as the LEDs they end up on.
 
+use hypercolor_core::scene::OutputPlacement;
 use hypercolor_types::event::SceneChangeReason;
 use hypercolor_types::scene::EasingFunction;
 
@@ -934,4 +935,55 @@ async fn a_fade_works_out_its_outputs_once() {
         rig.frame().await;
     }
     assert_eq!(maps() - before, 1, "with the theater cut out of it");
+}
+
+/// For one frame of the theater's fade no zone holds an output. One that the
+/// theater gets after that still fades from the color it had.
+#[tokio::test]
+async fn an_output_assigned_to_a_fading_zone_fades_after_a_frame_without_any() {
+    let step = Duration::from_millis(40);
+    let mut rig = SplitRig::start(
+        RenderAccelerationMode::Cpu,
+        step,
+        "solid_color",
+        |incoming| {
+            incoming.transition.duration_ms = 2000;
+        },
+    )
+    .await
+    .expect("a CPU pipeline should start");
+    rig.step_until("both zones", |frame| {
+        frame.theater[0] == [BLUE; HALF] && frame.desk[0] == [RED; HALF]
+    })
+    .await;
+    rig.switch().await;
+    rig.step_until("the theater on its way", |frame| {
+        (40..200).contains(&frame.theater[0][0][1])
+    })
+    .await;
+    let scene = rig.incoming.id;
+    rig.change(|scenes| {
+        for output in ["sconces", "low", "keys", "high"] {
+            scenes
+                .unassign_output(scene, output)
+                .expect("the output should leave its zone");
+        }
+    })
+    .await;
+    rig.frame().await;
+    let [theater, desk] = &rig.outgoing.zones[..] else {
+        unreachable!("the rig has two zones");
+    };
+    let (theater, keys) = (theater.id, desk.layout.zones[0].clone());
+    rig.change(|scenes| {
+        scenes
+            .assign_output(scene, theater, keys, OutputPlacement::Preserve)
+            .expect("the theater should take the output");
+    })
+    .await;
+    let keys = rig.frame().await.desk[0][0];
+    assert!(
+        (1..255).contains(&keys[0]) && (1..255).contains(&keys[1]),
+        "the output should be between red and green: {keys:?}"
+    );
 }

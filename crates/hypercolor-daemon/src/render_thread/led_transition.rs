@@ -80,7 +80,7 @@ impl FadingOutputs {
     }
 
     fn are_for(&self, scope: &TransitionScope, scene: &SceneRuntimeSnapshot) -> bool {
-        self.scope == *scope && (self.held.is_empty() || self.zones == zones_key(scene))
+        self.scope == *scope && self.zones == zones_key(scene)
     }
 
     fn include(&self, output_id: &str) -> bool {
