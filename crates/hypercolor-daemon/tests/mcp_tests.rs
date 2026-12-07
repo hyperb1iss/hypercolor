@@ -4252,6 +4252,11 @@ async fn status_and_the_zones_resource_list_the_lighting_zones() {
         [rig.primary_id.as_str(), rig.custom_id.as_str()],
         "lighting zones in scene order, the screen left out"
     );
+    let owner = json!({
+        "id": SceneId::DEFAULT,
+        "name": "Default",
+        "mutation_mode": "live"
+    });
     assert_eq!(
         zones[0],
         json!({
@@ -4261,7 +4266,8 @@ async fn status_and_the_zones_resource_list_the_lighting_zones() {
             "enabled": true,
             "brightness": 100,
             "effect": zones[0]["effect"].clone(),
-            "member_count": 1
+            "member_count": 1,
+            "scene": owner
         })
     );
     assert_eq!(zones[0]["effect"]["name"], "Current");
@@ -4274,7 +4280,8 @@ async fn status_and_the_zones_resource_list_the_lighting_zones() {
             "enabled": false,
             "brightness": 40,
             "effect": null,
-            "member_count": 1
+            "member_count": 1,
+            "scene": owner
         })
     );
 
