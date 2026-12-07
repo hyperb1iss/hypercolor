@@ -10856,11 +10856,15 @@ async fn activating_named_scene_then_applying_effect_mutates_named_scene() {
     );
 }
 
+/// An effect is new content, so a locked scene lets go of the zone it goes
+/// into and is not rewritten.
 #[tokio::test]
-async fn apply_effect_conflicts_when_snapshot_scene_is_active() {
+async fn apply_effect_opens_the_zone_a_snapshot_scene_owns() {
     let state = Arc::new(isolated_state());
     insert_test_effect(&state, "Aurora").await;
-    activate_empty_test_scene_with_mode(&state, "Focus", SceneMutationMode::Snapshot).await;
+    let locked =
+        activate_empty_test_scene_with_mode(&state, "Focus", SceneMutationMode::Snapshot).await;
+    let saved = state.scene_manager.snapshot().await.get(&locked).cloned();
     let app = test_app_with_state(Arc::clone(&state));
 
     let response = app
@@ -10874,24 +10878,15 @@ async fn apply_effect_conflicts_when_snapshot_scene_is_active() {
         .await
         .expect("failed to execute request");
 
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    let json = body_json(response).await;
-    assert_eq!(json["error"]["code"], "conflict");
-    assert!(
-        json["error"]["message"]
-            .as_str()
-            .expect("message should be a string")
-            .contains("snapshot mode"),
-    );
-
+    assert_eq!(response.status(), StatusCode::OK);
     let manager = state.scene_manager.snapshot().await;
-    assert!(
-        manager
-            .active_scene()
-            .and_then(Scene::primary_zone)
-            .is_none(),
-        "snapshot scene should not be rewritten by effect apply",
-    );
+    assert_eq!(manager.get(&locked), saved.as_ref());
+    let primary = manager
+        .active_scene()
+        .and_then(Scene::primary_zone)
+        .expect("the live scene has a primary zone");
+    assert_eq!(primary.layers.len(), 1);
+    assert_eq!(manager.zone_owner(primary.id), Some(SceneId::DEFAULT));
 }
 
 // ── Error Envelope Format ────────────────────────────────────────────────

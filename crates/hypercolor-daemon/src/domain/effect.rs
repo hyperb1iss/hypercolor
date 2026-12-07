@@ -932,7 +932,7 @@ pub struct ApplyEffect {
 pub struct EffectApplied {
     /// The effect that is now running.
     pub effect: EffectRef,
-    /// The scene that owns the target zone.
+    /// The live scene after the apply.
     pub scene_id: SceneId,
     /// The zone as it stands after the apply.
     pub zone: Zone,
@@ -959,15 +959,17 @@ pub struct EffectErrorFallbackApplied {
     pub cleared_zone_count: usize,
 }
 
-/// Load an effect into the active scene and start rendering it.
+/// Load an effect into a zone and start rendering it.
+///
+/// The effect lands in the scene that owns the zone. When that scene is
+/// locked it stops covering the zone and is not rewritten, and the effect
+/// lands in the scene beneath it.
 ///
 /// # Errors
 ///
 /// [`DomainError::Validation`] for a display face, an unimplemented
-/// transition, or a zone that refuses the effect,
-/// [`DomainError::Conflict`] when the active scene is snapshot-locked,
-/// and [`DomainError::Conflict`] when a concurrent scene
-/// mutation lands first.
+/// transition, or a zone that refuses the effect, and
+/// [`DomainError::Conflict`] when a concurrent scene mutation lands first.
 pub async fn apply_effect(
     ctx: &EffectContext,
     command: ApplyEffect,
@@ -1002,12 +1004,17 @@ pub async fn apply_effect(
 
     let mut mutation = ctx.scene.begin_mutation().await;
     crate::domain::scene_tree::check_scene_fence(&mutation, command.fence.as_ref())?;
-    let scene_id = mutation.active_scene_for_runtime_mutation("applying an effect")?;
 
-    // A target naming the primary zone — or no target at all — takes the
+    // A target naming the primary zone, or no target at all, takes the
     // upsert path; a named non-primary zone is effect-set in place and
     // keeps its own layout.
     let primary_zone_id = mutation.primary_zone_id();
+    // Setting a zone's effect replaces what it shows, which always works: a
+    // locked scene that owns the zone lets go of it, unchanged.
+    if let Some(zone_id) = command.target_zone.or(primary_zone_id) {
+        mutation.open_zone(zone_id);
+    }
+    let scene_id = mutation.live_scene_id()?;
     let named_target = command
         .target_zone
         .filter(|id| Some(*id) != primary_zone_id);

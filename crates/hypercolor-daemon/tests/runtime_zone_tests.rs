@@ -226,57 +226,94 @@ async fn wrong_scene_stale_revision_and_missing_zone_leave_the_scene_unchanged()
     assert_eq!(state.scene_manager.revision(), target.revision);
 }
 
+/// A color is new content, so it lands in a zone a locked scene owns: the
+/// scene lets the zone go and the one beneath it takes the color.
 #[tokio::test]
-async fn display_and_snapshot_guards_are_checked_on_the_owned_candidate() {
+async fn a_color_opens_a_locked_zone_and_leaves_the_locked_scene_as_saved() {
     let (state, _dir, before, target) = fixture().await;
+    let mut locked = before.clone();
+    locked.mutation_mode = SceneMutationMode::Snapshot;
     let mut mutation = state.scene_manager.begin_mutation().await;
-    let mut changed = before.clone();
-    changed.mutation_mode = SceneMutationMode::Snapshot;
-    mutation.update_scene(changed).expect("snapshot fixture");
+    mutation.update_scene(locked).expect("snapshot fixture");
     let commit = commit_scene(&state.domains.scene, mutation)
         .await
         .expect("snapshot commit");
-    assert!(matches!(
-        set_color(
-            &state.domains.scene,
-            RuntimeZoneTarget {
-                revision: commit.revision(),
-                ..target
-            },
-            Rgb::WHITE
-        )
-        .await,
-        Err(DomainError::Conflict { .. })
-    ));
-    let mut changed = before;
-    changed.zones[0].role = ZoneRole::Display;
-    changed.zones[0].display_target = Some(hypercolor_types::scene::DisplayFaceTarget {
-        device_id: hypercolor_types::device::DeviceId::new(),
+    let saved = state
+        .scene_manager
+        .snapshot()
+        .await
+        .get(&target.scene_id)
+        .cloned();
+
+    let outcome = set_color(
+        &state.domains.scene,
+        RuntimeZoneTarget {
+            revision: commit.revision(),
+            ..target
+        },
+        Rgb::WHITE,
+    )
+    .await
+    .expect("a color goes into a locked zone");
+
+    assert_eq!(outcome.scene_kind, SceneKind::Ephemeral);
+    assert!(outcome.has_written_layers());
+    let manager = state.scene_manager.snapshot().await;
+    assert_eq!(manager.zone_owner(target.zone_id), Some(SceneId::DEFAULT));
+    assert_eq!(
+        manager.zone_owner(before.zones[1].id),
+        Some(target.scene_id),
+        "the locked scene keeps its other zone"
+    );
+    assert_eq!(manager.get(&target.scene_id), saved.as_ref());
+}
+
+/// A screen's zone is no target for a lighting color, and the refusal leaves
+/// the scene alone.
+#[tokio::test]
+async fn a_screen_is_refused_on_the_owned_candidate() {
+    let (state, _dir, before, target) = fixture().await;
+    let device_id = hypercolor_types::device::DeviceId::new();
+    let mut face = before.zones[1].clone();
+    face.role = ZoneRole::Display;
+    face.name = "screen".to_owned();
+    face.id = hypercolor_core::scene::screens::screen_zone_id(device_id);
+    face.display_target = Some(hypercolor_types::scene::DisplayFaceTarget {
+        device_id,
         blend_mode: BlendMode::Replace,
         opacity: 1.0,
     });
+    let mut changed = before;
+    changed.zones.push(face.clone());
     let mut mutation = state.scene_manager.begin_mutation().await;
-    mutation
-        .update_scene(changed.clone())
-        .expect("display fixture");
+    mutation.update_scene(changed).expect("display fixture");
     let commit = commit_scene(&state.domains.scene, mutation)
         .await
         .expect("display commit");
-    assert!(matches!(
-        set_color(
-            &state.domains.scene,
-            RuntimeZoneTarget {
-                revision: commit.revision(),
-                ..target
-            },
-            Rgb::WHITE
-        )
-        .await,
-        Err(DomainError::Validation { .. })
-    ));
+    let saved = state
+        .scene_manager
+        .snapshot()
+        .await
+        .get(&target.scene_id)
+        .cloned();
+    let refused = set_color(
+        &state.domains.scene,
+        RuntimeZoneTarget {
+            revision: commit.revision(),
+            zone_id: face.id,
+            ..target
+        },
+        Rgb::WHITE,
+    )
+    .await;
+    assert!(
+        matches!(refused, Err(DomainError::Validation { .. })),
+        "{:?}",
+        refused.err()
+    );
     assert_eq!(
         state.scene_manager.snapshot().await.get(&target.scene_id),
-        Some(&changed)
+        saved.as_ref()
     );
 }
 

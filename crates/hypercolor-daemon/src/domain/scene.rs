@@ -1450,15 +1450,6 @@ impl SceneMutation {
         self.live_scene_id()
     }
 
-    /// The active scene's id, refusing scenes that forbid runtime
-    /// rewriting.
-    ///
-    /// Snapshot scenes are a deliberate user choice: runtime effect and
-    /// face actions must not silently edit them.
-    pub fn active_scene_for_runtime_mutation(&self, action: &str) -> Result<SceneId, DomainError> {
-        active_scene_for_runtime_mutation(&self.candidate, action)
-    }
-
     fn ensure_open(&self, owner: Option<SceneId>, action: &str) -> Result<(), DomainError> {
         match owner.and_then(|id| self.candidate.get(&id)) {
             Some(scene) if scene.blocks_runtime_mutation() => Err(scene_locked(scene, action)),
@@ -2016,8 +2007,9 @@ impl SceneMutation {
     ///
     /// # Errors
     ///
-    /// Refuses stale revisions, a different active scene, snapshot scenes,
-    /// missing zones and display-owned zones before changing the candidate.
+    /// Refuses stale revisions, a different active scene, missing zones and
+    /// display-owned zones before changing the candidate. A locked scene that
+    /// owns the zone lets go of it; see [`Self::open_zone`].
     pub fn set_runtime_zone_color(
         &mut self,
         target: super::runtime_zone::RuntimeZoneTarget,
@@ -2027,13 +2019,14 @@ impl SceneMutation {
             self,
             Some(&SceneFence::revision_only(target.revision)),
         )?;
-        let scene_id = self.active_scene_for_runtime_mutation("setting a zone color")?;
-        if scene_id != target.scene_id {
+        if self.live_scene_id()? != target.scene_id {
             return Err(DomainError::conflict(
                 "the requested scene is no longer active",
             ));
         }
         super::scene_tree::ensure_live_zone_mutable(self, target.zone_id)?;
+        self.open_zone(target.zone_id);
+        let scene_id = self.live_scene_id()?;
         let linear = color.to_linear();
         let layer = SceneLayer {
             id: SceneLayerId::new(),
@@ -3608,34 +3601,6 @@ pub async fn deactivate_scene(ctx: &SceneLibraryContext) -> Result<SceneDeactiva
         current_scene,
         commit,
     })
-}
-
-/// The active scene's id, refusing scenes that forbid runtime rewriting.
-///
-/// Snapshot scenes are a deliberate user choice: runtime effect and face
-/// actions must not silently edit them. Adapters that need the refusal
-/// *before* opening a candidate — because their transport renders it in
-/// a shape the canonical projection would not produce — call this
-/// against a read guard; the mutation checks it again regardless.
-///
-/// # Errors
-///
-/// [`DomainError::Conflict`] for a snapshot-locked scene and
-/// [`DomainError::Internal`] when no scene is active at all.
-pub fn active_scene_for_runtime_mutation(
-    manager: &SceneManager,
-    action: &str,
-) -> Result<SceneId, DomainError> {
-    let active = manager
-        .active_scene()
-        .ok_or_else(|| DomainError::Internal(anyhow::anyhow!("No active scene available")))?;
-    if active.blocks_runtime_mutation() {
-        return Err(DomainError::conflict(format!(
-            "Active scene '{}' is in snapshot mode; return to Default or deactivate it before {action}",
-            active.name
-        )));
-    }
-    Ok(active.id)
 }
 
 /// The refusal of a live edit that would rewrite a locked scene.

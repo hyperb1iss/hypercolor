@@ -580,25 +580,33 @@ async fn apply_effect_refuses_an_unimplemented_transition_from_either_transport(
 }
 
 #[tokio::test]
-async fn apply_effect_conflicts_when_the_active_scene_is_snapshot_locked() {
+async fn apply_effect_opens_a_zone_the_locked_scene_owns() {
     let (state, _tempdir) = isolated_state();
     let metadata = test_effect_metadata("aurora");
     insert_effect(&state, &metadata).await;
 
     let mut scene = named_scene("frozen");
     scene.mutation_mode = SceneMutationMode::Snapshot;
+    let locked = scene.id;
     seed_active_scene(&state, scene).await;
+    let saved = state.scene_manager.snapshot().await.get(&locked).cloned();
+    let revision = state.scene_manager.revision();
 
-    let error = apply_effect(
+    let applied = apply_effect(
         &state.domains.effects,
         apply_command(&state, &metadata).await,
         MutationContext::mcp(),
     )
     .await
-    .expect_err("a snapshot scene refuses runtime rewriting");
-    assert!(
-        matches!(error, DomainError::Conflict { .. }),
-        "expected Conflict, got {error:?}"
+    .expect("an effect goes into a locked zone");
+
+    let manager = state.scene_manager.snapshot().await;
+    assert_eq!(manager.zone_owner(applied.zone.id), Some(SceneId::DEFAULT));
+    assert_eq!(manager.get(&locked), saved.as_ref());
+    assert_eq!(
+        state.scene_manager.revision(),
+        revision + 1,
+        "letting the zone go and filling it is one commit"
     );
 }
 

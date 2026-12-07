@@ -2035,8 +2035,20 @@ async fn stateful_set_effect_rejects_unknown_transition_fields_and_types() {
     }
 }
 
+async fn scene_named(state: &AppState, name: &str) -> hypercolor_types::scene::Scene {
+    state
+        .scene_manager
+        .snapshot()
+        .await
+        .list()
+        .into_iter()
+        .find(|scene| scene.name == name)
+        .cloned()
+        .expect("the scene is stored")
+}
+
 #[tokio::test]
-async fn stateful_set_effect_conflicts_when_snapshot_scene_is_active() {
+async fn stateful_set_effect_opens_the_zone_a_snapshot_scene_owns() {
     let (state, _tmp) = isolated_state_with_tempdir();
     let state = Arc::new(state);
     insert_test_effect(&state, "Aurora").await;
@@ -2063,7 +2075,9 @@ async fn stateful_set_effect_conflicts_when_snapshot_scene_is_active() {
     .await
     .expect("scene activation should succeed");
 
-    let error = execute_tool_with_state(
+    let saved = scene_named(&state, "Focus").await;
+
+    execute_tool_with_state(
         "set_effect",
         &json!({
             "query": "aurora",
@@ -2071,15 +2085,16 @@ async fn stateful_set_effect_conflicts_when_snapshot_scene_is_active() {
         state.as_ref(),
     )
     .await
-    .expect_err("snapshot scenes should reject MCP effect mutation");
+    .expect("an effect goes into a zone a snapshot scene owns");
 
-    match error {
-        ToolError::Conflict(message) => {
-            assert!(message.contains("snapshot mode"));
-            assert_eq!(ToolError::Conflict(message).error_code(), -32000);
-        }
-        other => panic!("expected snapshot conflict, got {other:?}"),
-    }
+    assert_eq!(scene_named(&state, "Focus").await, saved);
+    let manager = state.scene_manager.snapshot().await;
+    let primary = manager
+        .active_scene()
+        .and_then(hypercolor_types::scene::Scene::primary_zone)
+        .expect("the live scene has a primary zone");
+    assert_eq!(primary.layers.len(), 1);
+    assert_eq!(manager.zone_owner(primary.id), Some(SceneId::DEFAULT));
 }
 
 #[tokio::test]
