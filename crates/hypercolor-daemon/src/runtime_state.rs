@@ -68,7 +68,8 @@ pub struct RuntimeSessionSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_scene_settings: Option<RuntimeDefaultSceneSettings>,
 
-    /// The active scenes and the zones each one claims, highest first.
+    /// The active scenes and the zones each one claims, highest first. A scene
+    /// that is in front in one zone and behind in another is listed for each.
     pub stack: Vec<StackEntry>,
 
     /// Active layout ID, if one was applied to the spatial engine.

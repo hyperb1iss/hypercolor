@@ -232,6 +232,9 @@ async fn taking_a_setup_that_changes_nothing_leaves_the_stack_alone() {
     let film = author(&machine).await;
     let scenes = &machine.fixture.state.scene_manager;
     let mut mutation = scenes.begin_mutation().await;
+    mutation
+        .create_zone(film, "Theater".to_owned(), None, (320, 200))
+        .expect("a second zone");
     let mut beneath = hypercolor_core::scene::make_scene("Beneath");
     beneath.zones = mutation
         .scenes()
@@ -246,10 +249,16 @@ async fn taking_a_setup_that_changes_nothing_leaves_the_stack_alone() {
             .activate(id, None, SceneChangeReason::UserActivate)
             .expect("the scene activates");
     }
+    // In one zone the scene beneath comes back to the front, and is beneath
+    // still in the others.
+    let front = mutation.scenes().zone_records()[0].id;
+    mutation
+        .activate_zones(beneath_id, &[front], None, SceneChangeReason::UserActivate)
+        .expect("one zone activates");
     scenes.commit_mutation(mutation).await.expect("commits");
     let stack = || async { scenes.snapshot().await.priority_stack().entries().to_vec() };
     let before = stack().await;
-    assert_eq!(before.len(), 3);
+    assert_eq!(before.len(), 4);
 
     let setup = machine.export().await;
     machine.take(&setup).await;

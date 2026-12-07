@@ -1,9 +1,11 @@
 //! Durable zones: one partition for the whole rig, scenes that may speak for
 //! part of it, and a stack that decides zone by zone which scene shows.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use hypercolor_core::scene::screens::{ScreenSurface, ScreenSurfaces, screen_zone_id};
+use hypercolor_core::scene::screens::{
+    ScreenSurface, ScreenSurfaces, screen_zone_id, stored_display_zone,
+};
 use hypercolor_core::scene::{
     LayerMutationError, OutputMove, OutputPlacement, OwnerChange, SceneManager, StackEntry,
     TransitionPlan, TransitionScope, ZoneMetaPatch, ZoneMutationError, make_scene,
@@ -366,11 +368,33 @@ fn check_scene(rig: &[ZoneRecord], scene: &Scene) {
 
 fn check_stack(manager: &SceneManager) {
     let entries = manager.priority_stack().entries();
-    let scenes = entries
-        .iter()
-        .map(|entry| entry.scene_id)
-        .collect::<HashSet<_>>();
-    assert_eq!(scenes.len(), entries.len(), "a scene is in the stack once");
+    let mut claimed = HashSet::new();
+    let mut dialed = HashSet::new();
+    let mut screens = HashSet::new();
+    for entry in entries {
+        for zone_id in &entry.coverage {
+            assert!(
+                claimed.insert((entry.scene_id, *zone_id)),
+                "a zone is in one entry of a scene"
+            );
+        }
+        for zone_id in entry.dials.keys() {
+            assert!(
+                dialed.insert((entry.scene_id, *zone_id)),
+                "a scene has one set of dials for a zone"
+            );
+        }
+        assert!(
+            !entry.screens || screens.insert(entry.scene_id),
+            "one entry of a scene brings its screens"
+        );
+    }
+    for pair in entries.windows(2) {
+        assert!(
+            (pair[0].scene_id, pair[0].priority) != (pair[1].scene_id, pair[1].priority),
+            "two entries with nothing between them are one"
+        );
+    }
     let (bottom, above) = entries.split_last().expect("the Default never leaves");
     assert!(bottom.scene_id.is_default(), "the Default is at the bottom");
     assert_eq!(bottom.coverage.len(), manager.zone_records().len());
@@ -378,6 +402,7 @@ fn check_stack(manager: &SceneManager) {
         assert!(pair[0].priority >= pair[1].priority, "highest first");
     }
     for entry in above {
+        assert!(!entry.scene_id.is_default(), "the Default is on once");
         let scene = manager.get(&entry.scene_id).expect("a stored scene");
         assert!(
             entry.coverage.is_subset(&covered(scene)),
@@ -863,6 +888,91 @@ fn an_activation_may_claim_some_of_the_zones_a_scene_covers() {
     }
 }
 
+/// The scenes whose entries cover a zone, highest first.
+fn over(manager: &SceneManager, zone_id: ZoneId) -> Vec<SceneId> {
+    manager
+        .priority_stack()
+        .entries()
+        .iter()
+        .filter(|entry| entry.coverage.contains(&zone_id))
+        .map(|entry| entry.scene_id)
+        .collect()
+}
+
+#[test]
+fn activating_a_scene_for_one_zone_leaves_it_where_it_is_in_the_others() {
+    let mut rig = rig();
+    rig.lock(rig.studio);
+    let mut work = make_scene("Work");
+    work.zones = vec![rig.stored_zone(rig.studio, rig.desk).clone()];
+    let work_id = work.id;
+    rig.manager.create(work).expect("work");
+    rig.activate(rig.studio);
+    for (zone_id, brightness) in [(rig.desk, 0.25), (rig.theater, 0.5)] {
+        rig.manager
+            .update_zone_meta(&rig.studio, zone_id, dials(Some(brightness), None))
+            .expect("dim");
+    }
+    rig.activate(rig.movie);
+    let claim = |rig: &mut Rig| {
+        let change = rig
+            .manager
+            .activate_zones(&rig.studio, &[rig.theater], None)
+            .expect("the theater");
+        check(&rig.manager);
+        change
+    };
+
+    assert_eq!(claim(&mut rig).zones, vec![rig.theater]);
+    assert_eq!(rig.manager.zone_owner(rig.desk), Some(rig.studio));
+    assert!(
+        (rig.live_zone(rig.desk).brightness - 0.25).abs() < f32::EPSILON,
+        "nobody touched the desk"
+    );
+    assert!(
+        (rig.live_zone(rig.theater).brightness - 1.0).abs() < f32::EPSILON,
+        "the theater is as it was saved"
+    );
+
+    // Beneath another scene it stays beneath, and the theater comes to the
+    // front alone.
+    rig.activate(work_id);
+    claim(&mut rig);
+    assert_eq!(rig.manager.active_scene_id(), Some(&rig.studio));
+    assert_eq!(
+        over(&rig.manager, rig.desk),
+        vec![work_id, rig.studio, SceneId::DEFAULT]
+    );
+    assert_eq!(
+        over(&rig.manager, rig.theater),
+        vec![rig.studio, rig.movie, SceneId::DEFAULT]
+    );
+
+    // Without zones it is one scene again, over everything.
+    rig.activate(rig.studio);
+    for zone_id in [rig.desk, rig.theater] {
+        assert_eq!(rig.manager.zone_owner(zone_id), Some(rig.studio));
+    }
+    let entries = rig.manager.priority_stack().entries();
+    assert_eq!(
+        entries
+            .iter()
+            .filter(|entry| entry.scene_id == rig.studio)
+            .count(),
+        1
+    );
+
+    // Taken off, it is off in every zone, whatever is between its entries.
+    rig.activate(work_id);
+    claim(&mut rig);
+    let change = rig.manager.deactivate_current();
+    check(&rig.manager);
+    assert_eq!(change.zones, vec![rig.theater], "Work has the desk");
+    for zone_id in [rig.desk, rig.theater] {
+        assert!(!over(&rig.manager, zone_id).contains(&rig.studio));
+    }
+}
+
 #[test]
 fn a_scene_with_nothing_to_show_is_refused_and_not_left_on_top() {
     let mut rig = rig();
@@ -897,7 +1007,7 @@ fn a_released_zone_falls_to_the_scene_beneath_and_the_saved_scene_keeps_its_look
     // Studio Session still covers the theater.
     rig.manager.release_zones(&rig.movie, &[rig.theater]);
     check(&rig.manager);
-    assert!(rig.manager.priority_stack().get(&rig.movie).is_none());
+    assert!(!rig.manager.priority_stack().contains(&rig.movie));
     assert_eq!(rig.manager.active_scene_id(), Some(&rig.studio));
     assert_eq!(rig.manager.zone_owner(rig.theater), Some(rig.studio));
 
@@ -954,7 +1064,8 @@ fn putting_the_default_scene_on_takes_the_zones_back_from_every_user_scene() {
     let default = rig
         .manager
         .priority_stack()
-        .get(&SceneId::DEFAULT)
+        .of(&SceneId::DEFAULT)
+        .next()
         .expect("the Default is always on");
     assert!(default.screens, "the Default still speaks for its screens");
     assert_eq!(default.coverage.len(), 2);
@@ -1209,7 +1320,119 @@ fn an_activation_for_some_zones_brings_stored_screens_only_with_the_primary_zone
         .expect("studio");
     rig.manager.release_zones(&rig.studio, &[rig.theater]);
     check(&rig.manager);
-    assert!(rig.manager.priority_stack().get(&rig.studio).is_none());
+    assert!(!rig.manager.priority_stack().contains(&rig.studio));
+}
+
+/// The screens of a scene that was put on whole stay with that activation
+/// when the scene is put on again for another zone, and start over with the
+/// activation that brings them or takes the zone that speaks for them.
+#[test]
+fn stored_screens_stay_with_the_activation_that_brought_them() {
+    let mut rig = rig();
+    rig.know_the_pump();
+    rig.manager
+        .unassign_output(&SceneId::DEFAULT, PUMP)
+        .expect("unplace the screen");
+    for scene in [rig.studio, rig.movie] {
+        rig.manager
+            .write_display_zone_face(
+                &scene,
+                rig.pump,
+                &effect("clock"),
+                HashMap::new(),
+                DisplayFaceTarget::new(rig.pump),
+            )
+            .expect("a face");
+        rig.lock(scene);
+    }
+    let screen = screen_zone_id(rig.pump);
+    let (desk, theater) = (rig.desk, rig.theater);
+    let dim = |rig: &mut Rig| {
+        let top = *rig.manager.active_scene_id().expect("active");
+        rig.manager
+            .update_zone_meta(&top, screen, dials(Some(0.5), None))
+            .expect("a screen dims");
+        check(&rig.manager);
+    };
+    let shown = |rig: &Rig| {
+        check(&rig.manager);
+        let owner = rig.manager.screen_owner(rig.pump).expect("an owner");
+        (owner, rig.live_zone(screen).brightness < 0.75)
+    };
+    let claim = |rig: &mut Rig, zone_id| {
+        rig.manager
+            .activate_zones(&rig.studio, &[zone_id], None)
+            .expect("one zone");
+    };
+
+    rig.activate(rig.studio);
+    dim(&mut rig);
+    rig.activate(rig.movie);
+    claim(&mut rig, theater);
+    assert_eq!(rig.manager.zone_owner(rig.theater), Some(rig.studio));
+    assert_eq!(
+        shown(&rig),
+        (rig.movie, false),
+        "Studio Session brought the theater to the front and not its screens"
+    );
+    rig.manager.deactivate(&rig.movie);
+    assert_eq!(
+        shown(&rig),
+        (rig.studio, true),
+        "they were beneath, as they were left"
+    );
+
+    claim(&mut rig, desk);
+    assert_eq!(shown(&rig), (rig.studio, false), "the desk brings them");
+
+    // Placed in the theater, the screen goes with the theater.
+    rig.assign(rig.theater, &[PUMP]);
+    dim(&mut rig);
+    assert_eq!(shown(&rig), (rig.studio, true));
+    claim(&mut rig, theater);
+    assert_eq!(shown(&rig), (rig.studio, false));
+}
+
+#[test]
+fn a_new_zone_goes_to_the_entry_that_speaks_for_the_rig() {
+    let mut rig = Rig::watching();
+    rig.manager
+        .activate_zones(&rig.studio, &[rig.theater], None)
+        .expect("over Movie Night");
+    let order = |rig: &Rig| {
+        rig.manager
+            .priority_stack()
+            .entries()
+            .iter()
+            .map(|entry| (entry.scene_id, entry.coverage.len()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        order(&rig),
+        [
+            (rig.studio, 1),
+            (rig.movie, 1),
+            (rig.studio, 1),
+            (SceneId::DEFAULT, 2)
+        ]
+    );
+
+    let attic = rig
+        .manager
+        .create_zone(&rig.studio, "Attic".to_owned(), None, CANVAS)
+        .expect("a zone");
+    check(&rig.manager);
+    assert_eq!(over(&rig.manager, attic), [rig.studio, SceneId::DEFAULT]);
+    assert_eq!(
+        order(&rig),
+        [
+            (rig.studio, 1),
+            (rig.movie, 1),
+            (rig.studio, 2),
+            (SceneId::DEFAULT, 3)
+        ],
+        "beside the desk"
+    );
 }
 
 #[test]
@@ -1467,7 +1690,8 @@ fn a_dial_goes_with_the_zone_or_the_lock_it_was_kept_for() {
     let dialed = |rig: &Rig| {
         rig.manager
             .priority_stack()
-            .get(&rig.studio)
+            .of(&rig.studio)
+            .next()
             .map(|entry| entry.dials.keys().copied().collect::<Vec<_>>())
     };
 
@@ -2542,7 +2766,11 @@ fn step(manager: &mut SceneManager, dice: &mut Dice, pump: DeviceId) -> (&'stati
         }
         14 => {
             let before = owners(manager);
-            let change = manager.deactivate_current();
+            let change = if dice.roll(2) == 0 {
+                manager.deactivate_current()
+            } else {
+                manager.deactivate(&scene_id)
+            };
             assert_eq!(change.zones, changed(&before, manager));
             ("deactivate", true)
         }
@@ -2719,4 +2947,417 @@ fn no_sequence_of_operations_makes_two_scenes_disagree_about_the_rig() {
         19,
         "every operation ran at least once: {accepted:?}"
     );
+}
+
+// ── The stack, zone by zone ──────────────────────────────────────────────
+
+/// One scene in one zone's stack, and what was turned there since.
+#[derive(Debug, Clone, PartialEq)]
+struct Claim {
+    scene: SceneId,
+    /// The priority it was put on with, then when.
+    rank: (ScenePriority, u64),
+    brightness: Option<f32>,
+    enabled: Option<bool>,
+}
+
+/// What the scene stack means: every zone has a stack of scenes of its own,
+/// highest first, and what happens in one zone is not seen in another. The
+/// screens no zone places are one more such zone, and the Default scene is
+/// beneath every stack.
+#[derive(Debug, Clone, Default)]
+struct Stacks {
+    zones: BTreeMap<ZoneId, Vec<Claim>>,
+    screens: Vec<Claim>,
+    clock: u64,
+}
+
+impl Stacks {
+    fn all(&mut self) -> impl Iterator<Item = &mut Vec<Claim>> {
+        self.zones.values_mut().chain([&mut self.screens])
+    }
+
+    /// Put a scene on in some zones. It goes to the top of its priority
+    /// there, as it was saved, and stays as it is in every other.
+    fn put_on(&mut self, scene: &Scene, zones: &[ZoneId], screens: bool) {
+        self.clock += 1;
+        let claim = Claim {
+            scene: scene.id,
+            rank: (scene.priority, self.clock),
+            brightness: None,
+            enabled: None,
+        };
+        for zone_id in zones {
+            Self::place(self.zones.entry(*zone_id).or_default(), claim.clone());
+        }
+        if screens {
+            Self::place(&mut self.screens, claim);
+        }
+    }
+
+    fn place(stack: &mut Vec<Claim>, claim: Claim) {
+        stack.retain(|held| held.scene != claim.scene);
+        stack.push(claim);
+        stack.sort_by_key(|claim| std::cmp::Reverse(claim.rank));
+    }
+
+    /// Take the zones back from every scene a user put on.
+    fn put_default_on(&mut self, zones: &[ZoneId], screens: bool) {
+        let outranks = |claim: &Claim| claim.rank.0 > ScenePriority::USER;
+        for zone_id in zones {
+            self.zones.entry(*zone_id).or_default().retain(outranks);
+        }
+        if screens {
+            self.screens.retain(outranks);
+        }
+    }
+
+    fn release(&mut self, scene: SceneId, zones: &[ZoneId]) {
+        for zone_id in zones {
+            let stack = self.zones.entry(*zone_id).or_default();
+            stack.retain(|claim| claim.scene != scene);
+        }
+    }
+
+    fn take_off(&mut self, scene: SceneId) {
+        for stack in self.all() {
+            stack.retain(|claim| claim.scene != scene);
+        }
+    }
+
+    /// Give a scene the zones its document now has. One that was on in all
+    /// it had is on in the new ones too, where it was first put on.
+    fn edit(&mut self, scene: SceneId, had: &BTreeSet<ZoneId>, has: &BTreeSet<ZoneId>) {
+        let on_in = |stack: &Vec<Claim>| stack.iter().any(|claim| claim.scene == scene);
+        let whole = had.iter().all(|id| self.zones.get(id).is_some_and(on_in));
+        let first = self
+            .all()
+            .flat_map(|stack| stack.iter())
+            .filter(|claim| claim.scene == scene)
+            .min_by_key(|claim| claim.rank)
+            .cloned();
+        let lost = had.difference(has).copied().collect::<Vec<_>>();
+        self.release(scene, &lost);
+        if let Some(first) = first.filter(|_| whole) {
+            for zone_id in has.difference(had) {
+                let claim = Claim {
+                    brightness: None,
+                    enabled: None,
+                    ..first.clone()
+                };
+                Self::place(self.zones.entry(*zone_id).or_default(), claim);
+            }
+        }
+    }
+
+    /// The scene that was put on last, of those with the highest priority.
+    fn top(&mut self) -> SceneId {
+        self.all()
+            .filter_map(|stack| stack.first())
+            .max_by_key(|claim| claim.rank)
+            .map_or(SceneId::DEFAULT, |claim| claim.scene)
+    }
+}
+
+/// A rig of four zones and one screen no zone places, and the stacks its
+/// manager should amount to.
+struct Modeled {
+    manager: SceneManager,
+    stacks: Stacks,
+    primary: ZoneId,
+    pump: DeviceId,
+}
+
+impl Modeled {
+    fn new(dice: &mut Dice) -> Self {
+        let records = ["Desk", "Theater", "Hallway", "Attic"]
+            .into_iter()
+            .zip([KEYS, TV, SHELF, STRIP])
+            .enumerate()
+            .map(|(index, (name, output))| {
+                let role = if index == 0 {
+                    ZoneRole::Primary
+                } else {
+                    ZoneRole::Custom
+                };
+                record(name, role, &[output])
+            })
+            .collect::<Vec<_>>();
+        let primary = records[0].id;
+        let mut manager = SceneManager::with_default();
+        manager.restore_partition(records).expect("four zones");
+        let pump = DeviceId::new();
+        manager.set_screen_surfaces(pump_surfaces(pump));
+        let mut modeled = Self {
+            manager,
+            stacks: Stacks::default(),
+            primary,
+            pump,
+        };
+        for _ in 0..5 {
+            modeled.create(dice);
+        }
+        modeled
+    }
+
+    fn zones(&self) -> Vec<ZoneId> {
+        let records = self.manager.zone_records();
+        records.iter().map(|record| record.id).collect()
+    }
+
+    /// Every scene but the Default, in the order they were made.
+    fn named(&self) -> Vec<SceneId> {
+        let mut ids = self
+            .manager
+            .list()
+            .iter()
+            .map(|scene| scene.id)
+            .filter(|id| !id.is_default())
+            .collect::<Vec<_>>();
+        ids.sort_by_key(|id| id.0);
+        ids
+    }
+
+    fn looks(&self, dice: &mut Dice) -> Vec<Zone> {
+        dice.some(self.manager.zone_records())
+            .iter()
+            .map(|record| record.with_look(look(vec![layer(&[])])))
+            .collect()
+    }
+
+    fn priority(dice: &mut Dice) -> ScenePriority {
+        dice.pick(&[
+            ScenePriority::AMBIENT,
+            ScenePriority::USER,
+            ScenePriority::USER,
+            ScenePriority::ALERT,
+        ])
+        .expect("a priority")
+    }
+
+    fn create(&mut self, dice: &mut Dice) {
+        let mut scene = make_scene("Scene");
+        scene.zones = self.looks(dice);
+        scene.priority = Self::priority(dice);
+        if dice.roll(2) == 0 {
+            scene
+                .zones
+                .push(stored_display_zone(&pump_surfaces(self.pump)["usb:pump"]));
+        }
+        if dice.roll(3) != 0 {
+            scene.mutation_mode = SceneMutationMode::Snapshot;
+        }
+        self.manager.create(scene).expect("a scene");
+    }
+
+    fn stored(&self, id: SceneId) -> Scene {
+        self.manager.get(&id).expect("a stored scene").clone()
+    }
+
+    fn has_face(&self, id: SceneId) -> bool {
+        self.stored(id).display_zone_for(self.pump).is_some()
+    }
+
+    /// Put a scene on, in all of its zones or in some.
+    fn activate(&mut self, dice: &mut Dice, some: bool) {
+        let ids = [self.named(), vec![SceneId::DEFAULT]].concat();
+        let scene = self.stored(dice.pick(&ids).expect("a scene"));
+        let held = covered(&scene).into_iter().collect::<Vec<_>>();
+        let zones = if some { dice.some(&held) } else { held.clone() };
+        let screens = zones == held || zones.contains(&self.primary);
+        let accepted = if some {
+            self.manager.activate_zones(&scene.id, &zones, None).is_ok()
+        } else {
+            self.manager.activate(&scene.id, None).is_ok()
+        };
+        let face = self.has_face(scene.id);
+        assert_eq!(accepted, !zones.is_empty() || (!some && face));
+        if accepted && scene.id.is_default() {
+            self.stacks.put_default_on(&zones, screens);
+        } else if accepted {
+            self.stacks.put_on(&scene, &zones, screens && face);
+        }
+    }
+
+    /// Turn a zone, or the screen, the way a light switch does.
+    fn turn(&mut self, dice: &mut Dice) {
+        let screen = screen_zone_id(self.pump);
+        let zone_id = dice
+            .pick(&[self.zones(), vec![screen]].concat())
+            .expect("a zone");
+        let (brightness, enabled) = match dice.roll(3) {
+            0 => (Some(0.25), None),
+            1 => (None, Some(dice.roll(2) == 0)),
+            _ => (Some(0.75), Some(true)),
+        };
+        let owner = self.manager.zone_owner(zone_id);
+        let top = *self.manager.active_scene_id().expect("active");
+        let turned = self
+            .manager
+            .update_zone_meta(&top, zone_id, dials(brightness, enabled));
+        if turned.is_err() {
+            assert_eq!((zone_id, owner), (screen, None), "no face is showing");
+            return;
+        }
+        let owner = owner.expect("an owner");
+        let scene = self.stored(owner);
+        if !scene.blocks_runtime_mutation() {
+            let look = zone(&scene, zone_id).expect("the owner's look");
+            assert!(brightness.is_none_or(|value| (look.brightness - value).abs() < f32::EPSILON));
+            assert!(enabled.is_none_or(|value| look.enabled == value));
+            return;
+        }
+        let stack = if zone_id == screen {
+            &mut self.stacks.screens
+        } else {
+            self.stacks.zones.get_mut(&zone_id).expect("a stack")
+        };
+        let claim = stack
+            .iter_mut()
+            .find(|claim| claim.scene == owner)
+            .expect("the owner is on");
+        claim.brightness = brightness.or(claim.brightness);
+        claim.enabled = enabled.or(claim.enabled);
+    }
+
+    fn step(&mut self, dice: &mut Dice) -> &'static str {
+        match dice.roll(17) {
+            0..=2 => {
+                self.activate(dice, false);
+                "activate"
+            }
+            3..=7 => {
+                self.activate(dice, true);
+                "activate for zones"
+            }
+            8 | 9 => {
+                let scene = dice.pick(&self.named()).expect("a scene");
+                let zones = dice.some(&self.zones());
+                self.manager.release_zones(&scene, &zones);
+                self.stacks.release(scene, &zones);
+                "release"
+            }
+            10 => {
+                self.manager.deactivate_current();
+                let top = self.stacks.top();
+                self.stacks.take_off(top);
+                "deactivate"
+            }
+            11 => {
+                let scene = dice.pick(&self.named()).expect("a scene");
+                self.manager.delete(&scene).expect("delete");
+                self.stacks.take_off(scene);
+                self.create(dice);
+                "delete"
+            }
+            12 | 13 => {
+                self.turn(dice);
+                "turn"
+            }
+            14 => {
+                let scene = dice.pick(&self.named()).expect("a scene");
+                self.manager.deactivate(&scene);
+                self.stacks.take_off(scene);
+                "take off"
+            }
+            15 => {
+                let mut scene = self.stored(dice.pick(&self.named()).expect("a scene"));
+                let had = covered(&scene);
+                let kept = dice.some(&scene.zones);
+                let gained = self.looks(dice);
+                let faces = scene.zones.iter().filter(|zone| !zone.is_led_zone());
+                let faces = faces.cloned().collect::<Vec<_>>();
+                let fresh = gained.into_iter().filter(|zone| !had.contains(&zone.id));
+                scene.zones = kept.into_iter().filter(Zone::is_led_zone).collect();
+                scene.zones.extend(fresh);
+                scene.zones.extend(faces);
+                scene.priority = Self::priority(dice);
+                let has = covered(&scene);
+                self.stacks.edit(scene.id, &had, &has);
+                self.manager.update(scene).expect("an edit");
+                "edit"
+            }
+            _ => {
+                let saved =
+                    serde_json::to_string(self.manager.priority_stack().entries()).expect("saved");
+                self.manager.restore_stack(Vec::new());
+                self.manager
+                    .restore_stack(serde_json::from_str(&saved).expect("restored"));
+                "save and restore"
+            }
+        }
+    }
+
+    /// Compare the manager with the stacks, zone by zone.
+    fn compare(&mut self) {
+        let manager = &self.manager;
+        assert_eq!(manager.active_scene_id(), Some(&self.stacks.top()));
+        let live = manager.active_scene().expect("a live scene");
+        for zone_id in self.zones() {
+            let stack = self.stacks.zones.get(&zone_id).cloned().unwrap_or_default();
+            let mut scenes = stack.iter().map(|claim| claim.scene).collect::<Vec<_>>();
+            scenes.push(SceneId::DEFAULT);
+            assert_eq!(over(manager, zone_id), scenes);
+            assert_eq!(manager.zone_owner(zone_id), Some(scenes[0]));
+            self.compare_zone(live, zone_id, scenes[0], stack.first());
+        }
+
+        // The screen is the primary zone's, unless a scene over that one
+        // brought a face.
+        let speaks = self
+            .stacks
+            .zones
+            .get(&self.primary)
+            .and_then(|stack| stack.first());
+        let shown = [speaks, self.stacks.screens.first()]
+            .into_iter()
+            .flatten()
+            .max_by_key(|claim| claim.rank);
+        let owner = shown.map_or(SceneId::DEFAULT, |claim| claim.scene);
+        assert_eq!(manager.screen_owner(self.pump), Some(owner));
+        let screen = screen_zone_id(self.pump);
+        assert_eq!(zone(live, screen).is_some(), self.has_face(owner));
+        if self.has_face(owner) {
+            let claims = &self.stacks.screens;
+            let claim = claims.iter().find(|claim| claim.scene == owner);
+            self.compare_zone(live, screen, owner, claim);
+        }
+    }
+
+    fn compare_zone(&self, live: &Scene, zone_id: ZoneId, owner: SceneId, claim: Option<&Claim>) {
+        let mut expected = zone(&self.stored(owner), zone_id).expect("a look").clone();
+        if let Some(claim) = claim {
+            expected.brightness = claim.brightness.unwrap_or(expected.brightness);
+            expected.enabled = claim.enabled.unwrap_or(expected.enabled);
+        }
+        assert_eq!(zone(live, zone_id), Some(&expected));
+    }
+}
+
+/// The stack is one list for the whole rig, and it has to say the same as a
+/// list for each zone would.
+#[test]
+fn the_stack_is_a_stack_of_scenes_for_every_zone() {
+    let mut ran = BTreeMap::<&str, usize>::new();
+    let mut split = 0;
+    for seed in 0..200 {
+        let mut dice = Dice(seed);
+        let mut modeled = Modeled::new(&mut dice);
+        let mut done = Vec::new();
+        for _ in 0..120 {
+            let step = modeled.step(&mut dice);
+            *ran.entry(step).or_default() += 1;
+            done.push(step);
+            let compared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                check(&modeled.manager);
+                modeled.compare();
+            }));
+            assert!(compared.is_ok(), "seed {seed}: {done:?}");
+            let stack = modeled.manager.priority_stack();
+            let places = |scene: &SceneId| stack.of(scene).count();
+            split += usize::from(modeled.named().iter().any(|id| places(id) > 1));
+        }
+    }
+    assert_eq!(ran.len(), 9, "every operation ran: {ran:?}");
+    assert!(split > 1_000, "scenes were in several places: {split}");
 }

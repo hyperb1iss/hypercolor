@@ -2733,8 +2733,17 @@ Unknown fields are rejected.
 {% <api_endpoint method="POST" path="/api/v1/scenes/{id}/activate" id="activate_scene" summary="Activate scene"> %}
 Puts the scene on, with the configured transition, in every zone it covers.
 Every other zone stays as it is. Pass `zones`, each an id or an exact name, to
-put it on in some of its zones only; one it does not cover is `422`. Activating
-a scene that is already on puts it on top again and replaces the zones it has.
+put it on in some of its zones only; one it does not cover is `422`.
+
+Where the scene is already on, activating it brings it to the front as it was
+saved, so a power or brightness set by hand over a locked scene is gone. With
+`zones` that is true of those zones alone. In any other zone the scene stays
+where it is, in front of another scene or behind it, with its power and
+brightness.
+
+The faces a scene stores for screens that no zone holds come with the primary
+zone, or with all of its zones. Activating the scene for other zones leaves them
+as they are.
 
 The default scene is on always, beneath every other. Use `default` as the `{id}`
 to take every saved scene off at once, or off the zones in `zones`.
@@ -2762,7 +2771,7 @@ that are on in different zones count together.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `transition_ms` | integer (int64) or null | no | Override the scene's authored transition duration. |
-| `zones` | array of string or null | no | Activate the scene for these of the zones it covers, each an id or an exact name. Omitted claims every zone it covers. |
+| `zones` | array of string or null | no | Activate the scene for these of the zones it covers, each an id or an exact name. Every other zone stays as it is, the ones this scene is already on in included. Omitted claims every zone it covers. |
 
 **Responses**
 
@@ -2943,15 +2952,26 @@ Unknown fields are rejected.
 </details>
 {% </api_endpoint> %}
 
-{% <api_endpoint method="POST" path="/api/v1/scene/deactivate" id="deactivate_scene" summary="Deactivate the active scene, or hand back zones"> %}
-Takes the active scene off. Each zone it had goes back to the scene beneath it,
-down to the default scene. With `zones`, each an id or an exact name, only those
-zones are handed back, each from the scene that owns it, and everything else
-stays on. An empty body, with any content type, is the same as none. Answers with
-the new live scene document.
+{% <api_endpoint method="POST" path="/api/v1/scene/deactivate" id="deactivate_scene" summary="Take a scene off, everywhere or in some zones"> %}
+Takes a scene off, and each zone it had goes back to the scene beneath it, down
+to the default scene. Answers with the new live scene document.
+
+| Body | What comes off |
+| --- | --- |
+| none, or `{}` | The active scene, everywhere it is on. |
+| `zones` | From each of these zones, the scene it shows. |
+| `scene` | That scene, everywhere it is on. |
+| `scene` and `zones` | That scene, from these zones. |
+
+`zones` takes ids or exact names, and `scene` an id or a name. Name the scene when
+something else may switch the zone at the same time: only that scene comes off,
+in front or behind another, and a zone it is not on in stays as it is. An unknown
+scene is `404`, and the default scene, which is always on, is `422`. An empty
+body, with any content type, is the same as none.
 
 ```json
 {
+  "scene": "Movie Night",
   "zones": ["Theater"]
 }
 ```
@@ -2960,7 +2980,8 @@ the new live scene document.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `zones` | array of string or null | no | The zones to take from the scenes that own them, each an id or an exact name. Omitted deactivates the active scene for every zone it covers. |
+| `scene` | string or null | no | The scene to take off, an id or a name, whether it is on top or beneath another. A zone it is not on in stays as it is. Omitted means the active scene, or with `zones` the scene each of them shows. |
+| `zones` | array of string or null | no | The zones to take it off, each an id or an exact name. Omitted means everywhere it is on. |
 
 Unknown fields are rejected.
 

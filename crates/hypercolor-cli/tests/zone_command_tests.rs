@@ -679,6 +679,39 @@ async fn scene_commands_take_zones() -> Result<()> {
 }
 
 #[tokio::test]
+async fn scenes_deactivate_takes_a_scene() -> Result<()> {
+    let daemon = StandIn::start().await?;
+    for args in [
+        &["scenes", "deactivate"][..],
+        &["scenes", "deactivate", "Movie Night"],
+        &["scenes", "deactivate", "Movie Night", "--zone", "Theater"],
+    ] {
+        daemon.json(args).await?;
+    }
+    let plain = daemon
+        .run("plain", &["scenes", "deactivate", "Movie Night"])
+        .await?;
+    let writes = daemon.writes().await;
+    daemon.stop().await?;
+
+    let bodies = writes[..3]
+        .iter()
+        .map(|write| write.body.clone().unwrap_or_default())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        bodies,
+        [
+            json!({}),
+            json!({ "scene": "Movie Night" }),
+            json!({ "scene": "Movie Night", "zones": ["Theater"] }),
+        ]
+    );
+    let said = String::from_utf8_lossy(&plain.stdout);
+    assert!(said.contains("Movie Night off"), "{said}");
+    Ok(())
+}
+
+#[tokio::test]
 async fn effects_patch_and_reset_edit_the_named_zones_effect() -> Result<()> {
     let daemon = StandIn::start().await?;
     daemon

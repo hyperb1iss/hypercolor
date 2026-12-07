@@ -70,11 +70,17 @@ hypercolor scenes info "Ambient Work"
 hypercolor scenes activate "Ambient Work"
 hypercolor scenes active
 hypercolor scenes deactivate
+hypercolor scenes deactivate "Ambient Work"
 ```
 
 Names are fuzzy matched when activating or inspecting a scene. Deactivate takes
-the active scene off and shows the one beneath it. To take every saved scene off
-at once, run `hypercolor scenes activate default`.
+the active scene off and shows the one beneath it. Name a scene to take that one
+off, whether or not it is in front. To take every saved scene off at once, run
+`hypercolor scenes activate default`.
+
+Add `--zone` to `activate` or `deactivate` to do it in one zone. The other zones
+stay as they are, so a scene that covers the whole rig can be in front in the
+Theater and behind another scene at the desk.
 
 Scene activation commits the scene switch first. A scene that covers the primary
 zone then applies its optional named layout and activation brightness; one that

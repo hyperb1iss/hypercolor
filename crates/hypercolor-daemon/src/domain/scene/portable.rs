@@ -163,9 +163,9 @@ impl SceneService {
     }
 }
 
-/// The stack of `before` over the zones of `after`. An activation that
-/// claimed all its scene covered still does, and any other keeps the zones
-/// that are still there.
+/// The stack of `before` over the zones of `after`. A scene that was active in
+/// all it covered still is, and any other keeps the zones that are still
+/// there.
 fn restacked(before: &SceneManager, after: &SceneManager) -> Vec<StackEntry> {
     let covered = |manager: &SceneManager, id: &SceneId| {
         let zones = manager.get(id).map(records).unwrap_or_default();
@@ -174,18 +174,15 @@ fn restacked(before: &SceneManager, after: &SceneManager) -> Vec<StackEntry> {
             .map(|zone| zone.id)
             .collect::<BTreeSet<_>>()
     };
-    before
-        .priority_stack()
-        .entries()
-        .iter()
-        .cloned()
-        .map(|mut entry| {
-            if entry.coverage == covered(before, &entry.scene_id) {
-                entry.coverage = covered(after, &entry.scene_id);
-            }
-            entry
-        })
-        .collect()
+    let mut stack = before.priority_stack().clone();
+    for scene in before.list() {
+        stack.follow(
+            &scene.id,
+            &covered(before, &scene.id),
+            &covered(after, &scene.id),
+        );
+    }
+    stack.entries().to_vec()
 }
 
 impl PreparedPortableScenes {
