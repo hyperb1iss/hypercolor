@@ -279,6 +279,56 @@ impl Home {
     }
 }
 
+impl Home {
+    /// Move members with the edit route, replaying `layer_moves` when given.
+    async fn edit_members(&self, changes: Value, layer_moves: Option<Value>) -> Value {
+        let live = self.get("/api/v1/scene").await;
+        let mut request = json!({ "scene_id": live["id"], "changes": changes });
+        if let Some(layer_moves) = layer_moves {
+            request["layer_moves"] = layer_moves;
+        }
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/scene/members/edit")
+            .header(http::header::CONTENT_TYPE, "application/json")
+            .header(http::header::IF_MATCH, format!("\"{}\"", live["revision"]))
+            .body(Body::from(request.to_string()))
+            .expect("request should build");
+        let response = self
+            .app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("request should run");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("response body should read");
+        let value: Value = serde_json::from_slice(&bytes).expect("a JSON body");
+        assert!(status.is_success(), "the edit answered {status}: {value}");
+        value["data"].clone()
+    }
+}
+
+/// A receipt's layer moves, the other way around.
+fn reversed(layer_moves: &Value) -> Value {
+    layer_moves
+        .as_array()
+        .expect("a receipt lists its layer moves")
+        .iter()
+        .rev()
+        .map(|moved| {
+            json!({
+                "layer_id": moved["layer_id"],
+                "from": moved["to"],
+                "to": moved["from"],
+                "scope_before": moved["scope_after"],
+                "scope_after": moved["scope_before"],
+            })
+        })
+        .collect()
+}
+
 /// A scene event reduced to what a client of the live scene acts on.
 #[derive(Debug, PartialEq, Eq)]
 enum Seen {
@@ -965,4 +1015,73 @@ async fn a_running_playlist_leaves_a_locked_scene_alone() {
         "Default",
         "starting it is a request, and takes the zone"
     );
+}
+
+/// Two layers of a saved scene share the desk and the shelf. The shelf goes
+/// to the theater and comes back, by the receipt or by hand, and the saved
+/// scene is what it was, whether or not anybody was looking at it.
+#[tokio::test]
+async fn a_strip_that_goes_and_comes_back_leaves_saved_scenes_as_they_were() {
+    let (home, theater) = Home::with_theater().await;
+    let primary = home.primary().await;
+    for scope in [json!(["desk", "shelf"]), json!(["shelf"]), json!(["desk"])] {
+        home.post(
+            &format!("/api/v1/scene/zones/{primary}/layers"),
+            json!({
+                "source": { "type": "color_fill", "rgba": [1.0, 0.0, 0.0, 1.0] },
+                "scope": { "outputs": scope },
+            }),
+        )
+        .await;
+    }
+    let saved = home
+        .post("/api/v1/scenes/snapshot", json!({ "name": "Saved" }))
+        .await;
+    let saved_id = text(&saved["id"]);
+    let looks = async || {
+        home.saved(&saved_id).await["zones"]
+            .as_array()
+            .expect("zones")
+            .iter()
+            .map(|zone| zone["layers"].clone())
+            .collect::<Vec<_>>()
+    };
+    let before = looks().await;
+
+    for (scene, replays_nothing) in [("default", false), ("Saved", false), ("Saved", true)] {
+        home.post(&format!("/api/v1/scenes/{scene}/activate"), json!({}))
+            .await;
+        let held = members(&home.zone(&primary).await)
+            .iter()
+            .position(|member| member == "shelf")
+            .expect("the shelf is in the primary zone");
+        let there = json!([{
+            "before": { "zone_id": primary, "index": held, "output": strip("shelf", 0.5) },
+            "after": { "zone_id": theater, "index": 1, "output": strip("shelf", 0.5) },
+        }]);
+        let moved = home.edit_members(there, None).await;
+        let mut events = home.state.event_bus.subscribe_all();
+        let back = json!([{
+            "before": moved["changes"][0]["after"],
+            "after": moved["changes"][0]["before"],
+        }]);
+        let receipt = if replays_nothing {
+            json!([])
+        } else {
+            reversed(&moved["layer_moves"])
+        };
+        home.edit_members(back, Some(receipt)).await;
+        assert_eq!(looks().await, before, "{scene}, {replays_nothing}");
+
+        let mut restacked = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|timestamped| match timestamped.event {
+                HypercolorEvent::LayerStackChanged { zone_id, .. } => Some(zone_id.to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        restacked.sort();
+        let mut both = vec![primary.clone(), theater.clone()];
+        both.sort();
+        assert_eq!(restacked, both, "{scene}, {replays_nothing}");
+    }
 }

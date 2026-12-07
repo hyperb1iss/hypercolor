@@ -3054,7 +3054,17 @@ stays and loses those ids. The response lists each such layer in `layer_moves`,
 with its zone and stack position before and after and its scope before and
 after. To undo an edit exactly, send the reversed `changes` together with the
 reversed `layer_moves`: the daemon then applies those moves and carries nothing
-else. `layer_moves` is only valid beside explicit `changes`.
+else. `layer_moves` is only valid beside explicit `changes`. Each move has to
+follow an output that the same edit moves between zones: it may drop the ids of
+outputs that leave the layer's zone, add the ids of outputs that arrive in it,
+and take the layer to the zone one of its outputs goes to. Any other move is
+`422` with `details.layer_id`.
+
+Membership is the rig's, so an edit reaches every scene. The response lists only
+layers that are on show. In a scene that is not, and in a locked one, a layer
+whose outputs all move goes with them, and the stack is put back as it was when
+the outputs return, unless the scene was edited or the daemon restarted in
+between.
 
 Omitting `If-Match` or sending `*` is rejected. A stale revision returns `412`.
 Explicit edits also validate their `before` states, so rebasing requires fresh
@@ -3073,7 +3083,7 @@ member states from the current document.
 | --- | --- | --- | --- |
 | `assignment` | [`MemberAssignmentTarget`](@/api/rest-schemas.md#MemberAssignmentTarget) or null | no |  |
 | `changes` | array of [`MemberEdit`](@/api/rest-schemas.md#MemberEdit) | no |  |
-| `layer_moves` | array of [`LayerMove`](@/api/rest-schemas.md#LayerMove) or null | no | The scoped layers to move with the outputs, replayed from a receipt's `layer_moves` beside its `changes`. Omitted, the daemon decides which scoped layers follow the moved outputs. Present, exactly these moves are applied and nothing else is carried, so replaying a receipt's reversed moves restores each layer's zone, stack position, and scope. Only valid with explicit `changes`. |
+| `layer_moves` | array of [`LayerMove`](@/api/rest-schemas.md#LayerMove) or null | no | The scoped layers to move with the outputs, replayed from a receipt's `layer_moves` beside its `changes`. Omitted, the daemon decides which scoped layers follow the moved outputs. Present, exactly these moves are applied and nothing else is carried, so replaying a receipt's reversed moves restores each layer's zone, stack position, and scope. A move that does not follow an output these `changes` move between zones is refused. Only valid with explicit `changes`. |
 | `scene_id` | string | yes |  |
 
 Unknown fields are rejected.

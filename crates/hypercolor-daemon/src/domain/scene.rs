@@ -1814,6 +1814,7 @@ impl SceneMutation {
         outputs: Vec<Output>,
         placement: OutputPlacement,
     ) -> Result<Vec<LayerMove>, ZoneMutationError> {
+        let before = self.stacks_in(scene_id);
         let layer_moves = self
             .candidate
             .assign_outputs_to_zone(&scene_id, zone_id, outputs, placement)?;
@@ -1821,7 +1822,7 @@ impl SceneMutation {
         if let Some(zone) = self.zone_in(scene_id, zone_id) {
             self.record_zone_change(scene_id, &zone, ZoneChangeKind::Updated);
         }
-        self.record_layer_moves(scene_id, &layer_moves);
+        self.record_stack_changes(scene_id, &before);
         Ok(layer_moves)
     }
 
@@ -1834,35 +1835,56 @@ impl SceneMutation {
         scene_id: SceneId,
         layer_moves: &[LayerMove],
     ) -> Result<Vec<LayerMove>, LayerMutationError> {
+        let before = self.stacks_in(scene_id);
         let applied = self.candidate.apply_layer_moves(scene_id, layer_moves)?;
         self.persists_scene_content = true;
-        self.record_layer_moves(scene_id, layer_moves);
+        self.record_stack_changes(scene_id, &before);
         Ok(applied)
     }
 
-    /// Publish the stack change of every zone a set of layer moves touched.
-    fn record_layer_moves(&mut self, scene_id: SceneId, layer_moves: &[LayerMove]) {
-        let mut changes: Vec<(ZoneId, LayerStackChangeKind)> = Vec::new();
-        let mut note = |zone_id: ZoneId, kind: LayerStackChangeKind| {
-            match changes.iter_mut().find(|(noted, _)| *noted == zone_id) {
-                // A zone that both gains and loses layers changed, plainly.
-                Some((_, noted)) if *noted != kind => *noted = LayerStackChangeKind::Updated,
-                Some(_) => {}
-                None => changes.push((zone_id, kind)),
-            }
-        };
-        for moved in layer_moves {
-            if moved.from.zone_id == moved.to.zone_id {
-                note(moved.from.zone_id, LayerStackChangeKind::Updated);
+    /// What every lighting zone of a scene has in its stack.
+    fn stacks_in(&self, scene_id: SceneId) -> HashMap<ZoneId, Vec<SceneLayer>> {
+        self.candidate
+            .addressed_scene(&scene_id)
+            .into_iter()
+            .flat_map(|scene| &scene.zones)
+            .filter(|zone| zone.is_led_zone())
+            .map(|zone| (zone.id, zone.layers.clone()))
+            .collect()
+    }
+
+    /// Publish the stack change of every zone a membership edit left with
+    /// other layers than it had `before`.
+    fn record_stack_changes(
+        &mut self,
+        scene_id: SceneId,
+        before: &HashMap<ZoneId, Vec<SceneLayer>>,
+    ) {
+        let after = self
+            .candidate
+            .addressed_scene(&scene_id)
+            .map(|scene| scene.zones.clone())
+            .unwrap_or_default();
+        for zone in after {
+            let Some(had) = before
+                .get(&zone.id)
+                .filter(|layers| **layers != zone.layers)
+            else {
+                continue;
+            };
+            let only = |some: &[SceneLayer], all: &[SceneLayer]| {
+                some.iter()
+                    .eq(all.iter().filter(|layer| some.contains(layer)))
+            };
+            // A zone that both gains and loses layers changed, plainly.
+            let kind = if only(had, &zone.layers) {
+                LayerStackChangeKind::Created
+            } else if only(&zone.layers, had) {
+                LayerStackChangeKind::Removed
             } else {
-                note(moved.from.zone_id, LayerStackChangeKind::Removed);
-                note(moved.to.zone_id, LayerStackChangeKind::Created);
-            }
-        }
-        for (zone_id, kind) in changes {
-            if let Some(zone) = self.zone_in(scene_id, zone_id) {
-                self.record_layer_change(scene_id, &zone, kind);
-            }
+                LayerStackChangeKind::Updated
+            };
+            self.record_layer_change(scene_id, &zone, kind);
         }
     }
 
