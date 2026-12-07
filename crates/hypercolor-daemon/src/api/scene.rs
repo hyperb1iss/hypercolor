@@ -37,7 +37,7 @@ use crate::domain::scene_tree::{
     AssignMembers, ClearScene, LayerScopeEdit, PatchLayerControls, PatchScene, ReplaceLayer,
     TreeWritten, ZoneWritten,
 };
-use crate::domain::zone_selector::requested_zones;
+use crate::domain::zone_selector::{ZoneMatch, requested_zones, select_zone};
 use crate::domain::{DomainError, MutationContext, ResourceKind, scene_tree};
 
 // ── Scene document ───────────────────────────────────────────────────────
@@ -200,7 +200,7 @@ pub async fn get_zone(
     State(state): State<Arc<AppState>>,
     ApiPath(zone): ApiPath<String>,
 ) -> Response {
-    let zone_id = match parse_zone_id(&zone) {
+    let zone_id = match resolve_zone_id(&state, &zone).await {
         Ok(zone_id) => zone_id,
         Err(error) => return error.into_response(),
     };
@@ -221,7 +221,7 @@ pub async fn patch_zone(
     headers: HeaderMap,
     ApiJson(body): ApiJson<PatchZoneRequest>,
 ) -> Response {
-    let (zone_id, expected) = match zone_request(&zone, &headers) {
+    let (zone_id, expected) = match zone_request(&state, &zone, &headers).await {
         Ok(parts) => parts,
         Err(error) => return error.into_response(),
     };
@@ -259,7 +259,7 @@ pub async fn delete_zone(
     ApiPath(zone): ApiPath<String>,
     headers: HeaderMap,
 ) -> Response {
-    let (zone_id, expected) = match zone_request(&zone, &headers) {
+    let (zone_id, expected) = match zone_request(&state, &zone, &headers).await {
         Ok(parts) => parts,
         Err(error) => return error.into_response(),
     };
@@ -298,7 +298,7 @@ pub async fn put_zone_layout(
     headers: HeaderMap,
     ApiJson(body): ApiJson<ZoneLayoutRequest>,
 ) -> Response {
-    let zone_id = match parse_zone_id(&zone) {
+    let zone_id = match resolve_zone_id(&state, &zone).await {
         Ok(zone_id) => zone_id,
         Err(error) => return error.into_response(),
     };
@@ -326,7 +326,7 @@ pub async fn assign_members(
     headers: HeaderMap,
     ApiJson(body): ApiJson<AssignMembersRequest>,
 ) -> Response {
-    let zone_id = match parse_zone_id(&zone) {
+    let zone_id = match resolve_zone_id(&state, &zone).await {
         Ok(zone_id) => zone_id,
         Err(error) => return error.into_response(),
     };
@@ -355,7 +355,7 @@ pub async fn unassign_member(
     ApiPath((zone, member)): ApiPath<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    let zone_id = match parse_zone_id(&zone) {
+    let zone_id = match resolve_zone_id(&state, &zone).await {
         Ok(zone_id) => zone_id,
         Err(error) => return error.into_response(),
     };
@@ -410,7 +410,7 @@ pub async fn list_layers(
     State(state): State<Arc<AppState>>,
     ApiPath(zone): ApiPath<String>,
 ) -> Response {
-    let zone_id = match parse_zone_id(&zone) {
+    let zone_id = match resolve_zone_id(&state, &zone).await {
         Ok(zone_id) => zone_id,
         Err(error) => return error.into_response(),
     };
@@ -438,7 +438,7 @@ pub async fn create_layer(
     headers: HeaderMap,
     ApiJson(body): ApiJson<CreateLayerRequest>,
 ) -> Response {
-    let (zone_id, expected) = match zone_request(&zone, &headers) {
+    let (zone_id, expected) = match zone_request(&state, &zone, &headers).await {
         Ok(parts) => parts,
         Err(error) => return error.into_response(),
     };
@@ -471,7 +471,7 @@ pub async fn reorder_layers(
     headers: HeaderMap,
     ApiJson(body): ApiJson<ReorderLayersRequest>,
 ) -> Response {
-    let (zone_id, expected) = match zone_request(&zone, &headers) {
+    let (zone_id, expected) = match zone_request(&state, &zone, &headers).await {
         Ok(parts) => parts,
         Err(error) => return error.into_response(),
     };
@@ -494,7 +494,7 @@ pub async fn replace_layer(
     headers: HeaderMap,
     ApiJson(body): ApiJson<ReplaceLayerRequest>,
 ) -> Response {
-    let zone_id = match parse_zone_id(&zone) {
+    let zone_id = match resolve_zone_id(&state, &zone).await {
         Ok(zone_id) => zone_id,
         Err(error) => return error.into_response(),
     };
@@ -537,7 +537,7 @@ pub async fn delete_layer(
     ApiPath((zone, layer)): ApiPath<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
-    let (zone_id, expected) = match zone_request(&zone, &headers) {
+    let (zone_id, expected) = match zone_request(&state, &zone, &headers).await {
         Ok(parts) => parts,
         Err(error) => return error.into_response(),
     };
@@ -560,7 +560,7 @@ pub async fn patch_layer_controls(
     ApiPath((zone, layer)): ApiPath<(String, String)>,
     ApiJson(body): ApiJson<PatchControlsRequest>,
 ) -> Response {
-    let zone_id = match parse_zone_id(&zone) {
+    let zone_id = match resolve_zone_id(&state, &zone).await {
         Ok(zone_id) => zone_id,
         Err(error) => return error.into_response(),
     };
@@ -669,18 +669,25 @@ pub(crate) fn parse_if_match(headers: &HeaderMap) -> Result<Option<SceneFence>, 
 
 /// The two transport details every zone-scoped mutation parses before
 /// the domain resolves the active scene from its commit candidate.
-fn zone_request(
+async fn zone_request(
+    state: &AppState,
     zone: &str,
     headers: &HeaderMap,
 ) -> Result<(ZoneId, Option<SceneFence>), DomainError> {
-    let zone_id = parse_zone_id(zone)?;
+    let zone_id = resolve_zone_id(state, zone).await?;
     let expected = parse_if_match(headers)?;
     Ok((zone_id, expected))
 }
 
-pub(super) fn parse_zone_id(raw: &str) -> Result<ZoneId, DomainError> {
-    raw.parse::<uuid::Uuid>()
-        .map(ZoneId)
+/// The zone a `{zone}` path segment means: an id when it parses as one, or
+/// else the lighting zone of exactly that name.
+pub(super) async fn resolve_zone_id(state: &AppState, raw: &str) -> Result<ZoneId, DomainError> {
+    if let Ok(id) = raw.parse::<uuid::Uuid>() {
+        return Ok(ZoneId(id));
+    }
+    let document = scene_tree::read_document(&state.domains.scene_tree).await?;
+    select_zone(raw, &document.zones, ZoneMatch::Exact)
+        .map(|zone| zone.id)
         .map_err(|_| DomainError::not_found(ResourceKind::Zone, raw))
 }
 

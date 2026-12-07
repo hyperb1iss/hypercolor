@@ -820,3 +820,35 @@ async fn replacing_a_scene_writes_looks_and_leaves_the_rig_alone() {
         "{message}"
     );
 }
+
+/// Every `{zone}` path segment takes a lighting zone's exact name as well as
+/// its id, so a script can say which zone it means.
+#[tokio::test]
+async fn a_zone_is_addressed_by_name_in_a_path() {
+    let (home, theater) = Home::with_theater().await;
+    home.ok(
+        Method::PATCH,
+        &format!("/api/v1/scene/zones/{theater}"),
+        json!({ "name": "Home Theater" }),
+    )
+    .await;
+
+    let uri = "/api/v1/scene/zones/home%20theater";
+    assert_eq!(home.get(uri).await["id"], json!(theater));
+    let patched = home
+        .ok(Method::PATCH, uri, json!({ "enabled": false }))
+        .await;
+    assert_eq!(patched["id"], json!(theater));
+    let layers = home
+        .post(
+            &format!("{uri}/layers"),
+            json!({ "source": { "type": "color_fill", "rgba": [1.0, 0.0, 0.0, 1.0] } }),
+        )
+        .await;
+    assert_eq!(layers["id"], json!(theater));
+    let (status, missing) = home
+        .call(Method::GET, "/api/v1/scene/zones/Theater", Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "a part of a name: {missing}");
+    assert_eq!(missing["error"]["code"], "zone_not_found");
+}
