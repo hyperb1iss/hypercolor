@@ -24,7 +24,8 @@ pub use layer_scope::{
 };
 pub use priority::{PriorityStack, StackEntry};
 pub use transition::{
-    TransitionIdentity, TransitionPlan, interpolate_color, interpolate_oklab, interpolate_srgb,
+    TransitionIdentity, TransitionPlan, TransitionScope, interpolate_color, interpolate_oklab,
+    interpolate_srgb,
 };
 
 use std::collections::{HashMap, HashSet};

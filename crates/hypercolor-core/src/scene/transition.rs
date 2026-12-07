@@ -1,7 +1,79 @@
 //! Immutable scene transition plans and color interpolation.
 
+use std::sync::Arc;
+
 use hypercolor_types::canvas::{LinearRgba, Oklab};
-use hypercolor_types::scene::{ColorInterpolation, SceneId, TransitionSpec};
+use hypercolor_types::scene::{ColorInterpolation, SceneId, TransitionSpec, ZoneId};
+
+// ── TransitionScope ────────────────────────────────────────────────────
+
+/// The part of the rig a scene transition moves.
+///
+/// A zone takes part when the scene that owns it changes. Everything that
+/// belongs to no zone, the unassigned outputs and the screens no zone
+/// places, takes part when the scene that speaks for the rig changes: the
+/// one that owns the primary zone. What is left out shows exactly what it
+/// would with no transition running. Cloning is cheap.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum TransitionScope {
+    /// Every zone and everything outside one.
+    #[default]
+    WholeRig,
+    /// Some zones, and with `rig` everything outside a zone. Built with
+    /// [`TransitionScope::zones`].
+    Zones { zones: Arc<[ZoneId]>, rig: bool },
+}
+
+impl TransitionScope {
+    /// The scope of a transition that changes the owner of `zones`. `rig` is
+    /// whether the primary zone is one of them.
+    #[must_use]
+    pub fn zones(zones: impl IntoIterator<Item = ZoneId>, rig: bool) -> Self {
+        let mut zones = zones.into_iter().collect::<Vec<_>>();
+        zones.sort_unstable();
+        zones.dedup();
+        Self::Zones {
+            zones: zones.into(),
+            rig,
+        }
+    }
+
+    /// Whether `zone` takes part.
+    #[must_use]
+    pub fn includes(&self, zone: ZoneId) -> bool {
+        match self {
+            Self::WholeRig => true,
+            Self::Zones { zones, .. } => zones.contains(&zone),
+        }
+    }
+
+    /// Whether what belongs to no zone takes part.
+    #[must_use]
+    pub const fn includes_rig(&self) -> bool {
+        match self {
+            Self::WholeRig => true,
+            Self::Zones { rig, .. } => *rig,
+        }
+    }
+
+    /// Everything that takes part in either scope.
+    #[must_use]
+    pub fn union(&self, other: &Self) -> Self {
+        match (self, other) {
+            (
+                Self::Zones { zones, rig },
+                Self::Zones {
+                    zones: others,
+                    rig: other_rig,
+                },
+            ) => Self::zones(
+                zones.iter().chain(others.iter()).copied(),
+                *rig || *other_rig,
+            ),
+            _ => Self::WholeRig,
+        }
+    }
+}
 
 // ── TransitionPlan ─────────────────────────────────────────────────────
 
@@ -16,10 +88,12 @@ pub struct TransitionPlan {
     pub to_scene: SceneId,
     /// Authored duration, easing, and color-space policy.
     pub spec: TransitionSpec,
+    /// The part of the rig that changes owner.
+    pub scope: TransitionScope,
 }
 
 impl TransitionPlan {
-    /// Create one immutable activation plan.
+    /// Create one immutable activation plan that moves the whole rig.
     #[must_use]
     pub fn new(epoch: u64, from_scene: SceneId, to_scene: SceneId, spec: TransitionSpec) -> Self {
         Self {
@@ -27,7 +101,14 @@ impl TransitionPlan {
             from_scene,
             to_scene,
             spec,
+            scope: TransitionScope::WholeRig,
         }
+    }
+
+    /// Move `scope` and leave the rest of the rig alone.
+    #[must_use]
+    pub fn with_scope(self, scope: TransitionScope) -> Self {
+        Self { scope, ..self }
     }
 
     /// Return the stable identity used by render-local frame state.

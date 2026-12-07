@@ -134,7 +134,7 @@ async fn fixture() -> Fixture {
     let zone_id = scene.zones[0].id;
     let mut mutation = state.scene_manager.begin_mutation().await;
     mutation.update_scene(scene).expect("seed default scene");
-    commit_scene(&state.domains.scene, mutation)
+    Box::pin(commit_scene(&state.domains.scene, mutation))
         .await
         .expect("seed commit");
     // A whole-session save waits, so every test starts from a durable file.
