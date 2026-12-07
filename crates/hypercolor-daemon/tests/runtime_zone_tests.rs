@@ -86,7 +86,7 @@ async fn fixture() -> (AppState, tempfile::TempDir, Scene, RuntimeZoneTarget) {
         });
     let mut independent = primary.clone();
     independent.id = ZoneId::new();
-    independent.name = "independent".to_owned();
+    "independent".clone_into(&mut independent.name);
     independent.layout.zones.clear();
     independent.role = ZoneRole::Custom;
     independent.layers = vec![layer()];
