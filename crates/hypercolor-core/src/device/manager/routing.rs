@@ -434,12 +434,16 @@ impl BackendManager {
 fn routed_ranges(placed: &[&Output], mapping: &DeviceMapping) -> Option<Vec<SegmentRange>> {
     placed
         .iter()
-        .map(|zone| {
-            let base = mapped_segment_for_zone_name(&zone.id, zone.zone_name.as_deref(), mapping);
-            let sampled = usize::try_from(zone.topology.led_count()).unwrap_or(usize::MAX);
-            attachment_segment_for_zone(&zone.id, base, zone.attachment.as_ref(), sampled)
-        })
+        .map(|zone| routed_range(zone, mapping))
         .collect()
+}
+
+/// The LED range one output drives on the device `mapping` is for, or `None`
+/// when it drives the whole device.
+pub(super) fn routed_range(output: &Output, mapping: &DeviceMapping) -> Option<SegmentRange> {
+    let base = mapped_segment_for_zone_name(&output.id, output.zone_name.as_deref(), mapping);
+    let sampled = usize::try_from(output.topology.led_count()).unwrap_or(usize::MAX);
+    attachment_segment_for_zone(&output.id, base, output.attachment.as_ref(), sampled)
 }
 
 /// Whether two ranges share at least one LED. An empty range shares none,

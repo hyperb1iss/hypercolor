@@ -498,6 +498,7 @@ mod tests {
                     eased_progress: 0.5,
                     awaits_content: true,
                     color_interpolation: ColorInterpolation::Srgb,
+                    scope: hypercolor_core::scene::TransitionScope::WholeRig,
                 }),
                 resolved_zones: Arc::<[Zone]>::from(Vec::<Zone>::new()),
                 resolved_zones_revision: 3,

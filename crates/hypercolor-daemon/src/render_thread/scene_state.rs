@@ -1,13 +1,15 @@
-use hypercolor_core::scene::{TransitionIdentity, TransitionPlan};
+use hypercolor_core::scene::{TransitionIdentity, TransitionPlan, TransitionScope};
 use hypercolor_core::spatial::SpatialEngine;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TransitionFrame {
     pub(crate) progress: f32,
     pub(crate) eased_progress: f32,
     /// Whether LEDs wait for the incoming scene's own content. Not once the
     /// wait for it has run out: they take what the scene shows without it.
     pub(crate) awaits_content: bool,
+    /// The part of the rig the transition moves.
+    pub(crate) scope: TransitionScope,
 }
 
 /// How long a transition waits for the incoming scene's first colors. A
@@ -21,6 +23,8 @@ const INCOMING_COLORS_WAIT_SECS: f32 = 2.0;
 #[derive(Debug, Clone, Default)]
 pub(crate) struct FrameState {
     transition_identity: Option<TransitionIdentity>,
+    /// The plan's scope, with that of every transition it interrupted.
+    scope: TransitionScope,
     transition_progress: f32,
     wait_left_secs: f32,
     has_colors: bool,
@@ -40,6 +44,14 @@ impl FrameState {
 
         let identity = plan.identity();
         if self.transition_identity != Some(identity) {
+            // What an unfinished transition was still moving goes on from
+            // where it is, with this one. Left out, it would jump to its end.
+            let interrupts = self.transition_identity.is_some() && self.transition_progress < 1.0;
+            self.scope = if interrupts {
+                plan.scope.union(&self.scope)
+            } else {
+                plan.scope.clone()
+            };
             self.transition_identity = Some(identity);
             self.transition_progress = 0.0;
             self.wait_left_secs = INCOMING_COLORS_WAIT_SECS;
@@ -66,6 +78,7 @@ impl FrameState {
             progress: self.transition_progress,
             eased_progress: plan.spec.easing.apply(self.transition_progress),
             awaits_content: self.has_colors || self.wait_left_secs > 0.0,
+            scope: self.scope.clone(),
         })
     }
 
@@ -114,8 +127,10 @@ impl RenderSceneState {
 
 #[cfg(test)]
 mod tests {
-    use hypercolor_core::scene::TransitionPlan;
-    use hypercolor_types::scene::{ColorInterpolation, EasingFunction, SceneId, TransitionSpec};
+    use hypercolor_core::scene::{TransitionPlan, TransitionScope};
+    use hypercolor_types::scene::{
+        ColorInterpolation, EasingFunction, SceneId, TransitionSpec, ZoneId,
+    };
 
     use super::FrameState;
 
@@ -246,6 +261,37 @@ mod tests {
             assert_eq!(frame.progress, progress);
         }
         assert!(state.reconcile(Some(&transition), 0.25).is_none());
+    }
+
+    /// A transition that interrupts another goes on moving the zones the
+    /// other had not finished with. One that follows a finished transition, or
+    /// a cut, moves its own zones alone.
+    #[test]
+    fn an_interrupting_transition_takes_over_the_zones_left_moving() {
+        let [theater, desk] = [ZoneId::new(), ZoneId::new()];
+        let first = plan(1).with_scope(TransitionScope::zones([theater], false));
+        let next = plan(2).with_scope(TransitionScope::zones([desk], false));
+        let scope = |state: &mut FrameState| {
+            let frame = state.reconcile(Some(&next), 0.25);
+            frame.expect("the transition should run").scope
+        };
+
+        let mut state = running(&first);
+        for _ in 0..2 {
+            assert_eq!(
+                scope(&mut state),
+                TransitionScope::zones([theater, desk], false),
+                "interrupting"
+            );
+        }
+
+        let mut state = running(&first);
+        assert!(state.reconcile(Some(&first), 1.0).is_none());
+        assert_eq!(scope(&mut state), next.scope, "following");
+
+        let mut state = running(&first);
+        assert!(state.reconcile(None, 0.25).is_none());
+        assert_eq!(scope(&mut state), next.scope, "after a cut");
     }
 
     /// Colors of the scene an interrupted transition led to say nothing of

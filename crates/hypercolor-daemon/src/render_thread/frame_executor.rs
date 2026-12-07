@@ -710,6 +710,7 @@ pub(crate) async fn execute_frame(
                 .as_ref()
                 .and_then(SceneTransitionSnapshot::led_fade),
             &scene_snapshot.scene_runtime.unassigned_behavior,
+            &scene_snapshot.scene_runtime.resolved_zones,
         );
         let mut unassigned_output_planner = UnassignedOutputPlanner::new(
             &manager,

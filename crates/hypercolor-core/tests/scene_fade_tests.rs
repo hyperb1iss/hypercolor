@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use hypercolor_core::device::mock::{MockDeviceBackend, MockDeviceConfig};
 use hypercolor_core::device::{BackendManager, SceneFade, SceneZoneBrightness};
-use hypercolor_core::scene::TransitionIdentity;
+use hypercolor_core::scene::{TransitionIdentity, TransitionScope};
 use hypercolor_driver_api::DeviceBackend;
 use hypercolor_types::device::DeviceId;
 use hypercolor_types::event::ZoneColors;
@@ -177,9 +177,10 @@ impl Strip {
                 ],
             })
             .collect::<Vec<_>>();
+        let zones: Arc<[Zone]> = [zone(scene.brightness, held)].into();
         self.manager
             .set_scene_zone_brightness(&Arc::new(SceneZoneBrightness::from_zones(
-                &[zone(scene.brightness, held)],
+                &zones,
                 &scene.unassigned,
             )));
         self.manager.set_scene_fade(
@@ -187,8 +188,10 @@ impl Strip {
                 transition: transition(epoch),
                 progress,
                 color_interpolation: self.interpolation.clone(),
+                scope: TransitionScope::WholeRig,
             }),
             &scene.unassigned,
+            &zones,
         );
         let stats = self
             .manager

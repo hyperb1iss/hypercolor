@@ -393,6 +393,7 @@ mod tests {
                     eased_progress: 0.5,
                     awaits_content: true,
                     color_interpolation: hypercolor_types::scene::ColorInterpolation::Srgb,
+                    scope: hypercolor_core::scene::TransitionScope::WholeRig,
                 }),
                 resolved_zones: vec![sample_zone()].into(),
                 resolved_zones_revision: 1,
@@ -467,6 +468,7 @@ mod tests {
                 eased_progress: 0.5,
                 awaits_content: true,
                 color_interpolation: hypercolor_types::scene::ColorInterpolation::Srgb,
+                scope: hypercolor_core::scene::TransitionScope::WholeRig,
             }),
             resolved_zones: Vec::new().into(),
             resolved_zones_revision: 0,
@@ -515,6 +517,7 @@ mod tests {
                 eased_progress: 0.5,
                 awaits_content: true,
                 color_interpolation: hypercolor_types::scene::ColorInterpolation::Srgb,
+                scope: hypercolor_core::scene::TransitionScope::WholeRig,
             }),
             ..SceneRuntimeSnapshot::default()
         };
@@ -541,6 +544,7 @@ mod tests {
                 eased_progress: 0.0,
                 awaits_content: true,
                 color_interpolation: hypercolor_types::scene::ColorInterpolation::Srgb,
+                scope: hypercolor_core::scene::TransitionScope::WholeRig,
             }),
             ..SceneRuntimeSnapshot::default()
         };
@@ -671,6 +675,7 @@ mod tests {
                 eased_progress: 0.0,
                 awaits_content: true,
                 color_interpolation: hypercolor_types::scene::ColorInterpolation::Srgb,
+                scope: hypercolor_core::scene::TransitionScope::WholeRig,
             }),
             ..SceneRuntimeSnapshot::default()
         };

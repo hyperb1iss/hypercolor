@@ -897,6 +897,7 @@ fn furthest_green(transition: &TransitionSpec, since: Instant) -> u8 {
         },
         progress: transition.easing.apply(elapsed.min(1.0)),
         color_interpolation: transition.color_interpolation.clone(),
+        scope: hypercolor_core::scene::TransitionScope::WholeRig,
     }
     .blend(BLUE, GREEN)[1]
         .saturating_add(2)
