@@ -1195,6 +1195,51 @@ async fn an_empty_body_is_absent_only_for_json() {
     }
 }
 
+/// A zone can be named by id and by name in one request, and it is still one
+/// zone.
+#[tokio::test]
+async fn a_zone_named_twice_is_released_once() {
+    let (home, theater) = Home::with_theater().await;
+    for name in ["First", "Second"] {
+        home.post(
+            "/api/v1/scenes",
+            json!({ "name": name, "zones": ["Theater", theater] }),
+        )
+        .await;
+        home.post(
+            &format!("/api/v1/scenes/{name}/activate"),
+            json!({ "zones": [theater, "theater"] }),
+        )
+        .await;
+    }
+
+    home.post(
+        "/api/v1/scene/deactivate",
+        json!({ "zones": ["Theater", theater] }),
+    )
+    .await;
+    assert_eq!(home.zone(&theater).await["scene"]["name"], "First");
+}
+
+/// A zone named after another zone's id, in capitals, is still addressed by
+/// its own: the same string means the same zone in a path and in a body.
+#[tokio::test]
+async fn an_id_means_the_same_zone_in_a_path_and_in_a_body() {
+    let (home, theater) = Home::with_theater().await;
+    let shouted = theater.to_uppercase();
+    home.create_zone(&shouted).await;
+
+    let path = home.zone(&shouted).await;
+    assert_eq!(path["id"], json!(theater));
+    let scene = home
+        .post(
+            "/api/v1/scenes",
+            json!({ "name": "Theater Look", "zones": [shouted] }),
+        )
+        .await;
+    assert_eq!(scene["covers"], json!([theater]));
+}
+
 /// The effect a takeover replaced is the one that was showing, which was the
 /// locked scene's and not the one beneath it.
 #[tokio::test]

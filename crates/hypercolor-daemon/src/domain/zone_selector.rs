@@ -94,8 +94,9 @@ impl std::fmt::Display for ZoneSelectorError {
 
 /// Find the lighting zone a selector names among a scene's zones.
 ///
-/// Both modes try an exact id, then an exact name compared
-/// case-insensitively with both sides trimmed. [`ZoneMatch::Partial`] then
+/// A selector that parses as an id is one, in any spelling a path takes, and
+/// is never read as a name. Both modes compare a name case-insensitively with
+/// both sides trimmed. [`ZoneMatch::Partial`] then
 /// accepts a unique part of a name; [`ZoneMatch::Exact`] only names it as a
 /// suggestion. Display zones are never picked, since every screen has one
 /// and several share a name; one named exactly is refused with that reason.
@@ -114,23 +115,24 @@ pub fn select_zone<'a>(
         .iter()
         .partition(|zone| zone.role != ZoneRole::Display);
 
-    if let Some(zone) = lighting.iter().find(|zone| zone.id.to_string() == query) {
+    let id = query.parse().ok().map(ZoneId);
+    if let Some(zone) = lighting.iter().find(|zone| Some(zone.id) == id) {
         return Ok(zone);
     }
     let named = |matches: &dyn Fn(&str) -> bool| {
         lighting
             .iter()
             .copied()
-            .filter(|zone| matches(&name_key(&zone.name)))
+            .filter(|zone| id.is_none() && matches(&name_key(&zone.name)))
             .collect::<Vec<_>>()
     };
     if let Some(zone) = single(query, &named(&|name| name == key))? {
         return Ok(zone);
     }
-    if let Some(screen) = screens
-        .iter()
-        .find(|zone| zone.id.to_string() == query || name_key(&zone.name) == key)
-    {
+    if let Some(screen) = screens.iter().find(|zone| match id {
+        Some(id) => zone.id == id,
+        None => name_key(&zone.name) == key,
+    }) {
         return Err(ZoneSelectorError::Screen {
             name: screen.name.clone(),
         });
@@ -154,8 +156,28 @@ pub fn select_zone<'a>(
     })
 }
 
-/// The zones a request's optional `zones` names exactly, `None` when it
-/// names none and so means every zone.
+/// The lighting zones a list of selectors names exactly, each one once
+/// however often it is named, in the order they are first named.
+///
+/// # Errors
+///
+/// As [`select_zone`], for the first selector that names no one zone.
+pub fn select_zones<'a>(
+    queries: impl IntoIterator<Item = &'a str>,
+    zones: &[ZoneResource],
+) -> Result<Vec<ZoneId>, ZoneSelectorError> {
+    let mut selected = Vec::new();
+    for query in queries {
+        let id = select_zone(query, zones, ZoneMatch::Exact)?.id;
+        if !selected.contains(&id) {
+            selected.push(id);
+        }
+    }
+    Ok(selected)
+}
+
+/// The zones a request's optional `zones` names, as [`select_zones`] reads
+/// them, or `None` when it has none and so means every zone.
 ///
 /// # Errors
 ///
@@ -169,15 +191,9 @@ pub async fn requested_zones(
         return Ok(None);
     };
     let document = read_document(ctx).await?;
-    zones
-        .iter()
-        .map(|query| {
-            select_zone(query, &document.zones, ZoneMatch::Exact)
-                .map(|zone| zone.id)
-                .map_err(|error| DomainError::validation_field("zones", error.to_string()))
-        })
-        .collect::<Result<Vec<_>, _>>()
+    select_zones(zones.iter().map(String::as_str), &document.zones)
         .map(Some)
+        .map_err(|error| DomainError::validation_field("zones", error.to_string()))
 }
 
 /// The one zone in `matches`, `None` when there are none, or an ambiguity
