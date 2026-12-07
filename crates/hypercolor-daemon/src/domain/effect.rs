@@ -1101,36 +1101,38 @@ async fn clear_active_scene_effect_zones(
     let effect = resolve_effect_ref_for_fallback(ctx, effect_id).await;
 
     let mut mutation = ctx.scene.begin_mutation().await;
-    let scene_id =
-        mutation.active_scene_for_runtime_mutation("applying an effect error fallback")?;
+    let scene_id = mutation.live_scene_id()?;
     let runs_failed = |layer: &SceneLayer| {
         layer
             .effect_id()
             .is_some_and(|candidate| candidate.to_string() == effect_id)
     };
+    let action = "applying an effect error fallback";
+    let (editable, locked): (Vec<Zone>, Vec<Zone>) = mutation
+        .scenes()
+        .active_scene()
+        .into_iter()
+        .flat_map(|scene| &scene.zones)
+        .filter(|zone| zone.layers.iter().any(runs_failed))
+        .cloned()
+        .partition(|zone| mutation.editable_zone(zone.id, action).is_ok());
+    // A zone a locked scene owns keeps its look, and the others are relieved
+    // all the same. With no other, the lock is the answer.
+    if editable.is_empty() {
+        return match locked.first() {
+            Some(zone) => mutation.editable_zone(zone.id, action).map(|_| None),
+            None => Ok(None),
+        };
+    }
     // What failed is a layer, not always the zone. A zone whose own
     // lighting runs the failed effect is cleared, as it always was. A zone
     // where only scoped layers run it, a face on a screen or an overlay on
     // one keyboard, loses those layers and keeps its lighting.
-    let (cleared, trimmed): (Vec<Zone>, Vec<Zone>) = mutation
-        .scenes()
-        .active_scene()
-        .map(|scene| {
-            scene
-                .zones
-                .iter()
-                .filter(|zone| zone.layers.iter().any(runs_failed))
-                .cloned()
-                .partition(|zone| {
-                    zone.layers
-                        .iter()
-                        .any(|layer| layer.scope.is_none() && runs_failed(layer))
-                })
-        })
-        .unwrap_or_default();
-    if cleared.is_empty() && trimmed.is_empty() {
-        return Ok(None);
-    }
+    let (cleared, trimmed): (Vec<Zone>, Vec<Zone>) = editable.into_iter().partition(|zone| {
+        zone.layers
+            .iter()
+            .any(|layer| layer.scope.is_none() && runs_failed(layer))
+    });
 
     let mut changed_zones = 0;
     // Clearing keeps layers scoped only to live screens. One of those running

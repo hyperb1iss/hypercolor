@@ -36,7 +36,7 @@ use crate::domain::context::SceneContext;
 use crate::domain::effect::EffectContext;
 use crate::domain::layout::LayoutContext;
 use crate::domain::output::OutputContext;
-use crate::domain::scene::{LayoutSceneReceipt, SceneMutation};
+use crate::domain::scene::{LayoutSceneReceipt, SceneMutation, scene_locked};
 use crate::domain::screen;
 use crate::domain::{DomainError, DomainErrorDetails, MutationContext, ResourceKind};
 use crate::scene_transactions::LayoutUpdateGuard;
@@ -487,8 +487,11 @@ pub struct ZoneWritten {
 ///
 /// # Errors
 ///
-/// [`DomainError::Validation`] for a blank name or a rename of the
-/// default scene, [`DomainError::PreconditionFailed`] for a stale
+/// [`DomainError::Validation`] for a blank name, a rename of the default
+/// scene, or a fallback the rig has no zone for,
+/// [`DomainError::Conflict`] when the active scene is locked against a
+/// rename, or the scene that owns the primary zone against a new policy,
+/// [`DomainError::PreconditionFailed`] for a stale
 /// revision, and the commit path's own refusals.
 pub async fn patch_scene(
     ctx: &SceneTreeContext,
@@ -505,7 +508,7 @@ pub async fn patch_scene(
 
     let mut mutation = ctx.scene.begin_mutation().await;
     check_scene_fence(&mutation, command.fence.as_ref())?;
-    let scene_id = mutation.active_scene_for_runtime_mutation("patching the scene")?;
+    let scene_id = mutation.live_scene_id()?;
 
     if let Some(name) = command.name {
         if scene_id.is_default() {
@@ -514,15 +517,30 @@ pub async fn patch_scene(
                 "the default scene cannot be renamed",
             ));
         }
-        let mut scene = active_scene(&mutation)?;
+        // The name is the active scene's own, so this edits the stored scene
+        // and not the live one, which other scenes have zones in.
+        let mut scene = mutation
+            .scenes()
+            .get(&scene_id)
+            .cloned()
+            .ok_or_else(|| DomainError::not_found(ResourceKind::Scene, scene_id))?;
+        if scene.blocks_runtime_mutation() {
+            return Err(scene_locked(&scene, "renaming it"));
+        }
         scene.name = name;
-        mutation.update_scene(scene.clone())?;
+        mutation.update_scene(scene)?;
     }
 
     if let Some(behavior) = command.unassigned_behavior {
+        mutation.editable_rig("changing what unassigned outputs do")?;
         mutation
             .set_unassigned_behavior(scene_id, behavior)
-            .map_err(|_| DomainError::not_found(ResourceKind::Scene, scene_id))?;
+            .map_err(|_| {
+                DomainError::validation_field(
+                    "unassigned_behavior",
+                    "the fallback must be a lighting zone of this rig",
+                )
+            })?;
     }
 
     // The commit installs exactly this candidate, so the reply is the
@@ -563,7 +581,7 @@ pub async fn clear_scene(
     };
     let mut mutation = ctx.scene.begin_mutation().await;
     check_scene_fence(&mutation, command.fence.as_ref())?;
-    let scene_id = mutation.active_scene_for_runtime_mutation("clearing the scene")?;
+    let scene_id = mutation.live_scene_id()?;
 
     let targets: Vec<ZoneId> = match command.zone {
         Some(zone_id) => {
@@ -606,6 +624,9 @@ pub async fn clear_scene(
         HashMap::new()
     };
 
+    for zone_id in &targets {
+        mutation.editable_zone(*zone_id, "clearing its zone")?;
+    }
     for zone_id in targets {
         mutation.retire_zone_preview(scene_id, zone_id);
         mutation.clear_zone_effect(
@@ -651,7 +672,7 @@ pub async fn replace_layer(
     let media_admission = ctx.scene.media_admission_for_layer(&command.layer).await;
     let mut mutation = ctx.scene.begin_mutation().await;
     check_scene_fence(&mutation, command.fence.as_ref())?;
-    let scene_id = mutation.active_scene_for_runtime_mutation("replacing a layer")?;
+    let scene_id = mutation.editable_zone(command.zone_id, "replacing a layer")?;
     if let Some(view) = screen::view_target(&mutation, command.zone_id) {
         // A view's target is fixed: the replacement stays on this screen
         // whatever the request says about scope.
@@ -716,7 +737,7 @@ pub async fn patch_layer_controls(
     loop {
         let mut mutation = ctx.scene.begin_mutation().await;
         check_scene_fence(&mutation, command.fence.as_ref())?;
-        let scene_id = mutation.active_scene_for_runtime_mutation("patching layer controls")?;
+        let scene_id = mutation.editable_zone(command.zone_id, "patching layer controls")?;
         // A patch through a screen's view lands on that screen's own copy
         // of the layer, in the zone that places the screen.
         let view = screen::view_target(&mutation, command.zone_id);
@@ -790,7 +811,7 @@ async fn assign_members_workflow(
     let layout_guard = ctx.layout.acquire_update_guard().await;
     let mut mutation = ctx.scene.begin_mutation().await;
     check_scene_fence(&mutation, command.fence.as_ref())?;
-    let scene_id = mutation.active_scene_for_runtime_mutation("assigning zone members")?;
+    let scene_id = mutation.live_scene_id()?;
     ensure_live_zone_mutable(&mutation, command.zone_id)?;
 
     let scene = active_scene(&mutation)?;
@@ -879,7 +900,7 @@ async fn unassign_member_workflow(
     let layout_guard = ctx.layout.acquire_update_guard().await;
     let mut mutation = ctx.scene.begin_mutation().await;
     check_scene_fence(&mutation, fence.as_ref())?;
-    let scene_id = mutation.active_scene_for_runtime_mutation("unassigning a zone member")?;
+    let scene_id = mutation.live_scene_id()?;
     ensure_live_zone_mutable(&mutation, zone_id)?;
 
     let scene = active_scene(&mutation)?;
@@ -1006,7 +1027,7 @@ async fn set_zone_layout_workflow(
     let layout_guard = ctx.layout.acquire_update_guard().await;
     let mut mutation = ctx.scene.begin_mutation().await;
     check_scene_fence(&mutation, fence.as_ref())?;
-    let scene_id = mutation.active_scene_for_runtime_mutation("laying out a zone")?;
+    let scene_id = mutation.live_scene_id()?;
     ensure_live_zone_mutable(&mutation, zone_id)?;
 
     let scene = active_scene(&mutation)?;
@@ -1109,9 +1130,9 @@ async fn undo_zone_layout_save(
         .commit_retrying(|mutation| {
             let still_saved = mutation
                 .scenes()
-                .get(&scene_id)
-                .and_then(|scene| scene.zones.iter().find(|zone| zone.id == zone_id))
-                .is_some_and(|zone| zone.layout == *saved);
+                .zone_records()
+                .iter()
+                .any(|zone| zone.id == zone_id && zone.layout == *saved);
             if !still_saved {
                 return Ok(None);
             }

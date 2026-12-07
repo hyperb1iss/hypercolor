@@ -3737,7 +3737,7 @@ impl Rig {
     /// publication does, and commit it.
     async fn publish_layout(&self, layout: &SpatialLayout) {
         let mut mutation = self.state.scene_manager.begin_mutation().await;
-        mutation.sync_primary_layout(layout);
+        mutation.realign_primary_layout(layout);
         self.state
             .scene_manager
             .commit_mutation(mutation)

@@ -224,7 +224,7 @@ impl LayoutPublication {
             .map_err(|error| DomainError::validation(error.to_string()))?;
         self.spatial.replace(prepared);
         let mut mutation = self.scenes.begin_mutation().await;
-        mutation.sync_primary_layout(&layout);
+        mutation.realign_primary_layout(&layout);
         self.scenes.commit_mutation(mutation).await?;
         Ok(())
     }

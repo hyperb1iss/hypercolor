@@ -1,10 +1,12 @@
 //! Zone domain services (Spec 76 §2.2, §2.3).
 //!
-//! Zone identity and metadata mutations commit through the same scene
-//! transaction boundary as the canonical live tree API.
+//! A zone is the rig's: creating, renaming, reordering, or deleting one is
+//! true in every scene, and no scene's lock refuses it. Its power and
+//! brightness are the live zone's, whatever scene owns it.
 //!
-//! Every service targets the active scene resolved from the same candidate
-//! it validates and commits.
+//! These mutations commit through the same scene transaction boundary as the
+//! canonical live tree API, and answer with the live scene resolved from the
+//! same candidate they validate and commit.
 
 use hypercolor_core::scene::{ZoneMetaPatch, ZoneMutationError};
 use hypercolor_types::api::scene::SceneFence;
@@ -18,7 +20,7 @@ use crate::domain::{DomainError, DomainErrorDetails, ResourceKind};
 
 // ── Commands ─────────────────────────────────────────────────────────────
 
-/// Add a custom zone to a scene.
+/// Add a custom zone to the rig.
 #[derive(Debug, Clone)]
 pub struct CreateZone {
     /// The zone's name. Must not be blank.
@@ -42,7 +44,7 @@ pub struct UpdateZone {
     pub fence: Option<SceneFence>,
 }
 
-/// Remove a custom zone from a scene.
+/// Remove a custom zone from the rig, and every scene's look for it.
 #[derive(Debug, Clone)]
 pub struct DeleteZone {
     /// Which zone to remove.
@@ -93,16 +95,14 @@ pub struct ZoneRemoved {
 
 // ── Services ─────────────────────────────────────────────────────────────
 
-/// Add a custom zone to a scene.
+/// Add a custom zone to the rig.
 ///
 /// # Errors
 ///
 /// [`DomainError::Validation`] for a blank name,
-/// [`DomainError::NotFound`] for an unknown scene,
-/// [`DomainError::Conflict`] for a snapshot-locked scene or a name another
-/// LED zone of the scene already has, and
-/// [`DomainError::PreconditionFailed`] for a stale scene revision or
-/// a concurrent scene mutation.
+/// [`DomainError::Conflict`] for a name another LED zone already has or a
+/// concurrent scene mutation, and [`DomainError::PreconditionFailed`] for a
+/// stale scene revision.
 pub async fn create_zone(
     ctx: &SceneContext,
     command: CreateZone,
@@ -115,7 +115,7 @@ pub async fn create_zone(
     }
 
     let mut mutation = ctx.begin_mutation().await;
-    let scene_id = mutation.active_scene_for_runtime_mutation("creating a zone")?;
+    let scene_id = mutation.live_scene_id()?;
     check_scene_fence(&mutation, command.fence.as_ref())?;
 
     let zone_id = mutation
@@ -149,7 +149,7 @@ pub async fn update_zone(
     command: UpdateZone,
 ) -> Result<ZoneUpdated, DomainError> {
     let mut mutation = ctx.begin_mutation().await;
-    let scene_id = mutation.active_scene_for_runtime_mutation("updating a zone")?;
+    let scene_id = mutation.live_scene_id()?;
     check_scene_fence(&mutation, command.fence.as_ref())?;
     crate::domain::scene_tree::ensure_live_zone_mutable(&mutation, command.zone_id)?;
 
@@ -190,7 +190,7 @@ pub async fn delete_zone(
     command: DeleteZone,
 ) -> Result<ZoneRemoved, DomainError> {
     let mut mutation = ctx.begin_mutation().await;
-    let scene_id = mutation.active_scene_for_runtime_mutation("deleting a zone")?;
+    let scene_id = mutation.live_scene_id()?;
     check_scene_fence(&mutation, command.fence.as_ref())?;
     crate::domain::scene_tree::ensure_live_zone_mutable(&mutation, command.zone_id)?;
 
@@ -201,10 +201,10 @@ pub async fn delete_zone(
     mutation.retire_zone_preview(scene_id, command.zone_id);
     let scene = mutation
         .scenes()
-        .get(&scene_id)
+        .active_scene()
         .cloned()
-        .ok_or_else(|| DomainError::not_found(ResourceKind::Scene, scene_id))?;
-    let views = mutation.scenes().screen_views(&scene_id);
+        .ok_or_else(|| DomainError::not_found(ResourceKind::Scene, "active"))?;
+    let views = mutation.scenes().screen_views(&scene.id);
 
     let commit = ctx.commit(mutation).await?;
     settle_zone_mutation(ctx).await;
@@ -233,7 +233,10 @@ async fn settle_zone_mutation(ctx: &SceneContext) {
 }
 
 fn scene_zones(mutation: &SceneMutation, scene_id: SceneId) -> Option<&Vec<Zone>> {
-    mutation.scenes().get(&scene_id).map(|scene| &scene.zones)
+    mutation
+        .scenes()
+        .addressed_scene(&scene_id)
+        .map(|scene| &scene.zones)
 }
 
 fn zone_in_scene(
@@ -243,7 +246,7 @@ fn zone_in_scene(
 ) -> Result<Zone, DomainError> {
     mutation
         .scenes()
-        .get(&scene_id)
+        .addressed_scene(&scene_id)
         .ok_or_else(|| DomainError::not_found(ResourceKind::Scene, scene_id))?
         .zones
         .iter()
@@ -292,12 +295,12 @@ fn zone_error(
     }
 }
 
-/// Refuse a zone name another LED zone of the scene already has, naming
-/// the zone that holds it.
+/// Refuse a zone name another LED zone already has, naming the zone that
+/// holds it.
 pub(crate) fn duplicate_zone_name(name: &str, holder: ZoneId) -> DomainError {
     DomainError::conflict_details(
         format!(
-            "Another zone in this scene is already named '{name}'; \
+            "Another zone is already named '{name}'; \
              zone names are compared without case or surrounding spaces"
         ),
         DomainErrorDetails::Zone { zone_id: holder },

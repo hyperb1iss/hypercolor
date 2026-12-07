@@ -88,7 +88,7 @@ async fn edit_members_workflow(
     let layout_guard = ctx.layout.acquire_update_guard().await;
     let mut mutation = ctx.scene.begin_mutation().await;
     check_scene_fence(&mutation, Some(&fence))?;
-    let scene_id = mutation.active_scene_for_runtime_mutation("editing zone memberships")?;
+    let scene_id = mutation.live_scene_id()?;
     if scene_id != request.scene_id {
         return Err(DomainError::conflict("the active scene changed"));
     }
@@ -181,8 +181,11 @@ async fn edit_members_workflow(
         });
     }
 
-    // A replay names its layer moves. A forward edit plans them here, from
-    // the zones as they stand, against everything the edit moves at once.
+    // The moves are planned from the zones as they stand, against everything
+    // the edit moves at once. Planning carries the layers of the looks that
+    // are not on show, in the saved scenes among them, so a replay plans too
+    // and then names its own moves for what is.
+    let planned = mutation.plan_output_moves(scene_id, &output_moves(&changes));
     let layer_moves = if let Some(replayed) = request.layer_moves {
         for moved in &replayed {
             ensure_live_zone_mutable(&mutation, moved.from.zone_id)?;
@@ -200,7 +203,7 @@ async fn edit_members_workflow(
             })
             .collect()
     } else {
-        mutation.plan_output_moves(scene_id, &output_moves(&changes))
+        planned
     };
 
     // Remove the complete touched set first, allowing a move between zones

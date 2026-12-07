@@ -1,5 +1,8 @@
 //! Candidate-scoped targeting for live `/scene` mutations.
 
+#[path = "support/rig.rs"]
+mod rig;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -123,7 +126,7 @@ async fn active_targets_follow_the_candidate_scene_for_every_deferred_service() 
         shared_layer_ids,
         SceneMutationMode::Live,
     );
-    let scene_b = scene_template(
+    let mut scene_b = scene_template(
         &state,
         scene_b_id,
         "B",
@@ -131,7 +134,9 @@ async fn active_targets_follow_the_candidate_scene_for_every_deferred_service() 
         shared_layer_ids,
         SceneMutationMode::Live,
     );
+    scene_b.zones[0].id = scene_a.zones[0].id;
     let mut mutation = state.scene_manager.begin_mutation().await;
+    rig::install_rig(&mut mutation, &scene_a.zones);
     mutation
         .create_scene(scene_a.clone())
         .expect("scene A should create");
@@ -241,26 +246,44 @@ async fn active_targets_follow_the_candidate_scene_for_every_deferred_service() 
             .all(|layer| layer.id != shared_layer_ids[1])
     );
 
+    let manager = state.scene_manager.snapshot().await;
+    let looks = |scene: &Scene| {
+        scene
+            .zones
+            .iter()
+            .map(|zone| (zone.id, zone.look()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        looks(manager.get(&scene_a_id).expect("scene A should remain")),
+        looks(&scene_a),
+        "commands created while A was active must never mutate stale A's looks"
+    );
+    assert!(
+        manager
+            .active_scene()
+            .is_some_and(|live| live.zones.iter().any(|zone| zone.id == created.zone.id)),
+        "the new zone is in the live scene"
+    );
+
     delete_zone(&state.domains.scene, delete)
         .await
-        .expect("zone deletion should follow scene B");
+        .expect("a zone leaves the rig whichever scene is on");
 
     let manager = state.scene_manager.snapshot().await;
-    assert_eq!(
-        manager.get(&scene_a_id),
-        Some(&scene_a),
-        "commands created while A was active must never mutate stale A"
-    );
-    let scene_b = manager.get(&scene_b_id).expect("scene B should remain");
-    assert!(scene_b.zones.iter().any(|zone| zone.id == created.zone.id));
-    assert!(
-        scene_b.zones.iter().all(|zone| zone.id != shared_zone_id),
-        "the shared custom zone should be deleted only from active B"
-    );
+    for scene in manager.list() {
+        assert!(
+            scene.zones.iter().all(|zone| zone.id != shared_zone_id),
+            "a deleted zone is in no scene, {} included",
+            scene.name
+        );
+    }
 }
 
+/// A locked scene's lock covers what its zones show. The zones themselves
+/// are the rig's, so they are renamed, added, and deleted under any scene.
 #[tokio::test]
-async fn active_targets_refuse_every_deferred_service_in_snapshot_mode() {
+async fn a_locked_scene_refuses_layer_edits_and_lets_the_rigs_zones_change() {
     let (state, _tempdir) = isolated_state();
     let scene_id = SceneId::new();
     let zone_id = ZoneId::new();
@@ -274,54 +297,13 @@ async fn active_targets_refuse_every_deferred_service_in_snapshot_mode() {
         SceneMutationMode::Snapshot,
     );
     let mut mutation = state.scene_manager.begin_mutation().await;
-    mutation
-        .create_scene(scene.clone())
-        .expect("snapshot scene should create");
-    mutation
-        .activate(
-            scene_id,
-            None,
-            hypercolor_types::event::SceneChangeReason::UserActivate,
-        )
-        .expect("snapshot scene should activate");
+    rig::show_scene(&mut mutation, &scene);
     hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
         .await
         .expect("snapshot scene should commit");
+    let saved = state.scene_manager.snapshot().await.get(&scene_id).cloned();
     let revision = state.scene_manager.revision();
 
-    assert_conflict(
-        create_zone(
-            &state.domains.scene,
-            CreateZone {
-                name: "blocked".to_owned(),
-                color: None,
-                fallback_canvas: (640, 480),
-                fence: Some(revision.into()),
-            },
-        )
-        .await,
-    );
-    assert_conflict(
-        update_zone(
-            &state.domains.scene,
-            UpdateZone {
-                zone_id,
-                patch: rename_patch("blocked"),
-                fence: Some(revision.into()),
-            },
-        )
-        .await,
-    );
-    assert_conflict(
-        delete_zone(
-            &state.domains.scene,
-            DeleteZone {
-                zone_id,
-                fence: Some(revision.into()),
-            },
-        )
-        .await,
-    );
     assert_conflict(
         insert_layer(
             &state.domains.effects,
@@ -350,8 +332,64 @@ async fn active_targets_refuse_every_deferred_service_in_snapshot_mode() {
         )
         .await,
     );
-
-    let manager = state.scene_manager.snapshot().await;
-    assert_eq!(manager.get(&scene_id), Some(&scene));
+    assert_eq!(
+        state.scene_manager.snapshot().await.get(&scene_id),
+        saved.as_ref()
+    );
     assert_eq!(state.scene_manager.revision(), revision);
+
+    let created = create_zone(
+        &state.domains.scene,
+        CreateZone {
+            name: "shelf".to_owned(),
+            color: None,
+            fallback_canvas: (640, 480),
+            fence: None,
+        },
+    )
+    .await
+    .expect("a zone joins the rig under a locked scene");
+    let renamed = update_zone(
+        &state.domains.scene,
+        UpdateZone {
+            zone_id,
+            patch: rename_patch("desk"),
+            fence: None,
+        },
+    )
+    .await
+    .expect("a zone is renamed under a locked scene");
+    assert_eq!(renamed.zone.name, "desk");
+    let looks = |scene: Option<&Scene>| {
+        scene
+            .expect("the locked scene stays stored")
+            .zones
+            .iter()
+            .map(|zone| (zone.id, zone.look()))
+            .collect::<Vec<_>>()
+    };
+    let manager = state.scene_manager.snapshot().await;
+    assert_eq!(
+        manager.zone_owner(created.zone.id),
+        Some(SceneId::DEFAULT),
+        "the locked scene does not cover a zone it was saved without"
+    );
+    assert_eq!(looks(manager.get(&scene_id)), looks(saved.as_ref()));
+
+    delete_zone(
+        &state.domains.scene,
+        DeleteZone {
+            zone_id,
+            fence: None,
+        },
+    )
+    .await
+    .expect("a zone leaves the rig under a locked scene");
+    let manager = state.scene_manager.snapshot().await;
+    assert!(
+        manager
+            .zone_records()
+            .iter()
+            .all(|record| record.id != zone_id)
+    );
 }
