@@ -379,7 +379,7 @@ The daemon exposes REST + WebSocket on `:9420` (Axum):
 - `GET /api/v1/effects`: List all effects
 - `POST /api/v1/effects/{id}/apply`: Apply an effect to a scene zone
 - `GET/PATCH /api/v1/scene`: Read or update the live scene
-- `POST /api/v1/scene/deactivate`: Take the active scene off, or hand some zones back, to the scenes beneath
+- `POST /api/v1/scene/deactivate`: Take the active scene off, or a named scene or some zones, down to the scenes beneath
 - `POST /api/v1/scene/clear`: Clear one zone or the whole live scene
 - `PATCH /api/v1/scene/zones/{zone}/layers/{layer}/controls`: Update live controls
 - `GET /api/v1/devices`: Connected devices
