@@ -166,10 +166,6 @@ pub struct SceneManager {
     /// Identity source for immutable transition plans.
     transition_epoch: u64,
 
-    /// History of previously active scene IDs, most recent first.
-    /// Used for restore-previous semantics.
-    activation_history: Vec<SceneId>,
-
     /// Cached active zones for cheap frame snapshot reads.
     resolved_zones: Arc<[Zone]>,
 
@@ -201,7 +197,6 @@ impl SceneManager {
             priority_stack: PriorityStack::new(),
             transition_plan: None,
             transition_epoch: 0,
-            activation_history: Vec::new(),
             resolved_zones: Arc::default(),
             resolved_zones_revision: 0,
             default_display_zones: Vec::new(),
@@ -317,7 +312,6 @@ impl SceneManager {
             .ok_or_else(|| anyhow::anyhow!("scene not found: {id}"))?;
 
         self.priority_stack.remove(id);
-        self.activation_history.retain(|sid| sid != id);
         self.refresh_resolved_zones();
 
         Ok(scene)
@@ -352,11 +346,6 @@ impl SceneManager {
 
         // Capture from-state before pushing.
         let from_state = self.active_scene_id().copied();
-        // Record history.
-        if let Some(prev_id) = from_state {
-            self.activation_history.insert(0, prev_id);
-        }
-
         self.priority_stack.push(to_id, priority);
 
         // Start transition if there's a from-scene.
@@ -391,15 +380,9 @@ impl SceneManager {
             return;
         }
 
-        let popped = self.priority_stack.pop();
-        if let Some(entry) = popped {
-            // If there was a previous scene in history, try to restore it.
-            // The priority stack already exposes the next entry via peek().
-            // We also clear the transition since we're switching instantly.
+        if self.priority_stack.pop().is_some() {
+            // The next entry takes over at once, with no fade.
             self.transition_plan = None;
-
-            // Remove from history if present.
-            self.activation_history.retain(|sid| *sid != entry.scene_id);
         }
 
         self.refresh_resolved_zones();
@@ -558,14 +541,6 @@ impl SceneManager {
     /// Get a mutable reference to the priority stack.
     pub fn priority_stack_mut(&mut self) -> &mut PriorityStack {
         &mut self.priority_stack
-    }
-
-    // ── History ─────────────────────────────────────────────────────
-
-    /// Get the activation history (most recent first).
-    #[must_use]
-    pub fn activation_history(&self) -> &[SceneId] {
-        &self.activation_history
     }
 
     pub fn upsert_primary_zone(

@@ -770,22 +770,43 @@ fn priority_stack_pop_restores_next_highest() {
 }
 
 #[test]
-fn priority_stack_equal_priority_fifo() {
+fn priority_stack_puts_the_latest_of_equal_priority_first() {
     let mut stack = PriorityStack::new();
 
     let first_id = SceneId::new();
     let second_id = SceneId::new();
 
     stack.push(first_id, ScenePriority::USER);
-    // Small sleep to ensure distinct timestamps for FIFO ordering.
-    thread::sleep(Duration::from_millis(2));
     stack.push(second_id, ScenePriority::USER);
 
-    // The most recently pushed entry should win (FIFO: last-in is active).
     let top = stack.peek().expect("stack should not be empty");
     assert_eq!(
         top.scene_id, second_id,
         "most recently pushed equal-priority entry should win"
+    );
+}
+
+#[test]
+fn priority_stack_holds_a_scene_once_and_moves_it_up_when_pushed_again() {
+    let mut stack = PriorityStack::new();
+    let first_id = SceneId::new();
+    let second_id = SceneId::new();
+    let alert_id = SceneId::new();
+    stack.push(first_id, ScenePriority::USER);
+    stack.push(second_id, ScenePriority::USER);
+    stack.push(alert_id, ScenePriority::ALERT);
+
+    stack.push(first_id, ScenePriority::USER);
+
+    let order = stack
+        .entries()
+        .iter()
+        .map(|entry| entry.scene_id)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        order,
+        vec![alert_id, first_id, second_id],
+        "it moves to the top of its own priority"
     );
 }
 
