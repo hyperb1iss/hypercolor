@@ -22,6 +22,7 @@ fn state(layer_count: usize, effect_id: Option<&str>, labels: &[&str]) -> ZoneEf
                 .map(|index| format!("layer-{index}"))
                 .collect(),
             top_layer: labels.last().map(|label| (*label).to_owned()),
+            scene: None,
         },
         effect_id: effect_id.map(ToOwned::to_owned),
         effect_name: labels.last().map(|label| (*label).to_owned()),

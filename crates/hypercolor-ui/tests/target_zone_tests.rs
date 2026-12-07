@@ -21,6 +21,7 @@ fn surface(id: &str, role: ZoneRole) -> Surface {
         color: None,
         layer_ids: Vec::new(),
         top_layer: None,
+        scene: None,
     }
 }
 

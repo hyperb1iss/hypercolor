@@ -9,6 +9,7 @@
 //! when a scene changes from another surface, another client, or the CLI.
 
 pub mod brightness;
+pub mod shown;
 pub mod surface;
 
 use hypercolor_types::scene::ZoneRole;

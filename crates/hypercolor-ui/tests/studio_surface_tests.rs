@@ -155,6 +155,7 @@ fn surface(top_layer: Option<&str>) -> Surface {
         color: None,
         layer_ids: Vec::new(),
         top_layer: top_layer.map(str::to_owned),
+        scene: None,
     }
 }
 

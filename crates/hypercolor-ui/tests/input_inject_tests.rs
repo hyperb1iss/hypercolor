@@ -497,6 +497,7 @@ fn zone_state(zone_id: &str, effect_id: Option<&str>) -> ZoneEffectState {
             color: None,
             layer_ids: Vec::new(),
             top_layer: None,
+            scene: None,
         },
         effect_id: effect_id.map(ToOwned::to_owned),
         effect_name: None,

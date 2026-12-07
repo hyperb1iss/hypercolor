@@ -27,6 +27,7 @@ fn zone(name: &str, effect: Option<&str>) -> ZoneEffectState {
                 .map(|_| vec![format!("{name}-layer")])
                 .unwrap_or_default(),
             top_layer: effect.map(ToOwned::to_owned),
+            scene: None,
         },
         effect_id: effect.map(|effect| format!("{effect}-id")),
         effect_name: effect.map(ToOwned::to_owned),
