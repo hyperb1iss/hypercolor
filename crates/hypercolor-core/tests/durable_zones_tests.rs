@@ -1959,6 +1959,28 @@ fn a_replayed_move_is_about_the_outputs_the_edit_moves() {
             )],
         ),
         (
+            "a zone and a scope that grows, with the strip left behind",
+            &[(LOGO, desk, theater), (KEYS, desk, theater)],
+            vec![moved(
+                pair,
+                at(desk, 2),
+                at(theater, 0),
+                &[LOGO, STRIP],
+                &[KEYS, LOGO, STRIP],
+            )],
+        ),
+        (
+            "a zone and a scope that shrinks",
+            &[(LOGO, desk, theater), (STRIP, desk, theater)],
+            vec![moved(
+                pair,
+                at(desk, 2),
+                at(theater, 0),
+                &[LOGO, STRIP],
+                &[STRIP],
+            )],
+        ),
+        (
             "the place of a layer among those that stay",
             strip_leaves,
             vec![LayerMove {

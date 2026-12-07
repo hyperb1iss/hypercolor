@@ -311,6 +311,13 @@ fn returning_to_default_says_which_scene_is_still_on() {
     let notice = Notification::returned_to_default(Some(&default));
     assert_eq!(notice.message, "Returned to Default scene");
     assert!(matches!(notice.level, NotificationLevel::Success));
+
+    let notice = Notification::returned_to_default(None);
+    assert_eq!(
+        notice.message,
+        "Default scene activated; could not check which scene is on"
+    );
+    assert!(matches!(notice.level, NotificationLevel::Warning));
 }
 
 #[test]

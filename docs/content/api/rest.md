@@ -2630,12 +2630,11 @@ under `/scene/zones`. A zone is named by `id`, or by `name` when it has no id,
 and one the rig does not have is `422`: create it with `POST /scene/zones`
 first. A zone left out of the body is one the scene stops covering.
 
-Each zone that was read carries the `scene` it shows, and one that names another
-scene is not about this one. The live document from `GET /scene` can list such
-zones, since several scenes can be on at once. The replacement ignores what such
-a zone says and keeps what this scene has stored for it, so a scene that does not
-cover the zone still does not. To copy a look from another scene, leave `scene`
-out.
+Send back what `GET /scenes/{id}` answered, not the live document from
+`GET /scene`. Several scenes can be on at once, and the live document then lists
+zones that show other scenes than this one. Each zone that was read carries the
+`scene` it shows, and a body with a zone that names another scene is `422` and
+changes nothing. To copy a look from another scene, leave `scene` out.
 
 Existing layer ids must already belong to this scene. Omit a layer's id only
 when creating the layer, and the daemon mints it.
@@ -2948,7 +2947,8 @@ Unknown fields are rejected.
 Takes the active scene off. Each zone it had goes back to the scene beneath it,
 down to the default scene. With `zones`, each an id or an exact name, only those
 zones are handed back, each from the scene that owns it, and everything else
-stays on. Answers with the new live scene document.
+stays on. An empty body, with any content type, is the same as none. Answers with
+the new live scene document.
 
 ```json
 {
@@ -3063,10 +3063,10 @@ with its zone and stack position before and after and its scope before and
 after. To undo an edit exactly, send the reversed `changes` together with the
 reversed `layer_moves`: the daemon then applies those moves and carries nothing
 else. `layer_moves` is only valid beside explicit `changes`. Each move has to
-follow an output that the same edit moves between zones: it may drop the ids of
-outputs that leave the layer's zone, add the ids of outputs that arrive in it,
-and take the layer to the zone one of its outputs goes to. Any other move is
-`422` with `details.layer_id`.
+follow an output that the same edit moves between zones. Within its zone, a layer
+may lose the ids of outputs that leave and gain the ids of outputs that arrive.
+To another zone, it goes with one of its outputs and keeps its scope. Any other
+move is `422` with `details.layer_id`.
 
 Membership is the rig's, so an edit reaches every scene. The response lists only
 layers that are on show. In a scene that is not, and in a locked one, a layer

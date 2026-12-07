@@ -387,10 +387,11 @@ pub(super) fn validate_layer_moves(
 /// Refuse a layer move that the outputs an edit moves do not account for.
 ///
 /// Membership is the rig's, so an edit of it lands under a locked scene, and
-/// the layers that go along with it are all it may change there. A move may
-/// drop the ids of outputs that leave the layer's zone, add the ids of
-/// outputs that arrive in it, and follow an output it names to another zone.
-/// The layers that stay in a zone stay in order.
+/// the layers that go along with it are all it may change there. A move that
+/// stays in its zone may drop the ids of outputs that leave the zone and add
+/// the ids of outputs that arrive in it. A move to another zone follows an
+/// output it names and keeps its scope, as a plan never changes both. The
+/// layers that stay in a zone stay in order.
 ///
 /// # Errors
 ///
@@ -408,18 +409,19 @@ pub(super) fn check_related(
                 .any(|output| output.output_id == *id && output.from != output.to && wanted(output))
         };
         let (before, after) = (&moved.scope_before, &moved.scope_after);
-        let dropped = || before.outputs.iter().filter(|id| !after.contains(id));
-        let added = || after.outputs.iter().filter(|id| !before.contains(id));
-        let related = dropped().all(|id| goes(id, &|output| output.from == from))
-            && added().all(|id| goes(id, &|output| output.to == to))
-            && if from == to {
-                dropped().chain(added()).next().is_some()
-            } else {
-                before
+        let mut dropped = before.outputs.iter().filter(|id| !after.contains(id));
+        let mut added = after.outputs.iter().filter(|id| !before.contains(id));
+        let related = if from == to {
+            before != after
+                && dropped.all(|id| goes(id, &|output| output.from == from))
+                && added.all(|id| goes(id, &|output| output.to == to))
+        } else {
+            before == after
+                && before
                     .outputs
                     .iter()
                     .any(|id| goes(id, &|output| output.from == from && output.to == to))
-            };
+        };
         if !related {
             return Err(LayerMutationError::LayerMoveUnrelated {
                 layer_id: moved.layer_id,

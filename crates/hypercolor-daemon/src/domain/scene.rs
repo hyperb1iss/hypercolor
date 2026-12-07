@@ -3266,8 +3266,9 @@ pub async fn snapshot_scene(
 /// # Errors
 ///
 /// [`DomainError::NotFound`] for an unknown scene,
-/// [`DomainError::Validation`] for a zone the rig does not have, invalid or
-/// foreign layer identities, or a changed server-owned field,
+/// [`DomainError::Validation`] for a zone the rig does not have or that shows
+/// another scene, invalid or foreign layer identities, or a changed
+/// server-owned field,
 /// [`DomainError::PreconditionFailed`] for a stale revision, and
 /// [`DomainError::Conflict`] when a concurrent mutation lands first.
 pub async fn replace_scene(
@@ -3280,16 +3281,22 @@ pub async fn replace_scene(
             "scene id must match the route path",
         ));
     }
-    // The live document lists every zone of the rig, each with the scene it
-    // shows. A row that says another scene's is not about this one.
-    let shows_another = |zone: &ReplaceZoneRequest| {
-        zone.scene
-            .as_ref()
-            .is_some_and(|scene| scene.id != command.scene_id)
-    };
-    let (elsewhere, zones): (Vec<_>, Vec<_>) =
-        command.document.zones.into_iter().partition(shows_another);
-    command.document.zones = zones;
+    // The live document takes what is about no one zone from the scene that
+    // owns the primary zone, and lists zones of every scene that is on, so
+    // while it shows another scene there is no telling this one's part.
+    if let Some((zone, shown)) = command.document.zones.iter().find_map(|zone| {
+        let shown = zone.scene.as_ref()?;
+        (shown.id != command.scene_id).then_some((zone, shown))
+    }) {
+        return Err(DomainError::validation_field(
+            "zones",
+            format!(
+                "zone '{}' shows scene '{}': this is the live document, which shows \
+                 several scenes; the stored one is at GET /api/v1/scenes/{}",
+                zone.name, shown.name, command.scene_id
+            ),
+        ));
+    }
     let _effect_admission = ctx
         .effects
         .admit_layer_sources(
@@ -3374,18 +3381,12 @@ pub async fn replace_scene(
         ));
     }
 
-    let kept = elsewhere
-        .iter()
-        .filter_map(|row| stored_zone_of(&existing, row))
-        .cloned()
-        .collect::<Vec<_>>();
-    validate_replacement_layers(&existing, &command.document, &kept)?;
+    validate_replacement_layers(&existing, &command.document)?;
     let zones = replacement_zones(
         mutation.scenes().zone_records(),
         &existing,
         &default_layout,
         command.document.zones,
-        kept,
     )?;
     let updated = Scene {
         id: existing.id,
@@ -3430,22 +3431,9 @@ pub async fn replace_scene(
     })
 }
 
-/// What a scene has stored for the zone or the screen a document's row is
-/// about.
-fn stored_zone_of<'a>(existing: &'a Scene, row: &ReplaceZoneRequest) -> Option<&'a Zone> {
-    match &row.display_target {
-        Some(target) => existing.display_zone_for(target.device_id),
-        None => existing.zones.iter().find(|zone| match row.id {
-            Some(id) => zone.id == id,
-            None => zone.name == row.name,
-        }),
-    }
-}
-
 fn validate_replacement_layers(
     existing: &Scene,
     document: &ReplaceSceneRequest,
-    kept: &[Zone],
 ) -> Result<(), DomainError> {
     let layer_ids = existing
         .zones
@@ -3453,11 +3441,7 @@ fn validate_replacement_layers(
         .flat_map(|zone| zone.layers.iter())
         .map(|layer| layer.id)
         .collect::<HashSet<_>>();
-    let mut requested = kept
-        .iter()
-        .flat_map(|zone| zone.layers.iter())
-        .map(|layer| layer.id)
-        .collect::<HashSet<_>>();
+    let mut requested = HashSet::new();
     for layer_id in document
         .zones
         .iter()
@@ -3539,10 +3523,9 @@ fn replacement_zones(
     existing: &Scene,
     default_layout: &SpatialLayout,
     zones: Vec<ReplaceZoneRequest>,
-    kept: Vec<Zone>,
 ) -> Result<Vec<Zone>, DomainError> {
-    let mut named = kept.iter().map(|zone| zone.id).collect::<HashSet<_>>();
-    let mut written = zones
+    let mut named = HashSet::new();
+    zones
         .into_iter()
         .map(|request| {
             let mut zone = replacement_target(rig, existing, default_layout, &request)?;
@@ -3571,9 +3554,7 @@ fn replacement_zones(
             }
             Ok(zone)
         })
-        .collect::<Result<Vec<_>, DomainError>>()?;
-    written.extend(kept);
-    Ok(written)
+        .collect()
 }
 
 /// Build a stored layer from a replacement request, beside the scope of
