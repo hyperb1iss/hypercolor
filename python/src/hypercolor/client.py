@@ -771,14 +771,20 @@ class HypercolorClient:
             SceneDocument.from_dict,
         )
 
-    async def deactivate_scene(self, *, zones: Sequence[str] | None = None) -> SceneDocument:
-        """Take the active scene off, or hand back only the named zones."""
+    async def deactivate_scene(
+        self,
+        *,
+        scene: str | None = None,
+        zones: Sequence[str] | None = None,
+    ) -> SceneDocument:
+        """Take a scene off, everywhere or only in the named zones.
+
+        Without ``scene`` that is the active one, or with ``zones`` whichever
+        scene each of them shows.
+        """
+        body = _drop_none({"scene": scene, "zones": list(zones) if zones is not None else None})
         kwargs = generated_deactivate_scene._get_kwargs(
-            **(
-                {"body": DeactivateSceneRequest.from_dict({"zones": list(zones)})}
-                if zones is not None
-                else {}
-            )
+            **({"body": DeactivateSceneRequest.from_dict(body)} if body else {})
         )
         return await self._generated_contract(kwargs, SceneDocument.from_dict)
 

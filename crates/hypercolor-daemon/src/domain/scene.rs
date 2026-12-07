@@ -1668,6 +1668,21 @@ impl SceneMutation {
         });
     }
 
+    /// Take one scene off some zones, or off every zone and its screens,
+    /// whether it owns them or is beneath another scene. A zone it is not on
+    /// in stays as it is.
+    pub fn take_off(
+        &mut self,
+        scene_id: SceneId,
+        zones: Option<&[ZoneId]>,
+        reason: SceneChangeReason,
+    ) {
+        self.restack(reason, |scenes| match zones {
+            Some(zones) => scenes.release_zones(&scene_id, zones),
+            None => scenes.deactivate(&scene_id),
+        });
+    }
+
     /// Replace the scene stack with a saved one, highest entry first.
     pub fn restore_stack(&mut self, entries: Vec<StackEntry>, reason: SceneChangeReason) {
         self.restack(reason, |scenes| {
@@ -3643,20 +3658,33 @@ pub async fn delete_scene(
     })
 }
 
-/// Deactivate the active scene, or take some zones from the scenes that own
-/// them.
+/// Take a scene off.
+#[derive(Debug, Clone, Default)]
+pub struct DeactivateScene {
+    /// The scene to take off, on top or not. `None` takes the active one, or
+    /// with `zones` whichever owns each of them.
+    pub scene_id: Option<SceneId>,
+    /// The zones to take it off. `None` takes it off everywhere.
+    pub zones: Option<Vec<ZoneId>>,
+}
+
+/// Take a scene off, everywhere or in some zones.
 ///
 /// Each zone goes to the next scene that covers it, down to the Default
-/// scene. With no scene active over the Default, nothing changes hands.
+/// scene. A scene that is not on where it is taken off changes nothing, and
+/// neither does this with no scene active over the Default.
 ///
 /// # Errors
 ///
-/// [`DomainError::Validation`] for a zone the rig does not have, and
-/// [`DomainError::Conflict`] when a concurrent scene mutation lands first.
+/// [`DomainError::NotFound`] for an unknown scene,
+/// [`DomainError::Validation`] for the Default scene and for a zone the rig
+/// does not have, and [`DomainError::Conflict`] when a concurrent scene
+/// mutation lands first.
 pub async fn deactivate_scene(
     ctx: &SceneLibraryContext,
-    zones: Option<&[ZoneId]>,
+    command: DeactivateScene,
 ) -> Result<SceneDeactivated, DomainError> {
+    let zones = command.zones.as_deref();
     let _activation_guard = ctx.layout.acquire_scene_activation_guard().await;
 
     let mut mutation = ctx.scene.begin_mutation().await;
@@ -3669,10 +3697,23 @@ pub async fn deactivate_scene(
         .await;
     let previous_scene = mutation.scenes().active_scene().cloned();
     mutation.set_screen_surfaces(screens);
+    if let Some(scene_id) = command.scene_id {
+        if scene_id.is_default() {
+            return Err(DomainError::validation_field(
+                "scene",
+                "the Default scene is beneath every other and cannot be taken off",
+            ));
+        }
+        if mutation.scenes().get(&scene_id).is_none() {
+            return Err(DomainError::not_found(ResourceKind::Scene, scene_id));
+        }
+    }
     ensure_rig_zones(mutation.scenes(), zones)?;
-    match zones {
-        Some(zones) => mutation.release_zones(zones, SceneChangeReason::UserDeactivate),
-        None => mutation.deactivate_current(SceneChangeReason::UserDeactivate),
+    let reason = SceneChangeReason::UserDeactivate;
+    match (command.scene_id, zones) {
+        (Some(scene_id), zones) => mutation.take_off(scene_id, zones, reason),
+        (None, Some(zones)) => mutation.release_zones(zones, reason),
+        (None, None) => mutation.deactivate_current(reason),
     }
     let current_scene = mutation.scenes().active_scene().cloned();
 

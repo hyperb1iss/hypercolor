@@ -1526,3 +1526,93 @@ async fn putting_a_scene_on_in_one_zone_leaves_it_on_in_the_others() {
         ]
     );
 }
+
+/// A controller takes off the scene it means. One that somebody put on since
+/// stays, in front of it or not.
+#[tokio::test]
+async fn a_scene_is_taken_off_by_name_and_no_other_is() {
+    let (home, theater) = Home::with_theater().await;
+    let whole = ["Studio", "Work"];
+    for name in whole {
+        home.post("/api/v1/scenes", json!({ "name": name })).await;
+    }
+    let movie = home
+        .post(
+            "/api/v1/scenes",
+            json!({ "name": "Movie", "zones": [theater] }),
+        )
+        .await;
+    let put_on = async |names: &[&str]| {
+        home.post("/api/v1/scenes/default/activate", json!({}))
+            .await;
+        for name in names {
+            home.post(&format!("/api/v1/scenes/{name}/activate"), json!({}))
+                .await;
+        }
+    };
+    let shows = async || {
+        let shown = home.shown().await;
+        shown.into_iter().map(|zone| zone.1).collect::<Vec<_>>()
+    };
+    let take_off = async |body: Value| {
+        home.post("/api/v1/scene/deactivate", body).await;
+        shows().await
+    };
+
+    // Work took the theater between the look and the touch.
+    put_on(&["Studio", "Movie", "Work"]).await;
+    let body = json!({ "scene": "movie", "zones": ["Theater"] });
+    assert_eq!(take_off(body.clone()).await, ["Work", "Work"]);
+    assert_eq!(
+        take_off(json!({ "scene": "Work", "zones": ["Theater"] })).await,
+        ["Work", "Studio"],
+        "Movie is gone from beneath"
+    );
+    assert_eq!(
+        take_off(body).await,
+        ["Work", "Studio"],
+        "it is off already"
+    );
+    assert_eq!(
+        take_off(json!({ "scene": movie["id"], "zones": ["Main"] })).await,
+        ["Work", "Studio"],
+        "and was never on there"
+    );
+
+    // Everywhere, from beneath another scene.
+    put_on(&["Studio", "Work", "Movie"]).await;
+    assert_eq!(
+        take_off(json!({ "scene": "Work" })).await,
+        ["Studio", "Movie"]
+    );
+
+    for (body, status, code) in [
+        (
+            json!({ "scene": "Nowhere" }),
+            StatusCode::NOT_FOUND,
+            "scene_not_found",
+        ),
+        (
+            json!({ "scene": uuid::Uuid::now_v7(), "zones": ["Theater"] }),
+            StatusCode::NOT_FOUND,
+            "scene_not_found",
+        ),
+        (
+            json!({ "scene": "default" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_error",
+        ),
+        (
+            json!({ "scene": "Movie", "zones": ["Hallway"] }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_error",
+        ),
+    ] {
+        let (answered, refused) = home
+            .call(Method::POST, "/api/v1/scene/deactivate", body)
+            .await;
+        assert_eq!(answered, status, "{refused}");
+        assert_eq!(refused["error"]["code"], code, "{refused}");
+    }
+    assert_eq!(shows().await, ["Studio", "Movie"]);
+}

@@ -47,8 +47,8 @@ use hypercolor_daemon::app_state::AppState;
 use hypercolor_daemon::domain::commit::CommitDurability;
 use hypercolor_daemon::domain::effect::{ApplyEffect, RequestedTransition, apply_effect};
 use hypercolor_daemon::domain::scene::{
-    ActivateScene, CreateScene, SceneService, SnapshotScene, activate_scene, commit_scene,
-    create_scene, deactivate_scene, delete_scene, snapshot_scene,
+    ActivateScene, CreateScene, DeactivateScene, SceneService, SnapshotScene, activate_scene,
+    commit_scene, create_scene, deactivate_scene, delete_scene, snapshot_scene,
 };
 use hypercolor_daemon::domain::scene_tree::{
     ClearScene, PatchLayerControls, clear_scene, patch_layer_controls, read_document,
@@ -1893,7 +1893,7 @@ async fn deactivate_scene_returns_to_default_and_reports_both_ends() {
     .await
     .expect("scene should activate");
 
-    let deactivated = deactivate_scene(&state.domains.scene_library, None)
+    let deactivated = deactivate_scene(&state.domains.scene_library, DeactivateScene::default())
         .await
         .expect("deactivation should succeed");
 

@@ -852,14 +852,25 @@ one of the scene that owns the primary zone.
 
 # POST /api/v1/scene/deactivate
 
-Takes the active scene off. Each zone it had goes back to the scene beneath it,
-down to the default scene. With `zones`, each an id or an exact name, only those
-zones are handed back, each from the scene that owns it, and everything else
-stays on. An empty body, with any content type, is the same as none. Answers with
-the new live scene document.
+Takes a scene off, and each zone it had goes back to the scene beneath it, down
+to the default scene. Answers with the new live scene document.
+
+| Body | What comes off |
+| --- | --- |
+| none, or `{}` | The active scene, everywhere it is on. |
+| `zones` | From each of these zones, the scene it shows. |
+| `scene` | That scene, everywhere it is on. |
+| `scene` and `zones` | That scene, from these zones. |
+
+`zones` takes ids or exact names, and `scene` an id or a name. Name the scene when
+something else may switch the zone at the same time: only that scene comes off,
+in front or behind another, and a zone it is not on in stays as it is. An unknown
+scene is `404`, and the default scene, which is always on, is `422`. An empty
+body, with any content type, is the same as none.
 
 ```json
 {
+  "scene": "Movie Night",
   "zones": ["Theater"]
 }
 ```

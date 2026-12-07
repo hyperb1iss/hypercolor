@@ -106,11 +106,12 @@ def sync_detailed(
     client: AuthenticatedClient | Client,
     body: DeactivateSceneRequest | Unset = UNSET,
 ) -> Response[ApiErrorBody | DeactivateSceneResponse200]:
-    """Deactivate the active scene, or hand back zones
+    """Take a scene off, everywhere or in some zones
 
     Args:
-        body (DeactivateSceneRequest | Unset): `POST /scene/deactivate`: hand zones back to the
-            scenes beneath.
+        body (DeactivateSceneRequest | Unset): `POST /scene/deactivate`: take a scene off,
+            everywhere or in some zones.
+            Each zone goes back to the scene beneath.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -136,11 +137,12 @@ def sync(
     client: AuthenticatedClient | Client,
     body: DeactivateSceneRequest | Unset = UNSET,
 ) -> ApiErrorBody | DeactivateSceneResponse200 | None:
-    """Deactivate the active scene, or hand back zones
+    """Take a scene off, everywhere or in some zones
 
     Args:
-        body (DeactivateSceneRequest | Unset): `POST /scene/deactivate`: hand zones back to the
-            scenes beneath.
+        body (DeactivateSceneRequest | Unset): `POST /scene/deactivate`: take a scene off,
+            everywhere or in some zones.
+            Each zone goes back to the scene beneath.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -161,11 +163,12 @@ async def asyncio_detailed(
     client: AuthenticatedClient | Client,
     body: DeactivateSceneRequest | Unset = UNSET,
 ) -> Response[ApiErrorBody | DeactivateSceneResponse200]:
-    """Deactivate the active scene, or hand back zones
+    """Take a scene off, everywhere or in some zones
 
     Args:
-        body (DeactivateSceneRequest | Unset): `POST /scene/deactivate`: hand zones back to the
-            scenes beneath.
+        body (DeactivateSceneRequest | Unset): `POST /scene/deactivate`: take a scene off,
+            everywhere or in some zones.
+            Each zone goes back to the scene beneath.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -189,11 +192,12 @@ async def asyncio(
     client: AuthenticatedClient | Client,
     body: DeactivateSceneRequest | Unset = UNSET,
 ) -> ApiErrorBody | DeactivateSceneResponse200 | None:
-    """Deactivate the active scene, or hand back zones
+    """Take a scene off, everywhere or in some zones
 
     Args:
-        body (DeactivateSceneRequest | Unset): `POST /scene/deactivate`: hand zones back to the
-            scenes beneath.
+        body (DeactivateSceneRequest | Unset): `POST /scene/deactivate`: take a scene off,
+            everywhere or in some zones.
+            Each zone goes back to the scene beneath.
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.

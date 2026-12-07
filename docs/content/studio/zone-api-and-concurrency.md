@@ -101,7 +101,8 @@ This structural write optionally accepts `If-Match`.
 
 {% <api_endpoint method="POST" path="/api/v1/scene/deactivate"> %}
 Take the active scene off, or hand back only the zones in `zones`, and receive
-the new live document. Each zone goes to the scene beneath, down to Default.
+the new live document. Each zone goes to the scene beneath, down to Default. Add
+`scene` to take off that scene and no other, whatever else was put on since.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="POST" path="/api/v1/scene/clear"> %}

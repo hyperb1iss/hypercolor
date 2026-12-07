@@ -203,7 +203,8 @@ to the rig, not the scene: the layout fills the primary zone only while that is 
 lighting zone, and `apply` warns when there are others. Activation changes the primary
 zone's lighting and placement, so do it when the owner is ready to look: the
 `activate_scene` MCP tool, `hypercolor scenes activate <name>`, or
-`POST /scenes/{id}/activate`. The previous scene stays available to switch back to.
+`POST /scenes/{id}/activate`. The previous scene stays on beneath it:
+`hypercolor scenes deactivate <name>` goes back to it.
 
 Expect the daemon to auto-place devices the layout does not mention (keyboards, desk
 strips) at default positions once the layout applies. Tell the owner; it is not a bug.

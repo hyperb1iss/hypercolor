@@ -2952,15 +2952,26 @@ Unknown fields are rejected.
 </details>
 {% </api_endpoint> %}
 
-{% <api_endpoint method="POST" path="/api/v1/scene/deactivate" id="deactivate_scene" summary="Deactivate the active scene, or hand back zones"> %}
-Takes the active scene off. Each zone it had goes back to the scene beneath it,
-down to the default scene. With `zones`, each an id or an exact name, only those
-zones are handed back, each from the scene that owns it, and everything else
-stays on. An empty body, with any content type, is the same as none. Answers with
-the new live scene document.
+{% <api_endpoint method="POST" path="/api/v1/scene/deactivate" id="deactivate_scene" summary="Take a scene off, everywhere or in some zones"> %}
+Takes a scene off, and each zone it had goes back to the scene beneath it, down
+to the default scene. Answers with the new live scene document.
+
+| Body | What comes off |
+| --- | --- |
+| none, or `{}` | The active scene, everywhere it is on. |
+| `zones` | From each of these zones, the scene it shows. |
+| `scene` | That scene, everywhere it is on. |
+| `scene` and `zones` | That scene, from these zones. |
+
+`zones` takes ids or exact names, and `scene` an id or a name. Name the scene when
+something else may switch the zone at the same time: only that scene comes off,
+in front or behind another, and a zone it is not on in stays as it is. An unknown
+scene is `404`, and the default scene, which is always on, is `422`. An empty
+body, with any content type, is the same as none.
 
 ```json
 {
+  "scene": "Movie Night",
   "zones": ["Theater"]
 }
 ```
@@ -2969,7 +2980,8 @@ the new live scene document.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `zones` | array of string or null | no | The zones to take from the scenes that own them, each an id or an exact name. Omitted deactivates the active scene for every zone it covers. |
+| `scene` | string or null | no | The scene to take off, an id or a name, whether it is on top or beneath another. A zone it is not on in stays as it is. Omitted means the active scene, or with `zones` the scene each of them shows. |
+| `zones` | array of string or null | no | The zones to take it off, each an id or an exact name. Omitted means everywhere it is on. |
 
 Unknown fields are rejected.
 

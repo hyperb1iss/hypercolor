@@ -326,6 +326,15 @@ async def test_deactivate_scene_uses_live_tree_route(client: HypercolorClient) -
     await client.deactivate_scene(zones=["Theater"])
     assert json.loads(route.calls[1].request.content) == {"zones": ["Theater"]}
 
+    await client.deactivate_scene(scene="Movie Night")
+    assert json.loads(route.calls[2].request.content) == {"scene": "Movie Night"}
+
+    await client.deactivate_scene(scene=SCENE_ID, zones=["Theater"])
+    assert json.loads(route.calls[3].request.content) == {
+        "scene": SCENE_ID,
+        "zones": ["Theater"],
+    }
+
 
 @respx.mock
 @pytest.mark.asyncio

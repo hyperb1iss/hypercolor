@@ -33,7 +33,7 @@ pub(super) fn router() -> OpenApiRouter<Arc<AppState>> {
                 OperationDoc::post::<hypercolor_types::api::scene::SceneDocument>(
                     "deactivate_scene",
                     "scenes",
-                    "Deactivate the active scene, or hand back zones",
+                    "Take a scene off, everywhere or in some zones",
                 )
                 .optional_body::<hypercolor_types::api::scene::DeactivateSceneRequest>(),
             ],
