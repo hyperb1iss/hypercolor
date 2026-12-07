@@ -536,3 +536,50 @@ fn nollie8_failed_write_invalidates_gen1_packet_cache() {
     assert_eq!(commands[0].data.len(), GEN1_HID_REPORT_SIZE);
     assert_eq!(commands[0].data[1], 0xFF);
 }
+
+#[test]
+fn modern_gen1_keepalive_contract_and_idle_replay() {
+    let nollie8 = build_nollie_8_v2_protocol();
+    let keepalive = nollie8
+        .keepalive()
+        .expect("Nollie 8 ModernGen1 must register a direct-drive keepalive");
+    assert_eq!(keepalive.interval, Duration::from_millis(200));
+    assert!(nollie8.keepalive_commands().is_empty());
+
+    assert!(build_prism_8_protocol().keepalive().is_some());
+    assert!(
+        NollieProtocol::new(NollieModel::Nollie1)
+            .keepalive()
+            .is_some()
+    );
+    assert!(build_nollie_32_protocol().keepalive().is_none());
+    assert!(
+        NollieProtocol::new(NollieModel::Nollie8Cdc)
+            .keepalive()
+            .is_none()
+    );
+
+    let mut colors = vec![[0_u8, 0_u8, 0_u8]; 1_008];
+    colors[0] = [10, 20, 30]; // GRB -> [20, 10, 30]
+    let mut commands = Vec::new();
+    let FrameBatch::Write {
+        completion: Some(tok),
+        ..
+    } = nollie8.encode_frame_into(&colors, &mut commands)
+    else {
+        panic!("expected Write batch with completion token");
+    };
+    nollie8.frame_write_finished(tok, true);
+
+    // Immediately after a confirmed frame, keepalive is suppressed.
+    assert!(nollie8.keepalive_commands().is_empty());
+
+    // After going idle past the 100 ms threshold, keepalive replays packet 0 + commit.
+    std::thread::sleep(Duration::from_millis(115));
+    let ka = nollie8.keepalive_commands();
+    assert_eq!(ka.len(), 2);
+    assert!(ka.iter().all(|c| c.data.len() == GEN1_HID_REPORT_SIZE));
+    assert_eq!(ka[0].data[1], 0x00);
+    assert_eq!(&ka[0].data[2..5], &[20, 10, 30]);
+    assert_eq!(ka[1].data[1], 0xFF);
+}
