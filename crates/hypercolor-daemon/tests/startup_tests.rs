@@ -2741,6 +2741,9 @@ async fn assert_locked_scene_keeps_its_outputs(crashed_starts: usize) {
     )
     .expect("initialize snapshot setup");
     state.start().await.expect("start snapshot setup");
+    runtime_state::load(&guard.runtime_state_path())
+        .expect("the old session was replaced once it was used")
+        .expect("a session");
     let scenes = state.scene_manager.snapshot().await;
     assert_eq!(scenes.active_scene_id(), Some(&scene_id));
     let zone = scenes
