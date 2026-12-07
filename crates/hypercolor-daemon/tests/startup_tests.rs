@@ -2884,6 +2884,66 @@ async fn daemon_start_activates_configured_scene_name_without_runtime_snapshot()
 }
 
 #[tokio::test]
+async fn starting_on_a_scene_for_one_zone_leaves_the_rig_settings_alone() {
+    let guard = TestDataDirGuard::new();
+    let layout = |id: &str, outputs: Vec<Output>| SpatialLayout {
+        id: id.into(),
+        name: id.into(),
+        description: None,
+        canvas_width: 512,
+        canvas_height: 256,
+        zones: outputs,
+        default_sampling_mode: SamplingMode::Bilinear,
+        default_edge_behavior: EdgeBehavior::Clamp,
+        version: 1,
+    };
+    let evening_layout = layout("startup_evening", Vec::new());
+    write_layout_store_fixture(
+        &guard.layouts_path(),
+        &std::collections::HashMap::from([(evening_layout.id.clone(), evening_layout.clone())]),
+    );
+    let strip = |id| vec![test_zone(id, &DeviceId::new().to_string())];
+    let desk = hypercolor_core::scene::default_primary_zone(layout("desk", strip("desk-strip")));
+    let mut theater =
+        hypercolor_core::scene::default_primary_zone(layout("theater", strip("couch-strip")));
+    theater.name = "Theater".to_owned();
+    theater.role = hypercolor_types::scene::ZoneRole::Custom;
+    let theater_id = theater.id;
+    let mut studio = hypercolor_core::scene::make_scene("Studio");
+    studio.zones = vec![desk, theater.clone()];
+    let mut evening = hypercolor_core::scene::make_scene("Evening");
+    evening.zones = vec![theater];
+    evening.layout_id = Some(LayoutId::new(&evening_layout.id).expect("valid layout id"));
+    evening.activation_brightness = Some(0.35);
+    let evening_id = evening.id;
+    write_scene_store(&guard.scenes_path(), [studio, evening]);
+
+    let mut config = default_config();
+    config.daemon.start_scene = "evening".into();
+    let temp = temp_config_file();
+    let mut state = DaemonState::initialize(
+        boot_config(&config),
+        config_manager_for(&config, temp.path()),
+        guard.host(),
+    )
+    .expect("initialization should succeed");
+    let brightness = state.output_power.global_brightness();
+    state.start().await.expect("start should succeed");
+
+    let scenes = state.scene_manager.snapshot().await;
+    assert_eq!(scenes.active_scene_id(), Some(&evening_id));
+    assert_eq!(scenes.zone_owner(theater_id), Some(evening_id));
+    assert_eq!(scenes.zone_records().len(), 2);
+    assert!((state.output_power.global_brightness() - brightness).abs() < f32::EPSILON);
+    assert_ne!(
+        state.spatial_engine.snapshot().layout().id,
+        evening_layout.id
+    );
+
+    state.shutdown().await.expect("shutdown should succeed");
+}
+
+#[tokio::test]
 async fn daemon_start_activates_configured_scene_id() {
     let guard = TestDataDirGuard::new();
     let named_scene = hypercolor_core::scene::make_scene("Focus");

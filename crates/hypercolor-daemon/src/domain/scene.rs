@@ -3806,11 +3806,12 @@ fn settled_layer_events(scene: &Scene, settled: &screens::ScreenSettle) -> Vec<H
 }
 
 /// The live scene and what it lists for its screens.
-type ListedDisplayZones = (SceneId, Vec<(Zone, bool)>);
+type ListedDisplayZones = (SceneId, Vec<(Zone, bool, Option<SceneId>)>);
 
-/// What a client sees of the live scene's screens: each one's zone, and
-/// whether the stack in it draws, which a paused owner changes with the
-/// zone left as it was. The zone carries its owner's version counters,
+/// What a client sees of the live scene's screens: each one's zone, whether
+/// the stack in it draws, which a paused owner changes with the zone left as
+/// it was, and the scene it shows, which can change between two that show the
+/// same. The zone carries its owner's version counters,
 /// which move on every write to the owner, so they are left out: a write
 /// about another screen or about the lighting is not a change to this one.
 fn listed_display_zones(manager: &SceneManager) -> Option<ListedDisplayZones> {
@@ -3835,7 +3836,11 @@ fn listed_display_zones(manager: &SceneManager) -> Option<ListedDisplayZones> {
                 .as_ref()
                 .and_then(|target| manager.active_screen_stack(target.device_id))
                 .is_some_and(screens::ScreenStack::rendering);
-            (zone, rendering)
+            let owner = zone
+                .display_target
+                .as_ref()
+                .and_then(|target| manager.screen_owner(target.device_id));
+            (zone, rendering, owner)
         })
         .collect();
     Some((scene_id, listed))

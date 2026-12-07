@@ -252,7 +252,10 @@ pub async fn activate_scene(
     })
 }
 
-/// The scene summary every scene-library response carries.
+/// The scene a request means by an id or a name.
+///
+/// Names need not be unique. The exact spelling comes first, and any other
+/// case only when a single scene answers to it.
 pub(crate) fn resolve_scene_id(manager: &SceneManager, id_or_name: &str) -> Option<SceneId> {
     if id_or_name.eq_ignore_ascii_case("default") {
         return Some(SceneId::DEFAULT);
@@ -262,10 +265,13 @@ pub(crate) fn resolve_scene_id(manager: &SceneManager, id_or_name: &str) -> Opti
         return Some(SceneId(uuid));
     }
 
-    manager
-        .list()
-        .iter()
-        .find(|scene| scene.name.eq_ignore_ascii_case(id_or_name))
+    let scenes = manager.list();
+    let only = |names_it: &dyn Fn(&str) -> bool| {
+        let mut named = scenes.iter().filter(|scene| names_it(&scene.name));
+        named.next().filter(|_| named.next().is_none())
+    };
+    only(&|name| name == id_or_name)
+        .or_else(|| only(&|name| name.eq_ignore_ascii_case(id_or_name)))
         .map(|scene| scene.id)
 }
 
