@@ -355,6 +355,7 @@ impl ZoneRuntime {
                 _ => ZoneSampleSource::Held,
             };
             sampled.push(ZoneSampling {
+                zone_id: Some(zone.id),
                 prepared_zones,
                 source,
             });

@@ -733,7 +733,7 @@ fn a_zone_loads_until_every_layer_that_draws_has_its_content() {
         .unwrap_or_else(|error| panic!("{what} should render: {error:#}"));
         drop(busy);
         assert_eq!(
-            runtime.scene_loading(std::slice::from_ref(&zone)),
+            runtime.scene_loading(std::slice::from_ref(&zone), &TransitionScope::WholeRig),
             loads,
             "{what}: {:?}",
             runtime.drain_layer_runtime_events()

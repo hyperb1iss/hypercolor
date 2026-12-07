@@ -75,6 +75,7 @@ fn runtime(
             eased_progress,
             ..SceneTransitionSnapshot::default()
         }),
+        last_transition: None,
         resolved_zones: zones.to_vec().into(),
         resolved_zones_revision: revision,
         zone_layout_preview_generation: 0,

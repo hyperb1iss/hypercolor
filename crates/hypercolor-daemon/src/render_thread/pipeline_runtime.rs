@@ -131,12 +131,18 @@ pub(crate) struct FrameTick {
 #[derive(Debug)]
 pub(crate) struct FrameClockState {
     last_tick: Instant,
+    /// The time every frame takes as the effects and the transitions see it,
+    /// for a test that compares two runs frame by frame.
+    #[cfg(test)]
+    pub(crate) step_for_test: Option<Duration>,
 }
 
 impl Default for FrameClockState {
     fn default() -> Self {
         Self {
             last_tick: Instant::now(),
+            #[cfg(test)]
+            step_for_test: None,
         }
     }
 }
@@ -148,6 +154,8 @@ impl FrameClockState {
 
     pub(crate) fn advance(&mut self, frame_start: Instant) -> FrameTick {
         let frame_interval = frame_start.saturating_duration_since(self.last_tick);
+        #[cfg(test)]
+        let frame_interval = self.step_for_test.unwrap_or(frame_interval);
         self.last_tick = frame_start;
         FrameTick {
             frame_interval_us: micros_u32(frame_interval),
@@ -2708,7 +2716,10 @@ mod tests {
     #[test]
     fn frame_clock_rebase_excludes_paused_wall_time() {
         let start = Instant::now();
-        let mut clock = FrameClockState { last_tick: start };
+        let mut clock = FrameClockState {
+            last_tick: start,
+            step_for_test: None,
+        };
         let resumed_at = start + Duration::from_secs(30);
 
         clock.rebase(resumed_at);

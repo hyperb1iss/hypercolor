@@ -37,6 +37,8 @@ use crate::render_thread::pipeline_runtime::PipelineRuntime;
 use crate::render_thread::sparkleflinger::MediaTextureSourceKey;
 use crate::render_thread::{CanvasDims, RenderThreadState};
 
+mod scoped_transitions;
+
 const CANVAS: (u32, u32) = (320, 200);
 /// The render loop's pacing at 60 fps, so deferred GPU samples land the way
 /// they do live.

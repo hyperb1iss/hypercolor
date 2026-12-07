@@ -1350,6 +1350,8 @@ mod tests {
                 sample_layout(&[]),
             )),
             led_transition_source: None,
+            #[cfg(feature = "wgpu")]
+            led_transition_zone: None,
             producer_render_us: 0,
             producer_scene_compose_us: 0,
             sampled_us: 0,

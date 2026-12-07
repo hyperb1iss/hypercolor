@@ -384,6 +384,29 @@ output (§4.3): black under `Off`, the color it shows under `Hold`. Under
 zone outright from the first color other than black that the zone gives it
 once the fade moves. While the zone gives it only black, it fades to that.
 
+**The scope.** A transition plan says which part of the rig it moves
+(`TransitionScope`, `hypercolor-core/src/scene/transition.rs`): the whole rig,
+or the zones whose owning scene changes and, when the scene that speaks for the
+rig changes too, whatever belongs to no zone. Everything else shows exactly
+what it would with no transition running, while the clock waits as much as
+while it runs.
+
+- The router decides by the LED, from the output that wrote it last, so a
+  device two zones share fades only where it should. An LED of a zone in the
+  scope that renders nothing is written as an unassigned output or not at all;
+  it still belongs to its zone, and fades out.
+- An unassigned output takes part with the rig, or with the zone it follows
+  under `Fallback`: that zone's picture is what it shows.
+- The clock waits for layers and samples of the zones in the scope alone, and
+  only those zones hold their LEDs while they load.
+- LED samples in flight at the switch are kept when the transition leaves a
+  zone out. The zones left out take their colors from them, and nothing else
+  does. A lone zone that is left out is sampled from a texture even when its
+  pixels are on the CPU, because a sample taken on the CPU would reach its LEDs
+  a frame sooner than the ones before and after the transition.
+- A transition that interrupts another also takes over what the other had not
+  finished moving, which would jump to its end if it were left out.
+
 **The published frame** shows the same fade by output id
 (`render_thread/led_transition.rs`). The scene's own latest colors are kept
 beside it: the router is sent them, and a frame with nothing fresh to sample

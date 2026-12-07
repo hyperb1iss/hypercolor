@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use hypercolor_core::bus::{DisplayZoneOutputRoute, DisplayZoneViewport};
 use hypercolor_core::device::SceneFade;
-use hypercolor_core::scene::{ScenePlanSnapshot, TransitionIdentity, TransitionScope};
+use hypercolor_core::scene::{
+    ScenePlanSnapshot, TransitionIdentity, TransitionPlan, TransitionScope,
+};
 use hypercolor_core::spatial::SpatialEngine;
 use hypercolor_types::device::{DeviceId, DeviceInfo};
 use hypercolor_types::display::{DisplayDescriptor, DisplayPixelFormat};
@@ -72,6 +74,9 @@ pub(crate) struct SceneRuntimeSnapshot {
     pub active_scene_id: Option<SceneId>,
     pub active_scene_name: Option<String>,
     pub active_transition: Option<SceneTransitionSnapshot>,
+    /// The transition the scene was last changed with, running or over.
+    /// `None` after a cut.
+    pub last_transition: Option<TransitionIdentity>,
     pub resolved_zones: Arc<[Zone]>,
     pub resolved_zones_revision: u64,
     pub zone_layout_preview_generation: u64,
@@ -340,6 +345,7 @@ async fn snapshot_scene_runtime(
                 scope: frame.scope,
             },
         ),
+        last_transition: plan.transition.as_ref().map(TransitionPlan::identity),
         resolved_zones,
         resolved_zones_revision,
         zone_layout_preview_generation,
@@ -857,6 +863,7 @@ mod tests {
             active_scene_id: None,
             active_scene_name: None,
             active_transition: None,
+            last_transition: None,
             resolved_zones: vec![zone].into(),
             resolved_zones_revision: 7,
             zone_layout_preview_generation: 0,
@@ -1176,6 +1183,7 @@ mod tests {
             active_scene_id: None,
             active_scene_name: None,
             active_transition: None,
+            last_transition: None,
             resolved_zones: vec![sample_zone(effect_id)].into(),
             resolved_zones_revision: 7,
             zone_layout_preview_generation: 0,
@@ -1233,6 +1241,7 @@ mod tests {
             active_scene_id: None,
             active_scene_name: None,
             active_transition: None,
+            last_transition: None,
             resolved_zones: vec![zone].into(),
             resolved_zones_revision: 7,
             zone_layout_preview_generation: 0,
@@ -1267,6 +1276,7 @@ mod tests {
             active_scene_id: None,
             active_scene_name: None,
             active_transition: None,
+            last_transition: None,
             resolved_zones: vec![sample_zone(effect_id)].into(),
             resolved_zones_revision: 7,
             zone_layout_preview_generation: 0,
@@ -1347,6 +1357,7 @@ mod tests {
             active_scene_id: None,
             active_scene_name: None,
             active_transition: None,
+            last_transition: None,
             resolved_zones: vec![sample_zone(effect_id)].into(),
             resolved_zones_revision: 7,
             zone_layout_preview_generation: 0,
