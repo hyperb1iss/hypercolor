@@ -94,6 +94,12 @@ impl ZonesContext {
             .with(|live| zone.other_scene(live.as_ref()).map(str::to_owned))
     }
 
+    /// Why `edit` is refused in the zone `id`. See [`shown::refusal`].
+    pub fn refusal(&self, edit: shown::SceneEdit, id: &str) -> Option<String> {
+        self.active_scene
+            .with(|live| shown::refusal(edit, shown::zone_scene(&live.as_ref()?.zones, id)))
+    }
+
     /// The primary LED zone of the active scene.
     pub fn primary_zone(&self) -> Option<Surface> {
         self.zones

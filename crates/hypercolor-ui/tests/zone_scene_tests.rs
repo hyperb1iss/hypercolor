@@ -10,7 +10,8 @@ use hypercolor_ui::components::zone_now_playing::with_scene;
 use hypercolor_ui::pages::studio::history::{rename_is_noop, zone_patch_before};
 use hypercolor_ui::pages::studio::tab_model::{ReorderTarget, deletable, zone_move_index};
 use hypercolor_ui::zones::shown::{
-    SceneNote, lock_notice, scene_note, screen_scene, screens_note, screens_scene,
+    SceneEdit, SceneNote, lock_notice, primary_scene, refusal, scene_note, screen_scene,
+    screens_note, screens_scene, zone_scene,
 };
 use hypercolor_ui::zones::surface::{Surface, apply_zone_id, surfaces_from_zones, target_zone};
 
@@ -130,24 +131,26 @@ fn a_screen_reads_the_scene_its_own_zone_names() {
     // what the screen shows, and Movie Night is locked.
     let scene = with_screen(movie_over_evening(), LCD, Shows::Locked(MOVIE));
     assert!(surface(&scene, DESK).locked_scene().is_none());
-    let shown = screen_scene(&scene, LCD).expect("the rig lists the screen");
+    let shown = screen_scene(&scene.zones, LCD).expect("the rig lists the screen");
     assert_eq!(shown.name, "Movie Night");
     assert_eq!(
         screens_note(&scene, &[LCD.to_owned()], false),
         Some(SceneNote {
             name: "Movie Night".to_owned(),
             other: false,
-            locked: true,
+            refusal: Some(
+                "Movie Night is locked. Its layers and controls can't be changed.".to_owned()
+            ),
         })
     );
-    assert_eq!(screen_scene(&scene, LCD_TWO), None);
+    assert_eq!(screen_scene(&scene.zones, LCD_TWO), None);
 }
 
 #[test]
 fn a_screen_in_a_locked_zone_is_not_locked_by_it() {
     let scene = with_screen(movie_over_evening(), LCD, Shows::Live(EVENING));
     let note = screens_note(&scene, &[LCD.to_owned()], false).expect("Evening is not on top");
-    assert!(!note.locked);
+    assert_eq!(note.refusal, None);
     assert_eq!(note.title(), "Shows Evening");
 }
 
@@ -157,14 +160,14 @@ fn one_locked_screen_speaks_for_several_edited_together() {
     let scene = with_screen(scene, LCD_TWO, Shows::Locked(MOVIE));
     let both = [LCD.to_owned(), LCD_TWO.to_owned()];
     assert_eq!(
-        screens_scene(&scene, &both).map(|scene| scene.name.as_str()),
+        screens_scene(&scene.zones, &both).map(|scene| scene.name.as_str()),
         Some("Movie Night")
     );
 
     let scene = with_screen(movie_over_evening(), LCD, Shows::Live(EVENING));
     let scene = with_screen(scene, LCD_TWO, Shows::Live(DEFAULT));
     assert_eq!(
-        screens_scene(&scene, &both),
+        screens_scene(&scene.zones, &both),
         None,
         "two scenes have no one name"
     );
@@ -175,7 +178,9 @@ fn a_face_saved_with_its_screen_names_no_scene_but_keeps_the_lock() {
     let scene = with_screen(movie_over_evening(), LCD, Shows::Live(EVENING));
     assert_eq!(screens_note(&scene, &[LCD.to_owned()], true), None);
     let scene = with_screen(movie_over_evening(), LCD, Shows::Locked(MOVIE));
-    assert!(screens_note(&scene, &[LCD.to_owned()], true).is_some_and(|note| note.locked));
+    assert!(
+        screens_note(&scene, &[LCD.to_owned()], true).is_some_and(|note| note.refusal.is_some())
+    );
 }
 
 // ── Naming the scene ─────────────────────────────────────────────────────
@@ -217,13 +222,77 @@ fn an_editor_marks_a_locked_scene_even_when_the_picker_names_it() {
     let scene = movie_over_evening();
     let note = |zone: &str| scene_note(surface(&scene, zone).scene.as_ref(), Some(&scene));
     let theater = note(THEATER).expect("locked");
-    assert!(theater.locked && !theater.other);
+    assert!(theater.refusal.is_some() && !theater.other);
     assert_eq!(
         theater.title(),
         "Movie Night is locked. Its layers and controls can't be changed."
     );
     let desk = note(DESK).expect("another scene");
-    assert!(desk.other && !desk.locked);
+    assert!(desk.other && desk.refusal.is_none());
+}
+
+// ── What a lock refuses ──────────────────────────────────────────────────
+
+/// Every edit, and whether the daemon refuses it in a locked zone.
+const EDITS: [(SceneEdit, bool); 10] = [
+    (SceneEdit::Layers, true),
+    (SceneEdit::Controls, true),
+    (SceneEdit::ResetControls, true),
+    (SceneEdit::Clear, true),
+    (SceneEdit::UnassignedDevices, true),
+    (SceneEdit::Effect, false),
+    (SceneEdit::Preset, false),
+    (SceneEdit::Power, false),
+    (SceneEdit::Brightness, false),
+    (SceneEdit::Zone, false),
+];
+
+#[test]
+fn a_locked_scene_refuses_its_layers_and_controls_and_nothing_else() {
+    let scene = movie_over_evening();
+    for (edit, refused) in EDITS {
+        let words = refusal(edit, zone_scene(&scene.zones, THEATER));
+        assert_eq!(words.is_some(), refused, "{edit:?}");
+        assert!(
+            words.is_none_or(|words| words.starts_with("Movie Night is locked.")),
+            "{edit:?} names the scene"
+        );
+        assert_eq!(
+            refusal(edit, zone_scene(&scene.zones, DESK)),
+            None,
+            "{edit:?} on the desk, whose scene is not locked"
+        );
+        assert_eq!(
+            refusal(edit, None),
+            None,
+            "{edit:?} where no scene is known"
+        );
+    }
+}
+
+#[test]
+fn a_screen_refuses_by_the_scene_its_own_zone_names() {
+    let scene = with_screen(movie_over_evening(), LCD, Shows::Locked(MOVIE));
+    let scene = with_screen(scene, LCD_TWO, Shows::Live(EVENING));
+    for (edit, refused) in EDITS {
+        let by_zone = |id: &str| refusal(edit, zone_scene(&scene.zones, id)).is_some();
+        let by_screen = |id: &str| refusal(edit, screen_scene(&scene.zones, id)).is_some();
+        assert_eq!(by_zone(LCD), refused, "{edit:?}");
+        assert_eq!(by_screen(LCD), refused, "{edit:?}");
+        assert!(!by_zone(LCD_TWO) && !by_screen(LCD_TWO), "{edit:?}");
+    }
+}
+
+#[test]
+fn unassigned_devices_follow_the_scene_in_the_primary_zone() {
+    let words =
+        |scene: &SceneDocument| refusal(SceneEdit::UnassignedDevices, primary_scene(&scene.zones));
+    // The theater is locked and is not the primary zone.
+    assert_eq!(words(&movie_over_evening()), None);
+    assert_eq!(
+        words(&live_one_zone(Shows::Locked(MOVIE))).as_deref(),
+        Some("Movie Night is locked. What it does with unassigned devices can't be changed.")
+    );
 }
 
 // ── What a lock leaves alone ─────────────────────────────────────────────

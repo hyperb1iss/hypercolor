@@ -226,7 +226,7 @@ pub fn CompositionPanel(
                             title=note.title()
                             data-composition-scene=""
                         >
-                            {note.locked.then(|| view! {
+                            {note.refusal.is_some().then(|| view! {
                                 <span class="flex shrink-0 text-status-warning">
                                     <Icon icon=LuLock width="11px" height="11px" />
                                 </span>
