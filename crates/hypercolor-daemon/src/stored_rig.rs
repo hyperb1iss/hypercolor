@@ -9,9 +9,11 @@
 //!
 //! Nothing is written until everything that was read is in a scene manager,
 //! and no file from before is replaced until there is a copy of it beside
-//! it. The store is written first. A crash between the two writes leaves the
-//! new store with the old session, which the next start joins to the same
-//! result.
+//! it. The store is written first. An old session is written last of all, by
+//! the start that used it: the active layout may have to take outputs the
+//! zone on screen had, and only the old session says which zone that was. A
+//! crash in between leaves the new store with the old session, which the
+//! next start joins to the same result.
 //!
 //! [`partition`]: hypercolor_core::scene::partition
 
@@ -87,13 +89,17 @@ pub struct OpenRig {
     /// one. From here on the zone follows the active layout, which can lack
     /// outputs it was lighting.
     pub shown_zone: Option<Zone>,
+    /// Whether the session is from before the rig had zones and its file has
+    /// yet to be replaced, once the layout has what [`Self::shown_zone`] had.
+    pub replaces_old_session: bool,
     /// Whether no earlier run left anything behind.
     pub fresh: bool,
     pub(crate) store: SceneStore,
 }
 
 /// Read a rig, bring old documents to the rig's zones, and write what that
-/// changed.
+/// changed, except for an old session (see
+/// [`OpenRig::replaces_old_session`]).
 ///
 /// # Errors
 ///
@@ -121,8 +127,8 @@ pub fn open(source: &RigSource<'_>, access: Access) -> anyhow::Result<OpenRig> {
     let imported = profiles.as_ref().map(Vec::len);
     let fresh = !store_exists && session.absent && imported.is_none();
     let store_is_old = stored.zones().is_none();
-    let adopting =
-        (store_is_old && !fresh) || matches!(session.session, Some(StoredSession::Zoned(_)));
+    let session_is_old = matches!(session.session, Some(StoredSession::Zoned(_)));
+    let adopting = (store_is_old && !fresh) || session_is_old;
     let store_is_current = stored.is_current();
     let shown = match &session.session {
         Some(StoredSession::Zoned(session)) => zones_on_screen(&stored, session),
@@ -181,12 +187,12 @@ pub fn open(source: &RigSource<'_>, access: Access) -> anyhow::Result<OpenRig> {
             );
         }
         if let Some(snapshot) = &joined.session
+            && !session_is_old
             && (session_ids > 0 || orphaned > 0 || !session.current)
         {
             runtime_state::save(source.session, snapshot)?;
             info!(
                 path = %source.session.display(),
-                adopting,
                 effect_ids = session_ids,
                 "Brought the runtime session up to date"
             );
@@ -201,6 +207,7 @@ pub fn open(source: &RigSource<'_>, access: Access) -> anyhow::Result<OpenRig> {
         session: joined.session,
         report: joined.report,
         shown_zone,
+        replaces_old_session: session_is_old && access == Access::Update,
         fresh,
         store,
     })

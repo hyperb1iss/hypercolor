@@ -925,6 +925,7 @@ impl DaemonState {
             startup_device_aliases: Some(startup_device_aliases),
             startup_runtime_snapshot: rig.session,
             startup_shown_zone: rig.shown_zone,
+            startup_replaces_old_session: rig.replaces_old_session,
             portable_setup: None,
             portable_binding_task: None,
             fresh_install,

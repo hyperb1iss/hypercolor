@@ -107,8 +107,14 @@ impl Home {
         )
     }
 
+    /// What a start does: open the rig, and replace an old session when
+    /// everything in it was used.
     fn open(&self) -> OpenRig {
-        self.open_as(Access::Update).expect("the rig opens")
+        let rig = self.open_as(Access::Update).expect("the rig opens");
+        if rig.replaces_old_session {
+            runtime_state::save(&self.session(), session_of(&rig)).expect("the session saves");
+        }
+        rig
     }
 
     fn write(&self, name: &str, content: &str) {

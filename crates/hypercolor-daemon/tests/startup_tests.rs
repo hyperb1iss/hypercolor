@@ -171,6 +171,9 @@ async fn seed_effect_identity_stores(
             default_scene_settings: None,
         },
     );
+    // An older session is replaced at the end of a start. These tests look at
+    // the files before that, so they begin on ones of this release.
+    guard.upgrade_rig();
 
     let device_id = DeviceId::new();
     let mut display =
@@ -461,7 +464,7 @@ impl TestDataDirGuard {
     /// Bring the scene store and the session to this release, as the first
     /// start on them does, without starting.
     fn upgrade_rig(&self) {
-        hypercolor_daemon::stored_rig::open(
+        let rig = hypercolor_daemon::stored_rig::open(
             &hypercolor_daemon::stored_rig::RigSource {
                 scenes: &self.scenes_path(),
                 session: &self.runtime_state_path(),
@@ -474,6 +477,11 @@ impl TestDataDirGuard {
             hypercolor_daemon::stored_rig::Access::Update,
         )
         .expect("the rig upgrades");
+        runtime_state::save(
+            &self.runtime_state_path(),
+            rig.session.as_ref().expect("a session"),
+        )
+        .expect("the session saves");
     }
 }
 
@@ -2666,6 +2674,14 @@ async fn daemon_start_restores_named_active_scene_and_default_zones() {
 
 #[tokio::test]
 async fn outputs_only_a_locked_scene_held_stay_lit_after_the_upgrade() {
+    // The layout takes the outputs while the daemon starts, after the files
+    // were read. A crash before it did leaves that to the next start.
+    for crashed_starts in 0..2 {
+        Box::pin(assert_locked_scene_keeps_its_outputs(crashed_starts)).await;
+    }
+}
+
+async fn assert_locked_scene_keeps_its_outputs(crashed_starts: usize) {
     let guard = TestDataDirGuard::new();
     let captured = SpatialLayout {
         id: "default".into(),
@@ -2708,6 +2724,16 @@ async fn outputs_only_a_locked_scene_held_stay_lit_after_the_upgrade() {
     config.capture.enabled = false;
     config.input.enabled = false;
     let temp = temp_config_file();
+    for _ in 0..crashed_starts {
+        drop(
+            DaemonState::initialize(
+                boot_config(&config),
+                config_manager_for(&config, temp.path()),
+                guard.host(),
+            )
+            .expect("initialize a daemon that never starts"),
+        );
+    }
     let mut state = DaemonState::initialize(
         boot_config(&config),
         config_manager_for(&config, temp.path()),
