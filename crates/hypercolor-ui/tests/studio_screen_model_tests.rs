@@ -2,6 +2,9 @@
 //! composition panel lists for it, what its chip says, where a new face
 //! goes, and how a face is copied onto the same screen of another scene.
 
+#[path = "support/rig.rs"]
+mod rig;
+
 use std::collections::{HashMap, HashSet};
 
 use hypercolor_types::api::displays::{DisplayFaceRendering, DisplayFaceScope};
@@ -12,7 +15,6 @@ use hypercolor_types::layer::{
     BlendMode, LayerAdjust, LayerScope, LayerSource, LayerTransform, SceneLayer, SceneLayerId,
 };
 use hypercolor_types::scene::{DisplayFaceTarget, SceneMutationMode, ZoneId, ZoneRole};
-use hypercolor_ui::pages::studio::screen_model::unplaced_screen_lines;
 use hypercolor_ui::pages::studio::screen_model::{
     Composition, FaceReport, KEPT_CHIP, KEPT_NOTICE, KeptFaceRow, KeptSelection, PlacedScreen,
     ScreenRef, StackHome, UnplacedDisplay, add_outcome_words, card_face, copy_layer_to_scene,
@@ -21,6 +23,9 @@ use hypercolor_ui::pages::studio::screen_model::{
     screens_label, selected_screens, takes_copies, unplaced_face, unplaced_screen,
     unplaced_screens, zone_screen_lines,
 };
+use hypercolor_ui::pages::studio::screen_model::{layer_scene_id, unplaced_screen_lines};
+
+use rig::{DESK, EVENING, MOVIE, Shows, THEATER, live};
 
 fn member(id: &str, device: &str, segment: Option<&str>, name: &str) -> ZoneMember {
     ZoneMember {
@@ -1065,6 +1070,21 @@ fn copies_go_to_every_other_scene_that_is_not_locked() {
         copy_prompt("Neon Clock", "3 screens", 1),
         "Use Neon Clock on 3 screens in 1 scene?"
     );
+}
+
+#[test]
+fn a_copy_comes_from_the_scene_its_zone_shows() {
+    // Movie Night is on top. The desk's layers are Evening's, so Evening is
+    // the scene not to copy into, and Movie Night is one to copy to.
+    let scene = live(
+        MOVIE,
+        &[(DESK, Shows::Live(EVENING)), (THEATER, Shows::Live(MOVIE))],
+    );
+    let source = layer_scene_id(&scene, DESK);
+    assert_eq!(source, EVENING);
+    assert!(takes_copies(MOVIE, SceneMutationMode::Live, &source));
+    assert!(!takes_copies(EVENING, SceneMutationMode::Live, &source));
+    assert_eq!(layer_scene_id(&scene, THEATER), MOVIE);
 }
 
 #[test]

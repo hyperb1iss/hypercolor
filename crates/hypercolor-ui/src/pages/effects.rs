@@ -27,10 +27,10 @@ use crate::control_session::{
 };
 use crate::icons::*;
 use crate::toasts;
+use crate::zones::shown::lock_notice;
 use crate::zones::{ScenesContext, ZoneEffectState, ZonesContext};
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::effect::{ControlDefinition, EffectCategory};
-use hypercolor_types::scene::{SceneKind, SceneMutationMode};
 
 pub mod phone_view;
 mod support;
@@ -321,17 +321,11 @@ pub fn EffectsPage() -> impl IntoView {
     });
     // Phones always dock the controls; a float column has no room there.
     let detached = Memo::new(move |_| controls_detached.get() && !phone.get());
-    // Only snapshot-locked scenes get a banner: the daemon rejects their
-    // mutations outright, so the unblock path has to be visible. A merely
-    // active named scene is normal operation, not a warning.
-    let snapshot_locked_warning = Memo::new(move |_| {
-        (fx.active_scene_kind.get() == Some(SceneKind::Named)
-            && fx.active_scene_mutation_mode.get() == Some(SceneMutationMode::Snapshot))
-        .then(|| {
-            fx.active_scene_name
-                .get()
-                .unwrap_or_else(|| "Active scene".to_owned())
-        })
+    // A locked scene refuses edits to what it shows, so the way out has to
+    // be visible. Only the zone this page edits counts: a lock on a scene
+    // that is on in another zone stops nothing here.
+    let locked_zone = Memo::new(move |_| {
+        lock_notice(zones_ctx.target_zone().as_ref(), zones_ctx.multi_zone.get())
     });
     let degraded_effect = Memo::new(move |_| {
         let effect_error = fx.last_effect_error.get()?;
@@ -721,27 +715,35 @@ pub fn EffectsPage() -> impl IntoView {
                     has_active=has_active
                 />
             })}
-            {move || snapshot_locked_warning.get().map(|scene_name| view! {
-                <div class="px-6 pt-4">
-                    <StatusBanner
-                        tone=StatusBannerTone::Warning
-                        title="Snapshot Scene Locked"
-                        subject=scene_name
-                        detail=" is snapshot-locked. Return to Default before applying an effect or changing its controls."
-                    >
-                        <button
-                            class="shrink-0 rounded-lg border border-status-warning/28 px-3 py-1.5 text-[11px] font-medium text-status-warning/92 transition-all duration-200 hover:bg-status-warning/8 disabled:cursor-wait disabled:opacity-60"
-                            disabled=move || returning_to_default.get()
-                            on:click=move |_| scenes_ctx.put_on(None)
+            {move || locked_zone.get().map(|notice| {
+                let zones = vec![notice.zone_id];
+                view! {
+                    <div class="px-6 pt-4 max-md:px-4">
+                        <StatusBanner
+                            tone=StatusBannerTone::Warning
+                            title="Scene locked"
+                            subject=notice.scene
+                            detail=notice.detail
                         >
-                            {move || if returning_to_default.get() {
-                                "Returning..."
-                            } else {
-                                "Return to Default"
-                            }}
-                        </button>
-                    </StatusBanner>
-                </div>
+                            // Default is the one scene that is never locked,
+                            // and the scene beneath this one may be.
+                            <button
+                                class="rounded-lg border border-status-warning/28 px-3 py-1.5 text-[11px] font-medium text-status-warning/92 transition-all duration-200 hover:bg-status-warning/8 disabled:cursor-wait disabled:opacity-60 max-md:min-h-11 max-md:text-xs"
+                                disabled=move || returning_to_default.get()
+                                on:click=move |_| scenes_ctx.switch.run(api::SceneSwitch::PutOn {
+                                    scene: None,
+                                    zones: Some(zones.clone()),
+                                })
+                            >
+                                {move || if returning_to_default.get() {
+                                    "Returning...".to_owned()
+                                } else {
+                                    notice.action.clone()
+                                }}
+                            </button>
+                        </StatusBanner>
+                    </div>
+                }
             })}
             {move || degraded_effect.get().map(|(effect_name, detail)| view! {
                 <div class="px-6 pt-3">

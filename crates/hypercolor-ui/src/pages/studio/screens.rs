@@ -47,8 +47,8 @@ use super::screen_model::{
     Composition, FaceReport, KEPT_CHIP, KEPT_CHIP_SEVERAL, KEPT_NOTICE, KeptSelection,
     PlacedScreen, ScreenPanel, ScreenRef, StackHome, UnplacedDisplay, add_outcome_words, card_face,
     copy_layer_to_scene, copy_prompt, faceless_displays, is_screen_layer, kept_face_row,
-    kept_selection, placed_screens, plan_add_to_all_screens, plan_screen_adds, screen_panel,
-    screens_label, selected_screens, takes_copies, unplaced_face, unplaced_screen,
+    kept_selection, layer_scene_id, placed_screens, plan_add_to_all_screens, plan_screen_adds,
+    screen_panel, screens_label, selected_screens, takes_copies, unplaced_face, unplaced_screen,
     unplaced_screens,
 };
 use super::screen_model::{FaceRemoval, face_removal, remove_saved_prompt};
@@ -1316,11 +1316,11 @@ async fn plan_copies(
         Ok(summaries) => summaries,
         Err(error) => return CopyPlan::Nowhere(format!("Could not read your scenes: {error}")),
     };
-    let active_id = active.id.to_string();
+    let source_id = layer_scene_id(&active, &request.zone_id);
     let mut scenes = Vec::new();
     for summary in summaries
         .iter()
-        .filter(|summary| takes_copies(&summary.id, summary.mutation_mode, &active_id))
+        .filter(|summary| takes_copies(&summary.id, summary.mutation_mode, &source_id))
     {
         let Ok(mut document) = api::fetch_stored_scene(&summary.id).await else {
             continue;

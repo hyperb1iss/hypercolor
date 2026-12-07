@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use hypercolor_types::api::displays::{
     DisplayFaceRendering, DisplayFaceResponse, DisplayFaceScope,
 };
-use hypercolor_types::api::scene::{ZoneMember, ZoneResource};
+use hypercolor_types::api::scene::{SceneDocument, ZoneMember, ZoneResource};
 use hypercolor_types::layer::{LayerScope, LayerSource, SceneLayer, SceneLayerId};
 use hypercolor_types::scene::{SceneMutationMode, ZoneRole};
 
@@ -1036,11 +1036,23 @@ pub struct ScreenRef {
     pub layout_id: String,
 }
 
-/// Whether "Copy to every scene" writes to a saved scene: every scene but
-/// the one being copied from, and never one locked as a snapshot.
+/// The scene the layers of the zone `zone_id` belong to: the one that zone
+/// shows, which need not be the scene put on last.
 #[must_use]
-pub fn takes_copies(scene_id: &str, mode: SceneMutationMode, active_scene_id: &str) -> bool {
-    scene_id != active_scene_id && mode != SceneMutationMode::Snapshot
+pub fn layer_scene_id(live: &SceneDocument, zone_id: &str) -> String {
+    live.zones
+        .iter()
+        .find(|zone| zone.id.to_string() == zone_id)
+        .and_then(|zone| zone.scene.as_ref())
+        .map_or(live.id, |scene| scene.id)
+        .to_string()
+}
+
+/// Whether "Copy to every scene" writes to a saved scene: every scene but
+/// the one being copied from, and never a locked one.
+#[must_use]
+pub fn takes_copies(scene_id: &str, mode: SceneMutationMode, source_scene_id: &str) -> bool {
+    scene_id != source_scene_id && mode != SceneMutationMode::Snapshot
 }
 
 /// Put a copy of `layer` on `screens` in another scene's `zones`,
