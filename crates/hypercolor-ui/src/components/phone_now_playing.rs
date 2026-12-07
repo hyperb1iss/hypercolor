@@ -469,7 +469,7 @@ fn SheetScenes() -> impl IntoView {
         }
         match row.id {
             Some(id) => scenes_ctx.activate.run(id),
-            None => scenes_ctx.deactivate.run(()),
+            None => scenes_ctx.return_to_default.run(()),
         }
     };
     let on_keydown = move |ev: web_sys::KeyboardEvent| {

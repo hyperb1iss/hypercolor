@@ -275,8 +275,8 @@ pub struct ScenesContext {
     /// Activate a saved scene by id. No optimistic flip: activation
     /// rewrites zones wholesale and can fail validation daemon-side.
     pub activate: Callback<String>,
-    /// Return to the ephemeral default scene.
-    pub deactivate: Callback<()>,
+    /// Put the Default scene on, taking off every saved one.
+    pub return_to_default: Callback<()>,
 }
 
 /// The completed shared read, including requests whose document is unchanged.
@@ -419,13 +419,13 @@ pub fn provide_scene_contexts(
             set_switching.set(None);
         });
     });
-    let deactivate = Callback::new(move |()| {
+    let return_to_default = Callback::new(move |()| {
         if switching.get_untracked().is_some() {
             return;
         }
         set_switching.set(Some(String::new()));
         leptos::task::spawn_local(async move {
-            match api::deactivate_scene().await {
+            match api::return_to_default_scene().await {
                 Ok(()) => {
                     active_read.refresh();
                     scenes_resource.refetch();
@@ -488,7 +488,7 @@ pub fn provide_scene_contexts(
         switching,
         refresh: refresh_all,
         activate,
-        deactivate,
+        return_to_default,
     };
     provide_context(zones_ctx);
     provide_context(scenes_ctx);
