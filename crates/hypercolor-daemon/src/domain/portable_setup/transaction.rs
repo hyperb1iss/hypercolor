@@ -2,7 +2,7 @@
 
 use hypercolor_core::config::PreparedConfigMutation;
 use hypercolor_types::portable_setup::{PortableReferenceCatalog, PortableSetupV1, SetupBindings};
-use hypercolor_types::scene::ZoneRole;
+use hypercolor_types::scene::{SceneId, ZoneRole};
 use std::sync::{Arc, atomic::Ordering};
 
 use super::domains::{library_snapshot, recovery_map};
@@ -359,6 +359,23 @@ impl PortableSetupService {
                 &bindings,
             )
             .await?;
+        if let Some(scene) = candidate
+            .selection
+            .active_scene_id
+            .filter(|_| options.apply_selection)
+            .and_then(|id| scenes.candidate().get(&id))
+            && scene.zones.is_empty()
+        {
+            // The screens it is for are among the bindings the report lists
+            // as unresolved.
+            tracing::warn!(
+                scene = %scene.name,
+                scene_id = %scene.id,
+                "The restored setup's active scene has nothing to show on this machine; \
+                 the Default scene is on instead"
+            );
+            candidate.selection.active_scene_id = Some(SceneId::DEFAULT);
+        }
         scenes.prepare_runtime(
             source.selection.active_scene_id,
             candidate

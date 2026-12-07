@@ -488,6 +488,56 @@ async fn a_scene_for_a_screen_alone_is_not_taken_for_a_blackout() {
     assert_eq!(manager.zone_owner(primary), Some(SceneId::DEFAULT));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_setup_whose_active_scene_needs_a_missing_screen_restores_the_rest() {
+    let (setup_id, portable) = (Uuid::now_v7(), Uuid::now_v7());
+    let source = Machine::new(setup_id, portable).await;
+    author(&source).await;
+    let id = author_screen_scene(&source).await;
+    let sent = source.export().await;
+    assert_eq!(sent.manifest.selection.active_scene_id, Some(id));
+    let target = Fixture::new("local");
+    let identity = SetupIdentity {
+        setup_id,
+        name: sent.manifest.name.clone(),
+    };
+    let before = target
+        .service
+        .export(identity.clone(), &SetupBindings::default())
+        .await
+        .expect("the setup exports");
+
+    let report = target
+        .drive(target.service.restore(
+            &sent.manifest,
+            &SetupBindings::default(),
+            options(before.revision),
+        ))
+        .await
+        .expect("a missing screen does not stop a restore");
+
+    assert_eq!(report.unresolved_bindings, [portable]);
+    assert_eq!(
+        report.applied.manifest.selection.active_scene_id,
+        Some(SceneId::DEFAULT),
+        "the report says what is on"
+    );
+    let manager = target.state.scene_manager.snapshot().await;
+    assert_eq!(manager.active_scene_id(), Some(&SceneId::DEFAULT));
+    assert!(manager.get(&id).is_some(), "the scene waits for its screen");
+    assert_eq!(named(&manager, "Film").zones.len(), 1);
+    drop(manager);
+    let exported = target
+        .service
+        .export(identity, &SetupBindings::default())
+        .await
+        .expect("the setup exports");
+    assert_eq!(
+        exported.manifest.scenes, sent.manifest.scenes,
+        "and is in the next backup, screen included"
+    );
+}
+
 /// v0.10.0 crashed with its journal written and some stores replaced, and
 /// the next start is this release's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
