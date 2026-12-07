@@ -332,6 +332,30 @@ fn a_rig_from_0_9_loads() {
     assert_eq!(parse(&read(&home.session()))["schema_version"], 2);
 }
 
+/// v0.10.0 accepted a scene with no zones and let it take the whole rig.
+#[test]
+fn a_blackout_from_0_10_keeps_the_whole_rig_dark() {
+    let blackout = hypercolor_core::scene::make_scene("Blackout");
+    let mut scenes = parse(SCENES);
+    scenes["scenes"][blackout.id.to_string()] = json!(blackout);
+    let mut session = parse(SESSION);
+    session["active_scene_id"] = json!(blackout.id);
+    // Both zones are lit under it.
+    session["default_scene_zones"] = json!(named(&captured(SCENES), "Workday").zones);
+    let home = Home::with(&scenes.to_string(), &session.to_string());
+
+    let rig = home.open();
+
+    let zones = ids(rig.manager.zone_records());
+    assert_eq!(zones.len(), 2);
+    let scene = rig.manager.get(&blackout.id).expect("the scene");
+    assert_eq!(looks(scene), [ZoneLook::default(), ZoneLook::default()]);
+    assert_eq!(
+        coverage(&session_of(&rig).stack),
+        [(blackout.id, zones.clone()), (SceneId::DEFAULT, zones)]
+    );
+}
+
 // ── What is written ─────────────────────────────────────────────────────
 
 #[test]

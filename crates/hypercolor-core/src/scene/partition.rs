@@ -153,8 +153,8 @@ pub struct RenamedZone {
 ///
 /// # What every scene keeps
 ///
-/// See [`adopt_scene`]. The Default scene also gets an empty look for each
-/// record it has none for, so every zone always resolves to something.
+/// See [`adopt_old_scene`]. The Default scene also gets an empty look for
+/// each record it has none for, so every zone always resolves to something.
 #[must_use]
 pub fn adopt_partition(
     default_scene: Scene,
@@ -187,7 +187,7 @@ pub fn adopt_partition(
         divide_along(&records, &mut scenes[on_screen]);
     }
     for scene in &mut scenes {
-        adopt_scene(&records, scene, &mut report);
+        adopt_old_scene(&records, scene, &mut report);
     }
     let default_scene = &mut scenes[DEFAULT_SCENE];
     default_scene.zones = join_zones(&records, &default_scene.zones, true);
@@ -239,6 +239,18 @@ pub fn adopt_session(
     AdoptedSession {
         stack: stack_of(active, &default_scene),
         default_scene,
+    }
+}
+
+/// [`adopt_scene`], for a scene from when each carried its own zones.
+///
+/// Such a scene took the whole rig when it was activated, and left dark what
+/// it did not hold. So one that had no LED zone, or keeps none, gets an empty
+/// look for every record.
+pub fn adopt_old_scene(records: &[ZoneRecord], scene: &mut Scene, report: &mut AdoptionReport) {
+    adopt_scene(records, scene, report);
+    if led_zones(scene).next().is_none() {
+        scene.zones = join_zones(records, &scene.zones, true);
     }
 }
 

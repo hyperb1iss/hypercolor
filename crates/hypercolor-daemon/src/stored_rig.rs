@@ -20,10 +20,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use hypercolor_core::scene::partition::{
-    AdoptionReport, adopt_partition, adopt_scene, adopt_session,
+    AdoptionReport, adopt_old_scene, adopt_partition, adopt_session,
 };
 use hypercolor_core::scene::{SceneManager, StackEntry};
-use hypercolor_types::scene::{Scene, SceneId, Zone, ZoneId, ZoneLook, ZoneRecord, ZoneRole};
+use hypercolor_types::scene::{Scene, SceneId, Zone, ZoneId, ZoneLook};
 use hypercolor_types::spatial::SpatialLayout;
 use tracing::{info, warn};
 
@@ -296,9 +296,6 @@ fn join(
             Some(StoredSession::Current(_)) | None => default_scene(blank),
         };
         scenes.extend(profiles.into_iter().map(|scene| (scene.id, scene)));
-        for scene in scenes.values_mut() {
-            give_led_zone(scene, default_scene.zones.iter().map(Zone::record));
-        }
         let adopted = adopt_partition(default_scene, active, scenes.into_values().collect());
         let session = session.map(|session| match session {
             // The looks it has are for the zones of an earlier adoption of
@@ -324,8 +321,7 @@ fn join(
 
     let mut report = AdoptionReport::default();
     for mut scene in profiles {
-        give_led_zone(&mut scene, zones.iter().cloned());
-        adopt_scene(&zones, &mut scene, &mut report);
+        adopt_old_scene(&zones, &mut scene, &mut report);
         scenes.insert(scene.id, scene);
     }
     let session = session.map(|session| match session {
@@ -356,31 +352,17 @@ fn default_scene(manager: &SceneManager) -> Scene {
         .expect("a manager for a new rig has the Default scene")
 }
 
-/// Give an old scene with no LED zone the primary one of `zones`, or the
-/// first if none is primary, with nothing in it.
-///
-/// Such a scene took the whole rig and left it dark, and an effect created
-/// its zone on demand. One that covers no zone could not be activated now.
-fn give_led_zone(scene: &mut Scene, zones: impl IntoIterator<Item = ZoneRecord>) {
-    if !scene.zones.iter().any(Zone::is_led_zone) {
-        let primary = zones
-            .into_iter()
-            .filter(|zone| zone.role != ZoneRole::Display)
-            .min_by_key(|zone| zone.role != ZoneRole::Primary);
-        scene
-            .zones
-            .extend(primary.map(|zone| zone.with_look(ZoneLook::default())));
-    }
-}
-
-/// The Default scene as an old session has it.
+/// The Default scene as an old session has it, with a new rig's zone if it
+/// has none, so that there is one whatever the other scenes have.
 fn zoned_default_scene(blank: &SceneManager, session: &ZonedSession) -> Scene {
     let mut scene = default_scene(blank);
     if let Some(settings) = &session.default_scene_settings {
         settings.apply(&mut scene);
     }
     let blank_zones = std::mem::replace(&mut scene.zones, session.default_scene_zones.clone());
-    give_led_zone(&mut scene, blank_zones.iter().map(Zone::record));
+    if !scene.zones.iter().any(Zone::is_led_zone) {
+        scene.zones.extend(blank_zones);
+    }
     scene
 }
 

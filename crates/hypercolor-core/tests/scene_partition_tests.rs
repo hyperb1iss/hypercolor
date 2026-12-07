@@ -788,6 +788,40 @@ fn scenes_without_an_led_zone_make_no_records() {
     );
 }
 
+/// v0.10.0 let a scene with no LED zone take the whole rig, which left it
+/// dark.
+#[test]
+fn a_scene_without_an_led_zone_keeps_every_zone_dark() {
+    let device = DeviceId::new();
+    let face = with_layers(screen(zone_id(1), device), vec![layer(40)]);
+    let default = default_scene(studio().zones);
+
+    for zones in [Vec::new(), vec![face]] {
+        let screens = zones.len();
+        let blackout = scene(0x21, "Blackout", zones);
+
+        let rig = adopt(&default, Some(blackout.id), std::slice::from_ref(&blackout));
+
+        assert_eq!(rig.default_scene, default);
+        let dark = &rig.named_scenes[0];
+        assert_eq!(dark.zones.len(), 2 + screens);
+        assert_eq!(
+            led_zones(dark)
+                .iter()
+                .map(|zone| (zone.id, zone.look()))
+                .collect::<Vec<_>>(),
+            [(DESK, ZoneLook::default()), (THEATER, ZoneLook::default())]
+        );
+        assert_eq!(
+            rig.stack,
+            [
+                entry(&blackout, &[DESK, THEATER]),
+                entry(&default, &[DESK, THEATER])
+            ]
+        );
+    }
+}
+
 // ── A session over zones that are settled ───────────────────────────────
 
 #[test]
@@ -1800,9 +1834,14 @@ fn scenes_that_cover_part_of_a_shared_partition_are_left_alone() {
     for_any_set(Wildness::Valid, |case, random| {
         let mut rig = case.adopt();
         for scene in &mut rig.named_scenes {
-            scene
-                .zones
-                .retain(|zone| !zone.is_led_zone() || !random.one_in(2));
+            // One without any is read as a scene from before the rig had
+            // zones, which took all of it.
+            let mut left = led_zones(scene).len();
+            scene.zones.retain(|zone| {
+                let goes = zone.is_led_zone() && left > 1 && random.one_in(2);
+                left -= usize::from(goes);
+                !goes
+            });
         }
         assert_adopting_again_changes_nothing(&rig, None);
         for scene in &rig.named_scenes {

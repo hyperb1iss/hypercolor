@@ -21,9 +21,21 @@ pub(super) fn adopt(setup: &mut PortableSetupV1) -> AdoptionReport {
     let Some(default) = take_default(&mut scenes) else {
         return AdoptionReport::default();
     };
-    let adopted = adopt_partition(default, setup.selection.active_scene_id, scenes);
-    // The Default scene is beneath every other, so some scene is active.
-    setup.selection.active_scene_id = adopted.stack.first().map(|entry| entry.scene_id);
+    scenes.retain(|scene| !is_for_screens_alone(&setup.scenes[&scene.id.0]));
+    // A scene for screens alone leaves the zones to the Default scene, so
+    // that is what they show while it is active.
+    let active = setup.selection.active_scene_id;
+    let on_zones = active.filter(|id| {
+        setup
+            .scenes
+            .get(&id.0)
+            .is_none_or(|scene| !is_for_screens_alone(scene))
+    });
+    let adopted = adopt_partition(default, on_zones, scenes);
+    if on_zones == active {
+        // The Default scene is beneath every other, so some scene is active.
+        setup.selection.active_scene_id = adopted.stack.first().map(|entry| entry.scene_id);
+    }
     document.replace_scenes(
         setup,
         adopted
@@ -51,6 +63,20 @@ pub(super) fn align(setup: &mut PortableSetupV1) -> AdoptionReport {
     }
     document.replace_scenes(setup, scenes);
     report
+}
+
+/// Whether a scene has a look for screens and for no LED zone, on purpose.
+///
+/// Before the rig had zones, a scene without any took all of it and left it
+/// dark. Only since then does a document have a display zone under the id of
+/// its screen.
+fn is_for_screens_alone(scene: &PortableScene) -> bool {
+    !scene.zones.is_empty()
+        && scene.zones.iter().all(|zone| {
+            zone.display_target
+                .as_ref()
+                .is_some_and(|target| zone.id == target.zone_id())
+        })
 }
 
 /// The LED zones of a scene as the rig's records.

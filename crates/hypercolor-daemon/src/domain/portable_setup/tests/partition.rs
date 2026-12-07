@@ -410,6 +410,84 @@ async fn a_setup_from_before_the_rig_had_zones_brings_its_partition() {
     assert_eq!(again.applied.manifest.scenes, exported.manifest.scenes);
 }
 
+/// A scene with no LED zone took the whole rig and left it dark.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_blackout_in_an_old_setup_still_leaves_the_rig_dark() {
+    let (setup_id, portable) = (Uuid::now_v7(), Uuid::now_v7());
+    for screens in 0..2 {
+        let machine = Machine::new(setup_id, portable).await;
+        let base = machine.export().await;
+        let mut setup = old_setup(&base);
+        let mut blackout = setup.scenes[&SceneId::DEFAULT.0].clone();
+        blackout.kind = SceneKind::Named;
+        blackout.name = "Blackout".into();
+        blackout
+            .zones
+            .retain(|zone| zone.display_target.is_some() && screens > 0);
+        assert_eq!(blackout.zones.len(), screens);
+        for zone in &mut blackout.zones {
+            zone.display_target.as_mut().expect("a screen").device = portable;
+        }
+        let blackout_id = SceneId::new();
+        setup.scenes.insert(blackout_id.0, blackout);
+        setup.selection.active_scene_id = Some(blackout_id);
+
+        machine
+            .fixture
+            .drive(machine.fixture.service.restore(
+                &setup,
+                &machine.bindings,
+                options(base.revision),
+            ))
+            .await
+            .expect("an old setup restores");
+
+        let manager = machine.fixture.state.scene_manager.snapshot().await;
+        assert_eq!(manager.active_scene_id(), Some(&blackout_id));
+        assert_eq!(manager.zone_records().len(), 2);
+        let scene = manager.get(&blackout_id).expect("the scene");
+        assert_eq!(scene.zones.len(), 2 + screens);
+        for record in manager.zone_records() {
+            assert_eq!(manager.zone_owner(record.id), Some(blackout_id));
+            let look = scene.zones.iter().find(|zone| zone.id == record.id);
+            assert!(look.expect("a look").layers.is_empty());
+        }
+    }
+}
+
+/// A scene of this release can have a look for a screen and for no zone.
+async fn author_screen_scene(machine: &Machine) -> SceneId {
+    let scenes = &machine.fixture.state.scene_manager;
+    let mut mutation = scenes.begin_mutation().await;
+    let mut scene = hypercolor_core::scene::make_scene("Screen only");
+    scene.zones = vec![face(machine.screen, "Screen face")];
+    let id = scene.id;
+    mutation.create_scene(scene).expect("the scene is valid");
+    mutation
+        .activate(id, None, SceneChangeReason::UserActivate)
+        .expect("the scene activates");
+    scenes.commit_mutation(mutation).await.expect("commits");
+    id
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scene_for_a_screen_alone_is_not_taken_for_a_blackout() {
+    let (setup_id, portable) = (Uuid::now_v7(), Uuid::now_v7());
+    let first = Machine::new(setup_id, portable).await;
+    let second = Machine::new(setup_id, portable).await;
+    let id = author_screen_scene(&first).await;
+    let sent = first.export().await;
+
+    let received = second.take(&sent).await;
+
+    assert_eq!(received.manifest, sent.manifest);
+    assert_eq!(second.scene(id).await.zones.len(), 1);
+    let manager = second.fixture.state.scene_manager.snapshot().await;
+    assert_eq!(manager.active_scene_id(), Some(&id));
+    let primary = manager.zone_records()[0].id;
+    assert_eq!(manager.zone_owner(primary), Some(SceneId::DEFAULT));
+}
+
 /// v0.10.0 crashed with its journal written and some stores replaced, and
 /// the next start is this release's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
