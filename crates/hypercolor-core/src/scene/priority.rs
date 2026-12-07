@@ -25,6 +25,11 @@ pub struct StackEntry {
     /// The LED zones this activation claimed, each one a zone the scene
     /// holds a look for.
     pub coverage: BTreeSet<ZoneId>,
+
+    /// Whether the activation brought the display zones the scene stores. One
+    /// for some of a scene's zones does so only when it claims the primary
+    /// zone, since the screens no zone places go with that zone.
+    pub screens: bool,
 }
 
 // ── PriorityStack ───────────────────────────────────────────────────────

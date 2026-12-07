@@ -382,7 +382,8 @@ fn check_stack(manager: &SceneManager) {
             scene.name
         );
         assert!(
-            !entry.coverage.is_empty() || scene.zones.iter().any(|zone| !zone.is_led_zone()),
+            !entry.coverage.is_empty()
+                || (entry.screens && scene.zones.iter().any(|zone| !zone.is_led_zone())),
             "'{}' is in the stack with nothing to show",
             scene.name
         );
@@ -708,7 +709,7 @@ fn an_activation_may_claim_some_of_the_zones_a_scene_covers() {
     // Activating the whole scene replaces what it claimed.
     assert_eq!(rig.activate(rig.studio).zones, vec![rig.desk]);
 
-    // A screen is not a zone to claim: a scene brings the ones it stores.
+    // A screen is not a zone to claim.
     rig.know_the_pump();
     rig.manager
         .ensure_display_zone(&rig.movie, rig.pump)
@@ -970,6 +971,62 @@ fn an_unplaced_screen_shows_the_first_scene_that_stores_it_or_owns_the_primary_z
         rig.manager.zone_owner(screen_zone_id(rig.pump)),
         Some(rig.movie)
     );
+}
+
+#[test]
+fn an_activation_for_some_zones_brings_stored_screens_only_with_the_primary_zone() {
+    let mut rig = rig();
+    rig.know_the_pump();
+    rig.manager
+        .unassign_output(&SceneId::DEFAULT, PUMP)
+        .expect("unplace the screen");
+    for scene in [rig.studio, rig.movie] {
+        rig.manager
+            .write_display_zone_face(
+                &scene,
+                rig.pump,
+                &effect("clock"),
+                HashMap::new(),
+                DisplayFaceTarget::new(rig.pump),
+            )
+            .expect("a face");
+    }
+    let mut claim = |zones: &[ZoneId]| {
+        rig.manager
+            .activate_zones(&rig.studio, zones, None)
+            .expect("activate");
+        check(&rig.manager);
+        // A session keeps what the activation brought.
+        let saved = serde_json::to_string(rig.manager.priority_stack().entries()).expect("saved");
+        rig.manager
+            .restore_stack(serde_json::from_str(&saved).expect("restored"));
+        check(&rig.manager);
+        rig.manager.screen_owner(rig.pump)
+    };
+
+    assert_eq!(
+        claim(&[rig.theater]),
+        Some(SceneId::DEFAULT),
+        "the theater alone leaves the screen to the scene that owns the desk"
+    );
+    assert_eq!(claim(&[rig.desk]), Some(rig.studio));
+    assert_eq!(claim(&[rig.desk, rig.theater]), Some(rig.studio));
+    rig.manager.deactivate_current();
+
+    // Every zone of a scene is the whole scene, named one by one or not.
+    rig.manager
+        .activate_zones(&rig.movie, &[rig.theater], None)
+        .expect("movie");
+    check(&rig.manager);
+    assert_eq!(rig.manager.screen_owner(rig.pump), Some(rig.movie));
+
+    // One zone of a scene that stored a screen has nothing left without it.
+    rig.manager
+        .activate_zones(&rig.studio, &[rig.theater], None)
+        .expect("studio");
+    rig.manager.release_zones(&rig.studio, &[rig.theater]);
+    check(&rig.manager);
+    assert!(rig.manager.priority_stack().get(&rig.studio).is_none());
 }
 
 #[test]

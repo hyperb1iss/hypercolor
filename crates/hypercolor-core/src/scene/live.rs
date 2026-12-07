@@ -32,7 +32,7 @@ pub struct OwnerChange {
 fn speaks(entry: &StackEntry, scene: &Scene) -> bool {
     scene.id.is_default()
         || !entry.coverage.is_empty()
-        || scene.zones.iter().any(|zone| !zone.is_led_zone())
+        || (entry.screens && scene.zones.iter().any(|zone| !zone.is_led_zone()))
 }
 
 impl SceneManager {
@@ -54,11 +54,12 @@ impl SceneManager {
         transition_override: Option<TransitionSpec>,
     ) -> Result<OwnerChange> {
         let coverage = covered_zones(self.stored(id)?);
-        self.claim(id, coverage, transition_override)
+        self.claim(id, coverage, true, transition_override)
     }
 
     /// Activate a scene for some of the zones it holds a look for. It leaves
-    /// every other zone to the scene that has it.
+    /// every other zone to the scene that has it, and the screens no zone
+    /// places too, unless the primary zone is among those it claims.
     ///
     /// # Errors
     ///
@@ -75,13 +76,20 @@ impl SceneManager {
         if let Some(zone_id) = zones.iter().find(|id| !held.contains(id)) {
             bail!("scene '{}' has no look for zone {zone_id}", scene.name);
         }
-        self.claim(id, zones.iter().copied().collect(), transition_override)
+        let coverage = zones.iter().copied().collect::<BTreeSet<_>>();
+        let screens = coverage == held
+            || self
+                .zones
+                .iter()
+                .any(|zone| zone.role == ZoneRole::Primary && coverage.contains(&zone.id));
+        self.claim(id, coverage, screens, transition_override)
     }
 
     fn claim(
         &mut self,
         id: &SceneId,
         coverage: BTreeSet<ZoneId>,
+        screens: bool,
         transition_override: Option<TransitionSpec>,
     ) -> Result<OwnerChange> {
         let scene = self.stored(id)?;
@@ -90,6 +98,7 @@ impl SceneManager {
             scene_id: *id,
             priority: scene.priority,
             coverage,
+            screens,
         };
         ensure!(
             speaks(&entry, scene),
@@ -157,6 +166,7 @@ impl SceneManager {
             scene_id: scene.id,
             priority: scene.priority,
             coverage: BTreeSet::new(),
+            screens: true,
         });
         self.transition_plan = None;
         self.restack(|stack| {
@@ -226,14 +236,15 @@ impl SceneManager {
         self.priority_stack
             .entries()
             .iter()
-            .map(|entry| entry.scene_id)
-            .find(|id| {
-                speaker == Some(*id)
-                    || self
-                        .scenes
-                        .get(id)
-                        .is_some_and(|scene| scene.display_zone_for(device_id).is_some())
+            .find(|entry| {
+                speaker == Some(entry.scene_id)
+                    || entry.screens
+                        && self
+                            .scenes
+                            .get(&entry.scene_id)
+                            .is_some_and(|scene| scene.display_zone_for(device_id).is_some())
             })
+            .map(|entry| entry.scene_id)
     }
 
     fn led_owner(&self, zone_id: ZoneId) -> Option<SceneId> {

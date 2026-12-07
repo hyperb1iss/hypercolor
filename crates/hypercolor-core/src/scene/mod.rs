@@ -258,6 +258,7 @@ impl SceneManager {
             scene_id: default.id,
             priority: default.priority,
             coverage: BTreeSet::new(),
+            screens: true,
         });
         manager.scenes.insert(default.id, default);
         manager.refresh();

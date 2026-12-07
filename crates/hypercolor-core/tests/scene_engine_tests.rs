@@ -740,6 +740,7 @@ fn entry(scene_id: SceneId, priority: ScenePriority) -> StackEntry {
         scene_id,
         priority,
         coverage: BTreeSet::new(),
+        screens: true,
     }
 }
 
