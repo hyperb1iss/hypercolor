@@ -929,8 +929,9 @@ zone already has is `409 conflict`, as on create, and lands none of the patch.
 # DELETE /api/v1/scene/zones/{zone}
 
 Deletes the zone from the rig and its look from every scene. Its devices end up
-in no zone, and no other device moves. The primary zone and display zones cannot
-be deleted through this route.
+in no zone, and no other device moves. A screen it held keeps the face each scene
+has for it, whether or not the screen is connected. The primary zone and display
+zones cannot be deleted through this route.
 
 # POST /api/v1/scene/zones/{zone}/members
 
@@ -1002,8 +1003,9 @@ zone for good is not supported yet.
 Once the rig has a second LED zone, every zone keeps its members itself, and
 edits leave the layout alone. Deleting the last other zone turns that around:
 the deletion writes the remaining zone's members and placements into the active
-layout, so nothing on screen moves. The two per-zone member routes above write
-through the same way.
+layout, so nothing on screen moves. An output whose stored copy was edited and
+never applied keeps that edit in the stored layout. The two per-zone member
+routes above write through the same way.
 
 Scoped layers follow their outputs, in the live scene and in every saved one.
 When an edit moves every live output of a layer's `scope` to one other zone, the
