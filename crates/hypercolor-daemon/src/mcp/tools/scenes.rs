@@ -213,6 +213,7 @@ pub(super) async fn handle_activate_scene_with_state(
         &state.domains.scene_library,
         ActivateScene {
             scene_id: scene.id,
+            zones: None,
             transition_ms: Some(transition_ms),
         },
     )
@@ -446,6 +447,7 @@ pub(super) async fn handle_create_scene_with_state(
                 .map(ToOwned::to_owned),
             enabled: Some(enabled),
             mutation_mode: Some(mutation_mode),
+            zones: None,
             metadata: std::collections::HashMap::default(),
         },
     )

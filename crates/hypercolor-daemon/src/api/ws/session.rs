@@ -2414,6 +2414,7 @@ mod zone_layout_preview_race_tests {
             activate_scene(
                 &activation_state.domains.scene_library,
                 ActivateScene {
+                    zones: None,
                     scene_id: next_scene_id,
                     transition_ms: None,
                 },

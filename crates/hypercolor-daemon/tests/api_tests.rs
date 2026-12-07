@@ -8106,9 +8106,11 @@ async fn stored_scene_replace_is_whole_document_versioned_and_identity_safe() {
         document.metadata.get("origin").map(String::as_str),
         Some("whole-document-test")
     );
-    assert_ne!(document.zones[0].id, old_zone_id);
+    assert_eq!(
+        document.zones[0].id, old_zone_id,
+        "a zone without an id is the rig's zone of that name"
+    );
     assert_eq!(document.zones[0].layers.len(), 1);
-    let minted_zone_id = document.zones[0].id;
 
     let stale = app
         .clone()
@@ -8164,7 +8166,6 @@ async fn stored_scene_replace_is_whole_document_versioned_and_identity_safe() {
     assert_eq!(foreign_zone.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
     let mut foreign_layer = ReplaceSceneRequest::from(&document);
-    foreign_layer.zones[0].id = Some(minted_zone_id);
     foreign_layer.zones[0].layers[0].id = Some(SceneLayerId::new());
     let foreign_layer = app
         .oneshot(

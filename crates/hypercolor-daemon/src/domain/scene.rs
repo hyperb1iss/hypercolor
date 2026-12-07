@@ -29,7 +29,7 @@ use hypercolor_core::bus::{HypercolorBus, TimestampedEvent};
 use hypercolor_core::scene::screens::{self, ScreenSurfaces, ScreenView};
 use hypercolor_core::scene::{
     LayerMutationError, OutputPlacement, SceneManager, ScenePlanSnapshot, StackEntry,
-    ZoneMetaPatch, ZoneMutationError, check_introduced_scope, default_primary_zone,
+    ZoneMetaPatch, ZoneMutationError, check_introduced_scope,
 };
 use hypercolor_core::spatial::SpatialEngine;
 use hypercolor_types::api::scene::{LayerMove, SceneFence, SideEffectOutcome};
@@ -51,9 +51,10 @@ use hypercolor_types::layer::{BlendMode, LayerScope, LayerSource, SceneLayer, Sc
 use hypercolor_types::library::PresetId;
 use hypercolor_types::scene::{
     ColorInterpolation, EasingFunction, Scene, SceneId, SceneKind, SceneMutationMode,
-    ScenePriority, TransitionSpec, UnassignedBehavior, Zone, ZoneId, ZoneRecord, ZoneRole,
+    ScenePriority, TransitionSpec, UnassignedBehavior, Zone, ZoneId, ZoneLook, ZoneRecord,
+    ZoneRole,
 };
-use hypercolor_types::spatial::{EdgeBehavior, Output, SamplingMode, SpatialLayout};
+use hypercolor_types::spatial::{Output, SpatialLayout};
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
 
 use crate::domain::commit::SceneCommitSequencer;
@@ -2786,11 +2787,14 @@ fn media_admission_layer_detail(
 
 // ── activate_scene ───────────────────────────────────────────────────────
 
-/// Make a scene the exclusive current one.
+/// Put a scene on, over the scenes that are on already.
 #[derive(Debug, Clone)]
 pub struct ActivateScene {
     /// Which scene to activate. Adapters resolve names to ids.
     pub scene_id: SceneId,
+    /// The zones to activate it for, out of those it covers. `None` claims
+    /// them all.
+    pub zones: Option<Vec<ZoneId>>,
     /// Overrides the scene's authored transition duration when present.
     pub transition_ms: Option<u64>,
 }
@@ -2814,16 +2818,20 @@ pub struct SceneActivated {
     pub commit: SceneCommit,
 }
 
-/// Activate a scene: validate its media admission, switch the exclusive
-/// current scene, apply soft admission, reconcile connectivity, then
-/// persist the converged runtime projection.
+/// Activate a scene: validate its media admission, put it on the stack,
+/// apply soft admission, reconcile connectivity, then persist the converged
+/// runtime projection.
+///
+/// Its named layout and activation brightness are about the whole rig, so
+/// they apply only when the scene owns the primary zone afterwards.
 ///
 /// # Errors
 ///
 /// [`DomainError::NotFound`] for an unknown scene,
 /// [`DomainError::Validation`] when the scene exceeds its hard media
-/// producer caps, and [`DomainError::Conflict`] when a
-/// concurrent scene mutation lands first.
+/// producer caps or does not cover a zone it is asked to take, and
+/// [`DomainError::Conflict`] when it covers no zone at all or a concurrent
+/// scene mutation lands first.
 pub async fn activate_scene(
     ctx: &SceneLibraryContext,
     command: ActivateScene,
@@ -2847,8 +2855,8 @@ pub async fn activate_scene(
         .get(&command.scene_id)
         .ok_or_else(|| DomainError::not_found(ResourceKind::Scene, command.scene_id))?;
     let scene_name = scene.name.clone();
-    let layout_id = scene.layout_id.clone();
-    let activation_brightness = scene.activation_brightness;
+    let mut layout_id = scene.layout_id.clone();
+    let mut activation_brightness = scene.activation_brightness;
     let transition = command.transition_ms.map(|duration_ms| {
         let mut transition = scene.transition.clone();
         transition.duration_ms = duration_ms;
@@ -2860,21 +2868,25 @@ pub async fn activate_scene(
     }
     mutation.set_screen_surfaces(screens);
 
-    mutation.activate(
-        command.scene_id,
-        transition,
-        SceneChangeReason::UserActivate,
-    )?;
+    let reason = SceneChangeReason::UserActivate;
+    match &command.zones {
+        Some(zones) => mutation.activate_zones(command.scene_id, zones, transition, reason)?,
+        None => mutation.activate(command.scene_id, transition, reason)?,
+    }
+    if !mutation.speaks_for_the_rig(command.scene_id) {
+        layout_id = None;
+        activation_brightness = None;
+    }
     // A scene that names its own layout has it published right after this
-    // commit. Its primary zone is aligned with that layout here, so where
+    // commit. The primary zone is aligned with that layout here, so where
     // each screen's stack lives is decided once, against the outputs the
-    // scene will have, and not once for the current layout and again for
+    // zone will have, and not once for the current layout and again for
     // its own.
-    let own_layout = match &layout_id {
-        Some(layout_id) => ctx.layout.get(layout_id).await,
-        None => None,
-    };
-    mutation.realign_primary_layout(&own_layout.unwrap_or_else(|| ctx.layout.current()));
+    if let Some(layout_id) = &layout_id
+        && let Some(layout) = ctx.layout.get(layout_id).await
+    {
+        mutation.realign_primary_layout(&layout);
+    }
 
     let commit = ctx.scene.commit(mutation).await?;
 
@@ -2981,6 +2993,9 @@ pub struct CreateScene {
     pub enabled: Option<bool>,
     /// Whether runtime effect and face actions may rewrite the scene.
     pub mutation_mode: Option<SceneMutationMode>,
+    /// The zones the scene covers, each with an empty look. `None` covers
+    /// every zone of the rig.
+    pub zones: Option<Vec<ZoneId>>,
     /// Free-form provenance the adapter wants recorded on the scene.
     pub metadata: HashMap<String, String>,
 }
@@ -2992,6 +3007,8 @@ pub struct SnapshotScene {
     pub name: String,
     /// Optional long-form description for the saved scene.
     pub description: Option<String>,
+    /// The zones to capture. `None` captures the whole rig.
+    pub zones: Option<Vec<ZoneId>>,
 }
 
 /// Replace one stored scene with the complete client-authored document.
@@ -3028,7 +3045,7 @@ pub struct SceneDeleted {
     pub commit: SceneCommit,
 }
 
-/// The outcome of returning to the synthesized default scene.
+/// The outcome of deactivating a scene, or of taking zones from scenes.
 #[derive(Debug)]
 pub struct SceneDeactivated {
     /// The scene that was current, when one was.
@@ -3039,27 +3056,67 @@ pub struct SceneDeactivated {
     pub commit: SceneCommit,
 }
 
-/// Create a scene, seeded with a primary zone holding the current
-/// device output roster.
+/// Whether a request that names `zones`, or every zone by naming none, means
+/// this one.
+fn names_zone(zones: Option<&[ZoneId]>, zone_id: ZoneId) -> bool {
+    zones.is_none_or(|zones| zones.contains(&zone_id))
+}
+
+/// Refuse a request's zones unless each one is an LED zone of the rig and
+/// there is at least one.
+pub(crate) fn ensure_rig_zones(
+    manager: &SceneManager,
+    zones: Option<&[ZoneId]>,
+) -> Result<(), DomainError> {
+    let Some(zones) = zones else {
+        return Ok(());
+    };
+    if zones.is_empty() {
+        return Err(DomainError::validation_field(
+            "zones",
+            "name at least one zone, or leave zones out to mean every zone",
+        ));
+    }
+    match zones
+        .iter()
+        .find(|id| !manager.zone_records().iter().any(|zone| zone.id == **id))
+    {
+        Some(zone_id) => Err(DomainError::validation_field(
+            "zones",
+            format!("{zone_id} is not a lighting zone of this rig"),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Create a scene with an empty look for each zone it covers.
 ///
-/// Every scene is born with that zone so Studio always has a zone to
-/// open (Spec 65 §5.2); the user renames it freely.
+/// A scene with no look could not be built up: an edit under it would land
+/// in the scene beneath.
 ///
 /// # Errors
 ///
-/// [`DomainError::Conflict`] when the scene cannot be added, and
-/// [`DomainError::Conflict`] when a concurrent scene mutation
-/// lands first.
+/// [`DomainError::Validation`] for a zone the rig does not have, and
+/// [`DomainError::Conflict`] when the scene cannot be added or a concurrent
+/// scene mutation lands first.
 pub async fn create_scene(
     ctx: &SceneLibraryContext,
     command: CreateScene,
 ) -> Result<SceneWritten, DomainError> {
-    let default_layout = ctx.layout.current();
+    let mut mutation = ctx.scene.begin_mutation().await;
+    ensure_rig_zones(mutation.scenes(), command.zones.as_deref())?;
+    let zones = mutation
+        .scenes()
+        .zone_records()
+        .iter()
+        .filter(|record| names_zone(command.zones.as_deref(), record.id))
+        .map(|record| record.with_look(ZoneLook::default()))
+        .collect();
     let scene = Scene {
         id: SceneId::new(),
         name: command.name,
         description: command.description,
-        zones: vec![default_primary_zone(default_layout)],
+        zones,
         zones_revision: 0,
         transition: TransitionSpec {
             duration_ms: 1000,
@@ -3076,24 +3133,28 @@ pub async fn create_scene(
         mutation_mode: command.mutation_mode.unwrap_or(SceneMutationMode::Live),
     };
 
-    let mut mutation = ctx.scene.begin_mutation().await;
     mutation.create_scene(scene.clone())?;
     let commit = ctx.scene.commit(mutation).await?;
 
     Ok(SceneWritten { scene, commit })
 }
 
-/// Save the active runtime tree as a snapshot-locked named scene.
+/// Save what the rig shows, or what some of its zones show, as a
+/// snapshot-locked named scene.
 ///
 /// The layout guard and scene mutation lock produce one coherent view
-/// of the current scene and active spatial layout. Zone and layer ids
-/// remain stable so clients may keep addressing the captured resources.
+/// of the live scene and active spatial layout. Layer ids remain stable so
+/// clients may keep addressing the captured resources.
+///
+/// The screens no zone places, the named layout, and what unassigned outputs
+/// do go with the primary zone, so a snapshot without it captures none of
+/// them.
 ///
 /// # Errors
 ///
-/// [`DomainError::Conflict`] when no scene is active or the snapshot
-/// cannot be added, and [`DomainError::Conflict`] when a concurrent
-/// scene mutation lands first.
+/// [`DomainError::Validation`] for a zone the rig does not have, and
+/// [`DomainError::Conflict`] when no scene is active, the snapshot cannot be
+/// added, or a concurrent scene mutation lands first.
 pub async fn snapshot_scene(
     ctx: &SceneLibraryContext,
     command: SnapshotScene,
@@ -3105,14 +3166,39 @@ pub async fn snapshot_scene(
         .active_scene()
         .cloned()
         .ok_or_else(|| DomainError::conflict("no active scene to snapshot"))?;
-    let layout_id = ctx.layout.active_layout_id()?;
+    let zones = command.zones.as_deref();
+    ensure_rig_zones(mutation.scenes(), zones)?;
+    let whole_rig = mutation
+        .primary_zone_id()
+        .is_none_or(|primary| names_zone(zones, primary));
+    let layout_id = if whole_rig {
+        Some(ctx.layout.active_layout_id()?)
+    } else {
+        None
+    };
     let scene = Scene {
         id: SceneId::new(),
         name: command.name,
         description: command.description,
+        zones: active
+            .zones
+            .into_iter()
+            .filter(|zone| {
+                if zone.is_led_zone() {
+                    names_zone(zones, zone.id)
+                } else {
+                    whole_rig
+                }
+            })
+            .collect(),
+        unassigned_behavior: if whole_rig {
+            active.unassigned_behavior
+        } else {
+            UnassignedBehavior::default()
+        },
         kind: SceneKind::Named,
         mutation_mode: SceneMutationMode::Snapshot,
-        layout_id: Some(layout_id),
+        layout_id,
         activation_brightness: None,
         ..active
     };
@@ -3125,16 +3211,22 @@ pub async fn snapshot_scene(
 
 /// Replace every client-authored field of one stored scene.
 ///
-/// Supplied zone and layer identities must already belong to the scene.
-/// Omitting either identity mints a fresh one. The one scene commit
-/// generation fences the entire replacement, whether it arrives as
-/// `If-Match` or as the `revision` the document was read at.
+/// The document says what the scene shows in each zone it names. What a zone
+/// is belongs to the rig, so a zone's name, color, role, members, and layout
+/// are read-only here and whatever the document says about them is ignored.
+/// A zone is named by id, or by name when it has no id. One the document
+/// leaves out is one the scene stops covering.
+///
+/// Supplied layer identities must already belong to the scene, and omitting
+/// one mints a fresh one. The one scene commit generation fences the entire
+/// replacement, whether it arrives as `If-Match` or as the `revision` the
+/// document was read at.
 ///
 /// # Errors
 ///
 /// [`DomainError::NotFound`] for an unknown scene,
-/// [`DomainError::Validation`] for invalid or foreign identities or a
-/// changed server-owned field,
+/// [`DomainError::Validation`] for a zone the rig does not have, invalid or
+/// foreign layer identities, or a changed server-owned field,
 /// [`DomainError::PreconditionFailed`] for a stale revision, and
 /// [`DomainError::Conflict`] when a concurrent mutation lands first.
 pub async fn replace_scene(
@@ -3231,8 +3323,13 @@ pub async fn replace_scene(
         ));
     }
 
-    validate_replacement_identities(&existing, &command.document)?;
-    let zones = replacement_zones(&existing, &default_layout, command.document.zones)?;
+    validate_replacement_layers(&existing, &command.document)?;
+    let zones = replacement_zones(
+        mutation.scenes().zone_records(),
+        &existing,
+        &default_layout,
+        command.document.zones,
+    )?;
     let updated = Scene {
         id: existing.id,
         name: command.document.name,
@@ -3276,99 +3373,128 @@ pub async fn replace_scene(
     })
 }
 
-fn validate_replacement_identities(
+fn validate_replacement_layers(
     existing: &Scene,
     document: &ReplaceSceneRequest,
 ) -> Result<(), DomainError> {
-    let zone_ids = existing
-        .zones
-        .iter()
-        .map(|zone| zone.id)
-        .collect::<HashSet<_>>();
     let layer_ids = existing
         .zones
         .iter()
         .flat_map(|zone| zone.layers.iter())
         .map(|layer| layer.id)
         .collect::<HashSet<_>>();
-    let mut requested_zones = HashSet::new();
-    let mut requested_layers = HashSet::new();
-
-    for zone in &document.zones {
-        if let Some(zone_id) = zone.id {
-            if !zone_ids.contains(&zone_id) {
-                return Err(DomainError::validation_details(
-                    "supplied zone id does not belong to this scene",
-                    DomainErrorDetails::Zone { zone_id },
-                ));
-            }
-            if !requested_zones.insert(zone_id) {
-                return Err(DomainError::validation_details(
-                    "zone ids must be unique",
-                    DomainErrorDetails::Zone { zone_id },
-                ));
-            }
+    let mut requested = HashSet::new();
+    for layer_id in document
+        .zones
+        .iter()
+        .flat_map(|zone| zone.layers.iter())
+        .filter_map(|layer| layer.id)
+    {
+        if !layer_ids.contains(&layer_id) {
+            return Err(DomainError::validation_details(
+                "supplied layer id does not belong to this scene",
+                DomainErrorDetails::Layer { layer_id },
+            ));
         }
-        for layer in &zone.layers {
-            if let Some(layer_id) = layer.id {
-                if !layer_ids.contains(&layer_id) {
-                    return Err(DomainError::validation_details(
-                        "supplied layer id does not belong to this scene",
-                        DomainErrorDetails::Layer { layer_id },
-                    ));
-                }
-                if !requested_layers.insert(layer_id) {
-                    return Err(DomainError::validation_details(
-                        "layer ids must be unique",
-                        DomainErrorDetails::Layer { layer_id },
-                    ));
-                }
-            }
+        if !requested.insert(layer_id) {
+            return Err(DomainError::validation_details(
+                "layer ids must be unique",
+                DomainErrorDetails::Layer { layer_id },
+            ));
         }
     }
     Ok(())
 }
 
+/// The zone of the rig a document's zone means, or the display zone of the
+/// screen it targets, as a zone with nothing in it yet.
+fn replacement_target(
+    rig: &[ZoneRecord],
+    existing: &Scene,
+    default_layout: &SpatialLayout,
+    request: &ReplaceZoneRequest,
+) -> Result<Zone, DomainError> {
+    let name_key = |name: &str| name.trim().to_lowercase();
+    let record = rig.iter().find(|record| match request.id {
+        Some(id) => record.id == id,
+        None => {
+            request.display_target.is_none() && name_key(&record.name) == name_key(&request.name)
+        }
+    });
+    if let Some(record) = record {
+        return Ok(record.with_look(ZoneLook::default()));
+    }
+    let Some(target) = &request.display_target else {
+        let message = format!(
+            "zone '{}' is not a zone of this rig; create it with POST /api/v1/scene/zones, \
+             then name it here",
+            request.name
+        );
+        return Err(match request.id {
+            Some(zone_id) => {
+                DomainError::validation_details(message, DomainErrorDetails::Zone { zone_id })
+            }
+            None => DomainError::validation_field("zones", message),
+        });
+    };
+    let layout = existing.display_zone_for(target.device_id).map_or_else(
+        || SpatialLayout {
+            zones: Vec::new(),
+            ..default_layout.clone()
+        },
+        |stored| stored.layout.clone(),
+    );
+    Ok(Zone {
+        id: screens::screen_zone_id(target.device_id),
+        name: request.name.clone(),
+        description: request.description.clone(),
+        layers: Vec::new(),
+        layout,
+        brightness: 1.0,
+        enabled: true,
+        color: request.color.clone(),
+        display_target: Some(target.clone()),
+        role: ZoneRole::Display,
+        controls_version: 0,
+        layers_version: 0,
+    })
+}
+
 fn replacement_zones(
+    rig: &[ZoneRecord],
     existing: &Scene,
     default_layout: &SpatialLayout,
     zones: Vec<ReplaceZoneRequest>,
 ) -> Result<Vec<Zone>, DomainError> {
+    let mut named = HashSet::new();
     zones
         .into_iter()
-        .map(|zone| {
-            let zone_id = zone.id.unwrap_or_default();
-            let stored = existing
-                .zones
-                .iter()
-                .find(|candidate| candidate.id == zone_id);
-            let layout = replacement_zone_layout(stored, default_layout, &zone)?;
-            let (layers, stored_scopes): (Vec<_>, Vec<_>) = zone
+        .map(|request| {
+            let mut zone = replacement_target(rig, existing, default_layout, &request)?;
+            if !named.insert(zone.id) {
+                return Err(DomainError::validation_details(
+                    "the document names one zone twice",
+                    DomainErrorDetails::Zone { zone_id: zone.id },
+                ));
+            }
+            let (layers, stored_scopes): (Vec<_>, Vec<_>) = request
                 .layers
                 .into_iter()
                 .map(|layer| replacement_layer(existing, layer))
                 .unzip();
-            let replacement = Zone {
-                id: zone_id,
-                name: zone.name,
-                description: zone.description,
-                layers,
-                layout,
-                brightness: zone.brightness,
-                enabled: zone.enabled,
-                color: zone.color,
-                display_target: zone.display_target,
-                role: zone.role,
-                controls_version: stored
-                    .map_or(0, |stored| stored.controls_version.saturating_add(1)),
-                layers_version: stored.map_or(0, |stored| stored.layers_version.saturating_add(1)),
-            };
-            for (layer, stored_scope) in replacement.layers.iter().zip(&stored_scopes) {
-                check_introduced_scope(&replacement, layer, stored_scope.as_ref()).map_err(
-                    |error| crate::domain::scene_tree::layer_error(error, zone_id, Some(layer.id)),
-                )?;
+            zone.layers = layers;
+            zone.brightness = request.brightness;
+            zone.enabled = request.enabled;
+            if let Some(stored) = existing.zones.iter().find(|stored| stored.id == zone.id) {
+                zone.controls_version = stored.controls_version.saturating_add(1);
+                zone.layers_version = stored.layers_version.saturating_add(1);
             }
-            Ok(replacement)
+            for (layer, stored_scope) in zone.layers.iter().zip(&stored_scopes) {
+                check_introduced_scope(&zone, layer, stored_scope.as_ref()).map_err(|error| {
+                    crate::domain::scene_tree::layer_error(error, zone.id, Some(layer.id))
+                })?;
+            }
+            Ok(zone)
         })
         .collect()
 }
@@ -3414,104 +3540,6 @@ fn replacement_layer(
     (layer, stored_scope)
 }
 
-fn replacement_zone_layout(
-    stored_zone: Option<&Zone>,
-    default_layout: &SpatialLayout,
-    request: &ReplaceZoneRequest,
-) -> Result<SpatialLayout, DomainError> {
-    let mut layout = stored_zone
-        .map(|zone| zone.layout.clone())
-        .unwrap_or_else(|| default_layout.clone());
-    let placements = request
-        .layout
-        .as_ref()
-        .map_or(&[][..], |layout| layout.placements.as_slice());
-    let members = request
-        .members
-        .iter()
-        .map(|member| (member.id.0.as_str(), member))
-        .collect::<HashMap<_, _>>();
-    if members.len() != request.members.len() || placements.len() != request.members.len() {
-        return Err(DomainError::validation(
-            "layout placements must name exactly the zone members, each once",
-        ));
-    }
-
-    let stored_outputs = stored_zone
-        .map(|zone| zone.layout.zones.as_slice())
-        .unwrap_or_default();
-    let mut outputs = Vec::with_capacity(placements.len());
-    let mut placed = HashSet::new();
-    for placement in placements {
-        let member_id = placement.member.0.as_str();
-        let Some(member) = members.get(member_id) else {
-            return Err(DomainError::validation_details(
-                "layout placement names an unknown zone member",
-                DomainErrorDetails::Member {
-                    member: member_id.to_owned(),
-                },
-            ));
-        };
-        if !placed.insert(member_id) {
-            return Err(DomainError::validation_details(
-                "layout placements must name each zone member once",
-                DomainErrorDetails::Member {
-                    member: member_id.to_owned(),
-                },
-            ));
-        }
-        let mut output = stored_outputs
-            .iter()
-            .find(|output| output.id == member_id)
-            .cloned()
-            .unwrap_or_else(|| Output {
-                id: member.id.0.clone(),
-                name: member.name.clone(),
-                device_id: member.device_id.clone(),
-                zone_name: member.segment.clone(),
-                position: placement.position,
-                size: placement.size,
-                rotation: placement.rotation,
-                scale: placement.scale,
-                display_order: 0,
-                orientation: placement.orientation,
-                topology: placement.topology.clone(),
-                led_positions: Vec::new(),
-                led_mapping: None,
-                sampling_mode: None,
-                edge_behavior: None,
-                shape: None,
-                shape_preset: None,
-                attachment: None,
-                brightness: None,
-            });
-        output.id.clone_from(&member.id.0);
-        output.name.clone_from(&member.name);
-        output.device_id.clone_from(&member.device_id);
-        output.zone_name.clone_from(&member.segment);
-        output.position = placement.position;
-        output.size = placement.size;
-        output.rotation = placement.rotation;
-        output.scale = placement.scale;
-        output.orientation = placement.orientation;
-        output.topology.clone_from(&placement.topology);
-        output.led_positions = hypercolor_core::spatial::generate_positions(&output.topology);
-        outputs.push(output);
-    }
-    if placed.len() != members.len() {
-        return Err(DomainError::validation(
-            "layout placements must name exactly the zone members, each once",
-        ));
-    }
-
-    layout.zones = outputs;
-    if stored_zone.is_none() {
-        layout.default_sampling_mode = SamplingMode::Bilinear;
-        layout.default_edge_behavior = EdgeBehavior::Clamp;
-    }
-    Ok(layout)
-}
-
 /// Remove a scene from the library, deactivating it first when it is
 /// the current one.
 ///
@@ -3530,26 +3558,17 @@ pub async fn delete_scene(
     }
 
     let _activation_guard = ctx.layout.acquire_scene_activation_guard().await;
-    let is_active = ctx.scene.snapshot().await.active_scene_id().copied() == Some(scene_id);
-    let layout_guard = if is_active {
-        Some(ctx.layout.acquire_update_guard().await)
-    } else {
-        None
-    };
 
     let mut mutation = ctx.scene.begin_mutation().await;
     let previous_scene_id = mutation.scenes().active_scene_id().copied();
+    let was_active = mutation.scenes().priority_stack().get(&scene_id).is_some();
     let scene = mutation.delete_scene(&scene_id)?;
-    if is_active {
-        mutation.realign_primary_layout(&ctx.layout.current());
-    }
     let current_scene = mutation.scenes().active_scene().cloned();
 
     mutation.retire_scene_previews(scene_id);
     let commit = ctx.scene.commit(mutation).await?;
-    drop(layout_guard);
     ctx.scene.save_runtime_session().await;
-    if is_active {
+    if was_active {
         ctx.layout
             .sync_runtime_connectivity(ctx.scene.layout_runtime())
             .await;
@@ -3563,15 +3582,21 @@ pub async fn delete_scene(
     })
 }
 
-/// Return to the synthesized default scene.
+/// Deactivate the active scene, or take some zones from the scenes that own
+/// them.
+///
+/// Each zone goes to the next scene that covers it, down to the Default
+/// scene. With no scene active over the Default, nothing changes hands.
 ///
 /// # Errors
 ///
-/// [`DomainError::Conflict`] when a concurrent scene mutation
-/// lands first.
-pub async fn deactivate_scene(ctx: &SceneLibraryContext) -> Result<SceneDeactivated, DomainError> {
+/// [`DomainError::Validation`] for a zone the rig does not have, and
+/// [`DomainError::Conflict`] when a concurrent scene mutation lands first.
+pub async fn deactivate_scene(
+    ctx: &SceneLibraryContext,
+    zones: Option<&[ZoneId]>,
+) -> Result<SceneDeactivated, DomainError> {
     let _activation_guard = ctx.layout.acquire_scene_activation_guard().await;
-    let layout_guard = ctx.layout.acquire_update_guard().await;
 
     let mut mutation = ctx.scene.begin_mutation().await;
     // Read after the mutation begins. Its commit lands only if nothing
@@ -3583,12 +3608,14 @@ pub async fn deactivate_scene(ctx: &SceneLibraryContext) -> Result<SceneDeactiva
         .await;
     let previous_scene = mutation.scenes().active_scene().cloned();
     mutation.set_screen_surfaces(screens);
-    mutation.deactivate_current(SceneChangeReason::UserDeactivate);
-    mutation.realign_primary_layout(&ctx.layout.current());
+    ensure_rig_zones(mutation.scenes(), zones)?;
+    match zones {
+        Some(zones) => mutation.release_zones(zones, SceneChangeReason::UserDeactivate),
+        None => mutation.deactivate_current(SceneChangeReason::UserDeactivate),
+    }
     let current_scene = mutation.scenes().active_scene().cloned();
 
     let commit = ctx.scene.commit(mutation).await?;
-    drop(layout_guard);
     ctx.scene.save_runtime_session().await;
 
     // Which scene is active decides which devices are worth connecting.
@@ -3979,6 +4006,7 @@ mod screen_table_ordering_tests {
                 activate_scene(
                     &state.domains.scene_library,
                     ActivateScene {
+                        zones: None,
                         scene_id,
                         transition_ms: None,
                     },

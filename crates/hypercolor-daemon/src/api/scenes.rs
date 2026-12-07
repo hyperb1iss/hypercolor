@@ -86,6 +86,7 @@ pub async fn create_scene(
             description: body.description,
             enabled: body.enabled,
             mutation_mode: body.mutation_mode,
+            zones: None,
             metadata: HashMap::new(),
         },
     )
@@ -108,6 +109,7 @@ pub async fn snapshot_scene(
         crate::domain::scene::SnapshotScene {
             name: body.name,
             description: body.description,
+            zones: None,
         },
     )
     .await
@@ -228,6 +230,7 @@ pub async fn activate_scene(
         &state.domains.scene_library,
         crate::domain::scene::ActivateScene {
             scene_id,
+            zones: None,
             transition_ms: request.transition_ms,
         },
     )
