@@ -198,6 +198,17 @@ impl ScreenFades {
         self.last_flat = Some(color);
     }
 
+    /// Forget the screens that have left `transition`: one whose zone was cut
+    /// out of it, or that was moved to a zone it leaves out. They show their
+    /// zone's frames from now on. `placed` are the screens of this frame.
+    pub(super) fn keep_moving(&mut self, transition: &ScreenTransition, placed: &[PlacedScreen]) {
+        self.bases
+            .retain(|device_id, _| transition.moves_screen(*device_id, placed));
+        #[cfg(feature = "wgpu")]
+        self.shown
+            .retain(|device_id, _| self.bases.contains_key(device_id));
+    }
+
     fn base(&self, device_id: DeviceId, width: u32, height: u32) -> Option<&ScreenFadeBase> {
         self.bases
             .get(&device_id)

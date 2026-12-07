@@ -791,7 +791,12 @@ impl ComposeContext<'_> {
         let faced = faced_screens(&scene_runtime.resolved_zones, active_display_zone_ids);
         let screens =
             place_driven_screens(&self.state.event_bus, &scene_runtime.resolved_zones, &faced);
-        let fade = ScreenTransition::of(scene_runtime).map(|transition| transition.weight);
+        let transition = ScreenTransition::of(scene_runtime);
+        if let Some(transition) = &transition {
+            let fades = &mut self.compose.render_zone_runtime.screen_fades;
+            fades.keep_moving(transition, &screens);
+        }
+        let fade = transition.map(|transition| transition.weight);
         let context = DisplayLaneContext {
             elapsed_ms: self.scene_snapshot.elapsed_ms,
             dependency_key,

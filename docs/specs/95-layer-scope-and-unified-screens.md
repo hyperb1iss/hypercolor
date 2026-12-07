@@ -1158,7 +1158,10 @@ transition's eased progress.
 - **Scope.** A screen goes with the zone that places it. When a transition
   moves part of the rig (Spec 86 §4.1), a screen whose zone it leaves out gets
   no base and shows its zone's frames as if no transition ran. A screen the
-  incoming scene does not place goes with the rig.
+  incoming scene does not place goes with the rig. A screen that leaves the
+  scope partway drops its base and shows its zone's frames, whether its zone
+  was cut out of the fade or the screen moved to one the transition leaves
+  out. One that moves into a zone that fades has no base and does the same.
 - **Interruption.** A transition that interrupts another starts each screen
   from the mix that was on its panel: the new base is the incoming backdrop
   over the old base, at the weight of the picture that screen last published.
