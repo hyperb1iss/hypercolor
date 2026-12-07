@@ -7,15 +7,16 @@
 //! schema 1) hold a copy of the zones in every scene, so [`open`] reads both
 //! and has [`partition`] work out which copy the rig keeps.
 //!
-//! Nothing is written until everything that was read is in a scene manager.
-//! The store is written first. A crash between the two writes leaves the new
-//! store with the old session, which the next start joins to the same
+//! Nothing is written until everything that was read is in a scene manager,
+//! and no file from before is replaced until there is a copy of it beside
+//! it. The store is written first. A crash between the two writes leaves the
+//! new store with the old session, which the next start joins to the same
 //! result.
 //!
 //! [`partition`]: hypercolor_core::scene::partition
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use hypercolor_core::scene::partition::{
@@ -28,11 +29,15 @@ use tracing::{info, warn};
 
 use crate::domain::effect::{EffectIdMigrations, remap_layers};
 use crate::path_migration::MigrationOutcome;
+use crate::persistence::write_atomic;
 use crate::profile_import;
 use crate::runtime_state::{
     self, RuntimeSessionError, RuntimeSessionSnapshot, StoredSession, ZonedSession,
 };
 use crate::scene_store::{self, SceneStore, SceneStoreSnapshot, StoredRig};
+
+/// The suffix of the copy kept of a file from before the rig had zones.
+pub const BACKUP_SUFFIX: &str = "pre-durable-zones";
 
 /// Where a rig is stored, and what its old documents refer to.
 #[derive(Debug, Clone, Copy)]
@@ -59,7 +64,8 @@ pub enum Access {
     /// Write what loading changed.
     Update,
     /// Leave the files to another owner, an interrupted setup restore for
-    /// one. What loading changed is in memory only.
+    /// one. What loading changed is in memory only, and copies of old files
+    /// are still made, because the other owner will replace them.
     ReadOnly,
 }
 
@@ -88,8 +94,9 @@ pub struct OpenRig {
 /// # Errors
 ///
 /// Returns an error, with every file as it was, when the scene store cannot
-/// be loaded whole or when either file is from a newer release. A session
-/// that is damaged is not an error: it costs one restore and never a start.
+/// be loaded whole, when either file is from a newer release, or when an old
+/// file cannot be copied aside. A session that is damaged is not an error:
+/// it costs one restore and never a start.
 pub fn open(source: &RigSource<'_>, access: Access) -> anyhow::Result<OpenRig> {
     // A failed probe counts as present, so a first-run seed can never land
     // on an existing install.
@@ -140,6 +147,12 @@ pub fn open(source: &RigSource<'_>, access: Access) -> anyhow::Result<OpenRig> {
             "Gave the rig its own zones, which every scene now shares"
         );
         log_adoption(&joined.report);
+        if store_is_old && store_exists {
+            back_up(source.scenes, &std::fs::read(source.scenes)?)?;
+        }
+        if let Some(bytes) = session.bytes.filter(|_| !session.current) {
+            back_up(source.session, &bytes)?;
+        }
     }
     if access == Access::Update {
         if adopting || imported.is_some() || scene_ids > 0 || !store_is_current {
@@ -179,6 +192,7 @@ pub fn open(source: &RigSource<'_>, access: Access) -> anyhow::Result<OpenRig> {
 
 /// The session as it was found.
 struct FoundSession {
+    bytes: Option<Vec<u8>>,
     /// The session, unless there is none or it is damaged.
     session: Option<StoredSession>,
     /// Whether the bytes are what this build would write.
@@ -190,6 +204,7 @@ struct FoundSession {
 impl FoundSession {
     fn read(source: &RigSource<'_>) -> anyhow::Result<Self> {
         let mut found = Self {
+            bytes: None,
             session: None,
             current: false,
             absent: false,
@@ -197,7 +212,9 @@ impl FoundSession {
         let decoded = runtime_state::relocate(source.legacy_session, source.session).and_then(
             |(bytes, outcome)| {
                 found.absent = bytes.is_none() && outcome == MigrationOutcome::FreshInstall;
-                bytes
+                found.bytes = bytes;
+                found
+                    .bytes
                     .as_deref()
                     .map(|bytes| runtime_state::decode(source.session, bytes))
                     .transpose()
@@ -449,4 +466,53 @@ pub(crate) fn log_adoption(report: &AdoptionReport) {
     if let Some(scene_id) = report.missing_active_scene {
         warn!(%scene_id, "The active scene is not in the scene store; starting on the Default scene");
     }
+}
+
+/// Copy a file's original bytes to `<file>.pre-durable-zones.bak`.
+///
+/// An existing copy is from an earlier upgrade and may be the only one of an
+/// older state, so it is never replaced: the new one is numbered, unless one
+/// with these bytes is already there.
+fn back_up(path: &Path, original: &[u8]) -> anyhow::Result<PathBuf> {
+    let mut name = path
+        .file_name()
+        .with_context(|| format!("{} has no file name", path.display()))?
+        .to_owned();
+    name.push(format!(".{BACKUP_SUFFIX}"));
+    for attempt in 1_u32.. {
+        let mut name = name.clone();
+        if attempt > 1 {
+            name.push(format!(".{attempt}"));
+        }
+        name.push(".bak");
+        let backup = path.with_file_name(name);
+        match std::fs::read(&backup) {
+            Ok(existing) if existing == original => return Ok(backup),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                write_atomic(&backup, original).with_context(|| {
+                    format!(
+                        "failed to copy {} to {} before changing it; nothing was changed",
+                        path.display(),
+                        backup.display()
+                    )
+                })?;
+                info!(
+                    path = %path.display(),
+                    backup = %backup.display(),
+                    "Kept a copy from before the rig had its own zones"
+                );
+                return Ok(backup);
+            }
+            Err(error) => {
+                return Err(error).with_context(|| {
+                    format!(
+                        "failed to look for an earlier copy at {}; nothing was changed",
+                        backup.display()
+                    )
+                });
+            }
+        }
+    }
+    unreachable!("an unused number always exists")
 }

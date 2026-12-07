@@ -511,6 +511,117 @@ fn renamed_effects_are_followed_in_every_scene_and_screen() {
     }
 }
 
+// ── Copies of the old files ─────────────────────────────────────────────
+
+const SCENES_COPY: &str = "data/scenes.json.pre-durable-zones.bak";
+const SESSION_COPY: &str = "state/runtime-state.json.pre-durable-zones.bak";
+
+impl Home {
+    fn copy(&self, name: &str) -> String {
+        read(&self.root.path().join(name))
+    }
+}
+
+#[test]
+fn old_files_are_copied_byte_for_byte_before_they_are_replaced() {
+    // Spacing no serializer here writes, so a copy that went through one
+    // would differ.
+    let scenes = format!("{SCENES}\n\n");
+    let session = format!("\n{SESSION}");
+    let home = Home::with(&scenes, &session);
+
+    home.open();
+
+    assert_eq!(home.copy(SCENES_COPY), scenes);
+    assert_eq!(home.copy(SESSION_COPY), session);
+}
+
+#[test]
+fn a_copy_from_an_earlier_upgrade_is_never_replaced() {
+    let home = Home::with(SCENES, SESSION);
+    home.write(SCENES_COPY, "the only copy of an older state");
+    home.write(SESSION_COPY, SESSION);
+
+    home.open();
+
+    assert_eq!(home.copy(SCENES_COPY), "the only copy of an older state");
+    assert_eq!(
+        home.copy("data/scenes.json.pre-durable-zones.2.bak"),
+        SCENES
+    );
+    assert_eq!(home.copy(SESSION_COPY), SESSION);
+    assert_eq!(
+        home.names()
+            .iter()
+            .filter(|name| name.starts_with("state/runtime-state.json.pre-"))
+            .count(),
+        1,
+        "the same bytes are not kept twice"
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_copied_is_not_replaced() {
+    for (blocked, what) in [(SCENES_COPY, "scenes"), (SESSION_COPY, "the session")] {
+        let home = Home::with(SCENES, SESSION);
+        std::fs::create_dir(home.root.path().join(blocked)).expect("something in the way");
+
+        let error = home
+            .open_as(Access::Update)
+            .expect_err("starting would leave no copy");
+
+        assert!(
+            format!("{error:#}").contains("nothing was changed"),
+            "{what}: {error:#}"
+        );
+        assert_eq!(read(&home.scenes()), SCENES, "{what}");
+        assert_eq!(read(&home.session()), SESSION, "{what}");
+    }
+}
+
+#[test]
+fn files_of_this_release_are_not_copied() {
+    let home = Home::with(SCENES, SESSION);
+    home.open();
+    let (scenes, session) = (read(&home.scenes()), read(&home.session()));
+    let current = Home::with(&scenes, &session);
+
+    current.open();
+
+    assert_eq!(
+        current.names(),
+        ["data/scenes.json", "state/runtime-state.json"]
+    );
+}
+
+#[test]
+fn files_another_owner_will_replace_are_copied_and_left_alone() {
+    let home = Home::with(SCENES, SESSION);
+
+    let rig = home
+        .open_as(Access::ReadOnly)
+        .expect("the rig opens in memory");
+
+    assert_eq!(rig.manager.zone_records().len(), 2);
+    assert_eq!(read(&home.scenes()), SCENES);
+    assert_eq!(read(&home.session()), SESSION);
+    assert_eq!(home.copy(SCENES_COPY), SCENES);
+    assert_eq!(home.copy(SESSION_COPY), SESSION);
+}
+
+#[test]
+fn a_damaged_session_costs_a_restore_and_is_kept() {
+    let home = Home::with(SCENES, "{ not a session");
+
+    let rig = home.open();
+
+    assert!(rig.session.is_none());
+    assert!(!rig.fresh);
+    assert_eq!(rig.manager.zone_records().len(), 2);
+    assert_eq!(rig.manager.scene_count(), 5, "every scene and the Default");
+    assert_eq!(home.copy(SESSION_COPY), "{ not a session");
+}
+
 // ── Files that are not for this release, or not whole ───────────────────
 
 #[test]
