@@ -1023,6 +1023,9 @@ mod tests {
     };
     use super::{DisplayLaneRoutes, PlacedScreen, ScreenBackdrops};
     #[cfg(feature = "wgpu")]
+    use hypercolor_core::scene::TransitionScope;
+
+    #[cfg(feature = "wgpu")]
     use crate::render_thread::composition_planner::CompositionPlanner;
     #[cfg(feature = "wgpu")]
     use crate::render_thread::pipeline_runtime::{
@@ -1576,6 +1579,81 @@ mod tests {
         harness.transition(None);
         let ended = harness.materialize(50_000, &screens, &green, Vec::new());
         assert_eq!(backdrop(&ended), (false, [0, 255, 0, 255], 2));
+    }
+
+    /// A screen fades with the zone that places it. The desk's screen shows
+    /// the desk's frames while the theater's fades, and a screen the incoming
+    /// scene does not place fades only with the rig.
+    #[cfg(feature = "wgpu")]
+    #[test]
+    fn a_screen_fades_only_when_its_zone_changes_hands() {
+        for gpu in [true, false] {
+            for rig in [false, true] {
+                let mut harness = if gpu {
+                    let Some(harness) = DisplayLaneHarness::with_gpu_display() else {
+                        assert!(
+                            std::env::var_os("HYPERCOLOR_REQUIRE_GPU_TESTS").is_none(),
+                            "GPU screen fade test was required but no GPU compositor started"
+                        );
+                        continue;
+                    };
+                    harness
+                } else {
+                    DisplayLaneHarness::new()
+                };
+                let [theater, desk, gone] = [ZoneId::new(), ZoneId::new(), ZoneId::new()];
+                let [curtain, stats, spare] = [DeviceId::new(), DeviceId::new(), DeviceId::new()];
+                let mut screens = HashMap::from(
+                    [(curtain, theater), (stats, desk), (spare, gone)]
+                        .map(|(screen, zone)| (screen, placed_screen(screen, zone, 15))),
+                );
+                let frames = |color| [theater, desk, gone].map(|zone| (zone, surface_frame(color)));
+                let shows = |lanes: &MaterializedDisplayLanes, screen| {
+                    let frame = lane_frame(lanes, screen_backdrop_lane_id(screen))?;
+                    Some(first_pixel(&frame.frame))
+                };
+                let red = frames([255, 0, 0]);
+                harness.retain_zone_frames(&red);
+                harness.materialize_until(&screens, &red, Vec::new, |lanes| {
+                    [curtain, stats, spare]
+                        .iter()
+                        .all(|screen| shows(lanes, *screen) == Some([255, 0, 0, 255]))
+                });
+
+                // The spare screen is in no zone of the incoming scene.
+                let unplaced = screens.remove(&spare).expect("the spare screen");
+                let scope = TransitionScope::zones([theater], rig);
+                harness.scoped_transition(Some((1, 0.5)), &scope, &screens);
+                let (width, height) = (unplaced.output.width, unplaced.output.height);
+                let fades = &harness.render_zone_runtime.screen_fades;
+                let has_base = |screen| {
+                    fades.fades_pixels(screen, width, height)
+                        || fades.finalize_fade(screen, width, height, 0.5).is_some()
+                };
+                assert_eq!(
+                    [curtain, stats, spare].map(has_base),
+                    [true, false, rig],
+                    "gpu {gpu}, rig {rig}: the screens that fade"
+                );
+                let blue = frames([0, 0, 255]);
+                harness.retain_zone_frames(&blue);
+                let lanes = harness.materialize_until(&screens, &blue, Vec::new, |lanes| {
+                    [curtain, stats]
+                        .iter()
+                        .all(|screen| shows(lanes, *screen).is_some_and(|pixel| pixel[2] > 0))
+                });
+                let mixed = shows(&lanes, curtain).expect("the theater's screen");
+                assert!(
+                    (120..=136).contains(&mixed[0]) && (120..=136).contains(&mixed[2]),
+                    "gpu {gpu}: the theater's screen is half way: {mixed:?}"
+                );
+                assert_eq!(
+                    shows(&lanes, stats),
+                    Some([0, 0, 255, 255]),
+                    "gpu {gpu}: the desk's screen shows the desk"
+                );
+            }
+        }
     }
 
     /// A zone whose content stands is finalized for its screen once, however
@@ -2481,8 +2559,6 @@ mod tests {
             lanes
         }
 
-        /// Begin, step or end the scene transition the next frames render
-        /// in: its epoch and how far it has come.
         /// Stand in for the scene pass that rendered `zone_frames`: the
         /// frames a transition beginning next takes its bases from.
         fn retain_zone_frames(&mut self, zone_frames: &[(ZoneId, ProducerFrame)]) {
@@ -2490,12 +2566,29 @@ mod tests {
                 .retain_zone_frames_for_test(zone_frames);
         }
 
+        /// Begin, step or end the scene transition the next frames render
+        /// in: its epoch and how far it has come.
         fn transition(&mut self, transition: Option<(u64, f32)>) {
+            self.scoped_transition(transition, &TransitionScope::WholeRig, &HashMap::new());
+        }
+
+        /// The same for a transition that moves `scope`, into a scene that
+        /// places `screens`.
+        fn scoped_transition(
+            &mut self,
+            transition: Option<(u64, f32)>,
+            scope: &TransitionScope,
+            screens: &HashMap<DeviceId, PlacedScreen>,
+        ) {
             self.fade = transition.map(|(_, weight)| weight);
-            let transition =
-                transition.map(|(epoch, weight)| ScreenTransition::for_test(epoch, weight));
+            let transition = transition.map(|(epoch, weight)| ScreenTransition {
+                scope: scope.clone(),
+                ..ScreenTransition::for_test(epoch, weight)
+            });
             let mut compose = self.compose_runtime();
-            begin_screen_fades(&mut compose, transition);
+            begin_screen_fades(&mut compose, transition.as_ref(), || {
+                screens.values().cloned().collect()
+            });
         }
 
         /// Materialize frames a cadence interval apart until `done`, the way

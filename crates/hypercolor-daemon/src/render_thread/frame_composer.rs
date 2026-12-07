@@ -16,7 +16,7 @@ use self::preview_policy::{
 };
 use super::display_lane::{
     DisplayLaneContext, DisplayLaneMaterializer, DisplayLaneRoutes, MaterializedDisplayLanes,
-    ScreenBackdrops, faced_screens, place_driven_screens,
+    ScreenBackdrops, faced_screens, place_driven_screens, place_screens,
 };
 use super::frame_policy::SkipDecision;
 use super::frame_sampling::LedSamplingStrategy;
@@ -197,8 +197,12 @@ impl ComposeContext<'_> {
     }
 
     fn begin_screen_fades(&mut self) {
-        let transition = ScreenTransition::of(&self.scene_snapshot.scene_runtime);
-        begin_screen_fades(&mut self.compose, transition);
+        let scene_runtime = &self.scene_snapshot.scene_runtime;
+        let transition = ScreenTransition::of(scene_runtime);
+        begin_screen_fades(&mut self.compose, transition.as_ref(), || {
+            let (_, routes) = self.state.event_bus.screen_backdrop_routes_snapshot();
+            place_screens(&routes, &scene_runtime.resolved_zones)
+        });
     }
 
     fn capture_interrupted_transition_base(&mut self) -> Option<(ProducerFrame, bool)> {

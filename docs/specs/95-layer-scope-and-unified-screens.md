@@ -1155,6 +1155,10 @@ transition's eased progress.
   from black. A screen with no base cuts to the incoming picture: one the
   outgoing scene did not place, or one whose panel changed shape since the base
   was taken.
+- **Scope.** A screen goes with the zone that places it. When a transition
+  moves part of the rig (Spec 86 §4.1), a screen whose zone it leaves out gets
+  no base and shows its zone's frames as if no transition ran. A screen the
+  incoming scene does not place goes with the rig.
 - **Interruption.** A transition that interrupts another starts each screen
   from the mix that was on its panel: the new base is the incoming backdrop
   over the old base, at the weight of the picture that screen last published.

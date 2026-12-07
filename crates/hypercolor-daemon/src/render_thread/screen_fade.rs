@@ -13,10 +13,15 @@
 //! It is taken once per screen when a transition's key first appears, from
 //! what the frame before left behind anyway, so a frame outside a
 //! transition does nothing here but compare two keys.
+//!
+//! A screen goes with the zone that places it. One whose zone a transition
+//! leaves out gets no base, and a screen with no base shows its zone's frames
+//! as if no transition ran.
 
 use std::collections::HashMap;
 
 use hypercolor_core::bus::{CanvasFrame, DisplayZoneFrame, DisplayZoneViewport};
+use hypercolor_core::scene::TransitionScope;
 use hypercolor_types::canvas::Canvas;
 use hypercolor_types::device::DeviceId;
 #[cfg(feature = "wgpu")]
@@ -51,11 +56,13 @@ pub(crate) struct ScreenTransitionKey {
 }
 
 /// The scene transition a frame renders in, as far as its screens go.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct ScreenTransition {
     pub(super) key: ScreenTransitionKey,
     /// How far the incoming scene has faded in, eased, from 0 to 1.
     pub(super) weight: f32,
+    /// The part of the rig the transition moves.
+    pub(super) scope: TransitionScope,
 }
 
 impl ScreenTransition {
@@ -68,6 +75,7 @@ impl ScreenTransition {
                 to_scene: None,
             },
             weight,
+            scope: TransitionScope::WholeRig,
         }
     }
 
@@ -80,7 +88,20 @@ impl ScreenTransition {
                 to_scene: transition.to_scene,
             },
             weight: transition.eased_progress.clamp(0.0, 1.0),
+            scope: transition.scope.clone(),
         })
+    }
+
+    /// Whether the screen on `device_id` fades, with the screens the incoming
+    /// scene places in `placed`. One it does not place goes with the rig.
+    fn moves_screen(&self, device_id: DeviceId, placed: &[PlacedScreen]) -> bool {
+        placed
+            .iter()
+            .find(|screen| screen.device_id == device_id)
+            .map_or_else(
+                || self.scope.includes_rig(),
+                |screen| self.scope.includes(screen.zone_id),
+            )
     }
 }
 
@@ -278,13 +299,15 @@ impl ScreenFades {
 /// Start, restart or end the screens' fades for the frame about to render.
 ///
 /// Called before anything of the frame renders, while the frame before is
-/// still what the screens show: a transition whose key is new takes each
-/// screen's base from it. A key that has not changed leaves everything as
+/// still what the screens show: a transition whose key is new takes the base
+/// of each screen it moves from it. `placed` gives the screens the frame
+/// about to render places. A key that has not changed leaves everything as
 /// it is, which is every frame outside a transition and every frame of one
 /// but its first.
 pub(super) fn begin_screen_fades(
     compose: &mut ComposeRuntime<'_>,
-    transition: Option<ScreenTransition>,
+    transition: Option<&ScreenTransition>,
+    placed: impl FnOnce() -> Vec<PlacedScreen>,
 ) {
     let key = transition.map(|transition| transition.key);
     if compose.render_zone_runtime.screen_fades.transition == key {
@@ -293,13 +316,15 @@ pub(super) fn begin_screen_fades(
     let mut fades = std::mem::take(&mut compose.render_zone_runtime.screen_fades);
     // Whether a transition was already running, and this one interrupts it.
     let interrupted = std::mem::replace(&mut fades.transition, key).is_some();
-    if key.is_none() {
+    let Some(transition) = transition else {
         fades.bases.clear();
         #[cfg(feature = "wgpu")]
         fades.shown.clear();
         compose.render_zone_runtime.screen_fades = fades;
         return;
-    }
+    };
+    let placed = placed();
+    let moves = |screen: &PlacedScreen| transition.moves_screen(screen.device_id, &placed);
 
     #[cfg(feature = "wgpu")]
     let finalizes = compose.display_sparkleflinger.finalizes_display_frames();
@@ -312,7 +337,7 @@ pub(super) fn begin_screen_fades(
         // weight of the picture that screen last published. The transition
         // itself has moved on since, for a screen under its cadence cap.
         #[cfg(feature = "wgpu")]
-        for screen in &fades.last_screens {
+        for screen in fades.last_screens.iter().filter(|screen| moves(screen)) {
             let (width, height) = (screen.output.width, screen.output.height);
             let previous = fades
                 .base(screen.device_id, width, height)
@@ -341,6 +366,7 @@ pub(super) fn begin_screen_fades(
         let retained = compose
             .render_zone_runtime
             .retained_backdrops()
+            .filter(|(screen, _)| moves(screen))
             .map(|(screen, frame)| (screen.clone(), frame.frame.clone()))
             .collect::<Vec<_>>();
         for (screen, frame) in retained {
@@ -375,7 +401,7 @@ pub(super) fn begin_screen_fades(
         // A screen with no backdrop retained showed the frame's one color,
         // if the frame had one: the off color of output that was off.
         if let Some([r, g, b]) = fades.last_flat {
-            for screen in &fades.last_screens {
+            for screen in fades.last_screens.iter().filter(|screen| moves(screen)) {
                 let (width, height) = (screen.output.width, screen.output.height);
                 bases.entry(screen.device_id).or_insert_with(|| {
                     let mut flat = Canvas::new(width, height);
