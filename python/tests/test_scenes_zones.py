@@ -320,7 +320,49 @@ async def test_deactivate_scene_uses_live_tree_route(client: HypercolorClient) -
     scene = await client.deactivate_scene()
 
     assert route.called
+    assert route.calls[0].request.content == b""
     assert scene.id == SCENE_ID
+
+    await client.deactivate_scene(zones=["Theater"])
+    assert json.loads(route.calls[1].request.content) == {"zones": ["Theater"]}
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_scenes_are_saved_and_activated_for_named_zones(client: HypercolorClient) -> None:
+    summary = {
+        "id": SCENE_ID,
+        "name": "Movie Night",
+        "mutation_mode": "snapshot",
+        "covers": [ZONE_ID],
+        "active_zones": [],
+    }
+    snapshot = respx.post("http://hyperia.test:9420/api/v1/scenes/snapshot").mock(
+        return_value=httpx.Response(201, content=_envelope(summary))
+    )
+    activate = respx.post(f"http://hyperia.test:9420/api/v1/scenes/{SCENE_ID}/activate").mock(
+        return_value=httpx.Response(
+            200,
+            content=_envelope(
+                {
+                    "scene": {"id": SCENE_ID, "name": "Movie Night"},
+                    "activated": True,
+                    "layout": {"applied": False},
+                    "brightness": {"applied": False},
+                }
+            ),
+        )
+    )
+
+    saved = await client.snapshot_scene("Movie Night", zones=("Theater",))
+    await client.activate_scene(saved.id, zones=[ZONE_ID])
+
+    assert saved.covers == [ZONE_ID]
+    assert json.loads(snapshot.calls[0].request.content) == {
+        "name": "Movie Night",
+        "zones": ["Theater"],
+    }
+    assert json.loads(activate.calls[0].request.content) == {"zones": [ZONE_ID]}
 
 
 @respx.mock

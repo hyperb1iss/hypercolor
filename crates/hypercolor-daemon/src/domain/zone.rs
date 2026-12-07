@@ -9,13 +9,13 @@
 //! same candidate they validate and commit.
 
 use hypercolor_core::scene::{ZoneMetaPatch, ZoneMutationError};
-use hypercolor_types::api::scene::SceneFence;
-use hypercolor_types::scene::{Scene, SceneId, Zone, ZoneId, ZoneRole};
+use hypercolor_types::api::scene::{SceneFence, ZoneSceneRef};
+use hypercolor_types::scene::{SceneId, Zone, ZoneId, ZoneRole};
 
 use crate::domain::commit::{SceneCommit, SceneRevision};
 use crate::domain::context::SceneContext;
 use crate::domain::scene::SceneMutation;
-use crate::domain::scene_tree::check_scene_fence;
+use crate::domain::scene_tree::{LiveTree, check_scene_fence};
 use crate::domain::{DomainError, DomainErrorDetails, ResourceKind};
 
 // ── Commands ─────────────────────────────────────────────────────────────
@@ -60,6 +60,8 @@ pub struct DeleteZone {
 pub struct ZoneWritten {
     /// The zone as it now stands.
     pub zone: Zone,
+    /// The scene the zone shows.
+    pub scene: Option<ZoneSceneRef>,
     /// The commit receipt.
     pub commit: SceneCommit,
 }
@@ -73,6 +75,8 @@ pub struct ZoneUpdated {
     /// caller reporting a change reports its true predecessor even when
     /// writes race.
     pub previous: Zone,
+    /// The scene the zone shows.
+    pub scene: Option<ZoneSceneRef>,
     /// The scene revision the zone stands at.
     pub revision: SceneRevision,
     /// The commit receipt, or `None` when the patch matched what the
@@ -85,10 +89,8 @@ pub struct ZoneUpdated {
 pub struct ZoneRemoved {
     /// The zone that was removed.
     pub zone: Zone,
-    /// The scene as this removal committed it.
-    pub scene: Scene,
-    /// The views of the scene's screens as this removal committed them.
-    pub views: Vec<hypercolor_core::scene::screens::ScreenView>,
+    /// The live scene as this removal committed it.
+    pub tree: LiveTree,
     /// The commit receipt.
     pub commit: SceneCommit,
 }
@@ -127,11 +129,16 @@ pub async fn create_zone(
         )
         .map_err(|error| zone_error(error, scene_id, None, None))?;
     let zone = zone_in_scene(&mutation, scene_id, zone_id)?;
+    let scene = mutation.zone_scene(&zone);
 
     let commit = ctx.commit(mutation).await?;
     settle_zone_mutation(ctx).await;
 
-    Ok(ZoneWritten { zone, commit })
+    Ok(ZoneWritten {
+        zone,
+        scene,
+        commit,
+    })
 }
 
 /// Patch a zone's presentation metadata and its place in the zone order.
@@ -158,10 +165,12 @@ pub async fn update_zone(
     let zone = mutation
         .update_zone_meta(scene_id, command.zone_id, command.patch)
         .map_err(|error| zone_error(error, scene_id, Some(command.zone_id), None))?;
+    let scene = mutation.zone_scene(&zone);
     if scene_zones(&mutation, scene_id) == before.as_ref() {
         return Ok(ZoneUpdated {
             zone,
             previous,
+            scene,
             revision: mutation.base_revision(),
             commit: None,
         });
@@ -173,6 +182,7 @@ pub async fn update_zone(
     Ok(ZoneUpdated {
         zone,
         previous,
+        scene,
         revision: commit.revision(),
         commit: Some(commit),
     })
@@ -216,14 +226,8 @@ async fn delete_zone_workflow(
     mutation
         .delete_zone(scene_id, command.zone_id)
         .map_err(|error| zone_error(error, scene_id, Some(command.zone_id), None))?;
-    mutation.retire_zone_preview(scene_id, command.zone_id);
     mutation.settle_screens();
-    let scene = mutation
-        .scenes()
-        .active_scene()
-        .cloned()
-        .ok_or_else(|| DomainError::not_found(ResourceKind::Scene, "active"))?;
-    let views = mutation.scenes().screen_views(&scene.id);
+    let tree = LiveTree::of(mutation.scenes())?;
 
     let commit = ctx
         .layout()
@@ -236,12 +240,7 @@ async fn delete_zone_workflow(
         .remove_zone_auto_exclusions(command.zone_id)
         .await;
 
-    Ok(ZoneRemoved {
-        zone,
-        scene,
-        views,
-        commit,
-    })
+    Ok(ZoneRemoved { zone, tree, commit })
 }
 
 // ── Shared steps ─────────────────────────────────────────────────────────

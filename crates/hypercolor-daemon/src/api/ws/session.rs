@@ -41,7 +41,7 @@ use hypercolor_core::input::{
 };
 use hypercolor_types::canvas::{DEFAULT_CANVAS_HEIGHT, DEFAULT_CANVAS_WIDTH};
 use hypercolor_types::config::CaptureConfig;
-use hypercolor_types::scene::{Scene, SceneId, ZoneId};
+use hypercolor_types::scene::{Scene, ZoneId};
 use hypercolor_types::spatial::SpatialLayout;
 
 use super::cache::{
@@ -476,7 +476,7 @@ async fn handle_socket(
     // A full backlog leaves the pong unread, so it cannot count as silence.
     let mut reading_paused = false;
     let zone_layout_preview_owner = ZoneLayoutPreviewOwner::new();
-    let mut zone_layout_preview_keys = HashSet::<(SceneId, ZoneId)>::new();
+    let mut zone_layout_preview_keys = HashSet::<ZoneId>::new();
     let preview_limits = PreviewTransportLimits::default();
     let mut preview_cursors = PreviewCursorQueue::with_limits(preview_limits);
     let mut commands = CommandLane::spawn(Arc::clone(&state), auth_context, socket.grant.clone());
@@ -1875,7 +1875,7 @@ async fn handle_client_message(
     subscriptions_tx: &watch::Sender<SubscriptionState>,
     input_demand_leases: &mut WsInputDemandLeases,
     zone_layout_preview_owner: ZoneLayoutPreviewOwner,
-    zone_layout_preview_keys: &mut HashSet<(SceneId, ZoneId)>,
+    zone_layout_preview_keys: &mut HashSet<ZoneId>,
     browser_previews: &mut BrowserPreviewSession,
     preview_outbound: &PreviewOutboundSender,
     commands: &mut CommandLane,
@@ -2087,39 +2087,35 @@ fn ensure_control_tier(auth_context: RequestAuthContext) -> Result<(), WsProtoco
 async fn handle_zone_layout_preview(
     state: &Arc<AppState>,
     owner: ZoneLayoutPreviewOwner,
-    zone_layout_preview_keys: &mut HashSet<(SceneId, ZoneId)>,
+    zone_layout_preview_keys: &mut HashSet<ZoneId>,
     zone_id_raw: String,
     layout: SpatialLayout,
 ) -> Result<(), WsProtocolError> {
     let zone_id = parse_zone_preview_id(&zone_id_raw)?;
-    let scene_id = state
+    state
         .scene_manager
         .stage_zone_layout_preview(owner, zone_id, |scene| {
+            let scene = scene.ok_or_else(|| WsProtocolError::invalid_request("No active scene"))?;
             validated_zone_layout_preview(scene, zone_id, layout)
         })
-        .await?
-        .ok_or_else(|| WsProtocolError::invalid_request("No active scene"))?;
-    zone_layout_preview_keys.insert((scene_id, zone_id));
+        .await?;
+    zone_layout_preview_keys.insert(zone_id);
     Ok(())
 }
 
 async fn handle_zone_layout_preview_clear(
     state: &Arc<AppState>,
     owner: ZoneLayoutPreviewOwner,
-    zone_layout_preview_keys: &mut HashSet<(SceneId, ZoneId)>,
+    zone_layout_preview_keys: &mut HashSet<ZoneId>,
     zone_id_raw: &str,
 ) -> Result<(), WsProtocolError> {
     let zone_id = parse_zone_preview_id(zone_id_raw)?;
-    let matching_keys = zone_layout_preview_keys
-        .iter()
-        .filter(|(_, candidate_zone_id)| *candidate_zone_id == zone_id)
-        .copied()
-        .collect::<Vec<_>>();
-    state
-        .zone_layout_previews
-        .clear_owned_many(owner, matching_keys.iter().copied())
-        .await;
-    zone_layout_preview_keys.retain(|(_, candidate_zone_id)| *candidate_zone_id != zone_id);
+    if zone_layout_preview_keys.remove(&zone_id) {
+        state
+            .zone_layout_previews
+            .clear_owned_many(owner, [zone_id])
+            .await;
+    }
     Ok(())
 }
 
@@ -2334,12 +2330,10 @@ mod zone_layout_preview_race_tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use hypercolor_types::scene::{SceneId, SceneKind};
     use tokio::sync::oneshot;
 
     use super::{ZoneLayoutPreviewOwner, handle_zone_layout_preview};
     use crate::app_state::AppState;
-    use crate::domain::scene::{ActivateScene, activate_scene};
     use crate::domain::zone::{CreateZone, DeleteZone, create_zone, delete_zone};
 
     async fn block_preview_writes(
@@ -2366,82 +2360,6 @@ mod zone_layout_preview_race_tests {
         })
         .await
         .expect("preview setter should acquire the scene read guard");
-    }
-
-    #[tokio::test]
-    async fn scene_switch_cleanup_cannot_run_before_a_preview_insert() {
-        let tempdir = tempfile::tempdir().expect("tempdir");
-        let state = Arc::new(AppState::new_with_data_dir(tempdir.path().join("data")));
-        let (zone_id, layout, next) = {
-            let manager = state.scene_manager.snapshot().await;
-            let active = manager.active_scene().expect("default scene").clone();
-            let (zone_id, layout) = {
-                let zone = active.primary_zone().expect("default primary zone");
-                (zone.id, zone.layout.clone())
-            };
-            let mut next = active;
-            next.id = SceneId::new();
-            next.name = "next".to_owned();
-            next.kind = SceneKind::Named;
-            (zone_id, layout, next)
-        };
-        let next_scene_id = next.id;
-        let mut mutation = state.domains.scene.begin_mutation().await;
-        mutation
-            .create_scene(next)
-            .expect("next scene should be created");
-        crate::domain::scene::commit_scene(&state.domains.scene, mutation)
-            .await
-            .expect("next scene should commit");
-
-        let (release, blocker) = block_preview_writes(&state).await;
-        let setter_state = Arc::clone(&state);
-        let setter = tokio::spawn(async move {
-            let mut keys = HashSet::new();
-            handle_zone_layout_preview(
-                &setter_state,
-                ZoneLayoutPreviewOwner::new(),
-                &mut keys,
-                zone_id.to_string(),
-                layout,
-            )
-            .await
-        });
-        wait_for_preview_scene_read(&state).await;
-
-        let activation_state = Arc::clone(&state);
-        let activation = tokio::spawn(async move {
-            activate_scene(
-                &activation_state.domains.scene_library,
-                ActivateScene {
-                    zones: None,
-                    scene_id: next_scene_id,
-                    transition_ms: None,
-                },
-            )
-            .await
-        });
-        tokio::task::yield_now().await;
-        assert!(!activation.is_finished());
-
-        release.send(()).expect("release preview write lock");
-        blocker.await.expect("preview blocker task");
-        setter
-            .await
-            .expect("preview setter task")
-            .expect("preview setter result");
-        activation
-            .await
-            .expect("activation task")
-            .expect("activation result");
-
-        assert!(
-            state
-                .zone_layout_previews
-                .scene_overrides(SceneId::DEFAULT)
-                .await
-                .is_empty()
-        );
     }
 
     #[tokio::test]
@@ -2502,13 +2420,7 @@ mod zone_layout_preview_race_tests {
             .expect("zone deletion task")
             .expect("zone deletion result");
 
-        assert!(
-            state
-                .zone_layout_previews
-                .scene_overrides(SceneId::DEFAULT)
-                .await
-                .is_empty()
-        );
+        assert!(state.zone_layout_previews.overrides().await.is_empty());
     }
 }
 

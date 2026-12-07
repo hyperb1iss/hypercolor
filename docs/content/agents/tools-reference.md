@@ -239,18 +239,20 @@ The response reports the applied `brightness`, its `scope` (`global`, or `zone` 
 
 ## Scenes
 
-Scenes are whole-rig configurations: a scene bundles effects, device assignments, brightness, and transitions into one preset. (Within a scene, [zones](@/studio/_index.md) are flexible canvas partitions; they are not the same thing.)
+[Zones](@/studio/_index.md) are partitions of the rig and stay the same under every scene. A scene is what they show: effects, brightness, and power for each zone it covers, which may be all of them or one. Several scenes can be on at once, each in its own zones.
 
 ### activate_scene
 
 Activate a scene by exact ID, exact case-insensitive name, or unique case-insensitive name substring. Mutates state, destructive, and idempotent.
 
 - **Required:** `name` (string).
-- **Optional:** `transition_ms` (integer, default `1000`, range 0-10000).
+- **Optional:** `transition_ms` (integer, default `1000`, range 0-10000); `zones` (string array, at least one entry): activate the scene for these of the zones it covers, each a zone ID or exact name. Omitted, it changes every zone it covers.
 
 ```json
-{ "name": "activate_scene", "arguments": { "name": "Evening Calm" } }
+{ "name": "activate_scene", "arguments": { "name": "Evening Calm", "zones": ["Theater"] } }
 ```
+
+Zones the scene does not cover, or that `zones` leaves out, stay as they are. A part of a zone's name is refused with a suggestion, as it is for `zone` on [`set_effect`](#set-effect).
 
 No match or an ambiguous substring returns the structured selector error described above. A scene that exceeds current media limits returns a structured conflict without changing the active scene.
 
@@ -266,14 +268,14 @@ List available scenes with names, descriptions, mutation modes, and activation s
 { "name": "list_scenes", "arguments": { "enabled_only": true } }
 ```
 
-Each entry includes `id`, `name`, `description`, `enabled`, `mutation_mode`, and an `active` flag.
+Each entry includes `id`, `name`, `description`, `enabled`, `mutation_mode`, `covers` (the IDs of the zones it has a look for), `active_zones` (the IDs of the zones that show it now), and an `active` flag, which is true for the scene activated last.
 
 ### create_scene
 
-Create a new scene. The tool is non-idempotent: `read_only: false`, `destructive: false`, `idempotent: false`. It creates a reusable scene with a seeded Primary zone. It does not capture the current runtime state and it does not configure automation.
+Create a new scene. The tool is non-idempotent: `read_only: false`, `destructive: false`, `idempotent: false`. It creates a reusable scene with nothing in the zones it covers; activate it, then set effects to build it up. It does not capture the current runtime state and it does not configure automation.
 
 - **Required:** `name` (string).
-- **Optional:** `description` (string); `enabled` (boolean, default `true`); `mutation_mode` (enum, default `live`): `live` lets runtime effect and display-face actions rewrite the scene, `snapshot` freezes it. There is no transition argument: creating a scene renders nothing.
+- **Optional:** `description` (string); `enabled` (boolean, default `true`); `mutation_mode` (enum, default `live`): `live` saves what you change while the scene is on into it, `snapshot` freezes it; `zones` (string array, at least one entry): the zones it covers, each a zone ID or exact name, defaulting to every zone. There is no transition argument: creating a scene renders nothing.
 
 ```json
 {

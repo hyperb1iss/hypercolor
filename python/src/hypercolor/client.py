@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import timedelta
 from ipaddress import ip_address
 from re import fullmatch
@@ -75,6 +75,7 @@ from ._generated.models.blend_mode import BlendMode
 from ._generated.models.clear_scene_request import ClearSceneRequest
 from ._generated.models.create_scene_request import CreateSceneRequest
 from ._generated.models.create_zone_request import CreateZoneRequest
+from ._generated.models.deactivate_scene_request import DeactivateSceneRequest
 from ._generated.models.delete_scene_response import DeleteSceneResponse
 from ._generated.models.discover_request import DiscoverRequest
 from ._generated.models.discovery_completed_response import DiscoveryCompletedResponse
@@ -770,12 +771,16 @@ class HypercolorClient:
             SceneDocument.from_dict,
         )
 
-    async def deactivate_scene(self) -> SceneDocument:
-        """Return to the auto-managed default scene."""
-        return await self._generated_contract(
-            generated_deactivate_scene._get_kwargs(),
-            SceneDocument.from_dict,
+    async def deactivate_scene(self, *, zones: Sequence[str] | None = None) -> SceneDocument:
+        """Take the active scene off, or hand back only the named zones."""
+        kwargs = generated_deactivate_scene._get_kwargs(
+            **(
+                {"body": DeactivateSceneRequest.from_dict({"zones": list(zones)})}
+                if zones is not None
+                else {}
+            )
         )
+        return await self._generated_contract(kwargs, SceneDocument.from_dict)
 
     async def clear_scene(
         self,
@@ -800,14 +805,16 @@ class HypercolorClient:
         description: str | None = None,
         enabled: bool | None = None,
         mutation_mode: str | None = None,
+        zones: Sequence[str] | None = None,
     ) -> SceneSummary:
-        """Create a scene."""
+        """Create a scene that covers every zone, or the named ones."""
         body = _drop_none(
             {
                 "name": name,
                 "description": description,
                 "enabled": enabled,
                 "mutation_mode": mutation_mode,
+                "zones": None if zones is None else list(zones),
             }
         )
         return await self._generated_contract(
@@ -820,9 +827,16 @@ class HypercolorClient:
         name: str,
         *,
         description: str | None = None,
+        zones: Sequence[str] | None = None,
     ) -> SceneSummary:
-        """Save the current runtime scene as a snapshot-locked scene."""
-        body = _drop_none({"name": name, "description": description})
+        """Save what the rig, or the named zones, show as a snapshot-locked scene."""
+        body = _drop_none(
+            {
+                "name": name,
+                "description": description,
+                "zones": None if zones is None else list(zones),
+            }
+        )
         return await self._generated_contract(
             generated_snapshot_scene._get_kwargs(body=SnapshotSceneRequest.from_dict(body)),
             SceneSummary.from_dict,
@@ -833,9 +847,17 @@ class HypercolorClient:
         scene_id: str,
         *,
         transition_ms: int | None = None,
+        zones: Sequence[str] | None = None,
     ) -> ActivateSceneResponse:
-        """Trigger a scene manually."""
-        body = ActivateSceneRequest.from_dict(_drop_none({"transition_ms": transition_ms}))
+        """Put a scene on in every zone it covers, or in the named ones."""
+        body = ActivateSceneRequest.from_dict(
+            _drop_none(
+                {
+                    "transition_ms": transition_ms,
+                    "zones": None if zones is None else list(zones),
+                }
+            )
+        )
         return await self._generated_contract(
             generated_activate_scene._get_kwargs(scene_id, body=body),
             ActivateSceneResponse.from_dict,

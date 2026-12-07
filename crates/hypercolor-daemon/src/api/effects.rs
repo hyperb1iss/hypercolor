@@ -293,6 +293,7 @@ pub async fn apply_effect(
             fence,
             transition,
             wake_output: true,
+            unattended: false,
         },
         MutationContext::api(),
     )
@@ -320,7 +321,7 @@ pub async fn apply_effect(
 
     let revision = applied.commit.revision();
     let response = envelope::ok(SceneApplyEffectResponse {
-        zone: crate::domain::scene_tree::zone_resource(&applied.zone),
+        zone: crate::domain::scene_tree::zone_resource(&applied.zone, applied.scene),
         transition: TransitionType::Cut,
         output: applied.output,
     });

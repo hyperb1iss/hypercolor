@@ -16,10 +16,10 @@ use hypercolor_types::api::scene::{
 use hypercolor_types::spatial::{LedTopology, NormalizedPosition};
 
 use super::{
-    AssignMembersRequest, DomainError, DomainErrorDetails, Output, OutputPlacement, ResourceKind,
-    Scene, SceneTreeContext, ZoneId, ZoneRole, active_scene, check_scene_fence,
-    ensure_live_zone_mutable, followed_primary_zone, live_scene_document, member_placement,
-    mint_missing_outputs, reconcile_member_exclusions, rig_outputs, zone_layout_error,
+    AssignMembersRequest, DomainError, DomainErrorDetails, LiveTree, Output, OutputPlacement,
+    ResourceKind, Scene, SceneTreeContext, ZoneId, ZoneRole, active_scene, check_scene_fence,
+    ensure_live_zone_mutable, followed_primary_zone, member_placement, mint_missing_outputs,
+    reconcile_member_exclusions, rig_outputs, zone_layout_error,
 };
 
 /// Commit only the named memberships, preserving all unrelated scene data.
@@ -104,12 +104,8 @@ async fn edit_members_workflow(
         request.changes = assignment_changes(&previous, &assignment, minted)?;
         if request.changes.is_empty() {
             return Ok(EditMembersResponse {
-                document: live_scene_document(
-                    &previous,
-                    &mutation.scenes().screen_views(&previous.id),
-                    mutation.base_revision(),
-                    ctx.scene.run_epoch(),
-                ),
+                document: LiveTree::of(mutation.scenes())?
+                    .document(mutation.base_revision(), ctx.scene.run_epoch()),
                 changes: Vec::new(),
                 layer_moves: Vec::new(),
             });
@@ -260,31 +256,13 @@ async fn edit_members_workflow(
     // it is read: a screen that gained its output holds its stored face as
     // layers, and one that lost it holds its layers as a stored zone.
     mutation.settle_screens();
-    for zone_id in changes
-        .iter()
-        .flat_map(|change| {
-            change
-                .before
-                .iter()
-                .chain(change.after.iter())
-                .map(|state| state.zone_id)
-        })
-        .chain(
-            layer_moves
-                .iter()
-                .flat_map(|moved| [moved.from.zone_id, moved.to.zone_id]),
-        )
-        .collect::<HashSet<_>>()
-    {
-        mutation.retire_zone_preview(scene_id, zone_id);
-    }
     let committed = active_scene(&mutation)?;
     for change in &mut changes {
         if let Some(after) = &change.after {
             change.after = find_state(&committed, &after.output.id);
         }
     }
-    let views = mutation.scenes().screen_views(&committed.id);
+    let tree = LiveTree::of(mutation.scenes())?;
     let commit = match followed_primary_zone(&mutation) {
         Some(zone_id) => {
             let (left, placed) = layout_edit(&changes, zone_id);
@@ -302,7 +280,7 @@ async fn edit_members_workflow(
         .await;
     reconcile_member_exclusions(ctx, &previous_zones).await;
     Ok(EditMembersResponse {
-        document: live_scene_document(&committed, &views, commit.revision(), ctx.scene.run_epoch()),
+        document: tree.document(commit.revision(), ctx.scene.run_epoch()),
         changes,
         layer_moves,
     })

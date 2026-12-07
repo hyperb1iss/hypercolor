@@ -269,7 +269,6 @@ async fn delete_zone_removes_it_and_announces_the_removal() {
         .zone_layout_previews
         .set(
             ZoneLayoutPreviewOwner::new(),
-            scene_id,
             created.zone.id,
             preview_layout,
         )
@@ -292,11 +291,7 @@ async fn delete_zone_removes_it_and_announces_the_removal() {
     assert!(!scene.zones.iter().any(|zone| zone.id == created.zone.id));
     drop(manager);
     assert!(
-        state
-            .zone_layout_previews
-            .scene_overrides(scene_id)
-            .await
-            .is_empty(),
+        state.zone_layout_previews.overrides().await.is_empty(),
         "deleting a zone must retire its transient layout preview"
     );
 

@@ -142,6 +142,7 @@ pub async fn snapshot_active_scene(name: &str) -> ApiResult<SceneSummary> {
     let request = SnapshotSceneRequest {
         name: name.to_owned(),
         description: None,
+        zones: None,
     };
     client::post_json("/api/v1/scenes/snapshot", &request).await
 }

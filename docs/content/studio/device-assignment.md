@@ -4,12 +4,12 @@ description = "Bring devices into Studio zones and move them between zones by dr
 weight = 50
 +++
 
-Devices join zones from the Studio device pane. The pane is about the open tab: the open zone's devices first, then the scene's other zones, then the hardware no zone claims. Every device is a card you can drag, and every drag has a menu twin, so a move is always one gesture or one menu choice away. This page walks the whole flow.
+Devices join zones from the Studio device pane. The pane is about the open tab: the open zone's devices first, then the other zones, then the hardware no zone claims. Every device is a card you can drag, and every drag has a menu twin, so a move is always one gesture or one menu choice away. This page walks the whole flow.
 
 The unit that actually moves between zones is an **output**, not a whole device. An output is one device output or addressable segment. A single-segment strip has one output; a multi-channel controller contributes several. An output lives in exactly one zone at a time, so moving a device into a zone takes its outputs out of wherever they were.
 
 {% <callout type="info"> %}
-New to the Scene, Zone, and Layout model? Read [Zones](@/studio/zones.md) first. Scenes are whole-rig configs; zones are partitions of a scene, each with its own canvas.
+New to the Scene, Zone, and Layout model? Read [Zones](@/studio/zones.md) first. Zones are partitions of your rig, each with its own canvas; scenes are what they show. A device you move is moved in every scene.
 {% </callout> %}
 
 {{< img path="img/ui/studio.webp" alt="The Studio device pane: the open zone's device cards, the Other zones rows, and the Unassigned section" />}}
@@ -51,7 +51,7 @@ A card in the open zone carries exactly two trailing icons:
 
 **Identify** flashes the device's LEDs through the daemon so you can match the card to a physical light, and a toast confirms the flash. **Move to** opens the move menu described below, hanging from the card's **⋯**. **Remove from this zone** sends the device's outputs in this zone to Unassigned.
 
-In a single-zone scene the Main zone is your rig's layout. A device or screen you add there joins that layout, stays through scene switches and restarts, and shows up in every single-zone scene on the same layout. A screen you remove leaves the layout the same way. A light you remove does not: it stays in your rig, so its device stays connected, and it comes back to Main the next time the scene is rebuilt from the layout (a scene switch, an effect change, a restart). Keeping a light out of a single-zone scene for good is not supported yet; in a scene with a second zone, a removed light stays removed. See [Where a canvas edit lands](@/studio/layouts.md#where-a-canvas-edit-lands).
+While Main is your only LED zone, it is your rig's layout. A device or screen you add there joins that layout and stays through restarts. A screen you remove leaves the layout the same way. A light you remove does not: it stays in your rig, so its device stays connected, and it comes back to Main the next time the zone is rebuilt from the layout (an effect change, applying a layout, a restart). Keeping a light out of your only zone for good is not supported yet; once there is a second zone, a removed light stays removed. See [Where a canvas edit lands](@/studio/layouts.md#where-a-canvas-edit-lands).
 
 **Hide** is a Studio view convenience, not a render change. A hidden output's box fades to a faint gray ghost that ignores clicks, which declutters a busy canvas; the output keeps rendering on your hardware. Hidden state is client-side, kept per scene and per zone in your browser, and it is not the daemon's discovery memory. Use a channel row's eye to hide one output, or the card's eye to hide them all.
 
@@ -140,6 +140,6 @@ Once a device is in a zone, arrange it on the zone's canvas in the [layout edito
 ## Related pages
 
 - [Zones](@/studio/zones.md): add, color, and manage the zones devices live in
-- [Scenes](@/studio/scenes.md): the whole-rig configs that own your zones
+- [Scenes](@/studio/scenes.md): what your zones show
 - [Layouts](@/studio/layouts.md): arrange a zone's outputs on its canvas
 - [Finding devices](@/guide/finding-devices.md): get hardware discovered before you assign it

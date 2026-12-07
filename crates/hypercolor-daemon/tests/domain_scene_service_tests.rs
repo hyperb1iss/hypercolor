@@ -155,46 +155,6 @@ fn test_effect_metadata(name: &str) -> EffectMetadata {
 }
 
 #[tokio::test]
-async fn clearing_a_zone_retires_its_transient_layout_preview() {
-    let (state, _tempdir) = isolated_state();
-    let (zone_id, layout) = {
-        let manager = state.scene_manager.snapshot().await;
-        let zone = manager
-            .active_scene()
-            .and_then(Scene::primary_zone)
-            .expect("default scene should have a primary zone");
-        (zone.id, zone.layout.clone())
-    };
-    state
-        .zone_layout_previews
-        .set(
-            ZoneLayoutPreviewOwner::new(),
-            SceneId::DEFAULT,
-            zone_id,
-            layout,
-        )
-        .await;
-
-    clear_scene(
-        &state.domains.scene_tree,
-        ClearScene {
-            zone: Some(zone_id),
-            fence: None,
-        },
-    )
-    .await
-    .expect("zone clear should commit");
-
-    assert!(
-        state
-            .zone_layout_previews
-            .scene_overrides(SceneId::DEFAULT)
-            .await
-            .is_empty()
-    );
-}
-
-#[tokio::test]
 async fn control_patch_refuses_a_revision_resolved_before_a_scene_switch() {
     let (state, _tempdir) = isolated_state();
     let stale = read_document(&state.domains.scene_tree)
@@ -458,6 +418,7 @@ async fn apply_command(state: &AppState, effect: &EffectMetadata) -> ApplyEffect
         fence: None,
         transition: RequestedTransition::cut(),
         wake_output: true,
+        unattended: false,
     }
 }
 
@@ -1283,65 +1244,82 @@ async fn activate_scene_honors_a_transition_override() {
     assert_eq!(transition.spec.duration_ms, 2_500);
 }
 
+/// A layout someone is trying out is of the zone, whatever is on in it. It
+/// ends when the zone's layout is saved or changes beneath it.
 #[tokio::test]
-async fn activating_another_scene_retires_transient_layout_previews() {
+async fn a_layout_preview_lasts_until_the_zones_layout_changes() {
     let (state, _tempdir) = isolated_state();
-    let first = named_scene("evening");
-    let second = named_scene("night");
-    let (first_id, second_id) = (first.id, second.id);
-    seed_scene(&state, first).await;
-    seed_scene(&state, second).await;
-
-    activate_scene(
-        &state.domains.scene_library,
-        ActivateScene {
-            zones: None,
-            scene_id: first_id,
-            transition_ms: None,
-        },
-    )
-    .await
-    .expect("first activation should succeed");
-
-    let zone_id = ZoneId::new();
-    state
-        .zone_layout_previews
-        .set(
-            ZoneLayoutPreviewOwner::new(),
-            first_id,
-            zone_id,
-            preview_layout(),
-        )
-        .await;
-
-    activate_scene(
-        &state.domains.scene_library,
-        ActivateScene {
-            zones: None,
-            scene_id: second_id,
-            transition_ms: None,
-        },
-    )
-    .await
-    .expect("second activation should succeed");
-    activate_scene(
-        &state.domains.scene_library,
-        ActivateScene {
-            zones: None,
-            scene_id: first_id,
-            transition_ms: None,
-        },
-    )
-    .await
-    .expect("first scene should reactivate");
-
-    assert!(
+    seed_scene(&state, named_scene("evening")).await;
+    let evening = state
+        .scene_manager
+        .snapshot()
+        .await
+        .list()
+        .into_iter()
+        .find(|scene| scene.name == "evening")
+        .map(|scene| scene.id)
+        .expect("the scene is stored");
+    let (zone_id, layout) = {
+        let manager = state.scene_manager.snapshot().await;
+        let zone = &manager.zone_records()[0];
+        (zone.id, zone.layout.clone())
+    };
+    let preview = async || {
         state
             .zone_layout_previews
-            .scene_overrides(first_id)
-            .await
-            .is_empty(),
-        "reactivating a scene must not revive transient previews from its previous activation"
+            .set(ZoneLayoutPreviewOwner::new(), zone_id, preview_layout())
+            .await;
+    };
+    let previewed = async || state.zone_layout_previews.overrides().await.len() == 1;
+    preview().await;
+
+    activate_scene(
+        &state.domains.scene_library,
+        ActivateScene {
+            zones: None,
+            scene_id: evening,
+            transition_ms: None,
+        },
+    )
+    .await
+    .expect("activation should succeed");
+    assert!(previewed().await, "a scene switch moves no output");
+    clear_scene(
+        &state.domains.scene_tree,
+        ClearScene {
+            zone: Some(zone_id),
+            fence: None,
+        },
+    )
+    .await
+    .expect("zone clear should commit");
+    assert!(previewed().await, "and neither does clearing the zone");
+    delete_scene(&state.domains.scene_library, evening)
+        .await
+        .expect("scene should be deleted");
+    assert!(previewed().await, "nor deleting the scene that was on");
+
+    let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation
+        .set_zone_layout(SceneId::DEFAULT, zone_id, layout.clone())
+        .expect("the layout should save");
+    commit_scene(&state.domains.scene, mutation)
+        .await
+        .expect("the save should commit");
+    assert!(!previewed().await, "a save ends it, changed or not");
+
+    preview().await;
+    let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&SpatialLayout {
+        canvas_width: layout.canvas_width * 2,
+        ..layout
+    });
+    commit_scene(&state.domains.scene, mutation)
+        .await
+        .expect("the realign should commit");
+    assert!(
+        !previewed().await,
+        "a layout that moved on ends the preview made for the old one"
     );
 }
 
@@ -1799,15 +1777,6 @@ async fn delete_scene_deactivates_it_and_announces_both_changes() {
     )
     .await
     .expect("scene should activate");
-    state
-        .zone_layout_previews
-        .set(
-            ZoneLayoutPreviewOwner::new(),
-            created.scene.id,
-            ZoneId::new(),
-            preview_layout(),
-        )
-        .await;
     let mut events = state.event_bus.subscribe_all();
 
     let deleted = delete_scene(&state.domains.scene_library, created.scene.id)
@@ -1825,14 +1794,6 @@ async fn delete_scene_deactivates_it_and_announces_both_changes() {
     let manager = state.scene_manager.snapshot().await;
     assert!(manager.get(&created.scene.id).is_none());
     drop(manager);
-    assert!(
-        state
-            .zone_layout_previews
-            .scene_overrides(created.scene.id)
-            .await
-            .is_empty(),
-        "deleting a scene must retire its transient layout previews"
-    );
 
     let seen = drain_events(&mut events);
     assert!(

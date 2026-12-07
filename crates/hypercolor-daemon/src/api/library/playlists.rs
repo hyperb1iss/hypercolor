@@ -408,7 +408,10 @@ async fn run_playlist_task(
         let Some(item) = item else {
             break;
         };
-        if let Err(error) = activate_playlist_item(&state, &item).await {
+        // Starting a playlist takes the zone it fills. Moving on is nobody's
+        // request, so a locked scene put on since then keeps the zone, and
+        // the playlist goes on once it is given back.
+        if let Err(error) = play_item(&state, &item, true).await {
             warn!(
                 playlist_id = %playlist_id,
                 playlist = %playlist_name,
@@ -463,6 +466,14 @@ pub(crate) async fn activate_playlist_item(
     state: &Arc<AppState>,
     item: &PlaylistItem,
 ) -> Result<(), String> {
+    play_item(state, item, false).await
+}
+
+async fn play_item(
+    state: &Arc<AppState>,
+    item: &PlaylistItem,
+    unattended: bool,
+) -> Result<(), String> {
     let (metadata, requested_controls, preset_id) = match &item.target {
         PlaylistItemTarget::Effect { effect_id } => {
             let metadata = metadata_for_effect_id(state, *effect_id).await?;
@@ -487,6 +498,7 @@ pub(crate) async fn activate_playlist_item(
             fence: None,
             transition: crate::domain::effect::RequestedTransition::cut(),
             wake_output: false,
+            unattended,
         },
         crate::domain::MutationContext::api(),
     )

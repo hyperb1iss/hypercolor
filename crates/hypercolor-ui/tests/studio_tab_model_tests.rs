@@ -34,6 +34,7 @@ fn zone(name: &str, role: ZoneRole, devices: &[&str]) -> ZoneResource {
         layout: None,
         layers: Vec::new(),
         view_of: None,
+        scene: None,
     }
 }
 

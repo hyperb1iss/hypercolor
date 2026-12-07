@@ -28,6 +28,7 @@ use hypercolor_core::effect::{EffectEntry, EffectRegistry, RescanReport};
 use strum::VariantNames;
 use tempfile::NamedTempFile;
 
+use hypercolor_types::api::scene::ZoneSceneRef;
 use hypercolor_types::api::scene::{SceneFence, SideEffectOutcome};
 use hypercolor_types::config::EffectErrorFallbackPolicy;
 use hypercolor_types::control::ControlValue;
@@ -925,6 +926,9 @@ pub struct ApplyEffect {
     /// Whether the post-commit output wake belongs to this gesture.
     /// Playlist advancement preserves the existing power state.
     pub wake_output: bool,
+    /// Whether nobody asked for this apply, as when a playlist moves on. It
+    /// leaves a zone a locked scene owns to that scene.
+    pub unattended: bool,
 }
 
 /// The outcome of loading an effect.
@@ -936,6 +940,8 @@ pub struct EffectApplied {
     pub scene_id: SceneId,
     /// The zone as it stands after the apply.
     pub zone: Zone,
+    /// The scene the zone shows, which the effect landed in.
+    pub scene: Option<ZoneSceneRef>,
     /// Whether the zone was created or updated.
     pub zone_change: ZoneChangeKind,
     /// What the target zone ran before, when it ran anything.
@@ -969,7 +975,8 @@ pub struct EffectErrorFallbackApplied {
 ///
 /// [`DomainError::Validation`] for a display face, an unimplemented
 /// transition, or a zone that refuses the effect, and
-/// [`DomainError::Conflict`] when a concurrent scene mutation lands first.
+/// [`DomainError::Conflict`] when a concurrent scene mutation lands first or
+/// an unattended apply meets a locked scene.
 pub async fn apply_effect(
     ctx: &EffectContext,
     command: ApplyEffect,
@@ -1012,6 +1019,9 @@ pub async fn apply_effect(
     // Setting a zone's effect replaces what it shows, which always works: a
     // locked scene that owns the zone lets go of it, unchanged.
     if let Some(zone_id) = command.target_zone.or(primary_zone_id) {
+        if command.unattended {
+            mutation.editable_zone(zone_id, "putting an effect in its zone")?;
+        }
         mutation.open_zone(zone_id);
     }
     let scene_id = mutation.live_scene_id()?;
@@ -1054,6 +1064,7 @@ pub async fn apply_effect(
     };
 
     let effect = effect_ref(&metadata);
+    let scene = mutation.zone_scene(&zone);
 
     let commit = ctx.scene.commit(mutation).await?;
 
@@ -1071,6 +1082,7 @@ pub async fn apply_effect(
         effect,
         scene_id,
         zone,
+        scene,
         zone_change,
         previous_effect,
         transition,

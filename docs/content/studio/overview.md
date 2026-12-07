@@ -10,24 +10,23 @@ Studio is where you compose what your lights actually do. Open it from the sideb
 
 The mental model is four words deep, and it is worth holding onto before you touch anything:
 
-- A **scene** is the top-level object. Exactly one is active at a time, and it owns everything below it.
-- A scene contains one or more **zones**. A zone is a partition of your rig with its own canvas and its own looks, and Studio gives each one a tab.
-- Each zone carries a stack of **layers** (its inputs: an effect, a face, media, a screen capture, a color) and its own **layout** (the spatial canvas where the zone's device outputs sit).
+- Your rig is split into one or more **zones**. A zone is a partition of your hardware with its own **layout**, the spatial canvas where its device outputs sit, and Studio gives each one a tab. Zones are the same under every scene.
+- A **scene** is what your zones show. For each zone it covers, it holds a stack of **layers** (the zone's inputs: an effect, a face, media, a screen capture, a color), a brightness, and whether the zone is on.
 - A **device** is the physical hardware. Each of its outputs belongs to at most one zone at a time.
 
-That hierarchy is the entire model. The rest of Studio is the surface that lets you edit it.
+That is the entire model. The rest of Studio is the surface that lets you edit it.
 
-## Scenes are whole-rig configs
+## Scenes fill your zones
 
-A scene is the complete picture of what your lighting is doing right now. When you switch scenes, the whole rig changes at once. There is always exactly one active scene, and Studio shares it with the rest of the app. Change a zone from the dashboard, the command palette, or the CLI, and Studio reflects it immediately because all of them read the same active scene.
+A scene is a picture of what your lighting does, captured as one switchable unit. A scene made in Studio covers every zone, so switching to it changes the whole rig at once. A scene can also cover a single zone and leave the rest alone; see [scenes](@/studio/scenes.md#scenes-that-cover-some-of-your-zones). What is on is shared with the rest of the app. Change a zone from the dashboard, the command palette, or the CLI, and Studio reflects it immediately because all of them read the same live scene.
 
-This is deliberately not smart-home language. A scene is not a preset for one corner of your desk. It is the full configuration of everything you own, captured as one switchable unit. The scene picker in the page header switches, creates, renames, and deletes scenes; see [scenes](@/studio/scenes.md) for the full lifecycle.
+This is deliberately not smart-home language: zones are partitions of a rig, and scenes are what they show. The scene picker in the page header switches, creates, renames, and deletes scenes; see [scenes](@/studio/scenes.md) for the full lifecycle.
 
-## Zones partition the scene
+## Zones partition the rig
 
-Inside a scene, zones let you drive disjoint parts of your rig independently. One zone can run a screen-mirror effect on the keyboard while another runs ambient plasma on the case fans and a third pulses desk strips to music. Each zone is a name, a set of claimed device outputs, a canvas, and a layer stack.
+Zones let you drive disjoint parts of your rig independently. One zone can run a screen-mirror effect on the keyboard while another runs ambient plasma on the case fans and a third pulses desk strips to music. Each zone is a name, a set of claimed device outputs, and a canvas, with a layer stack from whatever scene is on in it.
 
-Every scene starts with one zone, **Main**, which holds your LED hardware until you split things out. A single-zone scene stays quiet: one **Main** tab and a **+** after it, and no zone controls anywhere else in the app. Add a second zone and the per-zone surfaces appear, reusing the controls you already know.
+Every rig starts with one zone, **Main**, which holds your LED hardware until you split things out. A single-zone rig stays quiet: one **Main** tab and a **+** after it, and no zone controls anywhere else in the app. Add a second zone and the per-zone surfaces appear, reusing the controls you already know.
 
 The unit of assignment is a device **output**, not a whole physical device. A multi-channel controller can have one channel in one zone and another channel somewhere else. An output lives in exactly one zone at a time, so moving it into another zone takes it out of the first.
 

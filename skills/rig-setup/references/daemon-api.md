@@ -120,14 +120,18 @@ Facts that bite:
 
 ## Scenes
 
-- `POST /scenes` `{name, description}` creates a scene with one default zone and returns
-  a summary; `GET /scenes/{id}` for the full document.
-- `PUT /scenes/{id}` is a whole-document replace. Each zone needs `members` (one per
-  layout output: `{id, device_id, segment, name}`) **and** `layout.placements` naming
-  exactly those members once each; the daemon rejects the request otherwise. Set
-  `layout_id` so activating the scene applies the layout.
-- `POST /scenes/{id}/activate` (or the `activate_scene` MCP tool) swaps the rig; reversible
-  by activating the previous scene.
+- Zones belong to the rig and stay the same under every scene. `GET /scene` lists them;
+  the one with role `primary` always exists. While it is the only lighting zone it holds
+  exactly the active layout's outputs. Once there are `custom` zones, each keeps its own
+  outputs, and applying a layout moves none of them: use `POST /scene/members/edit`.
+- `POST /scenes` `{name, description}` creates a scene with nothing in the zones it covers
+  and returns a summary; `GET /scenes/{id}` for the full document.
+- `PUT /scenes/{id}` is a whole-document replace of what the scene shows. Each zone needs
+  its `id` (or the exact `name` of a zone the rig has), `name`, `enabled`, `brightness`,
+  and `layers`; `members` and `layout` are accepted and ignored. A zone left out is one the
+  scene does not touch. Set `layout_id` so activating the scene applies the layout.
+- `POST /scenes/{id}/activate` (or the `activate_scene` MCP tool) puts the scene on in the
+  zones it covers; reversible by deactivating it or activating the previous scene.
 
 ## Effects and colour surprises
 

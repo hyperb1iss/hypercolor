@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     )
     from ..models.zone_layout_resource import ZoneLayoutResource
     from ..models.zone_member import ZoneMember
+    from ..models.zone_scene_ref import ZoneSceneRef
     from ..models.zone_view_of import ZoneViewOf
 
 
@@ -23,20 +24,28 @@ T = TypeVar("T", bound="ReplaceZoneRequest")
 
 @_attrs_define
 class ReplaceZoneRequest:
-    """
-    Attributes:
-        brightness (float):
-        enabled (bool):
-        name (str):
-        color (None | str | Unset):
-        description (None | str | Unset):
-        display_target (None | ReplaceZoneRequestDisplayTargetType0 | Unset):
-        id (None | str | Unset):
-        layers (list[ReplaceSceneLayerRequest] | Unset):
-        layout (None | Unset | ZoneLayoutResource):
-        members (list[ZoneMember] | Unset):
-        role (str | Unset):
-        view_of (None | Unset | ZoneViewOf):
+    """What a scene shows in one zone, in a whole-scene replacement.
+
+    `layers`, `brightness`, and `enabled` are written. The zone itself is the
+    rig's, so `name`, `description`, `role`, `color`, `members`, and `layout`
+    are accepted as a read-back document carries them and ignored; the zone
+    routes change them. `id` says which zone, and without one the rig's zone
+    of that `name` is meant. A zone the rig does not have is refused.
+
+        Attributes:
+            brightness (float):
+            enabled (bool):
+            name (str):
+            color (None | str | Unset):
+            description (None | str | Unset):
+            display_target (None | ReplaceZoneRequestDisplayTargetType0 | Unset):
+            id (None | str | Unset):
+            layers (list[ReplaceSceneLayerRequest] | Unset):
+            layout (None | Unset | ZoneLayoutResource):
+            members (list[ZoneMember] | Unset):
+            role (str | Unset):
+            scene (None | Unset | ZoneSceneRef):
+            view_of (None | Unset | ZoneViewOf):
     """
 
     brightness: float
@@ -50,6 +59,7 @@ class ReplaceZoneRequest:
     layout: None | Unset | ZoneLayoutResource = UNSET
     members: list[ZoneMember] | Unset = UNSET
     role: str | Unset = UNSET
+    scene: None | Unset | ZoneSceneRef = UNSET
     view_of: None | Unset | ZoneViewOf = UNSET
 
     def to_dict(self) -> dict[str, Any]:
@@ -57,6 +67,7 @@ class ReplaceZoneRequest:
             ReplaceZoneRequestDisplayTargetType0,
         )
         from ..models.zone_layout_resource import ZoneLayoutResource
+        from ..models.zone_scene_ref import ZoneSceneRef
         from ..models.zone_view_of import ZoneViewOf
 
         brightness = self.brightness
@@ -115,6 +126,14 @@ class ReplaceZoneRequest:
 
         role = self.role
 
+        scene: dict[str, Any] | None | Unset
+        if isinstance(self.scene, Unset):
+            scene = UNSET
+        elif isinstance(self.scene, ZoneSceneRef):
+            scene = self.scene.to_dict()
+        else:
+            scene = self.scene
+
         view_of: dict[str, Any] | None | Unset
         if isinstance(self.view_of, Unset):
             view_of = UNSET
@@ -148,6 +167,8 @@ class ReplaceZoneRequest:
             field_dict["members"] = members
         if role is not UNSET:
             field_dict["role"] = role
+        if scene is not UNSET:
+            field_dict["scene"] = scene
         if view_of is not UNSET:
             field_dict["view_of"] = view_of
 
@@ -163,6 +184,7 @@ class ReplaceZoneRequest:
         )
         from ..models.zone_layout_resource import ZoneLayoutResource
         from ..models.zone_member import ZoneMember
+        from ..models.zone_scene_ref import ZoneSceneRef
         from ..models.zone_view_of import ZoneViewOf
 
         d = dict(src_dict)
@@ -257,6 +279,23 @@ class ReplaceZoneRequest:
 
         role = d.pop("role", UNSET)
 
+        def _parse_scene(data: object) -> None | Unset | ZoneSceneRef:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                scene_type_0 = ZoneSceneRef.from_dict(data)
+
+                return scene_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(None | Unset | ZoneSceneRef, data)
+
+        scene = _parse_scene(d.pop("scene", UNSET))
+
         def _parse_view_of(data: object) -> None | Unset | ZoneViewOf:
             if data is None:
                 return data
@@ -286,6 +325,7 @@ class ReplaceZoneRequest:
             layout=layout,
             members=members,
             role=role,
+            scene=scene,
             view_of=view_of,
         )
 

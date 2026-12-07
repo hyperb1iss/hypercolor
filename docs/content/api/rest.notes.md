@@ -701,8 +701,11 @@ and it is refused before power moves, so a rejected patch changes nothing.
 
 # @tag scenes
 
-Scenes are whole-rig configurations: the effects, zones, and assignments that
-define how your entire setup lights up. Switching scenes swaps the whole rig.
+Zones are the rig's: each has an id, a name, and a set of device segments that
+stay the same whatever is on. A scene is what to show in them. It holds a look
+(layers, brightness, power) for each zone it covers, which may be the whole rig
+or one zone. Activating it changes the zones it covers and leaves the others as
+they are, so several scenes can be on at once, each in its own zones.
 
 {{< img path="img/ui/ui-scenes.webp" alt="The scenes panel in the web UI" />}}
 
@@ -713,35 +716,43 @@ fine-grained editing routes below address the live scene only.
 
 # POST /api/v1/scenes
 
-New scenes are born with a default Primary zone, live mutation mode, and the
-engine's default scene transition.
+A new scene covers every zone with nothing in it, or only the ones `zones`
+names, each by id or exact name. It creates no zone. It starts in live mutation
+mode with the engine's default scene transition; activate it and set effects to
+build it up.
 
 ```json
 {
   "name": "Late Night",
   "description": "Dim amber for late sessions",
   "enabled": true,
-  "mutation_mode": "live"
+  "mutation_mode": "live",
+  "zones": ["Desk", "Shelf"]
 }
 ```
 
 # POST /api/v1/scenes/snapshot
 
-Captures the complete live scene as a new snapshot-mode scene. The snapshot
-keeps the active scene's zones, members, layers, controls, display faces, and
-current named layout reference. Global output brightness is not captured.
+Saves what the rig shows as a new snapshot-mode scene: the layers, controls,
+brightness, and power of every zone, whichever scenes they come from. With
+`zones`, each an id or an exact name, it saves those zones alone, which is how
+one zone's look gets a name of its own. The display faces of screens no zone
+places, the active named layout, and the unassigned-output policy are saved
+along with the primary zone. Global output brightness is not captured.
 
 ```json
 {
-  "name": "Current Rig",
-  "description": "Captured after tuning the desk"
+  "name": "Movie Night",
+  "description": "The theater, after dark",
+  "zones": ["Theater"]
 }
 ```
 
 # GET /api/v1/scenes/{id}
 
-Returns the stored scene as a complete document, including its zones, members,
-layouts, and layer stacks. The response carries the document's `revision` and
+Returns the stored scene as a complete document: the zones it covers, each with
+the scene's layer stack, brightness, and power, beside a read-only copy of what
+the zone is (its name, color, members, and layout). The response carries the document's `revision` and
 `run_epoch`, and their fence, `"<run_epoch>:<revision>"`, as the `ETag` header.
 
 # PUT /api/v1/scenes/{id}
@@ -755,11 +766,20 @@ write, or in an earlier daemon run, is refused with `412 Precondition Failed`.
 
 The route id is authoritative. If the body includes `id`, it must match the
 route or the daemon returns `422 Unprocessable Entity`; `kind` and `is_default`
-likewise must match the stored scene. Existing zone and layer ids must already
-belong to this scene. Omit either id only when creating that resource, and the
-daemon mints it. Omitted optional fields are cleared, so partial update bodies
-are not accepted. A stale `If-Match` returns `412 Precondition Failed` with the
-current revision.
+likewise must match the stored scene. Omitted optional fields are cleared, so
+partial update bodies are not accepted. A stale `If-Match` returns `412
+Precondition Failed` with the current revision.
+
+`zones` says what the scene shows in each zone it covers. A zone's `layers`,
+`brightness`, and `enabled` are written. Its `name`, `description`, `role`,
+`color`, `members`, and `layout` are the rig's: they are accepted, so a document
+can be sent back as it was read, and ignored. Change them with the zone routes
+under `/scene/zones`. A zone is named by `id`, or by `name` when it has no id,
+and one the rig does not have is `422`: create it with `POST /scene/zones`
+first. A zone left out of the body is one the scene stops covering.
+
+Existing layer ids must already belong to this scene. Omit a layer's id only
+when creating the layer, and the daemon mints it.
 
 A layer's `scope` is the one field with three states, as it is on a single-layer
 replace. A value sets the scope, `null` clears it to the whole zone, and leaving
@@ -769,33 +789,61 @@ unchanged changes nothing, and a client that drops the field cannot widen a
 layer. Because a whole-zone layer reads back with no `scope` key, deleting the
 key does not clear a scope; send `null`. Ids the stored layer's scope already
 held are accepted as they are, and any other id must be one of the zone's
-`members` in the same body, or the daemon returns `422` with
-`details.unknown_member`.
+members, or the daemon returns `422` with `details.unknown_member`.
 
 # POST /api/v1/scenes/{id}/activate
 
-Applies the scene's effects and controls with the configured transition. The
+Puts the scene on, with the configured transition, in every zone it covers.
+Every other zone stays as it is. Pass `zones`, each an id or an exact name, to
+put it on in some of its zones only; one it does not cover is `422`. Activating
+a scene that is already on puts it on top again and replaces the zones it has.
+
+```json
+{
+  "transition_ms": 250,
+  "zones": ["Theater"]
+}
+```
+
+Send `{}` to use the scene's authored transition for all of its zones. The
 response reports the post-commit layout and brightness outcomes separately,
-because either side effect may fail after the scene switch has committed. Send
-`{}` to use the scene's authored transition, or pass `{ "transition_ms": 250 }`
-to override its duration for this activation.
+because either side effect may fail after the scene switch has committed. A
+scene applies its named layout and its activation brightness only when it takes
+the primary zone, since both are about the whole rig.
+
+The media producer caps count what the rig would show afterwards, so scenes
+that are on in different zones count together.
 
 # @section scenes Live scene /api/v1/scene
 
 # GET /api/v1/scene
 
-The response always exists and embeds every authored zone, each zone's member
-device segments, and every layer with its real id. The response's `ETag` is the
+The live scene is what the rig shows: every zone, its member device segments,
+and every layer with its real id, under the id, name, and settings of the scene
+activated last. Zones of one live scene may come from different scenes. Each
+zone's `scene` names the one it shows, with its `mutation_mode`, so read a lock
+from the zone and not from the document. The response always exists. Its `ETag` is the
 document's fence, `"<run_epoch>:<revision>"`, ready to send back as `If-Match`.
 
 # PATCH /api/v1/scene
 
-Changes the live scene's name or `unassigned_behavior`. The default scene
-cannot be renamed.
+Changes the active scene's name, or what outputs in no zone do with
+`unassigned_behavior`. The default scene cannot be renamed, and a
+snapshot-locked one answers `409 conflict`. The unassigned-output policy is the
+one of the scene that owns the primary zone.
 
 # POST /api/v1/scene/deactivate
 
-Returns to the default scene and answers with the new live scene document.
+Takes the active scene off. Each zone it had goes back to the scene beneath it,
+down to the default scene. With `zones`, each an id or an exact name, only those
+zones are handed back, each from the scene that owns it, and everything else
+stays on. Answers with the new live scene document.
+
+```json
+{
+  "zones": ["Theater"]
+}
+```
 
 # POST /api/v1/scene/clear
 
@@ -803,13 +851,29 @@ Clears every lighting layer stack, or pass `{ "zone": "<zone_uuid>" }` to
 clear one zone. A screen's view remains owned by the display API, and a
 targeted clear of one is rejected. This is the canonical stop gesture. It
 removes whole-zone and scoped layers alike, with one exception: a layer whose
-scope reaches only screens is a face, not lighting, and stays.
+scope reaches only screens is a face, not lighting, and stays. A zone whose
+scene is snapshot-locked answers `409 conflict`, and so does clearing every zone
+while one is. To make such a zone dark, switch it off with `PATCH
+/scene/zones/{zone}`.
 
 # @section scenes Scene zones /api/v1/scene/zones /api/v1/scene/members
 
-Zones are flexible partitions of the live scene's canvas. Each zone owns member
-device segments and a layer stack. Fine-grained editing is live-tree-only under
-`/scene`; stored scenes use whole-document `PUT /scenes/{id}`.
+Zones are flexible partitions of the rig. A zone keeps its id under every
+scene, so a client can hold on to it. Two kinds of edit go through these routes:
+
+- What the zone is: its name, color, place in the order, members, and layout.
+  These are true in every scene at once, and no scene's lock refuses them.
+- What it shows: its layers and their controls. These are written to the scene
+  that owns the zone, and answer `409 conflict` when that scene is
+  snapshot-locked.
+
+Power and brightness always turn. Under a locked scene they are kept beside it
+until the scene is activated again, and the saved scene is not rewritten.
+Applying an effect always works too: a locked scene lets go of the zone, and the
+effect goes into the scene beneath.
+
+Fine-grained editing is live-tree-only under `/scene`; stored scenes use
+whole-document `PUT /scenes/{id}`.
 
 {{< img path="img/ui/ui-studio-zones.webp" alt="Building zones in Studio" />}}
 
@@ -820,7 +884,7 @@ included, without their layer stacks or layouts. `effect` names the zone's
 effect layer: its topmost layer that covers the whole zone and runs an effect,
 enabled or not, which is the layer status reports and control patches address.
 It is `null` when the zone has no such layer, or when the effect catalog no
-longer knows that effect. The response carries the scene fence as its `ETag`.
+longer knows that effect. `scene` names the scene the zone shows. The response carries the scene fence as its `ETag`.
 
 # POST /api/v1/scene/zones
 
@@ -831,16 +895,18 @@ longer knows that effect. The response carries the scene fence as its `ETag`.
 }
 ```
 
-A name another LED zone of the scene already has, compared without case or
-surrounding spaces, is `409 conflict`, with the holder in `details.zone_id`.
-Display zones are named after their device and take no part in the rule.
+The zone joins the rig with no devices and nothing in it. A live-mode scene that
+is on in the primary zone covers the new zone too; other saved scenes leave it
+alone until they are given a look for it. A name another LED zone already has,
+compared without case or surrounding spaces, is `409 conflict`, with the holder
+in `details.zone_id`. Display zones are named after their device and take no
+part in the rule.
 
 # PATCH /api/v1/scene/zones/{zone}
 
-Updates a zone's name, enabled state, brightness, or color. A rename to a name
-another LED zone of the scene already has is `409 conflict`, as on create, and
-lands none of the patch. A patch that keeps the zone's own name always passes,
-so a stored scene whose zones already share a name stays editable.
+Updates a zone's name, enabled state, brightness, or color, or its place in the
+order with `index`, which counts the LED zones. A rename to a name another LED
+zone already has is `409 conflict`, as on create, and lands none of the patch.
 
 ```json
 {
@@ -852,7 +918,9 @@ so a stored scene whose zones already share a name stays editable.
 
 # DELETE /api/v1/scene/zones/{zone}
 
-The default and display zones cannot be deleted through this route.
+Deletes the zone from the rig and its look from every scene. Its devices end up
+in no zone, and no other device moves. The primary zone and display zones cannot
+be deleted through this route.
 
 # POST /api/v1/scene/zones/{zone}/members
 
@@ -866,10 +934,9 @@ member ids, which are the resource identities for later removal.
 }
 ```
 
-When the zone is the primary zone of a scene with no other LED zone, the
-assigned outputs are also written to the active layout that zone follows, in
-the same commit, so they are still there after the next activation, layout
-apply, or restart. A device that layout already holds outputs for is assigned
+When the zone is the rig's only LED zone, the assigned outputs are also written
+to the active layout that zone follows, in the same commit, so they are still
+there after the next layout apply or restart. A device that layout already holds outputs for is assigned
 as those outputs, under the ids the layout gave them. See
 [`POST /scene/members/edit`](#edit_live_scene_members).
 
@@ -879,16 +946,16 @@ Removes one membership by the member id returned in the live zone document. A
 layer whose `scope` names the member keeps the id and stops rendering on it;
 assigning the same output again revives the layer.
 
-When the zone is the primary zone of a scene with no other LED zone, what
-happens to the active layout that zone follows depends on the output:
+When the zone is the rig's only LED zone, what happens to the active layout that
+zone follows depends on the output:
 
 - **A screen's output** leaves the layout in the same commit, so no later
   rebuild of the zone brings it back.
 - **A light's output** stays in the layout. The layout is the rig: the device
   stays connected, and the scene's `unassigned_behavior` applies to it. The
-  next rebuild of the zone from the layout (an activation, a layout apply, an
-  effect apply, a restart) puts the light back in the zone. Keeping a light
-  out of one single-zone scene for good is not supported yet.
+  next rebuild of the zone from the layout (a layout apply, an effect apply, a
+  restart) puts the light back in the zone. Keeping a light out of a rig's only
+  zone for good is not supported yet.
 
 # POST /api/v1/scene/members/edit
 
@@ -908,9 +975,8 @@ unchanged. The response contains the committed `document` and canonical
 `changes` receipts with complete output snapshots for undo and redo. The
 committed revision is available in `document.revision` and the response `ETag`.
 
-The primary zone of a scene with no other LED zone follows the active layout:
-activations, layout applies, effect applies, and a restart rebuild it from
-that layout. An output that arrives in such a zone, or moves within it, is
+A rig's only LED zone follows the active layout: layout applies, effect applies,
+and a restart rebuild it from that layout. An output that arrives in such a zone, or moves within it, is
 written to the layout in the same commit, as published and as stored: a new
 output is placed at its `index`, and one the layout already holds takes the
 new placement and keeps the rest of its stored copy. A screen that leaves the
@@ -920,15 +986,18 @@ A light that leaves the zone stays in the layout, so its device stays in the
 rig, connected, under the scene's `unassigned_behavior`. The next rebuild of
 the zone brings the light back. That holds for a replay as well: undoing an
 assignment is the same request as an unassignment, so the undo empties the
-zone and leaves the light in the layout. Keeping a light out of one
-single-zone scene for good is not supported yet.
+zone and leaves the light in the layout. Keeping a light out of a rig's only
+zone for good is not supported yet.
 
-A scene with a second LED zone keeps its members itself, and its edits leave
-the layout alone. The two per-zone member routes above write through the same
-way.
+Once the rig has a second LED zone, every zone keeps its members itself, and
+edits leave the layout alone. Deleting the last other zone turns that around:
+the deletion writes the remaining zone's members and placements into the active
+layout, so nothing on screen moves. The two per-zone member routes above write
+through the same way.
 
-Scoped layers follow their outputs. When an edit moves every live output of a
-layer's `scope` to one other zone, the layer moves to the top of that zone's
+Scoped layers follow their outputs, in the live scene and in every saved one.
+When an edit moves every live output of a layer's `scope` to one other zone, the
+layer moves to the top of that zone's
 stack with its id and scope intact. When it moves only some of them, the layer
 stays and loses those ids. The response lists each such layer in `layer_moves`,
 with its zone and stack position before and after and its scope before and

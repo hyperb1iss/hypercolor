@@ -4252,6 +4252,11 @@ async fn status_and_the_zones_resource_list_the_lighting_zones() {
         [rig.primary_id.as_str(), rig.custom_id.as_str()],
         "lighting zones in scene order, the screen left out"
     );
+    let owner = json!({
+        "id": SceneId::DEFAULT,
+        "name": "Default",
+        "mutation_mode": "live"
+    });
     assert_eq!(
         zones[0],
         json!({
@@ -4261,7 +4266,8 @@ async fn status_and_the_zones_resource_list_the_lighting_zones() {
             "enabled": true,
             "brightness": 100,
             "effect": zones[0]["effect"].clone(),
-            "member_count": 1
+            "member_count": 1,
+            "scene": owner
         })
     );
     assert_eq!(zones[0]["effect"]["name"], "Current");
@@ -4274,7 +4280,8 @@ async fn status_and_the_zones_resource_list_the_lighting_zones() {
             "enabled": false,
             "brightness": 40,
             "effect": null,
-            "member_count": 1
+            "member_count": 1,
+            "scene": owner
         })
     );
 
@@ -4563,4 +4570,92 @@ async fn an_effect_or_color_on_a_zone_switches_it_on_and_wakes_output() {
             "{tool} resumes paused output"
         );
     }
+}
+
+/// A scene made for one zone takes that zone alone, and `zones` is exact
+/// like every `zone` argument: a part of a name is refused with the zone it
+/// probably meant.
+#[tokio::test]
+async fn scenes_are_created_and_activated_for_named_zones() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let theater = hypercolor_daemon::domain::zone::create_zone(
+        &state.domains.scene,
+        hypercolor_daemon::domain::zone::CreateZone {
+            name: "Theater".to_owned(),
+            color: None,
+            fallback_canvas: (640, 480),
+            fence: None,
+        },
+    )
+    .await
+    .expect("the rig should take a second zone")
+    .zone
+    .id;
+    execute_tool_with_state(
+        "create_scene",
+        &json!({ "name": "Movie Night", "zones": ["theater"] }),
+        state.as_ref(),
+    )
+    .await
+    .expect("a scene for one zone should be created");
+    execute_tool_with_state("create_scene", &json!({ "name": "Work" }), state.as_ref())
+        .await
+        .expect("a scene for every zone should be created");
+    let owners = async || {
+        let manager = state.scene_manager.snapshot().await;
+        manager
+            .zone_records()
+            .iter()
+            .map(|zone| {
+                manager
+                    .zone_owner(zone.id)
+                    .and_then(|owner| manager.get(&owner))
+                    .map(|scene| scene.name.clone())
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    execute_tool_with_state(
+        "activate_scene",
+        &json!({ "name": "Movie Night" }),
+        state.as_ref(),
+    )
+    .await
+    .expect("the scene should activate");
+    assert_eq!(owners().await, ["Default", "Movie Night"]);
+
+    let listed = execute_tool_with_state("list_scenes", &json!({}), state.as_ref())
+        .await
+        .expect("scenes should list");
+    let movie = listed["scenes"]
+        .as_array()
+        .expect("scenes")
+        .iter()
+        .find(|scene| scene["name"] == "Movie Night")
+        .expect("the scene is listed");
+    assert_eq!(movie["covers"], json!([theater]));
+    assert_eq!(movie["active_zones"], json!([theater]));
+
+    execute_tool_with_state(
+        "activate_scene",
+        &json!({ "name": "Work", "zones": [theater.to_string()] }),
+        state.as_ref(),
+    )
+    .await
+    .expect("the scene should activate for one zone");
+    assert_eq!(owners().await, ["Default", "Work"]);
+
+    let refused = execute_tool_with_state(
+        "activate_scene",
+        &json!({ "name": "Work", "zones": ["Main", "theat"] }),
+        state.as_ref(),
+    )
+    .await
+    .expect_err("a part of a name is no zone");
+    let details = refused.details().expect("details");
+    assert_eq!(details["parameter"], "zones");
+    assert_eq!(details["suggestion"], "Theater");
+    assert_eq!(owners().await, ["Default", "Work"], "and nothing changed");
 }
