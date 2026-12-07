@@ -1,8 +1,8 @@
 //! Scene picker modal — list saved scenes, activate one, or return to Default.
 //!
 //! Opened with `c`. Arrow keys / j/k navigate, Enter activates, Esc closes.
-//! The first row is always the ephemeral "Default" scene (mapped to
-//! `POST /scene/deactivate`), mirroring the web UI's "Return to Default".
+//! The first row is always the "Default" scene, mirroring the web UI's
+//! "Return to Default".
 
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use hypercolor_types::scene::{SceneKind, SceneMutationMode};
@@ -25,7 +25,7 @@ pub enum ScenePickerAction {
     /// Activate the scene with this ID.
     Activate(String),
     /// Return to the ephemeral default scene.
-    Deactivate,
+    ReturnToDefault,
 }
 
 #[derive(Debug, Clone)]
@@ -137,7 +137,7 @@ impl ScenePicker {
         match self.entries.get(self.selected) {
             Some(entry) if entry.active => ScenePickerAction::Close,
             Some(SceneEntry { id: Some(id), .. }) => ScenePickerAction::Activate(id.clone()),
-            Some(SceneEntry { id: None, .. }) => ScenePickerAction::Deactivate,
+            Some(SceneEntry { id: None, .. }) => ScenePickerAction::ReturnToDefault,
             None => ScenePickerAction::Close,
         }
     }

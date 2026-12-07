@@ -31,6 +31,7 @@ fn zone_resource(
         layout: None,
         layers: Vec::new(),
         view_of: None,
+        scene: None,
     }
 }
 

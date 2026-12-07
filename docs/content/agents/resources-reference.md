@@ -182,14 +182,15 @@ Lighting zones an agent can address by name.
       "enabled": true,
       "brightness": 60,
       "effect": { "id": "...", "name": "Bubble Garden" },
-      "member_count": 23
+      "member_count": 23,
+      "scene": { "id": "01a2...", "name": "Movie Night", "mutation_mode": "snapshot" }
     }
   ],
   "total": 1
 }
 ```
 
-`role` is `primary` for the zone content goes to when a tool names none. `brightness` is the zone's own 0-100 level, applied beneath global brightness, and `enabled` is its on switch. Pass a zone's `id`, or its exact `name` in any case, as `zone` to `set_effect`, `set_color`, `set_brightness`, or `set_output_power` to act on that zone alone. Those tools refuse a part of a name, and an automation should store the `id` so a rename cannot retarget it.
+`scene` is the scene the zone shows. While its `mutation_mode` is `snapshot`, layer and control edits in the zone are refused; power, brightness, and a new effect or color always land. `role` is `primary` for the zone content goes to when a tool names none. `brightness` is the zone's own 0-100 level, applied beneath global brightness, and `enabled` is its on switch. Pass a zone's `id`, or its exact `name` in any case, as `zone` to `set_effect`, `set_color`, `set_brightness`, or `set_output_power` to act on that zone alone. Those tools refuse a part of a name, and an automation should store the `id` so a rename cannot retarget it.
 
 ## hypercolor://scenes
 
@@ -210,6 +211,8 @@ List saved scenes available to activate.
       "mutation_mode": "snapshot",
       "layout_id": "desk-main",
       "activation_brightness": 0.35,
+      "covers": ["01a24a7f-..."],
+      "active_zones": [],
       "active": false
     }
   ],
@@ -217,10 +220,10 @@ List saved scenes available to activate.
 }
 ```
 
-Each scene reports its `id`, `name`, `description`, `enabled` state, `mutation_mode`, optional `layout_id`, optional `activation_brightness`, and `active` flag. Call `activate_scene` with its name or id to make it live.
+Each scene reports its `id`, `name`, `description`, `enabled` state, `mutation_mode`, optional `layout_id`, optional `activation_brightness`, the zones it `covers`, the `active_zones` that show it now, and an `active` flag for the scene activated last. Call `activate_scene` with its name or id to put it on.
 
 {% <callout type="info"> %}
-Hypercolor stores reusable lighting state as scenes. Snapshot-mode scenes preserve a captured configuration and block runtime actions from rewriting it. Hypercolor does not schedule scenes itself, so an external automation system calls `activate_scene` when its conditions match.
+Hypercolor stores reusable lighting state as scenes. Snapshot-mode scenes preserve what they captured: no runtime action rewrites one. Hypercolor does not schedule scenes itself, so an external automation system calls `activate_scene` when its conditions match.
 {% </callout> %}
 
 ## hypercolor://audio

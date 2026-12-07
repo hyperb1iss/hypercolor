@@ -1,6 +1,6 @@
 +++
 title = "Multi-zone walkthrough"
-description = "Build a multi-zone scene step by step: start a scene, add zones, bring devices in, let the rig place them, give every zone its own look, and undo anything."
+description = "Split your rig into zones step by step: start a scene, add zones, bring devices in, let the rig place them, give every zone its own look, and undo anything."
 weight = 90
 +++
 
@@ -11,7 +11,7 @@ By the end of this walkthrough one scene runs three looks at once: the keyboard 
 This is the end-to-end version of the focused pages. For the details behind each step, see [Zones](@/studio/zones.md), [Device assignment](@/studio/device-assignment.md), [Layouts](@/studio/layouts.md), and [Layers](@/studio/layers.md).
 
 {% <callout type="info"> %}
-A **scene** is the whole-rig configuration. A **zone** is a partition of that scene with its own canvas and its own layers. One scene holds many zones, each driving its own set of device outputs. Switching scenes swaps every zone together; this walkthrough builds one scene.
+A **zone** is a partition of your rig with its own canvas and its own set of device outputs. A **scene** is what your zones show. The zones you make here stay for every scene; the looks you put in them are saved in the scene this walkthrough starts.
 {% </callout> %}
 
 ## Before you start
@@ -22,22 +22,22 @@ Open Studio in the web UI and check two things:
 - Your devices sit roughly where they physically are on the **Main** tab's canvas. Zones place arriving devices from that arrangement, so a minute spent here pays off in every zone you build.
 
 {% <callout type="tip"> %}
-In a scene with a single zone, the Main canvas is your rig's layout, shared with every single-zone scene. Arrange it there once and every zone you make later starts from it. See [Layouts](@/studio/layouts.md#where-a-canvas-edit-lands).
+While Main is your only zone, its canvas is your rig's layout. Arrange it there once and every zone you make later starts from it. See [Layouts](@/studio/layouts.md#where-a-canvas-edit-lands).
 {% </callout> %}
 
 ## 1. Start a scene for it
 
-Build the split in its own scene, so the scene you have now stays as it is.
+Build the new looks in their own scene, so the scene you have now keeps its own. The zones themselves are your rig's: the scene you came from will have them too, dark until you put something in them.
 
 1. Open the **scene picker** at the right of the Studio header.
 2. Choose **New scene**.
 3. Type a name, such as `Desk Session`.
-4. Leave **Duplicate current** selected. The new scene starts as a copy of the one running now: the same Main zone, the same device placement, the same look.
+4. Leave **Duplicate current** selected. The new scene starts as a copy of what is on now.
 5. Click **Create scene**.
 
 Studio switches to the new scene. The header now shows `Desk Session`, and the tab strip shows one **Main** tab with a **+** after it.
 
-Choose **Blank** instead to start with one Main zone holding every device in your rig, and no effects yet. See [Scenes](@/studio/scenes.md) for both.
+Choose **Blank** instead to start with no effects in any zone. See [Scenes](@/studio/scenes.md) for both.
 
 ## 2. Add a zone
 
@@ -156,11 +156,11 @@ graph TD
     UN --> POL[Unassigned policy:<br/>off / hold / follow a zone]
 {% </mermaid> %}
 
-All three zones render together and switch together when the scene changes. Changing one zone's look never disturbs the others. Switch back to the scene you started from with the scene picker any time; `Desk Session` waits in the list, exactly as you left it.
+All three zones render together and switch together when the scene changes. Changing one zone's look never disturbs the others. Switch back to the scene you started from with the scene picker any time; `Desk Session` waits in the list with the looks you gave it. The devices you moved stay in their new zones, so give those zones a look in your other scenes as well.
 
 ## Where to go next
 
 - [Zones](@/studio/zones.md): the full zone lifecycle: add, rename, color, turn on or off, dim, reorder, and delete.
 - [Device assignment](@/studio/device-assignment.md): every way to move devices and channels, and where arrivals land.
-- [Scenes](@/studio/scenes.md): creating, duplicating, and switching whole-rig configurations.
+- [Scenes](@/studio/scenes.md): creating, duplicating, and switching scenes.
 - [Zone API and concurrency](@/studio/zone-api-and-concurrency.md): the REST routes and the single scene `revision` contract behind every move you just made.

@@ -6,6 +6,7 @@
 
 use std::path::PathBuf;
 
+use hypercolor_core::scene::SceneManager;
 use hypercolor_types::api::effects::{EffectCapabilitySet, EffectSourceKind, EffectSummary};
 use hypercolor_types::api::scenes::SceneSummary;
 use hypercolor_types::effect::{EffectMetadata, EffectSource};
@@ -76,7 +77,8 @@ pub(crate) fn effect_summary_with_details(meta: &EffectMetadata) -> EffectSummar
     )
 }
 
-pub(crate) fn scene_summary(scene: &Scene) -> SceneSummary {
+/// Summarize a scene, with the zones that show it in `manager` now.
+pub(crate) fn scene_summary(scene: &Scene, manager: &SceneManager) -> SceneSummary {
     SceneSummary {
         id: scene.id.to_string(),
         name: scene.name.clone(),
@@ -86,6 +88,18 @@ pub(crate) fn scene_summary(scene: &Scene) -> SceneSummary {
         mutation_mode: scene.mutation_mode,
         layout_id: scene.layout_id.clone(),
         activation_brightness: scene.activation_brightness,
+        covers: scene
+            .zones
+            .iter()
+            .filter(|zone| zone.is_led_zone())
+            .map(|zone| zone.id)
+            .collect(),
+        active_zones: manager
+            .zone_records()
+            .iter()
+            .map(|zone| zone.id)
+            .filter(|zone_id| manager.zone_owner(*zone_id) == Some(scene.id))
+            .collect(),
     }
 }
 

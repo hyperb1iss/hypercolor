@@ -654,18 +654,16 @@ fn activating_over_the_primary_zone_says_so() {
     );
     let fade = rig.manager.transition_plan().map(TransitionPlan::identity);
     assert!(fade.is_some());
-    for already_on in [rig.studio, SceneId::DEFAULT] {
-        assert_eq!(
-            rig.activate(already_on),
-            OwnerChange::default(),
-            "a scene that gains no zone takes none from anybody"
-        );
-        assert_eq!(
-            rig.manager.transition_plan().map(TransitionPlan::identity),
-            fade,
-            "and the fade in progress goes on"
-        );
-    }
+    assert_eq!(
+        rig.activate(rig.studio),
+        OwnerChange::default(),
+        "a scene that gains no zone takes none from anybody"
+    );
+    assert_eq!(
+        rig.manager.transition_plan().map(TransitionPlan::identity),
+        fade,
+        "and the fade in progress goes on"
+    );
 }
 
 /// A fade moves the zones that change hands. What belongs to no zone goes
@@ -724,6 +722,19 @@ fn a_cut_ends_only_a_fade_of_its_own_zones() {
         check(&rig.manager);
         assert_eq!(fade(&rig), left, "cut {zone_name} back");
     }
+}
+
+#[test]
+fn releasing_a_zone_ends_the_fade_that_was_moving_it() {
+    let mut rig = rig();
+    rig.activate(rig.studio);
+    assert!(rig.manager.transition_plan().is_some());
+    rig.manager.release_zones(&rig.studio, &[rig.theater]);
+    check(&rig.manager);
+    assert!(
+        rig.manager.transition_plan().is_none(),
+        "Studio Session is still on for the desk, but the theater left it"
+    );
 }
 
 #[test]
@@ -875,6 +886,52 @@ fn the_default_scene_is_never_deactivated_and_buries_nothing() {
 
     assert_eq!(rig.manager.deactivate_current(), OwnerChange::default());
     check(&rig.manager);
+}
+
+#[test]
+fn putting_the_default_scene_on_takes_the_zones_back_from_every_user_scene() {
+    let mut rig = Rig::watching();
+    let change = rig.activate(SceneId::DEFAULT);
+    assert_eq!(change.zones, vec![rig.desk, rig.theater]);
+    assert_eq!(rig.manager.active_scene_id(), Some(&SceneId::DEFAULT));
+    assert_eq!(rig.manager.priority_stack().len(), 1);
+
+    // For one zone, the scenes over it keep the rest of the rig.
+    let mut rig = Rig::watching();
+    rig.manager
+        .activate_zones(&SceneId::DEFAULT, &[rig.theater], None)
+        .expect("the Default covers every zone");
+    check(&rig.manager);
+    assert_eq!(
+        rig.manager.zone_owner(rig.theater),
+        Some(SceneId::DEFAULT),
+        "neither Movie Night nor Studio Session beneath it has the theater"
+    );
+    assert_eq!(rig.manager.zone_owner(rig.desk), Some(rig.studio));
+    let default = rig
+        .manager
+        .priority_stack()
+        .get(&SceneId::DEFAULT)
+        .expect("the Default is always on");
+    assert!(default.screens, "the Default still speaks for its screens");
+    assert_eq!(default.coverage.len(), 2);
+}
+
+#[test]
+fn a_scene_that_outranks_a_user_keeps_its_zone_from_the_default() {
+    let mut rig = Rig::watching();
+    let mut alert = make_scene("Doorbell");
+    alert.priority = ScenePriority::ALERT;
+    alert.zones = vec![rig.stored_zone(rig.movie, rig.theater).clone()];
+    let alert_id = alert.id;
+    rig.manager.create(alert).expect("alert");
+    rig.activate(alert_id);
+
+    rig.activate(SceneId::DEFAULT);
+    assert_eq!(rig.manager.zone_owner(rig.theater), Some(alert_id));
+    assert_eq!(rig.manager.zone_owner(rig.desk), Some(SceneId::DEFAULT));
+    rig.manager.deactivate_current();
+    assert_eq!(rig.manager.zone_owner(rig.theater), Some(SceneId::DEFAULT));
 }
 
 #[test]

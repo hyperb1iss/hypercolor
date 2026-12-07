@@ -5,8 +5,16 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use http::{Method, Request, StatusCode};
+use hypercolor_core::bus::TimestampedEvent;
+use hypercolor_core::effect::EffectEntry;
 use hypercolor_daemon::api;
 use hypercolor_daemon::app_state::AppState;
+use hypercolor_types::control::ControlValue;
+use hypercolor_types::effect::{
+    ControlDefinition, ControlKind, ControlType, EffectCategory, EffectId, EffectMetadata,
+    EffectSource, EffectState,
+};
+use hypercolor_types::event::{HypercolorEvent, ZoneChangeKind};
 use hypercolor_types::spatial::{LedTopology, NormalizedPosition, Output, StripDirection};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -176,6 +184,131 @@ impl Home {
     }
 }
 
+impl Home {
+    /// Install an effect with one control, `speed`.
+    async fn effect(&self, name: &str) -> EffectId {
+        let metadata = EffectMetadata {
+            id: EffectId::new(uuid::Uuid::now_v7()),
+            name: name.to_owned(),
+            author: "test".to_owned(),
+            version: "0.1.0".to_owned(),
+            description: name.to_owned(),
+            category: EffectCategory::Ambient,
+            tags: Vec::new(),
+            controls: vec![ControlDefinition {
+                id: "speed".to_owned(),
+                name: "Speed".to_owned(),
+                kind: ControlKind::Number,
+                control_type: ControlType::Slider,
+                default_value: ControlValue::Float(0.25),
+                min: Some(0.0),
+                max: Some(1.0),
+                step: None,
+                labels: Vec::new(),
+                group: None,
+                tooltip: None,
+                aspect_lock: None,
+                preview_source: None,
+                binding: None,
+            }],
+            presets: Vec::new(),
+            audio_reactive: false,
+            screen_reactive: false,
+            input_reactive: false,
+            source: EffectSource::Native {
+                path: format!("builtin/{name}").into(),
+            },
+            license: None,
+        };
+        let id = metadata.id;
+        let _ = self
+            .state
+            .domains
+            .effects
+            .register(EffectEntry {
+                source_path: format!("/tmp/{name}").into(),
+                metadata,
+                modified: std::time::SystemTime::now(),
+                state: EffectState::Loading,
+            })
+            .await;
+        id
+    }
+
+    /// Put an effect in a zone, by the effect's name.
+    async fn apply(&self, effect: &str, zone: &str) -> Value {
+        self.post(
+            &format!("/api/v1/effects/{effect}/apply"),
+            json!({ "zone": zone }),
+        )
+        .await
+    }
+
+    /// What every zone of the rig shows, by zone name: the scene that owns
+    /// it, and its effect.
+    async fn shown(&self) -> Vec<(String, String, Option<String>)> {
+        let zones = self.get("/api/v1/scene/zones").await;
+        zones["items"]
+            .as_array()
+            .expect("zone items")
+            .iter()
+            .map(|zone| {
+                (
+                    text(&zone["name"]),
+                    text(&zone["scene"]["name"]),
+                    zone["effect"]["name"].as_str().map(ToOwned::to_owned),
+                )
+            })
+            .collect()
+    }
+
+    /// A stored scene's document without the revision, which every commit
+    /// moves.
+    async fn saved(&self, scene: &str) -> Value {
+        let mut document = self.get(&format!("/api/v1/scenes/{scene}")).await;
+        document
+            .as_object_mut()
+            .expect("a scene document")
+            .remove("revision");
+        document
+    }
+
+    /// The scene store as it is on disk.
+    fn scene_store(&self) -> Vec<u8> {
+        std::fs::read(self.tempdir.path().join("scenes.json")).expect("the scene store is written")
+    }
+}
+
+/// A scene event reduced to what a client of the live scene acts on.
+#[derive(Debug, PartialEq, Eq)]
+enum Seen {
+    Zone(String, ZoneChangeKind),
+    Active(String),
+}
+
+/// The zone changes and scene switches published since `events` subscribed.
+fn seen(events: &mut tokio::sync::broadcast::Receiver<TimestampedEvent>) -> Vec<Seen> {
+    std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|timestamped| match timestamped.event {
+            HypercolorEvent::ZoneChanged { zone_id, kind, .. } => {
+                Some(Seen::Zone(zone_id.to_string(), kind))
+            }
+            HypercolorEvent::ActiveSceneChanged { current_name, .. } => {
+                Some(Seen::Active(current_name))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn row(zone: &str, scene: &str, effect: Option<&str>) -> (String, String, Option<String>) {
+    (
+        zone.to_owned(),
+        scene.to_owned(),
+        effect.map(ToOwned::to_owned),
+    )
+}
+
 fn text(value: &Value) -> String {
     value.as_str().expect("a string").to_owned()
 }
@@ -245,5 +378,591 @@ async fn deleting_the_last_custom_zone_leaves_every_other_output_where_it_was() 
     assert!(
         exclusions.contains("mock:couch") && !exclusions.contains("mock:desk"),
         "discovery puts back neither strip: {exclusions}"
+    );
+}
+
+/// A remote control keeps the id of the zone it drives, and nothing about
+/// that zone's identity is a scene's business.
+#[tokio::test]
+async fn a_zone_id_read_before_a_switch_addresses_the_same_zone_after_it() {
+    let (home, theater) = Home::with_theater().await;
+    let aurora = home.effect("Aurora").await;
+    home.apply("Aurora", &theater).await;
+    let before = home.zone(&theater).await;
+    assert_eq!(before["scene"]["name"], "Default");
+    let work = home.post("/api/v1/scenes", json!({ "name": "Work" })).await;
+    let mut events = home.state.event_bus.subscribe_all();
+
+    let scene = format!("/api/v1/scenes/{}/activate", text(&work["id"]));
+    home.post(&scene, json!({})).await;
+
+    let after = home.zone(&theater).await;
+    for field in ["id", "name", "role", "color", "members", "layout"] {
+        assert_eq!(after[field], before[field], "{field}");
+    }
+    assert_eq!(after["layers"], json!([]), "the new scene shows nothing");
+    assert_eq!(
+        after["scene"],
+        json!({ "id": work["id"], "name": "Work", "mutation_mode": "live" })
+    );
+    let primary = home.primary().await;
+    assert_eq!(
+        seen(&mut events),
+        [
+            Seen::Active("Work".to_owned()),
+            Seen::Zone(primary, ZoneChangeKind::Updated),
+            Seen::Zone(theater.clone(), ZoneChangeKind::Updated),
+        ]
+    );
+
+    let patched = home
+        .ok(
+            Method::PATCH,
+            &format!("/api/v1/scene/zones/{theater}"),
+            json!({ "brightness": 0.5 }),
+        )
+        .await;
+    assert_eq!(patched["id"], json!(theater));
+    home.apply("Aurora", &theater).await;
+    home.post("/api/v1/scene/deactivate", Value::Null).await;
+
+    let back = home.zone(&theater).await;
+    assert_eq!(back, before, "the edits went into the scene that was on");
+    let work = home.saved(&text(&work["id"])).await;
+    let look = work["zones"]
+        .as_array()
+        .expect("zones")
+        .iter()
+        .find(|zone| zone["id"] == json!(theater))
+        .expect("the scene covers the theater");
+    assert_eq!(look["brightness"], json!(0.5));
+    assert_eq!(
+        look["layers"][0]["source"]["effect_id"],
+        json!(aurora.to_string())
+    );
+    assert_eq!(look["scene"]["name"], "Work");
+}
+
+/// Save what the theater shows, put it on by name, and drive the theater
+/// while the saved scene is locked. The saved scene never changes, and the
+/// rest of the rig never notices.
+#[tokio::test]
+async fn a_theater_look_is_driven_while_it_is_locked_and_never_rewritten() {
+    let (home, theater) = Home::with_theater().await;
+    let primary = home.primary().await;
+    for effect in ["Aurora", "Ember", "Tide"] {
+        home.effect(effect).await;
+    }
+    home.apply("Ember", &primary).await;
+    home.apply("Aurora", &theater).await;
+    let movie = home
+        .post(
+            "/api/v1/scenes/snapshot",
+            json!({ "name": "Movie Night", "zones": [" theater "] }),
+        )
+        .await;
+    assert_eq!(movie["covers"], json!([theater]));
+    assert_eq!(movie["active_zones"], json!([]));
+    assert_eq!(movie["mutation_mode"], "snapshot");
+    assert!(
+        movie.get("layout_id").is_none(),
+        "a look without the primary zone says nothing about the layout"
+    );
+    home.apply("Tide", &theater).await;
+    let movie_id = text(&movie["id"]);
+    let saved = home.saved(&movie_id).await;
+    let store = home.scene_store();
+    let unchanged = async |step: &str| {
+        assert_eq!(home.saved(&movie_id).await, saved, "{step}");
+        assert_eq!(home.scene_store(), store, "{step}: the store's bytes");
+    };
+    let desk = home.zone(&primary).await;
+    let mut events = home.state.event_bus.subscribe_all();
+
+    let activated = home
+        .post("/api/v1/scenes/Movie%20Night/activate", json!({}))
+        .await;
+    assert_eq!(activated["layout"]["applied"], false);
+    assert_eq!(
+        home.shown().await,
+        [
+            row("Main", "Default", Some("Ember")),
+            row("Theater", "Movie Night", Some("Aurora")),
+        ]
+    );
+    assert_eq!(home.zone(&primary).await, desk);
+    assert_eq!(
+        home.zone(&theater).await["scene"]["mutation_mode"],
+        "snapshot"
+    );
+    let listed = home.get("/api/v1/scenes").await;
+    assert_eq!(listed["items"][0]["active_zones"], json!([theater]));
+    assert_eq!(
+        seen(&mut events),
+        [
+            Seen::Active("Movie Night".to_owned()),
+            Seen::Zone(theater.clone(), ZoneChangeKind::Updated),
+        ],
+        "only the theater changed hands"
+    );
+    unchanged("activation").await;
+
+    for (patch, field) in [
+        (json!({ "enabled": false }), "enabled"),
+        (json!({ "enabled": true, "brightness": 0.25 }), "brightness"),
+    ] {
+        let uri = format!("/api/v1/scene/zones/{theater}");
+        let patched = home.ok(Method::PATCH, &uri, patch.clone()).await;
+        assert_eq!(patched[field], patch[field]);
+        assert_eq!(home.zone(&theater).await[field], patch[field]);
+        assert_eq!(
+            seen(&mut events),
+            [Seen::Zone(theater.clone(), ZoneChangeKind::Updated)]
+        );
+        unchanged(field).await;
+    }
+
+    let layer = text(&home.zone(&theater).await["layers"][0]["id"]);
+    for (method, path, body) in [
+        (
+            Method::PATCH,
+            format!("layers/{layer}/controls"),
+            json!({ "values": { "speed": { "kind": "float", "value": 0.75 } } }),
+        ),
+        (
+            Method::POST,
+            "layers".to_owned(),
+            json!({ "source": { "type": "color_fill", "rgba": [1.0, 0.0, 0.0, 1.0] } }),
+        ),
+    ] {
+        let uri = format!("/api/v1/scene/zones/{theater}/{path}");
+        let (status, refused) = home.call(method, &uri, body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{uri}: {refused}");
+    }
+    let clear = json!({ "zone": theater });
+    let (status, _) = home.call(Method::POST, "/api/v1/scene/clear", clear).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(seen(&mut events), []);
+
+    let applied = home.apply("Ember", &theater).await;
+    assert_eq!(applied["zone"]["scene"]["name"], "Default");
+    assert_eq!(
+        home.shown().await,
+        [
+            row("Main", "Default", Some("Ember")),
+            row("Theater", "Default", Some("Ember")),
+        ],
+        "the locked scene let go of the zone"
+    );
+    assert_eq!(
+        seen(&mut events),
+        [
+            Seen::Active("Default".to_owned()),
+            Seen::Zone(theater.clone(), ZoneChangeKind::Updated),
+        ],
+        "one switch and one change, although the zone changed hands first"
+    );
+    assert_eq!(home.zone(&primary).await, desk);
+    unchanged("an effect").await;
+}
+
+/// Zones are handed back one by one, each to the scene beneath the one that
+/// owns it, whichever scene is on top.
+#[tokio::test]
+async fn one_zone_is_deactivated_and_the_rest_stay() {
+    let (home, theater) = Home::with_theater().await;
+    let primary = home.primary().await;
+    for effect in ["Aurora", "Ember"] {
+        home.effect(effect).await;
+    }
+    for zone in [&primary, &theater] {
+        home.apply("Aurora", zone).await;
+    }
+    let whole = home
+        .post("/api/v1/scenes/snapshot", json!({ "name": "Everything" }))
+        .await;
+    assert_eq!(whole["covers"], json!([primary, theater]));
+    assert!(whole["layout_id"].is_string(), "it has the primary zone");
+    for zone in [&primary, &theater] {
+        home.apply("Ember", zone).await;
+    }
+    home.post("/api/v1/scenes/Everything/activate", json!({}))
+        .await;
+    let mut events = home.state.event_bus.subscribe_all();
+
+    let document = home
+        .post("/api/v1/scene/deactivate", json!({ "zones": ["Theater"] }))
+        .await;
+    assert_eq!(document["name"], "Everything", "it is still on");
+    assert_eq!(
+        home.shown().await,
+        [
+            row("Main", "Everything", Some("Aurora")),
+            row("Theater", "Default", Some("Ember")),
+        ]
+    );
+    assert_eq!(
+        seen(&mut events),
+        [Seen::Zone(theater.clone(), ZoneChangeKind::Updated)]
+    );
+    home.post("/api/v1/scene/deactivate", json!({ "zones": [theater] }))
+        .await;
+    assert_eq!(seen(&mut events), [], "it is back already");
+
+    // A scene on for the theater alone goes back on from under another one.
+    home.post(
+        "/api/v1/scenes/Everything/activate",
+        json!({ "zones": ["theater"] }),
+    )
+    .await;
+    home.post(
+        "/api/v1/scenes",
+        json!({ "name": "Work", "zones": [primary] }),
+    )
+    .await;
+    home.post("/api/v1/scenes/Work/activate", json!({})).await;
+    assert_eq!(
+        home.shown().await,
+        [
+            row("Main", "Work", None),
+            row("Theater", "Everything", Some("Aurora")),
+        ]
+    );
+    home.post("/api/v1/scene/deactivate", json!({ "zones": ["Theater"] }))
+        .await;
+    assert_eq!(
+        home.shown().await,
+        [
+            row("Main", "Work", None),
+            row("Theater", "Default", Some("Ember")),
+        ]
+    );
+}
+
+/// Two saved scenes are on, one over the other. Deactivating shows the one
+/// beneath, and putting the Default scene on takes off both.
+#[tokio::test]
+async fn returning_to_default_takes_off_every_saved_scene() {
+    let (home, theater) = Home::with_theater().await;
+    let primary = home.primary().await;
+    for effect in ["Aurora", "Ember"] {
+        home.effect(effect).await;
+    }
+    for zone in [&primary, &theater] {
+        home.apply("Aurora", zone).await;
+    }
+    for name in ["First", "Second"] {
+        home.post("/api/v1/scenes/snapshot", json!({ "name": name }))
+            .await;
+    }
+    for zone in [&primary, &theater] {
+        home.apply("Ember", zone).await;
+    }
+    let both_on = async || {
+        for name in ["First", "Second"] {
+            home.post(&format!("/api/v1/scenes/{name}/activate"), json!({}))
+                .await;
+        }
+    };
+
+    both_on().await;
+    let beneath = home.post("/api/v1/scene/deactivate", Value::Null).await;
+    assert_eq!(beneath["name"], "First");
+
+    both_on().await;
+    home.post(
+        "/api/v1/scenes/default/activate",
+        json!({ "zones": ["Theater"] }),
+    )
+    .await;
+    assert_eq!(
+        home.shown().await,
+        [
+            row("Main", "Second", Some("Aurora")),
+            row("Theater", "Default", Some("Ember")),
+        ]
+    );
+
+    home.post("/api/v1/scenes/default/activate", json!({}))
+        .await;
+    assert_eq!(
+        home.shown().await,
+        [
+            row("Main", "Default", Some("Ember")),
+            row("Theater", "Default", Some("Ember")),
+        ]
+    );
+    let live = home.get("/api/v1/scene").await;
+    assert_eq!(live["name"], "Default");
+}
+
+/// `zones` takes ids and exact names, and a request that names a zone the
+/// rig or the scene does not have changes nothing.
+#[tokio::test]
+async fn zones_are_named_exactly_or_refused() {
+    let (home, theater) = Home::with_theater().await;
+    let look = json!({ "name": "Theater Look", "zones": [theater] });
+    home.post("/api/v1/scenes", look).await;
+    let revision = home.state.scene_manager.revision();
+    let activate = "/api/v1/scenes/Theater%20Look/activate";
+
+    for (uri, body, says) in [
+        (
+            activate,
+            json!({ "zones": ["theat"] }),
+            "no zone matches 'theat' (did you mean 'Theater'?); zones: Main, Theater",
+        ),
+        (activate, json!({ "zones": [] }), "name at least one zone"),
+        (activate, json!({ "zones": ["Main"] }), "does not cover"),
+        (
+            "/api/v1/scene/deactivate",
+            json!({ "zones": ["Hallway"] }),
+            "no zone matches 'Hallway'; zones: Main, Theater",
+        ),
+        (
+            "/api/v1/scenes/snapshot",
+            json!({ "name": "Nothing", "zones": [] }),
+            "name at least one zone",
+        ),
+        (
+            "/api/v1/scenes",
+            json!({ "name": "Nowhere", "zones": [uuid::Uuid::now_v7()] }),
+            "no zone matches",
+        ),
+    ] {
+        let (status, refused) = home.call(Method::POST, uri, body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        assert_eq!(refused["error"]["details"]["field"], "zones", "{refused}");
+        let message = text(&refused["error"]["message"]);
+        assert!(message.contains(says), "{message}");
+    }
+    assert_eq!(home.state.scene_manager.revision(), revision);
+}
+
+/// What a zone is stays editable under a locked scene, is the same in every
+/// scene, and changes nothing a saved scene shows.
+#[tokio::test]
+async fn zones_are_renamed_and_members_move_while_a_locked_scene_is_active() {
+    let (home, theater) = Home::with_theater().await;
+    let primary = home.primary().await;
+    home.effect("Aurora").await;
+    home.apply("Aurora", &theater).await;
+    let locked = home
+        .post("/api/v1/scenes/snapshot", json!({ "name": "Locked" }))
+        .await;
+    let locked_id = text(&locked["id"]);
+    home.post("/api/v1/scenes/Locked/activate", json!({})).await;
+    let looks = async || {
+        home.saved(&locked_id).await["zones"]
+            .as_array()
+            .expect("zones")
+            .iter()
+            .map(|zone| {
+                [
+                    zone["id"].clone(),
+                    zone["layers"].clone(),
+                    zone["brightness"].clone(),
+                    zone["enabled"].clone(),
+                ]
+            })
+            .collect::<Vec<_>>()
+    };
+    let before = looks().await;
+    let mut events = home.state.event_bus.subscribe_all();
+
+    home.ok(
+        Method::PATCH,
+        &format!("/api/v1/scene/zones/{theater}"),
+        json!({ "name": "Cinema" }),
+    )
+    .await;
+    assert_eq!(
+        seen(&mut events),
+        [Seen::Zone(theater.clone(), ZoneChangeKind::Updated)]
+    );
+    home.post(
+        &format!("/api/v1/scene/zones/{theater}/members"),
+        json!({ "device_id": "mock:shelf", "segments": [] }),
+    )
+    .await;
+    let changed = seen(&mut events);
+    assert!(
+        changed.contains(&Seen::Zone(theater.clone(), ZoneChangeKind::Updated)),
+        "{changed:?}"
+    );
+    assert_eq!(members(&home.zone(&primary).await), ["desk"]);
+    assert_eq!(members(&home.zone(&theater).await), ["couch", "shelf"]);
+    let member = home.zone(&theater).await["members"]
+        .as_array()
+        .expect("members")
+        .iter()
+        .find(|member| member["name"] == "shelf")
+        .map(|member| text(&member["id"]))
+        .expect("the shelf is in the zone");
+    home.ok(
+        Method::DELETE,
+        &format!("/api/v1/scene/zones/{theater}/members/{member}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(looks().await, before, "the saved scene shows what it did");
+
+    let stored = home.saved(&locked_id).await;
+    assert_eq!(stored["zones"][1]["name"], "Cinema", "in every scene");
+    home.post("/api/v1/scene/deactivate", Value::Null).await;
+    let after = home.zone(&theater).await;
+    assert_eq!(after["name"], "Cinema");
+    assert_eq!(members(&after), ["couch"]);
+}
+
+/// A scene document is replaced for what it shows. The zone fields in it are
+/// the rig's, and a client that rewrites them changes nothing.
+#[tokio::test]
+async fn replacing_a_scene_writes_looks_and_leaves_the_rig_alone() {
+    let (home, theater) = Home::with_theater().await;
+    let primary = home.primary().await;
+    let scene = home.post("/api/v1/scenes", json!({ "name": "Work" })).await;
+    let uri = format!("/api/v1/scenes/{}", text(&scene["id"]));
+    let rig = [home.zone(&primary).await, home.zone(&theater).await];
+
+    let mut document = home.get(&uri).await;
+    document["zones"][0]["name"] = json!("Renamed");
+    document["zones"][0]["color"] = json!("#ff00ff");
+    document["zones"][0]["members"] = json!([]);
+    document["zones"][0]["layout"] = Value::Null;
+    document["zones"][0]["role"] = json!("custom");
+    document["zones"][0]["brightness"] = json!(0.5);
+    let by_name = json!({
+        "name": "THEATER",
+        "enabled": false,
+        "brightness": 1.0,
+        "layers": [{ "source": { "type": "color_fill", "rgba": [0.0, 0.0, 1.0, 1.0] } }]
+    });
+    document["zones"][1] = by_name;
+    let replaced = home.ok(Method::PUT, &uri, document.clone()).await;
+
+    assert_eq!(replaced["zones"][0]["name"], "Main");
+    assert_eq!(replaced["zones"][0]["members"], rig[0]["members"]);
+    assert_eq!(replaced["zones"][0]["role"], "primary");
+    assert_eq!(replaced["zones"][0]["brightness"], json!(0.5));
+    assert_eq!(replaced["zones"][1]["id"], json!(theater));
+    assert_eq!(replaced["zones"][1]["enabled"], false);
+    assert_eq!(
+        [home.zone(&primary).await, home.zone(&theater).await],
+        rig,
+        "neither the rig nor the live scene changed"
+    );
+
+    let mut partial = home.get(&uri).await;
+    partial["zones"].as_array_mut().expect("zones").remove(0);
+    home.ok(Method::PUT, &uri, partial).await;
+    let listed = home.get("/api/v1/scenes").await;
+    assert_eq!(
+        listed["items"][0]["covers"],
+        json!([theater]),
+        "a zone left out is one the scene stops covering"
+    );
+
+    let mut unknown = home.get(&uri).await;
+    unknown["zones"][0]["name"] = json!("Hallway");
+    unknown["zones"][0]
+        .as_object_mut()
+        .expect("a zone")
+        .remove("id");
+    let (status, refused) = home.call(Method::PUT, &uri, unknown).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    let message = text(&refused["error"]["message"]);
+    assert!(
+        message.contains("Hallway") && message.contains("POST /api/v1/scene/zones"),
+        "{message}"
+    );
+}
+
+/// Every `{zone}` path segment takes a lighting zone's exact name as well as
+/// its id, so a script can say which zone it means.
+#[tokio::test]
+async fn a_zone_is_addressed_by_name_in_a_path() {
+    let (home, theater) = Home::with_theater().await;
+    home.ok(
+        Method::PATCH,
+        &format!("/api/v1/scene/zones/{theater}"),
+        json!({ "name": "Home Theater" }),
+    )
+    .await;
+
+    let uri = "/api/v1/scene/zones/home%20theater";
+    assert_eq!(home.get(uri).await["id"], json!(theater));
+    let patched = home
+        .ok(Method::PATCH, uri, json!({ "enabled": false }))
+        .await;
+    assert_eq!(patched["id"], json!(theater));
+    let layers = home
+        .post(
+            &format!("{uri}/layers"),
+            json!({ "source": { "type": "color_fill", "rgba": [1.0, 0.0, 0.0, 1.0] } }),
+        )
+        .await;
+    assert_eq!(layers["id"], json!(theater));
+    let (status, missing) = home
+        .call(Method::GET, "/api/v1/scene/zones/Theater", Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "a part of a name: {missing}");
+    assert_eq!(missing["error"]["code"], "zone_not_found");
+}
+
+/// A playlist moves on by itself, so it waits for a zone a locked scene was
+/// given after the playlist started.
+#[tokio::test]
+async fn a_running_playlist_leaves_a_locked_scene_alone() {
+    let home = Home::new().await;
+    for effect in ["Aurora", "Ember", "Tide"] {
+        home.effect(effect).await;
+    }
+    let primary = home.primary().await;
+    home.apply("Tide", &primary).await;
+    home.post("/api/v1/scenes/snapshot", json!({ "name": "Movie Night" }))
+        .await;
+    let item = |effect: &str| json!({ "target": { "type": "effect", "effect": effect }, "duration_ms": 20 });
+    let playlist = home
+        .post(
+            "/api/v1/library/playlists",
+            json!({
+                "name": "Cycle",
+                "loop_enabled": true,
+                "items": [item("Aurora"), item("Ember")]
+            }),
+        )
+        .await;
+    let playlist = format!("/api/v1/library/playlists/{}", text(&playlist["id"]));
+    home.post(&format!("{playlist}/activate"), Value::Null)
+        .await;
+
+    home.post("/api/v1/scenes/Movie%20Night/activate", json!({}))
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(
+        home.shown().await,
+        [row("Main", "Movie Night", Some("Tide"))],
+        "ten turns of the playlist later"
+    );
+
+    home.post("/api/v1/scene/deactivate", Value::Null).await;
+    let mut played = std::collections::BTreeSet::new();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while played.len() < 2 {
+            played.extend(home.shown().await.into_iter().filter_map(|row| row.2));
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the playlist goes on where it was");
+    home.post("/api/v1/scenes/Movie%20Night/activate", json!({}))
+        .await;
+    home.post(&format!("{playlist}/activate"), Value::Null)
+        .await;
+    assert_eq!(
+        home.shown().await[0].1,
+        "Default",
+        "starting it is a request, and takes the zone"
     );
 }

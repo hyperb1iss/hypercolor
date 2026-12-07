@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 
 use hypercolor_core::scene::LayerMutationError;
-use hypercolor_types::api::scene::SceneFence;
+use hypercolor_types::api::scene::{SceneFence, ZoneSceneRef};
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::layer::{SceneLayer, SceneLayerId};
 use hypercolor_types::scene::{Zone, ZoneId};
@@ -39,6 +39,8 @@ pub struct LayerStackWritten {
     /// For a view, the zone that places the screen and the screen's
     /// output in it.
     pub view_of: Option<(ZoneId, String)>,
+    /// The scene the zone shows, which the write landed in.
+    pub scene: Option<ZoneSceneRef>,
     /// The commit receipt.
     pub commit: SceneCommit,
 }
@@ -170,12 +172,14 @@ async fn finish(
     // The write may have made a stored display zone convertible, and the
     // answer is the zone as the commit leaves it.
     let (zone, view_of) = mutation.settled_zone(zone);
+    let scene = mutation.zone_scene(&zone);
     let commit = ctx.commit(mutation).await?;
     ctx.save_runtime_session().await;
 
     Ok(Ok(LayerStackWritten {
         zone,
         view_of,
+        scene,
         commit,
     }))
 }
@@ -187,12 +191,14 @@ async fn finish_view(
     view: screen::ViewTarget,
 ) -> Result<LayerResult, DomainError> {
     let written = view.view(&mutation)?;
+    let scene = mutation.zone_scene(&written.zone);
     let commit = ctx.commit(mutation).await?;
     ctx.save_runtime_session().await;
 
     Ok(Ok(LayerStackWritten {
         zone: written.zone,
         view_of: written.owner,
+        scene,
         commit,
     }))
 }
@@ -201,6 +207,10 @@ impl LayerStackWritten {
     /// The written zone as the wire resource.
     #[must_use]
     pub fn resource(&self) -> hypercolor_types::api::scene::ZoneResource {
-        crate::domain::scene_tree::screen_zone_resource(&self.zone, self.view_of.as_ref())
+        crate::domain::scene_tree::screen_zone_resource(
+            &self.zone,
+            self.view_of.as_ref(),
+            self.scene.clone(),
+        )
     }
 }

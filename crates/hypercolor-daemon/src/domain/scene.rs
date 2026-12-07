@@ -32,7 +32,9 @@ use hypercolor_core::scene::{
     ZoneMetaPatch, ZoneMutationError, check_introduced_scope,
 };
 use hypercolor_core::spatial::SpatialEngine;
-use hypercolor_types::api::scene::{LayerMove, SceneFence, SideEffectOutcome};
+use hypercolor_types::api::scene::{
+    LayerMove, SceneFence, SideEffectOutcome, ZoneResource, ZoneSceneRef,
+};
 use hypercolor_types::api::scenes::{
     MediaLayerDetail, MediaProducerCaps, MediaProducerCounts, MediaProducerLayers,
     ReplaceSceneLayerRequest, ReplaceSceneRequest, ReplaceZoneRequest,
@@ -187,6 +189,15 @@ enum StoreCheck {
     TrustReceipts,
     /// Receipts lead to reading and syncing the file before it is trusted.
     VerifyFile,
+}
+
+/// Where a zone's outputs sit, under whatever scene is on.
+fn live_layout(manager: &SceneManager, zone_id: ZoneId) -> Option<&SpatialLayout> {
+    let zones = &manager.active_scene()?.zones;
+    zones
+        .iter()
+        .find(|zone| zone.id == zone_id)
+        .map(|zone| &zone.layout)
 }
 
 /// Whether two managers hold the same zones and the same named scenes,
@@ -441,8 +452,7 @@ impl SceneService {
             run_epoch: Arc::clone(&self.0.run_epoch),
             events: Vec::new(),
             persists_scene_content: false,
-            preview_scenes_to_clear: HashSet::new(),
-            preview_zones_to_clear: HashSet::new(),
+            saved_zone_layouts: HashSet::new(),
             layout_at_commit: None,
         }
     }
@@ -632,21 +642,17 @@ impl SceneService {
         owner: crate::zone_layout_preview::ZoneLayoutPreviewOwner,
         zone_id: ZoneId,
         validate: F,
-    ) -> Result<Option<SceneId>, E>
+    ) -> Result<(), E>
     where
-        F: FnOnce(&Scene) -> Result<SpatialLayout, E>,
+        F: FnOnce(Option<&Scene>) -> Result<SpatialLayout, E>,
     {
         let manager = self.0.manager.read().await;
-        let Some(scene) = manager.active_scene() else {
-            return Ok(None);
-        };
-        let scene_id = scene.id;
-        let layout = validate(scene)?;
+        let layout = validate(manager.active_scene())?;
         self.0
             .zone_layout_previews
-            .set(owner, scene_id, zone_id, layout)
+            .set(owner, zone_id, layout)
             .await;
-        Ok(Some(scene_id))
+        Ok(())
     }
 
     #[cfg(test)]
@@ -692,8 +698,7 @@ impl SceneService {
             run_epoch: _,
             mut events,
             persists_scene_content,
-            preview_scenes_to_clear,
-            preview_zones_to_clear,
+            saved_zone_layouts,
             layout_at_commit,
         } = mutation;
 
@@ -761,10 +766,10 @@ impl SceneService {
 
             self.0
                 .zone_layout_previews
-                .clear_at_scene_commit(
-                    &preview_scenes_to_clear.into_iter().collect::<Vec<_>>(),
-                    &preview_zones_to_clear.into_iter().collect::<Vec<_>>(),
-                )
+                .retain_zones(|zone_id| {
+                    !saved_zone_layouts.contains(&zone_id)
+                        && live_layout(&manager, zone_id) == live_layout(&candidate, zone_id)
+                })
                 .await;
             announce_display_zones(listed_display_zones(&manager), &candidate, &mut events);
             announce_owner_changes(&manager, &candidate, &mut events);
@@ -1267,8 +1272,9 @@ pub struct SceneMutation {
     run_epoch: Arc<str>,
     events: Vec<HypercolorEvent>,
     persists_scene_content: bool,
-    preview_scenes_to_clear: HashSet<SceneId>,
-    preview_zones_to_clear: HashSet<(SceneId, ZoneId)>,
+    /// Zones whose layout this mutation saves, which ends their previews
+    /// even when the saved layout is the one the zone had.
+    saved_zone_layouts: HashSet<ZoneId>,
     /// Boxed so a mutation, which many futures hold across an await, stays
     /// the size it was.
     layout_at_commit: Option<Box<LayoutAtCommit>>,
@@ -1371,14 +1377,6 @@ impl SceneMutation {
     #[must_use]
     pub const fn scenes(&self) -> &SceneManager {
         &self.candidate
-    }
-
-    pub fn retire_scene_previews(&mut self, scene_id: SceneId) {
-        self.preview_scenes_to_clear.insert(scene_id);
-    }
-
-    pub fn retire_zone_preview(&mut self, scene_id: SceneId, zone_id: ZoneId) {
-        self.preview_zones_to_clear.insert((scene_id, zone_id));
     }
 
     /// The live scene's id, which every live edit names and every event of
@@ -1492,9 +1490,6 @@ impl SceneMutation {
         {
             let event = active_scene_changed_event(previous, current, reason);
             self.events.push(event);
-            if let Some(previous) = previous {
-                self.retire_scene_previews(previous);
-            }
         }
         outcome
     }
@@ -1905,6 +1900,7 @@ impl SceneMutation {
             .candidate
             .update_zone_layout(&scene_id, zone_id, layout)?;
         self.persists_scene_content = true;
+        self.saved_zone_layouts.insert(zone_id);
         self.record_zone_change(scene_id, &zone, ZoneChangeKind::Updated);
         Ok(zone)
     }
@@ -2226,6 +2222,18 @@ impl SceneMutation {
         moves: &[hypercolor_core::scene::OutputMove],
     ) -> Vec<LayerMove> {
         self.candidate.plan_output_moves(scene_id, moves)
+    }
+
+    /// The scene a zone of the live scene shows, as its resource names it.
+    #[must_use]
+    pub fn zone_scene(&self, zone: &Zone) -> Option<ZoneSceneRef> {
+        super::scene_tree::zone_scene(&self.candidate, zone)
+    }
+
+    /// [`Self::settled_zone`] as the wire resource.
+    pub fn settled_resource(&mut self, zone: Zone) -> ZoneResource {
+        let (zone, owner) = self.settled_zone(zone);
+        super::scene_tree::screen_zone_resource(&zone, owner.as_ref(), self.zone_scene(&zone))
     }
 
     /// Settle the scene and answer with a zone as the commit will leave
@@ -2796,6 +2804,23 @@ pub async fn activate_scene(
         transition.duration_ms = duration_ms;
         transition
     });
+    ensure_rig_zones(mutation.scenes(), command.zones.as_deref())?;
+    if let Some(zones) = &command.zones
+        && let Some(uncovered) = mutation
+            .scenes()
+            .zone_records()
+            .iter()
+            .filter(|zone| zones.contains(&zone.id))
+            .find(|zone| !scene.zones.iter().any(|look| look.id == zone.id))
+    {
+        return Err(DomainError::validation_field(
+            "zones",
+            format!(
+                "scene '{scene_name}' does not cover zone '{}'",
+                uncovered.name
+            ),
+        ));
+    }
     mutation.set_screen_surfaces(screens);
 
     let reason = SceneChangeReason::UserActivate;
@@ -3292,7 +3317,6 @@ pub async fn replace_scene(
     let media_admission = ctx.scene.media_admission_context().await;
     media_admission.admit(&updated)?;
     media_admission.admit(mutation.live_scene()?)?;
-    mutation.retire_scene_previews(updated.id);
     let commit = ctx.scene.commit(mutation).await?;
     ctx.scene.save_runtime_session().await;
     ctx.layout
@@ -3497,7 +3521,6 @@ pub async fn delete_scene(
     let scene = mutation.delete_scene(&scene_id)?;
     let current_scene = mutation.scenes().active_scene().cloned();
 
-    mutation.retire_scene_previews(scene_id);
     let commit = ctx.scene.commit(mutation).await?;
     ctx.scene.save_runtime_session().await;
     if was_active {

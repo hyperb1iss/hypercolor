@@ -593,9 +593,11 @@ pub enum ToolError {
         /// Structured selector failure.
         source: SelectorError,
     },
-    /// A `zone` argument named no lighting zone, or several.
-    #[error("invalid parameter 'zone': {message}")]
+    /// A `zone` or `zones` argument named no lighting zone, or several.
+    #[error("invalid parameter '{param}': {message}")]
     ZoneSelector {
+        /// Parameter name.
+        param: &'static str,
         /// The failure with the lighting zones it could have named, in
         /// scene order.
         message: String,
@@ -634,38 +636,6 @@ impl ToolError {
         }
     }
 
-    /// Build the error for a `zone` argument that did not name exactly one
-    /// lighting zone. The message lists the candidates by name, in the
-    /// order `selector` holds them.
-    pub fn zone(selector: SelectorError, suggestion: Option<String>) -> Self {
-        let names = selector
-            .candidates()
-            .iter()
-            .filter_map(|candidate| candidate.name.as_deref())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let message = match &selector {
-            SelectorError::NoMatch { query, candidates } if candidates.is_empty() => {
-                format!("no zone matches '{query}'; the live scene has no lighting zones")
-            }
-            SelectorError::NoMatch { query, .. } => {
-                let hint = suggestion
-                    .as_ref()
-                    .map(|name| format!(" (did you mean '{name}'?)"))
-                    .unwrap_or_default();
-                format!("no zone matches '{query}'{hint}; zones: {names}")
-            }
-            SelectorError::Ambiguous { query, .. } => {
-                format!("zone '{query}' is ambiguous: {names}")
-            }
-        };
-        Self::ZoneSelector {
-            message,
-            selector,
-            suggestion,
-        }
-    }
-
     /// Structured details rendered alongside the MCP error code and message.
     #[must_use]
     pub fn details(&self) -> Option<Value> {
@@ -679,13 +649,14 @@ impl ToolError {
                 "candidates": source.candidates(),
             })),
             Self::ZoneSelector {
+                param,
                 selector,
                 suggestion,
                 ..
             } => {
                 let mut details = json!({
                     "kind": selector.kind(),
-                    "parameter": "zone",
+                    "parameter": param,
                     "query": selector.query(),
                     "candidates": selector.candidates(),
                 });

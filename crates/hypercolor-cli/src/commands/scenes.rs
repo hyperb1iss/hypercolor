@@ -28,11 +28,11 @@ pub enum SceneCommand {
     Active,
     /// Create a new scene.
     Create(SceneCreateArgs),
-    /// Snapshot the current runtime scene.
+    /// Save what every zone shows as a new scene.
     Snapshot(SceneSnapshotArgs),
     /// Manually activate a scene.
     Activate(SceneActivateArgs),
-    /// Return to the Default scene.
+    /// Take the active scene off, back to the one beneath it.
     Deactivate,
     /// Delete a scene.
     Delete(SceneDeleteArgs),
@@ -139,6 +139,7 @@ async fn execute_snapshot(
     let body = SnapshotSceneRequest {
         name: args.name.clone(),
         description: args.description.clone(),
+        zones: None,
     };
     let response: SceneSummary = client.post("/scenes/snapshot", &body).await?;
 
@@ -200,6 +201,7 @@ async fn execute_create(
         description: args.description.clone(),
         enabled: Some(args.enabled),
         mutation_mode: Some(args.mutation_mode.as_scene_mutation_mode()),
+        zones: None,
     };
 
     let response: SceneSummary = client.post("/scenes", &body).await?;
@@ -247,6 +249,7 @@ async fn execute_activate(
     let path = format!("/scenes/{}/activate", urlencoded(&args.name));
     let body = ActivateSceneRequest {
         transition_ms: args.transition.map(u64::from),
+        zones: None,
     };
     let response: ActivateSceneResponse = client.post(&path, &body).await?;
 
@@ -268,7 +271,7 @@ async fn execute_deactivate(client: &DaemonClient, ctx: &OutputContext) -> Resul
     match ctx.format {
         OutputFormat::Json => ctx.print_json(&response)?,
         OutputFormat::Plain | OutputFormat::Table => {
-            ctx.success("Returned to Default scene");
+            ctx.success(&format!("Scene off. Active scene: {}", response.name));
         }
     }
 

@@ -37,8 +37,10 @@ pub async fn fetch_active_scene_promptly() -> ApiResult<SceneDocument> {
     client::fetch_json_within("/api/v1/scene", client::SCENE_READ_DEADLINE).await
 }
 
-pub async fn deactivate_scene() -> ApiResult<()> {
-    client::post_empty("/api/v1/scene/deactivate").await
+/// Put the Default scene on, over every saved scene that is on. Taking off
+/// the active scene would instead show the one beneath it.
+pub async fn return_to_default_scene() -> ApiResult<()> {
+    activate_scene("default").await
 }
 
 /// The effect a zone plays: the one its topmost whole-zone effect layer
@@ -142,6 +144,7 @@ pub async fn snapshot_active_scene(name: &str) -> ApiResult<SceneSummary> {
     let request = SnapshotSceneRequest {
         name: name.to_owned(),
         description: None,
+        zones: None,
     };
     client::post_json("/api/v1/scenes/snapshot", &request).await
 }

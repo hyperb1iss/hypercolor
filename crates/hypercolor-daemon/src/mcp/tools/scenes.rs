@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::zones::{ZoneMatch, resolve_zone};
+use super::zones::{ZoneMatch, requested_zones, resolve_zone, zones_schema};
 use super::{ToolDefinition, ToolError, output_schema, serialize_result};
 use crate::app_state::AppState;
 use crate::domain::scene::{ActivateScene, CreateScene, activate_scene, create_scene};
@@ -24,7 +24,7 @@ pub(super) fn build_activate_scene() -> ToolDefinition {
     ToolDefinition {
         name: "activate_scene".into(),
         title: "Activate Scene".into(),
-        description: "Activate a named lighting scene. Scenes combine effects, device assignments, brightness, and transitions into a single preset.".into(),
+        description: "Activate a saved lighting scene. It changes the zones it covers, or the ones named in zones, and leaves every other zone as it is. Activate Default to take saved scenes off.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -38,7 +38,8 @@ pub(super) fn build_activate_scene() -> ToolDefinition {
                     "default": 1000,
                     "minimum": 0,
                     "maximum": 10000
-                }
+                },
+                "zones": zones_schema("Activate the scene for these of the zones it covers, each a zone ID or exact name. Omit to change every zone it covers")
             },
             "required": ["name"],
             "additionalProperties": false
@@ -77,7 +78,7 @@ pub(super) fn build_create_scene() -> ToolDefinition {
     ToolDefinition {
         name: "create_scene".into(),
         title: "Create Scene".into(),
-        description: "Create a reusable lighting scene.".into(),
+        description: "Create a reusable lighting scene with nothing in its zones yet. Activate it, then set effects to build it up.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -97,9 +98,10 @@ pub(super) fn build_create_scene() -> ToolDefinition {
                 "mutation_mode": {
                     "type": "string",
                     "enum": ["live", "snapshot"],
-                    "description": "Whether runtime effect and display-face actions are allowed to rewrite the scene",
+                    "description": "live: edits made while the scene is active are saved into it. snapshot: the scene is locked, so layer and control edits are refused and a new effect or color takes the zone from it",
                     "default": "live"
-                }
+                },
+                "zones": zones_schema("The zones the scene covers, each a zone ID or exact name. Omit to cover every zone")
             },
             "required": ["name"],
             "additionalProperties": false
@@ -208,7 +210,7 @@ pub(super) async fn handle_activate_scene_with_state(
         &state.domains.scene_library,
         ActivateScene {
             scene_id: scene.id,
-            zones: None,
+            zones: requested_zones(params, state).await?,
             transition_ms: Some(transition_ms),
         },
     )
@@ -257,7 +259,7 @@ pub(super) async fn handle_clear_zone_with_state(
 
     let document = crate::domain::scene_tree::read_document(&state.domains.scene_tree).await?;
     let revision = document.revision;
-    let zone_id = resolve_zone(query, &document, ZoneMatch::Selector)?.id;
+    let zone_id = resolve_zone(query, &document, ZoneMatch::Partial)?.id;
 
     let written = retry_resolved_scene_target(
         revision,
@@ -308,7 +310,7 @@ pub(super) async fn handle_adjust_controls_with_state(
 
     let document = crate::domain::scene_tree::read_document(&state.domains.scene_tree).await?;
     let revision = document.revision;
-    let zone = resolve_zone(zone_query, &document, ZoneMatch::Selector)?;
+    let zone = resolve_zone(zone_query, &document, ZoneMatch::Partial)?;
     let layer = resolve_layer(layer_query, &zone)?;
     let zone_id = zone.id;
     let layer_id = layer.id;
@@ -409,7 +411,7 @@ pub(super) async fn handle_list_scenes_with_state(
         .filter(|scene| scene.kind != SceneKind::Ephemeral)
         .filter(|scene| !enabled_only || scene.enabled)
         .map(|scene| SceneListItem {
-            summary: scene_summary(scene),
+            summary: scene_summary(scene, &scene_manager),
             active: Some(scene.id) == active_scene_id,
         })
         .collect::<Vec<_>>();
@@ -451,7 +453,7 @@ pub(super) async fn handle_create_scene_with_state(
                 .map(ToOwned::to_owned),
             enabled: Some(enabled),
             mutation_mode: Some(mutation_mode),
-            zones: None,
+            zones: requested_zones(params, state).await?,
             metadata: std::collections::HashMap::default(),
         },
     )
@@ -529,7 +531,7 @@ mod tests {
             "00000000-0000-0000-0000-000000000021",
             "Glow",
         ));
-        let target = resolve_zone("desk", &initial, ZoneMatch::Selector)
+        let target = resolve_zone("desk", &initial, ZoneMatch::Partial)
             .expect("initial zone selector should resolve")
             .id;
         let attempts = Rc::new(RefCell::new(Vec::new()));
@@ -541,7 +543,7 @@ mod tests {
                 let replacement = Rc::clone(&replacement);
                 move || {
                     assert_eq!(
-                        resolve_zone("desk", &replacement, ZoneMatch::Selector)
+                        resolve_zone("desk", &replacement, ZoneMatch::Partial)
                             .expect("replacement selector should resolve")
                             .id
                             .to_string(),
@@ -592,7 +594,7 @@ mod tests {
         let new_layer = "00000000-0000-0000-0000-000000000012";
         let initial = scene_document(1, zone_id, "Desk", old_layer, "Glow");
         let replacement = Rc::new(scene_document(2, zone_id, "Desk", new_layer, "Glow"));
-        let zone = resolve_zone("desk", &initial, ZoneMatch::Selector)
+        let zone = resolve_zone("desk", &initial, ZoneMatch::Partial)
             .expect("zone selector should resolve");
         let target = resolve_layer("glow", &zone)
             .expect("initial layer selector should resolve")
@@ -605,7 +607,7 @@ mod tests {
             {
                 let replacement = Rc::clone(&replacement);
                 move || {
-                    let zone = resolve_zone("desk", &replacement, ZoneMatch::Selector)
+                    let zone = resolve_zone("desk", &replacement, ZoneMatch::Partial)
                         .expect("replacement zone selector should resolve");
                     assert_eq!(
                         resolve_layer("glow", &zone)

@@ -51,13 +51,15 @@ Fit is the fix for a zone whose devices sit small in a corner while the effect p
 
 ## Where a canvas edit lands
 
-Which layout an edit changes depends on how many LED zones the scene has:
+A zone's layout is part of your rig, so an edit is true in every scene. Which layout it changes depends on how many LED zones you have:
 
-- **In a single-zone scene**, the Main zone's canvas is your rig. Moving a device there updates the active named layout, which every single-zone scene reads and which seeds the placement of devices joining zones later. Adding a device or a screen to the zone updates that layout too, so it is still there after a scene switch or a restart, and every single-zone scene on that layout gains it. Removing a screen takes its box out of the layout the same way. Removing a light does not change the layout: the light stays in your rig and returns to the zone the next time the zone is rebuilt from it, which a scene switch, an effect change, and a restart all do.
-- **In a multi-zone scene**, every zone's canvas belongs to that zone in that scene. Moving a fan in the Keyboard zone changes the Keyboard zone of this scene only; other zones and other scenes keep their own placements.
+- **With one LED zone**, the Main zone's canvas is the active named layout. Moving a device there updates that layout, which also seeds the placement of devices joining zones later. Adding a device or a screen to the zone updates the layout too, so it is still there after a restart. Removing a screen takes its box out of the layout the same way. Removing a light does not change the layout: the light stays in your rig and returns to the zone the next time the zone is rebuilt from the layout, which an effect change, applying a layout, and a restart all do.
+- **With more than one LED zone**, every zone keeps its own canvas and the named layout is left alone. Moving a fan in the Keyboard zone changes the Keyboard zone, in every scene, and no other zone.
+
+When you delete the last zone besides Main, Main's canvas becomes the active named layout as it stands, so nothing on screen moves.
 
 {% <callout type="tip"> %}
-Set your rig up once in a single-zone scene, with every device at its physical position. Every zone you build afterward places its devices from that layout.
+Set your rig up once while Main is your only zone, with every device at its physical position. Every zone you build afterward places its devices from that layout.
 {% </callout> %}
 
 ## Moving, resizing, rotating
@@ -137,7 +139,7 @@ If the output is not on the canvas, the sampler has no position to read for it, 
 
 ## Where to go next
 
-- [Zones](@/studio/zones.md): how zones partition a scene and why each one owns a canvas.
+- [Zones](@/studio/zones.md): how zones partition your rig and why each one owns a canvas.
 - [Device assignment](@/studio/device-assignment.md): bringing device outputs into a zone so they appear on its canvas.
 - [Layers](@/studio/layers.md): stacking the effects, faces, and media that paint the canvas you are mapping onto.
-- [Multi-zone walkthrough](@/studio/multi-zone-walkthrough.md): building a multi-zone scene step by step.
+- [Multi-zone walkthrough](@/studio/multi-zone-walkthrough.md): splitting a rig into zones step by step.

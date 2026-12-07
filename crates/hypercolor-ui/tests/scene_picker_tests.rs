@@ -21,6 +21,8 @@ fn summary(id: &str, name: &str, mode: SceneMutationMode) -> SceneSummary {
         mutation_mode: mode,
         layout_id: None,
         activation_brightness: None,
+        covers: Vec::new(),
+        active_zones: Vec::new(),
     }
 }
 

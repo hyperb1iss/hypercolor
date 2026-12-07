@@ -578,9 +578,9 @@ impl App {
                 self.scene_picker = None;
                 Some(Action::ActivateScene(scene_id))
             }
-            ScenePickerAction::Deactivate => {
+            ScenePickerAction::ReturnToDefault => {
                 self.scene_picker = None;
-                Some(Action::DeactivateScene)
+                Some(Action::ReturnToDefaultScene)
             }
         }
     }
@@ -848,7 +848,7 @@ impl App {
             | Action::ApplyDeviceControlChange { .. }
             | Action::InvokeDeviceControlAction { .. }
             | Action::ActivateScene(_)
-            | Action::DeactivateScene
+            | Action::ReturnToDefaultScene
             | Action::SetZoneEnabled { .. }
             | Action::StepZoneBrightness { .. }
                 if !self.is_connected() =>
@@ -1007,11 +1007,11 @@ impl App {
                     }
                 });
             }
-            Action::DeactivateScene => {
+            Action::ReturnToDefaultScene => {
                 self.spawn_actions({
                     let client = self.client.clone();
                     async move {
-                        client.deactivate_scene().await?;
+                        client.return_to_default_scene().await?;
                         let mut actions = refresh_status_and_scene(client).await?;
                         actions.push(Action::Notify(Notification {
                             message: "Returned to Default scene".to_string(),

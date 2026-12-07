@@ -295,18 +295,10 @@ async fn snapshot_scene_runtime(
     transition_frame: Option<TransitionFrame>,
 ) -> SceneRuntimeSnapshot {
     let active_scene_id = plan.active_scene_id;
-    let mut resolved_zones = Arc::clone(&plan.zones);
     let resolved_zones_revision = plan.zones_revision;
-    let zone_layout_preview_generation = if let Some(scene_id) = active_scene_id {
-        let (generation, overrides) = state
-            .zone_layout_previews
-            .scene_overrides_with_generation(scene_id)
-            .await;
-        resolved_zones = apply_zone_layout_previews(resolved_zones, &overrides);
-        generation
-    } else {
-        state.zone_layout_previews.generation()
-    };
+    let (zone_layout_preview_generation, overrides) =
+        state.zone_layout_previews.overrides_with_generation().await;
+    let resolved_zones = apply_zone_layout_previews(Arc::clone(&plan.zones), &overrides);
     let active_scene_name = plan.active_scene_name.clone();
     let unassigned_behavior = plan.unassigned_behavior.clone();
     let device_registry_generation = state.device_registry.generation();
@@ -1127,7 +1119,7 @@ mod tests {
         preview_layout.canvas_width = 640;
         preview_layout.canvas_height = 360;
 
-        let (scene_id, zone_id) = {
+        let zone_id = {
             let mut mutation = state.scene_manager.begin_mutation().await;
             let zone = mutation
                 .upsert_primary_zone(
@@ -1139,24 +1131,17 @@ mod tests {
                     None,
                 )
                 .expect("test scene should accept a primary zone");
-            let scene = mutation
-                .scenes()
-                .active_scene()
-                .expect("default scene should be active");
-            let scene_id = scene.id;
-            let zone_id = zone.id;
             state
                 .scene_manager
                 .commit_mutation(mutation)
                 .await
                 .expect("test scene should commit");
-            (scene_id, zone_id)
+            zone.id
         };
         state
             .zone_layout_previews
             .set(
                 ZoneLayoutPreviewOwner::new(),
-                scene_id,
                 zone_id,
                 preview_layout.clone(),
             )

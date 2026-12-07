@@ -52,7 +52,7 @@ Three writers move it:
 - `CompactZoneTabs` (`components/zone_tabs.rs`) writes it from the preview cabinet on the Dashboard and Effects page. The tabs hide while `multi_zone` is false.
 - Nothing else. There is no "all zones" target and no second signal to keep in step.
 
-`EffectsContext::apply_effect` applies to the target zone. The command palette names the target zone next to its search field in a multi-zone scene.
+`EffectsContext::apply_effect` applies to the target zone. The command palette names the target zone next to its search field when there are several.
 
 ### StudioContext: the page-local view
 
@@ -259,7 +259,7 @@ A zone brightness drag is separate too. `ZoneBrightness` (`components/zone_now_p
 
 Device adds, moves, unassigns, and their undo and redo all go through `POST /scene/members/edit`. An add from Unassigned sends the `assignment` form with `placements` the UI computed from the rig (`placement::assignment_hints`); a move sends explicit `changes` whose `after` states already carry the arrival geometry from `placement.rs`. Zone create posts to `/scene/zones`, and rename, color, power, and reorder `PATCH /scene/zones/{zone}`, reordering through `index` against the scene's full zone order (`tab_model::zone_move_index`). A delete's restore also recreates the zone's layers through the layer routes. While Studio is open it lends `ZonesContext::studio_zone_change` a way into its history, so a zone turned off or dimmed from the sidebar is an undo step there; on other pages the sidebar's change is written with no undo step. The Unassigned policy waits in the same queue but records no undo step.
 
-A single-zone scene's Main zone is rebuilt from the active named layout on every scene switch, layout apply, effect apply, and restart. The daemon writes an output that arrives in such a zone, or moves in it, into that layout in the same commit, and takes a screen that leaves the zone out of it, so Studio sends the edit and nothing after it. A light that leaves the zone stays in the layout, which is the rig, and returns at the next rebuild. An undo replays the receipt reversed and follows the same rule, so undoing a light's assignment empties the zone and leaves the light in the layout.
+A rig's only LED zone is rebuilt from the active named layout on every layout apply, effect apply, and restart. The daemon writes an output that arrives in such a zone, or moves in it, into that layout in the same commit, and takes a screen that leaves the zone out of it, so Studio sends the edit and nothing after it. A light that leaves the zone stays in the layout, which is the rig, and returns at the next rebuild. An undo replays the receipt reversed and follows the same rule, so undoing a light's assignment empties the zone and leaves the light in the layout.
 
 ## Capability gating
 

@@ -46,6 +46,16 @@ pub struct SceneSummary {
     /// Brightness applied on activation, when the scene sets one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activation_brightness: Option<f32>,
+    /// The lighting zones the scene has a look for. Activating it changes
+    /// these and leaves every other zone alone.
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schema(value_type = Vec<String>))]
+    pub covers: Vec<ZoneId>,
+    /// The lighting zones that show this scene now. Empty when it is not
+    /// active, or when scenes above it own every zone it covers.
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schema(value_type = Vec<String>))]
+    pub active_zones: Vec<ZoneId>,
 }
 
 /// Response for `DELETE /api/v1/scenes/{id}`.
@@ -76,6 +86,10 @@ pub struct ActivateSceneRequest {
     /// Override the scene's authored transition duration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition_ms: Option<u64>,
+    /// Activate the scene for these of the zones it covers, each an id or
+    /// an exact name. Omitted claims every zone it covers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zones: Option<Vec<String>>,
 }
 
 /// Post-commit outcome for a scene's optional named layout.
@@ -109,6 +123,10 @@ pub struct CreateSceneRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schema(value_type = Option<String>))]
     pub mutation_mode: Option<SceneMutationMode>,
+    /// The zones the scene covers, each an id or an exact name. Omitted
+    /// covers every zone of the rig. The scene starts with nothing in them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zones: Option<Vec<String>>,
 }
 
 /// Request body for `POST /api/v1/scenes/snapshot`.
@@ -119,11 +137,17 @@ pub struct SnapshotSceneRequest {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Save what these zones show, each an id or an exact name. Omitted
+    /// saves the whole rig. The screens no zone places, the active layout,
+    /// and the unassigned-output policy are saved with the primary zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zones: Option<Vec<String>>,
 }
 
 /// Whole-document replacement body for `PUT /api/v1/scenes/{id}`.
 ///
-/// Accepts the [`SceneDocument`] a `GET` returned, edited in place. The
+/// Accepts the [`SceneDocument`] a `GET` returned, edited in place. A zone
+/// left out of `zones` is one the scene stops covering. The
 /// server-owned fields it echoes are checked rather than written: `id`,
 /// `kind`, and `is_default` must match the stored scene, and `revision`
 /// is an optimistic-concurrency precondition with the same meaning as
@@ -176,6 +200,13 @@ pub struct ReplaceSceneRequest {
     pub zones: Vec<ReplaceZoneRequest>,
 }
 
+/// What a scene shows in one zone, in a whole-scene replacement.
+///
+/// `layers`, `brightness`, and `enabled` are written. The zone itself is the
+/// rig's, so `name`, `description`, `role`, `color`, `members`, and `layout`
+/// are accepted as a read-back document carries them and ignored; the zone
+/// routes change them. `id` says which zone, and without one the rig's zone
+/// of that `name` is meant. A zone the rig does not have is refused.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
@@ -208,6 +239,10 @@ pub struct ReplaceZoneRequest {
     /// zone that places the screen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_of: Option<crate::api::scene::ZoneViewOf>,
+    /// Echo of the scene a read-back zone names. Ignored: the replacement
+    /// is of the scene the path names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<crate::api::scene::ZoneSceneRef>,
 }
 
 /// One layer of a zone in a whole-scene replacement.
@@ -247,8 +282,7 @@ pub struct ReplaceSceneLayerRequest {
     /// field cannot widen a layer. Because a whole-zone layer reads back
     /// with no `scope` key, removing the key does not clear a scope; send
     /// `null`. Ids the stored layer's scope already held are accepted as
-    /// they are; any other id must be a member of the zone as this
-    /// request states it.
+    /// they are; any other id must be a member of the zone.
     #[serde(
         default,
         deserialize_with = "tri_state",
@@ -308,6 +342,7 @@ impl From<&crate::api::scene::ZoneResource> for ReplaceZoneRequest {
                 .map(ReplaceSceneLayerRequest::from)
                 .collect(),
             view_of: zone.view_of.clone(),
+            scene: zone.scene.clone(),
         }
     }
 }

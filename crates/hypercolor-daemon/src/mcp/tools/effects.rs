@@ -245,6 +245,7 @@ pub(super) async fn handle_set_effect_with_state(
             fence: None,
             transition: RequestedTransition::cut(),
             wake_output: true,
+            unattended: false,
         },
         MutationContext::mcp(),
     )
@@ -274,7 +275,7 @@ pub(super) async fn handle_add_layer_with_state(
 
     let document = crate::domain::scene_tree::read_document(&state.domains.scene_tree).await?;
     let zone = match params.get("zone").and_then(Value::as_str) {
-        Some(query) => resolve_zone(query, &document, ZoneMatch::Selector)?,
+        Some(query) => resolve_zone(query, &document, ZoneMatch::Partial)?,
         None => document
             .zones
             .iter()
@@ -460,6 +461,7 @@ pub(super) async fn handle_set_color_with_state(
             fence: None,
             transition: RequestedTransition::cut(),
             wake_output: true,
+            unattended: false,
         },
         MutationContext::mcp(),
     )
@@ -666,7 +668,7 @@ fn serialize_apply_response(
     applied: crate::domain::effect::EffectApplied,
 ) -> Result<Value, ToolError> {
     serialize_result(ApplyEffectResponse {
-        zone: crate::domain::scene_tree::zone_resource(&applied.zone),
+        zone: crate::domain::scene_tree::zone_resource(&applied.zone, applied.scene),
         transition: TransitionType::Cut,
         output: applied.output,
     })

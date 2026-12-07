@@ -84,6 +84,7 @@ pub(crate) async fn seed_scene(effects: &EffectContext) {
         transition: RequestedTransition::cut(),
         // Starting up never changes the output power a user chose.
         wake_output: false,
+        unattended: true,
     };
     match apply_effect(effects, command, MutationContext::system()).await {
         Ok(applied) => info!(
