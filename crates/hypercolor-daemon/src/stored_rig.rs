@@ -394,8 +394,9 @@ fn zoned_default_scene(blank: &SceneManager, session: &ZonedSession) -> Scene {
 ///
 /// The scene store can be older than the session, when somebody put an
 /// earlier one back, and then its zones are others. Which look was whose
-/// cannot be told, except that one look on its own is the primary zone's if
-/// that has none.
+/// cannot be told, except that one on its own is the primary zone's when the
+/// session has none for that. A look that is there is what the zone shows,
+/// off or empty as it may be.
 fn settle_looks(zones: &[ZoneRecord], session: &mut RuntimeSessionSnapshot) -> usize {
     let empty = |look: &ZoneLook| {
         let blank = ZoneLook {
@@ -417,10 +418,7 @@ fn settle_looks(zones: &[ZoneRecord], session: &mut RuntimeSessionSnapshot) -> u
     if let (Some(look), None) = (lit.next(), lit.next())
         && let Some(primary) = zones.iter().find(|zone| zone.role == ZoneRole::Primary)
     {
-        let shown = session.default_looks.entry(primary.id).or_default();
-        if shown.layers.is_empty() {
-            *shown = look;
-        }
+        session.default_looks.entry(primary.id).or_insert(look);
     }
     count
 }
