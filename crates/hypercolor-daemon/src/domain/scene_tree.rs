@@ -624,7 +624,6 @@ pub async fn clear_scene(
     };
     let mut mutation = ctx.scene.begin_mutation().await;
     check_scene_fence(&mutation, command.fence.as_ref())?;
-    let scene_id = mutation.live_scene_id()?;
 
     let targets: Vec<ZoneId> = match command.zone {
         Some(zone_id) => {
@@ -671,7 +670,6 @@ pub async fn clear_scene(
         mutation.editable_zone(*zone_id, "clearing its zone")?;
     }
     for zone_id in targets {
-        mutation.retire_zone_preview(scene_id, zone_id);
         mutation.clear_zone_effect(
             zone_id,
             stopped_effects.get(&zone_id).cloned(),
@@ -1095,7 +1093,6 @@ async fn set_zone_layout_workflow(
     let zone = mutation
         .set_zone_layout(scene_id, zone_id, layout)
         .map_err(|error| zone_layout_error(error, zone_id))?;
-    mutation.retire_zone_preview(scene_id, zone_id);
     let saved_layout = follows_active_layout.then(|| zone.layout.clone());
 
     let mut written = finish_zone_mutation(ctx, mutation, scene_id, zone).await?;

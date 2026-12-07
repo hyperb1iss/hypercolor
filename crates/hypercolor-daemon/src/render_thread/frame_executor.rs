@@ -186,19 +186,9 @@ pub(crate) async fn service_scene_transactions(
                 let resolved_zones_revision = transaction.resolved_zones_revision();
                 let unassigned_behavior = transaction.unassigned_behavior().clone();
                 let preparation = async {
-                    let (zone_layout_preview_generation, candidate_zones) =
-                        if let Some(scene_id) = active_scene_id {
-                            let (generation, overrides) = state
-                                .zone_layout_previews
-                                .scene_overrides_with_generation(scene_id)
-                                .await;
-                            (
-                                generation,
-                                apply_zone_layout_previews(candidate_zones, &overrides),
-                            )
-                        } else {
-                            (state.zone_layout_previews.generation(), candidate_zones)
-                        };
+                    let (zone_layout_preview_generation, overrides) =
+                        state.zone_layout_previews.overrides_with_generation().await;
+                    let candidate_zones = apply_zone_layout_previews(candidate_zones, &overrides);
                     let (registry, display_descriptors, device_generation) =
                         if let Some(snapshot) = &portable_snapshot {
                             if !snapshot.hold.is_active() {

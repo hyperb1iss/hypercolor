@@ -226,7 +226,6 @@ async fn delete_zone_workflow(
     mutation
         .delete_zone(scene_id, command.zone_id)
         .map_err(|error| zone_error(error, scene_id, Some(command.zone_id), None))?;
-    mutation.retire_zone_preview(scene_id, command.zone_id);
     mutation.settle_screens();
     let tree = LiveTree::of(mutation.scenes())?;
 

@@ -256,24 +256,6 @@ async fn edit_members_workflow(
     // it is read: a screen that gained its output holds its stored face as
     // layers, and one that lost it holds its layers as a stored zone.
     mutation.settle_screens();
-    for zone_id in changes
-        .iter()
-        .flat_map(|change| {
-            change
-                .before
-                .iter()
-                .chain(change.after.iter())
-                .map(|state| state.zone_id)
-        })
-        .chain(
-            layer_moves
-                .iter()
-                .flat_map(|moved| [moved.from.zone_id, moved.to.zone_id]),
-        )
-        .collect::<HashSet<_>>()
-    {
-        mutation.retire_zone_preview(scene_id, zone_id);
-    }
     let committed = active_scene(&mutation)?;
     for change in &mut changes {
         if let Some(after) = &change.after {
