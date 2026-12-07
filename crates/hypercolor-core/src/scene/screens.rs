@@ -64,8 +64,10 @@ pub fn screen_zone_id(device_id: DeviceId) -> ZoneId {
 }
 
 /// Give each display zone a scene stores the id of its screen, and let a
-/// fallback that names the zone follow it.
-pub(super) fn adopt_screen_zone_ids(scene: &mut Scene) {
+/// fallback that names the zone follow it. Returns the ids that changed, old
+/// and new.
+pub(super) fn adopt_screen_zone_ids(scene: &mut Scene) -> Vec<(ZoneId, ZoneId)> {
+    let mut changed = Vec::new();
     for zone in &mut scene.zones {
         let Some(target) = &zone.display_target else {
             continue;
@@ -74,8 +76,12 @@ pub(super) fn adopt_screen_zone_ids(scene: &mut Scene) {
         if scene.unassigned_behavior == UnassignedBehavior::Fallback(zone.id) {
             scene.unassigned_behavior = UnassignedBehavior::Fallback(id);
         }
-        zone.id = id;
+        if zone.id != id {
+            changed.push((zone.id, id));
+            zone.id = id;
+        }
     }
+    changed
 }
 
 /// The panel-resolution canvas one screen's stack composes in.

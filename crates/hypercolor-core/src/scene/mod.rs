@@ -450,7 +450,15 @@ impl SceneManager {
                 .sum::<usize>();
             scene_migrated +=
                 display_collisions::collapse_retargeted_display_zones(scene, &retargeted);
-            screens::adopt_screen_zone_ids(scene);
+            // A screen's zone goes by its device, so what was set on it since
+            // the activation goes with it.
+            for (from, to) in screens::adopt_screen_zone_ids(scene) {
+                if let Some(entry) = self.priority_stack.get_mut(&scene.id)
+                    && let Some(dials) = entry.dials.remove(&from)
+                {
+                    entry.dials.insert(to, dials);
+                }
+            }
             if scene_migrated > 0 {
                 bump_zones_revision(scene);
                 migrated += scene_migrated;

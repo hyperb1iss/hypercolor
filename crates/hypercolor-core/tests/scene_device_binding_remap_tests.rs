@@ -4,13 +4,18 @@
 use std::collections::HashMap;
 
 use hypercolor_core::scene::screens::screen_zone_id;
-use hypercolor_core::scene::{SceneManager, make_scene};
+use hypercolor_core::scene::{SceneManager, ZoneMetaPatch, make_scene};
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::device::{DeviceFingerprint, DeviceId};
 use hypercolor_types::effect::EffectId;
 use hypercolor_types::layer::{SceneLayer, SceneLayerId};
-use hypercolor_types::scene::{DisplayFaceTarget, Scene, SceneId, Zone, ZoneId, ZoneRole};
-use hypercolor_types::spatial::{EdgeBehavior, SamplingMode, SpatialLayout};
+use hypercolor_types::scene::{
+    DisplayFaceTarget, Scene, SceneId, SceneMutationMode, Zone, ZoneId, ZoneRole,
+};
+use hypercolor_types::spatial::{
+    EdgeBehavior, LedTopology, NormalizedPosition, Output, SamplingMode, SpatialLayout,
+    StripDirection,
+};
 use uuid::Uuid;
 
 const LEGACY_PUSH2: &str = "usb:2982:1967:001-12";
@@ -33,6 +38,33 @@ fn empty_layout(zone_name: &str) -> SpatialLayout {
         default_sampling_mode: SamplingMode::Bilinear,
         default_edge_behavior: EdgeBehavior::Clamp,
         version: 1,
+    }
+}
+
+fn output(id: &str, device_id: &str) -> Output {
+    Output {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        device_id: device_id.to_owned(),
+        zone_name: Some("Main".to_owned()),
+        position: NormalizedPosition::new(0.5, 0.5),
+        size: NormalizedPosition::new(0.2, 0.2),
+        rotation: 0.0,
+        scale: 1.0,
+        display_order: 0,
+        orientation: None,
+        topology: LedTopology::Strip {
+            count: 4,
+            direction: StripDirection::LeftToRight,
+        },
+        led_positions: Vec::new(),
+        led_mapping: None,
+        sampling_mode: None,
+        edge_behavior: None,
+        shape: None,
+        shape_preset: None,
+        attachment: None,
+        brightness: None,
     }
 }
 
@@ -236,4 +268,65 @@ fn retargeted_default_face_yields_to_the_default_already_registered() {
     let defaults = manager.default_display_zones();
     assert_eq!(defaults.len(), 1);
     assert_eq!(defaults[0].id, canonical_zone);
+}
+
+/// Everything that names a device follows it: the rig's zones, the screens a
+/// scene stores, and what a locked scene's stack entry keeps for a screen.
+#[test]
+fn the_rig_the_screens_and_the_stack_follow_a_device_to_its_new_identity() {
+    let mut scene = make_scene("Locked");
+    scene.mutation_mode = SceneMutationMode::Snapshot;
+    scene.zones = vec![display_zone(
+        "Corsair iCUE LINK LCD",
+        physical_id(LEGACY_LCD),
+        vec![face_layer(v7_at(1), "Exo 2")],
+    )];
+    let scene_id = scene.id;
+    let mut layout = empty_layout("main");
+    layout.zones = vec![output("lcd", LEGACY_LCD)];
+    let mut manager = SceneManager::with_default_layout(layout);
+    manager
+        .create(scene)
+        .expect("fixture scene should be valid");
+    manager
+        .activate(&scene_id, None)
+        .expect("fixture scene should activate");
+    let (old, new) = (
+        screen_zone_id(physical_id(LEGACY_LCD)),
+        screen_zone_id(physical_id(CURRENT_LCD)),
+    );
+    manager
+        .update_zone_meta(
+            &scene_id,
+            old,
+            ZoneMetaPatch {
+                brightness: Some(0.25),
+                ..ZoneMetaPatch::default()
+            },
+        )
+        .expect("a locked scene's screen can still be dimmed");
+    let layout_ids = HashMap::from([(LEGACY_LCD.to_owned(), CURRENT_LCD.to_owned())]);
+
+    manager.remap_device_bindings(&layout_ids, &identity_remaps());
+
+    assert_eq!(
+        manager.zone_records()[0].layout.zones[0].device_id,
+        CURRENT_LCD
+    );
+    let stored = manager.get(&scene_id).expect("the scene");
+    assert_eq!(stored.zones[0].id, new);
+    let entry = manager.priority_stack().peek().expect("an active scene");
+    assert_eq!(entry.scene_id, scene_id);
+    assert_eq!(
+        entry.dials.keys().copied().collect::<Vec<_>>(),
+        [new],
+        "the screen stays as dim as it was set"
+    );
+    let live = manager.active_scene().expect("a live scene");
+    let shown = live
+        .zones
+        .iter()
+        .find(|zone| zone.id == new)
+        .expect("the screen is shown");
+    assert!((shown.brightness - 0.25).abs() < f32::EPSILON);
 }
