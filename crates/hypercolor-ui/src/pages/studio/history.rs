@@ -14,10 +14,11 @@ use super::placement::{self, Footprint};
 pub(crate) use crate::api::Fence;
 use crate::components::layout_builder::{keyed, writer};
 use crate::zones::brightness::BrightnessStep;
+use crate::zones::shown::{SceneEdit, refusal, zone_scene};
 use crate::{api, layout_history::LayoutEditorSnapshot, toasts};
 use hypercolor_types::api::scene::{
     EditMembersRequest, EditMembersResponse, LayerMove, MemberEdit, MemberPlacementHint,
-    PatchZoneRequest,
+    PatchZoneRequest, ZoneResource,
 };
 use hypercolor_types::layer::{LayerScope, SceneLayerId};
 use hypercolor_types::scene::{SceneId, UnassignedBehavior};
@@ -166,6 +167,31 @@ fn carried_layers(edit: &StudioEdit) -> &[LayerMove] {
         | StudioEdit::ZoneDeleted(_)
         | StudioEdit::Unresolved { .. } => &[],
     }
+}
+
+/// Why a step that writes layers can't be undone or redone among `zones`,
+/// when it can't: a zone it wrote shows a locked scene now.
+#[must_use]
+pub fn locked_step(zones: &[ZoneResource], edit: &StudioEdit) -> Option<String> {
+    let wrote: Vec<&str> = match edit {
+        StudioEdit::LayerScope { zone_id, .. } | StudioEdit::LayersReordered { zone_id, .. } => {
+            vec![zone_id]
+        }
+        StudioEdit::LayersAdded { layers, .. } => {
+            layers.iter().map(|added| added.zone_id.as_str()).collect()
+        }
+        StudioEdit::LayerRemoved(removed) => vec![&removed.zone_id],
+        // Zones, their places, and who is in them are the rig's.
+        StudioEdit::Layout { .. }
+        | StudioEdit::Members { .. }
+        | StudioEdit::ZoneCreated { .. }
+        | StudioEdit::ZonePatched { .. }
+        | StudioEdit::ZoneDeleted(_)
+        | StudioEdit::Unresolved { .. } => Vec::new(),
+    };
+    wrote
+        .into_iter()
+        .find_map(|zone_id| refusal(SceneEdit::Layers, zone_scene(zones, zone_id)))
 }
 
 /// A journal entry's identity, unique to the page: it never changes while
@@ -1810,8 +1836,9 @@ impl StudioHistory {
     /// before it out of reach behind it.
     ///
     /// Every replay ends here when its step is refused for good: a zone,
-    /// layer, or output it names is gone, or the daemon read the write and
-    /// refused it (see [`refuses_step`]). A stale fence, a lost
+    /// layer, or output it names is gone, its scene is locked (see
+    /// [`locked_step`]), or the daemon read the write and refused it (see
+    /// [`refuses_step`]). A stale fence, a lost
     /// connection, or a daemon in trouble never does; those keep the step.
     pub(super) fn drop_step(self, id: EntryId, redo: bool, why: &str) {
         self.replay_words.try_set_value(None);
@@ -1866,6 +1893,13 @@ impl StudioHistory {
         let Some((id, edit)) = replayed else {
             return;
         };
+        let locked = self
+            .current_scene()
+            .and_then(|scene| locked_step(&scene.zones, &edit));
+        if let Some(why) = locked {
+            self.drop_step(id, redo, &why);
+            return;
+        }
         self.prepare_words(&edit, redo);
         match edit {
             StudioEdit::Layout {

@@ -3,16 +3,18 @@
 
 use std::collections::HashMap;
 
-use hypercolor_types::api::scene::{LayerMove, LayerSlot, MemberEdit, MemberState, SceneDocument};
+use hypercolor_types::api::scene::{
+    LayerMove, LayerSlot, MemberEdit, MemberState, PatchZoneRequest, SceneDocument, ZoneSceneRef,
+};
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::effect::EffectId;
 use hypercolor_types::layer::{
     BlendMode, LayerAdjust, LayerScope, LayerSource, LayerTransform, SceneLayer, SceneLayerId,
 };
-use hypercolor_types::scene::{ZoneId, ZoneRole};
+use hypercolor_types::scene::{SceneId, SceneMutationMode, ZoneId, ZoneRole};
 use hypercolor_ui::pages::studio::history::{
-    AddedLayer, RemovedLayer, Settled, StudioEdit, StudioJournal, recreate_request, reorder_step,
-    replay_announcement, replayable_order, restored_order,
+    AddedLayer, RemovedLayer, Settled, StudioEdit, StudioJournal, locked_step, recreate_request,
+    reorder_step, replay_announcement, replayable_order, restored_order,
 };
 
 const CASE: &str = "11111111-1111-4111-8111-111111111111";
@@ -440,5 +442,44 @@ fn layer_steps_are_announced_in_plain_words() {
     assert_eq!(
         say(&added(CASE, ripples_id), false).as_deref(),
         Some("Undid: adding Ripples")
+    );
+}
+
+#[test]
+fn a_locked_scene_stops_only_the_steps_that_write_its_layers() {
+    let mut scene = scene();
+    let [layer] = ids();
+    let rename = StudioEdit::ZonePatched {
+        zone_id: CASE.to_owned(),
+        before: PatchZoneRequest::default(),
+        after: PatchZoneRequest::default(),
+    };
+    let writes = [
+        removed(CASE, layer, 0),
+        added(CASE, layer),
+        retargeted(CASE, layer),
+        reordered(CASE, &[layer], &[layer]),
+    ];
+    for step in &writes {
+        assert_eq!(locked_step(&scene.zones, step), None, "nothing is locked");
+    }
+
+    scene.zones[0].scene = Some(ZoneSceneRef {
+        id: SceneId::new(),
+        name: "Movie Night".to_owned(),
+        mutation_mode: SceneMutationMode::Snapshot,
+    });
+    for step in &writes {
+        assert_eq!(
+            locked_step(&scene.zones, step).as_deref(),
+            Some("Movie Night is locked. Its layers and controls can't be changed."),
+            "{step:?}"
+        );
+    }
+    assert_eq!(locked_step(&scene.zones, &rename), None);
+    assert_eq!(
+        locked_step(&scene.zones, &removed(KEYBOARD, layer, 0)),
+        None,
+        "another zone's scene is not locked"
     );
 }
