@@ -1,13 +1,13 @@
 //! A stored rig whose scenes drifted apart, as a build that gave every scene
 //! its own zones wrote it, and the one partition it comes to.
 
+use std::collections::BTreeSet;
+
 use hypercolor_core::scene::SceneManager;
-use hypercolor_core::scene::partition::{AdoptedRig, DropReason, StackedScene, adopt_partition};
+use hypercolor_core::scene::partition::{AdoptedRig, DropReason, adopt_partition};
 use hypercolor_daemon::{runtime_state, scene_store};
-use hypercolor_types::device::DeviceId;
-use hypercolor_types::scene::{Scene, SceneId, UnassignedBehavior, Zone, ZoneId, ZoneLook};
+use hypercolor_types::scene::{Scene, SceneId, UnassignedBehavior, Zone, ZoneLook};
 use tempfile::TempDir;
-use uuid::Uuid;
 
 /// `scenes.json` at schema 3: "Workday" divides eight outputs between two
 /// zones, "Workday, Evening" is a snapshot of it from before its second zone
@@ -61,20 +61,8 @@ impl Stored {
     }
 
     fn adopt(&self) -> AdoptedRig {
-        adopt_partition(
-            self.default.clone(),
-            self.active,
-            self.named.clone(),
-            screen_id,
-        )
+        adopt_partition(self.default.clone(), self.active, self.named.clone())
     }
-}
-
-fn screen_id(device_id: DeviceId) -> ZoneId {
-    ZoneId(Uuid::new_v5(
-        &Uuid::NAMESPACE_OID,
-        device_id.as_uuid().as_bytes(),
-    ))
 }
 
 fn named<'a>(scenes: &'a [Scene], name: &str) -> &'a Scene {
@@ -157,18 +145,13 @@ fn the_captured_rig_comes_to_the_active_scenes_partition() {
     );
     assert_eq!(named(&rig.named_scenes, "Workday"), workday);
     let both = vec![desk.id, lounge.id];
+    let covered = both.iter().copied().collect::<BTreeSet<_>>();
     assert_eq!(
-        rig.stack,
-        [
-            StackedScene {
-                scene_id: SceneId::DEFAULT,
-                coverage: both.clone(),
-            },
-            StackedScene {
-                scene_id: workday.id,
-                coverage: both.clone(),
-            },
-        ]
+        rig.stack
+            .iter()
+            .map(|entry| (entry.scene_id, &entry.coverage))
+            .collect::<Vec<_>>(),
+        [(workday.id, &covered), (SceneId::DEFAULT, &covered)]
     );
 
     let evening = named(&rig.named_scenes, "Workday, Evening");
