@@ -35,9 +35,9 @@ The catalog spans the native built-in effects compiled into the daemon plus the 
 An apply lands in the app's **target zone**, which is always one LED zone of the active scene:
 
 - The zone whose tab you last had open in Studio.
-- Or the zone you pick with the compact zone tabs on the Effects page or Dashboard preview. They appear only in a multi-zone scene, and they move the preview, the controls, the presets, and the target together.
+- Or the zone you pick with the compact zone tabs on the Effects page or Dashboard preview. They appear only in a multi-zone rig, and they move the preview, the controls, the presets, and the target together.
 
-In a multi-zone scene the command palette names the target zone next to its search field, so an apply never lands blind. With one zone, every apply lands in Main. A screen is never a target, and a target zone that has left the scene falls back to Main. For how zones and scenes compose, read [Zones](@/studio/zones.md) and [Scenes](@/studio/scenes.md).
+In a multi-zone rig the command palette names the target zone next to its search field, so an apply never lands blind. With one zone, every apply lands in Main. A screen is never a target, and a target zone that has left the scene falls back to Main. For how zones and scenes compose, read [Zones](@/studio/zones.md) and [Scenes](@/studio/scenes.md).
 
 ## The live control panel
 
@@ -93,5 +93,5 @@ The section only appears for effects that actually consume screen input, so a no
 - [Layers](@/studio/layers.md): stack effects and media, blend modes, opacity, reorder, per-layer health.
 - [Zones](@/studio/zones.md): partition your hardware into zones, each with its own canvas and its own looks.
 - [Now playing & transport](@/studio/now-playing-transport.md): the sidebar's zone card with its power and brightness, the preview's zone tabs, and pause and resume.
-- [Multi-zone walkthrough](@/studio/multi-zone-walkthrough.md): build a multi-zone scene and give each zone its own look.
+- [Multi-zone walkthrough](@/studio/multi-zone-walkthrough.md): split a rig into zones and give each one its own look.
 - [Effect controls reference](@/effects/controls.md): how effect authors define the control schema this panel renders.

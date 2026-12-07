@@ -426,9 +426,10 @@ surface you can drive this way.
 
 ### zone_layout_preview
 
-Stage one scene zone's spatial layout for live Studio drag interactions. The
-override is scoped to this WebSocket session, affects preview rendering only, and
-clears automatically when the socket closes. It preserves the zone's output
+Stage one zone's spatial layout for live Studio drag interactions. The override
+is scoped to this WebSocket session and saves nothing. It stays through a scene
+switch, and clears when the socket closes or the zone's own layout is saved or
+changes. It preserves the zone's output
 roster and applies the payload for placement edits only. This message requires a
 control-tier key.
 
@@ -450,11 +451,10 @@ control-tier key.
 }
 ```
 
-`zone_id` must be a zone UUID in the **active** scene. Previews only ever apply
-to what is rendering, so there is no scene to select: the daemon owns which one
-that is. The preview layout must contain exactly the selected zone's outputs, no
-more, no fewer. For the difference between scenes (whole-rig configs) and
-zones (canvas partitions), see [the Studio docs](@/studio/_index.md).
+`zone_id` must be the UUID of a zone of the live scene. A layout is the zone's
+under every scene, so there is no scene to select. The preview layout must contain exactly the selected zone's outputs, no
+more, no fewer. For the difference between zones (partitions of the rig) and
+scenes (what they show), see [the Studio docs](@/studio/_index.md).
 
 ### zone_layout_preview_clear
 

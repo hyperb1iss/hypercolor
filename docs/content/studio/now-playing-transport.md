@@ -12,7 +12,7 @@ The now-playing controls show what each zone is rendering and let you steer it. 
 
 The Now Playing panel sits below the nav and above the collapse toggle. It appears whenever something is rendering, and it carries a live thumbnail of the running effect, an extracted color palette, transport controls, and a global brightness slider.
 
-The panel's glow picks up the running effect's colors. In a single-zone scene, the header names the effect and its category. A multi-zone scene shows a compact zone selector with the selected zone's name, color swatch, and effect label.
+The panel's glow picks up the running effect's colors. In a single-zone rig, the header names the effect and its category. A multi-zone rig shows a compact zone selector with the selected zone's name, color swatch, and effect label.
 
 ### Transport controls
 
@@ -31,7 +31,7 @@ Previous, Next, and Shuffle only consider effects flagged `runnable`. The full c
 
 ### The audio toggle
 
-A small audio button rides in the metadata row of a single-zone scene. Its behavior depends on the running effect:
+A small audio button rides in the metadata row of a single-zone rig. Its behavior depends on the running effect:
 
 - **Audio on:** a waveform icon that glows coral and pulses purple on the beat. Click to disable audio.
 - **Audio off, effect is audio-reactive:** a muted icon, dimmed. Click to enable audio.
@@ -39,7 +39,7 @@ A small audio button rides in the metadata row of a single-zone scene. Its behav
 
 For the full audio pipeline and device setup, see [Audio setup](@/guide/audio-setup.md).
 
-## Selecting a zone in a multi-zone scene
+## Selecting a zone in a multi-zone rig
 
 When the active scene has more than one LED zone, the sidebar shows one selected-zone card. The card stays the same height as you add zones. Click its name to open a dropdown containing every LED zone; the list scrolls within a bounded panel rather than growing the sidebar.
 
@@ -70,7 +70,7 @@ The chip appears for every LED zone and every screen, because both carry a layer
 
 ## The preview's zone tabs
 
-In a multi-zone scene, the preview on the Dashboard and the Effects page shows a row of compact zone tabs in its info overlay, one per LED zone: the zone's identity dot, its name, and one status glyph, the same ones the Studio tabs use (a warning for a failed layer or a zone with no devices, a power-off glyph for a zone that is off). Below the tabs, a caption names what the selected zone is showing. With a single zone the tabs are hidden and the preview shows the effect's own title instead.
+In a multi-zone rig, the preview on the Dashboard and the Effects page shows a row of compact zone tabs in its info overlay, one per LED zone: the zone's identity dot, its name, and one status glyph, the same ones the Studio tabs use (a warning for a failed layer or a zone with no devices, a power-off glyph for a zone that is off). Below the tabs, a caption names what the selected zone is showing. With a single zone the tabs are hidden and the preview shows the effect's own title instead.
 
 The tabs choose the app's **target zone**. Selecting one moves the preview, the controls, the presets, and the target for the next effect apply together, and Studio opens on that zone next time. The arrow keys move between the tabs and select as they go. Hovering a tab reads **Show and edit** and the zone's name.
 
@@ -104,4 +104,4 @@ graph TD
 - [Studio overview](@/studio/overview.md): the Scene, Zone, Layers, and Layout model.
 - [Zones](@/studio/zones.md): add, color, turn off, dim, and reorder the zones that partition your rig.
 - [Effects and controls](@/studio/effects-and-controls.md): applying effects to a zone and tuning them live.
-- [Multi-zone walkthrough](@/studio/multi-zone-walkthrough.md): build a multi-zone scene step by step.
+- [Multi-zone walkthrough](@/studio/multi-zone-walkthrough.md): split a rig into zones step by step.

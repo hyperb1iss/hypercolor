@@ -369,7 +369,7 @@ The daemon restores the last active scene on startup by default. See [Configurat
 
 ## 10. Create a scene
 
-Scenes are whole-rig lighting configurations that can be activated manually or switched programmatically. A scene holds the full lighting state (active effect, control values, layout, and zones) and can be recalled at any time by name.
+A scene is what your zones show, saved under a name: the effects, control values, brightness, and power of each zone it covers. You can activate one by hand or from a script at any time. Your zones and the devices in them stay the same whichever scene is on.
 
 **Create a scene:**
 
