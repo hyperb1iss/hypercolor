@@ -4295,6 +4295,58 @@ async fn a_display_deleted_under_a_named_scene_stays_deleted_across_a_restart() 
     restarted.shutdown().await.expect("final shutdown");
 }
 
+/// A scene that is in front in one zone and behind in another comes back that
+/// way.
+#[tokio::test]
+async fn a_restart_puts_a_scene_back_in_its_place_in_every_zone() {
+    let guard = TestDataDirGuard::new();
+    let config = last_session_config();
+    let temp = temp_config_file().into_temp_path();
+    let manager = config_manager_for(&config, &temp);
+    let mut first =
+        DaemonState::initialize(boot_config(&config), Arc::clone(&manager), guard.host())
+            .expect("first initialization");
+    first.start().await.expect("first startup");
+    let app_state = Arc::new(AppState::from_daemon_state(&first));
+    let app = hypercolor_daemon::api::build_router(Arc::clone(&app_state), None);
+    for (uri, body) in [
+        (
+            "/api/v1/scene/zones",
+            serde_json::json!({ "name": "Theater" }),
+        ),
+        ("/api/v1/scenes", serde_json::json!({ "name": "Studio" })),
+        (
+            "/api/v1/scenes",
+            serde_json::json!({ "name": "Movie", "zones": ["Theater"] }),
+        ),
+        ("/api/v1/scenes/Studio/activate", serde_json::json!({})),
+        ("/api/v1/scenes/Movie/activate", serde_json::json!({})),
+        (
+            "/api/v1/scenes/Studio/activate",
+            serde_json::json!({ "zones": ["Theater"] }),
+        ),
+    ] {
+        api_call(&app, "POST", uri, None, Some(body)).await;
+    }
+    let stack = async |state: &DaemonState| {
+        let scenes = state.scene_manager.snapshot().await;
+        scenes.priority_stack().entries().to_vec()
+    };
+    let before = stack(&first).await;
+    assert_eq!(before.len(), 4, "Studio, Movie, Studio, Default");
+    assert_eq!(before[0].scene_id, before[2].scene_id);
+
+    drop(app);
+    drop(app_state);
+    first.shutdown().await.expect("graceful shutdown");
+    drop(first);
+    let mut restarted = DaemonState::initialize(boot_config(&manager.get()), manager, guard.host())
+        .expect("restart initialization");
+    restarted.start().await.expect("restart");
+    assert_eq!(stack(&restarted).await, before);
+    restarted.shutdown().await.expect("final shutdown");
+}
+
 /// Releases through 0.9.0 wrote a member assigned in Studio to the scene's
 /// zone alone, and counted on the next start to carry it into the layout.
 /// A session they saved with the Default scene active still gets that.

@@ -2811,7 +2811,8 @@ pub struct SceneActivated {
 /// then persist the converged runtime projection.
 ///
 /// Its named layout and activation brightness are about the whole rig, so
-/// they apply only when the scene owns the primary zone afterwards.
+/// they apply only when the activation takes the primary zone and the scene
+/// owns it afterwards.
 ///
 /// # Errors
 ///
@@ -2875,7 +2876,10 @@ pub async fn activate_scene(
         None => mutation.activate(command.scene_id, transition, reason)?,
     }
     let estimated_cost_us = media_admission.admit(mutation.live_scene()?)?;
-    if !mutation.speaks_for_the_rig(command.scene_id) {
+    let takes_the_rig = mutation
+        .primary_zone_id()
+        .is_none_or(|zone_id| names_zone(command.zones.as_deref(), zone_id));
+    if !takes_the_rig || !mutation.speaks_for_the_rig(command.scene_id) {
         layout_id = None;
         activation_brightness = None;
     }
@@ -3619,7 +3623,7 @@ pub async fn delete_scene(
 
     let mut mutation = ctx.scene.begin_mutation().await;
     let previous_scene_id = mutation.scenes().active_scene_id().copied();
-    let was_active = mutation.scenes().priority_stack().get(&scene_id).is_some();
+    let was_active = mutation.scenes().priority_stack().contains(&scene_id);
     let scene = mutation.delete_scene(&scene_id)?;
     let current_scene = mutation.scenes().active_scene().cloned();
 

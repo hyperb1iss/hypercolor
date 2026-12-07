@@ -80,7 +80,8 @@ saves what the rig, or the zones it names, shows now. The copy is stored
 snapshot-locked, so the scene
 picker's **Duplicate current** follows it with a guarded `PUT /scenes/{id}` that
 sets `mutation_mode` to `live` before activating it. Activating a stored scene
-puts it on in the zones it covers, or in those of them the request names. To edit
+puts it on in the zones it covers, or in those of them the request names, and
+leaves every other zone as it is. To edit
 what a stored scene shows, activate it and edit the live tree, or replace its
 document with `PUT /scenes/{id}`, which reads each zone's layers, brightness, and
 power and ignores the rest of the zone.

@@ -1435,3 +1435,94 @@ async fn deleting_a_zone_keeps_a_layout_edit_that_is_only_saved() {
          in the saved layout; the shelf follows the zone"
     );
 }
+
+/// A scene that is on in both zones is put on again in one, over a scene that
+/// took that zone. The other zone, its dials, and what is about the whole rig
+/// are nobody's business.
+#[tokio::test]
+async fn putting_a_scene_on_in_one_zone_leaves_it_on_in_the_others() {
+    let (home, theater) = Home::with_theater().await;
+    let primary = home.primary().await;
+    for effect in ["Aurora", "Ember"] {
+        home.effect(effect).await;
+    }
+    for zone in [&primary, &theater] {
+        home.apply("Aurora", zone).await;
+    }
+    let studio = home
+        .post("/api/v1/scenes/snapshot", json!({ "name": "Studio" }))
+        .await;
+    let uri = format!("/api/v1/scenes/{}", text(&studio["id"]));
+    let mut document = home.get(&uri).await;
+    assert!(document["layout_id"].is_string(), "it names a layout");
+    document["activation_brightness"] = json!(0.5);
+    home.ok(Method::PUT, &uri, document).await;
+    home.apply("Ember", &theater).await;
+    home.post(
+        "/api/v1/scenes/snapshot",
+        json!({ "name": "Movie", "zones": ["Theater"] }),
+    )
+    .await;
+    for name in ["Studio", "Movie"] {
+        home.post(&format!("/api/v1/scenes/{name}/activate"), json!({}))
+            .await;
+    }
+    home.ok(
+        Method::PATCH,
+        &format!("/api/v1/scene/zones/{primary}"),
+        json!({ "brightness": 0.25 }),
+    )
+    .await;
+    home.ok(
+        Method::PATCH,
+        "/api/v1/output",
+        json!({ "brightness": 0.75 }),
+    )
+    .await;
+    let desk = home.zone(&primary).await;
+    let mut events = home.state.event_bus.subscribe_all();
+
+    let activated = home
+        .post(
+            "/api/v1/scenes/Studio/activate",
+            json!({ "zones": ["Theater"] }),
+        )
+        .await;
+    assert_eq!(
+        home.shown().await,
+        [
+            row("Main", "Studio", Some("Aurora")),
+            row("Theater", "Studio", Some("Aurora")),
+        ]
+    );
+    assert_eq!(home.zone(&primary).await, desk);
+    assert_eq!(activated["layout"]["applied"], false);
+    assert_eq!(activated["brightness"]["applied"], false);
+    assert_eq!(home.get("/api/v1/output").await["brightness"], json!(0.75));
+    assert_eq!(
+        seen(&mut events),
+        [
+            Seen::Active("Studio".to_owned()),
+            Seen::Zone(theater.clone(), ZoneChangeKind::Updated),
+        ]
+    );
+    let listed = home.get("/api/v1/scenes").await;
+    let active = listed["items"]
+        .as_array()
+        .expect("scenes")
+        .iter()
+        .find(|scene| scene["name"] == "Studio")
+        .expect("the scene is stored")["active_zones"]
+        .clone();
+    assert_eq!(active, json!([primary, theater]));
+
+    // Deactivating takes it off whole, and Movie still has the theater.
+    home.post("/api/v1/scene/deactivate", Value::Null).await;
+    assert_eq!(
+        home.shown().await,
+        [
+            row("Main", "Default", Some("Aurora")),
+            row("Theater", "Movie", Some("Ember")),
+        ]
+    );
+}

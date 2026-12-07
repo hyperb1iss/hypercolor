@@ -1,5 +1,6 @@
 //! Daemon lifecycle: start, shutdown, runtime session persistence, and background workers.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,7 +12,7 @@ use hypercolor_core::effect::{EffectWatchEvent, EffectWatcher};
 use hypercolor_types::api::system::DaemonStartupPhase;
 use hypercolor_types::config::{EffectErrorFallbackPolicy, HypercolorConfig};
 use hypercolor_types::event::{HypercolorEvent, SceneChangeReason};
-use hypercolor_types::scene::{SceneId, Zone};
+use hypercolor_types::scene::{Scene, SceneId, Zone};
 
 use crate::device_metrics::spawn_device_metrics_collector;
 use crate::discovery::{self, DiscoveryTarget};
@@ -778,19 +779,24 @@ impl DaemonState {
         }
         mutation.restore_scene(default_scene)?;
         if restore_last_selection {
-            for entry in &snapshot.stack {
-                if mutation.scenes().get(&entry.scene_id).is_none() {
-                    warn!(
-                        scene_id = %entry.scene_id,
-                        "A persisted active scene was not found in the scene store"
-                    );
-                }
+            let saved = snapshot.stack.iter().map(|entry| entry.scene_id);
+            let saved = saved.collect::<HashSet<_>>();
+            for scene_id in saved
+                .iter()
+                .filter(|id| mutation.scenes().get(id).is_none())
+            {
+                warn!(
+                    %scene_id,
+                    "A persisted active scene was not found in the scene store"
+                );
             }
             mutation.restore_stack(snapshot.stack, SceneChangeReason::DaemonStart);
         }
+        let scenes = mutation.scenes();
+        let is_active = |scene: &&Scene| scenes.priority_stack().contains(&scene.id);
         info!(
-            active_scene_id = ?mutation.scenes().active_scene_id(),
-            active_scenes = mutation.scenes().priority_stack().len(),
+            active_scene_id = ?scenes.active_scene_id(),
+            active_scenes = scenes.list().into_iter().filter(is_active).count(),
             "Restored runtime scene snapshot"
         );
         self.scene_manager.commit_mutation(mutation).await?;

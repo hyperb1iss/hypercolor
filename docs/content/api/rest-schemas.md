@@ -2962,7 +2962,7 @@ Request for `POST /api/v1/scenes/{id}/activate`.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `transition_ms` | integer (int64) or null | no | Override the scene's authored transition duration. |
-| `zones` | array of string or null | no | Activate the scene for these of the zones it covers, each an id or an exact name. Omitted claims every zone it covers. |
+| `zones` | array of string or null | no | Activate the scene for these of the zones it covers, each an id or an exact name. Every other zone stays as it is, the ones this scene is already on in included. Omitted claims every zone it covers. |
 
 Used by [`POST /api/v1/scenes/{id}/activate`](@/api/rest.md#activate_scene) request.
 

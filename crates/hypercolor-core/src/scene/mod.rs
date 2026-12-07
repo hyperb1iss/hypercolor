@@ -343,8 +343,8 @@ impl SceneManager {
     /// Replace a stored scene, which contributes what [`Self::create`] says.
     ///
     /// A zone left out is one the scene stops covering, except in the Default
-    /// scene, where it gets an empty look. An active scene that covered all
-    /// it held still does.
+    /// scene, where it gets an empty look. A scene that was active in all it
+    /// covered still is; see [`PriorityStack::follow`].
     ///
     /// # Errors
     ///
@@ -361,11 +361,8 @@ impl SceneManager {
             bail!("default scene cannot be renamed");
         }
         let scene = self.admit(scene)?;
-        if let Some(entry) = self.priority_stack.get_mut(&scene.id)
-            && entry.coverage == covered_zones(existing)
-        {
-            entry.coverage = covered_zones(&scene);
-        }
+        self.priority_stack
+            .follow(&scene.id, &covered_zones(existing), &covered_zones(&scene));
         self.scenes.insert(scene.id, scene);
         self.refresh();
         Ok(())
@@ -466,10 +463,10 @@ impl SceneManager {
             // A screen's zone goes by its device, so what was set on it since
             // the activation goes with it.
             for (from, to) in screens::adopt_screen_zone_ids(scene) {
-                if let Some(entry) = self.priority_stack.get_mut(&scene.id)
-                    && let Some(dials) = entry.dials.remove(&from)
-                {
-                    entry.dials.insert(to, dials);
+                for entry in self.priority_stack.of_mut(&scene.id) {
+                    if let Some(dials) = entry.dials.remove(&from) {
+                        entry.dials.insert(to, dials);
+                    }
                 }
             }
             if scene_migrated > 0 {
@@ -1121,7 +1118,7 @@ impl SceneManager {
         let mut settled = screens::ScreenSettle::default();
         for id in self.scene_ids() {
             let waiting = self.waiting_screens.remove(&id).unwrap_or_default();
-            if !moved && waiting.is_empty() && self.priority_stack.get(&id).is_none() {
+            if !moved && waiting.is_empty() && !self.priority_stack.contains(&id) {
                 continue;
             }
             let Some(scene) = self.scenes.get_mut(&id) else {
