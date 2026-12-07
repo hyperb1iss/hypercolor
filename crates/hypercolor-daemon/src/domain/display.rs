@@ -227,12 +227,14 @@ fn face_layer(stack: ScreenStack<'_>) -> Option<&SceneLayer> {
         .find(|layer| matches!(layer.source, LayerSource::Effect { .. }))
 }
 
-/// Make a face the whole of a screen's stack in the active scene.
+/// Make a face the whole of a screen's stack in the scene that says what it
+/// shows.
 ///
-/// For a screen a zone places, the screen's own layers are removed, it
-/// leaves the scope of layers it shares, and a stored display zone for it
-/// is replaced. A screen no zone places has no output to scope a layer
-/// to, so its face is written to the scene's stored display zone for it.
+/// When that scene also shows the zone that places the screen, the screen's
+/// own layers are removed, it leaves the scope of layers it shares, and a
+/// stored display zone for it is replaced. Otherwise the scene has no layer
+/// of its own to scope to the screen's output, so the face is written to its
+/// stored display zone for the screen.
 /// Input bindings carry over when the face is the one already assigned.
 ///
 /// # Errors
@@ -298,8 +300,8 @@ pub async fn set_display_face(
             )
             .map_err(|error| layer_error(error, owner, None))?;
     } else {
-        // No zone places the screen, so there is no output to scope a
-        // layer to: its face is stored as a display zone.
+        // No zone of the scene places the screen, so there is no output to
+        // scope a layer to: its face is stored as a display zone.
         mutation
             .write_display_zone_face(scene_id, device_id, &effect, controls, target)
             .map_err(|error| display_zone_error(&error, device_id))?;
@@ -320,9 +322,10 @@ pub async fn set_display_face(
     })
 }
 
-/// Remove a screen's stack from the active scene: its own layers are
-/// deleted, it leaves the scope of layers it shares, and a stored display
-/// zone for it is removed.
+/// Remove a screen's stack from the scene that says what it shows: its own
+/// layers are deleted, it leaves the scope of layers it shares, and a stored
+/// display zone for it is removed. The screen then shows what the scene
+/// beneath has for it, if one does.
 ///
 /// # Errors
 ///
@@ -333,17 +336,15 @@ pub async fn clear_display_face(
 ) -> Result<DisplayFaceCleared, DomainError> {
     let mut mutation = ctx.begin_mutation().await;
     let scene_id = mutation.editable_screen(device_id, "removing a display face")?;
+    // Read before anything is removed: the removal can hand the screen to a
+    // scene beneath, and that one keeps its face.
+    let placed = mutation.screen_placement(device_id);
     mutation.remove_legacy_display_zone(scene_id, device_id);
-    let placed = mutation
+    let has_layers = mutation
         .scenes()
         .active_screen_stack(device_id)
-        .and_then(|stack| match stack {
-            ScreenStack::Placed { zone, output } if !stack.layers().is_empty() => {
-                Some((zone.id, output.id.clone()))
-            }
-            _ => None,
-        });
-    if let Some((owner, output_id)) = placed {
+        .is_some_and(|stack| !stack.layers().is_empty());
+    if let Some((owner, output_id)) = placed.filter(|_| has_layers) {
         mutation
             .edit_screen_layers(
                 scene_id,

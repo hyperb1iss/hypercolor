@@ -14,7 +14,8 @@ use hypercolor_types::api::scene::LayerMove;
 use hypercolor_types::scene::{Scene, SceneId, Zone, ZoneId, ZoneLook, ZoneRecord, ZoneRole};
 use hypercolor_types::spatial::{NormalizedPosition, Output, SpatialLayout};
 
-use super::layer_scope::{self, OutputMove, plan_layer_carry};
+use super::layer_scope::{self, OutputMove, StackHistory, plan_layer_carry};
+use super::screens::ScreenSurfaces;
 use super::{
     SceneManager, ZoneDials, ZoneMetaPatch, ZoneMutationError, bump_zones_revision, screens,
 };
@@ -372,7 +373,10 @@ impl SceneManager {
     ///
     /// Its outputs belong to no zone afterwards. Its lighting goes with it.
     /// Its screens are unplaced, and an unplaced screen keeps its stack in a
-    /// stored display zone, in every scene that had a face for it.
+    /// stored display zone, in every scene that had a face for it. `absent`
+    /// says which device each panel of the zone is, by the layout device id
+    /// its output carries, when the device has not been seen yet: a stored
+    /// face belongs to a device, and the deletion is the last to know which.
     ///
     /// When this was the last custom zone, the primary zone follows the
     /// active layout from here on: see [`Self::followed_primary_zone`].
@@ -384,19 +388,22 @@ impl SceneManager {
         &mut self,
         scene_id: &SceneId,
         zone_id: ZoneId,
+        absent: &ScreenSurfaces,
     ) -> Result<(), ZoneMutationError> {
         let role = self.addressed_zone(scene_id, zone_id)?.role;
         if role != ZoneRole::Custom {
             return Err(ZoneMutationError::InvalidRole { role });
         }
+        let mut surfaces = absent.clone();
+        surfaces.extend(self.screen_surfaces.clone());
         self.zones.retain(|record| record.id != zone_id);
         for scene in self.scenes.values_mut() {
             let Some(look) = zone_in(scene, zone_id) else {
                 continue;
             };
-            let faces = screens::stored_faces_of(look, &self.screen_surfaces, |device_id| {
+            let faces = screens::stored_faces_of(look, &surfaces, |device_id| {
                 scene.display_zone_for(device_id).is_some()
-                    || screens::rig_places(&self.zones, &self.screen_surfaces, device_id)
+                    || screens::rig_places(&self.zones, &surfaces, device_id)
             });
             scene.zones.extend(faces);
         }
@@ -554,8 +561,9 @@ impl SceneManager {
                 })
             })
             .collect::<Vec<_>>();
-        let layer_moves = self.plan_output_moves(*scene_id, &moves);
-        self.execute_layer_moves(*scene_id, &layer_moves);
+        // Outputs that come from no zone take no layer along, and an edit
+        // that lifted them first has its own plan open.
+        let planned = (!moves.is_empty()).then(|| self.plan_output_moves(*scene_id, &moves));
 
         for mut output in outputs {
             let members = &mut self.zones[target].layout.zones;
@@ -573,8 +581,9 @@ impl SceneManager {
             }
             self.zones[target].layout.zones.push(output);
         }
+        let layer_moves = planned.map(|planned| self.finish_output_moves(*scene_id, planned));
         self.publish_records();
-        Ok(layer_moves)
+        Ok(layer_moves.unwrap_or_default())
     }
 
     /// Take an output out of the zone that holds it.
@@ -721,11 +730,23 @@ impl SceneManager {
     /// named scene does not show, and those that go from a look it shows to
     /// one it does not.
     ///
+    /// A layer of a look that is not shown moves whole or not at all. One
+    /// that would lose some of its outputs keeps the whole scope, and the ids
+    /// it no longer reaches are dormant until their outputs return: nobody is
+    /// there to see the scope shrink, and no receipt would widen it again.
+    /// Once the outputs have moved, [`Self::apply_layer_moves`] puts back the
+    /// stacks of every scene that had its outputs where they are then.
+    ///
     /// The plan's slots count none of the layers carried here. An edit that
     /// replays a receipt therefore plans too, for the sake of those layers,
     /// and applies the receipt in place of the plan.
     pub fn plan_output_moves(&mut self, scene_id: SceneId, moves: &[OutputMove]) -> Vec<LayerMove> {
         let mut plan = Vec::new();
+        self.moving_outputs = Some(moves.to_vec());
+        if moves.is_empty() {
+            return plan;
+        }
+        self.remember_stacks();
         for id in self.scene_ids() {
             let shown = self
                 .zones
@@ -742,7 +763,7 @@ impl SceneManager {
             screens::split_shared_layers(scene, moves);
             let mut carries = plan_layer_carry(scene, moves);
             if !carries.iter().all(is_shown) {
-                carries.retain(|moved| !is_shown(moved));
+                carries.retain(|moved| !is_shown(moved) && moved.from.zone_id != moved.to.zone_id);
                 layer_scope::execute_layer_moves(scene, &carries);
                 let carried = std::mem::replace(&mut carries, plan_layer_carry(scene, moves));
                 carries.retain(is_shown);
@@ -765,14 +786,65 @@ impl SceneManager {
         plan
     }
 
+    /// Take note of every scene's stacks before outputs move between zones.
+    fn remember_stacks(&mut self) {
+        let mut known = std::mem::take(&mut self.stack_histories);
+        self.stack_histories = self
+            .scenes
+            .iter()
+            .map(|(id, scene)| {
+                let history = StackHistory::resume(known.remove(id), scene, &self.zones);
+                (*id, history)
+            })
+            .collect();
+    }
+
     /// Run layer moves that are known to fit, each in the scene whose looks
-    /// it names. Returns the zones whose stacks changed.
-    pub(super) fn execute_layer_moves(
+    /// it names, and settle every scene's stacks; see
+    /// [`Self::apply_layer_moves`] and [`StackHistory`].
+    pub(super) fn finish_output_moves(
         &mut self,
         scene_id: SceneId,
-        moves: &[LayerMove],
-    ) -> Vec<ZoneId> {
-        let mut touched = Vec::new();
+        mut moves: Vec<LayerMove>,
+    ) -> Vec<LayerMove> {
+        self.execute_layer_moves(scene_id, &moves);
+        if self
+            .moving_outputs
+            .take()
+            .is_none_or(|outputs| outputs.is_empty())
+        {
+            return moves;
+        }
+        let mut histories = std::mem::take(&mut self.stack_histories);
+        for (id, history) in &mut histories {
+            let on_show = |zone: &Zone| self.look_scene(scene_id, zone.id) == *id;
+            let Some(scene) = self.scenes.get(id) else {
+                continue;
+            };
+            let takes_the_moves = !scene.blocks_runtime_mutation()
+                && scene
+                    .zones
+                    .iter()
+                    .filter(|zone| zone.is_led_zone())
+                    .all(on_show);
+            if let Some(scene) = self.scenes.get_mut(id) {
+                history.settle(scene, &self.zones, !takes_the_moves);
+            }
+        }
+        self.stack_histories = histories;
+        moves.retain(|moved| {
+            let zone_id = moved.to.zone_id;
+            self.scenes
+                .get(&self.look_scene(scene_id, zone_id))
+                .and_then(|scene| zone_in(scene, zone_id)?.layers.get(moved.to.index))
+                .is_some_and(|layer| {
+                    layer.id == moved.layer_id && layer.scope.as_ref() == Some(&moved.scope_after)
+                })
+        });
+        moves
+    }
+
+    fn execute_layer_moves(&mut self, scene_id: SceneId, moves: &[LayerMove]) {
         for id in self.scene_ids() {
             let held = moves
                 .iter()
@@ -782,10 +854,9 @@ impl SceneManager {
             if !held.is_empty()
                 && let Some(scene) = self.scenes.get_mut(&id)
             {
-                touched.extend(layer_scope::execute_layer_moves(scene, &held));
+                layer_scope::execute_layer_moves(scene, &held);
             }
         }
-        touched
     }
 
     /// Every scene's id, in an order that does not change between runs.

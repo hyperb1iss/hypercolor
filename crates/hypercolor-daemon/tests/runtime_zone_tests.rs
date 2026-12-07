@@ -440,11 +440,7 @@ async fn default_scene_color_requires_the_written_runtime_payload() {
         .expect("read runtime")
         .expect("saved projection");
     assert_eq!(
-        disk.default_scene_zones
-            .iter()
-            .find(|z| z.id == target.zone_id)
-            .expect("persisted zone")
-            .layers,
+        disk.default_looks[&target.zone_id].layers,
         result.zone.layers
     );
 }

@@ -2,6 +2,7 @@ use super::{Fixture, SetupBindings, SetupIdentity, options};
 use crate::domain::portable_setup::journal::RestoreJournal;
 use crate::domain::portable_setup::{PortableSetupSnapshot, RestoreReceipt, fingerprint};
 use crate::persistence::PersistenceShutdown;
+use crate::runtime_state::StoredSession;
 use hypercolor_core::portable_setup::archive::read_archive;
 use hypercolor_driver_api::{DiscoveredDevice, DiscoveryConnectBehavior};
 use hypercolor_types::device::{
@@ -447,9 +448,10 @@ async fn recovery_preserves_a_third_device_output_value_on_the_original_binding(
         Some(RestoreRecovery {
             runtime: RuntimeRestoreProof {
                 before: None,
-                candidate: runtime,
+                candidate: StoredSession::Current(runtime),
             },
             bindings,
+            zoned_scenes: None,
         }),
         None,
     ))

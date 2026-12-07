@@ -447,6 +447,15 @@ impl LayoutContextResources {
     pub(crate) fn catalog(&self) -> &HashMap<String, SpatialLayout> {
         &self.layouts
     }
+
+    /// See [`layout_auto_exclusions::rehome`].
+    pub(crate) fn rehome_exclusions(&mut self, zones: &[ZoneRecord]) {
+        layout_auto_exclusions::rehome(
+            &self.layout_auto_exclusions_path,
+            &mut self.layout_auto_exclusions,
+            zones,
+        );
+    }
 }
 
 #[derive(Clone)]
@@ -780,6 +789,17 @@ impl LayoutContext {
                 requested_layout_id,
                 self.render_canvas.get(),
             )
+            .await
+    }
+
+    /// The panels among `outputs` whose device has not been seen yet.
+    pub(crate) async fn absent_screen_surfaces(
+        &self,
+        runtime: &LayoutRuntime,
+        outputs: &[Output],
+    ) -> hypercolor_core::scene::screens::ScreenSurfaces {
+        self.convergence
+            .absent_screen_surfaces(runtime.discovery(), outputs)
             .await
     }
 

@@ -182,6 +182,7 @@ fn make_render_state(effect: &str, controls: HashMap<String, ControlValue>) -> R
     let layout = test_layout(vec![point_zone("zone_main", "mock:main", 0.5, 0.5)]);
     let spatial_engine = SpatialEngine::new(layout.clone());
     let mut scene_manager = SceneManager::with_default();
+    scene_manager.sync_primary_zone_layout(&layout);
     scene_manager
         .upsert_primary_zone(&builtin_effect_metadata(effect), controls, None, layout)
         .expect("test render state should seed a default primary zone");

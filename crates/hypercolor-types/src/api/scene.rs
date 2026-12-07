@@ -818,8 +818,9 @@ pub struct EditMembersRequest {
     /// Omitted, the daemon decides which scoped layers follow the moved
     /// outputs. Present, exactly these moves are applied and nothing else
     /// is carried, so replaying a receipt's reversed moves restores each
-    /// layer's zone, stack position, and scope. Only valid with explicit
-    /// `changes`.
+    /// layer's zone, stack position, and scope. A move that does not follow
+    /// an output these `changes` move between zones is refused. Only valid
+    /// with explicit `changes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer_moves: Option<Vec<LayerMove>>,
 }

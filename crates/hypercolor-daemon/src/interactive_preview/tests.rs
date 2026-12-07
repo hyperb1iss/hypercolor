@@ -10,6 +10,7 @@ use hypercolor_core::input::{
     BrowserConnectionIncarnation, BrowserInputAttachment, BrowserInputChildKey, BrowserInputEdge,
     BrowserInputHandle, BrowserPreviewId, InputManager, SourceKind,
 };
+use hypercolor_core::scene::screens::ScreenSurfaces;
 use hypercolor_core::scene::{SceneManager, make_scene};
 use hypercolor_types::config::InteractionRoutePolicy;
 use hypercolor_types::effect::{
@@ -1293,7 +1294,7 @@ async fn a_lane_follows_its_zone_through_scenes_and_stops_when_it_is_deleted() {
 
     let mut mutation = rig.scenes.begin_mutation().await;
     mutation
-        .delete_zone(home, side_id)
+        .delete_zone(home, side_id, &ScreenSurfaces::new())
         .expect("the zone should be deleted");
     rig.scenes
         .commit_mutation(mutation)

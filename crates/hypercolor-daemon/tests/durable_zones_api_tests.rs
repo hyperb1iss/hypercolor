@@ -9,12 +9,14 @@ use hypercolor_core::bus::TimestampedEvent;
 use hypercolor_core::effect::EffectEntry;
 use hypercolor_daemon::api;
 use hypercolor_daemon::app_state::AppState;
+use hypercolor_daemon::zone_layout_preview::ZoneLayoutPreviewOwner;
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::effect::{
     ControlDefinition, ControlKind, ControlType, EffectCategory, EffectId, EffectMetadata,
     EffectSource, EffectState,
 };
 use hypercolor_types::event::{HypercolorEvent, ZoneChangeKind};
+use hypercolor_types::scene::ZoneId;
 use hypercolor_types::spatial::{LedTopology, NormalizedPosition, Output, StripDirection};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -277,6 +279,56 @@ impl Home {
     fn scene_store(&self) -> Vec<u8> {
         std::fs::read(self.tempdir.path().join("scenes.json")).expect("the scene store is written")
     }
+}
+
+impl Home {
+    /// Move members with the edit route, replaying `layer_moves` when given.
+    async fn edit_members(&self, changes: Value, layer_moves: Option<Value>) -> Value {
+        let live = self.get("/api/v1/scene").await;
+        let mut request = json!({ "scene_id": live["id"], "changes": changes });
+        if let Some(layer_moves) = layer_moves {
+            request["layer_moves"] = layer_moves;
+        }
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/scene/members/edit")
+            .header(http::header::CONTENT_TYPE, "application/json")
+            .header(http::header::IF_MATCH, format!("\"{}\"", live["revision"]))
+            .body(Body::from(request.to_string()))
+            .expect("request should build");
+        let response = self
+            .app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("request should run");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("response body should read");
+        let value: Value = serde_json::from_slice(&bytes).expect("a JSON body");
+        assert!(status.is_success(), "the edit answered {status}: {value}");
+        value["data"].clone()
+    }
+}
+
+/// A receipt's layer moves, the other way around.
+fn reversed(layer_moves: &Value) -> Value {
+    layer_moves
+        .as_array()
+        .expect("a receipt lists its layer moves")
+        .iter()
+        .rev()
+        .map(|moved| {
+            json!({
+                "layer_id": moved["layer_id"],
+                "from": moved["to"],
+                "to": moved["from"],
+                "scope_before": moved["scope_after"],
+                "scope_after": moved["scope_before"],
+            })
+        })
+        .collect()
 }
 
 /// A scene event reduced to what a client of the live scene acts on.
@@ -639,6 +691,37 @@ async fn one_zone_is_deactivated_and_the_rest_stay() {
     );
 }
 
+/// Dimming a zone and then picking an effect is two requests, and the first
+/// may land on a locked scene that the second takes the zone off.
+#[tokio::test]
+async fn an_effect_keeps_the_brightness_of_the_zone_it_takes_off_a_locked_scene() {
+    let (home, theater) = Home::with_theater().await;
+    for effect in ["Aurora", "Ember"] {
+        home.effect(effect).await;
+    }
+    home.apply("Aurora", &theater).await;
+    home.post(
+        "/api/v1/scenes/snapshot",
+        json!({ "name": "Movie Night", "zones": ["Theater"] }),
+    )
+    .await;
+    home.post("/api/v1/scenes/Movie%20Night/activate", json!({}))
+        .await;
+    home.ok(
+        Method::PATCH,
+        &format!("/api/v1/scene/zones/{theater}"),
+        json!({ "brightness": 0.25 }),
+    )
+    .await;
+
+    home.apply("Ember", &theater).await;
+    let zone = home.zone(&theater).await;
+    assert_eq!(zone["scene"]["name"], "Default");
+    assert_eq!(zone["brightness"], json!(0.25));
+    let saved = home.saved("Movie%20Night").await;
+    assert_eq!(saved["zones"][0]["brightness"], json!(1.0));
+}
+
 /// Two saved scenes are on, one over the other. Deactivating shows the one
 /// beneath, and putting the Default scene on takes off both.
 #[tokio::test]
@@ -964,5 +1047,391 @@ async fn a_running_playlist_leaves_a_locked_scene_alone() {
         home.shown().await[0].1,
         "Default",
         "starting it is a request, and takes the zone"
+    );
+}
+
+/// Two layers of a saved scene share the desk and the shelf. The shelf goes
+/// to the theater and comes back, by the receipt or by hand, and the saved
+/// scene is what it was, whether or not anybody was looking at it.
+#[tokio::test]
+async fn a_strip_that_goes_and_comes_back_leaves_saved_scenes_as_they_were() {
+    let (home, theater) = Home::with_theater().await;
+    let primary = home.primary().await;
+    for scope in [json!(["desk", "shelf"]), json!(["shelf"]), json!(["desk"])] {
+        home.post(
+            &format!("/api/v1/scene/zones/{primary}/layers"),
+            json!({
+                "source": { "type": "color_fill", "rgba": [1.0, 0.0, 0.0, 1.0] },
+                "scope": { "outputs": scope },
+            }),
+        )
+        .await;
+    }
+    let saved = home
+        .post("/api/v1/scenes/snapshot", json!({ "name": "Saved" }))
+        .await;
+    let saved_id = text(&saved["id"]);
+    let looks = async || {
+        home.saved(&saved_id).await["zones"]
+            .as_array()
+            .expect("zones")
+            .iter()
+            .map(|zone| zone["layers"].clone())
+            .collect::<Vec<_>>()
+    };
+    let before = looks().await;
+
+    for (scene, replays_nothing) in [("default", false), ("Saved", false), ("Saved", true)] {
+        home.post(&format!("/api/v1/scenes/{scene}/activate"), json!({}))
+            .await;
+        let held = members(&home.zone(&primary).await)
+            .iter()
+            .position(|member| member == "shelf")
+            .expect("the shelf is in the primary zone");
+        let there = json!([{
+            "before": { "zone_id": primary, "index": held, "output": strip("shelf", 0.5) },
+            "after": { "zone_id": theater, "index": 1, "output": strip("shelf", 0.5) },
+        }]);
+        let moved = home.edit_members(there, None).await;
+        let mut events = home.state.event_bus.subscribe_all();
+        let back = json!([{
+            "before": moved["changes"][0]["after"],
+            "after": moved["changes"][0]["before"],
+        }]);
+        let receipt = if replays_nothing {
+            json!([])
+        } else {
+            reversed(&moved["layer_moves"])
+        };
+        home.edit_members(back, Some(receipt)).await;
+        assert_eq!(looks().await, before, "{scene}, {replays_nothing}");
+
+        let mut restacked = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|timestamped| match timestamped.event {
+                HypercolorEvent::LayerStackChanged { zone_id, .. } => Some(zone_id.to_string()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        restacked.sort();
+        let mut both = vec![primary.clone(), theater.clone()];
+        both.sort();
+        assert_eq!(restacked, both, "{scene}, {replays_nothing}");
+    }
+}
+
+/// The live document can show several scenes at once. Sent to one of them it
+/// is refused whole, with the address of the document that can be sent back,
+/// and while every zone in it shows that scene it replaces the scene.
+#[tokio::test]
+async fn the_live_document_is_refused_while_it_shows_other_scenes() {
+    let (home, theater) = Home::with_theater().await;
+    let primary = home.primary().await;
+    for effect in ["Aurora", "Ember"] {
+        home.effect(effect).await;
+    }
+    for zone in [&primary, &theater] {
+        home.apply("Aurora", zone).await;
+    }
+    let movie = home
+        .post("/api/v1/scenes/snapshot", json!({ "name": "Movie" }))
+        .await;
+    let movie_id = text(&movie["id"]);
+    assert!(movie["layout_id"].is_string(), "it recalls the layout");
+    let uri = format!("/api/v1/scenes/{movie_id}");
+    home.apply("Ember", &primary).await;
+    home.post(
+        "/api/v1/scenes/Movie/activate",
+        json!({ "zones": ["Theater"] }),
+    )
+    .await;
+    let saved = home.saved(&movie_id).await;
+    let store = home.scene_store();
+    let live = home.get("/api/v1/scene").await;
+    assert_eq!(live["id"], json!(movie_id), "it goes by the scene on top");
+
+    let mut by_name = live.clone();
+    by_name["zones"][0]["name"] = json!("main");
+    by_name["zones"][0]
+        .as_object_mut()
+        .expect("a zone")
+        .remove("id");
+    for document in [live, by_name] {
+        let (status, refused) = home.call(Method::PUT, &uri, document).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        assert_eq!(refused["error"]["details"]["field"], "zones");
+        let message = text(&refused["error"]["message"]);
+        assert!(
+            message.contains("live document") && message.contains(&format!("GET {uri}")),
+            "{message}"
+        );
+        assert_eq!(home.saved(&movie_id).await, saved);
+        assert_eq!(home.scene_store(), store, "the store's bytes");
+    }
+
+    home.post("/api/v1/scenes/Movie/activate", json!({})).await;
+    let mut whole = home.get("/api/v1/scene").await;
+    whole["description"] = json!("Lights down");
+    home.ok(Method::PUT, &uri, whole).await;
+    let mut replaced = home.saved(&movie_id).await;
+    assert_eq!(replaced["description"], "Lights down");
+    replaced["description"] = saved["description"].clone();
+    assert_eq!(replaced, saved, "and nothing else");
+}
+
+/// Deactivating took no body before it took `zones`, so whatever sent none
+/// still may, with any content type. Clearing always read its body, and a
+/// JSON request that lost it is no request to clear every zone.
+#[tokio::test]
+async fn an_empty_body_is_absent_only_where_there_never_was_one() {
+    let (home, theater) = Home::with_theater().await;
+    home.effect("Aurora").await;
+    home.apply("Aurora", &theater).await;
+    home.post("/api/v1/scenes", json!({ "name": "Work" })).await;
+    let send = async |route: &str, content_type: Option<&str>, body: &'static str| {
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/v1/scene/{route}"));
+        if let Some(content_type) = content_type {
+            request = request.header(http::header::CONTENT_TYPE, content_type);
+        }
+        home.app
+            .clone()
+            .oneshot(request.body(Body::from(body)).expect("a request"))
+            .await
+            .expect("request should run")
+            .status()
+    };
+    let shows = async || {
+        let zone = home.zone(&theater).await;
+        (
+            text(&zone["scene"]["name"]),
+            zone["layers"].as_array().map_or(0, Vec::len),
+        )
+    };
+    let json = Some("application/json");
+
+    for (content_type, body, status) in [
+        (json, "", StatusCode::BAD_REQUEST),
+        (Some("text/plain"), "", StatusCode::UNSUPPORTED_MEDIA_TYPE),
+    ] {
+        assert_eq!(send("clear", content_type, body).await, status);
+        assert_eq!(shows().await, ("Default".to_owned(), 1));
+    }
+
+    for (content_type, body, status) in [
+        (None, "", StatusCode::OK),
+        (json, "", StatusCode::OK),
+        (
+            Some("application/x-www-form-urlencoded"),
+            "",
+            StatusCode::OK,
+        ),
+        (json, r#"{ "zones": ["Theater"] }"#, StatusCode::OK),
+        (json, r#"{ "zones": ["#, StatusCode::BAD_REQUEST),
+        (
+            Some("text/plain"),
+            r#"{ "zones": ["Theater"] }"#,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ),
+    ] {
+        home.post("/api/v1/scenes/Work/activate", json!({})).await;
+        assert_eq!(
+            send("deactivate", content_type, body).await,
+            status,
+            "{content_type:?} {body}"
+        );
+        let left = if status == StatusCode::OK {
+            ("Default".to_owned(), 1)
+        } else {
+            ("Work".to_owned(), 0)
+        };
+        assert_eq!(shows().await, left, "{content_type:?} {body}");
+    }
+
+    assert_eq!(send("clear", None, "").await, StatusCode::OK);
+}
+
+/// A zone can be named by id and by name in one request, and it is still one
+/// zone.
+#[tokio::test]
+async fn a_zone_named_twice_is_released_once() {
+    let (home, theater) = Home::with_theater().await;
+    for name in ["First", "Second"] {
+        home.post(
+            "/api/v1/scenes",
+            json!({ "name": name, "zones": ["Theater", theater] }),
+        )
+        .await;
+        home.post(
+            &format!("/api/v1/scenes/{name}/activate"),
+            json!({ "zones": [theater, "theater"] }),
+        )
+        .await;
+    }
+
+    home.post(
+        "/api/v1/scene/deactivate",
+        json!({ "zones": ["Theater", theater] }),
+    )
+    .await;
+    assert_eq!(home.zone(&theater).await["scene"]["name"], "First");
+}
+
+/// A zone named after another zone's id, in capitals, is still addressed by
+/// its own: the same string means the same zone in a path and in a body.
+#[tokio::test]
+async fn an_id_means_the_same_zone_in_a_path_and_in_a_body() {
+    let (home, theater) = Home::with_theater().await;
+    let shouted = theater.to_uppercase();
+    home.create_zone(&shouted).await;
+
+    let path = home.zone(&shouted).await;
+    assert_eq!(path["id"], json!(theater));
+    let scene = home
+        .post(
+            "/api/v1/scenes",
+            json!({ "name": "Theater Look", "zones": [shouted] }),
+        )
+        .await;
+    assert_eq!(scene["covers"], json!([theater]));
+}
+
+/// Putting a saved scene on again takes it back to what was saved, and
+/// whoever dimmed or darkened a zone by hand hears about it.
+#[tokio::test]
+async fn putting_a_scene_on_again_announces_the_dials_it_resets() {
+    let (home, theater) = Home::with_theater().await;
+    let primary = home.primary().await;
+    home.post("/api/v1/scenes/snapshot", json!({ "name": "Saved" }))
+        .await;
+    home.post("/api/v1/scenes/Saved/activate", json!({})).await;
+    for (zone, patch) in [
+        (&theater, json!({ "enabled": false })),
+        (&primary, json!({ "brightness": 0.25 })),
+    ] {
+        home.ok(Method::PATCH, &format!("/api/v1/scene/zones/{zone}"), patch)
+            .await;
+        let mut events = home.state.event_bus.subscribe_all();
+        home.post("/api/v1/scenes/Saved/activate", json!({})).await;
+        let now = home.zone(zone).await;
+        assert_eq!(
+            (&now["enabled"], &now["brightness"]),
+            (&json!(true), &json!(1.0))
+        );
+        assert_eq!(
+            seen(&mut events),
+            [Seen::Zone(zone.clone(), ZoneChangeKind::Updated)]
+        );
+    }
+}
+
+/// A layout someone is trying out was made for the outputs the zone had. A
+/// layout applied to the rig ends it, unless the zone stays as it was.
+#[tokio::test]
+async fn applying_another_layout_ends_a_preview() {
+    let home = Home::new().await;
+    let primary = home.primary().await;
+    let zone_id = primary.parse().map(ZoneId).expect("a zone id");
+    let layout = home
+        .state
+        .spatial_engine
+        .snapshot()
+        .layout()
+        .as_ref()
+        .clone();
+    home.state
+        .zone_layout_previews
+        .set(ZoneLayoutPreviewOwner::new(), zone_id, layout)
+        .await;
+
+    home.apply_layout().await;
+    assert_eq!(home.state.zone_layout_previews.overrides().await.len(), 1);
+
+    let other = home
+        .post("/api/v1/layouts", json!({ "name": "Other" }))
+        .await;
+    let other = format!("/api/v1/layouts/{}", text(&other["id"]));
+    let outputs = json!({ "zones": [strip("lamp", 0.5)] });
+    home.ok(Method::PUT, &other, outputs).await;
+    home.post(&format!("{other}/apply"), json!({})).await;
+    assert_eq!(members(&home.zone(&primary).await), ["lamp"]);
+    assert!(home.state.zone_layout_previews.overrides().await.is_empty());
+}
+
+/// The effect a takeover replaced is the one that was showing, which was the
+/// locked scene's and not the one beneath it.
+#[tokio::test]
+async fn an_effect_over_a_locked_scene_replaced_what_was_showing() {
+    let (home, theater) = Home::with_theater().await;
+    for effect in ["Aurora", "Ember", "Tide"] {
+        home.effect(effect).await;
+    }
+    home.apply("Aurora", &theater).await;
+    home.post("/api/v1/scenes/snapshot", json!({ "name": "Saved" }))
+        .await;
+    home.apply("Ember", &theater).await;
+    home.post("/api/v1/scenes/Saved/activate", json!({})).await;
+    let mut events = home.state.event_bus.subscribe_all();
+
+    home.apply("Tide", &theater).await;
+    let replaced = std::iter::from_fn(|| events.try_recv().ok())
+        .find_map(|timestamped| match timestamped.event {
+            HypercolorEvent::EffectStarted { previous, .. } => previous,
+            _ => None,
+        })
+        .expect("an effect was replaced");
+    assert_eq!(replaced.name, "Aurora");
+}
+
+/// A layout can be saved without being applied. Deleting an empty zone hands
+/// the layout back to the zone that is left, and what was only saved stays
+/// saved.
+#[tokio::test]
+async fn deleting_a_zone_keeps_a_layout_edit_that_is_only_saved() {
+    let home = Home::new().await;
+    let primary = home.primary().await;
+    let attic = home.create_zone("Attic").await;
+    let uri = format!("/api/v1/layouts/{}", home.layout);
+    let saved = [strip("desk", 0.9), strip("shelf", 0.5), strip("lamp", 0.1)];
+    home.ok(Method::PUT, &uri, json!({ "zones": saved })).await;
+    let mut placements = home.zone(&primary).await["layout"]["placements"].clone();
+    for placement in placements.as_array_mut().expect("placements") {
+        placement["position"]["y"] = json!(0.25);
+    }
+    home.ok(
+        Method::PUT,
+        &format!("/api/v1/scene/zones/{primary}/layout"),
+        json!({ "placements": placements }),
+    )
+    .await;
+    let shown = home.zone(&primary).await;
+
+    home.ok(
+        Method::DELETE,
+        &format!("/api/v1/scene/zones/{attic}"),
+        Value::Null,
+    )
+    .await;
+    let after = home.zone(&primary).await;
+    assert_eq!(after["layout"], shown["layout"], "the zone is as it was");
+    let mut held = home.get(&uri).await["zones"]
+        .as_array()
+        .expect("a layout lists its outputs")
+        .iter()
+        .map(|output| {
+            let at = &output["position"];
+            (text(&output["id"]), at["x"].clone(), at["y"].clone())
+        })
+        .collect::<Vec<_>>();
+    held.sort_by(|left, right| left.0.cmp(&right.0));
+    assert_eq!(
+        held,
+        [
+            ("desk".to_owned(), json!(0.9), json!(0.5)),
+            ("lamp".to_owned(), json!(0.1), json!(0.5)),
+            ("shelf".to_owned(), json!(0.5), json!(0.25)),
+        ],
+        "the desk was moved, the couch taken out and the lamp put in, only \
+         in the saved layout; the shelf follows the zone"
     );
 }

@@ -223,8 +223,12 @@ async fn delete_zone_workflow(
     crate::domain::scene_tree::ensure_live_zone_mutable(&mutation, command.zone_id)?;
 
     let zone = zone_in_scene(&mutation, scene_id, command.zone_id)?;
+    let absent = ctx
+        .layout()
+        .absent_screen_surfaces(ctx.layout_runtime(), &zone.layout.zones)
+        .await;
     mutation
-        .delete_zone(scene_id, command.zone_id)
+        .delete_zone(scene_id, command.zone_id, &absent)
         .map_err(|error| zone_error(error, scene_id, Some(command.zone_id), None))?;
     mutation.settle_screens();
     let tree = LiveTree::of(mutation.scenes())?;

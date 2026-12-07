@@ -6,11 +6,11 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::Context;
-use hypercolor_types::scene::ZoneId;
+use hypercolor_types::scene::{ZoneId, ZoneRecord, ZoneRole};
 use hypercolor_types::spatial::Output;
 use serde::{Deserialize, Serialize};
 
-use crate::persistence::serialize_json_pretty;
+use crate::persistence::{serialize_json_pretty, write_atomic};
 
 /// Discovery auto-sync exclusion scope.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -136,6 +136,54 @@ pub fn load(path: &Path) -> anyhow::Result<LayoutAutoExclusionStore> {
     }
 
     Ok(out)
+}
+
+/// Move exclusions under a zone the rig does not have to its primary zone,
+/// in the store and in the file at `path`.
+///
+/// Zones used to be each scene's own, and when the rig took one scene's, the
+/// others' ids went out of use. A device stays out of the zone that discovery
+/// adds to, which is the primary one, unless a zone of the rig holds it.
+pub(crate) fn rehome(path: &Path, store: &mut LayoutAutoExclusionStore, zones: &[ZoneRecord]) {
+    let Some(primary) = zones.iter().find(|zone| zone.role == ZoneRole::Primary) else {
+        return;
+    };
+    let orphaned = store
+        .extract_if(|key, _| {
+            matches!(key, LayoutAutoExclusionKey::Zone(id) if zones.iter().all(|zone| zone.id != *id))
+        })
+        .flat_map(|(_, device_ids)| device_ids)
+        .collect::<HashSet<_>>();
+    if orphaned.is_empty() {
+        return;
+    }
+    let held = zones
+        .iter()
+        .flat_map(|zone| &zone.layout.zones)
+        .map(|output| &output.device_id)
+        .collect::<HashSet<_>>();
+    let kept_out = orphaned
+        .into_iter()
+        .filter(|device_id| !held.contains(device_id))
+        .collect::<HashSet<_>>();
+    tracing::info!(
+        zone_id = %primary.id,
+        devices = kept_out.len(),
+        "Moved the devices kept out of zones that are gone to the primary zone"
+    );
+    if !kept_out.is_empty() {
+        store
+            .entry(LayoutAutoExclusionKey::zone(primary.id))
+            .or_default()
+            .extend(kept_out);
+    }
+    if let Err(error) = serialize(store).and_then(|bytes| Ok(write_atomic(path, &bytes)?)) {
+        tracing::warn!(
+            path = %path.display(),
+            %error,
+            "Failed to save the moved layout auto-exclusions"
+        );
+    }
 }
 
 pub(crate) fn serialize(store: &LayoutAutoExclusionStore) -> anyhow::Result<Vec<u8>> {

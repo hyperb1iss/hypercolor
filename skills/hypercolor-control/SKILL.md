@@ -209,7 +209,9 @@ hypercolor brightness set 40 --zone Theater
 hypercolor scenes list
 hypercolor scenes snapshot "Evening"
 hypercolor scenes activate "Movie Night"
-hypercolor scenes deactivate
+hypercolor scenes activate "Movie Night" --zone Theater
+hypercolor scenes deactivate --zone Theater
+hypercolor scenes activate default
 hypercolor diagnose --system
 ```
 

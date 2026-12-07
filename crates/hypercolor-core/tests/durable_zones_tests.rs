@@ -9,7 +9,7 @@ use hypercolor_core::scene::{
     TransitionPlan, TransitionScope, ZoneMetaPatch, ZoneMutationError, make_scene,
 };
 use hypercolor_core::spatial::DISPLAY_ZONE_NAME;
-use hypercolor_types::api::scene::LayerMove;
+use hypercolor_types::api::scene::{LayerMove, LayerSlot};
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::device::DeviceId;
 use hypercolor_types::effect::{EffectCategory, EffectId, EffectMetadata, EffectSource};
@@ -31,6 +31,8 @@ const STRIP: &str = "hub-strip";
 const TV: &str = "wled-tv";
 const SHELF: &str = "wled-shelf";
 const PUMP: &str = "pump-screen";
+/// A panel of another device, for layers two screens share.
+const FAN: &str = "fan-screen";
 /// A second output a layout can hold for the pump's panel.
 const PUMP_AGAIN: &str = "pump-screen-again";
 const OUTPUTS: [&str; 6] = [KEYS, LOGO, STRIP, TV, SHELF, PUMP];
@@ -43,6 +45,7 @@ fn output(id: &str) -> Output {
         KEYS => ("usb:keyboard", "Keys"),
         LOGO => ("usb:keyboard", "Logo"),
         PUMP | PUMP_AGAIN => ("usb:pump", DISPLAY_ZONE_NAME),
+        FAN => ("usb:fan", DISPLAY_ZONE_NAME),
         STRIP => ("usb:hub", "Channel 1"),
         _ => (id, "Strip"),
     };
@@ -673,7 +676,7 @@ fn a_fade_moves_the_zones_that_change_hands() {
     let mut rig = rig();
     let scope = |rig: &Rig| {
         let plan = rig.manager.transition_plan().expect("a fade");
-        (plan.to_scene, plan.scope.clone())
+        (plan.to_scene, plan.scope())
     };
 
     rig.activate(rig.studio);
@@ -724,16 +727,56 @@ fn a_cut_ends_only_a_fade_of_its_own_zones() {
     }
 }
 
+/// A zone that changes hands without a fade leaves the fade it was in. The
+/// rest of the fade goes on under the same plan, and what belongs to no zone
+/// leaves with the primary one.
 #[test]
-fn releasing_a_zone_ends_the_fade_that_was_moving_it() {
+fn a_cut_takes_its_zone_out_of_the_fade() {
+    for cuts_desk in [false, true] {
+        let mut rig = rig();
+        rig.activate(rig.studio);
+        let fade = rig.manager.transition_plan().map(TransitionPlan::identity);
+        let (cut, stays) = if cuts_desk {
+            (rig.desk, rig.theater)
+        } else {
+            (rig.theater, rig.desk)
+        };
+        rig.manager.release_zones(&rig.studio, &[cut]);
+        check(&rig.manager);
+        let plan = rig.manager.transition_plan().expect("the rest of the fade");
+        assert_eq!(Some(plan.identity()), fade, "cuts the desk: {cuts_desk}");
+        assert_eq!(plan.scope(), TransitionScope::zones([stays], !cuts_desk));
+
+        rig.manager.release_zones(&rig.studio, &[stays]);
+        check(&rig.manager);
+        assert!(
+            rig.manager.transition_plan().is_none(),
+            "nothing is left to fade"
+        );
+    }
+}
+
+/// A scene that took one zone from a fade is taken off again. The zone is
+/// cut, and the zones the first fade had are still on their way.
+#[test]
+fn taking_a_scene_off_leaves_an_earlier_fade_going() {
     let mut rig = rig();
     rig.activate(rig.studio);
-    assert!(rig.manager.transition_plan().is_some());
-    rig.manager.release_zones(&rig.studio, &[rig.theater]);
+    rig.activate(rig.movie);
+    rig.manager.deactivate_current();
+    check(&rig.manager);
+    let plan = rig
+        .manager
+        .transition_plan()
+        .expect("the desk is still on its way to Studio Session");
+    assert!(plan.scope().is_empty(), "nothing of Movie Night fades");
+    let fading = plan.fades.iter().map(|fade| fade.zone).collect::<Vec<_>>();
+    assert_eq!(fading, [rig.desk]);
+    rig.manager.delete(&rig.studio).expect("delete");
     check(&rig.manager);
     assert!(
         rig.manager.transition_plan().is_none(),
-        "Studio Session is still on for the desk, but the theater left it"
+        "the scene the desk was fading to is gone"
     );
 }
 
@@ -1368,12 +1411,23 @@ fn opening_a_zone_releases_it_from_every_locked_scene_down_to_one_that_is_not() 
 
     rig.lock(rig.movie);
     rig.lock(rig.studio);
+    let dimmed = ZoneMetaPatch {
+        brightness: Some(0.25),
+        ..ZoneMetaPatch::default()
+    };
+    rig.manager
+        .update_zone_meta(&rig.movie, rig.theater, dimmed)
+        .expect("a locked scene's zone dims");
     let saved = (
         rig.stored(rig.movie).clone(),
         rig.stored(rig.studio).clone(),
     );
     let change = rig.manager.open_zone(rig.theater);
     check(&rig.manager);
+    assert!(
+        (rig.live_zone(rig.theater).brightness - 0.25).abs() < f32::EPSILON,
+        "new content does not change how bright the zone is"
+    );
     assert_eq!(
         change,
         OwnerChange {
@@ -1526,8 +1580,157 @@ fn moving_an_output_shows_in_a_saved_inactive_locked_scene() {
             .iter()
             .find(|layer| layer.id == mixed)
             .and_then(|layer| layer.scope.clone()),
-        Some(scoped_to(&[STRIP])),
-        "a layer that lost some of its outputs is narrowed"
+        Some(scoped_to(&[LOGO, STRIP])),
+        "a layer that lost some of its outputs waits for them"
+    );
+}
+
+/// What every scene shows in every zone of the rig, without the counters
+/// that only ever go up.
+fn every_look(manager: &SceneManager) -> Vec<(SceneId, ZoneId, Vec<SceneLayer>)> {
+    let mut looks = manager
+        .list()
+        .into_iter()
+        .flat_map(|scene| {
+            scene
+                .zones
+                .iter()
+                .map(|zone| (scene.id, zone.id, zone.layers.clone()))
+        })
+        .collect::<Vec<_>>();
+    looks.sort_by_key(|(scene, zone, _)| (scene.0, zone.0));
+    looks
+}
+
+/// Putting outputs back puts every scene back, in whatever order and however
+/// many at a time: the layers two outputs share, their place in the stack,
+/// the face two screens share, and a layer that was waiting for an output
+/// before it passed through. Nobody was looking at any of it, and a receipt
+/// names only what was on show.
+#[test]
+fn moving_outputs_and_back_restores_every_saved_scene() {
+    type Edit = (&'static [&'static str], bool);
+    const AWAY: bool = true;
+    const BACK: bool = false;
+    let rounds: [&[Edit]; 5] = [
+        &[(&[KEYS], AWAY), (&[KEYS], BACK)],
+        &[
+            (&[KEYS], AWAY),
+            (&[LOGO], AWAY),
+            (&[LOGO], BACK),
+            (&[KEYS], BACK),
+        ],
+        &[
+            (&[KEYS], AWAY),
+            (&[LOGO], AWAY),
+            (&[KEYS], BACK),
+            (&[LOGO], BACK),
+        ],
+        &[(&[KEYS], AWAY), (&[LOGO], AWAY), (&[KEYS, LOGO], BACK)],
+        &[
+            (&[PUMP], AWAY),
+            (&[FAN, KEYS], AWAY),
+            (&[PUMP, KEYS], BACK),
+            (&[FAN], BACK),
+        ],
+    ];
+    for locked in [false, true] {
+        for on in [None, Some(false), Some(true)] {
+            for round in rounds {
+                let mut rig = rig();
+                let mut surfaces = pump_surfaces(rig.pump);
+                surfaces.insert(
+                    "usb:fan".to_owned(),
+                    ScreenSurface {
+                        device_id: DeviceId::new(),
+                        connected: true,
+                        name: "Fan".to_owned(),
+                        width: 240,
+                        height: 240,
+                    },
+                );
+                rig.manager.set_screen_surfaces(surfaces);
+                rig.assign(rig.desk, &[FAN]);
+                // A layer that waits in the theater for an output the desk has.
+                rig.assign(rig.theater, &[KEYS]);
+                rig.add_layer(rig.studio, rig.theater, &[KEYS, TV]);
+                rig.add_layer(rig.movie, rig.theater, &[KEYS]);
+                rig.manager
+                    .unassign_output(&SceneId::DEFAULT, KEYS)
+                    .expect("lift the keys");
+                rig.assign(rig.desk, &[KEYS]);
+                for scope in [
+                    &[KEYS, LOGO][..],
+                    &[KEYS],
+                    &[PUMP, FAN],
+                    &[LOGO, STRIP],
+                    &[],
+                ] {
+                    rig.add_layer(rig.studio, rig.desk, scope);
+                }
+                if locked {
+                    rig.lock(rig.studio);
+                }
+                if let Some(watching) = on {
+                    rig.activate(rig.studio);
+                    if watching {
+                        rig.activate(rig.movie);
+                    }
+                }
+                let before = every_look(&rig.manager);
+
+                for (outputs, away) in round {
+                    let (from, to) = if *away {
+                        (rig.desk, rig.theater)
+                    } else {
+                        (rig.theater, rig.desk)
+                    };
+                    let edit = outputs.iter().map(|id| (*id, from, to)).collect::<Vec<_>>();
+                    edit_members(&mut rig.manager, &edit, None).expect("the edit fits");
+                }
+
+                // A live-mode scene on show in all its zones is edited by
+                // what it is given, and a receipt is what reverses that.
+                let edited = |id: SceneId| on == Some(false) && !locked && id == rig.studio;
+                let saved = |mut looks: Vec<(SceneId, ZoneId, Vec<SceneLayer>)>| {
+                    looks.retain(|(scene, _, _)| !edited(*scene));
+                    looks
+                };
+                assert_eq!(
+                    saved(every_look(&rig.manager)),
+                    saved(before),
+                    "locked: {locked}, on: {on:?}, {round:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Only what nobody has touched goes back. An edit made in between is kept,
+/// and the layers follow their outputs by the rule.
+#[test]
+fn a_scene_edited_between_two_moves_keeps_the_edit() {
+    let mut rig = rig();
+    let shared = rig.add_layer(rig.studio, rig.desk, &[KEYS, LOGO]);
+    rig.assign(rig.theater, &[KEYS]);
+    assert_eq!(
+        rig.stored_zone(rig.studio, rig.desk)
+            .layers
+            .last()
+            .and_then(|layer| layer.scope.clone()),
+        Some(scoped_to(&[KEYS, LOGO])),
+        "the keys are asleep in a scope nobody is looking at"
+    );
+    let added = rig.add_layer(rig.studio, rig.desk, &[STRIP]);
+
+    rig.assign(rig.desk, &[KEYS]);
+
+    let desk = rig.stored_zone(rig.studio, rig.desk);
+    assert_eq!(layer_ids(desk)[1..], [shared, added]);
+    assert_eq!(
+        desk.layers[1].scope,
+        Some(scoped_to(&[KEYS, LOGO])),
+        "and wake when they come back"
     );
 }
 
@@ -1614,8 +1817,8 @@ fn a_layer_never_crosses_from_one_scene_into_another() {
     rig.assign(rig.desk, &[STRIP]);
     assert_eq!(
         layer_ids(rig.live_zone(rig.desk))[1..],
-        [keys, strip],
-        "and it follows the strip back"
+        [strip, keys],
+        "and it follows the strip back to where it was"
     );
 }
 
@@ -1695,9 +1898,125 @@ fn edit_members(
             .assign_output_to_zone(&active, *to, output(id), OutputPlacement::Preserve)
             .expect("put down");
     }
-    manager.apply_layer_moves(active, receipt.unwrap_or(&plan))?;
+    let applied = manager.apply_layer_moves(active, receipt.unwrap_or(&plan))?;
     check(manager);
-    Ok(plan)
+    Ok(applied)
+}
+
+/// A receipt reverses what its outputs did to the layers. It is no way to
+/// rewrite a look the scene's lock protects: not a scope, not a zone, and not
+/// the order of a stack.
+#[test]
+fn a_replayed_move_is_about_the_outputs_the_edit_moves() {
+    let mut rig = rig();
+    rig.lock(rig.studio);
+    let base = rig.stored_zone(rig.studio, rig.desk).layers[0].id;
+    let keys = rig.add_layer(rig.studio, rig.desk, &[KEYS]);
+    let pair = rig.add_layer(rig.studio, rig.desk, &[LOGO, STRIP]);
+    rig.activate(rig.studio);
+    let saved = rig.stored(rig.studio).clone();
+    let moved = |id, from, to, before: &[&str], after: &[&str]| LayerMove {
+        layer_id: id,
+        from,
+        to,
+        scope_before: scoped_to(before),
+        scope_after: scoped_to(after),
+    };
+    let (desk, theater) = (rig.desk, rig.theater);
+    let at = |zone_id, index| LayerSlot { zone_id, index };
+    let nothing: &[(&str, ZoneId, ZoneId)] = &[];
+    let strip_leaves: &[(&str, ZoneId, ZoneId)] = &[(STRIP, desk, theater)];
+    let narrowed = moved(pair, at(desk, 2), at(desk, 2), &[LOGO, STRIP], &[LOGO]);
+
+    for (what, edit, replayed) in [
+        (
+            "a scope, with no output on the move",
+            nothing,
+            vec![moved(keys, at(desk, 1), at(desk, 1), &[KEYS], &[LOGO])],
+        ),
+        (
+            "a zone, with no output on the move",
+            nothing,
+            vec![moved(keys, at(desk, 1), at(theater, 0), &[KEYS], &[KEYS])],
+        ),
+        (
+            "another layer than the one the strip is in",
+            strip_leaves,
+            vec![
+                narrowed.clone(),
+                moved(keys, at(desk, 1), at(desk, 1), &[KEYS], &[LOGO]),
+            ],
+        ),
+        (
+            "an id the edit leaves where it is",
+            strip_leaves,
+            vec![moved(
+                pair,
+                at(desk, 2),
+                at(desk, 2),
+                &[LOGO, STRIP],
+                &[STRIP],
+            )],
+        ),
+        (
+            "a zone and a scope that grows, with the strip left behind",
+            &[(LOGO, desk, theater), (KEYS, desk, theater)],
+            vec![moved(
+                pair,
+                at(desk, 2),
+                at(theater, 0),
+                &[LOGO, STRIP],
+                &[KEYS, LOGO, STRIP],
+            )],
+        ),
+        (
+            "a zone and a scope that shrinks",
+            &[(LOGO, desk, theater), (STRIP, desk, theater)],
+            vec![moved(
+                pair,
+                at(desk, 2),
+                at(theater, 0),
+                &[LOGO, STRIP],
+                &[STRIP],
+            )],
+        ),
+        (
+            "the place of a layer among those that stay",
+            strip_leaves,
+            vec![LayerMove {
+                to: at(desk, 0),
+                ..narrowed.clone()
+            }],
+        ),
+    ] {
+        let mut manager = rig.manager.clone();
+        let refused = edit_members(&mut manager, edit, Some(&replayed));
+        assert!(
+            matches!(refused, Err(LayerMutationError::LayerMoveUnrelated { .. })),
+            "{what}: {refused:?}"
+        );
+    }
+
+    let receipt = edit_members(
+        &mut rig.manager,
+        strip_leaves,
+        Some(std::slice::from_ref(&narrowed)),
+    )
+    .expect("the strip's own receipt fits");
+    assert_eq!(receipt, std::slice::from_ref(&narrowed));
+    edit_members(
+        &mut rig.manager,
+        &[(STRIP, theater, desk)],
+        Some(&[narrowed.reversed()]),
+    )
+    .expect("and reverses");
+    assert_eq!(
+        layer_ids(rig.stored_zone(rig.studio, desk)),
+        [base, keys, pair]
+    );
+    for (now, was) in rig.stored(rig.studio).zones.iter().zip(&saved.zones) {
+        assert_eq!(now.layers, was.layers, "{}", was.name);
+    }
 }
 
 #[test]
@@ -1705,7 +2024,7 @@ fn deleting_a_zone_removes_its_look_from_every_scene() {
     let mut rig = Rig::watching();
 
     rig.manager
-        .delete_zone(&rig.movie, rig.theater)
+        .delete_zone(&rig.movie, rig.theater, &ScreenSurfaces::new())
         .expect("delete the theater");
     check(&rig.manager);
 
@@ -1731,7 +2050,7 @@ fn deleting_a_zone_stores_the_faces_of_its_screens_in_every_scene_that_had_one()
     let movie_face = rig.add_layer(rig.movie, rig.theater, &[PUMP]);
 
     rig.manager
-        .delete_zone(&SceneId::DEFAULT, rig.theater)
+        .delete_zone(&SceneId::DEFAULT, rig.theater, &ScreenSurfaces::new())
         .expect("delete the theater");
     check(&rig.manager);
 
@@ -1753,6 +2072,36 @@ fn deleting_a_zone_stores_the_faces_of_its_screens_in_every_scene_that_had_one()
         Some(rig.movie),
         "a scene that stores a screen still has something to show"
     );
+}
+
+/// A panel that is unplugged when its zone is deleted still belongs to its
+/// device, and every scene's face for it is there when it is plugged in.
+#[test]
+fn deleting_a_zone_keeps_the_faces_of_a_panel_that_is_not_there() {
+    let mut rig = rig();
+    rig.assign(rig.theater, &[PUMP]);
+    let studio_face = rig.add_layer(rig.studio, rig.theater, &[PUMP]);
+    let movie_face = rig.add_layer(rig.movie, rig.theater, &[PUMP]);
+    rig.lock(rig.movie);
+    let held = rig.manager.screen_placements();
+
+    let mut unplugged = pump_surfaces(rig.pump);
+    unplugged.get_mut("usb:pump").expect("the pump").connected = false;
+    rig.manager
+        .delete_zone(&SceneId::DEFAULT, rig.theater, &unplugged)
+        .expect("delete the theater");
+    rig.manager.settle_screens(&held);
+    check(&rig.manager);
+
+    rig.know_the_pump();
+    rig.manager.settle_screens(&rig.manager.screen_placements());
+    for (scene, face) in [(rig.studio, studio_face), (rig.movie, movie_face)] {
+        let stored = rig
+            .stored(scene)
+            .display_zone_for(rig.pump)
+            .expect("the face waited for its panel");
+        assert_eq!(layer_ids(stored), vec![face]);
+    }
 }
 
 #[test]
@@ -1821,7 +2170,7 @@ fn a_screen_the_rig_still_places_under_another_output_keeps_no_stored_face() {
         let held = rig.manager.screen_placements();
         if delete {
             rig.manager
-                .delete_zone(&SceneId::DEFAULT, rig.theater)
+                .delete_zone(&SceneId::DEFAULT, rig.theater, &ScreenSurfaces::new())
                 .expect("delete the theater");
         } else {
             rig.manager
@@ -1936,6 +2285,26 @@ fn the_first_zone_of_an_empty_rig_is_its_primary_zone() {
     assert_eq!(members(&applied.layout), vec![KEYS]);
 }
 
+/// An effect is a look, and a look never says which outputs a zone has. The
+/// layout an apply brings is for the zone it may have to make.
+#[test]
+fn an_effect_leaves_the_outputs_of_the_zone_it_lands_in_alone() {
+    let mut manager = SceneManager::with_default();
+    manager
+        .upsert_primary_zone(&effect("aurora"), HashMap::new(), None, layout(&[KEYS]))
+        .expect("an apply makes the zone it needs");
+    manager.sync_primary_zone_layout(&layout(&[KEYS, STRIP]));
+    let followed = manager.zone_records()[0].clone();
+
+    let applied = manager
+        .upsert_primary_zone(&effect("plasma"), HashMap::new(), None, layout(&[KEYS]))
+        .expect("apply to the primary zone")
+        .clone();
+    check(&manager);
+    assert_eq!(manager.zone_records(), [followed]);
+    assert_eq!(members(&applied.layout), vec![KEYS, STRIP]);
+}
+
 // ── Following the active layout ──────────────────────────────────────────
 
 /// On 2026-12-06 the owner's rig lost 25 outputs this way: a fold deleted the
@@ -1959,7 +2328,7 @@ fn deleting_the_last_custom_zone_unassigns_its_outputs_and_moves_no_other() {
     let desk = rig.resolved(rig.desk);
 
     rig.manager
-        .delete_zone(&rig.studio, rig.theater)
+        .delete_zone(&rig.studio, rig.theater, &ScreenSurfaces::new())
         .expect("delete the last custom zone");
     check(&rig.manager);
 
@@ -1987,7 +2356,7 @@ fn whether_the_primary_zone_follows_the_layout_does_not_depend_on_the_scene() {
     let mut rig = rig();
     rig.activate(rig.studio);
     rig.manager
-        .delete_zone(&rig.studio, rig.theater)
+        .delete_zone(&rig.studio, rig.theater, &ScreenSurfaces::new())
         .expect("one zone left");
     assert!(rig.manager.followed_primary_zone().is_some());
     let attic = rig
@@ -1999,7 +2368,7 @@ fn whether_the_primary_zone_follows_the_layout_does_not_depend_on_the_scene() {
         assert!(rig.manager.followed_primary_zone().is_none());
     }
     rig.manager
-        .delete_zone(&rig.studio, attic)
+        .delete_zone(&rig.studio, attic, &ScreenSurfaces::new())
         .expect("delete it");
     assert!(rig.manager.followed_primary_zone().is_some());
 }
@@ -2078,7 +2447,9 @@ fn step(manager: &mut SceneManager, dice: &mut Dice, pump: DeviceId) -> (&'stati
         ),
         2 => (
             "delete_zone",
-            manager.delete_zone(&scene_id, zone_id).is_ok(),
+            manager
+                .delete_zone(&scene_id, zone_id, &ScreenSurfaces::new())
+                .is_ok(),
         ),
         3 => (
             "update_zone_meta",

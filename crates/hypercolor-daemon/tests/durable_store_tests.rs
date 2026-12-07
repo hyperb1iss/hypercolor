@@ -84,8 +84,8 @@ fn enforced_versions_come_from_the_stores_own_constants() {
     );
     for (name, min, max) in [
         ("config", 4, 7),
-        ("scenes", 2, 3),
-        ("runtime-state", 0, 1),
+        ("scenes", 2, 4),
+        ("runtime-state", 0, 2),
         ("device-settings", 1, 3),
         ("device-aliases", 2, 2),
         ("library", 1, 2),
@@ -143,14 +143,18 @@ fn the_real_readers_accept_exactly_the_declared_ranges() {
     assert_reader_matches_declaration("scenes", |version| {
         hypercolor_daemon::scene_store::load(&write(
             "scenes.json",
-            json!({"schema_version": version, "scenes": {}}),
+            if version < 4 {
+                json!({"schema_version": version, "scenes": {}})
+            } else {
+                json!({"schema_version": version, "zones": [], "scenes": {}})
+            },
         ))
         .is_ok()
     });
     assert_reader_matches_declaration("runtime-state", |version| {
-        hypercolor_daemon::runtime_state::load(&write(
+        hypercolor_daemon::runtime_state::read(&write(
             "runtime-state.json",
-            json!({"schema_version": version, "default_scene_zones": []}),
+            json!({"schema_version": version}),
         ))
         .is_ok()
     });

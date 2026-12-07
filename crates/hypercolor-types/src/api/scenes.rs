@@ -239,8 +239,10 @@ pub struct ReplaceZoneRequest {
     /// zone that places the screen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_of: Option<crate::api::scene::ZoneViewOf>,
-    /// Echo of the scene a read-back zone names. Ignored: the replacement
-    /// is of the scene the path names.
+    /// Echo of the scene a read-back zone shows. The live document can list
+    /// zones that show other scenes than the one the path names, and a
+    /// document with such a zone is refused: send back what
+    /// `GET /scenes/{id}` answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scene: Option<crate::api::scene::ZoneSceneRef>,
 }

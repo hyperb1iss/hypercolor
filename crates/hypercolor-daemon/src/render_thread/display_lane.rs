@@ -1656,6 +1656,76 @@ mod tests {
         }
     }
 
+    /// A screen that leaves the fade partway shows its zone's frames from
+    /// then on, whether it moved to a zone the transition leaves out or its
+    /// zone was cut out of the fade. A transition that starts next takes the
+    /// screen as it is and not as the fade it left began.
+    #[cfg(feature = "wgpu")]
+    #[test]
+    fn a_screen_that_leaves_a_fade_shows_its_zone_at_once() {
+        for gpu in [true, false] {
+            for moves in [true, false] {
+                let case = format!("gpu {gpu}, moved to another zone: {moves}");
+                let mut harness = if gpu {
+                    let Some(harness) = DisplayLaneHarness::with_gpu_display() else {
+                        assert!(
+                            std::env::var_os("HYPERCOLOR_REQUIRE_GPU_TESTS").is_none(),
+                            "GPU screen fade test was required but no GPU compositor started"
+                        );
+                        continue;
+                    };
+                    harness
+                } else {
+                    DisplayLaneHarness::new()
+                };
+                let [theater, desk] = [ZoneId::new(), ZoneId::new()];
+                let panel = DeviceId::new();
+                let placed = |zone| HashMap::from([(panel, placed_screen(panel, zone, 15))]);
+                let frames = |color| [theater, desk].map(|zone| (zone, surface_frame(color)));
+                let shows = |lanes: &MaterializedDisplayLanes| {
+                    let frame = lane_frame(lanes, screen_backdrop_lane_id(panel))?;
+                    Some(first_pixel(&frame.frame))
+                };
+                let red = frames([255, 0, 0]);
+                harness.retain_zone_frames(&red);
+                harness.materialize_until(&placed(theater), &red, Vec::new, |lanes| {
+                    shows(lanes) == Some([255, 0, 0, 255])
+                });
+                let fading = TransitionScope::zones([theater], false);
+                harness.scoped_transition(Some((1, 0.5)), &fading, &placed(theater));
+                let blue = frames([0, 0, 255]);
+                harness.retain_zone_frames(&blue);
+                harness.materialize_until(&placed(theater), &blue, Vec::new, |lanes| {
+                    shows(lanes).is_some_and(|pixel| pixel[0] > 100 && pixel[2] > 100)
+                });
+
+                let (zone, scope) = if moves {
+                    (desk, fading)
+                } else {
+                    (theater, TransitionScope::zones([desk], false))
+                };
+                harness.scoped_transition(Some((1, 0.5)), &scope, &placed(zone));
+                harness.materialize_until(&placed(zone), &blue, Vec::new, |lanes| {
+                    shows(lanes) == Some([0, 0, 255, 255])
+                });
+
+                let next = TransitionScope::zones([zone], false);
+                harness.scoped_transition(Some((2, 0.0)), &next, &placed(zone));
+                let green = frames([0, 255, 0]);
+                harness.retain_zone_frames(&green);
+                for _ in 0..4 {
+                    harness.display_sparkleflinger.wait_for_gpu_idle_for_test();
+                    harness.elapsed_ms += 100;
+                    let elapsed_ms = harness.elapsed_ms;
+                    let lanes = harness.materialize(elapsed_ms, &placed(zone), &green, Vec::new());
+                    if let Some(pixel) = shows(&lanes) {
+                        assert_eq!(pixel, [0, 0, 255, 255], "{case}: the next base");
+                    }
+                }
+            }
+        }
+    }
+
     /// A zone whose content stands is finalized for its screen once, however
     /// many ticks pass and however often its frame changes identity on the
     /// way out: one pass and one readback, none while it is collected and
@@ -2447,8 +2517,8 @@ mod tests {
         /// Revisions a test sets itself, whatever frame the zone hands over.
         pinned_revisions: HashMap<ZoneId, ZoneContentRevision>,
         next_revision: u64,
-        /// The weight of the scene transition the next frames render in.
-        fade: Option<f32>,
+        /// The scene transition the next frames render in.
+        transition: Option<ScreenTransition>,
     }
 
     #[cfg(feature = "wgpu")]
@@ -2467,7 +2537,7 @@ mod tests {
                 zone_revisions: HashMap::new(),
                 pinned_revisions: HashMap::new(),
                 next_revision: 0,
-                fade: None,
+                transition: None,
             }
         }
 
@@ -2527,6 +2597,10 @@ mod tests {
                 .collect::<Vec<_>>();
             let fallback_routes = HashMap::new();
             let black = black_frame();
+            if let Some(transition) = &self.transition {
+                let fades = &mut self.render_zone_runtime.screen_fades;
+                fades.keep_moving(transition, &placed);
+            }
             let zone_revisions = self.revise(zone_frames);
             let context = DisplayLaneContext {
                 elapsed_ms,
@@ -2543,7 +2617,7 @@ mod tests {
                     class_frames: &ClassFrames::default(),
                     black: &black,
                 },
-                fade: self.fade,
+                fade: self.transition.as_ref().map(|fading| fading.weight),
             };
             let lanes = {
                 let mut compose = self.compose_runtime();
@@ -2580,7 +2654,6 @@ mod tests {
             scope: &TransitionScope,
             screens: &HashMap<DeviceId, PlacedScreen>,
         ) {
-            self.fade = transition.map(|(_, weight)| weight);
             let transition = transition.map(|(epoch, weight)| ScreenTransition {
                 scope: scope.clone(),
                 ..ScreenTransition::for_test(epoch, weight)
@@ -2589,6 +2662,7 @@ mod tests {
             begin_screen_fades(&mut compose, transition.as_ref(), || {
                 screens.values().cloned().collect()
             });
+            self.transition = transition;
         }
 
         /// Materialize frames a cadence interval apart until `done`, the way

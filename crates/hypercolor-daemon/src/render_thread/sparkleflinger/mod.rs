@@ -659,7 +659,7 @@ pub struct SparkleFlinger {
     led_sample_epoch: u64,
     /// Have the GPU finish an LED sample before it is first asked for, so
     /// that when one lands does not depend on how fast the GPU is.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "wgpu"))]
     pub(crate) settles_led_samples_for_test: bool,
     /// The projected scene composition failure last logged, so one that
     /// persists warns once rather than every frame.
@@ -1012,7 +1012,7 @@ impl SparkleFlinger {
             face_overlay_surface_pool: new_composition_surface_pool(),
             led_sample_passes: 0,
             led_sample_epoch: 0,
-            #[cfg(test)]
+            #[cfg(all(test, feature = "wgpu"))]
             settles_led_samples_for_test: false,
             #[cfg(feature = "wgpu")]
             projected_scene_failures: FailureLog::default(),
@@ -1068,7 +1068,7 @@ impl SparkleFlinger {
             face_overlay_surface_pool: new_composition_surface_pool(),
             led_sample_passes: 0,
             led_sample_epoch: 0,
-            #[cfg(test)]
+            #[cfg(all(test, feature = "wgpu"))]
             settles_led_samples_for_test: false,
             #[cfg(feature = "wgpu")]
             projected_scene_failures: FailureLog::default(),

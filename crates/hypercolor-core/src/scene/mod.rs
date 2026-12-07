@@ -94,6 +94,9 @@ pub enum LayerMutationError {
     /// A replayed layer move no longer matches the stack: the layer is
     /// not at the slot the move names, or its scope has changed since.
     LayerMoveStale { layer_id: SceneLayerId },
+    /// A replayed layer move changes a scope, a zone, or the order of a stack
+    /// in a way the outputs its edit moves between zones do not account for.
+    LayerMoveUnrelated { layer_id: SceneLayerId },
 }
 
 /// Error variants for structural render-zone mutations.
@@ -204,6 +207,14 @@ pub struct SceneManager {
     /// not known, with the layers that wait for them. Runtime state: it
     /// lasts until the device is seen or the daemon stops.
     waiting_screens: HashMap<SceneId, Vec<screens::WaitingScreen>>,
+
+    /// The stacks each scene has had as outputs moved between zones, so that
+    /// moving them back restores it. Runtime state.
+    stack_histories: HashMap<SceneId, layer_scope::StackHistory>,
+
+    /// The outputs a membership edit moves between zones, from the plan of
+    /// its layer moves until they are applied.
+    moving_outputs: Option<Vec<OutputMove>>,
 }
 
 impl SceneManager {
@@ -222,6 +233,8 @@ impl SceneManager {
             default_display_zones: Vec::new(),
             screen_surfaces: screens::ScreenSurfaces::new(),
             waiting_screens: HashMap::new(),
+            stack_histories: HashMap::new(),
+            moving_outputs: None,
         }
     }
 
@@ -450,7 +463,15 @@ impl SceneManager {
                 .sum::<usize>();
             scene_migrated +=
                 display_collisions::collapse_retargeted_display_zones(scene, &retargeted);
-            screens::adopt_screen_zone_ids(scene);
+            // A screen's zone goes by its device, so what was set on it since
+            // the activation goes with it.
+            for (from, to) in screens::adopt_screen_zone_ids(scene) {
+                if let Some(entry) = self.priority_stack.get_mut(&scene.id)
+                    && let Some(dials) = entry.dials.remove(&from)
+                {
+                    entry.dials.insert(to, dials);
+                }
+            }
             if scene_migrated > 0 {
                 bump_zones_revision(scene);
                 migrated += scene_migrated;
@@ -478,11 +499,8 @@ impl SceneManager {
 
     // ── Looks ───────────────────────────────────────────────────────
 
-    /// Apply an effect to the primary zone, in the scene that owns it.
-    ///
-    /// A primary zone that follows the active layout takes
-    /// `full_scope_layout` first, and a rig with no zone gets a primary zone
-    /// with that layout.
+    /// Apply an effect to the primary zone, in the scene that owns it. A rig
+    /// with no zone gets a primary zone with `full_scope_layout` first.
     pub fn upsert_primary_zone(
         &mut self,
         effect: &EffectMetadata,
@@ -495,8 +513,6 @@ impl SceneManager {
         }
         if self.zones.is_empty() {
             self.add_zone(default_primary_zone(full_scope_layout).record());
-        } else if self.followed_primary_zone().is_some() {
-            self.sync_primary_zone_layout(&full_scope_layout);
         }
         let primary = self
             .zones
@@ -671,8 +687,14 @@ impl SceneManager {
         })
     }
 
-    /// Apply caller-supplied layer moves, as a membership edit replays
-    /// them from a receipt, after that edit's outputs have moved.
+    /// Apply the layer moves of a membership edit, planned or replayed from a
+    /// receipt, after that edit's outputs have moved. Then every scene that
+    /// had its outputs where they are now gets the stacks it had, unless it
+    /// is a live-mode scene on show in all its zones: that one takes exactly
+    /// the moves given.
+    ///
+    /// Returns the moves that describe the stacks as they ended up, which is
+    /// the receipt that reverses the edit.
     ///
     /// # Errors
     ///
@@ -680,14 +702,16 @@ impl SceneManager {
     /// slot its move names with the scope it names, or when the two zones of
     /// a move belong to different scenes, between which no layer moves,
     /// [`LayerMutationError::ScopeOutputMissing`] when a move introduces a
-    /// scope id its destination does not hold, and the stack's refusals
-    /// for an unknown zone, a repeated layer, or an index out of range.
-    /// Nothing changes when any move is refused.
+    /// scope id its destination does not hold,
+    /// [`LayerMutationError::LayerMoveUnrelated`] when a move is not about
+    /// the outputs [`Self::plan_output_moves`] was last given, and the
+    /// stack's refusals for an unknown zone, a repeated layer, or an index
+    /// out of range. Nothing changes when any move is refused.
     pub fn apply_layer_moves(
         &mut self,
         scene_id: SceneId,
         moves: &[LayerMove],
-    ) -> Result<Vec<ZoneId>, LayerMutationError> {
+    ) -> Result<Vec<LayerMove>, LayerMutationError> {
         let scene = self
             .addressed_scene(&scene_id)
             .ok_or(LayerMutationError::SceneMissing)?;
@@ -701,9 +725,12 @@ impl SceneManager {
                 });
             }
         }
-        let touched = self.execute_layer_moves(scene_id, moves);
+        if let Some(outputs) = &self.moving_outputs {
+            layer_scope::check_related(scene, moves, outputs)?;
+        }
+        let moves = self.finish_output_moves(scene_id, moves.to_vec());
         self.refresh();
-        Ok(touched)
+        Ok(moves)
     }
 
     pub fn remove_zone_layer(

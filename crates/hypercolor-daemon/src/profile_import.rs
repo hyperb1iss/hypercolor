@@ -24,16 +24,7 @@ use serde::Deserialize;
 use tracing::warn;
 use uuid::{Uuid, uuid};
 
-use crate::persistence::AtomicWriteCommitResult;
-use crate::scene_store::SceneStore;
-
 const PROFILE_IMPORT_NAMESPACE: Uuid = uuid!("2a937b6a-4ba1-5eb8-b02e-d3ca6eeaf3bd");
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ProfileImportOutcome {
-    NoSource,
-    Imported { profiles: usize, backup: PathBuf },
-}
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -84,72 +75,40 @@ impl LegacyProfile {
     }
 }
 
-pub(crate) fn import_profiles(
+/// Read legacy profiles as scenes, each with zones of its own.
+///
+/// `stored` is the scene store's content. A profile that a crash kept from
+/// being retired is in it already, and keeps the name it got there. Returns
+/// `None` when there is no profile file.
+pub(crate) fn import_profiles<'a>(
     profiles_path: &Path,
-    scenes_path: &Path,
+    stored: impl Iterator<Item = &'a Scene>,
     layouts: &HashMap<String, SpatialLayout>,
     default_layout: &SpatialLayout,
-) -> anyhow::Result<ProfileImportOutcome> {
+) -> anyhow::Result<Option<Vec<Scene>>> {
     if !profiles_path.exists() {
-        return Ok(ProfileImportOutcome::NoSource);
+        return Ok(None);
     }
-
-    let mut scene_store = SceneStore::load(scenes_path)
-        .with_context(|| format!("failed to load scenes from {}", scenes_path.display()))?;
-
     let bytes = fs::read(profiles_path)
         .with_context(|| format!("failed to read profiles at {}", profiles_path.display()))?;
     let profiles = serde_json::from_slice::<HashMap<String, LegacyProfile>>(&bytes)
         .with_context(|| format!("failed to parse profiles at {}", profiles_path.display()))?;
-    let profile_count = profiles.len();
-    let merged = merge_profiles(&scene_store, profiles, layouts, default_layout)?;
-    let pending = scene_store
-        .reserve_save(merged.into_values())
-        .context("failed to prepare imported scene snapshot")?;
-
-    match scene_store.save_reserved_stage_aware(pending) {
-        AtomicWriteCommitResult::DurableWritten => {}
-        AtomicWriteCommitResult::Superseded => {
-            bail!("profile import was superseded before the scene store became durable");
-        }
-        AtomicWriteCommitResult::FailedBeforeReplacement(error) => {
-            return Err(error).context("profile import did not replace the scene store");
-        }
-        AtomicWriteCommitResult::ReplacementVisibleButNotDurable(error) => {
-            return Err(error).context("profile import scene replacement is not durable");
-        }
-    }
-
-    let backup = retire_profiles(profiles_path)?;
-    Ok(ProfileImportOutcome::Imported {
-        profiles: profile_count,
-        backup,
-    })
-}
-
-fn merge_profiles(
-    scene_store: &SceneStore,
-    profiles: HashMap<String, LegacyProfile>,
-    layouts: &HashMap<String, SpatialLayout>,
-    default_layout: &SpatialLayout,
-) -> anyhow::Result<HashMap<SceneId, Scene>> {
-    let mut merged = scene_store
-        .list()
-        .cloned()
-        .map(|scene| (scene.id, scene))
-        .collect::<HashMap<_, _>>();
     let mut ordered = profiles.into_iter().collect::<Vec<_>>();
     ordered.sort_by(|(left_key, left), (right_key, right)| {
         left.id.cmp(&right.id).then_with(|| left_key.cmp(right_key))
     });
 
-    let mut seen_profile_ids = HashSet::new();
-    let mut occupied_names = merged
+    let stored_names = stored
+        .map(|scene| (scene.id, scene.name.clone()))
+        .collect::<HashMap<_, _>>();
+    let mut occupied_names = stored_names
         .values()
-        .map(|scene| scene.name.to_lowercase())
+        .map(|name| name.to_lowercase())
         .collect::<HashSet<_>>();
     occupied_names.insert("default".to_owned());
 
+    let mut seen_profile_ids = HashSet::new();
+    let mut scenes = Vec::with_capacity(ordered.len());
     for (_, profile) in ordered {
         let profile = profile.normalized();
         if profile.id.trim().is_empty() {
@@ -162,17 +121,20 @@ fn merge_profiles(
             bail!("duplicate legacy profile id: {}", profile.id);
         }
         let scene_id = imported_scene_id(&profile.id);
-        let name = if let Some(existing) = merged.get(&scene_id) {
-            existing.name.clone()
-        } else {
-            allocate_import_name(&profile.name, &occupied_names)?
+        let name = match stored_names.get(&scene_id) {
+            Some(name) => name.clone(),
+            None => allocate_import_name(&profile.name, &occupied_names)?,
         };
         occupied_names.insert(name.to_lowercase());
-        let scene = convert_profile(profile, scene_id, name, layouts, default_layout)?;
-        merged.insert(scene_id, scene);
+        scenes.push(convert_profile(
+            profile,
+            scene_id,
+            name,
+            layouts,
+            default_layout,
+        )?);
     }
-
-    Ok(merged)
+    Ok(Some(scenes))
 }
 
 fn convert_profile(
@@ -334,7 +296,8 @@ fn allocate_import_name(name: &str, occupied: &HashSet<String>) -> anyhow::Resul
     unreachable!("an unbounded numeric suffix must eventually be free")
 }
 
-fn retire_profiles(path: &Path) -> anyhow::Result<PathBuf> {
+/// Move a profile file aside, once the scenes read from it are durable.
+pub(crate) fn retire_profiles(path: &Path) -> anyhow::Result<PathBuf> {
     let backup = backup_path(path);
     fs::rename(path, &backup).with_context(|| {
         format!(

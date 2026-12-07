@@ -25,6 +25,19 @@ pub enum TransitionScope {
 }
 
 impl TransitionScope {
+    /// The zones of some fades, with the rig when the primary zone is one of
+    /// them.
+    #[must_use]
+    pub fn of_fades<'a>(fades: impl IntoIterator<Item = &'a ZoneFade>) -> Self {
+        let mut rig = false;
+        let zones = fades
+            .into_iter()
+            .inspect(|fade| rig |= fade.primary)
+            .map(|fade| fade.zone)
+            .collect::<Vec<_>>();
+        Self::zones(zones, rig)
+    }
+
     /// The scope of a transition that changes the owner of `zones`. `rig` is
     /// whether the primary zone is one of them.
     #[must_use]
@@ -56,23 +69,28 @@ impl TransitionScope {
         }
     }
 
-    /// Everything that takes part in either scope.
+    /// Whether nothing takes part.
     #[must_use]
-    pub fn union(&self, other: &Self) -> Self {
-        match (self, other) {
-            (
-                Self::Zones { zones, rig },
-                Self::Zones {
-                    zones: others,
-                    rig: other_rig,
-                },
-            ) => Self::zones(
-                zones.iter().chain(others.iter()).copied(),
-                *rig || *other_rig,
-            ),
-            _ => Self::WholeRig,
-        }
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Self::Zones { zones, rig: false } if zones.is_empty())
     }
+}
+
+// ── ZoneFade ───────────────────────────────────────────────────────────
+
+/// A zone whose last change of hands was a fade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ZoneFade {
+    pub zone: ZoneId,
+    /// The scene the zone was handed to. The fade stands for as long as that
+    /// scene owns the zone: one that changes hands again is either in the
+    /// next fade or shown at once.
+    pub owner: SceneId,
+    /// The plan that handed it over.
+    pub epoch: u64,
+    /// Whether this is the primary zone, which takes along whatever belongs
+    /// to no zone.
+    pub primary: bool,
 }
 
 // ── TransitionPlan ─────────────────────────────────────────────────────
@@ -88,27 +106,50 @@ pub struct TransitionPlan {
     pub to_scene: SceneId,
     /// Authored duration, easing, and color-space policy.
     pub spec: TransitionSpec,
-    /// The part of the rig that changes owner.
-    pub scope: TransitionScope,
+    /// Every zone whose last change of hands was a fade, whether this plan or
+    /// an earlier one brought it. How far a fade has come is for the render
+    /// clock to say. What was cut out of one since is settled here, in one
+    /// list that outlives the plans, so a clock that reads only the newest
+    /// plan misses neither a fade nor a cut in between.
+    pub fades: Arc<[ZoneFade]>,
 }
 
 impl TransitionPlan {
-    /// Create one immutable activation plan that moves the whole rig.
+    /// Create one immutable activation plan. `fades` are the zones it hands
+    /// over, with its epoch, and the standing fades of the plans before it.
     #[must_use]
-    pub fn new(epoch: u64, from_scene: SceneId, to_scene: SceneId, spec: TransitionSpec) -> Self {
+    pub fn new(
+        epoch: u64,
+        from_scene: SceneId,
+        to_scene: SceneId,
+        spec: TransitionSpec,
+        fades: impl IntoIterator<Item = ZoneFade>,
+    ) -> Self {
         Self {
             epoch,
             from_scene,
             to_scene,
             spec,
-            scope: TransitionScope::WholeRig,
+            fades: fades.into_iter().collect(),
         }
     }
 
-    /// Move `scope` and leave the rest of the rig alone.
+    /// The part of the rig this plan handed over that still fades.
     #[must_use]
-    pub fn with_scope(self, scope: TransitionScope) -> Self {
-        Self { scope, ..self }
+    pub fn scope(&self) -> TransitionScope {
+        TransitionScope::of_fades(self.fades.iter().filter(|fade| fade.epoch == self.epoch))
+    }
+
+    /// The plan with the fades that `stand` alone, or `None` when none does.
+    /// The list is the same one when they all do.
+    #[must_use]
+    pub fn standing(self, stands: impl Fn(&ZoneFade) -> bool) -> Option<Self> {
+        if self.fades.iter().all(&stands) {
+            return Some(self);
+        }
+        let fades = self.fades.iter().copied().filter(stands);
+        let fades = fades.collect::<Arc<[_]>>();
+        (!fades.is_empty()).then_some(Self { fades, ..self })
     }
 
     /// Return the stable identity used by render-local frame state.

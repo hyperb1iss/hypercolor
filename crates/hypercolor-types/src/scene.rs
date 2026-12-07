@@ -59,6 +59,19 @@ impl ZoneId {
     pub fn new() -> Self {
         Self(Uuid::now_v7())
     }
+
+    /// The id of the display zone that stands for a screen.
+    ///
+    /// It depends only on the device, so it is the same in every scene. The
+    /// namespace is the Default scene's id, which leaves the ids that scene
+    /// always had.
+    #[must_use]
+    pub fn of_screen(device_id: DeviceId) -> Self {
+        Self(Uuid::new_v5(
+            &SceneId::DEFAULT.0,
+            device_id.as_uuid().as_bytes(),
+        ))
+    }
 }
 
 impl Default for ZoneId {

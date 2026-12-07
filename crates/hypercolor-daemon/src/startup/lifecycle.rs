@@ -11,7 +11,7 @@ use hypercolor_core::effect::{EffectWatchEvent, EffectWatcher};
 use hypercolor_types::api::system::DaemonStartupPhase;
 use hypercolor_types::config::{EffectErrorFallbackPolicy, HypercolorConfig};
 use hypercolor_types::event::{HypercolorEvent, SceneChangeReason};
-use hypercolor_types::scene::SceneId;
+use hypercolor_types::scene::{SceneId, Zone};
 
 use crate::device_metrics::spawn_device_metrics_collector;
 use crate::discovery::{self, DiscoveryTarget};
@@ -173,7 +173,15 @@ impl DaemonState {
             .await
             .context("failed to recover portable lighting setup")?;
         if restoring_setup {
-            self.startup_runtime_snapshot = None;
+            // The restore wrote the session it left the rig in. When it had
+            // only its last step to finish, the file may still be the one an
+            // older release wrote, and the session adopted from it stands.
+            if !matches!(
+                runtime_state::load(&self.runtime_state_path),
+                Err(runtime_state::RuntimeSessionError::NotAdopted { .. })
+            ) {
+                self.startup_runtime_snapshot = None;
+            }
             self.input_manager
                 .start_all()
                 .context("failed to start restored input sources")?;
@@ -611,30 +619,26 @@ impl DaemonState {
         }
 
         let restore_last_selection = scene_mode.eq_ignore_ascii_case("last");
+        let shown_zone = self.startup_shown_zone.take();
         if let Some(snapshot) = snapshot {
-            // A configured startup scene changes selection, not the authored
-            // Default scene stored with the runtime session.
-            if restore_last_selection && let Some(layout_id) = &snapshot.active_layout_id {
-                match self.domains.layout.restore_startup_layout(layout_id).await {
-                    Ok(Some(layout)) => {
-                        info!(layout_id, layout_name = %layout.name, "Restored active layout");
-                    }
-                    Ok(None) => {
-                        debug!(
-                            layout_id,
-                            "Persisted active layout not found in store; using default"
-                        );
-                    }
-                    Err(error) => {
-                        warn!(layout_id, %error, "Rejected persisted active layout");
-                    }
-                }
-            }
+            let layout_id = snapshot.active_layout_id.clone();
+            // The looks go in over the zones they were saved with, before the
+            // layout can change those, so a layer scoped to an output follows
+            // it. A configured startup scene changes selection, not the
+            // authored Default scene stored with the runtime session.
             if let Err(error) = self
                 .apply_runtime_session_snapshot(snapshot, restore_last_selection)
                 .await
             {
+                self.startup_replaces_old_session = false;
                 warn!(%error, "Failed to restore runtime session snapshot");
+            }
+            if restore_last_selection
+                && let Err(error) = self
+                    .restore_session_layout(layout_id.as_deref(), shown_zone)
+                    .await
+            {
+                warn!(%error, "Failed to restore the session's layout");
             }
         } else if restore_last_selection {
             debug!(
@@ -651,6 +655,13 @@ impl DaemonState {
 
         if !restore_last_selection {
             self.activate_configured_start_scene(scene_mode).await;
+        }
+        // Last, so that a crash anywhere above leaves the next start the same
+        // session to do it all from.
+        if std::mem::take(&mut self.startup_replaces_old_session)
+            && let Err(error) = self.persist_runtime_session_snapshot().await
+        {
+            warn!(%error, "Failed to replace the session from before the rig's zones");
         }
     }
 
@@ -750,91 +761,94 @@ impl DaemonState {
         snapshot: RuntimeSessionSnapshot,
         restore_last_selection: bool,
     ) -> anyhow::Result<()> {
-        let requested_active_scene_id = restore_last_selection
-            .then_some(&snapshot)
-            .and_then(|snapshot| snapshot.active_scene_id.as_deref())
-            .map(str::parse::<uuid::Uuid>)
-            .transpose()
-            .map(|scene_id| scene_id.map(SceneId))?;
-
-        // Releases through 0.9.0 minted a member assigned in Studio into the
-        // scene's primary zone only; adopt those outputs into the active
-        // layout before the zone is re-aligned to it, or the first start
-        // after such a session drops them. The Default scene's zone is
-        // saved with every session and re-aligned only when the scene is
-        // activated, so it says what the rig held only when it was the live
-        // scene. Under any other scene it is a stale copy, and an output it
-        // still holds may be one the layout has dropped since.
-        let default_scene_was_live = requested_active_scene_id.is_none_or(|id| id.is_default());
-        if restore_last_selection && default_scene_was_live {
-            let mut active_layout = self.spatial_engine.snapshot().layout().as_ref().clone();
-            let adopted = self
-                .domains
-                .layout
-                .adopt_primary_zone_outputs(&mut active_layout, &snapshot.default_scene_zones);
-            if adopted > 0 {
-                info!(
-                    adopted,
-                    layout_id = %active_layout.id,
-                    "Adopted outputs the persisted scene held into the active layout"
-                );
-                self.domains
-                    .layout
-                    .adopt_startup_layout(active_layout)
-                    .await
-                    .map_err(|error| anyhow::anyhow!("{error}"))?;
-            }
-        }
-
-        {
-            let mut mutation = self.scene_manager.begin_mutation().await;
-            if !snapshot.default_scene_zones.is_empty() || snapshot.default_scene_settings.is_some()
-            {
-                let Some(mut default_scene) = mutation.scenes().get(&SceneId::DEFAULT).cloned()
-                else {
-                    anyhow::bail!("default scene is missing during runtime restore");
-                };
-                default_scene
-                    .zones
-                    .clone_from(&snapshot.default_scene_zones);
-                if let Some(settings) = &snapshot.default_scene_settings {
-                    settings.apply(&mut default_scene);
-                }
-                mutation.restore_scene(default_scene)?;
-            }
-
-            if restore_last_selection {
-                if requested_active_scene_id.is_none() {
-                    mutation.restore_inactive_selection();
-                }
-                if let Some(scene_id) =
-                    requested_active_scene_id.filter(|scene_id| !scene_id.is_default())
-                {
-                    if mutation.scenes().get(&scene_id).is_some() {
-                        mutation.activate(scene_id, None, SceneChangeReason::DaemonStart)?;
-                    } else {
-                        warn!(
-                            scene_id = %scene_id,
-                            "Persisted active scene was not found in the scene store"
-                        );
-                    }
-                }
-
-                // Follow the current catalog for live scenes while retaining
-                // the captured geometry of snapshot scenes.
-                let active_layout = self.spatial_engine.snapshot().layout().as_ref().clone();
-                mutation.realign_primary_layout(&active_layout);
-            }
-            self.scene_manager.commit_mutation(mutation).await?;
-        }
-        if !snapshot.default_scene_zones.is_empty() || requested_active_scene_id.is_some() {
-            info!(
-                zones = snapshot.default_scene_zones.len(),
-                active_scene_id = ?requested_active_scene_id.unwrap_or(SceneId::DEFAULT),
-                "Restored runtime scene snapshot"
+        let mut mutation = self.scene_manager.begin_mutation().await;
+        let Some(mut default_scene) = mutation.scenes().get(&SceneId::DEFAULT).cloned() else {
+            anyhow::bail!("default scene is missing during runtime restore");
+        };
+        let (zones, gone) = snapshot.default_zones(mutation.scenes().zone_records());
+        for zone_id in gone {
+            warn!(
+                %zone_id,
+                "The session has a Default scene look for a zone the rig no longer has"
             );
         }
+        default_scene.zones = zones;
+        if let Some(settings) = &snapshot.default_scene_settings {
+            settings.apply(&mut default_scene);
+        }
+        mutation.restore_scene(default_scene)?;
+        if restore_last_selection {
+            for entry in &snapshot.stack {
+                if mutation.scenes().get(&entry.scene_id).is_none() {
+                    warn!(
+                        scene_id = %entry.scene_id,
+                        "A persisted active scene was not found in the scene store"
+                    );
+                }
+            }
+            mutation.restore_stack(snapshot.stack, SceneChangeReason::DaemonStart);
+        }
+        info!(
+            active_scene_id = ?mutation.scenes().active_scene_id(),
+            active_scenes = mutation.scenes().priority_stack().len(),
+            "Restored runtime scene snapshot"
+        );
+        self.scene_manager.commit_mutation(mutation).await?;
+        Ok(())
+    }
 
+    /// Put back the layout the session had, and align the rig's zones with
+    /// it.
+    ///
+    /// `shown_zone` is the zone an old scene had on screen. A locked scene
+    /// kept the outputs it was saved with, and releases through 0.9.0 put a
+    /// member assigned in Studio into the zone and not into the layout. The
+    /// layout takes the outputs it lacks, or aligning the zone with it would
+    /// turn them off.
+    async fn restore_session_layout(
+        &self,
+        layout_id: Option<&str>,
+        shown_zone: Option<Zone>,
+    ) -> anyhow::Result<()> {
+        let mut restored = false;
+        if let Some(layout_id) = layout_id {
+            match self.domains.layout.restore_startup_layout(layout_id).await {
+                Ok(Some(layout)) => {
+                    restored = true;
+                    info!(layout_id, layout_name = %layout.name, "Restored active layout");
+                }
+                Ok(None) => {
+                    debug!(
+                        layout_id,
+                        "Persisted active layout not found in store; using default"
+                    );
+                }
+                Err(error) => {
+                    warn!(layout_id, %error, "Rejected persisted active layout");
+                }
+            }
+        }
+        let mut active_layout = self.spatial_engine.snapshot().layout().as_ref().clone();
+        let adopted = self
+            .domains
+            .layout
+            .adopt_primary_zone_outputs(&mut active_layout, shown_zone.as_slice());
+        if adopted > 0 {
+            info!(
+                adopted,
+                layout_id = %active_layout.id,
+                "Adopted outputs the persisted scene held into the active layout"
+            );
+            self.domains
+                .layout
+                .adopt_startup_layout(active_layout)
+                .await
+                .map_err(|error| anyhow::anyhow!("{error}"))?;
+        } else if !restored {
+            let mut mutation = self.scene_manager.begin_mutation().await;
+            mutation.realign_primary_layout(&active_layout);
+            self.scene_manager.commit_mutation(mutation).await?;
+        }
         Ok(())
     }
 

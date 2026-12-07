@@ -966,17 +966,14 @@ async fn syncing_screens_saves_the_converted_default_scene() {
         .expect("runtime state should load")
         .expect("the sync should write the runtime session");
     assert!(
-        saved
-            .default_scene_zones
-            .iter()
-            .all(|zone| zone.role != ZoneRole::Display),
+        saved.default_screens.is_empty(),
         "the converted default scene is what a restart would load"
     );
     assert_eq!(
         saved
-            .default_scene_zones
-            .iter()
-            .flat_map(|zone| zone.layers.iter())
+            .default_looks
+            .values()
+            .flat_map(|look| &look.layers)
             .filter(|layer| layer.scope.is_some())
             .count(),
         1

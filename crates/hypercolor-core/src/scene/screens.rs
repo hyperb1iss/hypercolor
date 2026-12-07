@@ -19,10 +19,9 @@ use std::collections::{BTreeMap, HashSet};
 use hypercolor_types::device::DeviceId;
 use hypercolor_types::layer::{BlendMode, LayerScope, LayerSource, SceneLayer, SceneLayerId};
 use hypercolor_types::scene::{
-    DisplayFaceTarget, Scene, SceneId, UnassignedBehavior, Zone, ZoneId, ZoneRecord, ZoneRole,
+    DisplayFaceTarget, Scene, UnassignedBehavior, Zone, ZoneId, ZoneRecord, ZoneRole,
 };
 use hypercolor_types::spatial::{EdgeBehavior, Output, SamplingMode, SpatialLayout};
-use uuid::Uuid;
 
 use super::layer_scope::OutputMove;
 use crate::spatial::is_display_zone;
@@ -53,19 +52,17 @@ pub type ScreenSurfaces = BTreeMap<String, ScreenSurface>;
 ///
 /// It depends only on the device, so it is the same in every scene and
 /// survives every refresh, a restart, and a move of the screen between
-/// zones, and a moved screen's face keeps its renderer. The namespace is the
-/// Default scene's id, which leaves the ids that scene always had.
+/// zones, and a moved screen's face keeps its renderer.
 #[must_use]
 pub fn screen_zone_id(device_id: DeviceId) -> ZoneId {
-    ZoneId(Uuid::new_v5(
-        &SceneId::DEFAULT.0,
-        device_id.as_uuid().as_bytes(),
-    ))
+    ZoneId::of_screen(device_id)
 }
 
 /// Give each display zone a scene stores the id of its screen, and let a
-/// fallback that names the zone follow it.
-pub(super) fn adopt_screen_zone_ids(scene: &mut Scene) {
+/// fallback that names the zone follow it. Returns the ids that changed, old
+/// and new.
+pub(super) fn adopt_screen_zone_ids(scene: &mut Scene) -> Vec<(ZoneId, ZoneId)> {
+    let mut changed = Vec::new();
     for zone in &mut scene.zones {
         let Some(target) = &zone.display_target else {
             continue;
@@ -74,8 +71,12 @@ pub(super) fn adopt_screen_zone_ids(scene: &mut Scene) {
         if scene.unassigned_behavior == UnassignedBehavior::Fallback(zone.id) {
             scene.unassigned_behavior = UnassignedBehavior::Fallback(id);
         }
-        zone.id = id;
+        if zone.id != id {
+            changed.push((zone.id, id));
+            zone.id = id;
+        }
     }
+    changed
 }
 
 /// The panel-resolution canvas one screen's stack composes in.
@@ -1062,8 +1063,8 @@ fn store_screen_stack(
 /// Store the faces of the screens a zone places, for a zone that is about
 /// to be deleted: deleting a zone unplaces its screens, and an unplaced
 /// screen keeps its stack in a stored display zone. Lighting layers go
-/// with the zone. A screen whose device is not known, or that already has
-/// a stored display zone, has nothing stored here.
+/// with the zone. A screen whose device `surfaces` does not name, or that
+/// already has a stored display zone, has nothing stored here.
 pub(super) fn stored_faces_of(
     zone: &Zone,
     surfaces: &ScreenSurfaces,
@@ -1103,52 +1104,101 @@ pub(super) fn stored_faces_of(
 /// Carry a zone's layer scopes across a wholesale replacement of its
 /// outputs.
 ///
-/// A stored layout mints its own output ids, so the same device segment
-/// can come back from another layout under another id. A scope names an
-/// output by id, and a layer scoped to the old id would go dormant while
-/// its device sits right there. For each scope id the new outputs lack,
-/// the old output it named is matched by device and segment: when the
-/// segment is held exactly once on each side, the id is rewritten to the
-/// new output's. That is identity, not widening: the layer follows the
-/// same physical segment. With no match the id stays, as any id whose
-/// output left does. When either side holds the segment more than once,
-/// nothing says which one the layer means, so the id is left alone too:
-/// it is dormant until its own output returns, and a round trip through
-/// another layout brings it back where it was.
+/// A stored layout mints its own output ids, and cuts a channel into
+/// components as it likes, so the LEDs a scope names can come back from
+/// another layout under other ids. A scope gains every new output that
+/// [takes over](takes_over) from its outputs that left. An id whose LEDs the
+/// scope's new outputs take over in turn leaves the scope. Any other stays,
+/// dormant, for the LEDs that went nowhere.
+///
+/// The same question decides both, so the way back undoes it: the outputs
+/// that left return to the scope and the ones that came leave it, and the
+/// layer is on the same LEDs as before. That needs a scope whose ids are all
+/// in the zone, or at least not only in the other layout. Keeping every id
+/// would break it: one layout's id can be other LEDs in a third, and the
+/// layer would come back from there with those as well.
 ///
 /// Returns whether any scope changed.
 pub(super) fn follow_outputs(zone: &mut Zone, new: &[Output]) -> bool {
     let mut changed = false;
     let old = &zone.layout.zones;
     for layer in &mut zone.layers {
-        let Some(scope) = layer.scope.as_mut() else {
+        let Some(before) = &layer.scope else {
             continue;
         };
-        let mut renamed = false;
-        for id in &mut scope.outputs {
-            if new.iter().any(|output| output.id == *id) {
-                continue;
-            }
-            let Some(was) = old.iter().find(|output| output.id == *id) else {
-                continue;
-            };
-            let same_segment = |output: &&Output| {
-                output.device_id == was.device_id && output.zone_name == was.zone_name
-            };
-            let mut now = new.iter().filter(same_segment);
-            if old.iter().filter(same_segment).count() == 1
-                && let (Some(now), None) = (now.next(), now.next())
-            {
-                id.clone_from(&now.id);
-                renamed = true;
-            }
-        }
-        if renamed {
-            *scope = scope.normalized();
+        let (left, others) = gone_from(old, new, before);
+        let mut scope = before.clone();
+        scope.outputs.extend(
+            only_in(new, old)
+                .filter(|now| takes_over(&left, &others, now))
+                .map(|now| now.id.clone()),
+        );
+        let (came, others) = gone_from(new, old, &scope);
+        scope.outputs.retain(|id| {
+            !left
+                .iter()
+                .any(|was| was.id == *id && takes_over(&came, &others, was))
+        });
+        let scope = scope.normalized();
+        if scope != *before {
+            layer.scope = Some(scope);
             changed = true;
         }
     }
     changed
+}
+
+/// The outputs of `here` that `there` has none of by id.
+fn only_in<'a>(here: &'a [Output], there: &'a [Output]) -> impl Iterator<Item = &'a Output> {
+    here.iter()
+        .filter(|output| there.iter().all(|other| other.id != output.id))
+}
+
+/// The outputs `scope` names that are only in `here`, and the outputs of
+/// `here` it does not name.
+fn gone_from<'a>(
+    here: &'a [Output],
+    there: &'a [Output],
+    scope: &LayerScope,
+) -> (Vec<&'a Output>, Vec<&'a Output>) {
+    let scoped = only_in(here, there).filter(|output| scope.contains(&output.id));
+    let others = here.iter().filter(|output| !scope.contains(&output.id));
+    (scoped.collect(), others.collect())
+}
+
+/// Whether `output` is only LEDs that the outputs `scoped` have between
+/// them, and none that one of `others` has. A layer on those outputs and not
+/// on the others can be on this one instead, and light nothing it did not.
+pub(super) fn takes_over(scoped: &[&Output], others: &[&Output], output: &Output) -> bool {
+    hold_all_leds(scoped, output) && others.iter().all(|other| !other.shares_leds(output))
+}
+
+/// Whether the outputs `held` have every LED of `output` between them.
+///
+/// An output that is no component has its whole segment, and nothing here
+/// says how long that is: its samples are stretched over it. So only another
+/// such output is sure to have all of it.
+pub(super) fn hold_all_leds(held: &[&Output], output: &Output) -> bool {
+    let Some(mut runs) = held
+        .iter()
+        .filter(|held| held.shares_segment(output))
+        .map(|held| held.led_run())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return true;
+    };
+    let Some(wanted) = output.led_run() else {
+        return false;
+    };
+    runs.sort_unstable_by_key(|run| run.start);
+    let held_to = runs.iter().fold(wanted.start, |held_to, run| {
+        if run.start <= held_to {
+            held_to.max(run.end)
+        } else {
+            held_to
+        }
+    });
+    !runs.is_empty() && held_to >= wanted.end
 }
 
 /// Take one screen out of a shared layer's scope and give it a copy of its

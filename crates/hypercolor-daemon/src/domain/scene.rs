@@ -71,7 +71,7 @@ use crate::domain::spatial::SpatialService;
 use crate::domain::{DomainError, DomainErrorDetails, ResourceKind};
 use crate::persistence::{AtomicFileWriter, AtomicWriteOutcome};
 use crate::scene_store::{
-    AdmittedSceneStoreSave, PreparedSceneStoreSave, SceneStore, SceneStoreSave,
+    AdmittedSceneStoreSave, PreparedSceneStoreSave, SceneStore, SceneStoreSave, StoredRig,
 };
 use crate::scene_transactions::{LayoutTransactionRejection, LayoutUpdateGuard};
 use crate::zone_layout_preview::ZoneLayoutPreviewStore;
@@ -113,7 +113,7 @@ pub(crate) struct AdmittedSceneEffectIdMigration {
 pub(crate) struct PersistedSceneEffectIdMigration {
     base_revision: SceneRevision,
     candidate: SceneManager,
-    stored_scenes: Option<HashMap<SceneId, Scene>>,
+    stored_scenes: Option<StoredRig>,
     snapshot_save_guard: OwnedRwLockWriteGuard<()>,
 }
 
@@ -121,7 +121,7 @@ pub(crate) struct SceneEffectIdMigrationPublication {
     manager: OwnedRwLockWriteGuard<SceneManager>,
     store: Option<OwnedRwLockWriteGuard<SceneStore>>,
     candidate: Option<SceneManager>,
-    stored_scenes: Option<HashMap<SceneId, Scene>>,
+    stored_scenes: Option<StoredRig>,
     _snapshot_save_guard: OwnedRwLockWriteGuard<()>,
 }
 
@@ -145,7 +145,7 @@ pub(crate) struct AdmittedSceneDeviceBindingMigration {
 pub(crate) struct PersistedSceneDeviceBindingMigration {
     base_revision: SceneRevision,
     candidate: SceneManager,
-    stored_scenes: Option<HashMap<SceneId, Scene>>,
+    stored_scenes: Option<StoredRig>,
     events: Vec<HypercolorEvent>,
     snapshot_save_guard: OwnedRwLockWriteGuard<()>,
 }
@@ -154,7 +154,7 @@ pub(crate) struct SceneDeviceBindingMigrationPublication {
     manager: OwnedRwLockWriteGuard<SceneManager>,
     store: Option<OwnedRwLockWriteGuard<SceneStore>>,
     candidate: Option<SceneManager>,
-    stored_scenes: Option<HashMap<SceneId, Scene>>,
+    stored_scenes: Option<StoredRig>,
     events: Vec<HypercolorEvent>,
     _snapshot_save_guard: OwnedRwLockWriteGuard<()>,
 }
@@ -474,7 +474,7 @@ impl SceneService {
                 store
                     .read()
                     .await
-                    .reserve_save(candidate.list().into_iter().cloned())
+                    .reserve_save(StoredRig::of(&candidate))
                     .map_err(|error| DomainError::Internal(error.into()))?,
             ),
             None => None,
@@ -500,12 +500,7 @@ impl SceneService {
             candidate.remap_device_bindings(&remaps.layout_device_ids, &remaps.physical_device_ids);
         let events = device_binding_migration_events(&manager, &candidate);
         let store = match self.0.store.as_ref() {
-            Some(store) => Some(
-                store
-                    .read()
-                    .await
-                    .reserve_save(candidate.list().into_iter().cloned())?,
-            ),
+            Some(store) => Some(store.read().await.reserve_save(StoredRig::of(&candidate))?),
             None => None,
         };
         Ok(SceneDeviceBindingMigration {
@@ -554,7 +549,7 @@ impl SceneService {
         if let (Some(store), Some(stored_scenes)) =
             (publication.store.as_mut(), publication.stored_scenes.take())
         {
-            store.replace_named_scenes(stored_scenes.into_values());
+            store.replace_rig(stored_scenes);
         }
         *publication.manager = publication
             .candidate
@@ -626,7 +621,7 @@ impl SceneService {
         } = publication;
 
         if let (Some(store), Some(stored_scenes)) = (store.as_mut(), stored_scenes.take()) {
-            store.replace_named_scenes(stored_scenes.into_values());
+            store.replace_rig(stored_scenes);
         }
 
         **manager = candidate
@@ -730,7 +725,7 @@ impl SceneService {
         // it is serialized before the write lock; only its generation is
         // ordered under the lock.
         let prepare = || {
-            PreparedSceneStoreSave::new(candidate.list().into_iter().cloned()).map_err(|error| {
+            PreparedSceneStoreSave::new(StoredRig::of(&candidate)).map_err(|error| {
                 DomainError::Internal(anyhow::anyhow!("Failed to persist scene: {error}"))
             })
         };
@@ -777,7 +772,7 @@ impl SceneService {
                 })
                 .await;
             announce_display_zones(listed_display_zones(&manager), &candidate, &mut events);
-            announce_owner_changes(&manager, &candidate, &mut events);
+            announce_live_changes(&manager, &candidate, &mut events);
             *manager = candidate;
             if let Some(layout) = layout_at_commit {
                 layout.spatial.replace(layout.engine);
@@ -909,25 +904,19 @@ impl SceneService {
                 }
             }
         }
-        let (scenes, reservation, store_epoch, store_revision) = {
+        let (rig, reservation, store_epoch, store_revision) = {
             let manager = self.0.manager.read().await;
             // Commits reserve under the write lock, so reserving under this
             // read lock gives the snapshot a generation no older state can
-            // follow. Only the named scenes are copied out of the lock.
-            let scenes = manager
-                .list()
-                .into_iter()
-                .filter(|scene| scene.kind == SceneKind::Named && !scene.id.is_default())
-                .cloned()
-                .collect::<Vec<_>>();
+            // follow. Only what the store keeps is copied out of the lock.
             (
-                scenes,
+                StoredRig::of(&manager),
                 writer.reserve(),
                 self.store_epoch(),
                 self.store_projection(),
             )
         };
-        let pending = PreparedSceneStoreSave::new(scenes)?.with_reservation(reservation);
+        let pending = PreparedSceneStoreSave::new(rig)?.with_reservation(reservation);
         let outcome = save_store_reserved(store, pending).await?;
         if outcome == AtomicWriteOutcome::Written {
             self.note_store_receipt(store_revision, store_epoch);
@@ -1051,11 +1040,19 @@ impl SceneService {
         // layout, which can take a screen's output away or bring one in.
         // It is a scene write like any other, so the screens are settled
         // and their zones announced here as a commit does. This runs on
-        // the render thread, so it reads the two things the settle and
-        // the announcement compare against and copies nothing else: both
-        // are empty for a rig with no screen.
+        // the render thread, so it reads what the settle, the announcement
+        // and the previews compare against and copies nothing else: all
+        // three are empty for a rig with no screen and nobody trying out a
+        // layout.
         let held_before = manager.screen_placements();
         let listed_before = listed_display_zones(&manager);
+        let previews = &self.0.zone_layout_previews;
+        let previewed = previews
+            .zones()
+            .await
+            .into_iter()
+            .map(|zone_id| (zone_id, live_layout(&manager, zone_id).cloned()))
+            .collect::<HashMap<_, _>>();
         manager.sync_primary_zone_layout(candidate_spatial_engine.layout().as_ref());
         let settled = manager.settle_screens(&held_before);
         let mut events = Vec::new();
@@ -1065,6 +1062,13 @@ impl SceneService {
             events.extend(settled_layer_events(scene, &settled));
         }
         announce_display_zones(listed_before, &manager, &mut events);
+        previews
+            .retain_zones(|zone_id| {
+                previewed
+                    .get(&zone_id)
+                    .is_none_or(|layout| layout.as_ref() == live_layout(&manager, zone_id))
+            })
+            .await;
         let ticket = self.0.commits.admit(Arc::clone(&self.0.event_bus));
         // The synced primary zone may belong to a named scene, which only a
         // later store save persists.
@@ -1671,13 +1675,6 @@ impl SceneMutation {
         });
     }
 
-    /// Restore a runtime selection that names no scene, which leaves the
-    /// Default scene alone in the stack.
-    pub(crate) fn restore_inactive_selection(&mut self) {
-        self.restore_stack(Vec::new(), SceneChangeReason::DaemonStart);
-        self.candidate.invalidate_resolved_zones();
-    }
-
     /// Align the rig's zones with a newly authoritative layout: a primary
     /// zone that follows the active layout takes it whole, and any other
     /// zone takes its canvas.
@@ -1796,10 +1793,11 @@ impl SceneMutation {
         &mut self,
         scene_id: SceneId,
         zone_id: ZoneId,
+        absent: &ScreenSurfaces,
     ) -> Result<(), ZoneMutationError> {
         let removed = self.zone_in(scene_id, zone_id);
         self.restack(SceneChangeReason::UserDeactivate, |scenes| {
-            scenes.delete_zone(&scene_id, zone_id)
+            scenes.delete_zone(&scene_id, zone_id, absent)
         })?;
         self.persists_scene_content = true;
         if let Some(zone) = removed {
@@ -1831,6 +1829,7 @@ impl SceneMutation {
         outputs: Vec<Output>,
         placement: OutputPlacement,
     ) -> Result<Vec<LayerMove>, ZoneMutationError> {
+        let before = self.stacks_in(scene_id);
         let layer_moves = self
             .candidate
             .assign_outputs_to_zone(&scene_id, zone_id, outputs, placement)?;
@@ -1838,47 +1837,69 @@ impl SceneMutation {
         if let Some(zone) = self.zone_in(scene_id, zone_id) {
             self.record_zone_change(scene_id, &zone, ZoneChangeKind::Updated);
         }
-        self.record_layer_moves(scene_id, &layer_moves);
+        self.record_stack_changes(scene_id, &before);
         Ok(layer_moves)
     }
 
     /// Move scoped layers between zones, or narrow them, as a planned or
     /// replayed membership edit names them. Call it after the edit's
-    /// outputs have moved.
+    /// outputs have moved. Returns the moves that describe the stacks as they
+    /// ended up.
     pub fn apply_layer_moves(
         &mut self,
         scene_id: SceneId,
         layer_moves: &[LayerMove],
-    ) -> Result<(), LayerMutationError> {
-        self.candidate.apply_layer_moves(scene_id, layer_moves)?;
+    ) -> Result<Vec<LayerMove>, LayerMutationError> {
+        let before = self.stacks_in(scene_id);
+        let applied = self.candidate.apply_layer_moves(scene_id, layer_moves)?;
         self.persists_scene_content = true;
-        self.record_layer_moves(scene_id, layer_moves);
-        Ok(())
+        self.record_stack_changes(scene_id, &before);
+        Ok(applied)
     }
 
-    /// Publish the stack change of every zone a set of layer moves touched.
-    fn record_layer_moves(&mut self, scene_id: SceneId, layer_moves: &[LayerMove]) {
-        let mut changes: Vec<(ZoneId, LayerStackChangeKind)> = Vec::new();
-        let mut note = |zone_id: ZoneId, kind: LayerStackChangeKind| {
-            match changes.iter_mut().find(|(noted, _)| *noted == zone_id) {
-                // A zone that both gains and loses layers changed, plainly.
-                Some((_, noted)) if *noted != kind => *noted = LayerStackChangeKind::Updated,
-                Some(_) => {}
-                None => changes.push((zone_id, kind)),
-            }
-        };
-        for moved in layer_moves {
-            if moved.from.zone_id == moved.to.zone_id {
-                note(moved.from.zone_id, LayerStackChangeKind::Updated);
+    /// What every lighting zone of a scene has in its stack.
+    fn stacks_in(&self, scene_id: SceneId) -> HashMap<ZoneId, Vec<SceneLayer>> {
+        self.candidate
+            .addressed_scene(&scene_id)
+            .into_iter()
+            .flat_map(|scene| &scene.zones)
+            .filter(|zone| zone.is_led_zone())
+            .map(|zone| (zone.id, zone.layers.clone()))
+            .collect()
+    }
+
+    /// Publish the stack change of every zone a membership edit left with
+    /// other layers than it had `before`.
+    fn record_stack_changes(
+        &mut self,
+        scene_id: SceneId,
+        before: &HashMap<ZoneId, Vec<SceneLayer>>,
+    ) {
+        let after = self
+            .candidate
+            .addressed_scene(&scene_id)
+            .map(|scene| scene.zones.clone())
+            .unwrap_or_default();
+        for zone in after {
+            let Some(had) = before
+                .get(&zone.id)
+                .filter(|layers| **layers != zone.layers)
+            else {
+                continue;
+            };
+            let only = |some: &[SceneLayer], all: &[SceneLayer]| {
+                some.iter()
+                    .eq(all.iter().filter(|layer| some.contains(layer)))
+            };
+            // A zone that both gains and loses layers changed, plainly.
+            let kind = if only(had, &zone.layers) {
+                LayerStackChangeKind::Created
+            } else if only(&zone.layers, had) {
+                LayerStackChangeKind::Removed
             } else {
-                note(moved.from.zone_id, LayerStackChangeKind::Removed);
-                note(moved.to.zone_id, LayerStackChangeKind::Created);
-            }
-        }
-        for (zone_id, kind) in changes {
-            if let Some(zone) = self.zone_in(scene_id, zone_id) {
-                self.record_layer_change(scene_id, &zone, kind);
-            }
+                LayerStackChangeKind::Updated
+            };
+            self.record_layer_change(scene_id, &zone, kind);
         }
     }
 
@@ -2295,12 +2316,19 @@ impl SceneMutation {
         report
     }
 
-    /// The zone and output that place a screen in the active scene.
+    /// The zone and output that place a screen, when the scene that says
+    /// what the screen shows is also the one that zone shows.
+    ///
+    /// That scene keeps the screen's stack as layers of the zone. A scene
+    /// that speaks for a screen from outside the zone keeps it in a stored
+    /// display zone, and the zone's layers for it are another scene's.
     #[must_use]
     pub fn screen_placement(&self, device_id: DeviceId) -> Option<(ZoneId, String)> {
         let scene = self.candidate.active_scene()?;
-        screens::screen_placement(scene, self.candidate.screen_surfaces(), device_id)
-            .map(|(zone, output)| (zone.id, output.id.clone()))
+        let (zone, output) =
+            screens::screen_placement(scene, self.candidate.screen_surfaces(), device_id)?;
+        (self.candidate.zone_owner(zone.id) == self.candidate.screen_owner(device_id))
+            .then(|| (zone.id, output.id.clone()))
     }
 
     /// Make sure the scene stores a display zone for a screen no zone
@@ -2856,10 +2884,12 @@ pub async fn activate_scene(
     // each screen's stack lives is decided once, against the outputs the
     // zone will have, and not once for the current layout and again for
     // its own.
-    if let Some(layout_id) = &layout_id
-        && let Some(layout) = ctx.layout.get(layout_id).await
-    {
-        mutation.realign_primary_layout(&layout);
+    let named_layout = match &layout_id {
+        Some(layout_id) => ctx.layout.get(layout_id).await,
+        None => None,
+    };
+    if let Some(layout) = &named_layout {
+        mutation.realign_primary_layout(layout);
     }
 
     let commit = ctx.scene.commit(mutation).await?;
@@ -2867,7 +2897,8 @@ pub async fn activate_scene(
     ctx.scene
         .apply_media_soft_admission(command.scene_id, &scene_name, estimated_cost_us)
         .await;
-    let layout = apply_activation_layout(ctx, layout_guard, layout_id).await;
+    let layout =
+        apply_activation_layout(ctx, layout_guard, command.scene_id, layout_id, named_layout).await;
     let brightness = apply_activation_brightness(ctx, activation_brightness).await;
 
     // Which scene is active decides which devices are worth connecting.
@@ -2887,10 +2918,44 @@ pub async fn activate_scene(
     })
 }
 
+/// Put the rig back on the layout that is active, after a scene went on with
+/// the rig already on a layout that was then not published.
+///
+/// Answers with the scene as that left it, or `None` when it could not be
+/// committed. The caller's guard keeps the active layout the active one.
+pub(super) async fn return_to_active_layout(
+    ctx: &SceneLibraryContext,
+    _guard: &LayoutUpdateGuard,
+    scene_id: SceneId,
+) -> Option<super::scene_activation::ObservedScene> {
+    loop {
+        let mut mutation = ctx.scene.begin_mutation().await;
+        mutation.realign_primary_layout(&ctx.layout.current());
+        mutation.settle_screens();
+        let scene = mutation.scenes().get(&scene_id).cloned();
+        match ctx.scene.commit(mutation).await {
+            Ok(commit) => {
+                let revision = commit.revision();
+                return scene
+                    .map(|scene| super::scene_activation::ObservedScene { scene, revision });
+            }
+            Err(error) if super::scene_tree::scene_commit_was_superseded(&error) => {}
+            Err(error) => {
+                tracing::warn!(%error, "the rig is not on the active layout");
+                return None;
+            }
+        }
+    }
+}
+
+/// Publish the layout a scene names. `layout` is the one the rig was aligned
+/// with when the scene went on, `None` when there is none by that id.
 async fn apply_activation_layout(
     ctx: &SceneLibraryContext,
     guard: LayoutUpdateGuard,
+    scene_id: SceneId,
     layout_id: Option<hypercolor_types::identity::LayoutId>,
+    layout: Option<SpatialLayout>,
 ) -> SceneLayoutActivationOutcome {
     let Some(layout_id) = layout_id else {
         return SceneLayoutActivationOutcome {
@@ -2899,7 +2964,6 @@ async fn apply_activation_layout(
             message: None,
         };
     };
-    let layout = ctx.layout.get(&layout_id).await;
     let Some(layout) = layout else {
         let message = format!("scene layout '{layout_id}' is not available");
         ctx.event_bus.publish(HypercolorEvent::Error {
@@ -2918,6 +2982,9 @@ async fn apply_activation_layout(
         .layout
         .admit_persisted_update_under_guard(&guard, layout, ctx.scene.layout_runtime())
         .await;
+    if result.is_err() {
+        return_to_active_layout(ctx, &guard, scene_id).await;
+    }
     drop(guard);
     match result {
         Ok(_) => SceneLayoutActivationOutcome {
@@ -3199,8 +3266,9 @@ pub async fn snapshot_scene(
 /// # Errors
 ///
 /// [`DomainError::NotFound`] for an unknown scene,
-/// [`DomainError::Validation`] for a zone the rig does not have, invalid or
-/// foreign layer identities, or a changed server-owned field,
+/// [`DomainError::Validation`] for a zone the rig does not have or that shows
+/// another scene, invalid or foreign layer identities, or a changed
+/// server-owned field,
 /// [`DomainError::PreconditionFailed`] for a stale revision, and
 /// [`DomainError::Conflict`] when a concurrent mutation lands first.
 pub async fn replace_scene(
@@ -3211,6 +3279,22 @@ pub async fn replace_scene(
         return Err(DomainError::validation_field(
             "id",
             "scene id must match the route path",
+        ));
+    }
+    // The live document takes what is about no one zone from the scene that
+    // owns the primary zone, and lists zones of every scene that is on, so
+    // while it shows another scene there is no telling this one's part.
+    if let Some((zone, shown)) = command.document.zones.iter().find_map(|zone| {
+        let shown = zone.scene.as_ref()?;
+        (shown.id != command.scene_id).then_some((zone, shown))
+    }) {
+        return Err(DomainError::validation_field(
+            "zones",
+            format!(
+                "zone '{}' shows scene '{}': this is the live document, which shows \
+                 several scenes; the stored one is at GET /api/v1/scenes/{}",
+                zone.name, shown.name, command.scene_id
+            ),
         ));
     }
     let _effect_admission = ctx
@@ -3786,10 +3870,12 @@ fn announce_display_zones(
     }
 }
 
-/// Announce each zone whose owner a commit changes, when nothing else in
-/// the commit is already said about it. The zone is the same zone under
-/// another scene, so to a client of the live scene it was updated.
-fn announce_owner_changes(
+/// Announce each lighting zone whose owner, power, or brightness a commit
+/// changes, when nothing else in the commit is already said about it. The
+/// zone is the same zone under another scene, or under the same one put on
+/// again without the dials it was given, so to a client of the live scene it
+/// was updated.
+fn announce_live_changes(
     before: &SceneManager,
     after: &SceneManager,
     events: &mut Vec<HypercolorEvent>,
@@ -3797,13 +3883,21 @@ fn announce_owner_changes(
     let Some(live) = after.active_scene() else {
         return;
     };
+    let shown = |manager: &SceneManager, zone_id: ZoneId| {
+        let zone = manager
+            .active_scene()?
+            .zones
+            .iter()
+            .find(|zone| zone.id == zone_id)?;
+        Some((manager.zone_owner(zone_id), zone.enabled, zone.brightness))
+    };
     for zone in live.zones.iter().filter(|zone| zone.is_led_zone()) {
         let announced = || {
             events.iter().any(|event| {
                 matches!(event, HypercolorEvent::ZoneChanged { zone_id, .. } if *zone_id == zone.id)
             })
         };
-        if before.zone_owner(zone.id) != after.zone_owner(zone.id) && !announced() {
+        if shown(before, zone.id) != shown(after, zone.id) && !announced() {
             events.push(zone_changed_event(live.id, zone, ZoneChangeKind::Updated));
         }
     }
@@ -3812,9 +3906,10 @@ fn announce_owner_changes(
 /// The events a device binding migration owes observers, derived from the
 /// state it replaces and the candidate it installs.
 ///
-/// Each zone the rewrite changed or collapsed gets its `ZoneChanged`, a
-/// runtime default face is announced against the active scene as its
-/// overlay events are, and every saved scene the rewrite touched gets a
+/// A zone is the rig's, so one the rewrite changed or collapsed gets one
+/// `ZoneChanged`, against the live scene, whichever scenes have a look for
+/// it. A runtime default face is announced against the live scene too, as
+/// its overlay events are, and every saved scene the rewrite touched gets a
 /// `SceneLibraryChanged`. Clients refetch on these hints, so a silent
 /// migration would leave them writing to zones and targets that are gone.
 fn device_binding_migration_events(
@@ -3822,17 +3917,35 @@ fn device_binding_migration_events(
     after: &SceneManager,
 ) -> Vec<HypercolorEvent> {
     let mut events = Vec::new();
+    // A screen with a face in the live scene has the default one beneath it,
+    // under the same zone id.
+    let live_zones = |manager: &SceneManager| {
+        let mut zones = manager
+            .active_scene()
+            .map(|scene| scene.zones.clone())
+            .unwrap_or_default();
+        for face in manager.default_display_zones() {
+            if !zones.iter().any(|zone| zone.id == face.id) {
+                zones.push(face.clone());
+            }
+        }
+        zones
+    };
+    push_zone_diff_events(
+        &mut events,
+        after.active_scene_id().copied().unwrap_or(SceneId::DEFAULT),
+        &live_zones(before),
+        &live_zones(after),
+    );
     let mut scenes = after.list();
     scenes.sort_by_key(|scene| scene.id.0);
     for scene in scenes {
-        let Some(previous) = before.get(&scene.id) else {
-            continue;
-        };
-        if previous == scene {
-            continue;
-        }
-        push_zone_diff_events(&mut events, scene.id, &previous.zones, &scene.zones);
-        if scene.kind == SceneKind::Named && !scene.id.is_default() {
+        if scene.kind == SceneKind::Named
+            && !scene.id.is_default()
+            && before
+                .get(&scene.id)
+                .is_some_and(|previous| previous != scene)
+        {
             events.push(HypercolorEvent::SceneLibraryChanged {
                 scene_id: scene.id,
                 kind: SceneLibraryChangeKind::Updated,
@@ -3840,13 +3953,6 @@ fn device_binding_migration_events(
             });
         }
     }
-    let overlay_scene_id = after.active_scene_id().copied().unwrap_or(SceneId::DEFAULT);
-    push_zone_diff_events(
-        &mut events,
-        overlay_scene_id,
-        before.default_display_zones(),
-        after.default_display_zones(),
-    );
     events
 }
 
@@ -3869,6 +3975,73 @@ fn push_zone_diff_events(
         if !after.iter().any(|current| current.id == zone.id) {
             events.push(zone_changed_event(scene_id, zone, ZoneChangeKind::Removed));
         }
+    }
+}
+
+#[cfg(test)]
+mod device_rebind_event_tests {
+    use hypercolor_types::spatial::{LedTopology, NormalizedPosition};
+
+    use super::*;
+
+    /// A zone is the rig's, so a rebind changes it once, however many scenes
+    /// have a look for it, and tells whoever watches the live scene. The
+    /// saved scenes it rewrote are announced as that.
+    #[test]
+    fn a_rebind_announces_each_zone_once_under_the_live_scene() {
+        let mut before = SceneManager::with_default();
+        let mut layout = before.zone_records()[0].layout.clone();
+        layout.zones.push(Output {
+            id: "desk".to_owned(),
+            name: "Desk".to_owned(),
+            device_id: "hub:old".to_owned(),
+            zone_name: None,
+            position: NormalizedPosition::new(0.5, 0.5),
+            size: NormalizedPosition::new(0.2, 0.2),
+            rotation: 0.0,
+            scale: 1.0,
+            display_order: 0,
+            orientation: None,
+            topology: LedTopology::Point,
+            led_positions: Vec::new(),
+            led_mapping: None,
+            sampling_mode: None,
+            edge_behavior: None,
+            shape: None,
+            shape_preset: None,
+            attachment: None,
+            brightness: None,
+        });
+        before.sync_primary_zone_layout(&layout);
+        let desk = before.zone_records()[0].id;
+        let theater = before
+            .create_zone(&SceneId::DEFAULT, "Theater".to_owned(), None, (320, 200))
+            .expect("a zone");
+        let mut ids = Vec::new();
+        for (name, zone_id) in [("Movie", theater), ("Studio", desk)] {
+            let mut scene = hypercolor_core::scene::make_scene(name);
+            scene.zones = crate::test_rig::blank_looks(before.zone_records());
+            scene.zones.retain(|zone| zone.id == zone_id);
+            ids.push(scene.id);
+            before.create(scene).expect("a scene");
+        }
+        let (movie, studio) = (ids[0], ids[1]);
+        before.activate(&movie, None).expect("the scene goes on");
+        let mut after = before.clone();
+        let rebound = HashMap::from([("hub:old".to_owned(), "hub:new".to_owned())]);
+        assert!(after.remap_device_bindings(&rebound, &HashMap::new()) > 0);
+
+        let events = device_binding_migration_events(&before, &after)
+            .into_iter()
+            .map(|event| match event {
+                HypercolorEvent::ZoneChanged {
+                    scene_id, zone_id, ..
+                } => (scene_id, Some(zone_id)),
+                HypercolorEvent::SceneLibraryChanged { scene_id, .. } => (scene_id, None),
+                other => panic!("unexpected event: {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(events, [(movie, Some(desk)), (studio, None)]);
     }
 }
 

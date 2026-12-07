@@ -78,6 +78,7 @@ pub mod simulators;
 pub(crate) mod software_conflicts;
 pub mod startup;
 pub mod state_history;
+pub mod stored_rig;
 #[cfg(test)]
 #[path = "../tests/support/rig.rs"]
 pub(crate) mod test_rig;

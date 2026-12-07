@@ -74,9 +74,7 @@ pub const API_BODY_LIMIT_BYTES: usize = 2 * 1024 * 1024;
 /// payload_too_large` (without a limit, which Axum does not expose).
 ///
 /// As `Option<ApiJson<T>>` it is absent when the request carries no
-/// `Content-Type`, matching `Option<axum::Json<T>>`, and also when its body
-/// is empty: many clients set the header on every request, and a route that
-/// gains an optional body keeps answering the ones that never sent one.
+/// `Content-Type`, matching `Option<axum::Json<T>>`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ApiJson<T>(pub T);
 
@@ -103,20 +101,10 @@ where
     type Rejection = DomainError;
 
     async fn from_request(request: Request, state: &S) -> Result<Option<Self>, Self::Rejection> {
-        if !request
-            .headers()
-            .contains_key(axum::http::header::CONTENT_TYPE)
-        {
-            return Ok(None);
-        }
-        let (parts, bytes) = buffer_request(request).await?;
-        if bytes.is_empty() {
-            return Ok(None);
-        }
-        let request = Request::from_parts(parts, axum::body::Body::from(bytes));
-        <Self as FromRequest<S>>::from_request(request, state)
+        <axum::Json<T> as OptionalFromRequest<S>>::from_request(request, state)
             .await
-            .map(Some)
+            .map(|body| body.map(|axum::Json(value)| Self(value)))
+            .map_err(json_rejection)
     }
 }
 

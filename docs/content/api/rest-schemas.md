@@ -3121,7 +3121,7 @@ Used by [`DELETE /api/v1/scenes/{id}`](@/api/rest.md#delete_scene) response.
 | --- | --- | --- | --- |
 | `assignment` | [`MemberAssignmentTarget`](@/api/rest-schemas.md#MemberAssignmentTarget) or null | no |  |
 | `changes` | array of [`MemberEdit`](@/api/rest-schemas.md#MemberEdit) | no |  |
-| `layer_moves` | array of [`LayerMove`](@/api/rest-schemas.md#LayerMove) or null | no | The scoped layers to move with the outputs, replayed from a receipt's `layer_moves` beside its `changes`. Omitted, the daemon decides which scoped layers follow the moved outputs. Present, exactly these moves are applied and nothing else is carried, so replaying a receipt's reversed moves restores each layer's zone, stack position, and scope. Only valid with explicit `changes`. |
+| `layer_moves` | array of [`LayerMove`](@/api/rest-schemas.md#LayerMove) or null | no | The scoped layers to move with the outputs, replayed from a receipt's `layer_moves` beside its `changes`. Omitted, the daemon decides which scoped layers follow the moved outputs. Present, exactly these moves are applied and nothing else is carried, so replaying a receipt's reversed moves restores each layer's zone, stack position, and scope. A move that does not follow an output these `changes` move between zones is refused. Only valid with explicit `changes`. |
 | `scene_id` | string | yes |  |
 
 Unknown fields are rejected.

@@ -17,7 +17,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::body::Body;
+use axum::extract::{FromRequest, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
@@ -31,7 +32,7 @@ use hypercolor_types::layer::{SceneLayer, SceneLayerId};
 use hypercolor_types::scene::{ZoneId, ZoneRole};
 
 use crate::api::envelope;
-use crate::api::extract::{ApiJson, ApiPath};
+use crate::api::extract::{ApiJson, ApiPath, buffer_request};
 use crate::app_state::AppState;
 use crate::domain::scene_tree::{
     AssignMembers, ClearScene, LayerScopeEdit, PatchLayerControls, PatchScene, ReplaceLayer,
@@ -82,11 +83,11 @@ pub async fn patch_scene(
 }
 
 /// `POST /api/v1/scene/deactivate`: hand zones back to the scenes beneath.
-pub async fn deactivate_scene(
-    State(state): State<Arc<AppState>>,
-    body: Option<ApiJson<DeactivateSceneRequest>>,
-) -> Response {
-    let request = body.map(|ApiJson(body)| body).unwrap_or_default();
+pub async fn deactivate_scene(State(state): State<Arc<AppState>>, request: Request) -> Response {
+    let request = match deactivate_request(request).await {
+        Ok(request) => request,
+        Err(error) => return error.into_response(),
+    };
     let zones = match requested_zones(&state.domains.scene_tree, request.zones.as_deref()).await {
         Ok(zones) => zones,
         Err(error) => return error.into_response(),
@@ -97,6 +98,19 @@ pub async fn deactivate_scene(
         return error.into_response();
     }
     get_scene(State(state)).await
+}
+
+/// The optional body of a deactivation. The route answered requests before
+/// it read one, and many clients name a content type on every request, so an
+/// empty body is absent whatever its type.
+async fn deactivate_request(request: Request) -> Result<DeactivateSceneRequest, DomainError> {
+    let (parts, body) = buffer_request(request).await?;
+    if body.is_empty() {
+        return Ok(DeactivateSceneRequest::default());
+    }
+    let request = Request::from_parts(parts, Body::from(body));
+    let body = Option::<ApiJson<DeactivateSceneRequest>>::from_request(request, &()).await?;
+    Ok(body.map(|ApiJson(body)| body).unwrap_or_default())
 }
 
 /// `POST /api/v1/scene/clear` — empty one zone's stack, or every one.

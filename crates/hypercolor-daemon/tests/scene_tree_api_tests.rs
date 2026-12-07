@@ -275,6 +275,7 @@ async fn seed_tree_with_layout(state: &Arc<AppState>, layout: SpatialLayout) -> 
         })
         .await;
     let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&layout);
     mutation
         .upsert_primary_zone(
             &metadata,

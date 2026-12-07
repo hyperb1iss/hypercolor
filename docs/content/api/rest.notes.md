@@ -778,6 +778,12 @@ under `/scene/zones`. A zone is named by `id`, or by `name` when it has no id,
 and one the rig does not have is `422`: create it with `POST /scene/zones`
 first. A zone left out of the body is one the scene stops covering.
 
+Send back what `GET /scenes/{id}` answered, not the live document from
+`GET /scene`. Several scenes can be on at once, and the live document then lists
+zones that show other scenes than this one. Each zone that was read carries the
+`scene` it shows, and a body with a zone that names another scene is `422` and
+changes nothing. To copy a look from another scene, leave `scene` out.
+
 Existing layer ids must already belong to this scene. Omit a layer's id only
 when creating the layer, and the daemon mints it.
 
@@ -840,7 +846,8 @@ one of the scene that owns the primary zone.
 Takes the active scene off. Each zone it had goes back to the scene beneath it,
 down to the default scene. With `zones`, each an id or an exact name, only those
 zones are handed back, each from the scene that owns it, and everything else
-stays on. Answers with the new live scene document.
+stays on. An empty body, with any content type, is the same as none. Answers with
+the new live scene document.
 
 ```json
 {
@@ -922,8 +929,9 @@ zone already has is `409 conflict`, as on create, and lands none of the patch.
 # DELETE /api/v1/scene/zones/{zone}
 
 Deletes the zone from the rig and its look from every scene. Its devices end up
-in no zone, and no other device moves. The primary zone and display zones cannot
-be deleted through this route.
+in no zone, and no other device moves. A screen it held keeps the face each scene
+has for it, whether or not the screen is connected. The primary zone and display
+zones cannot be deleted through this route.
 
 # POST /api/v1/scene/zones/{zone}/members
 
@@ -956,9 +964,9 @@ zone follows depends on the output:
   rebuild of the zone brings it back.
 - **A light's output** stays in the layout. The layout is the rig: the device
   stays connected, and the scene's `unassigned_behavior` applies to it. The
-  next rebuild of the zone from the layout (a layout apply, an effect apply, a
-  restart) puts the light back in the zone. Keeping a light out of a rig's only
-  zone for good is not supported yet.
+  next rebuild of the zone from the layout (a layout apply, a scene that names a
+  layout, a restart) puts the light back in the zone. Keeping a light out of a
+  rig's only zone for good is not supported yet.
 
 # POST /api/v1/scene/members/edit
 
@@ -978,12 +986,12 @@ unchanged. The response contains the committed `document` and canonical
 `changes` receipts with complete output snapshots for undo and redo. The
 committed revision is available in `document.revision` and the response `ETag`.
 
-A rig's only LED zone follows the active layout: layout applies, effect applies,
-and a restart rebuild it from that layout. An output that arrives in such a zone, or moves within it, is
-written to the layout in the same commit, as published and as stored: a new
-output is placed at its `index`, and one the layout already holds takes the
-new placement and keeps the rest of its stored copy. A screen that leaves the
-zone leaves the layout too.
+A rig's only LED zone follows the active layout: a layout apply, a scene that
+names a layout, and a restart rebuild it from that layout. An output that
+arrives in such a zone, or moves within it, is written to the layout in the same
+commit, as published and as stored: a new output is placed at its `index`, and
+one the layout already holds takes the new placement and keeps the rest of its
+stored copy. A screen that leaves the zone leaves the layout too.
 
 A light that leaves the zone stays in the layout, so its device stays in the
 rig, connected, under the scene's `unassigned_behavior`. The next rebuild of
@@ -995,8 +1003,9 @@ zone for good is not supported yet.
 Once the rig has a second LED zone, every zone keeps its members itself, and
 edits leave the layout alone. Deleting the last other zone turns that around:
 the deletion writes the remaining zone's members and placements into the active
-layout, so nothing on screen moves. The two per-zone member routes above write
-through the same way.
+layout, so nothing on screen moves. An output whose stored copy was edited and
+never applied keeps that edit in the stored layout. The two per-zone member
+routes above write through the same way.
 
 Scoped layers follow their outputs, in the live scene and in every saved one.
 When an edit moves every live output of a layer's `scope` to one other zone, the
@@ -1006,7 +1015,17 @@ stays and loses those ids. The response lists each such layer in `layer_moves`,
 with its zone and stack position before and after and its scope before and
 after. To undo an edit exactly, send the reversed `changes` together with the
 reversed `layer_moves`: the daemon then applies those moves and carries nothing
-else. `layer_moves` is only valid beside explicit `changes`.
+else. `layer_moves` is only valid beside explicit `changes`. Each move has to
+follow an output that the same edit moves between zones. Within its zone, a layer
+may lose the ids of outputs that leave and gain the ids of outputs that arrive.
+To another zone, it goes with one of its outputs and keeps its scope. Any other
+move is `422` with `details.layer_id`.
+
+Membership is the rig's, so an edit reaches every scene. The response lists only
+layers that are on show. In a scene that is not, and in a locked one, a layer
+whose outputs all move goes with them, and the stack is put back as it was when
+the outputs return, unless the scene was edited or the daemon restarted in
+between.
 
 Omitting `If-Match` or sending `*` is rejected. A stale revision returns `412`.
 Explicit edits also validate their `before` states, so rebasing requires fresh
