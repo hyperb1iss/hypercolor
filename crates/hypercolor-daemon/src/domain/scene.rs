@@ -3903,9 +3903,10 @@ fn announce_live_changes(
 /// The events a device binding migration owes observers, derived from the
 /// state it replaces and the candidate it installs.
 ///
-/// Each zone the rewrite changed or collapsed gets its `ZoneChanged`, a
-/// runtime default face is announced against the active scene as its
-/// overlay events are, and every saved scene the rewrite touched gets a
+/// A zone is the rig's, so one the rewrite changed or collapsed gets one
+/// `ZoneChanged`, against the live scene, whichever scenes have a look for
+/// it. A runtime default face is announced against the live scene too, as
+/// its overlay events are, and every saved scene the rewrite touched gets a
 /// `SceneLibraryChanged`. Clients refetch on these hints, so a silent
 /// migration would leave them writing to zones and targets that are gone.
 fn device_binding_migration_events(
@@ -3913,17 +3914,35 @@ fn device_binding_migration_events(
     after: &SceneManager,
 ) -> Vec<HypercolorEvent> {
     let mut events = Vec::new();
+    // A screen with a face in the live scene has the default one beneath it,
+    // under the same zone id.
+    let live_zones = |manager: &SceneManager| {
+        let mut zones = manager
+            .active_scene()
+            .map(|scene| scene.zones.clone())
+            .unwrap_or_default();
+        for face in manager.default_display_zones() {
+            if !zones.iter().any(|zone| zone.id == face.id) {
+                zones.push(face.clone());
+            }
+        }
+        zones
+    };
+    push_zone_diff_events(
+        &mut events,
+        after.active_scene_id().copied().unwrap_or(SceneId::DEFAULT),
+        &live_zones(before),
+        &live_zones(after),
+    );
     let mut scenes = after.list();
     scenes.sort_by_key(|scene| scene.id.0);
     for scene in scenes {
-        let Some(previous) = before.get(&scene.id) else {
-            continue;
-        };
-        if previous == scene {
-            continue;
-        }
-        push_zone_diff_events(&mut events, scene.id, &previous.zones, &scene.zones);
-        if scene.kind == SceneKind::Named && !scene.id.is_default() {
+        if scene.kind == SceneKind::Named
+            && !scene.id.is_default()
+            && before
+                .get(&scene.id)
+                .is_some_and(|previous| previous != scene)
+        {
             events.push(HypercolorEvent::SceneLibraryChanged {
                 scene_id: scene.id,
                 kind: SceneLibraryChangeKind::Updated,
@@ -3931,13 +3950,6 @@ fn device_binding_migration_events(
             });
         }
     }
-    let overlay_scene_id = after.active_scene_id().copied().unwrap_or(SceneId::DEFAULT);
-    push_zone_diff_events(
-        &mut events,
-        overlay_scene_id,
-        before.default_display_zones(),
-        after.default_display_zones(),
-    );
     events
 }
 
@@ -3960,6 +3972,73 @@ fn push_zone_diff_events(
         if !after.iter().any(|current| current.id == zone.id) {
             events.push(zone_changed_event(scene_id, zone, ZoneChangeKind::Removed));
         }
+    }
+}
+
+#[cfg(test)]
+mod device_rebind_event_tests {
+    use hypercolor_types::spatial::{LedTopology, NormalizedPosition};
+
+    use super::*;
+
+    /// A zone is the rig's, so a rebind changes it once, however many scenes
+    /// have a look for it, and tells whoever watches the live scene. The
+    /// saved scenes it rewrote are announced as that.
+    #[test]
+    fn a_rebind_announces_each_zone_once_under_the_live_scene() {
+        let mut before = SceneManager::with_default();
+        let mut layout = before.zone_records()[0].layout.clone();
+        layout.zones.push(Output {
+            id: "desk".to_owned(),
+            name: "Desk".to_owned(),
+            device_id: "hub:old".to_owned(),
+            zone_name: None,
+            position: NormalizedPosition::new(0.5, 0.5),
+            size: NormalizedPosition::new(0.2, 0.2),
+            rotation: 0.0,
+            scale: 1.0,
+            display_order: 0,
+            orientation: None,
+            topology: LedTopology::Point,
+            led_positions: Vec::new(),
+            led_mapping: None,
+            sampling_mode: None,
+            edge_behavior: None,
+            shape: None,
+            shape_preset: None,
+            attachment: None,
+            brightness: None,
+        });
+        before.sync_primary_zone_layout(&layout);
+        let desk = before.zone_records()[0].id;
+        let theater = before
+            .create_zone(&SceneId::DEFAULT, "Theater".to_owned(), None, (320, 200))
+            .expect("a zone");
+        let mut ids = Vec::new();
+        for (name, zone_id) in [("Movie", theater), ("Studio", desk)] {
+            let mut scene = hypercolor_core::scene::make_scene(name);
+            scene.zones = crate::test_rig::blank_looks(before.zone_records());
+            scene.zones.retain(|zone| zone.id == zone_id);
+            ids.push(scene.id);
+            before.create(scene).expect("a scene");
+        }
+        let (movie, studio) = (ids[0], ids[1]);
+        before.activate(&movie, None).expect("the scene goes on");
+        let mut after = before.clone();
+        let rebound = HashMap::from([("hub:old".to_owned(), "hub:new".to_owned())]);
+        assert!(after.remap_device_bindings(&rebound, &HashMap::new()) > 0);
+
+        let events = device_binding_migration_events(&before, &after)
+            .into_iter()
+            .map(|event| match event {
+                HypercolorEvent::ZoneChanged {
+                    scene_id, zone_id, ..
+                } => (scene_id, Some(zone_id)),
+                HypercolorEvent::SceneLibraryChanged { scene_id, .. } => (scene_id, None),
+                other => panic!("unexpected event: {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(events, [(movie, Some(desk)), (studio, None)]);
     }
 }
 
