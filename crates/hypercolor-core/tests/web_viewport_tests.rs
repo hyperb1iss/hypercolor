@@ -233,28 +233,26 @@ fn web_viewport_viewport_control_crops_the_requested_region() {
 }
 
 #[test]
-#[ignore = "requires full Servo runtime and local file rendering"]
-fn web_viewport_invalid_url_falls_back_to_black() {
-    let mut renderer = WebViewportRenderer::new();
-    renderer.apply_test_control("url", &ControlValue::Text("not a valid url value".into()));
-    renderer.apply_test_control(
-        "render_width",
-        &ControlValue::Float(f64::from(PREVIEW_WIDTH)),
-    );
-    renderer.apply_test_control(
-        "render_height",
-        &ControlValue::Float(f64::from(PREVIEW_HEIGHT)),
-    );
-    renderer
-        .init(&metadata())
-        .expect("invalid URL should not abort renderer init");
+#[ignore = "requires full Servo runtime"]
+fn web_viewport_shows_black_and_stops_loading_at_a_refused_address() {
+    for address in ["192.168.1.8:8080", "homeassistant.local:8123", "not a url"] {
+        let mut renderer = WebViewportRenderer::new();
+        // A host that never resolves, so the test leaves the machine alone.
+        renderer.apply_test_control("url", &ControlValue::Text("https://page.invalid".into()));
+        renderer.init(&metadata()).expect("web viewport init");
+        // The address of a layer reaches its renderer after init.
+        renderer.apply_test_control("url", &ControlValue::Text(address.into()));
+        assert!(renderer.is_warming(), "{address} has not been tried yet");
 
-    let (canvas, preview) = render_until(&mut renderer, |canvas, _| canvas_is_black(canvas));
-
-    assert!(canvas_is_black(&canvas));
-    if let Some(preview) = preview.as_ref() {
-        assert!(canvas_is_black(preview));
+        let mut canvas = Canvas::new(OUTPUT_WIDTH, OUTPUT_HEIGHT);
+        for frame_number in 0..60 {
+            renderer
+                .render_into(&frame(frame_number), &mut canvas)
+                .expect("frame should render");
+            thread::sleep(Duration::from_millis(16));
+        }
+        assert!(!renderer.is_warming(), "{address} never loads");
+        assert!(canvas_is_black(&canvas), "{address} shows nothing");
+        renderer.destroy();
     }
-
-    renderer.destroy();
 }

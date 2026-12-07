@@ -109,35 +109,30 @@ impl WebViewportRenderer {
         }
     }
 
+    /// Load the current URL. An address this refuses fails like a page that
+    /// cannot load, so neither is awaited.
     fn load_url_now(&mut self) -> anyhow::Result<()> {
-        let Some(session) = self.session.as_mut() else {
-            return Ok(());
-        };
         let url = normalize_web_url_input(&self.url);
-        if url.is_empty() {
-            bail!("web viewport URL is empty");
-        }
-        validate_web_url(&url)?;
-        match session.load_url(&url) {
-            Ok(()) => {
-                self.url.clone_from(&url);
-                self.loaded_url = Some(url);
-                self.load_failed = false;
-                self.url_dirty_at = None;
-                // Navigation resets Servo's scroll position. Force
-                // our scroll to be re-applied on the next paint.
-                self.last_applied_scroll = None;
-                Ok(())
-            }
-            Err(error) => {
-                self.loaded_url = None;
-                self.preview_canvas = None;
-                self.load_failed = true;
-                self.url_dirty_at = None;
+        let loaded = validate_web_url(&url).and_then(|()| match self.session.as_mut() {
+            Some(session) => session.load_url(&url),
+            None => Ok(()),
+        });
+        self.url_dirty_at = None;
+        self.load_failed = loaded.is_err();
+        if loaded.is_ok() {
+            self.url.clone_from(&url);
+            self.loaded_url = Some(url);
+            // Navigation resets Servo's scroll position. Force
+            // our scroll to be re-applied on the next paint.
+            self.last_applied_scroll = None;
+        } else {
+            self.loaded_url = None;
+            self.preview_canvas = None;
+            if let Some(session) = self.session.as_mut() {
                 let _ = session.load_url(BLANK_URL);
-                Err(error)
             }
         }
+        loaded
     }
 
     fn maybe_load_pending_url(&mut self) -> anyhow::Result<()> {
@@ -191,9 +186,6 @@ impl EffectRenderer for WebViewportRenderer {
         self.destroy();
         let mut session = ServoSessionHandle::new_shared(self.session_config())?;
         let url = normalize_web_url_input(&self.url);
-        if url.is_empty() {
-            bail!("web viewport URL is empty");
-        }
         validate_web_url(&url)?;
         if let Err(error) = session.load_url(&url) {
             note_servo_session_error("web viewport initial URL load failed", &error);
@@ -223,13 +215,16 @@ impl EffectRenderer for WebViewportRenderer {
             note_servo_session_error("web viewport refresh failed", &error);
             return Ok(());
         }
+        // The session still holds the page before the one that failed.
+        if self.load_failed {
+            return Ok(());
+        }
 
         let mut latest_source = None::<Canvas>;
         if let Some(session) = self.session.as_mut() {
             match session.poll_frame() {
                 Ok(Some(frame)) => {
                     self.preview_canvas = Some(frame.clone());
-                    self.load_failed = false;
                     latest_source = Some(frame);
                 }
                 Ok(None) => {}
@@ -241,14 +236,11 @@ impl EffectRenderer for WebViewportRenderer {
         }
 
         if latest_source.is_none() {
-            latest_source = (!self.load_failed)
-                .then(|| {
-                    self.session
-                        .as_ref()
-                        .and_then(ServoSessionHandle::last_canvas)
-                        .cloned()
-                })
-                .flatten();
+            latest_source = self
+                .session
+                .as_ref()
+                .and_then(ServoSessionHandle::last_canvas)
+                .cloned();
         }
 
         if let Some(source) = latest_source.as_ref() {
@@ -421,6 +413,9 @@ fn normalize_web_url_input(value: &str) -> String {
 }
 
 fn validate_web_url(url: &str) -> anyhow::Result<()> {
+    if url.is_empty() {
+        bail!("web viewport URL is empty");
+    }
     let parsed = reqwest::Url::parse(url).context("web viewport URL must be an absolute URL")?;
     let scheme = parsed.scheme().to_ascii_lowercase();
     if scheme != "http" && scheme != "https" {
@@ -715,6 +710,27 @@ mod tests {
         renderer.preview_canvas = None;
         renderer.load_failed = true;
         assert!(!renderer.awaits_page(), "the page cannot load");
+    }
+
+    #[test]
+    fn a_refused_address_is_not_awaited() {
+        for address in ["192.168.1.8:8080", "homeassistant.local:8123", ""] {
+            let mut renderer = WebViewportRenderer::new();
+            renderer.preview_canvas = Some(hypercolor_types::canvas::Canvas::new(1, 1));
+            apply_control(&mut renderer, "url", ControlValue::Text(address.into()));
+            assert!(renderer.awaits_page(), "{address:?} has not been tried yet");
+
+            let _ = renderer.load_url_now();
+            assert!(!renderer.awaits_page(), "{address:?} never loads");
+            assert!(renderer.has_failed(), "{address:?} failed");
+
+            apply_control(
+                &mut renderer,
+                "url",
+                ControlValue::Text("https://example.org".into()),
+            );
+            assert!(renderer.awaits_page(), "the next address is tried");
+        }
     }
 
     #[test]
