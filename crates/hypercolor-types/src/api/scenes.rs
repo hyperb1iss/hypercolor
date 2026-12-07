@@ -86,6 +86,10 @@ pub struct ActivateSceneRequest {
     /// Override the scene's authored transition duration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition_ms: Option<u64>,
+    /// Activate the scene for these of the zones it covers, each an id or
+    /// an exact name. Omitted claims every zone it covers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zones: Option<Vec<String>>,
 }
 
 /// Post-commit outcome for a scene's optional named layout.
@@ -119,6 +123,10 @@ pub struct CreateSceneRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schema(value_type = Option<String>))]
     pub mutation_mode: Option<SceneMutationMode>,
+    /// The zones the scene covers, each an id or an exact name. Omitted
+    /// covers every zone of the rig. The scene starts with nothing in them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zones: Option<Vec<String>>,
 }
 
 /// Request body for `POST /api/v1/scenes/snapshot`.
@@ -129,6 +137,11 @@ pub struct SnapshotSceneRequest {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Save what these zones show, each an id or an exact name. Omitted
+    /// saves the whole rig. The screens no zone places, the active layout,
+    /// and the unassigned-output policy are saved with the primary zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zones: Option<Vec<String>>,
 }
 
 /// Whole-document replacement body for `PUT /api/v1/scenes/{id}`.

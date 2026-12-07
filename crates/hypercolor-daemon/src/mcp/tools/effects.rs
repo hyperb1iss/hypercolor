@@ -274,7 +274,7 @@ pub(super) async fn handle_add_layer_with_state(
 
     let document = crate::domain::scene_tree::read_document(&state.domains.scene_tree).await?;
     let zone = match params.get("zone").and_then(Value::as_str) {
-        Some(query) => resolve_zone(query, &document, ZoneMatch::Selector)?,
+        Some(query) => resolve_zone(query, &document, ZoneMatch::Partial)?,
         None => document
             .zones
             .iter()

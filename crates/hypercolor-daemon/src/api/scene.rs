@@ -24,8 +24,8 @@ use axum::response::{IntoResponse, Response};
 use hypercolor_types::api::envelope::ListResponse;
 use hypercolor_types::api::scene::{
     AssignMembersRequest, ClearSceneRequest, CreateLayerRequest, CreateZoneRequest,
-    PatchControlsRequest, PatchZoneRequest, ReorderLayersRequest, ReplaceLayerRequest, SceneFence,
-    ScenePatchRequest, ZoneLayoutRequest, ZoneMemberId,
+    DeactivateSceneRequest, PatchControlsRequest, PatchZoneRequest, ReorderLayersRequest,
+    ReplaceLayerRequest, SceneFence, ScenePatchRequest, ZoneLayoutRequest, ZoneMemberId,
 };
 use hypercolor_types::layer::{SceneLayer, SceneLayerId};
 use hypercolor_types::scene::{ZoneId, ZoneRole};
@@ -37,6 +37,7 @@ use crate::domain::scene_tree::{
     AssignMembers, ClearScene, LayerScopeEdit, PatchLayerControls, PatchScene, ReplaceLayer,
     TreeWritten, ZoneWritten,
 };
+use crate::domain::zone_selector::requested_zones;
 use crate::domain::{DomainError, MutationContext, ResourceKind, scene_tree};
 
 // ── Scene document ───────────────────────────────────────────────────────
@@ -80,10 +81,18 @@ pub async fn patch_scene(
     )
 }
 
-/// `POST /api/v1/scene/deactivate` — return to the default scene.
-pub async fn deactivate_scene(State(state): State<Arc<AppState>>) -> Response {
+/// `POST /api/v1/scene/deactivate`: hand zones back to the scenes beneath.
+pub async fn deactivate_scene(
+    State(state): State<Arc<AppState>>,
+    body: Option<ApiJson<DeactivateSceneRequest>>,
+) -> Response {
+    let request = body.map(|ApiJson(body)| body).unwrap_or_default();
+    let zones = match requested_zones(&state.domains.scene_tree, request.zones.as_deref()).await {
+        Ok(zones) => zones,
+        Err(error) => return error.into_response(),
+    };
     if let Err(error) =
-        crate::domain::scene::deactivate_scene(&state.domains.scene_library, None).await
+        crate::domain::scene::deactivate_scene(&state.domains.scene_library, zones.as_deref()).await
     {
         return error.into_response();
     }

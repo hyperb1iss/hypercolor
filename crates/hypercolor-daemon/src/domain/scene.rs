@@ -2828,6 +2828,23 @@ pub async fn activate_scene(
         transition.duration_ms = duration_ms;
         transition
     });
+    ensure_rig_zones(mutation.scenes(), command.zones.as_deref())?;
+    if let Some(zones) = &command.zones
+        && let Some(uncovered) = mutation
+            .scenes()
+            .zone_records()
+            .iter()
+            .filter(|zone| zones.contains(&zone.id))
+            .find(|zone| !scene.zones.iter().any(|look| look.id == zone.id))
+    {
+        return Err(DomainError::validation_field(
+            "zones",
+            format!(
+                "scene '{scene_name}' does not cover zone '{}'",
+                uncovered.name
+            ),
+        ));
+    }
     mutation.set_screen_surfaces(screens);
 
     let reason = SceneChangeReason::UserActivate;

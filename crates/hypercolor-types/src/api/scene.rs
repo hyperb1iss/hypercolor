@@ -428,6 +428,18 @@ pub struct ClearSceneRequest {
     pub zone: Option<ZoneId>,
 }
 
+/// `POST /scene/deactivate`: hand zones back to the scenes beneath.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct DeactivateSceneRequest {
+    /// The zones to take from the scenes that own them, each an id or an
+    /// exact name. Omitted deactivates the active scene for every zone it
+    /// covers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zones: Option<Vec<String>>,
+}
+
 /// `POST /scene/zones` — create a zone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]

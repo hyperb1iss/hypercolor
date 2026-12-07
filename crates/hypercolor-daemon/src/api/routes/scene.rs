@@ -29,13 +29,14 @@ pub(super) fn router() -> OpenApiRouter<Arc<AppState>> {
         .routes(openapi::documented_route(
             "/scene/deactivate",
             axum::routing::post(scene::deactivate_scene),
-            [OperationDoc::post::<
-                hypercolor_types::api::scene::SceneDocument,
-            >(
-                "deactivate_scene",
-                "scenes",
-                "Return to the default scene",
-            )],
+            [
+                OperationDoc::post::<hypercolor_types::api::scene::SceneDocument>(
+                    "deactivate_scene",
+                    "scenes",
+                    "Deactivate the active scene, or hand back zones",
+                )
+                .optional_body::<hypercolor_types::api::scene::DeactivateSceneRequest>(),
+            ],
         ))
         .routes(openapi::documented_route(
             "/scene/clear",

@@ -13,6 +13,7 @@ use hypercolor_types::scene::{SceneId, SceneKind};
 use crate::api::envelope;
 use crate::api::extract::{ApiJson, ApiPath};
 use crate::app_state::AppState;
+use crate::domain::zone_selector::requested_zones;
 use crate::domain::{DomainError, ResourceKind};
 use crate::resource_summary::scene_summary;
 
@@ -79,6 +80,10 @@ pub async fn create_scene(
     State(state): State<Arc<AppState>>,
     ApiJson(body): ApiJson<CreateSceneRequest>,
 ) -> Response {
+    let zones = match requested_zones(&state.domains.scene_tree, body.zones.as_deref()).await {
+        Ok(zones) => zones,
+        Err(error) => return error.into_response(),
+    };
     let created = match crate::domain::scene::create_scene(
         &state.domains.scene_library,
         crate::domain::scene::CreateScene {
@@ -86,7 +91,7 @@ pub async fn create_scene(
             description: body.description,
             enabled: body.enabled,
             mutation_mode: body.mutation_mode,
-            zones: None,
+            zones,
             metadata: HashMap::new(),
         },
     )
@@ -107,12 +112,16 @@ pub async fn snapshot_scene(
     State(state): State<Arc<AppState>>,
     ApiJson(body): ApiJson<SnapshotSceneRequest>,
 ) -> Response {
+    let zones = match requested_zones(&state.domains.scene_tree, body.zones.as_deref()).await {
+        Ok(zones) => zones,
+        Err(error) => return error.into_response(),
+    };
     let created = match crate::domain::scene::snapshot_scene(
         &state.domains.scene_library,
         crate::domain::scene::SnapshotScene {
             name: body.name,
             description: body.description,
-            zones: None,
+            zones,
         },
     )
     .await
@@ -213,12 +222,16 @@ pub async fn activate_scene(
     let Some(scene_id) = resolve_scene_id(&state.scene_manager.snapshot().await, &id) else {
         return DomainError::not_found(ResourceKind::Scene, &id).into_response();
     };
+    let zones = match requested_zones(&state.domains.scene_tree, request.zones.as_deref()).await {
+        Ok(zones) => zones,
+        Err(error) => return error.into_response(),
+    };
 
     let activated = match crate::domain::scene::activate_scene(
         &state.domains.scene_library,
         crate::domain::scene::ActivateScene {
             scene_id,
-            zones: None,
+            zones,
             transition_ms: request.transition_ms,
         },
     )

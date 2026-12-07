@@ -139,6 +139,7 @@ async fn execute_snapshot(
     let body = SnapshotSceneRequest {
         name: args.name.clone(),
         description: args.description.clone(),
+        zones: None,
     };
     let response: SceneSummary = client.post("/scenes/snapshot", &body).await?;
 
@@ -200,6 +201,7 @@ async fn execute_create(
         description: args.description.clone(),
         enabled: Some(args.enabled),
         mutation_mode: Some(args.mutation_mode.as_scene_mutation_mode()),
+        zones: None,
     };
 
     let response: SceneSummary = client.post("/scenes", &body).await?;
@@ -247,6 +249,7 @@ async fn execute_activate(
     let path = format!("/scenes/{}/activate", urlencoded(&args.name));
     let body = ActivateSceneRequest {
         transition_ms: args.transition.map(u64::from),
+        zones: None,
     };
     let response: ActivateSceneResponse = client.post(&path, &body).await?;
 
