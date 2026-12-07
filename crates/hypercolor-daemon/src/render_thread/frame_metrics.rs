@@ -500,7 +500,7 @@ mod tests {
                     color_interpolation: ColorInterpolation::Srgb,
                     scope: hypercolor_core::scene::TransitionScope::WholeRig,
                 }),
-                last_transition: None,
+                arrived_transition: None,
                 resolved_zones: Arc::<[Zone]>::from(Vec::<Zone>::new()),
                 resolved_zones_revision: 3,
                 zone_layout_preview_generation: 0,

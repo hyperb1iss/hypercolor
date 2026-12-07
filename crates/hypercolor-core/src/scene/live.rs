@@ -17,10 +17,8 @@ use hypercolor_types::scene::{
 };
 
 use super::rig::{covered_zones, zone_in, zone_in_mut};
-use super::{
-    PriorityStack, SceneManager, ScenePlanSnapshot, StackEntry, TransitionPlan, TransitionScope,
-    screens,
-};
+use super::transition::ZoneFade;
+use super::{PriorityStack, SceneManager, ScenePlanSnapshot, StackEntry, TransitionPlan, screens};
 
 /// The zones a change of the stack handed from one scene to another.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -131,22 +129,39 @@ impl SceneManager {
                 stack.push(entry);
             }
         });
+        // An activation that takes no zone has nothing to fade, and leaves a
+        // fade in progress alone.
         if let Some(from) = from
             && spec.duration_ms > 0
+            && !change.zones.is_empty()
         {
-            // An activation that takes no zone has nothing to fade, and
-            // leaves a fade in progress alone.
-            if !change.zones.is_empty() {
-                self.transition_epoch = self.transition_epoch.saturating_add(1);
-                let scope = TransitionScope::zones(change.zones.iter().copied(), change.primary);
-                self.transition_plan = Some(
-                    TransitionPlan::new(self.transition_epoch, from, *id, spec).with_scope(scope),
-                );
-            }
-        } else {
-            self.cut(&change);
+            self.fade(&change, from, *id, spec);
         }
         Ok(change)
+    }
+
+    /// Fade the zones a change handed over, beside the ones that still fade
+    /// from before it. Without this a change shows its zones at once: they
+    /// left every standing fade when it was made.
+    fn fade(&mut self, change: &OwnerChange, from: SceneId, to: SceneId, spec: TransitionSpec) {
+        self.transition_epoch = self.transition_epoch.saturating_add(1);
+        let epoch = self.transition_epoch;
+        let standing = self.transition_plan.take().map(|plan| plan.fades);
+        let handed = self
+            .zones
+            .iter()
+            .filter(|zone| change.zones.contains(&zone.id))
+            .filter_map(|zone| {
+                Some(ZoneFade {
+                    zone: zone.id,
+                    owner: self.led_owner(zone.id)?,
+                    epoch,
+                    primary: zone.role == ZoneRole::Primary,
+                })
+            });
+        let fades = standing.iter().flat_map(|fades| fades.iter().copied());
+        let plan = TransitionPlan::new(epoch, from, to, spec, fades.chain(handed));
+        self.transition_plan = Some(plan);
     }
 
     /// Deactivate the active scene at once. Each zone it owned goes to the
@@ -155,20 +170,9 @@ impl SceneManager {
         if self.active_scene_id().is_none_or(SceneId::is_default) {
             return OwnerChange::default();
         }
-        let change = self.restack(|stack| {
+        self.restack(|stack| {
             stack.pop();
-        });
-        self.cut(&change);
-        change
-    }
-
-    /// Show the zones a change handed over at once. That ends a fade that was
-    /// moving one of them. A fade elsewhere on the rig goes on.
-    fn cut(&mut self, change: &OwnerChange) {
-        self.transition_plan = self
-            .transition_plan
-            .take()
-            .filter(|plan| !change.zones.iter().any(|zone| plan.scope.includes(*zone)));
+        })
     }
 
     /// Stop an active scene from covering some zones, each of which goes to
@@ -176,13 +180,11 @@ impl SceneManager {
     /// its entry leaves the stack once it has nothing left to show. The
     /// Default scene covers every zone always and releases none.
     pub fn release_zones(&mut self, id: &SceneId, zones: &[ZoneId]) -> OwnerChange {
-        let change = self.restack(|stack| {
+        self.restack(|stack| {
             if let Some(entry) = stack.get_mut(id) {
                 entry.coverage.retain(|zone_id| !zones.contains(zone_id));
             }
-        });
-        self.cut(&change);
-        change
+        })
     }
 
     /// Release a zone from each locked scene that owns it, one beneath the
@@ -459,10 +461,12 @@ impl SceneManager {
             }
             speaks(entry, scene)
         });
+        // However a zone changes hands, it leaves the fade it was in. The
+        // rest of that fade goes on.
         self.transition_plan = self
             .transition_plan
             .take()
-            .filter(|plan| self.priority_stack.get(&plan.to_scene).is_some());
+            .and_then(|plan| plan.standing(|fade| self.led_owner(fade.zone) == Some(fade.owner)));
         self.live = self.compose_live().map(Arc::new);
 
         let mut next = self

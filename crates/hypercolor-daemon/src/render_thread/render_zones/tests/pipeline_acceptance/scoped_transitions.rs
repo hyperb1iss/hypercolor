@@ -4,8 +4,11 @@
 //! as much as the LEDs they end up on.
 
 use hypercolor_types::event::SceneChangeReason;
+use hypercolor_types::scene::EasingFunction;
 
 use super::*;
+use crate::domain::scene::SceneMutation;
+use crate::render_thread::led_transition::OUTPUT_MAPS;
 
 /// The LEDs of the device the theater and the desk share.
 const HALF: usize = 3;
@@ -154,18 +157,54 @@ impl SplitRig {
 
     /// Save a scene and activate it over the rig as it is.
     async fn put_on(&self, scene: &Scene) {
+        self.change(|scenes| {
+            scenes
+                .create_scene(scene.clone())
+                .expect("the scene should be created");
+            scenes
+                .activate(scene.id, None, SceneChangeReason::UserActivate)
+                .expect("the scene should activate");
+        })
+        .await;
+    }
+
+    /// Commit one change to the scenes.
+    async fn change(&self, change: impl FnOnce(&mut SceneMutation)) {
         let scenes = &self.pipeline.state.scene_manager;
         let mut mutation = scenes.begin_mutation().await;
-        mutation
-            .create_scene(scene.clone())
-            .expect("the scene should be created");
-        mutation
-            .activate(scene.id, None, SceneChangeReason::UserActivate)
-            .expect("the scene should activate");
+        change(&mut mutation);
         scenes
             .commit_mutation(mutation)
             .await
-            .expect("the scene should commit");
+            .expect("the change should commit");
+    }
+
+    /// A scene of solid colors for some of the rig's zones: the theater, the
+    /// desk, or both.
+    fn solid_scene(
+        &self,
+        name: &str,
+        duration_ms: u64,
+        theater: Option<[u8; 3]>,
+        desk: Option<[u8; 3]>,
+    ) -> Scene {
+        let solid_id = builtin_effect_id(&builtin_registry(), "solid_color");
+        let mut scene = make_scene(name);
+        scene.unassigned_behavior = UnassignedBehavior::Off;
+        scene.transition.duration_ms = duration_ms;
+        scene.transition.easing = EasingFunction::Linear;
+        scene.zones = self
+            .outgoing
+            .zones
+            .iter()
+            .zip([theater, desk])
+            .filter_map(|(zone, color)| {
+                let mut look = zone.clone();
+                look.layers = solid_zone(name, solid_id, color?, Vec::new()).layers;
+                Some(look)
+            })
+            .collect();
+        scene
     }
 
     /// The LEDs `device` was sent last, empty before its first frame.
@@ -264,10 +303,10 @@ enum Switch {
 /// The desk runs an animating effect over a scene switch that takes the
 /// theater alone. What it publishes and what its LEDs get is what they would
 /// be had the scene never changed, frame for frame: while the transition waits
-/// for the theater to load, while it runs, and after it. On the CPU a cut to
-/// the scene says the same. On the GPU a cut can cost the desk the sample in
-/// flight. A GPU that finishes its samples a frame late makes no difference,
-/// and a pass skipped just before the switch costs the desk no time.
+/// for the theater to load, while it runs, and after it. A cut to the scene
+/// says the same. A GPU that finishes its samples a frame late makes no
+/// difference, and a pass skipped just before the switch costs the desk no
+/// time.
 #[tokio::test]
 async fn a_zone_left_out_keeps_its_frames_through_a_transition() {
     const SETTLE: usize = 5;
@@ -284,12 +323,8 @@ async fn a_zone_left_out_keeps_its_frames_through_a_transition() {
             TheaterLook::Dimmed,
         ] {
             let case = format!("{mode:?}, {withheld_polls} polls late, {look:?}");
-            let mut switches = vec![Switch::Over(400), Switch::Never];
-            if mode == Cpu {
-                switches.push(Switch::Over(0));
-            }
             let mut runs = Vec::new();
-            for switch in switches {
+            for switch in [Switch::Over(400), Switch::Never, Switch::Over(0)] {
                 let step = Duration::from_millis(40);
                 let rig = SplitRig::start(mode, step, "rainbow", |incoming| {
                     if let Switch::Over(duration_ms) = switch {
@@ -644,6 +679,152 @@ async fn the_preview_fades_only_where_the_transition_does() {
     }
 }
 
+/// How a zone is taken out of a fade that moves both.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Cut {
+    /// The scene that fades in lets go of the zone.
+    Release,
+    /// Another scene takes the zone without a fade.
+    Replace,
+    /// Another scene took the zone with a fade of its own, and is taken off
+    /// before either fade is over.
+    TakeOff,
+}
+
+/// A zone that is cut out of a fade shows its look at once and the other goes
+/// on from where it is. On the way neither shows the full colors of the look
+/// the cut zone was fading to, which it never reached. That holds whichever
+/// zone is cut, and on the GPU whether its samples land at once or late.
+#[tokio::test]
+async fn a_cut_takes_its_zone_out_of_a_fade_and_leaves_the_other_fading() {
+    use RenderAccelerationMode::{Cpu, Gpu};
+    for (mode, withheld_polls) in [(Cpu, 0), (Gpu, 0), (Gpu, 1)] {
+        let _late = WithheldReadbackPolls::hold(withheld_polls);
+        for cut in [Cut::Release, Cut::Replace, Cut::TakeOff] {
+            for cuts_desk in [false, true] {
+                let case = format!(
+                    "{mode:?}, {withheld_polls} polls late, {cut:?}, cuts the desk: {cuts_desk}"
+                );
+                let step = Duration::from_millis(40);
+                let Some(mut rig) = SplitRig::start(mode, step, "solid_color", |_| {}).await else {
+                    return;
+                };
+                rig.settle_samples();
+                rig.step_until("both zones", |frame| {
+                    frame.theater[0] == [BLUE; HALF] && frame.desk[0] == [RED; HALF]
+                })
+                .await;
+                let zone_id = rig.outgoing.zones[usize::from(cuts_desk)].id;
+                // The zone that is cut and the one that goes on, as published.
+                let split = |frame: &SplitFrame| {
+                    let (theater, desk) = (frame.theater[0][0], frame.desk[0][0]);
+                    if cuts_desk {
+                        (desk, theater)
+                    } else {
+                        (theater, desk)
+                    }
+                };
+                let both = rig.solid_scene("Both", 2000, Some(GREEN), Some(GREEN));
+                rig.put_on(&both).await;
+                rig.step_until("both on their way", |frame| {
+                    split(frame).0[1] > 40 && split(frame).1[1] > 40
+                })
+                .await;
+                let first = if cuts_desk { RED } else { BLUE };
+                let over = |color, duration_ms| {
+                    let (theater, desk) = if cuts_desk {
+                        (None, Some(color))
+                    } else {
+                        (Some(color), None)
+                    };
+                    rig.solid_scene("Over", duration_ms, theater, desk)
+                };
+                // What the cut zone was fading to, and what it shows after.
+                let (abandoned, target) = match cut {
+                    Cut::Release => {
+                        rig.change(|scenes| {
+                            scenes.release_zones(&[zone_id], SceneChangeReason::UserDeactivate);
+                        })
+                        .await;
+                        (GREEN, first)
+                    }
+                    Cut::Replace => {
+                        rig.put_on(&over([255, 0, 255], 0)).await;
+                        (GREEN, [255, 0, 255])
+                    }
+                    Cut::TakeOff => {
+                        rig.put_on(&over([255; 3], 2000)).await;
+                        rig.step_until("the zone on its way again", |frame| {
+                            split(frame).0.iter().all(|channel| *channel > 20)
+                        })
+                        .await;
+                        rig.change(|scenes| {
+                            scenes.deactivate_current(SceneChangeReason::UserDeactivate);
+                        })
+                        .await;
+                        ([255; 3], GREEN)
+                    }
+                };
+
+                let frames = {
+                    let mut frames = vec![rig.frame().await];
+                    while split(frames.last().expect("not empty")).1 != GREEN && frames.len() < 120
+                    {
+                        frames.push(rig.frame().await);
+                    }
+                    frames
+                };
+                let (gone, going): (Vec<_>, Vec<_>) = frames.iter().map(split).unzip();
+                assert!(
+                    gone.iter().skip(3).all(|led| *led == target),
+                    "{case}: the cut zone should show {target:?} at once: {gone:?}"
+                );
+                assert!(
+                    !gone.contains(&abandoned),
+                    "{case}: the cut zone flashed what it was fading to: {gone:?}"
+                );
+                assert!(
+                    going
+                        .windows(2)
+                        .all(|pair| pair[0][1] <= pair[1][1] && pair[1][1] - pair[0][1] < 40),
+                    "{case}: the other zone should go on without a jump: {going:?}"
+                );
+                assert!(
+                    going.len() > 15 && going.last() == Some(&GREEN),
+                    "{case}: the other zone should take its time and arrive: {going:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Two scenes go on between two frames. The render thread never sees the plan
+/// of the first, and the zone only that one moves fades all the same.
+#[tokio::test]
+async fn scenes_put_on_between_two_frames_fade_every_zone_they_take() {
+    let step = Duration::from_millis(40);
+    let mut rig = SplitRig::start(RenderAccelerationMode::Cpu, step, "solid_color", |_| {})
+        .await
+        .expect("a CPU pipeline should start");
+    rig.step_until("both zones", |frame| {
+        frame.theater[0] == [BLUE; HALF] && frame.desk[0] == [RED; HALF]
+    })
+    .await;
+    rig.put_on(&rig.solid_scene("Both", 800, Some(GREEN), Some(GREEN)))
+        .await;
+    rig.put_on(&rig.solid_scene("Theater", 800, Some(GREEN), None))
+        .await;
+    let mut desk = Vec::new();
+    while desk.last() != Some(&GREEN) && desk.len() < 60 {
+        desk.push(rig.frame().await.desk[0][0]);
+    }
+    assert!(
+        desk.iter().filter(|led| (1..255).contains(&led[1])).count() >= 10
+            && desk.last() == Some(&GREEN),
+        "the desk should fade: {desk:?}"
+    );
+}
+
 /// An effect that starts with a switch starts at its beginning, however many
 /// passes were skipped before it. The desk goes on through the switch, and its
 /// effect is still owed the time of those passes.
@@ -717,4 +898,40 @@ async fn the_preview_shows_the_desk_where_it_covers_a_fading_theater() {
             "{mode:?}: the canvas should follow the desk: {seen:?}"
         );
     }
+}
+
+/// Which outputs fade is worked out when a fade starts or one of its zones is
+/// cut, and not on every frame. A fade of the whole rig needs no such map.
+#[tokio::test]
+async fn a_fade_works_out_its_outputs_once() {
+    let step = Duration::from_millis(40);
+    let mut rig = SplitRig::start(RenderAccelerationMode::Cpu, step, "solid_color", |_| {})
+        .await
+        .expect("a CPU pipeline should start");
+    rig.step_until("both zones", |frame| {
+        frame.theater[0] == [BLUE; HALF] && frame.desk[0] == [RED; HALF]
+    })
+    .await;
+    let maps = || OUTPUT_MAPS.with(std::cell::Cell::get);
+    let before = maps();
+    rig.switch().await;
+    for _ in 0..20 {
+        rig.frame().await;
+    }
+    assert_eq!(maps() - before, 1, "a fade of the theater");
+
+    let before = maps();
+    rig.put_on(&rig.solid_scene("Both", 400, Some(RED), Some(BLUE)))
+        .await;
+    for _ in 0..4 {
+        rig.frame().await;
+    }
+    assert_eq!(maps() - before, 0, "a fade of the whole rig");
+    let theater = rig.outgoing.zones[0].id;
+    rig.change(|scenes| scenes.release_zones(&[theater], SceneChangeReason::UserDeactivate))
+        .await;
+    for _ in 0..10 {
+        rig.frame().await;
+    }
+    assert_eq!(maps() - before, 1, "with the theater cut out of it");
 }

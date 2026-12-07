@@ -1,50 +1,49 @@
 //! The part of the rig a transition plan moves.
 
+use std::sync::Arc;
+
+use hypercolor_core::scene::transition::ZoneFade;
 use hypercolor_core::scene::{TransitionPlan, TransitionScope};
 use hypercolor_types::scene::{
     ColorInterpolation, EasingFunction, SceneId, TransitionSpec, ZoneId,
 };
 
-fn plan() -> TransitionPlan {
-    TransitionPlan::new(
-        1,
-        SceneId::new(),
-        SceneId::new(),
-        TransitionSpec {
-            duration_ms: 1_000,
-            easing: EasingFunction::Linear,
-            color_interpolation: ColorInterpolation::Oklab,
-        },
-    )
-}
-
-#[test]
-fn a_plan_moves_the_whole_rig_unless_it_is_given_a_scope() {
-    let [theater, desk] = [ZoneId::new(), ZoneId::new()];
-    assert!(plan().scope.includes(desk) && plan().scope.includes_rig());
-
-    let scoped = plan().with_scope(TransitionScope::zones([theater], false));
-    assert_eq!(scoped.spec.duration_ms, plan().spec.duration_ms);
-    assert!(scoped.scope.includes(theater) && !scoped.scope.includes(desk));
-    assert!(!scoped.scope.includes_rig());
-}
-
-#[test]
-fn a_union_holds_what_either_scope_does() {
-    let [theater, hall] = [ZoneId::new(), ZoneId::new()];
-    let scope = TransitionScope::zones([theater, theater], false);
-    assert_eq!(
-        scope.union(&TransitionScope::zones([hall], true)),
-        TransitionScope::zones([hall, theater], true)
-    );
-    assert_eq!(
-        scope.union(&scope),
-        TransitionScope::zones([theater], false)
-    );
-    for (left, right) in [
-        (&scope, &TransitionScope::WholeRig),
-        (&TransitionScope::WholeRig, &scope),
-    ] {
-        assert_eq!(left.union(right), TransitionScope::WholeRig);
+fn fade(zone: ZoneId, epoch: u64, primary: bool) -> ZoneFade {
+    ZoneFade {
+        zone,
+        owner: SceneId::new(),
+        epoch,
+        primary,
     }
+}
+
+#[test]
+fn a_plan_tells_its_own_fades_from_the_ones_before_it() {
+    let [theater, desk] = [ZoneId::new(), ZoneId::new()];
+    let spec = TransitionSpec {
+        duration_ms: 1_000,
+        easing: EasingFunction::Linear,
+        color_interpolation: ColorInterpolation::Oklab,
+    };
+    let fades = [fade(desk, 1, true), fade(theater, 2, false)];
+    let plan = TransitionPlan::new(2, SceneId::new(), SceneId::new(), spec, fades);
+    assert_eq!(plan.scope(), TransitionScope::zones([theater], false));
+    assert_eq!(
+        TransitionScope::of_fades(plan.fades.iter()),
+        TransitionScope::zones([desk, theater], true),
+        "the rig goes with the primary zone"
+    );
+
+    let list = Arc::clone(&plan.fades);
+    let plan = plan.standing(|_| true).expect("every fade stands");
+    assert!(
+        Arc::ptr_eq(&list, &plan.fades),
+        "a reader can tell that nothing was cut"
+    );
+    let plan = plan
+        .standing(|fade| fade.zone == desk)
+        .expect("the desk still fades");
+    assert!(plan.scope().is_empty());
+    assert_eq!(*plan.fades, fades[..1]);
+    assert!(plan.standing(|_| false).is_none());
 }
