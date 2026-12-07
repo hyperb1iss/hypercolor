@@ -139,6 +139,29 @@ POST   /api/v1/scenes/{id}/activate
 `PUT` replaces a complete stored scene document. Fine-grained edits target the
 live tree under `/api/v1/scene`.
 
+## Upgrading from 0.10 or earlier
+
+Scenes used to carry their own copies of your zones, and the copies could
+differ. On the first start after the upgrade, Hypercolor gives the rig one set
+of zones and fits every scene to it. What was on stays on, with the same
+lights, effects, and brightness.
+
+The zones come from the scene that was on. If that scene kept every light in one
+zone and another scene divides them, the divided zones are used instead, so you
+don't lose them. A zone of another scene that matches none of these is dropped
+from that scene, and the daemon log names it.
+
+The files from before the upgrade are kept beside the new ones:
+
+| File | Copy |
+| --- | --- |
+| `scenes.json` in the data directory | `scenes.json.pre-durable-zones.bak` |
+| `runtime-state.json` in the state directory | `runtime-state.json.pre-durable-zones.bak` |
+
+Release 0.10 cannot read the new files and refuses to start with them. To go
+back to it, stop the daemon and put **both** copies back under their original
+names. Scene and zone changes made since the upgrade are not in them.
+
 ## Legacy profile import
 
 On the first startup after upgrading, Hypercolor imports legacy
