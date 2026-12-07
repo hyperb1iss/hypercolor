@@ -1747,36 +1747,23 @@ impl Drop for RenderCaches {
 #[derive(Debug, Default)]
 pub(crate) struct EffectDeltaClock {
     retained_delta: Duration,
-    dependency_key: Option<SceneDependencyKey>,
 }
 
 impl EffectDeltaClock {
-    fn record_retained_frame(&mut self, dependency_key: SceneDependencyKey, frame_delta: Duration) {
-        if self.dependency_key != Some(dependency_key) {
-            self.retained_delta = Duration::ZERO;
-            self.dependency_key = Some(dependency_key);
-        }
+    fn record_retained_frame(&mut self, frame_delta: Duration) {
         self.retained_delta = self.retained_delta.saturating_add(frame_delta);
     }
 
-    fn take_render_delta(
-        &mut self,
-        dependency_key: SceneDependencyKey,
-        frame_delta: Duration,
-    ) -> f32 {
-        let retained_delta = if self.dependency_key == Some(dependency_key) {
-            self.retained_delta
-        } else {
-            Duration::ZERO
-        };
-        self.clear();
-        let render_delta = retained_delta.saturating_add(frame_delta);
-        render_delta.as_secs_f32()
+    /// The time since effects last rendered. A change of scene does not
+    /// forgive the frames skipped before it: an effect that runs on through
+    /// the change would fall behind by them.
+    fn take_render_delta(&mut self, frame_delta: Duration) -> f32 {
+        let retained_delta = std::mem::take(&mut self.retained_delta);
+        retained_delta.saturating_add(frame_delta).as_secs_f32()
     }
 
     fn clear(&mut self) {
         self.retained_delta = Duration::ZERO;
-        self.dependency_key = None;
     }
 }
 
@@ -1939,14 +1926,11 @@ impl ComposeRuntime<'_> {
                 self.sparkleflinger,
             )
         {
-            self.effect_delta_clock
-                .record_retained_frame(dependency_key, frame_delta);
+            self.effect_delta_clock.record_retained_frame(frame_delta);
             return (Ok(retained), true);
         }
 
-        let delta_secs = self
-            .effect_delta_clock
-            .take_render_delta(dependency_key, frame_delta);
+        let delta_secs = self.effect_delta_clock.take_render_delta(frame_delta);
 
         if let Err(error) = self.render_zone_runtime.admit_reconcile(
             scene_snapshot.scene_runtime.resolved_zones.as_ref(),
@@ -3712,33 +3696,14 @@ mod tests {
     #[test]
     fn retained_canvas_delta_is_applied_to_the_next_effect_render() {
         let mut clock = EffectDeltaClock::default();
-        let key = super::SceneDependencyKey::new(1, 2);
-        clock.record_retained_frame(key, Duration::from_millis(16));
-        clock.record_retained_frame(key, Duration::from_millis(17));
+        clock.record_retained_frame(Duration::from_millis(16));
+        clock.record_retained_frame(Duration::from_millis(17));
 
-        let render_delta = clock.take_render_delta(key, Duration::from_millis(18));
-
+        let render_delta = clock.take_render_delta(Duration::from_millis(18));
         assert!((render_delta - 0.051).abs() < f32::EPSILON);
-        assert_eq!(clock.retained_delta, Duration::ZERO);
-        assert_eq!(clock.dependency_key, None);
-    }
 
-    #[test]
-    fn retained_canvas_delta_does_not_cross_scene_dependencies() {
-        let mut clock = EffectDeltaClock::default();
-        clock.record_retained_frame(
-            super::SceneDependencyKey::new(1, 2),
-            Duration::from_millis(16),
-        );
-
-        let render_delta = clock.take_render_delta(
-            super::SceneDependencyKey::new(2, 3),
-            Duration::from_millis(17),
-        );
-
-        assert!((render_delta - 0.017).abs() < f32::EPSILON);
-        assert_eq!(clock.retained_delta, Duration::ZERO);
-        assert_eq!(clock.dependency_key, None);
+        let next_delta = clock.take_render_delta(Duration::from_millis(16));
+        assert!((next_delta - 0.016).abs() < f32::EPSILON);
     }
 
     /// Publish intervals, in microseconds, of a lane at `target_fps` on a
