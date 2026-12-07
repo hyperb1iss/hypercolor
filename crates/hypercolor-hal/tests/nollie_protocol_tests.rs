@@ -381,3 +381,40 @@ fn nollie32_strimer_config_adds_matrix_zones_and_mos_byte() {
     assert_eq!(init[1].data[1], 0x80);
     assert_eq!(init[1].data[2], 0x01);
 }
+
+#[test]
+fn nollie8_steady_state_skips_unchanged_black_packets_and_clears_on_blackout() {
+    let protocol = build_nollie_8_v2_protocol();
+    let mut colors = vec![[0_u8, 0_u8, 0_u8]; 1_008];
+    // Light only the first LED of channels 1..4 (each fits in packet 0 of its channel)
+    for ch in 0..4 {
+        colors[ch * 126] = [10, 20, 30];
+    }
+
+    // First frame emits all 48 data packets + 1 commit to clear any prior controller state.
+    let first_frame = protocol.encode_frame(&colors);
+    assert_eq!(first_frame.len(), 49);
+
+    // Steady-state frame emits only the 4 active packets (ids 0, 6, 12, 18) + 1 commit.
+    let steady = protocol.encode_frame(&colors);
+    assert_eq!(steady.len(), 5);
+    assert_eq!(
+        steady.iter().map(|c| c.data[1]).collect::<Vec<_>>(),
+        vec![0, 6, 12, 18, 0xFF]
+    );
+
+    // Turning channel 4 off emits packet 18 one final time as all-zero, then skips it.
+    colors[3 * 126] = [0, 0, 0];
+    let turning_off = protocol.encode_frame(&colors);
+    assert_eq!(
+        turning_off.iter().map(|c| c.data[1]).collect::<Vec<_>>(),
+        vec![0, 6, 12, 18, 0xFF]
+    );
+    assert!(turning_off[3].data[2..].iter().all(|&b| b == 0));
+
+    let after_off = protocol.encode_frame(&colors);
+    assert_eq!(
+        after_off.iter().map(|c| c.data[1]).collect::<Vec<_>>(),
+        vec![0, 6, 12, 0xFF]
+    );
+}

@@ -95,9 +95,14 @@ pub(super) fn encode_frame_into(
             .chunks(GEN1_LEDS_PER_PACKET)
             .enumerate()
         {
-            let mut packet = Gen1DataPacket::new_zeroed();
-            packet.packet_id =
+            let packet_id =
                 u8::try_from(packet_index + channel * packet_interval).unwrap_or(u8::MAX);
+            let is_nonzero = chunk.iter().any(|c| *c != [0, 0, 0]);
+            if !protocol.should_emit_gen1_packet(packet_id, is_nonzero) {
+                continue;
+            }
+            let mut packet = Gen1DataPacket::new_zeroed();
+            packet.packet_id = packet_id;
 
             for (index, color) in chunk.iter().enumerate() {
                 let encoded = encode_color(*color, model.brightness_scale(), model.color_format());

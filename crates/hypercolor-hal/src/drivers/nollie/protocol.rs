@@ -176,6 +176,7 @@ pub struct NollieProtocol {
     nollie32_config: Nollie32Config,
     last_gen2_counts: Mutex<[u16; GEN2_PHYSICAL_CHANNELS]>,
     last_stream65_counts: Mutex<[u16; CHANNELS_NOLLIE_8]>,
+    gen1_packet_was_nonzero: Mutex<[bool; 64]>,
 }
 
 impl NollieProtocol {
@@ -189,6 +190,7 @@ impl NollieProtocol {
             },
             last_gen2_counts: Mutex::new([0; GEN2_PHYSICAL_CHANNELS]),
             last_stream65_counts: Mutex::new([0; CHANNELS_NOLLIE_8]),
+            gen1_packet_was_nonzero: Mutex::new([true; 64]),
         }
     }
 
@@ -246,6 +248,20 @@ impl NollieProtocol {
         }
 
         false
+    }
+
+    pub(super) fn should_emit_gen1_packet(&self, packet_id: u8, is_nonzero: bool) -> bool {
+        let idx = usize::from(packet_id);
+        if idx >= 64 {
+            return true;
+        }
+        let mut cache = self
+            .gen1_packet_was_nonzero
+            .lock()
+            .expect("gen1 packet cache lock should not be poisoned");
+        let emit = is_nonzero || cache[idx];
+        cache[idx] = is_nonzero;
+        emit
     }
 
     pub(super) fn stream65_counts_changed(&self, counts: [u16; CHANNELS_NOLLIE_8]) -> bool {

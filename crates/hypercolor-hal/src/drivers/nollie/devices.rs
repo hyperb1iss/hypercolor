@@ -368,12 +368,15 @@ static NOLLIE_DESCRIPTORS: LazyLock<Vec<DeviceDescriptor>> = LazyLock::new(|| {
             protocol_id: "nollie/nollie-1-cdc",
             builder: build_nollie_1_cdc_protocol
         ),
-        nollie_serial_descriptor!(
+        nollie_descriptor!(
             vid: PRISM_VENDOR_ID,
             pid: PID_NOLLIE_CDC_8,
-            name: "Nollie 8 CDC",
-            protocol_id: "nollie/nollie-8-cdc",
-            builder: build_nollie_8_cdc_protocol
+            name: "Nollie 8",
+            family: DeviceFamily::new_static("nollie", "Nollie"),
+            protocol_id: "nollie/nollie-8-os2-1",
+            interface: 2,
+            max_report_len: GEN1_HID_REPORT_SIZE,
+            builder: build_nollie_8_v2_protocol
         ),
         nollie_descriptor!(
             vid: NOLLIE_MATRIX_VENDOR_ID,

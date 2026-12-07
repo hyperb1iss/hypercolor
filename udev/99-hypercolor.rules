@@ -355,6 +355,7 @@ SUBSYSTEM=="hidraw", ATTRS{idVendor}=="16d5", ATTRS{idProduct}=="4714", MODE="06
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="16d5", ATTRS{idProduct}=="4716", MODE="0660", GROUP="users", TAG+="uaccess"
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="16d5", ATTRS{idProduct}=="2a16", MODE="0660", GROUP="users", TAG+="uaccess"
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="16d5", ATTRS{idProduct}=="2a32", MODE="0660", GROUP="users", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="16d5", ATTRS{idProduct}=="2a08", MODE="0660", GROUP="users", TAG+="uaccess"
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="16d5", ATTR{idProduct}=="1f01", MODE="0660", GROUP="users", TAG+="uaccess"
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="16d5", ATTR{idProduct}=="1f11", MODE="0660", GROUP="users", TAG+="uaccess"
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="16d5", ATTR{idProduct}=="4711", MODE="0660", GROUP="users", TAG+="uaccess"
@@ -366,7 +367,6 @@ SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="16d5", ATTR{idPro
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="16d5", ATTR{idProduct}=="2a01", MODE="0660", GROUP="users", TAG+="uaccess"
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="16d5", ATTR{idProduct}=="2a08", MODE="0660", GROUP="users", TAG+="uaccess"
 SUBSYSTEM=="tty", ATTRS{idVendor}=="16d5", ATTRS{idProduct}=="2a01", MODE="0660", GROUP="users", TAG+="uaccess"
-SUBSYSTEM=="tty", ATTRS{idVendor}=="16d5", ATTRS{idProduct}=="2a08", MODE="0660", GROUP="users", TAG+="uaccess"
 
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="16d1", ATTRS{idProduct}=="1612", MODE="0660", GROUP="users", TAG+="uaccess"
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="16d1", ATTRS{idProduct}=="1613", MODE="0660", GROUP="users", TAG+="uaccess"
