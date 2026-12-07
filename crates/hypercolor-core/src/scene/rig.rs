@@ -79,7 +79,7 @@ fn same_structure(left: &[Zone], right: &[Zone]) -> bool {
 }
 
 /// The form two zone names are compared in.
-fn zone_name_key(name: &str) -> String {
+pub(super) fn zone_name_key(name: &str) -> String {
     name.trim().to_lowercase()
 }
 

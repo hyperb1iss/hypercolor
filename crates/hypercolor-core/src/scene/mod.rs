@@ -15,6 +15,7 @@ pub mod automation;
 mod display_collisions;
 mod layer_scope;
 mod live;
+pub mod partition;
 pub mod priority;
 mod rig;
 pub mod screens;
