@@ -209,7 +209,7 @@ pub async fn delete_zone(
     let commit = ctx.commit(mutation).await?;
     settle_zone_mutation(ctx).await;
     ctx.layout()
-        .remove_zone_auto_exclusions(scene_id, command.zone_id)
+        .remove_zone_auto_exclusions(command.zone_id)
         .await;
 
     Ok(ZoneRemoved {

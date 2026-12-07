@@ -25,7 +25,9 @@ use hypercolor_types::api::scene::{
 };
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::layer::{LayerScope, LayerSource, SceneLayer, SceneLayerId};
-use hypercolor_types::scene::{Scene, SceneId, UnassignedBehavior, Zone, ZoneId, ZoneRole};
+use hypercolor_types::scene::{
+    Scene, SceneId, UnassignedBehavior, Zone, ZoneId, ZoneRecord, ZoneRole,
+};
 use hypercolor_types::spatial::{Output, SpatialLayout};
 
 use hypercolor_core::scene::screens::ScreenView;
@@ -824,6 +826,7 @@ async fn assign_members_workflow(
     } else {
         minted
     };
+    let previous = mutation.scenes().zone_records().to_vec();
     let outputs = resolve_members(&scene, &command.request, minted)?;
     // The outputs this write brings into the zone. One the zone already
     // holds stays where it is, which is no change.
@@ -861,7 +864,7 @@ async fn assign_members_workflow(
         ctx,
         layout_guard,
         mutation,
-        &scene,
+        &previous,
         zone,
         Vec::new(),
         placed,
@@ -912,13 +915,23 @@ async fn unassign_member_workflow(
     if !zone.layout.zones.iter().any(|output| output.id == member.0) {
         return Err(DomainError::not_found(ResourceKind::Device, &member.0));
     }
+    let previous = mutation.scenes().zone_records().to_vec();
     mutation
         .unassign_output(scene_id, &member.0)
         .map_err(|_| DomainError::not_found(ResourceKind::Device, &member.0))?;
 
     let zone = zone_in_candidate(&mutation, zone_id)?;
     let left = vec![member.0.clone()];
-    commit_membership(ctx, layout_guard, mutation, &scene, zone, left, Vec::new()).await
+    commit_membership(
+        ctx,
+        layout_guard,
+        mutation,
+        &previous,
+        zone,
+        left,
+        Vec::new(),
+    )
+    .await
 }
 
 /// Run a membership write to completion even when its caller goes away:
@@ -937,13 +950,13 @@ async fn membership_workflow(
 /// Commit a write that changed which outputs `zone` holds, and answer with
 /// the zone.
 ///
-/// When `zone` is the primary zone of a scene that follows the active
-/// layout, the outputs `placed` in it, each at its index, are written to
-/// that layout in the same commit, and a screen that `left` it leaves the
-/// layout (see [`LayoutContext::commit_member_edit_under_guard`], which
-/// keeps a light that left in the rig). Any other zone keeps its members
-/// itself. `previous` is the scene as the write found it, and the guard
-/// was taken before that read.
+/// When `zone` is the primary zone and follows the active layout, the
+/// outputs `placed` in it, each at its index, are written to that layout in
+/// the same commit, and a screen that `left` it leaves the layout (see
+/// [`LayoutContext::commit_member_edit_under_guard`], which keeps a light
+/// that left in the rig). Any other zone keeps its members itself.
+/// `previous` is the rig's zones as the write found them, and the guard was
+/// taken before that read.
 ///
 /// # Errors
 ///
@@ -954,12 +967,11 @@ async fn commit_membership(
     ctx: &SceneTreeContext,
     layout_guard: LayoutUpdateGuard,
     mut mutation: SceneMutation,
-    previous: &Scene,
+    previous: &[ZoneRecord],
     zone: Zone,
     left: Vec<String>,
     placed: Vec<(usize, Output)>,
 ) -> Result<ZoneWritten, DomainError> {
-    let scene_id = previous.id;
     let follows_active_layout = followed_primary_zone(&mutation) == Some(zone.id);
     let (zone, owner) = mutation.settled_zone(zone);
     let commit = if follows_active_layout {
@@ -975,7 +987,7 @@ async fn commit_membership(
     ctx.layout
         .sync_runtime_connectivity(ctx.scene.layout_runtime())
         .await;
-    reconcile_member_exclusions(ctx, scene_id, &previous.zones).await;
+    reconcile_member_exclusions(ctx, previous).await;
     Ok(ZoneWritten {
         zone: screen_zone_resource(&zone, owner.as_ref()),
         revision: commit.revision(),
@@ -1588,15 +1600,9 @@ fn layout_from_placements(
 
 /// Carry the discovery auto-sync exclusions across a membership edit,
 /// the same way the structural zone services do.
-async fn reconcile_member_exclusions(ctx: &SceneTreeContext, scene_id: SceneId, previous: &[Zone]) {
-    let updated = {
-        let manager = ctx.scene.snapshot().await;
-        manager
-            .get(&scene_id)
-            .map(|scene| scene.zones.clone())
-            .unwrap_or_default()
-    };
+async fn reconcile_member_exclusions(ctx: &SceneTreeContext, previous: &[ZoneRecord]) {
+    let updated = ctx.scene.snapshot().await.zone_records().to_vec();
     ctx.layout
-        .reconcile_zone_auto_exclusions(scene_id, previous, &updated)
+        .reconcile_zone_auto_exclusions(previous, &updated)
         .await;
 }

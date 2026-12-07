@@ -843,7 +843,7 @@ fn make_runtime_with_registry_and_layout(
         HashMap::new()
     } else {
         HashMap::from([(
-            LayoutAutoExclusionKey::zone(SceneId::DEFAULT, primary_zone_id),
+            LayoutAutoExclusionKey::zone(primary_zone_id),
             excluded_device_ids,
         )])
     };

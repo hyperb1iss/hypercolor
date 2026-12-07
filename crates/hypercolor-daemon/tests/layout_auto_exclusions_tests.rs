@@ -89,10 +89,40 @@ fn load_restores_scoped_layout_auto_exclusion_fixture() {
         HashSet::from(["usb:defy".to_owned(), "wled:desk".to_owned()]),
     );
     expected.insert(
-        LayoutAutoExclusionKey::zone(scene_id, zone_id),
+        LayoutAutoExclusionKey::zone(zone_id),
         HashSet::from(["usb:keyboard".to_owned()]),
     );
     assert_eq!(loaded, expected);
+}
+
+/// Files from before zones were the rig's name a scene beside each zone, and
+/// a saved scene kept the zone ids of the scene it was taken from.
+#[test]
+fn load_joins_the_entries_one_zone_had_in_several_scenes() {
+    let temp_dir = tempfile::tempdir().expect("tempdir");
+    let path = temp_dir.path().join("layout-auto-exclusions.json");
+    let zone_id = ZoneId::new();
+    let entry = |device: &str| {
+        serde_json::json!({
+            "scope": "zone",
+            "scene_id": SceneId::new(),
+            "zone_id": zone_id,
+            "excluded_device_ids": [device]
+        })
+    };
+    std::fs::write(
+        &path,
+        serde_json::json!([entry("usb:keyboard"), entry("wled:shelf")]).to_string(),
+    )
+    .expect("fixture should write");
+
+    assert_eq!(
+        load(&path).expect("load exclusions"),
+        HashMap::from([(
+            LayoutAutoExclusionKey::zone(zone_id),
+            HashSet::from(["usb:keyboard".to_owned(), "wled:shelf".to_owned()]),
+        )])
+    );
 }
 
 #[test]

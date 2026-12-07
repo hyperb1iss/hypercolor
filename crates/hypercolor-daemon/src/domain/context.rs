@@ -1050,37 +1050,35 @@ impl SceneContext {
             .await
     }
 
-    /// Remove explicitly forgotten controller outputs from every saved scene and layout.
+    /// Remove explicitly forgotten controller outputs from the rig's zones and every layout.
     pub(crate) async fn forget_layout_targets(
         &self,
         targets: std::collections::HashSet<String>,
         reference: &str,
     ) -> Result<(), DomainError> {
-        let changed_scenes = self
+        let changed_zones = self
             .commit_retrying(|mutation| {
-                let scenes: Vec<_> = mutation.scenes().list().into_iter().cloned().collect();
-                let mut changed = Vec::new();
-                for mut scene in scenes {
-                    let previous = scene.zones.clone();
-                    for zone in &mut scene.zones {
-                        zone.layout
-                            .zones
-                            .retain(|output| !targets.contains(&output.device_id));
-                    }
-                    if previous != scene.zones {
-                        changed.push((scene.id, previous, scene.zones.clone()));
-                        mutation.update_scene(scene)?;
-                    }
+                let live = mutation.live_scene_id()?;
+                let previous = mutation.scenes().zone_records().to_vec();
+                let forgotten = previous
+                    .iter()
+                    .flat_map(|zone| &zone.layout.zones)
+                    .filter(|output| targets.contains(&output.device_id))
+                    .map(|output| output.id.clone())
+                    .collect::<Vec<_>>();
+                for output_id in &forgotten {
+                    mutation
+                        .unassign_output(live, output_id)
+                        .map_err(|error| DomainError::Internal(anyhow::anyhow!("{error:?}")))?;
                 }
-                Ok((!changed.is_empty()).then_some(changed))
+                let updated = mutation.scenes().zone_records().to_vec();
+                Ok((!forgotten.is_empty()).then_some((previous, updated)))
             })
             .await?;
-        if let Some((changed_scenes, _)) = changed_scenes {
-            for (scene_id, previous, updated) in changed_scenes {
-                self.layout
-                    .reconcile_zone_auto_exclusions(scene_id, &previous, &updated)
-                    .await;
-            }
+        if let Some(((previous, updated), _)) = changed_zones {
+            self.layout
+                .reconcile_zone_auto_exclusions(&previous, &updated)
+                .await;
         }
         self.layout.prune_targets(targets, reference).await?;
         let outcome = self

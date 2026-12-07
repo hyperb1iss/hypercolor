@@ -93,6 +93,7 @@ async fn edit_members_workflow(
         return Err(DomainError::conflict("the active scene changed"));
     }
     let previous = active_scene(&mutation)?;
+    let previous_zones = mutation.scenes().zone_records().to_vec();
     if let Some(assignment) = request.assignment {
         ensure_live_zone_mutable(&mutation, assignment.zone_id)?;
         let minted = if followed_primary_zone(&mutation) == Some(assignment.zone_id) {
@@ -299,7 +300,7 @@ async fn edit_members_workflow(
     ctx.layout
         .sync_runtime_connectivity(ctx.scene.layout_runtime())
         .await;
-    reconcile_member_exclusions(ctx, scene_id, &previous.zones).await;
+    reconcile_member_exclusions(ctx, &previous_zones).await;
     Ok(EditMembersResponse {
         document: live_scene_document(&committed, &views, commit.revision(), ctx.scene.run_epoch()),
         changes,
