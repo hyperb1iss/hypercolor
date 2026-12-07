@@ -410,6 +410,10 @@ fn shared_outputs(members: &[Output], held: &[Output]) -> usize {
 }
 
 /// Whether the outputs `held` have every LED of `output` between them.
+///
+/// An output that is no component has its whole segment, and nothing here
+/// says how long that is: its samples are stretched over it. So only another
+/// such output is sure to have all of it.
 fn hold_all_leds(held: &[&Output], output: &Output) -> bool {
     let Some(mut runs) = held
         .iter()
@@ -419,7 +423,9 @@ fn hold_all_leds(held: &[&Output], output: &Output) -> bool {
     else {
         return true;
     };
-    let wanted = output.led_run().unwrap_or(0..output.topology.led_count());
+    let Some(wanted) = output.led_run() else {
+        return false;
+    };
     runs.sort_unstable_by_key(|run| run.start);
     let held_to = runs.iter().fold(wanted.start, |held_to, run| {
         if run.start <= held_to {

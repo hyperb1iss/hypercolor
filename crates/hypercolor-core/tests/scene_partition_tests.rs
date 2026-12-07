@@ -74,6 +74,14 @@ fn component(id: &str, led_start: u32) -> Output {
     run(id, led_start, 16)
 }
 
+/// All of a shared channel, however long it is, from this many samples.
+fn whole(id: &str, samples: u32) -> Output {
+    Output {
+        attachment: None,
+        ..run(id, 0, samples)
+    }
+}
+
 /// `led_count` LEDs of a shared channel.
 fn run(id: &str, led_start: u32, led_count: u32) -> Output {
     Output {
@@ -554,15 +562,10 @@ fn zones_that_hold_only_some_leds_of_an_output_do_not_become_the_rigs() {
     for (shown, what) in [
         (run("strip", 0, 32), "a longer run"),
         (run("strip", 8, 16), "a run that starts further on"),
+        (whole("strip", 32), "the whole channel"),
         (
-            Output {
-                topology: LedTopology::Strip {
-                    count: 32,
-                    direction: StripDirection::LeftToRight,
-                },
-                ..minted("hub", "strip")
-            },
-            "the whole channel",
+            whole("strip", 16),
+            "the whole channel, which the few samples are stretched over",
         ),
     ] {
         let default = default_scene(vec![with_layers(
@@ -1316,10 +1319,8 @@ fn cut_channels(random: &mut Random, output_id: &dyn Fn(usize) -> String) -> Vec
         let cut = random.pick(&CUTS);
         if cut.is_empty() {
             outputs.push(Output {
-                id: output_id(channel * 3),
                 device_id,
-                topology: run("", 0, CHANNEL_LEDS).topology,
-                ..output("hub")
+                ..whole(&output_id(channel * 3), *random.pick(&[8, CHANNEL_LEDS]))
             });
             continue;
         }
@@ -1602,11 +1603,7 @@ fn assert_the_rig_shows_what_it_showed(case: &Case, rig: &AdoptedRig) {
         .expect("no scene is lost");
     for output in led_zones(before).iter().flat_map(|zone| &zone.layout.zones) {
         let light = &output.device_id;
-        for led in output
-            .led_run()
-            .unwrap_or(0..output.topology.led_count())
-            .step_by(8)
-        {
+        for led in output.led_run().unwrap_or(0..CHANNEL_LEDS).step_by(8) {
             assert_eq!(
                 shown_on(after, light, led),
                 shown_on(before, light, led),
