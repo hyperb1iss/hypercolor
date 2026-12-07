@@ -15,9 +15,9 @@ use crate::api::{ApiError, ZoneResource};
 pub enum DeleteBlock {
     /// The primary zone is permanent.
     Primary,
-    /// A scene keeps at least one LED zone.
+    /// The rig keeps at least one LED zone.
     LastZone,
-    /// The zone is not an LED zone of this scene.
+    /// The zone is not an LED zone of the rig.
     Missing,
 }
 
@@ -27,8 +27,8 @@ impl DeleteBlock {
     pub const fn reason(self) -> &'static str {
         match self {
             Self::Primary => "The main zone can't be deleted",
-            Self::LastZone => "A scene keeps at least one zone",
-            Self::Missing => "This zone is no longer in the scene",
+            Self::LastZone => "The last zone can't be deleted",
+            Self::Missing => "This zone is no longer there",
         }
     }
 }
@@ -72,22 +72,34 @@ pub fn zone_device_count(zone: &ZoneResource) -> usize {
 pub struct DeletePrompt {
     /// The question: "Delete 'Keyboard'?"
     pub title: String,
-    /// The consequence: "1 device becomes unassigned."
+    /// The consequence: "1 device becomes unassigned. 2 saved scenes lose
+    /// what they show here."
     pub detail: String,
 }
 
 /// The confirmation for deleting a zone, or `None` when the zone is empty
-/// and deletes straight away (with undo).
+/// and deletes straight away (with undo). `scene_count` is how many saved
+/// scenes cover the zone: their layers for it go too, and an undo brings
+/// back only what the zone shows now.
 #[must_use]
-pub fn delete_prompt(zone_name: &str, device_count: usize) -> Option<DeletePrompt> {
-    let detail = match device_count {
+pub fn delete_prompt(
+    zone_name: &str,
+    device_count: usize,
+    scene_count: usize,
+) -> Option<DeletePrompt> {
+    let devices = match device_count {
         0 => return None,
         1 => "1 device becomes unassigned.".to_owned(),
         count => format!("{count} devices become unassigned."),
     };
+    let scenes = match scene_count {
+        0 => String::new(),
+        1 => " 1 saved scene loses what it shows here.".to_owned(),
+        count => format!(" {count} saved scenes lose what they show here."),
+    };
     Some(DeletePrompt {
         title: format!("Delete \u{2018}{zone_name}\u{2019}?"),
-        detail,
+        detail: format!("{devices}{scenes}"),
     })
 }
 

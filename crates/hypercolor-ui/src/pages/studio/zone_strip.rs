@@ -32,6 +32,7 @@ use crate::pointer_gesture::{
     GestureEnd, PointerEnd, PointerGesture, Press, capture_pointer, holds_capture, listener_element,
 };
 use crate::toasts;
+use crate::zones::ScenesContext;
 use crate::zones::brightness::brightness_percent;
 
 use super::StudioContext;
@@ -120,6 +121,7 @@ pub fn ZoneStrip() -> impl IntoView {
     let studio = expect_context::<StudioContext>();
     let drag = expect_context::<DragController>();
     let caps = expect_context::<CapabilitiesContext>();
+    let scenes = expect_context::<ScenesContext>().scenes;
     let can_create = Memo::new(move |_| caps.zone_crud_ready());
 
     let surfaces = Memo::new(move |_| {
@@ -224,7 +226,13 @@ pub fn ZoneStrip() -> impl IntoView {
                     .map(|surface| surface.name.clone())
             })
             .unwrap_or_else(|| zone.name.clone());
-        match delete_prompt(&name, zone_device_count(zone)) {
+        let covering = scenes.with_untracked(|scenes| {
+            scenes
+                .iter()
+                .filter(|scene| scene.covers.contains(&zone.id))
+                .count()
+        });
+        match delete_prompt(&name, zone_device_count(zone), covering) {
             None => {
                 run_delete(zone_id);
             }

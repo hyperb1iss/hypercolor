@@ -78,12 +78,25 @@ fn the_primary_and_the_last_zone_cannot_be_deleted() {
 fn deleting_asks_only_when_devices_would_become_unassigned() {
     let keyboard = zone("Keyboard", ZoneRole::Custom, &["k", "k", "m"]);
     assert_eq!(zone_device_count(&keyboard), 2);
-    assert_eq!(delete_prompt("Keyboard", 0), None);
-    let one = delete_prompt("Keyboard", 1).expect("a zone with devices asks first");
+    assert_eq!(delete_prompt("Keyboard", 0, 2), None);
+    let one = delete_prompt("Keyboard", 1, 0).expect("a zone with devices asks first");
     assert_eq!(one.title, "Delete \u{2018}Keyboard\u{2019}?");
     assert_eq!(one.detail, "1 device becomes unassigned.");
-    let two = delete_prompt("Keyboard", 2).expect("a zone with devices asks first");
+    let two = delete_prompt("Keyboard", 2, 0).expect("a zone with devices asks first");
     assert_eq!(two.detail, "2 devices become unassigned.");
+}
+
+#[test]
+fn deleting_says_how_many_saved_scenes_lose_the_zone() {
+    let detail = |scenes| delete_prompt("Keyboard", 1, scenes).map(|prompt| prompt.detail);
+    assert_eq!(
+        detail(1).as_deref(),
+        Some("1 device becomes unassigned. 1 saved scene loses what it shows here.")
+    );
+    assert_eq!(
+        detail(3).as_deref(),
+        Some("1 device becomes unassigned. 3 saved scenes lose what they show here.")
+    );
 }
 
 #[test]
