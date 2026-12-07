@@ -409,7 +409,7 @@ pub(super) async fn handle_list_scenes_with_state(
         .filter(|scene| scene.kind != SceneKind::Ephemeral)
         .filter(|scene| !enabled_only || scene.enabled)
         .map(|scene| SceneListItem {
-            summary: scene_summary(scene),
+            summary: scene_summary(scene, &scene_manager),
             active: Some(scene.id) == active_scene_id,
         })
         .collect::<Vec<_>>();

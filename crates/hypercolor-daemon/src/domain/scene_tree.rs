@@ -21,7 +21,8 @@ use std::collections::HashMap;
 
 use hypercolor_types::api::scene::{
     AssignMembersRequest, MemberPlacement, SceneDocument, SceneFence, ZoneEffectSummary,
-    ZoneLayoutResource, ZoneMember, ZoneMemberId, ZoneResource, ZoneSummary, ZoneViewOf,
+    ZoneLayoutResource, ZoneMember, ZoneMemberId, ZoneResource, ZoneSceneRef, ZoneSummary,
+    ZoneViewOf,
 };
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::layer::{LayerScope, LayerSource, SceneLayer, SceneLayerId};
@@ -30,6 +31,7 @@ use hypercolor_types::scene::{
 };
 use hypercolor_types::spatial::{Output, SpatialLayout};
 
+use hypercolor_core::scene::SceneManager;
 use hypercolor_core::scene::screens::ScreenView;
 use hypercolor_core::scene::{LayerMutationError, OutputPlacement, first_lighting_effect};
 
@@ -89,17 +91,7 @@ pub async fn read_document(ctx: &SceneTreeContext) -> Result<SceneDocument, Doma
     let run_epoch = ctx.scene.run_epoch();
     ctx.scene
         .read_with_revision(|manager, revision| {
-            manager
-                .active_scene()
-                .map(|scene| {
-                    live_scene_document(
-                        scene,
-                        &manager.screen_views(&scene.id),
-                        revision,
-                        run_epoch,
-                    )
-                })
-                .ok_or_else(|| DomainError::not_found(ResourceKind::Scene, "active"))
+            LiveTree::of(manager).map(|tree| tree.document(revision, run_epoch))
         })
         .await
 }
@@ -124,11 +116,11 @@ pub async fn read_zone(
                 .zones
                 .iter()
                 .find(|zone| zone.id == zone_id)
-                .map(zone_resource)
+                .map(|zone| zone_resource(zone, zone_scene(manager, zone)))
                 .or_else(|| {
                     let device_id = manager.screen_of_view(&scene.id, zone_id)?;
                     let view = manager.screen_view(&scene.id, device_id)?;
-                    Some(screen_zone_resource(&view.zone, view.owner.as_ref()))
+                    Some(view_resource(manager, &view))
                 })
                 .map(|zone| (zone, revision))
                 .ok_or_else(|| DomainError::not_found(ResourceKind::Zone, zone_id))
@@ -163,7 +155,7 @@ pub async fn list_zones(ctx: &SceneTreeContext) -> Result<(Vec<ZoneSummary>, u64
                 .chain(views.iter().map(|view| &view.zone))
                 .map(|zone| {
                     (
-                        zone_summary(zone),
+                        zone_summary(zone, zone_scene(manager, zone)),
                         zone.effect_layer().and_then(SceneLayer::effect_id),
                     )
                 })
@@ -190,7 +182,7 @@ pub async fn list_zones(ctx: &SceneTreeContext) -> Result<(Vec<ZoneSummary>, u64
 }
 
 /// One zone's summary row, before its effect is named.
-fn zone_summary(zone: &Zone) -> ZoneSummary {
+fn zone_summary(zone: &Zone, scene: Option<ZoneSceneRef>) -> ZoneSummary {
     ZoneSummary {
         id: zone.id,
         name: zone.name.clone(),
@@ -200,52 +192,72 @@ fn zone_summary(zone: &Zone) -> ZoneSummary {
         brightness: zone.brightness,
         member_count: zone.layout.zones.len(),
         effect: None,
+        scene,
     }
 }
 
-/// Project the live scene onto the wire document: the scene's own zones,
-/// then one `Display` view per connected screen the scene stores no
-/// display zone for, so a screen stays listed whether or not it has
-/// layers.
-#[must_use]
-pub fn live_scene_document(
-    scene: &Scene,
-    views: &[ScreenView],
-    revision: u64,
-    run_epoch: &str,
-) -> SceneDocument {
-    let mut document = scene_document(scene, revision, run_epoch);
-    document.zones.extend(
-        views
-            .iter()
-            .map(|view| screen_zone_resource(&view.zone, view.owner.as_ref())),
-    );
-    document
-}
-
-/// The active scene of a candidate with its screens' views: what a tree
-/// mutation answers with.
-struct LiveTree {
+/// The live scene as a manager holds it, ready for the revision its commit
+/// gets: what a read of the tree and every tree mutation answer with.
+#[derive(Debug)]
+pub struct LiveTree {
     scene: Scene,
-    views: Vec<ScreenView>,
+    zones: Vec<ZoneResource>,
 }
 
 impl LiveTree {
-    fn of(mutation: &SceneMutation) -> Result<Self, DomainError> {
-        let scene = active_scene(mutation)?;
-        let views = mutation.scenes().screen_views(&scene.id);
-        Ok(Self { scene, views })
+    /// Read the live scene: its own zones, each naming the scene that owns
+    /// it, then one `Display` view per connected screen it stores no display
+    /// zone for, so a screen stays listed whether or not it has layers.
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::NotFound`] when no scene is active.
+    pub fn of(manager: &SceneManager) -> Result<Self, DomainError> {
+        let scene = manager
+            .active_scene()
+            .ok_or_else(|| DomainError::not_found(ResourceKind::Scene, "active"))?;
+        let mut zones = scene
+            .zones
+            .iter()
+            .map(|zone| zone_resource(zone, zone_scene(manager, zone)))
+            .collect::<Vec<_>>();
+        zones.extend(
+            manager
+                .screen_views(&scene.id)
+                .iter()
+                .map(|view| view_resource(manager, view)),
+        );
+        Ok(Self {
+            scene: scene.clone(),
+            zones,
+        })
     }
 
-    fn document(&self, revision: u64, run_epoch: &str) -> SceneDocument {
-        live_scene_document(&self.scene, &self.views, revision, run_epoch)
+    /// The wire document, at the revision of the commit that installed it.
+    #[must_use]
+    pub fn document(self, revision: u64, run_epoch: &str) -> SceneDocument {
+        document_of(&self.scene, self.zones, revision, run_epoch)
     }
 }
 
-/// Project a scene plus the commit generation it stands at, and the run
-/// that generation belongs to, onto the wire document.
+/// Project a stored scene plus the commit generation it stands at, and the
+/// run that generation belongs to, onto the wire document.
 #[must_use]
 pub fn scene_document(scene: &Scene, revision: u64, run_epoch: &str) -> SceneDocument {
+    let zones = scene
+        .zones
+        .iter()
+        .map(|zone| zone_resource(zone, Some(scene_ref(scene))))
+        .collect();
+    document_of(scene, zones, revision, run_epoch)
+}
+
+fn document_of(
+    scene: &Scene,
+    zones: Vec<ZoneResource>,
+    revision: u64,
+    run_epoch: &str,
+) -> SceneDocument {
     SceneDocument {
         id: scene.id,
         name: scene.name.clone(),
@@ -262,16 +274,35 @@ pub fn scene_document(scene: &Scene, revision: u64, run_epoch: &str) -> SceneDoc
         mutation_mode: scene.mutation_mode,
         revision,
         run_epoch: run_epoch.to_owned(),
-        zones: scene.zones.iter().map(zone_resource).collect(),
+        zones,
     }
 }
 
-/// Project one zone onto the wire resource.
+/// A scene as the zones that show it name it.
+fn scene_ref(scene: &Scene) -> ZoneSceneRef {
+    ZoneSceneRef {
+        id: scene.id,
+        name: scene.name.clone(),
+        mutation_mode: scene.mutation_mode,
+    }
+}
+
+/// The scene a zone of the live scene shows: the one that owns the zone, or
+/// for a screen the one that says what it shows.
+pub(crate) fn zone_scene(manager: &SceneManager, zone: &Zone) -> Option<ZoneSceneRef> {
+    let owner = match &zone.display_target {
+        Some(target) => manager.screen_owner(target.device_id),
+        None => manager.zone_owner(zone.id),
+    };
+    owner.and_then(|id| manager.get(&id)).map(scene_ref)
+}
+
+/// Project one zone, and the scene it shows, onto the wire resource.
 ///
 /// The layer stack is the authored stack read by the renderer, so a
 /// client patches the id the daemon actually addresses.
 #[must_use]
-pub fn zone_resource(zone: &Zone) -> ZoneResource {
+pub fn zone_resource(zone: &Zone, scene: Option<ZoneSceneRef>) -> ZoneResource {
     ZoneResource {
         id: zone.id,
         name: zone.name.clone(),
@@ -285,6 +316,7 @@ pub fn zone_resource(zone: &Zone) -> ZoneResource {
         layout: zone_layout_resource(zone),
         layers: zone.layers.clone(),
         view_of: None,
+        scene,
     }
 }
 
@@ -292,14 +324,23 @@ pub fn zone_resource(zone: &Zone) -> ZoneResource {
 /// resource. `owner` is the zone that places the screen and the screen's
 /// output in it, which a view names in `view_of`.
 #[must_use]
-pub fn screen_zone_resource(zone: &Zone, owner: Option<&(ZoneId, String)>) -> ZoneResource {
+pub fn screen_zone_resource(
+    zone: &Zone,
+    owner: Option<&(ZoneId, String)>,
+    scene: Option<ZoneSceneRef>,
+) -> ZoneResource {
     ZoneResource {
         view_of: owner.map(|(zone, member)| ZoneViewOf {
             zone: *zone,
             member: ZoneMemberId(member.clone()),
         }),
-        ..zone_resource(zone)
+        ..zone_resource(zone, scene)
     }
+}
+
+fn view_resource(manager: &SceneManager, view: &ScreenView) -> ZoneResource {
+    let scene = zone_scene(manager, &view.zone);
+    screen_zone_resource(&view.zone, view.owner.as_ref(), scene)
 }
 
 fn zone_member(output: &Output) -> ZoneMember {
@@ -548,7 +589,7 @@ pub async fn patch_scene(
     // The commit installs exactly this candidate, so the reply is the
     // state this write produced at the revision it produced, whatever
     // commits after it.
-    let committed = LiveTree::of(&mutation)?;
+    let committed = LiveTree::of(mutation.scenes())?;
     let commit = ctx.scene.commit(mutation).await?;
     ctx.scene.save_runtime_session().await;
     Ok(TreeWritten {
@@ -638,7 +679,7 @@ pub async fn clear_scene(
         );
     }
 
-    let committed = LiveTree::of(&mutation)?;
+    let committed = LiveTree::of(mutation.scenes())?;
     let commit = ctx.scene.commit(mutation).await?;
     if command.zone.is_none() {
         ctx.output.quiesce_after_effect_stop().await;
@@ -973,7 +1014,7 @@ async fn commit_membership(
     placed: Vec<(usize, Output)>,
 ) -> Result<ZoneWritten, DomainError> {
     let follows_active_layout = followed_primary_zone(&mutation) == Some(zone.id);
-    let (zone, owner) = mutation.settled_zone(zone);
+    let zone = mutation.settled_resource(zone);
     let commit = if follows_active_layout {
         ctx.layout
             .commit_member_edit_under_guard(&layout_guard, mutation, &left, &placed)
@@ -989,7 +1030,7 @@ async fn commit_membership(
         .await;
     reconcile_member_exclusions(ctx, previous).await;
     Ok(ZoneWritten {
-        zone: screen_zone_resource(&zone, owner.as_ref()),
+        zone,
         revision: commit.revision(),
         commit,
     })
@@ -1090,7 +1131,7 @@ async fn set_zone_layout_workflow(
     if let Some((zone, revision)) = mirrored
         .scene_commit
         .as_ref()
-        .and_then(|receipt| synced_zone(receipt, scene_id, zone_id))
+        .and_then(|receipt| synced_zone(receipt, scene_id, &written.zone))
     {
         written.zone = zone;
         written.revision = revision;
@@ -1113,7 +1154,7 @@ async fn set_zone_layout_workflow(
 fn synced_zone(
     receipt: &LayoutSceneReceipt,
     scene_id: SceneId,
-    zone_id: ZoneId,
+    saved: &ZoneResource,
 ) -> Option<(ZoneResource, u64)> {
     if receipt.scene_id != Some(scene_id) {
         return None;
@@ -1121,8 +1162,8 @@ fn synced_zone(
     receipt
         .followed_zones
         .iter()
-        .find(|zone| zone.id == zone_id)
-        .map(|zone| (zone_resource(zone), receipt.revision))
+        .find(|zone| zone.id == saved.id)
+        .map(|zone| (zone_resource(zone, saved.scene.clone()), receipt.revision))
 }
 
 /// Put back a zone's pre-save layout after the active layout refused the
@@ -1175,11 +1216,11 @@ async fn finish_zone_mutation(
     _scene_id: SceneId,
     zone: Zone,
 ) -> Result<ZoneWritten, DomainError> {
-    let (zone, owner) = mutation.settled_zone(zone);
+    let zone = mutation.settled_resource(zone);
     let commit = ctx.scene.commit(mutation).await?;
     ctx.scene.save_runtime_session().await;
     Ok(ZoneWritten {
-        zone: screen_zone_resource(&zone, owner.as_ref()),
+        zone,
         revision: commit.revision(),
         commit,
     })
@@ -1190,11 +1231,11 @@ async fn finish_layer_mutation(
     mut mutation: SceneMutation,
     zone: Zone,
 ) -> Result<ZoneWritten, DomainError> {
-    let (zone, owner) = mutation.settled_zone(zone);
+    let zone = mutation.settled_resource(zone);
     let commit = ctx.scene.commit(mutation).await?;
     ctx.scene.save_runtime_session().await;
     Ok(ZoneWritten {
-        zone: screen_zone_resource(&zone, owner.as_ref()),
+        zone,
         revision: commit.revision(),
         commit,
     })
@@ -1206,11 +1247,11 @@ async fn finish_view_mutation(
     mutation: SceneMutation,
     view: screen::ViewTarget,
 ) -> Result<ZoneWritten, DomainError> {
-    let written = view.view(&mutation)?;
+    let zone = view_resource(mutation.scenes(), &view.view(&mutation)?);
     let commit = ctx.scene.commit(mutation).await?;
     ctx.scene.save_runtime_session().await;
     Ok(ZoneWritten {
-        zone: screen_zone_resource(&written.zone, written.owner.as_ref()),
+        zone,
         revision: commit.revision(),
         commit,
     })

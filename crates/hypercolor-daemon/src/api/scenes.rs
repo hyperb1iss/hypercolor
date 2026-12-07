@@ -36,7 +36,7 @@ pub async fn list_scenes(State(state): State<Arc<AppState>>) -> Response {
     let items: Vec<SceneSummary> = scenes
         .iter()
         .filter(|scene| scene.kind != SceneKind::Ephemeral)
-        .map(|scene| scene_summary(scene))
+        .map(|scene| scene_summary(scene, &manager))
         .collect();
 
     let total = items.len();
@@ -96,7 +96,10 @@ pub async fn create_scene(
         Err(error) => return error.into_response(),
     };
 
-    envelope::created(scene_summary(&created.scene))
+    envelope::created(scene_summary(
+        &created.scene,
+        &state.scene_manager.snapshot().await,
+    ))
 }
 
 /// `POST /api/v1/scenes/snapshot` — Save the current runtime scene.
@@ -118,7 +121,10 @@ pub async fn snapshot_scene(
         Err(error) => return error.into_response(),
     };
 
-    envelope::created(scene_summary(&created.scene))
+    envelope::created(scene_summary(
+        &created.scene,
+        &state.scene_manager.snapshot().await,
+    ))
 }
 
 /// `PUT /api/v1/scenes/{id}` — Replace a complete stored scene document.

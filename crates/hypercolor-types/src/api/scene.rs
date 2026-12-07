@@ -213,7 +213,11 @@ const fn default_scene_enabled() -> bool {
     true
 }
 
-/// One authored zone inside the live document (Spec 78 §1.3).
+/// One zone inside a scene document.
+///
+/// The zone itself is the rig's: its id, name, description, role, color,
+/// members, and layout are the same under every scene. Its layers,
+/// brightness, and power are what `scene` shows in it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 pub struct ZoneResource {
@@ -251,6 +255,29 @@ pub struct ZoneResource {
     /// screen no zone places.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_of: Option<ZoneViewOf>,
+    /// The scene the zone shows. In the live document that is the scene
+    /// that owns the zone, and zones of one document may have different
+    /// owners; in a stored scene's document it is that scene. Absent from
+    /// daemons that predate it, and on a face no scene assigned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<ZoneSceneRef>,
+}
+
+/// The scene a zone shows, with what a client needs to know whether the
+/// zone is locked.
+///
+/// Under `snapshot`, edits of the zone's layers and controls are refused,
+/// and its power and brightness still turn without rewriting the scene. An
+/// effect or color always lands: the scene lets go of the zone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+pub struct ZoneSceneRef {
+    #[cfg_attr(feature = "schema", schema(value_type = String))]
+    pub id: SceneId,
+    pub name: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schema(value_type = String))]
+    pub mutation_mode: SceneMutationMode,
 }
 
 /// Response for `GET /api/v1/scene/zones`.
@@ -281,6 +308,9 @@ pub struct ZoneSummary {
     /// effect catalog no longer knows that effect.
     #[serde(default)]
     pub effect: Option<ZoneEffectSummary>,
+    /// The scene that owns the zone. Absent from daemons that predate it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<ZoneSceneRef>,
 }
 
 /// A zone's effect, as its summary names it.

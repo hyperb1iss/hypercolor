@@ -5,8 +5,16 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use http::{Method, Request, StatusCode};
+use hypercolor_core::bus::TimestampedEvent;
+use hypercolor_core::effect::EffectEntry;
 use hypercolor_daemon::api;
 use hypercolor_daemon::app_state::AppState;
+use hypercolor_types::control::ControlValue;
+use hypercolor_types::effect::{
+    ControlDefinition, ControlKind, ControlType, EffectCategory, EffectId, EffectMetadata,
+    EffectSource, EffectState,
+};
+use hypercolor_types::event::{HypercolorEvent, ZoneChangeKind};
 use hypercolor_types::spatial::{LedTopology, NormalizedPosition, Output, StripDirection};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -176,6 +184,131 @@ impl Home {
     }
 }
 
+impl Home {
+    /// Install an effect with one control, `speed`.
+    async fn effect(&self, name: &str) -> EffectId {
+        let metadata = EffectMetadata {
+            id: EffectId::new(uuid::Uuid::now_v7()),
+            name: name.to_owned(),
+            author: "test".to_owned(),
+            version: "0.1.0".to_owned(),
+            description: name.to_owned(),
+            category: EffectCategory::Ambient,
+            tags: Vec::new(),
+            controls: vec![ControlDefinition {
+                id: "speed".to_owned(),
+                name: "Speed".to_owned(),
+                kind: ControlKind::Number,
+                control_type: ControlType::Slider,
+                default_value: ControlValue::Float(0.25),
+                min: Some(0.0),
+                max: Some(1.0),
+                step: None,
+                labels: Vec::new(),
+                group: None,
+                tooltip: None,
+                aspect_lock: None,
+                preview_source: None,
+                binding: None,
+            }],
+            presets: Vec::new(),
+            audio_reactive: false,
+            screen_reactive: false,
+            input_reactive: false,
+            source: EffectSource::Native {
+                path: format!("builtin/{name}").into(),
+            },
+            license: None,
+        };
+        let id = metadata.id;
+        let _ = self
+            .state
+            .domains
+            .effects
+            .register(EffectEntry {
+                source_path: format!("/tmp/{name}").into(),
+                metadata,
+                modified: std::time::SystemTime::now(),
+                state: EffectState::Loading,
+            })
+            .await;
+        id
+    }
+
+    /// Put an effect in a zone, by the effect's name.
+    async fn apply(&self, effect: &str, zone: &str) -> Value {
+        self.post(
+            &format!("/api/v1/effects/{effect}/apply"),
+            json!({ "zone": zone }),
+        )
+        .await
+    }
+
+    /// What every zone of the rig shows, by zone name: the scene that owns
+    /// it, and its effect.
+    async fn shown(&self) -> Vec<(String, String, Option<String>)> {
+        let zones = self.get("/api/v1/scene/zones").await;
+        zones["items"]
+            .as_array()
+            .expect("zone items")
+            .iter()
+            .map(|zone| {
+                (
+                    text(&zone["name"]),
+                    text(&zone["scene"]["name"]),
+                    zone["effect"]["name"].as_str().map(ToOwned::to_owned),
+                )
+            })
+            .collect()
+    }
+
+    /// A stored scene's document without the revision, which every commit
+    /// moves.
+    async fn saved(&self, scene: &str) -> Value {
+        let mut document = self.get(&format!("/api/v1/scenes/{scene}")).await;
+        document
+            .as_object_mut()
+            .expect("a scene document")
+            .remove("revision");
+        document
+    }
+
+    /// The scene store as it is on disk.
+    fn scene_store(&self) -> Vec<u8> {
+        std::fs::read(self.tempdir.path().join("scenes.json")).expect("the scene store is written")
+    }
+}
+
+/// A scene event reduced to what a client of the live scene acts on.
+#[derive(Debug, PartialEq, Eq)]
+enum Seen {
+    Zone(String, ZoneChangeKind),
+    Active(String),
+}
+
+/// The zone changes and scene switches published since `events` subscribed.
+fn seen(events: &mut tokio::sync::broadcast::Receiver<TimestampedEvent>) -> Vec<Seen> {
+    std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|timestamped| match timestamped.event {
+            HypercolorEvent::ZoneChanged { zone_id, kind, .. } => {
+                Some(Seen::Zone(zone_id.to_string(), kind))
+            }
+            HypercolorEvent::ActiveSceneChanged { current_name, .. } => {
+                Some(Seen::Active(current_name))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn row(zone: &str, scene: &str, effect: Option<&str>) -> (String, String, Option<String>) {
+    (
+        zone.to_owned(),
+        scene.to_owned(),
+        effect.map(ToOwned::to_owned),
+    )
+}
+
 fn text(value: &Value) -> String {
     value.as_str().expect("a string").to_owned()
 }
@@ -246,4 +379,66 @@ async fn deleting_the_last_custom_zone_leaves_every_other_output_where_it_was() 
         exclusions.contains("mock:couch") && !exclusions.contains("mock:desk"),
         "discovery puts back neither strip: {exclusions}"
     );
+}
+
+/// A remote control keeps the id of the zone it drives, and nothing about
+/// that zone's identity is a scene's business.
+#[tokio::test]
+async fn a_zone_id_read_before_a_switch_addresses_the_same_zone_after_it() {
+    let (home, theater) = Home::with_theater().await;
+    let aurora = home.effect("Aurora").await;
+    home.apply("Aurora", &theater).await;
+    let before = home.zone(&theater).await;
+    assert_eq!(before["scene"]["name"], "Default");
+    let work = home.post("/api/v1/scenes", json!({ "name": "Work" })).await;
+    let mut events = home.state.event_bus.subscribe_all();
+
+    let scene = format!("/api/v1/scenes/{}/activate", text(&work["id"]));
+    home.post(&scene, json!({})).await;
+
+    let after = home.zone(&theater).await;
+    for field in ["id", "name", "role", "color", "members", "layout"] {
+        assert_eq!(after[field], before[field], "{field}");
+    }
+    assert_eq!(after["layers"], json!([]), "the new scene shows nothing");
+    assert_eq!(
+        after["scene"],
+        json!({ "id": work["id"], "name": "Work", "mutation_mode": "live" })
+    );
+    let primary = home.primary().await;
+    assert_eq!(
+        seen(&mut events),
+        [
+            Seen::Active("Work".to_owned()),
+            Seen::Zone(primary, ZoneChangeKind::Updated),
+            Seen::Zone(theater.clone(), ZoneChangeKind::Updated),
+        ]
+    );
+
+    let patched = home
+        .ok(
+            Method::PATCH,
+            &format!("/api/v1/scene/zones/{theater}"),
+            json!({ "brightness": 0.5 }),
+        )
+        .await;
+    assert_eq!(patched["id"], json!(theater));
+    home.apply("Aurora", &theater).await;
+    home.post("/api/v1/scene/deactivate", Value::Null).await;
+
+    let back = home.zone(&theater).await;
+    assert_eq!(back, before, "the edits went into the scene that was on");
+    let work = home.saved(&text(&work["id"])).await;
+    let look = work["zones"]
+        .as_array()
+        .expect("zones")
+        .iter()
+        .find(|zone| zone["id"] == json!(theater))
+        .expect("the scene covers the theater");
+    assert_eq!(look["brightness"], json!(0.5));
+    assert_eq!(
+        look["layers"][0]["source"]["effect_id"],
+        json!(aurora.to_string())
+    );
+    assert_eq!(look["scene"]["name"], "Work");
 }

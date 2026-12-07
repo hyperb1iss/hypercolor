@@ -666,7 +666,7 @@ fn serialize_apply_response(
     applied: crate::domain::effect::EffectApplied,
 ) -> Result<Value, ToolError> {
     serialize_result(ApplyEffectResponse {
-        zone: crate::domain::scene_tree::zone_resource(&applied.zone),
+        zone: crate::domain::scene_tree::zone_resource(&applied.zone, applied.scene),
         transition: TransitionType::Cut,
         output: applied.output,
     })

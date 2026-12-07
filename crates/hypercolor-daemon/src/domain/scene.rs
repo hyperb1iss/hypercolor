@@ -32,7 +32,9 @@ use hypercolor_core::scene::{
     ZoneMetaPatch, ZoneMutationError, check_introduced_scope,
 };
 use hypercolor_core::spatial::SpatialEngine;
-use hypercolor_types::api::scene::{LayerMove, SceneFence, SideEffectOutcome};
+use hypercolor_types::api::scene::{
+    LayerMove, SceneFence, SideEffectOutcome, ZoneResource, ZoneSceneRef,
+};
 use hypercolor_types::api::scenes::{
     MediaLayerDetail, MediaProducerCaps, MediaProducerCounts, MediaProducerLayers,
     ReplaceSceneLayerRequest, ReplaceSceneRequest, ReplaceZoneRequest,
@@ -2244,6 +2246,18 @@ impl SceneMutation {
         moves: &[hypercolor_core::scene::OutputMove],
     ) -> Vec<LayerMove> {
         self.candidate.plan_output_moves(scene_id, moves)
+    }
+
+    /// The scene a zone of the live scene shows, as its resource names it.
+    #[must_use]
+    pub fn zone_scene(&self, zone: &Zone) -> Option<ZoneSceneRef> {
+        super::scene_tree::zone_scene(&self.candidate, zone)
+    }
+
+    /// [`Self::settled_zone`] as the wire resource.
+    pub fn settled_resource(&mut self, zone: Zone) -> ZoneResource {
+        let (zone, owner) = self.settled_zone(zone);
+        super::scene_tree::screen_zone_resource(&zone, owner.as_ref(), self.zone_scene(&zone))
     }
 
     /// Settle the scene and answer with a zone as the commit will leave

@@ -176,7 +176,7 @@ pub async fn create_zone(
                 state.scene_manager.run_epoch(),
                 (
                     StatusCode::CREATED,
-                    envelope::ok(scene_tree::zone_resource(&written.zone)),
+                    envelope::ok(scene_tree::zone_resource(&written.zone, written.scene)),
                 )
                     .into_response(),
                 revision,
@@ -237,7 +237,7 @@ pub async fn patch_zone(
     {
         Ok(updated) => with_revision(
             state.scene_manager.run_epoch(),
-            envelope::ok(scene_tree::zone_resource(&updated.zone)),
+            envelope::ok(scene_tree::zone_resource(&updated.zone, updated.scene)),
             updated.revision,
         ),
         Err(error) => error.into_response(),
@@ -270,12 +270,11 @@ pub async fn delete_zone(
             let revision = removed.commit.revision();
             with_revision(
                 state.scene_manager.run_epoch(),
-                envelope::ok(scene_tree::live_scene_document(
-                    &removed.scene,
-                    &removed.views,
-                    revision,
-                    state.scene_manager.run_epoch(),
-                )),
+                envelope::ok(
+                    removed
+                        .tree
+                        .document(revision, state.scene_manager.run_epoch()),
+                ),
                 revision,
             )
         }

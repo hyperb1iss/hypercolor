@@ -28,6 +28,7 @@ use hypercolor_core::effect::{EffectEntry, EffectRegistry, RescanReport};
 use strum::VariantNames;
 use tempfile::NamedTempFile;
 
+use hypercolor_types::api::scene::ZoneSceneRef;
 use hypercolor_types::api::scene::{SceneFence, SideEffectOutcome};
 use hypercolor_types::config::EffectErrorFallbackPolicy;
 use hypercolor_types::control::ControlValue;
@@ -936,6 +937,8 @@ pub struct EffectApplied {
     pub scene_id: SceneId,
     /// The zone as it stands after the apply.
     pub zone: Zone,
+    /// The scene the zone shows, which the effect landed in.
+    pub scene: Option<ZoneSceneRef>,
     /// Whether the zone was created or updated.
     pub zone_change: ZoneChangeKind,
     /// What the target zone ran before, when it ran anything.
@@ -1054,6 +1057,7 @@ pub async fn apply_effect(
     };
 
     let effect = effect_ref(&metadata);
+    let scene = mutation.zone_scene(&zone);
 
     let commit = ctx.scene.commit(mutation).await?;
 
@@ -1071,6 +1075,7 @@ pub async fn apply_effect(
         effect,
         scene_id,
         zone,
+        scene,
         zone_change,
         previous_effect,
         transition,
