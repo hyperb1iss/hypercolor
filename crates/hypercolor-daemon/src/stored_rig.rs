@@ -15,7 +15,7 @@
 //!
 //! [`partition`]: hypercolor_core::scene::partition
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
@@ -23,7 +23,7 @@ use hypercolor_core::scene::partition::{
     AdoptionReport, adopt_old_scene, adopt_partition, adopt_session,
 };
 use hypercolor_core::scene::{SceneManager, StackEntry};
-use hypercolor_types::scene::{Scene, SceneId, Zone, ZoneId, ZoneLook};
+use hypercolor_types::scene::{Scene, SceneId, Zone, ZoneId, ZoneLook, ZoneRecord, ZoneRole};
 use hypercolor_types::spatial::SpatialLayout;
 use tracing::{info, warn};
 
@@ -38,6 +38,10 @@ use crate::scene_store::{self, SceneStore, SceneStoreSnapshot, StoredRig};
 
 /// The suffix of the copy kept of a file from before the rig had zones.
 pub const BACKUP_SUFFIX: &str = "pre-durable-zones";
+
+/// The suffix of the copy kept of a session with looks for zones the scene
+/// store does not have.
+pub const ORPHANED_LOOKS_SUFFIX: &str = "orphaned-looks";
 
 /// Where a rig is stored, and what its old documents refer to.
 #[derive(Debug, Clone, Copy)]
@@ -133,6 +137,10 @@ pub fn open(source: &RigSource<'_>, access: Access) -> anyhow::Result<OpenRig> {
         profiles.unwrap_or_default(),
     );
     let (scene_ids, session_ids) = joined.remap_effect_ids(source.effect_ids);
+    let orphaned = joined
+        .session
+        .as_mut()
+        .map_or(0, |session| settle_looks(&joined.rig.zones, session));
     let manager = install(blank, &joined.rig)?;
     let mut store = SceneStore::holding(source.scenes, StoredRig::of(&manager))?;
     let shown_zone = manager
@@ -148,11 +156,19 @@ pub fn open(source: &RigSource<'_>, access: Access) -> anyhow::Result<OpenRig> {
         );
         log_adoption(&joined.report);
         if store_is_old && store_exists {
-            back_up(source.scenes, &std::fs::read(source.scenes)?)?;
+            back_up(source.scenes, BACKUP_SUFFIX, &std::fs::read(source.scenes)?)?;
         }
-        if let Some(bytes) = session.bytes.filter(|_| !session.current) {
-            back_up(source.session, &bytes)?;
+        if let Some(bytes) = session.bytes.as_deref().filter(|_| !session.current) {
+            back_up(source.session, BACKUP_SUFFIX, bytes)?;
         }
+    }
+    if let Some(bytes) = session.bytes.as_deref().filter(|_| orphaned > 0) {
+        let backup = back_up(source.session, ORPHANED_LOOKS_SUFFIX, bytes)?;
+        warn!(
+            looks = orphaned,
+            backup = %backup.display(),
+            "The session has Default scene looks for zones the scene store does not have"
+        );
     }
     if access == Access::Update {
         if adopting || imported.is_some() || scene_ids > 0 || !store_is_current {
@@ -165,7 +181,7 @@ pub fn open(source: &RigSource<'_>, access: Access) -> anyhow::Result<OpenRig> {
             );
         }
         if let Some(snapshot) = &joined.session
-            && (session_ids > 0 || !session.current)
+            && (session_ids > 0 || orphaned > 0 || !session.current)
         {
             runtime_state::save(source.session, snapshot)?;
             info!(
@@ -366,6 +382,42 @@ fn zoned_default_scene(blank: &SceneManager, session: &ZonedSession) -> Scene {
     scene
 }
 
+/// Leave a session only looks for zones the rig has, and return how many
+/// others had anything in them.
+///
+/// The scene store can be older than the session, when somebody put an
+/// earlier one back, and then its zones are others. Which look was whose
+/// cannot be told, except that one look on its own is the primary zone's if
+/// that has none.
+fn settle_looks(zones: &[ZoneRecord], session: &mut RuntimeSessionSnapshot) -> usize {
+    let empty = |look: &ZoneLook| {
+        let blank = ZoneLook {
+            controls_version: look.controls_version,
+            layers_version: look.layers_version,
+            ..ZoneLook::default()
+        };
+        *look == blank
+    };
+    let (held, orphaned): (BTreeMap<_, _>, BTreeMap<_, _>) =
+        std::mem::take(&mut session.default_looks)
+            .into_iter()
+            .partition(|(id, _)| zones.iter().any(|zone| zone.id == *id));
+    session.default_looks = held;
+    let count = orphaned.values().filter(|look| !empty(look)).count();
+    let mut lit = orphaned
+        .into_values()
+        .filter(|look| !look.layers.is_empty());
+    if let (Some(look), None) = (lit.next(), lit.next())
+        && let Some(primary) = zones.iter().find(|zone| zone.role == ZoneRole::Primary)
+    {
+        let shown = session.default_looks.entry(primary.id).or_default();
+        if shown.layers.is_empty() {
+            *shown = look;
+        }
+    }
+    count
+}
+
 fn active_scene(session: &ZonedSession) -> Option<SceneId> {
     let id = session.active_scene_id.as_deref()?;
     id.parse().map(SceneId).ok()
@@ -450,17 +502,17 @@ pub(crate) fn log_adoption(report: &AdoptionReport) {
     }
 }
 
-/// Copy a file's original bytes to `<file>.pre-durable-zones.bak`.
+/// Copy a file's original bytes to `<file>.<suffix>.bak`.
 ///
-/// An existing copy is from an earlier upgrade and may be the only one of an
+/// An existing copy is from an earlier start and may be the only one of an
 /// older state, so it is never replaced: the new one is numbered, unless one
 /// with these bytes is already there.
-fn back_up(path: &Path, original: &[u8]) -> anyhow::Result<PathBuf> {
+fn back_up(path: &Path, suffix: &str, original: &[u8]) -> anyhow::Result<PathBuf> {
     let mut name = path
         .file_name()
         .with_context(|| format!("{} has no file name", path.display()))?
         .to_owned();
-    name.push(format!(".{BACKUP_SUFFIX}"));
+    name.push(format!(".{suffix}"));
     for attempt in 1_u32.. {
         let mut name = name.clone();
         if attempt > 1 {
@@ -482,7 +534,7 @@ fn back_up(path: &Path, original: &[u8]) -> anyhow::Result<PathBuf> {
                 info!(
                     path = %path.display(),
                     backup = %backup.display(),
-                    "Kept a copy from before the rig had its own zones"
+                    "Kept a copy of a file that is about to change"
                 );
                 return Ok(backup);
             }

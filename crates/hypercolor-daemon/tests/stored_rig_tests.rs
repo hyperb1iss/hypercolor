@@ -783,6 +783,87 @@ fn an_old_store_put_back_under_a_new_session_keeps_what_the_session_shows() {
     }
 }
 
+const NO_NAMED_SCENES: &str = r#"{"schema_version":3,"scenes":{}}"#;
+const LOOKS_COPY: &str = "state/runtime-state.json.orphaned-looks.bak";
+
+/// The captured rig on this release, with a look for each of its two zones,
+/// and then the store of a time before it had named scenes put back. Nothing
+/// there says which zones the looks are for.
+fn looks_without_zones(edit: impl FnOnce(&mut Value)) -> (Home, String) {
+    let home = Home::with(SCENES, SESSION);
+    home.open();
+    let mut session = parse(&read(&home.session()));
+    edit(&mut session["default_looks"]);
+    let session = session.to_string();
+    home.write("state/runtime-state.json", &session);
+    home.write("data/scenes.json", NO_NAMED_SCENES);
+    (home, session)
+}
+
+#[test]
+fn looks_the_rig_has_no_zone_for_are_copied_before_they_are_dropped() {
+    let (home, session) = looks_without_zones(|looks| {
+        let looks = looks.as_object_mut().expect("looks");
+        let lit = looks
+            .values()
+            .find(|look| look["layers"] != json!([]))
+            .cloned()
+            .expect("the Default scene shows something");
+        for look in looks.values_mut() {
+            *look = lit.clone();
+        }
+    });
+
+    let rig = home.open();
+
+    assert_eq!(home.copy(LOOKS_COPY), session);
+    let [zone] = rig.manager.zone_records() else {
+        panic!("a new rig's zone: {:?}", rig.manager.zone_records());
+    };
+    let looks = &session_of(&rig).default_looks;
+    assert!(
+        looks
+            .iter()
+            .all(|(id, look)| *id == zone.id && look.layers.is_empty()),
+        "either look could be the zone's: {looks:?}"
+    );
+
+    home.open();
+    assert_eq!(
+        home.names()
+            .iter()
+            .filter(|name| name.contains("orphaned"))
+            .count(),
+        1,
+        "there is nothing left to drop"
+    );
+}
+
+#[test]
+fn the_only_look_the_rig_has_no_zone_for_goes_to_the_primary_zone() {
+    let mut lit = Value::Null;
+    let (home, session) = looks_without_zones(|looks| {
+        let looks = looks.as_object_mut().expect("looks");
+        let mut shown = looks
+            .values_mut()
+            .filter(|look| look["layers"] != json!([]))
+            .collect::<Vec<_>>();
+        lit = shown.remove(0).clone();
+        for look in shown {
+            look["layers"] = json!([]);
+        }
+    });
+
+    let rig = home.open();
+
+    let primary = rig.manager.zone_records()[0].id;
+    assert_eq!(
+        serde_json::to_value(&session_of(&rig).default_looks[&primary]).expect("a look"),
+        lit
+    );
+    assert_eq!(home.copy(LOOKS_COPY), session);
+}
+
 // ── Files that are not for this release, or not whole ───────────────────
 
 #[test]
