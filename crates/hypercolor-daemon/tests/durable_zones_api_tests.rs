@@ -1086,6 +1086,72 @@ async fn a_strip_that_goes_and_comes_back_leaves_saved_scenes_as_they_were() {
     }
 }
 
+/// The live document lists every zone of the rig with the scene it shows.
+/// Sent back to one scene, it is about that scene's zones and no others.
+#[tokio::test]
+async fn the_live_document_replaces_only_what_the_scene_shows_in_it() {
+    let (home, theater) = Home::with_theater().await;
+    let primary = home.primary().await;
+    for effect in ["Aurora", "Ember"] {
+        home.effect(effect).await;
+    }
+    let scene = home
+        .post(
+            "/api/v1/scenes",
+            json!({ "name": "Movie", "zones": [theater] }),
+        )
+        .await;
+    let movie = format!("/api/v1/scenes/{}", text(&scene["id"]));
+    home.post("/api/v1/scenes/Movie/activate", json!({})).await;
+    home.apply("Aurora", &theater).await;
+    let covers = async |name: &str| {
+        home.get("/api/v1/scenes").await["items"]
+            .as_array()
+            .expect("scenes")
+            .iter()
+            .find(|scene| scene["name"] == name)
+            .expect("the scene is stored")["covers"]
+            .clone()
+    };
+    let echo = async |uri: &str, dim: f64| {
+        let mut live = home.get("/api/v1/scene").await;
+        for zone in live["zones"].as_array_mut().expect("zones") {
+            zone["brightness"] = json!(dim);
+        }
+        home.ok(Method::PUT, uri, live).await
+    };
+
+    // The primary zone shows Default, first with nothing in it.
+    let replaced = echo(&movie, 0.5).await;
+    assert_eq!(replaced["zones"].as_array().map(Vec::len), Some(1));
+    assert_eq!(replaced["zones"][0]["brightness"], json!(0.5));
+    assert_eq!(covers("Movie").await, json!([theater]));
+    home.apply("Ember", &primary).await;
+    echo(&movie, 0.25).await;
+    assert_eq!(covers("Movie").await, json!([theater]));
+    let shown = [
+        row("Main", "Default", Some("Ember")),
+        row("Theater", "Movie", Some("Aurora")),
+    ];
+    assert_eq!(home.shown().await, shown);
+
+    // A scene that has a look for a zone another one is on in keeps it.
+    let saved = home
+        .post("/api/v1/scenes/snapshot", json!({ "name": "Both" }))
+        .await;
+    let both = format!("/api/v1/scenes/{}", text(&saved["id"]));
+    home.post("/api/v1/scenes/Both/activate", json!({})).await;
+    home.post("/api/v1/scenes/Movie/activate", json!({})).await;
+    let before = home.saved(&text(&saved["id"])).await;
+    let mut live = home.get("/api/v1/scene").await;
+    for field in ["id", "name", "mutation_mode", "layout_id"] {
+        live[field] = before[field].clone();
+    }
+    home.ok(Method::PUT, &both, live).await;
+    let after = home.saved(&text(&saved["id"])).await;
+    assert_eq!(after["zones"], before["zones"]);
+}
+
 /// The effect a takeover replaced is the one that was showing, which was the
 /// locked scene's and not the one beneath it.
 #[tokio::test]
