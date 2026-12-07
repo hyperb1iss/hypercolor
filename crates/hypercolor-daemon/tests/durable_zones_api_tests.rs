@@ -1085,3 +1085,28 @@ async fn a_strip_that_goes_and_comes_back_leaves_saved_scenes_as_they_were() {
         assert_eq!(restacked, both, "{scene}, {replays_nothing}");
     }
 }
+
+/// The effect a takeover replaced is the one that was showing, which was the
+/// locked scene's and not the one beneath it.
+#[tokio::test]
+async fn an_effect_over_a_locked_scene_replaced_what_was_showing() {
+    let (home, theater) = Home::with_theater().await;
+    for effect in ["Aurora", "Ember", "Tide"] {
+        home.effect(effect).await;
+    }
+    home.apply("Aurora", &theater).await;
+    home.post("/api/v1/scenes/snapshot", json!({ "name": "Saved" }))
+        .await;
+    home.apply("Ember", &theater).await;
+    home.post("/api/v1/scenes/Saved/activate", json!({})).await;
+    let mut events = home.state.event_bus.subscribe_all();
+
+    home.apply("Tide", &theater).await;
+    let replaced = std::iter::from_fn(|| events.try_recv().ok())
+        .find_map(|timestamped| match timestamped.event {
+            HypercolorEvent::EffectStarted { previous, .. } => previous,
+            _ => None,
+        })
+        .expect("an effect was replaced");
+    assert_eq!(replaced.name, "Aurora");
+}
