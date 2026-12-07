@@ -1924,9 +1924,13 @@ fn a_replayed_move_is_about_the_outputs_the_edit_moves() {
         );
     }
 
-    let receipt = edit_members(&mut rig.manager, strip_leaves, Some(&[narrowed.clone()]))
-        .expect("the strip's own receipt fits");
-    assert_eq!(receipt, [narrowed.clone()]);
+    let receipt = edit_members(
+        &mut rig.manager,
+        strip_leaves,
+        Some(std::slice::from_ref(&narrowed)),
+    )
+    .expect("the strip's own receipt fits");
+    assert_eq!(receipt, std::slice::from_ref(&narrowed));
     edit_members(
         &mut rig.manager,
         &[(STRIP, theater, desk)],
