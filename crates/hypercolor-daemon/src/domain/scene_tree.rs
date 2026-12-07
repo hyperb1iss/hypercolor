@@ -1387,6 +1387,10 @@ pub(crate) fn layer_error(
         LayerMutationError::LayerMoveStale { layer_id } => DomainError::conflict(format!(
             "layer {layer_id} is no longer where the membership receipt left it"
         )),
+        LayerMutationError::LayerMoveUnrelated { layer_id } => DomainError::validation_details(
+            "a layer move may only follow the outputs its edit moves between zones",
+            DomainErrorDetails::Layer { layer_id },
+        ),
     }
 }
 

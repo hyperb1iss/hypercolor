@@ -1826,16 +1826,17 @@ impl SceneMutation {
 
     /// Move scoped layers between zones, or narrow them, as a planned or
     /// replayed membership edit names them. Call it after the edit's
-    /// outputs have moved.
+    /// outputs have moved. Returns the moves that describe the stacks as they
+    /// ended up.
     pub fn apply_layer_moves(
         &mut self,
         scene_id: SceneId,
         layer_moves: &[LayerMove],
-    ) -> Result<(), LayerMutationError> {
-        self.candidate.apply_layer_moves(scene_id, layer_moves)?;
+    ) -> Result<Vec<LayerMove>, LayerMutationError> {
+        let applied = self.candidate.apply_layer_moves(scene_id, layer_moves)?;
         self.persists_scene_content = true;
         self.record_layer_moves(scene_id, layer_moves);
-        Ok(())
+        Ok(applied)
     }
 
     /// Publish the stack change of every zone a set of layer moves touched.

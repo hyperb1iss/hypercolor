@@ -249,7 +249,7 @@ async fn edit_members_workflow(
             .set_zone_layout(scene_id, zone.id, layout)
             .map_err(|error| zone_layout_error(error, zone.id))?;
     }
-    mutation
+    let layer_moves = mutation
         .apply_layer_moves(scene_id, &layer_moves)
         .map_err(layer_move_error)?;
     // The edit answers with the scene, so the screens are settled before
@@ -353,6 +353,10 @@ fn layer_move_error(error: LayerMutationError) -> DomainError {
             DomainErrorDetails::UnknownMember {
                 unknown_member: output,
             },
+        ),
+        LayerMutationError::LayerMoveUnrelated { layer_id } => DomainError::validation_details(
+            "a layer move may only follow the outputs this edit moves between zones",
+            DomainErrorDetails::Layer { layer_id },
         ),
         other => DomainError::Internal(anyhow::anyhow!("layer move refused: {other:?}")),
     }
