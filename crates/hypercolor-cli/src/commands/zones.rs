@@ -180,7 +180,7 @@ async fn execute_list(client: &DaemonClient, ctx: &OutputContext) -> Result<()> 
             }
         }
         OutputFormat::Table => {
-            let headers = ["Zone", "Power", "Brightness", "Effect", "Members"];
+            let headers = ["Zone", "Power", "Brightness", "Effect", "Scene", "Members"];
             let rows: Vec<Vec<String>> = zones
                 .items
                 .iter()
@@ -196,6 +196,9 @@ async fn execute_list(client: &DaemonClient, ctx: &OutputContext) -> Result<()> 
                             || ctx.painter.muted("none"),
                             |effect| effect.name.clone(),
                         ),
+                        zone.scene
+                            .as_ref()
+                            .map_or_else(String::new, |scene| scene.name.clone()),
                         ctx.painter.number(&zone.member_count.to_string()),
                     ]
                 })

@@ -306,7 +306,7 @@ scripts should prefer the ID. Screens' display zones are left out. An unknown
 zone exits `1` and lists the zones there are.
 
 ```bash
-hypercolor zones list                          # Name, on or off, brightness, effect, members
+hypercolor zones list                          # Name, on or off, brightness, effect, scene, members
 hypercolor zones show Theater
 hypercolor zones off Theater                   # Switch one zone off, keeping its effect
 hypercolor zones on Theater
@@ -321,16 +321,19 @@ the zone the daemon returns.
 
 A scene is what your zones show, saved under a name. Zones are partitions of the
 rig and stay the same under every scene. Activating a scene changes the zones it
-covers, which is every zone for one made with these commands, and leaves any
-other zone as it is.
+covers and leaves any other zone as it is.
 
 ```bash
 hypercolor scenes list
 hypercolor scenes active
 hypercolor scenes create "Movie Night" --description "Dim and warm"
 hypercolor scenes snapshot "Current Rig" --description "Captured live state"
+hypercolor scenes snapshot "Theater Dim" --zone Theater    # One zone only
 hypercolor scenes activate "Movie Night" --transition 250
-hypercolor scenes deactivate          # Back to the scene beneath it
+hypercolor scenes activate "Movie Night" --zone Theater    # Leave the rest alone
+hypercolor scenes deactivate                  # Back to the scene beneath it
+hypercolor scenes deactivate --zone Theater   # Hand one zone back
+hypercolor scenes activate default            # Take every saved scene off
 hypercolor scenes info "Movie Night"
 hypercolor scenes delete "Movie Night" --yes
 ```
@@ -342,10 +345,14 @@ hypercolor scenes delete "Movie Night" --yes
 | `--description <TEXT>` | | Human-readable description. |
 | `--enabled <BOOL>` | `true` | Whether the scene starts enabled. |
 | `--mutation-mode <MODE>` | `live` | `live` saves what you change while the scene is on into it; `snapshot` freezes it. |
+| `--zone <ZONE>` | every zone | A zone the scene covers, by ID or exact name. Repeat it for more. |
 
-`scenes snapshot` saves what every zone shows as a new snapshot-mode scene. It
-takes a name and optional `--description`. To save, activate, or hand back some of
-your zones only, pass `zones` over [REST](@/api/rest.md#snapshot_scene).
+`scenes snapshot` saves what your zones show as a new snapshot-mode scene. It
+takes a name and optional `--description`.
+
+`--zone` also works on `snapshot`, `activate`, and `deactivate`, and can be
+repeated. `activate` refuses a zone the scene does not cover. `deactivate --zone`
+takes the zone from whichever scene it shows, even one that is not on top.
 
 ## Devices
 

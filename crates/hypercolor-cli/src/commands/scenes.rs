@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use clap::{ArgAction, Args, Subcommand, ValueEnum};
-use hypercolor_types::api::scene::SceneDocument;
+use hypercolor_types::api::scene::{DeactivateSceneRequest, SceneDocument};
 use hypercolor_types::api::scenes::{
     ActivateSceneRequest, ActivateSceneResponse, CreateSceneRequest, DeleteSceneResponse,
     SceneListResponse, SceneSummary, SnapshotSceneRequest,
@@ -28,12 +28,12 @@ pub enum SceneCommand {
     Active,
     /// Create a new scene.
     Create(SceneCreateArgs),
-    /// Save what every zone shows as a new scene.
+    /// Save what the zones show as a new scene.
     Snapshot(SceneSnapshotArgs),
     /// Manually activate a scene.
     Activate(SceneActivateArgs),
     /// Take the active scene off, back to the one beneath it.
-    Deactivate,
+    Deactivate(SceneDeactivateArgs),
     /// Delete a scene.
     Delete(SceneDeleteArgs),
     /// Show detailed scene configuration.
@@ -71,6 +71,10 @@ pub struct SceneCreateArgs {
     /// Whether live runtime actions can rewrite this scene.
     #[arg(long, value_enum, default_value_t = SceneMutationModeArg::Live)]
     pub mutation_mode: SceneMutationModeArg,
+
+    /// Cover this zone (name or ID) instead of every zone. Repeat for more.
+    #[arg(long)]
+    pub zone: Vec<String>,
 }
 
 /// Arguments for `scenes snapshot`.
@@ -82,6 +86,10 @@ pub struct SceneSnapshotArgs {
     /// Scene description.
     #[arg(long)]
     pub description: Option<String>,
+
+    /// Save this zone (name or ID) instead of every zone. Repeat for more.
+    #[arg(long)]
+    pub zone: Vec<String>,
 }
 
 /// Arguments for `scenes activate`.
@@ -93,6 +101,26 @@ pub struct SceneActivateArgs {
     /// Override transition duration (ms).
     #[arg(long)]
     pub transition: Option<u32>,
+
+    /// Activate the scene in this zone (name or ID) instead of every zone it
+    /// covers. Repeat for more.
+    #[arg(long)]
+    pub zone: Vec<String>,
+}
+
+/// Arguments for `scenes deactivate`.
+#[derive(Debug, Args)]
+pub struct SceneDeactivateArgs {
+    /// Hand back only this zone (name or ID), from the scene it shows. Repeat
+    /// for more.
+    #[arg(long)]
+    pub zone: Vec<String>,
+}
+
+/// The zones a command names, or `None` for every zone. The daemon resolves
+/// each one, by the rules the other `--zone` flags follow.
+fn named_zones(zones: &[String]) -> Option<Vec<String>> {
+    (!zones.is_empty()).then(|| zones.to_vec())
 }
 
 /// Arguments for `scenes delete`.
@@ -125,7 +153,9 @@ pub async fn execute(args: &ScenesArgs, client: &DaemonClient, ctx: &OutputConte
         SceneCommand::Create(create_args) => execute_create(create_args, client, ctx).await,
         SceneCommand::Snapshot(snapshot_args) => execute_snapshot(snapshot_args, client, ctx).await,
         SceneCommand::Activate(activate_args) => execute_activate(activate_args, client, ctx).await,
-        SceneCommand::Deactivate => execute_deactivate(client, ctx).await,
+        SceneCommand::Deactivate(deactivate_args) => {
+            execute_deactivate(deactivate_args, client, ctx).await
+        }
         SceneCommand::Delete(delete_args) => execute_delete(delete_args, client, ctx).await,
         SceneCommand::Info(info_args) => execute_info(info_args, client, ctx).await,
     }
@@ -139,7 +169,7 @@ async fn execute_snapshot(
     let body = SnapshotSceneRequest {
         name: args.name.clone(),
         description: args.description.clone(),
-        zones: None,
+        zones: named_zones(&args.zone),
     };
     let response: SceneSummary = client.post("/scenes/snapshot", &body).await?;
 
@@ -201,7 +231,7 @@ async fn execute_create(
         description: args.description.clone(),
         enabled: Some(args.enabled),
         mutation_mode: Some(args.mutation_mode.as_scene_mutation_mode()),
-        zones: None,
+        zones: named_zones(&args.zone),
     };
 
     let response: SceneSummary = client.post("/scenes", &body).await?;
@@ -249,7 +279,7 @@ async fn execute_activate(
     let path = format!("/scenes/{}/activate", urlencoded(&args.name));
     let body = ActivateSceneRequest {
         transition_ms: args.transition.map(u64::from),
-        zones: None,
+        zones: named_zones(&args.zone),
     };
     let response: ActivateSceneResponse = client.post(&path, &body).await?;
 
@@ -263,15 +293,25 @@ async fn execute_activate(
     Ok(())
 }
 
-async fn execute_deactivate(client: &DaemonClient, ctx: &OutputContext) -> Result<()> {
-    let response: SceneDocument = client
-        .post("/scene/deactivate", &serde_json::json!({}))
-        .await?;
+async fn execute_deactivate(
+    args: &SceneDeactivateArgs,
+    client: &DaemonClient,
+    ctx: &OutputContext,
+) -> Result<()> {
+    let body = DeactivateSceneRequest {
+        zones: named_zones(&args.zone),
+    };
+    let response: SceneDocument = client.post("/scene/deactivate", &body).await?;
 
     match ctx.format {
         OutputFormat::Json => ctx.print_json(&response)?,
         OutputFormat::Plain | OutputFormat::Table => {
-            ctx.success(&format!("Scene off. Active scene: {}", response.name));
+            let off = if args.zone.is_empty() {
+                "Scene off".to_owned()
+            } else {
+                format!("Handed back: {}", args.zone.join(", "))
+            };
+            ctx.success(&format!("{off}. Active scene: {}", response.name));
         }
     }
 

@@ -1,5 +1,5 @@
-//! Zones addressed by name: `hypercolor zones`, and `--zone` on the
-//! effect and brightness commands, against a recording stand-in daemon.
+//! Zones addressed by name: `hypercolor zones`, and `--zone` on the effect,
+//! brightness, and scene commands, against a recording stand-in daemon.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,6 +19,7 @@ const DEFAULT_ZONE: &str = "019efd66-8967-7cc3-9a61-2c13f8450945";
 const THEATER: &str = "01a24a7f-e67b-778b-823e-ac90c0dbb442";
 const PUSH_SCREEN: &str = "3956516b-d8c6-5b6f-8825-90aac884dccd";
 const LAYER: &str = "01a24a7f-0000-7000-8000-000000000011";
+const SCENE: &str = "0198c5b6-3333-7000-8000-000000000002";
 const EFFECT: &str = "98709fad-bb33-4567-8954-f760b85316c2";
 
 /// `GET /scene/zones` as a rig with a desk zone, a theater zone, and two
@@ -44,7 +45,12 @@ fn zone_list() -> Value {
                 "enabled": true,
                 "brightness": 0.6039,
                 "member_count": 23,
-                "effect": { "id": EFFECT, "name": "Bubble Garden" }
+                "effect": { "id": EFFECT, "name": "Bubble Garden" },
+                "scene": {
+                    "id": SCENE,
+                    "name": "Movie Night",
+                    "mutation_mode": "snapshot"
+                }
             },
             {
                 "id": PUSH_SCREEN,
@@ -108,6 +114,19 @@ fn scene_document() -> Value {
     })
 }
 
+fn scene_summary() -> Value {
+    json!({
+        "id": SCENE,
+        "name": "Movie Night",
+        "description": null,
+        "enabled": true,
+        "priority": 50,
+        "mutation_mode": "snapshot",
+        "covers": [THEATER],
+        "active_zones": []
+    })
+}
+
 #[derive(Debug, Clone)]
 struct Recorded {
     method: Method,
@@ -133,7 +152,14 @@ async fn daemon(State(log): State<Log>, method: Method, uri: Uri, body: Bytes) -
         .collect::<Vec<_>>();
     let data = match (method.as_str(), segments.as_slice()) {
         ("GET", ["scene", "zones"]) => zone_list(),
-        ("GET", ["scene"]) | ("POST", ["scene", "clear"]) => scene_document(),
+        ("GET", ["scene"]) | ("POST", ["scene", "clear" | "deactivate"]) => scene_document(),
+        ("POST", ["scenes"] | ["scenes", "snapshot"]) => scene_summary(),
+        ("POST", ["scenes", _, "activate"]) => json!({
+            "scene": { "id": SCENE, "name": "Movie Night" },
+            "activated": true,
+            "layout": { "layout_id": null, "applied": true },
+            "brightness": { "applied": true }
+        }),
         ("PATCH", ["scene", "zones", id]) => {
             let summary = zone_list()["items"]
                 .as_array()
@@ -394,7 +420,7 @@ async fn zones_list_json_gives_the_lighting_zones_of_the_list_route() -> Result<
 }
 
 #[tokio::test]
-async fn zones_list_table_shows_power_brightness_effect_and_members() -> Result<()> {
+async fn zones_list_table_shows_what_each_zone_is_doing() -> Result<()> {
     let daemon = StandIn::start().await?;
     let output = daemon
         .run("table", &["--no-color", "zones", "list"])
@@ -403,7 +429,16 @@ async fn zones_list_table_shows_power_brightness_effect_and_members() -> Result<
 
     assert!(output.status.success());
     let table = String::from_utf8_lossy(&output.stdout);
-    for cell in ["Theater", "on", "60%", "Bubble Garden", "23", "73%", "59"] {
+    for cell in [
+        "Theater",
+        "on",
+        "60%",
+        "Bubble Garden",
+        "Movie Night",
+        "23",
+        "73%",
+        "59",
+    ] {
         assert!(table.contains(cell), "missing {cell:?} in:\n{table}");
     }
     assert!(!table.contains("Push"), "screens stay out of the table");
@@ -578,6 +613,57 @@ async fn effects_activate_and_stop_take_a_zone() -> Result<()> {
             ("/api/v1/scene/clear", json!({ "zone": THEATER })),
             ("/api/v1/scene/clear", json!({})),
         ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn scene_commands_take_zones() -> Result<()> {
+    let daemon = StandIn::start().await?;
+    for args in [
+        &["scenes", "create", "Movie Night", "--zone", "Theater"][..],
+        &["scenes", "snapshot", "Movie Night", "--zone", "Theater"],
+        &[
+            "scenes",
+            "activate",
+            "Movie Night",
+            "--zone",
+            "Theater",
+            "--zone",
+            DEFAULT_ZONE,
+        ],
+        &["scenes", "deactivate", "--zone", "Theater"],
+        &["scenes", "snapshot", "Movie Night"],
+        &["scenes", "activate", "Movie Night"],
+        &["scenes", "deactivate"],
+    ] {
+        daemon.json(args).await?;
+    }
+    let writes = daemon.writes().await;
+    daemon.stop().await?;
+
+    let zones = writes
+        .iter()
+        .map(|write| {
+            let body = write.body.clone().unwrap_or_default();
+            (write.path.as_str(), body.get("zones").cloned())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        zones,
+        [
+            ("/api/v1/scenes", Some(json!(["Theater"]))),
+            ("/api/v1/scenes/snapshot", Some(json!(["Theater"]))),
+            (
+                "/api/v1/scenes/Movie%20Night/activate",
+                Some(json!(["Theater", DEFAULT_ZONE]))
+            ),
+            ("/api/v1/scene/deactivate", Some(json!(["Theater"]))),
+            ("/api/v1/scenes/snapshot", None),
+            ("/api/v1/scenes/Movie%20Night/activate", None),
+            ("/api/v1/scene/deactivate", None),
+        ],
+        "without --zone the request names none, which means every zone"
     );
     Ok(())
 }
