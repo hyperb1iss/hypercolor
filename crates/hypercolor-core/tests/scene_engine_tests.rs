@@ -1,6 +1,6 @@
 //! Tests for the scene engine: manager, transitions, priority stack, and automation.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
@@ -741,6 +741,7 @@ fn entry(scene_id: SceneId, priority: ScenePriority) -> StackEntry {
         priority,
         coverage: BTreeSet::new(),
         screens: true,
+        dials: BTreeMap::new(),
     }
 }
 

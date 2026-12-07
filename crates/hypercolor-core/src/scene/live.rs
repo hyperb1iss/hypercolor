@@ -6,7 +6,7 @@
 //! scene's identity over every zone of the rig, each with the look of its
 //! owner.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail, ensure};
@@ -99,6 +99,7 @@ impl SceneManager {
             priority: scene.priority,
             coverage,
             screens,
+            dials: BTreeMap::new(),
         };
         ensure!(
             speaks(&entry, scene),
@@ -167,6 +168,7 @@ impl SceneManager {
             priority: scene.priority,
             coverage: BTreeSet::new(),
             screens: true,
+            dials: BTreeMap::new(),
         });
         self.transition_plan = None;
         self.restack(|stack| {
@@ -297,8 +299,9 @@ impl SceneManager {
     }
 
     /// The live scene: the active scene's identity and settings over every
-    /// zone of the rig, each with the look of the scene that owns it. When
-    /// one scene owns the whole rig, this is that scene.
+    /// zone of the rig, each with the look of the scene that owns it, under
+    /// the dials a locked scene's entry keeps. When one scene owns the whole
+    /// rig, this is that scene.
     ///
     /// What unassigned outputs do, the named layout, and the activation
     /// brightness are about the rig, so they come from the scene that owns
@@ -327,8 +330,9 @@ impl SceneManager {
             .zones
             .iter()
             .filter_map(|record| {
-                let owner = self.scenes.get(&self.led_owner(record.id)?)?;
-                zone_in(owner, record.id).cloned()
+                let owner = self.led_owner(record.id)?;
+                let look = zone_in(self.scenes.get(&owner)?, record.id)?;
+                Some(self.dialed(owner, look))
             })
             .collect();
         let mut live = Scene {
@@ -358,10 +362,23 @@ impl SceneManager {
                     self.screen_owner_in(&live, target.device_id) == Some(*scene_id)
                 })
             })
-            .map(|(_, zone)| zone.clone())
+            .map(|(scene_id, zone)| self.dialed(scene_id, zone))
             .collect::<Vec<_>>();
         live.zones.extend(screens);
         Some(live)
+    }
+
+    /// An active scene's look as its dials show it.
+    fn dialed(&self, scene_id: SceneId, look: &Zone) -> Zone {
+        let mut zone = look.clone();
+        if let Some(dials) = self
+            .priority_stack
+            .get(&scene_id)
+            .and_then(|entry| entry.dials.get(&look.id))
+        {
+            dials.turn(&mut zone);
+        }
+        zone
     }
 
     /// Bring everything derived from the scenes, the rig, and the stack up
@@ -382,6 +399,15 @@ impl SceneManager {
                 entry.coverage = held;
             } else {
                 entry.coverage.retain(|zone_id| held.contains(zone_id));
+            }
+            if scene.blocks_runtime_mutation() {
+                let coverage = &entry.coverage;
+                entry.dials.retain(|zone_id, _| {
+                    coverage.contains(zone_id)
+                        || zone_in(scene, *zone_id).is_some_and(|zone| !zone.is_led_zone())
+                });
+            } else {
+                entry.dials.clear();
             }
             speaks(entry, scene)
         });

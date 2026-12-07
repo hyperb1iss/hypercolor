@@ -4,17 +4,17 @@
 //! whole rig: a zone shows the look of the highest entry that covers it, so
 //! an entry beneath the top keeps every zone the top leaves alone.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use hypercolor_types::scene::{SceneId, ScenePriority, ZoneId};
+use hypercolor_types::scene::{SceneId, ScenePriority, Zone, ZoneId};
 
 // ── StackEntry ──────────────────────────────────────────────────────────
 
 /// One active scene. It is plain data, so a session saves the stack by
 /// saving its entries.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StackEntry {
     /// The scene whose looks this entry shows.
     pub scene_id: SceneId,
@@ -30,6 +30,33 @@ pub struct StackEntry {
     /// for some of a scene's zones does so only when it claims the primary
     /// zone, since the screens no zone places go with that zone.
     pub screens: bool,
+
+    /// Power and brightness set since the activation, by zone. Only a locked
+    /// scene has any: the rig shows them over its looks, which stay as saved.
+    /// In a scene that is not locked they are written to the look.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dials: BTreeMap<ZoneId, ZoneDials>,
+}
+
+/// Where a zone's power and brightness stand, when that is not where the
+/// look of the scene that owns the zone puts them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct ZoneDials {
+    /// The zone's brightness multiplier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brightness: Option<f32>,
+
+    /// Whether the zone is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+impl ZoneDials {
+    /// Show a look as these dials have it.
+    pub(super) fn turn(self, zone: &mut Zone) {
+        zone.brightness = self.brightness.unwrap_or(zone.brightness);
+        zone.enabled = self.enabled.unwrap_or(zone.enabled);
+    }
 }
 
 // ── PriorityStack ───────────────────────────────────────────────────────

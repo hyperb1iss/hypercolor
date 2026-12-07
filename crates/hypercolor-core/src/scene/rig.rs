@@ -15,7 +15,9 @@ use hypercolor_types::scene::{Scene, SceneId, Zone, ZoneId, ZoneLook, ZoneRecord
 use hypercolor_types::spatial::{NormalizedPosition, Output, SpatialLayout};
 
 use super::layer_scope::{self, OutputMove, plan_layer_carry};
-use super::{SceneManager, ZoneMetaPatch, ZoneMutationError, bump_zones_revision, screens};
+use super::{
+    SceneManager, ZoneDials, ZoneMetaPatch, ZoneMutationError, bump_zones_revision, screens,
+};
 
 /// How [`SceneManager::assign_output_to_zone`] places an output that lands in a
 /// zone it did not previously belong to.
@@ -407,14 +409,17 @@ impl SceneManager {
     /// the look's.
     ///
     /// The look edited is the one in the named scene, or in the scene that
-    /// owns the zone when the named scene is the active one. A display zone
-    /// is that scene's content whole, so it has no role to change and no
-    /// place in the rig's order.
+    /// owns the zone when the named scene is the active one. When that owner
+    /// is locked, the live zone's power and brightness are kept on its stack
+    /// entry and its look stays as saved; see [`ZoneDials`]. A display zone is
+    /// the scene's content whole, so it has no role to change and no place in
+    /// the rig's order.
     ///
     /// # Errors
     ///
-    /// [`ZoneMutationError::SnapshotLocked`] when the patch edits a look in a
-    /// locked scene, [`ZoneMutationError::DuplicateName`] for a rename onto
+    /// [`ZoneMutationError::SnapshotLocked`] when the patch relabels a locked
+    /// scene's display zone, or turns power or brightness in a locked scene
+    /// that is not the active one, [`ZoneMutationError::DuplicateName`] for a rename onto
     /// another LED zone's name, [`ZoneMutationError::InvalidRole`] for a
     /// display zone asked to be primary or to move, and the usual missing
     /// scene and zone. Nothing changes on a refusal.
@@ -426,9 +431,13 @@ impl SceneManager {
     ) -> Result<Zone, ZoneMutationError> {
         self.addressed_zone(scene_id, zone_id)?;
         let record = self.zones.iter().position(|record| record.id == zone_id);
-        let edits_look = patch.brightness.is_some() || patch.enabled.is_some();
-        if record.is_none() || edits_look {
-            self.ensure_unlocked(self.look_scene(*scene_id, zone_id))?;
+        let holder = self.look_scene(*scene_id, zone_id);
+        let live = self.active_scene_id() == Some(scene_id);
+        let turns_dials = patch.brightness.is_some() || patch.enabled.is_some();
+        let relabels = patch.name.is_some() || patch.description.is_some() || patch.color.is_some();
+        let locked = self.ensure_unlocked(holder);
+        if (record.is_none() && relabels) || (turns_dials && !live) {
+            locked.clone()?;
         }
         if record.is_none() && (patch.make_primary == Some(true) || patch.index.is_some()) {
             return Err(ZoneMutationError::InvalidRole {
@@ -441,13 +450,18 @@ impl SceneManager {
             self.ensure_zone_name_free(name, Some(zone_id))?;
         }
 
-        if let Some(look) = self.look_mut(*scene_id, zone_id) {
-            if let Some(brightness) = patch.brightness {
-                look.brightness = brightness.clamp(0.0, 1.0);
+        let turned = ZoneDials {
+            brightness: patch.brightness.map(|value| value.clamp(0.0, 1.0)),
+            enabled: patch.enabled,
+        };
+        if locked.is_ok() {
+            if let Some(look) = self.look_mut(*scene_id, zone_id) {
+                turned.turn(look);
             }
-            if let Some(enabled) = patch.enabled {
-                look.enabled = enabled;
-            }
+        } else if turns_dials && let Some(entry) = self.priority_stack.get_mut(&holder) {
+            let dials = entry.dials.entry(zone_id).or_default();
+            dials.brightness = turned.brightness.or(dials.brightness);
+            dials.enabled = turned.enabled.or(dials.enabled);
         }
         let (name, description, color) = if let Some(index) = record {
             if patch.make_primary == Some(true) {

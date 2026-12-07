@@ -25,13 +25,13 @@ pub use layer_scope::{
     OutputMove, check_introduced_scope, first_lighting_effect, plan_layer_carry,
 };
 pub use live::OwnerChange;
-pub use priority::{PriorityStack, StackEntry};
+pub use priority::{PriorityStack, StackEntry, ZoneDials};
 pub use rig::OutputPlacement;
 pub use transition::{
     TransitionIdentity, TransitionPlan, interpolate_color, interpolate_oklab, interpolate_srgb,
 };
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
@@ -104,7 +104,8 @@ pub enum ZoneMutationError {
     /// No device zone exists with the requested id.
     OutputMissing,
     /// The scene that holds the look or the screen being edited is
-    /// snapshot-locked. No edit of what an LED zone is gets this answer.
+    /// snapshot-locked. No edit of what an LED zone is gets this answer, and
+    /// neither does a live zone's power or brightness.
     SnapshotLocked,
     /// The requested mutation is invalid for the zone's role.
     InvalidRole { role: ZoneRole },
@@ -259,6 +260,7 @@ impl SceneManager {
             priority: default.priority,
             coverage: BTreeSet::new(),
             screens: true,
+            dials: BTreeMap::new(),
         });
         manager.scenes.insert(default.id, default);
         manager.refresh();

@@ -387,6 +387,19 @@ fn check_stack(manager: &SceneManager) {
             "'{}' is in the stack with nothing to show",
             scene.name
         );
+        assert!(
+            entry.dials.is_empty() || scene.blocks_runtime_mutation(),
+            "'{}' is not locked, so its looks say it all",
+            scene.name
+        );
+        for zone_id in entry.dials.keys() {
+            assert!(
+                entry.coverage.contains(zone_id)
+                    || zone(scene, *zone_id).is_some_and(|zone| !zone.is_led_zone()),
+                "'{}' has a dial for a zone it does not show",
+                scene.name
+            );
+        }
     }
 }
 
@@ -403,15 +416,27 @@ fn check_live(manager: &SceneManager) {
             .find(|entry| entry.coverage.contains(&record.id))
             .map(|entry| entry.scene_id);
         assert_eq!(manager.zone_owner(record.id), owner);
-        let stored = owner.and_then(|id| manager.get(&id));
+        let entry = entries
+            .iter()
+            .find(|entry| entry.coverage.contains(&record.id))
+            .expect("every zone has an owner");
+        let mut shown = manager
+            .get(&entry.scene_id)
+            .and_then(|scene| zone(scene, record.id))
+            .expect("the owner has a look")
+            .clone();
+        if let Some(dials) = entry.dials.get(&record.id) {
+            shown.brightness = dials.brightness.unwrap_or(shown.brightness);
+            shown.enabled = dials.enabled.unwrap_or(shown.enabled);
+        }
         assert_eq!(
             zone(live, record.id),
-            stored.and_then(|scene| zone(scene, record.id)),
-            "'{}' shows its owner's look",
+            Some(&shown),
+            "'{}' shows its owner's look under its owner's dials",
             record.name
         );
     }
-    if entries[0].coverage.len() == manager.zone_records().len() {
+    if entries[0].coverage.len() == manager.zone_records().len() && entries[0].dials.is_empty() {
         assert_eq!(live, top, "a scene that owns the rig is the live scene");
     }
     let resolved = manager.resolved_zones();
@@ -1165,42 +1190,128 @@ fn an_edit_that_names_a_saved_scene_stays_in_it() {
     assert_eq!(rig.manager.resolved_zones_revision(), revision);
 }
 
+fn dials(brightness: Option<f32>, enabled: Option<bool>) -> ZoneMetaPatch {
+    ZoneMetaPatch {
+        brightness,
+        enabled,
+        ..ZoneMetaPatch::default()
+    }
+}
+
 #[test]
-fn a_locked_owner_refuses_a_look_edit_and_no_record_edit() {
+fn power_and_brightness_turn_in_a_locked_scene_without_rewriting_it() {
+    let mut rig = Rig::watching();
+    rig.lock(rig.movie);
+    let saved = rig.stored(rig.movie).clone();
+    let turn = |rig: &mut Rig, patch: ZoneMetaPatch| {
+        let zone = rig
+            .manager
+            .update_zone_meta(&rig.movie, rig.theater, patch)
+            .expect("a light switch works whatever is on");
+        check(&rig.manager);
+        assert_eq!(&zone, rig.live_zone(rig.theater));
+        assert_eq!(rig.resolved(rig.theater), zone, "the rig shows it");
+        assert_eq!(rig.stored(rig.movie), &saved, "the scene does not say it");
+        (zone.brightness, zone.enabled)
+    };
+    assert_eq!(turn(&mut rig, dials(Some(0.25), None)), (0.25, true));
+    assert_eq!(turn(&mut rig, dials(None, Some(false))), (0.25, false));
+    assert_eq!(turn(&mut rig, dials(Some(7.0), None)), (1.0, false));
+    assert_eq!(turn(&mut rig, dials(Some(0.25), Some(true))), (0.25, true));
+
+    // The session keeps them with the stack.
+    let stack = serde_json::to_string(rig.manager.priority_stack().entries()).expect("a session");
+    rig.manager.restore_stack(Vec::new());
+    rig.manager
+        .restore_stack(serde_json::from_str(&stack).expect("the session reads back"));
+    check(&rig.manager);
+    assert!((rig.live_zone(rig.theater).brightness - 0.25).abs() < f32::EPSILON);
+
+    // A scene saved from the rig is what the rig shows.
+    let mut copy = rig.manager.active_scene().expect("live").clone();
+    copy.id = SceneId::new();
+    let copy_id = copy.id;
+    rig.manager.create(copy).expect("a snapshot");
+    assert!((rig.stored_zone(copy_id, rig.theater).brightness - 0.25).abs() < f32::EPSILON);
+
+    // Activating the scene again is how to get the scene back.
+    rig.activate(rig.movie);
+    assert_eq!(
+        rig.live_zone(rig.theater),
+        zone(&saved, rig.theater).expect("theater")
+    );
+}
+
+#[test]
+fn a_dial_goes_with_the_zone_or_the_lock_it_was_kept_for() {
+    let mut rig = rig();
+    rig.lock(rig.studio);
+    rig.activate(rig.studio);
+    let dim = |rig: &mut Rig| {
+        for zone_id in [rig.desk, rig.theater] {
+            rig.manager
+                .update_zone_meta(&rig.studio, zone_id, dials(Some(0.5), None))
+                .expect("dim");
+        }
+        check(&rig.manager);
+    };
+    let dialed = |rig: &Rig| {
+        rig.manager
+            .priority_stack()
+            .get(&rig.studio)
+            .map(|entry| entry.dials.keys().copied().collect::<Vec<_>>())
+    };
+
+    dim(&mut rig);
+    rig.manager.release_zones(&rig.studio, &[rig.theater]);
+    check(&rig.manager);
+    assert_eq!(dialed(&rig), Some(vec![rig.desk]));
+
+    // Taken over by a scene above, the zone keeps its dial for when that
+    // scene goes.
+    rig.activate(rig.studio);
+    dim(&mut rig);
+    rig.activate(rig.movie);
+    assert!((rig.live_zone(rig.theater).brightness - 1.0).abs() < f32::EPSILON);
+    rig.manager.deactivate_current();
+    assert!((rig.live_zone(rig.theater).brightness - 0.5).abs() < f32::EPSILON);
+
+    // Unlocked, the scene holds its own brightness again.
+    let mut open = rig.stored(rig.studio).clone();
+    open.mutation_mode = SceneMutationMode::Live;
+    rig.manager.update(open).expect("unlock");
+    check(&rig.manager);
+    assert_eq!(dialed(&rig), Some(Vec::new()));
+    dim(&mut rig);
+    assert!((rig.stored_zone(rig.studio, rig.desk).brightness - 0.5).abs() < f32::EPSILON);
+}
+
+#[test]
+fn a_locked_scene_refuses_an_edit_of_its_own_look_and_no_record_edit() {
     let mut rig = Rig::watching();
     rig.lock(rig.studio);
+
+    // Named while it is not the active scene, a locked scene is a document
+    // and not a light switch.
+    for patch in [
+        dials(Some(0.5), None),
+        ZoneMetaPatch {
+            name: Some("Bureau".to_owned()),
+            ..dials(None, Some(false))
+        },
+    ] {
+        assert_eq!(
+            rig.manager.update_zone_meta(&rig.studio, rig.desk, patch),
+            Err(ZoneMutationError::SnapshotLocked)
+        );
+    }
+    assert_eq!(rig.live_zone(rig.desk).name, "Desk", "refused whole");
+
     let meta = |patch: ZoneMetaPatch, manager: &mut SceneManager, zone_id: ZoneId| {
         let result = manager.update_zone_meta(&rig.movie, zone_id, patch);
         check(manager);
         result
     };
-    for patch in [
-        ZoneMetaPatch {
-            brightness: Some(0.5),
-            ..ZoneMetaPatch::default()
-        },
-        ZoneMetaPatch {
-            enabled: Some(false),
-            name: Some("Bureau".to_owned()),
-            ..ZoneMetaPatch::default()
-        },
-    ] {
-        assert_eq!(
-            meta(patch, &mut rig.manager, rig.desk),
-            Err(ZoneMutationError::SnapshotLocked)
-        );
-    }
-    assert_eq!(rig.live_zone(rig.desk).name, "Desk", "refused whole");
-    meta(
-        ZoneMetaPatch {
-            brightness: Some(0.5),
-            ..ZoneMetaPatch::default()
-        },
-        &mut rig.manager,
-        rig.theater,
-    )
-    .expect("the theater's scene is not locked");
-
     meta(
         ZoneMetaPatch {
             name: Some("Bureau".to_owned()),
