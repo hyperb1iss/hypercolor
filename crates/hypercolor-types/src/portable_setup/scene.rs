@@ -1,3 +1,4 @@
+use crate::device::DeviceId;
 use crate::identity::LayoutId;
 use crate::layer::{BlendMode, SceneLayer};
 use crate::scene::{
@@ -53,6 +54,15 @@ pub struct PortableDisplayTarget {
     pub device: Uuid,
     pub blend_mode: BlendMode,
     pub opacity: f32,
+}
+
+impl PortableDisplayTarget {
+    /// The id a display zone for this screen has in the document: the one
+    /// [`ZoneId::of_screen`] gives the device's id there.
+    #[must_use]
+    pub fn zone_id(&self) -> ZoneId {
+        ZoneId::of_screen(DeviceId::from_uuid(self.device))
+    }
 }
 
 /// Normalized spatial authoring, with dimensions supplied by the destination.

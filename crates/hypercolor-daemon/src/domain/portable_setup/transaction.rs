@@ -2,6 +2,7 @@
 
 use hypercolor_core::config::PreparedConfigMutation;
 use hypercolor_types::portable_setup::{PortableReferenceCatalog, PortableSetupV1, SetupBindings};
+use hypercolor_types::scene::ZoneRole;
 use std::sync::{Arc, atomic::Ordering};
 
 use super::domains::{library_snapshot, recovery_map};
@@ -12,6 +13,7 @@ use super::{
 };
 use crate::domain::DomainError;
 use crate::persistence::{AtomicWriteWaitOutcome, PersistenceShutdown};
+use crate::runtime_state::StoredSession;
 
 impl PortableSetupService {
     pub(super) async fn apply_candidate(
@@ -28,11 +30,14 @@ impl PortableSetupService {
         candidate
             .validate()
             .map_err(|error| DomainError::validation(error.to_string()))?;
+        // A journal from before the rig had zones holds a setup whose scenes
+        // each have their own. Any other is left as it is.
+        super::partition::adopt(&mut candidate);
         let recovering = recovery.is_some();
         if let Some(proof) = &recovery {
             let proof = &proof.runtime;
             let persisted =
-                crate::runtime_state::load(&self.state.runtime_state_path).map_err(internal)?;
+                crate::runtime_state::read(&self.state.runtime_state_path).map_err(internal)?;
             if persisted != proof.before && persisted.as_ref() != Some(&proof.candidate) {
                 return Err(DomainError::conflict(
                     "runtime session changed outside interrupted setup restoration",
@@ -118,12 +123,23 @@ impl PortableSetupService {
                     })
                     .collect()
             };
-            recovery_map(
-                "scenes",
-                &named(&current.scenes),
-                &named(&before.scenes),
-                &named(&candidate.scenes),
-            )?;
+            // The scenes on disk were adopted together with a session that
+            // may be from either side of the crash, so they need not match
+            // the journal's. The release that wrote it would have finished
+            // the restore on its next start, so nothing has edited them since.
+            if recovery
+                .as_ref()
+                .is_some_and(|recovery| recovery.runtime.predates_the_rigs_zones())
+            {
+                tracing::info!("Finishing a setup restore an older release began");
+            } else {
+                recovery_map(
+                    "scenes",
+                    &named(&current.scenes),
+                    &named(&before.scenes),
+                    &named(&candidate.scenes),
+                )?;
+            }
             // These participants validate file-by-file progress against their
             // operation-owned plans, including deliberate retirement gaps.
             current.effects.clone_from(&before.effects);
@@ -461,13 +477,9 @@ impl PortableSetupService {
             crate::runtime_state::snapshot_from_scene_manager(scenes.candidate());
         let mut active_layout = scenes
             .candidate()
-            .active_scene()
-            .and_then(|scene| {
-                scene
-                    .zones
-                    .iter()
-                    .find(|zone| zone.display_target.is_none())
-            })
+            .zone_records()
+            .iter()
+            .find(|zone| zone.role == ZoneRole::Primary)
             .map(|zone| zone.layout.clone())
             .or_else(|| {
                 let current_id = self.state.domains.layout.current().id;
@@ -497,7 +509,7 @@ impl PortableSetupService {
             face_fps_cap,
         )?;
         let persisted_runtime =
-            crate::runtime_state::load(&self.state.runtime_state_path).map_err(internal)?;
+            crate::runtime_state::read(&self.state.runtime_state_path).map_err(internal)?;
         if let Some(proof) = &recovery
             && persisted_runtime != proof.runtime.before
             && persisted_runtime.as_ref() != Some(&proof.runtime.candidate)
@@ -511,7 +523,7 @@ impl PortableSetupService {
         // Advance the proof under the writer gate for another interrupted retry.
         let runtime_proof = RuntimeRestoreProof {
             before: persisted_runtime,
-            candidate: runtime_snapshot.clone(),
+            candidate: StoredSession::Current(runtime_snapshot.clone()),
         };
         let mut runtime = runtime_admission.prepare(&runtime_snapshot)?;
         let unresolved_bindings = candidate
