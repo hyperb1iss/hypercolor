@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use hypercolor_core::scene::StackEntry;
 use hypercolor_core::scene::partition::{AdoptionReport, DropReason};
+use hypercolor_daemon::layout_auto_exclusions::{self, LayoutAutoExclusionKey};
 use hypercolor_daemon::runtime_state::{self, RuntimeSessionSnapshot};
 use hypercolor_daemon::scene_store;
 use hypercolor_daemon::stored_rig::{Access, OpenRig, RigSource, open};
@@ -509,6 +510,37 @@ fn renamed_effects_are_followed_in_every_scene_and_screen() {
         assert!(!read(&home.scenes()).contains(&old.to_string()));
         assert!(!read(&home.session()).contains(&old.to_string()));
     }
+}
+
+/// v0.10.0 kept the devices a user took out of a zone under the scene and the
+/// zone. The zone has the same id in the rig.
+#[test]
+fn devices_taken_out_of_a_zone_stay_out() {
+    let home = Home::with(SCENES, SESSION);
+    let path = home.root.path().join("data/layout-auto-exclusions.json");
+    let scenes = captured(SCENES);
+    let entries = ["Workday", "First Build"].map(|name| {
+        let scene = named(&scenes, name);
+        json!({
+            "scope": "zone",
+            "scene_id": scene.id,
+            "zone_id": scene.zones[0].id,
+            "excluded_device_ids": [format!("usb:taken-out-of-{name}")],
+        })
+    });
+    std::fs::write(&path, json!(entries).to_string()).expect("exclusions should write");
+
+    let rig = home.open();
+
+    let exclusions = layout_auto_exclusions::load(&path).expect("exclusions load");
+    let kept_out = rig
+        .manager
+        .zone_records()
+        .iter()
+        .filter_map(|zone| exclusions.get(&LayoutAutoExclusionKey::zone(zone.id)))
+        .flatten()
+        .collect::<Vec<_>>();
+    assert_eq!(kept_out, ["usb:taken-out-of-Workday"]);
 }
 
 // ── Copies of the old files ─────────────────────────────────────────────
