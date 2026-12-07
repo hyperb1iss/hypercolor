@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use hypercolor_types::portable_setup::{
-    PortableBackupV1, PortableBlob, PortablePreferences, PortableSetupV1, RestoreOptions,
-    RestoreReceipt, SetupBindings,
+    PortableBackupV1, PortableBlob, PortablePreferences, PortableScene, PortableSetupV1,
+    RestoreOptions, RestoreReceipt, SetupBindings,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -49,6 +49,11 @@ pub(crate) enum RestoreJournal {
         options: RestoreOptions,
         runtime: RuntimeRestoreProof,
         ancillary: Option<BackupAncillary>,
+        /// The scenes of `candidate` as they came, when the release that
+        /// began the restore gave each its own zones. Its scene store may
+        /// still be on disk, with these or with those of `before` in it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zoned_scenes: Option<BTreeMap<Uuid, PortableScene>>,
     },
     Committed {
         schema_version: u32,

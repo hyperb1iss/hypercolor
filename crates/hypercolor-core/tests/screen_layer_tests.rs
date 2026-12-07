@@ -21,8 +21,8 @@ use hypercolor_types::scene::{
     DisplayFaceTarget, Scene, SceneMutationMode, Zone, ZoneId, ZoneRecord, ZoneRole,
 };
 use hypercolor_types::spatial::{
-    EdgeBehavior, LedTopology, NormalizedPosition, Output, SamplingMode, SpatialLayout,
-    StripDirection,
+    EdgeBehavior, LedTopology, NormalizedPosition, Output, OutputComponent, SamplingMode,
+    SpatialLayout, StripDirection,
 };
 use uuid::Uuid;
 
@@ -1979,6 +1979,58 @@ fn a_scope_is_left_alone_when_no_segment_or_more_than_one_could_be_meant() {
     // And a layout without the segment leaves the id waiting too.
     assert!(manager.sync_primary_zone_layout(&layout(Vec::new())));
     assert_eq!(layers(&manager), vec![followed]);
+}
+
+/// `led_count` LEDs of one channel, as one component among several.
+fn component(id: &str, led_start: u32, led_count: u32) -> Output {
+    let mut component = renamed(id, &strip("hub"));
+    component.topology = LedTopology::Strip {
+        count: led_count,
+        direction: StripDirection::LeftToRight,
+    };
+    component.attachment = Some(OutputComponent {
+        template_id: "fan".to_owned(),
+        slot_id: "channel-1".to_owned(),
+        instance: 0,
+        led_start: Some(led_start),
+        led_count: Some(led_count),
+        led_mapping: None,
+    });
+    component
+}
+
+#[test]
+fn a_scoped_layer_follows_its_leds_through_layouts_that_cut_a_channel_differently() {
+    let rig = rig();
+    let two = layout(vec![component("front", 0, 16), component("back", 16, 16)]);
+    let layer = scoped(effect_layer(), &["back"]);
+    let authored = scene(vec![primary(two.zones.clone(), vec![layer])]);
+    let scene_id = authored.id;
+    let mut manager = active(&rig, authored);
+    let mut apply = |next: &SpatialLayout| {
+        assert!(manager.sync_primary_zone_layout(next));
+        let zone = manager
+            .get(&scene_id)
+            .and_then(Scene::primary_zone)
+            .expect("primary zone");
+        zone.layers[0].scope.clone().expect("a scope").outputs
+    };
+
+    // The same runs under other ids, then the back fan's in two halves.
+    let renamed = layout(vec![component("fan-1", 0, 16), component("fan-2", 16, 16)]);
+    assert_eq!(apply(&renamed), ["fan-2"]);
+    let halves = layout(vec![
+        component("whole", 0, 16),
+        component("half-1", 16, 8),
+        component("half-2", 24, 8),
+    ]);
+    assert_eq!(apply(&halves), ["half-1", "half-2"]);
+    assert_eq!(apply(&two), ["back"], "and back to one");
+
+    // An output with LEDs the layer was not on is not its output.
+    let wide = layout(vec![component("near", 0, 8), component("rest", 8, 24)]);
+    assert_eq!(apply(&wide), ["back"], "the id waits");
+    assert_eq!(apply(&two), ["back"]);
 }
 
 /// A layout that holds one device segment twice next to a layout that

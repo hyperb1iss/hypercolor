@@ -447,6 +447,15 @@ impl LayoutContextResources {
     pub(crate) fn catalog(&self) -> &HashMap<String, SpatialLayout> {
         &self.layouts
     }
+
+    /// See [`layout_auto_exclusions::rehome`].
+    pub(crate) fn rehome_exclusions(&mut self, zones: &[ZoneRecord]) {
+        layout_auto_exclusions::rehome(
+            &self.layout_auto_exclusions_path,
+            &mut self.layout_auto_exclusions,
+            zones,
+        );
+    }
 }
 
 #[derive(Clone)]

@@ -35,6 +35,7 @@ async fn backup_recovery_does_not_overwrite_newer_finite_preferences() {
                 candidate: crate::runtime_state::StoredSession::Current(runtime),
             },
             bindings: SetupBindings::default(),
+            zoned_scenes: None,
         }),
         Some(BackupAncillary {
             preferences: Some(desired),

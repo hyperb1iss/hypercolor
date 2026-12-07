@@ -9,18 +9,20 @@
 //!
 //! Nothing is written until everything that was read is in a scene manager,
 //! and no file from before is replaced until there is a copy of it beside
-//! it. The store is written first. A crash between the two writes leaves the
-//! new store with the old session, which the next start joins to the same
-//! result.
+//! it. The store is written first. An old session is written last of all, by
+//! the start that used it: the active layout may have to take outputs the
+//! zone on screen had, and only the old session says which zone that was. A
+//! crash in between leaves the new store with the old session, which the
+//! next start joins to the same result.
 //!
 //! [`partition`]: hypercolor_core::scene::partition
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use hypercolor_core::scene::partition::{
-    AdoptionReport, adopt_partition, adopt_scene, adopt_session,
+    AdoptionReport, adopt_old_scene, adopt_partition, adopt_session,
 };
 use hypercolor_core::scene::{SceneManager, StackEntry};
 use hypercolor_types::scene::{Scene, SceneId, Zone, ZoneId, ZoneLook, ZoneRecord, ZoneRole};
@@ -38,6 +40,10 @@ use crate::scene_store::{self, SceneStore, SceneStoreSnapshot, StoredRig};
 
 /// The suffix of the copy kept of a file from before the rig had zones.
 pub const BACKUP_SUFFIX: &str = "pre-durable-zones";
+
+/// The suffix of the copy kept of a session with looks for zones the scene
+/// store does not have.
+pub const ORPHANED_LOOKS_SUFFIX: &str = "orphaned-looks";
 
 /// Where a rig is stored, and what its old documents refer to.
 #[derive(Debug, Clone, Copy)]
@@ -83,13 +89,17 @@ pub struct OpenRig {
     /// one. From here on the zone follows the active layout, which can lack
     /// outputs it was lighting.
     pub shown_zone: Option<Zone>,
+    /// Whether the session is from before the rig had zones and its file has
+    /// yet to be replaced, once the layout has what [`Self::shown_zone`] had.
+    pub replaces_old_session: bool,
     /// Whether no earlier run left anything behind.
     pub fresh: bool,
     pub(crate) store: SceneStore,
 }
 
 /// Read a rig, bring old documents to the rig's zones, and write what that
-/// changed.
+/// changed, except for an old session (see
+/// [`OpenRig::replaces_old_session`]).
 ///
 /// # Errors
 ///
@@ -117,8 +127,8 @@ pub fn open(source: &RigSource<'_>, access: Access) -> anyhow::Result<OpenRig> {
     let imported = profiles.as_ref().map(Vec::len);
     let fresh = !store_exists && session.absent && imported.is_none();
     let store_is_old = stored.zones().is_none();
-    let adopting =
-        (store_is_old && !fresh) || matches!(session.session, Some(StoredSession::Zoned(_)));
+    let session_is_old = matches!(session.session, Some(StoredSession::Zoned(_)));
+    let adopting = (store_is_old && !fresh) || session_is_old;
     let store_is_current = stored.is_current();
     let shown = match &session.session {
         Some(StoredSession::Zoned(session)) => zones_on_screen(&stored, session),
@@ -133,6 +143,10 @@ pub fn open(source: &RigSource<'_>, access: Access) -> anyhow::Result<OpenRig> {
         profiles.unwrap_or_default(),
     );
     let (scene_ids, session_ids) = joined.remap_effect_ids(source.effect_ids);
+    let orphaned = joined
+        .session
+        .as_mut()
+        .map_or(0, |session| settle_looks(&joined.rig.zones, session));
     let manager = install(blank, &joined.rig)?;
     let mut store = SceneStore::holding(source.scenes, StoredRig::of(&manager))?;
     let shown_zone = manager
@@ -148,11 +162,19 @@ pub fn open(source: &RigSource<'_>, access: Access) -> anyhow::Result<OpenRig> {
         );
         log_adoption(&joined.report);
         if store_is_old && store_exists {
-            back_up(source.scenes, &std::fs::read(source.scenes)?)?;
+            back_up(source.scenes, BACKUP_SUFFIX, &std::fs::read(source.scenes)?)?;
         }
-        if let Some(bytes) = session.bytes.filter(|_| !session.current) {
-            back_up(source.session, &bytes)?;
+        if let Some(bytes) = session.bytes.as_deref().filter(|_| !session.current) {
+            back_up(source.session, BACKUP_SUFFIX, bytes)?;
         }
+    }
+    if let Some(bytes) = session.bytes.as_deref().filter(|_| orphaned > 0) {
+        let backup = back_up(source.session, ORPHANED_LOOKS_SUFFIX, bytes)?;
+        warn!(
+            looks = orphaned,
+            backup = %backup.display(),
+            "The session has Default scene looks for zones the scene store does not have"
+        );
     }
     if access == Access::Update {
         if adopting || imported.is_some() || scene_ids > 0 || !store_is_current {
@@ -165,12 +187,12 @@ pub fn open(source: &RigSource<'_>, access: Access) -> anyhow::Result<OpenRig> {
             );
         }
         if let Some(snapshot) = &joined.session
-            && (session_ids > 0 || !session.current)
+            && !session_is_old
+            && (session_ids > 0 || orphaned > 0 || !session.current)
         {
             runtime_state::save(source.session, snapshot)?;
             info!(
                 path = %source.session.display(),
-                adopting,
                 effect_ids = session_ids,
                 "Brought the runtime session up to date"
             );
@@ -185,6 +207,7 @@ pub fn open(source: &RigSource<'_>, access: Access) -> anyhow::Result<OpenRig> {
         session: joined.session,
         report: joined.report,
         shown_zone,
+        replaces_old_session: session_is_old && access == Access::Update,
         fresh,
         store,
     })
@@ -296,9 +319,6 @@ fn join(
             Some(StoredSession::Current(_)) | None => default_scene(blank),
         };
         scenes.extend(profiles.into_iter().map(|scene| (scene.id, scene)));
-        for scene in scenes.values_mut() {
-            give_led_zone(scene, default_scene.zones.iter().map(Zone::record));
-        }
         let adopted = adopt_partition(default_scene, active, scenes.into_values().collect());
         let session = session.map(|session| match session {
             // The looks it has are for the zones of an earlier adoption of
@@ -324,8 +344,7 @@ fn join(
 
     let mut report = AdoptionReport::default();
     for mut scene in profiles {
-        give_led_zone(&mut scene, zones.iter().cloned());
-        adopt_scene(&zones, &mut scene, &mut report);
+        adopt_old_scene(&zones, &mut scene, &mut report);
         scenes.insert(scene.id, scene);
     }
     let session = session.map(|session| match session {
@@ -356,32 +375,54 @@ fn default_scene(manager: &SceneManager) -> Scene {
         .expect("a manager for a new rig has the Default scene")
 }
 
-/// Give an old scene with no LED zone the primary one of `zones`, or the
-/// first if none is primary, with nothing in it.
-///
-/// Such a scene took the whole rig and left it dark, and an effect created
-/// its zone on demand. One that covers no zone could not be activated now.
-fn give_led_zone(scene: &mut Scene, zones: impl IntoIterator<Item = ZoneRecord>) {
-    if !scene.zones.iter().any(Zone::is_led_zone) {
-        let primary = zones
-            .into_iter()
-            .filter(|zone| zone.role != ZoneRole::Display)
-            .min_by_key(|zone| zone.role != ZoneRole::Primary);
-        scene
-            .zones
-            .extend(primary.map(|zone| zone.with_look(ZoneLook::default())));
-    }
-}
-
-/// The Default scene as an old session has it.
+/// The Default scene as an old session has it, with a new rig's zone if it
+/// has none, so that there is one whatever the other scenes have.
 fn zoned_default_scene(blank: &SceneManager, session: &ZonedSession) -> Scene {
     let mut scene = default_scene(blank);
     if let Some(settings) = &session.default_scene_settings {
         settings.apply(&mut scene);
     }
     let blank_zones = std::mem::replace(&mut scene.zones, session.default_scene_zones.clone());
-    give_led_zone(&mut scene, blank_zones.iter().map(Zone::record));
+    if !scene.zones.iter().any(Zone::is_led_zone) {
+        scene.zones.extend(blank_zones);
+    }
     scene
+}
+
+/// Leave a session only looks for zones the rig has, and return how many
+/// others had anything in them.
+///
+/// The scene store can be older than the session, when somebody put an
+/// earlier one back, and then its zones are others. Which look was whose
+/// cannot be told, except that one look on its own is the primary zone's if
+/// that has none.
+fn settle_looks(zones: &[ZoneRecord], session: &mut RuntimeSessionSnapshot) -> usize {
+    let empty = |look: &ZoneLook| {
+        let blank = ZoneLook {
+            controls_version: look.controls_version,
+            layers_version: look.layers_version,
+            ..ZoneLook::default()
+        };
+        *look == blank
+    };
+    let (held, orphaned): (BTreeMap<_, _>, BTreeMap<_, _>) =
+        std::mem::take(&mut session.default_looks)
+            .into_iter()
+            .partition(|(id, _)| zones.iter().any(|zone| zone.id == *id));
+    session.default_looks = held;
+    let count = orphaned.values().filter(|look| !empty(look)).count();
+    let mut lit = orphaned
+        .into_values()
+        .filter(|look| !look.layers.is_empty());
+    if let (Some(look), None) = (lit.next(), lit.next())
+        && let Some(primary) = zones.iter().find(|zone| zone.role == ZoneRole::Primary)
+    {
+        let shown = session.default_looks.entry(primary.id).or_default();
+        if shown.layers.is_empty() {
+            *shown = look;
+        }
+    }
+    count
 }
 
 fn active_scene(session: &ZonedSession) -> Option<SceneId> {
@@ -468,17 +509,17 @@ pub(crate) fn log_adoption(report: &AdoptionReport) {
     }
 }
 
-/// Copy a file's original bytes to `<file>.pre-durable-zones.bak`.
+/// Copy a file's original bytes to `<file>.<suffix>.bak`.
 ///
-/// An existing copy is from an earlier upgrade and may be the only one of an
+/// An existing copy is from an earlier start and may be the only one of an
 /// older state, so it is never replaced: the new one is numbered, unless one
 /// with these bytes is already there.
-fn back_up(path: &Path, original: &[u8]) -> anyhow::Result<PathBuf> {
+fn back_up(path: &Path, suffix: &str, original: &[u8]) -> anyhow::Result<PathBuf> {
     let mut name = path
         .file_name()
         .with_context(|| format!("{} has no file name", path.display()))?
         .to_owned();
-    name.push(format!(".{BACKUP_SUFFIX}"));
+    name.push(format!(".{suffix}"));
     for attempt in 1_u32.. {
         let mut name = name.clone();
         if attempt > 1 {
@@ -500,7 +541,7 @@ fn back_up(path: &Path, original: &[u8]) -> anyhow::Result<PathBuf> {
                 info!(
                     path = %path.display(),
                     backup = %backup.display(),
-                    "Kept a copy from before the rig had its own zones"
+                    "Kept a copy of a file that is about to change"
                 );
                 return Ok(backup);
             }

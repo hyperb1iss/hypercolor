@@ -107,8 +107,14 @@ impl Home {
         )
     }
 
+    /// What a start does: open the rig, and replace an old session when
+    /// everything in it was used.
     fn open(&self) -> OpenRig {
-        self.open_as(Access::Update).expect("the rig opens")
+        let rig = self.open_as(Access::Update).expect("the rig opens");
+        if rig.replaces_old_session {
+            runtime_state::save(&self.session(), session_of(&rig)).expect("the session saves");
+        }
+        rig
     }
 
     fn write(&self, name: &str, content: &str) {
@@ -330,6 +336,30 @@ fn a_rig_from_0_9_loads() {
     assert_eq!(session_of(&rig).default_screens.len(), 2);
     assert_eq!(parse(&read(&home.scenes()))["schema_version"], 4);
     assert_eq!(parse(&read(&home.session()))["schema_version"], 2);
+}
+
+/// v0.10.0 accepted a scene with no zones and let it take the whole rig.
+#[test]
+fn a_blackout_from_0_10_keeps_the_whole_rig_dark() {
+    let blackout = hypercolor_core::scene::make_scene("Blackout");
+    let mut scenes = parse(SCENES);
+    scenes["scenes"][blackout.id.to_string()] = json!(blackout);
+    let mut session = parse(SESSION);
+    session["active_scene_id"] = json!(blackout.id);
+    // Both zones are lit under it.
+    session["default_scene_zones"] = json!(named(&captured(SCENES), "Workday").zones);
+    let home = Home::with(&scenes.to_string(), &session.to_string());
+
+    let rig = home.open();
+
+    let zones = ids(rig.manager.zone_records());
+    assert_eq!(zones.len(), 2);
+    let scene = rig.manager.get(&blackout.id).expect("the scene");
+    assert_eq!(looks(scene), [ZoneLook::default(), ZoneLook::default()]);
+    assert_eq!(
+        coverage(&session_of(&rig).stack),
+        [(blackout.id, zones.clone()), (SceneId::DEFAULT, zones)]
+    );
 }
 
 // ── What is written ─────────────────────────────────────────────────────
@@ -759,6 +789,87 @@ fn an_old_store_put_back_under_a_new_session_keeps_what_the_session_shows() {
     }
 }
 
+const NO_NAMED_SCENES: &str = r#"{"schema_version":3,"scenes":{}}"#;
+const LOOKS_COPY: &str = "state/runtime-state.json.orphaned-looks.bak";
+
+/// The captured rig on this release, with a look for each of its two zones,
+/// and then the store of a time before it had named scenes put back. Nothing
+/// there says which zones the looks are for.
+fn looks_without_zones(edit: impl FnOnce(&mut Value)) -> (Home, String) {
+    let home = Home::with(SCENES, SESSION);
+    home.open();
+    let mut session = parse(&read(&home.session()));
+    edit(&mut session["default_looks"]);
+    let session = session.to_string();
+    home.write("state/runtime-state.json", &session);
+    home.write("data/scenes.json", NO_NAMED_SCENES);
+    (home, session)
+}
+
+#[test]
+fn looks_the_rig_has_no_zone_for_are_copied_before_they_are_dropped() {
+    let (home, session) = looks_without_zones(|looks| {
+        let looks = looks.as_object_mut().expect("looks");
+        let lit = looks
+            .values()
+            .find(|look| look["layers"] != json!([]))
+            .cloned()
+            .expect("the Default scene shows something");
+        for look in looks.values_mut() {
+            *look = lit.clone();
+        }
+    });
+
+    let rig = home.open();
+
+    assert_eq!(home.copy(LOOKS_COPY), session);
+    let [zone] = rig.manager.zone_records() else {
+        panic!("a new rig's zone: {:?}", rig.manager.zone_records());
+    };
+    let looks = &session_of(&rig).default_looks;
+    assert!(
+        looks
+            .iter()
+            .all(|(id, look)| *id == zone.id && look.layers.is_empty()),
+        "either look could be the zone's: {looks:?}"
+    );
+
+    home.open();
+    assert_eq!(
+        home.names()
+            .iter()
+            .filter(|name| name.contains("orphaned"))
+            .count(),
+        1,
+        "there is nothing left to drop"
+    );
+}
+
+#[test]
+fn the_only_look_the_rig_has_no_zone_for_goes_to_the_primary_zone() {
+    let mut lit = Value::Null;
+    let (home, session) = looks_without_zones(|looks| {
+        let looks = looks.as_object_mut().expect("looks");
+        let mut shown = looks
+            .values_mut()
+            .filter(|look| look["layers"] != json!([]))
+            .collect::<Vec<_>>();
+        lit = shown.remove(0).clone();
+        for look in shown {
+            look["layers"] = json!([]);
+        }
+    });
+
+    let rig = home.open();
+
+    let primary = rig.manager.zone_records()[0].id;
+    assert_eq!(
+        serde_json::to_value(&session_of(&rig).default_looks[&primary]).expect("a look"),
+        lit
+    );
+    assert_eq!(home.copy(LOOKS_COPY), session);
+}
+
 // ── Files that are not for this release, or not whole ───────────────────
 
 #[test]
@@ -785,6 +896,31 @@ fn a_file_from_a_newer_release_stops_the_start_and_nothing_is_touched() {
         assert_eq!(read(&home.scenes()), scenes);
         assert_eq!(read(&home.session()), session);
     }
+}
+
+/// The session used to be in the data directory, and a copy can be there
+/// still.
+#[test]
+fn a_damaged_copy_in_the_old_place_costs_nothing() {
+    const OLD_PLACE: &str = "data/runtime-state.json";
+    let newer = json!({"schema_version": 3, "from_the_future": true}).to_string();
+    let home = Home::with(SCENES, &newer);
+    home.write(OLD_PLACE, "{ not a session");
+    let before = home.files();
+
+    let error = home
+        .open_as(Access::Update)
+        .expect_err("a newer session must be refused");
+
+    assert!(format!("{error:#}").contains("schema 3"), "{error:#}");
+    assert_eq!(home.files(), before);
+
+    let home = Home::with(SCENES, SESSION);
+    home.write(OLD_PLACE, "{ not a session");
+    assert_eq!(
+        session_of(&home.open()).active_scene_id(),
+        Some(named(&captured(SCENES), "Workday").id)
+    );
 }
 
 /// A scene that was skipped at load would be gone from the file at the next

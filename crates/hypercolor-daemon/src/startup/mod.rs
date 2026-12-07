@@ -265,6 +265,8 @@ pub struct DaemonState {
     pub(super) startup_runtime_snapshot: Option<crate::runtime_state::RuntimeSessionSnapshot>,
     /// See [`crate::stored_rig::OpenRig::shown_zone`].
     pub(super) startup_shown_zone: Option<hypercolor_types::scene::Zone>,
+    /// See [`crate::stored_rig::OpenRig::replaces_old_session`].
+    pub(super) startup_replaces_old_session: bool,
     pub(super) portable_setup: Option<crate::domain::portable_setup::PortableSetupService>,
     pub(super) portable_binding_task: Option<JoinHandle<()>>,
 

@@ -1,6 +1,6 @@
 //! Integration tests for daemon startup orchestration.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -171,6 +171,9 @@ async fn seed_effect_identity_stores(
             default_scene_settings: None,
         },
     );
+    // An older session is replaced at the end of a start. These tests look at
+    // the files before that, so they begin on ones of this release.
+    guard.upgrade_rig();
 
     let device_id = DeviceId::new();
     let mut display =
@@ -461,7 +464,7 @@ impl TestDataDirGuard {
     /// Bring the scene store and the session to this release, as the first
     /// start on them does, without starting.
     fn upgrade_rig(&self) {
-        hypercolor_daemon::stored_rig::open(
+        let rig = hypercolor_daemon::stored_rig::open(
             &hypercolor_daemon::stored_rig::RigSource {
                 scenes: &self.scenes_path(),
                 session: &self.runtime_state_path(),
@@ -474,6 +477,11 @@ impl TestDataDirGuard {
             hypercolor_daemon::stored_rig::Access::Update,
         )
         .expect("the rig upgrades");
+        runtime_state::save(
+            &self.runtime_state_path(),
+            rig.session.as_ref().expect("a session"),
+        )
+        .expect("the session saves");
     }
 }
 
@@ -2666,6 +2674,14 @@ async fn daemon_start_restores_named_active_scene_and_default_zones() {
 
 #[tokio::test]
 async fn outputs_only_a_locked_scene_held_stay_lit_after_the_upgrade() {
+    // The layout takes the outputs while the daemon starts, after the files
+    // were read. A crash before it did leaves that to the next start.
+    for crashed_starts in 0..2 {
+        Box::pin(assert_locked_scene_keeps_its_outputs(crashed_starts)).await;
+    }
+}
+
+async fn assert_locked_scene_keeps_its_outputs(crashed_starts: usize) {
     let guard = TestDataDirGuard::new();
     let captured = SpatialLayout {
         id: "default".into(),
@@ -2708,6 +2724,16 @@ async fn outputs_only_a_locked_scene_held_stay_lit_after_the_upgrade() {
     config.capture.enabled = false;
     config.input.enabled = false;
     let temp = temp_config_file();
+    for _ in 0..crashed_starts {
+        drop(
+            DaemonState::initialize(
+                boot_config(&config),
+                config_manager_for(&config, temp.path()),
+                guard.host(),
+            )
+            .expect("initialize a daemon that never starts"),
+        );
+    }
     let mut state = DaemonState::initialize(
         boot_config(&config),
         config_manager_for(&config, temp.path()),
@@ -2715,6 +2741,9 @@ async fn outputs_only_a_locked_scene_held_stay_lit_after_the_upgrade() {
     )
     .expect("initialize snapshot setup");
     state.start().await.expect("start snapshot setup");
+    runtime_state::load(&guard.runtime_state_path())
+        .expect("the old session was replaced once it was used")
+        .expect("a session");
     let scenes = state.scene_manager.snapshot().await;
     assert_eq!(scenes.active_scene_id(), Some(&scene_id));
     let zone = scenes
@@ -2737,6 +2766,71 @@ async fn outputs_only_a_locked_scene_held_stay_lit_after_the_upgrade() {
         "which has taken the outputs the scene was lighting"
     );
     assert_eq!(render_layout.zones.len(), captured.zones.len());
+}
+
+/// v0.10.0 kept the devices a user took out of a zone under the scene and the
+/// zone, and looked them up by the active scene's primary zone.
+#[tokio::test]
+async fn a_device_taken_out_of_a_zone_stays_out_of_the_zone_that_takes_its_place() {
+    let guard = TestDataDirGuard::new();
+    let (strip, lamp) = ("usb:strip", "usb:lamp");
+    let layout = |outputs| SpatialLayout {
+        zones: outputs,
+        ..empty_layout()
+    };
+    let emptied = hypercolor_core::scene::default_primary_zone(layout(Vec::new()));
+    let mut scene = hypercolor_core::scene::make_scene("Fuller");
+    scene.zones = vec![hypercolor_core::scene::default_primary_zone(layout(vec![
+        test_zone("strip", strip),
+    ]))];
+    let (emptied_id, kept_id) = (emptied.id, scene.zones[0].id);
+    let exclusions = guard.data_dir.join("layout-auto-exclusions.json");
+    write_scene_store(&guard.scenes_path(), [scene]);
+    write_old_session(
+        &guard.runtime_state_path(),
+        &runtime_state::ZonedSession {
+            active_scene_id: Some(SceneId::DEFAULT.to_string()),
+            default_scene_zones: vec![emptied],
+            ..runtime_state::ZonedSession::default()
+        },
+    );
+    std::fs::write(
+        &exclusions,
+        serde_json::json!([{
+            "scope": "zone",
+            "scene_id": SceneId::DEFAULT,
+            "zone_id": emptied_id,
+            "excluded_device_ids": [strip, lamp],
+        }])
+        .to_string(),
+    )
+    .expect("exclusions should write");
+
+    let config = default_config();
+    let temp = temp_config_file();
+    let state = DaemonState::initialize(
+        boot_config(&config),
+        config_manager_for(&config, temp.path()),
+        guard.host(),
+    )
+    .expect("initialization should succeed");
+
+    let scenes = state.scene_manager.snapshot().await;
+    assert_eq!(
+        scenes
+            .zone_records()
+            .iter()
+            .map(|zone| zone.id)
+            .collect::<Vec<_>>(),
+        [kept_id]
+    );
+    drop(scenes);
+    let key = hypercolor_daemon::layout_auto_exclusions::LayoutAutoExclusionKey::zone;
+    assert_eq!(
+        hypercolor_daemon::layout_auto_exclusions::load(&exclusions).expect("exclusions load"),
+        HashMap::from([(key(kept_id), HashSet::from([lamp.to_owned()]))]),
+        "the strip is in the zone, so it was let back in"
+    );
 }
 
 #[tokio::test]

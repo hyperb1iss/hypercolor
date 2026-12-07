@@ -1,9 +1,13 @@
 //! One owned transaction keeps every normal writer fenced until its receipt.
 
 use hypercolor_core::config::PreparedConfigMutation;
-use hypercolor_types::portable_setup::{PortableReferenceCatalog, PortableSetupV1, SetupBindings};
-use hypercolor_types::scene::ZoneRole;
+use hypercolor_types::portable_setup::{
+    PortableReferenceCatalog, PortableScene, PortableSetupV1, SetupBindings,
+};
+use hypercolor_types::scene::{SceneId, ZoneRole};
+use std::collections::BTreeMap;
 use std::sync::{Arc, atomic::Ordering};
+use uuid::Uuid;
 
 use super::domains::{library_snapshot, recovery_map};
 use super::journal::{BackupAncillary, RestoreJournal, RestoreRecovery, RuntimeRestoreProof};
@@ -24,15 +28,23 @@ impl PortableSetupService {
         bindings: SetupBindings,
         options: RestoreOptions,
         shutdown: &PersistenceShutdown,
-        recovery: Option<RestoreRecovery>,
+        mut recovery: Option<RestoreRecovery>,
         mut ancillary: Option<BackupAncillary>,
     ) -> Result<RestoreReport, DomainError> {
         candidate
             .validate()
             .map_err(|error| DomainError::validation(error.to_string()))?;
         // A journal from before the rig had zones holds a setup whose scenes
-        // each have their own. Any other is left as it is.
-        super::partition::adopt(&mut candidate);
+        // each have their own.
+        let mut zoned_scenes = None;
+        if let Some(recovery) = &mut recovery {
+            zoned_scenes = recovery.zoned_scenes.take();
+            if recovery.runtime.predates_the_rigs_zones() {
+                tracing::info!("Finishing a setup restore an older release began");
+                zoned_scenes = Some(candidate.scenes.clone());
+                super::partition::adopt(&mut candidate);
+            }
+        }
         let recovering = recovery.is_some();
         if let Some(proof) = &recovery {
             let proof = &proof.runtime;
@@ -123,23 +135,30 @@ impl PortableSetupService {
                     })
                     .collect()
             };
-            // The scenes on disk were adopted together with a session that
-            // may be from either side of the crash, so they need not match
-            // the journal's. The release that wrote it would have finished
-            // the restore on its next start, so nothing has edited them since.
-            if recovery
-                .as_ref()
-                .is_some_and(|recovery| recovery.runtime.predates_the_rigs_zones())
-            {
-                tracing::info!("Finishing a setup restore an older release began");
-            } else {
-                recovery_map(
+            // An older release's scenes were adopted in memory, along with a
+            // session that may be from either side of its crash. What they
+            // came to need be in neither setup, so they are compared as the
+            // release left them.
+            let zoned = match &zoned_scenes {
+                Some(desired) => self
+                    .zoned_scenes_on_disk(&before, &bindings)?
+                    .map(|on_disk| (on_disk, desired)),
+                None => None,
+            };
+            match zoned {
+                Some((on_disk, desired)) => recovery_map(
+                    "scenes",
+                    &named(&on_disk),
+                    &named(&super::partition::rewritten(&before, &before.scenes)),
+                    &named(&super::partition::rewritten(&candidate, desired)),
+                ),
+                None => recovery_map(
                     "scenes",
                     &named(&current.scenes),
                     &named(&before.scenes),
                     &named(&candidate.scenes),
-                )?;
-            }
+                ),
+            }?;
             // These participants validate file-by-file progress against their
             // operation-owned plans, including deliberate retirement gaps.
             current.effects.clone_from(&before.effects);
@@ -359,6 +378,23 @@ impl PortableSetupService {
                 &bindings,
             )
             .await?;
+        if let Some(scene) = candidate
+            .selection
+            .active_scene_id
+            .filter(|_| options.apply_selection)
+            .and_then(|id| scenes.candidate().get(&id))
+            && scene.zones.is_empty()
+        {
+            // The screens it is for are among the bindings the report lists
+            // as unresolved.
+            tracing::warn!(
+                scene = %scene.name,
+                scene_id = %scene.id,
+                "The restored setup's active scene has nothing to show on this machine; \
+                 the Default scene is on instead"
+            );
+            candidate.selection.active_scene_id = Some(SceneId::DEFAULT);
+        }
         scenes.prepare_runtime(
             source.selection.active_scene_id,
             candidate
@@ -552,6 +588,7 @@ impl PortableSetupService {
             options: options.clone(),
             runtime: runtime_proof,
             ancillary,
+            zoned_scenes,
         };
         let service = self.clone();
         let finish_shutdown = shutdown.clone();
@@ -615,6 +652,31 @@ impl PortableSetupService {
         self.finish_committed(report.applied.manifest.setup_id, &finish_shutdown)
             .await?;
         Ok(report)
+    }
+}
+
+impl PortableSetupService {
+    /// The scenes in the scene store, if a release that gave each its own
+    /// zones wrote it.
+    fn zoned_scenes_on_disk(
+        &self,
+        setup: &PortableSetupV1,
+        bindings: &SetupBindings,
+    ) -> Result<Option<BTreeMap<Uuid, PortableScene>>, DomainError> {
+        let stored = crate::scene_store::load(&self.state.data_dir.join("scenes.json"))
+            .map_err(DomainError::Internal)?;
+        if stored.zones().is_some() {
+            return Ok(None);
+        }
+        let bindings = self.projection_bindings(setup.setup_id, bindings)?;
+        stored
+            .list()
+            .map(|scene| {
+                let portable = PortableScene::project(scene, &bindings).map_err(internal)?;
+                Ok((scene.id.0, portable))
+            })
+            .collect::<Result<_, _>>()
+            .map(Some)
     }
 }
 

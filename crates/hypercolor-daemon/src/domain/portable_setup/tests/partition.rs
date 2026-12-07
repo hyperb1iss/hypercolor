@@ -2,7 +2,9 @@
 //! before the rig had zones, and a restore such a release left unfinished.
 
 use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hypercolor_core::scene::screens::screen_zone_id;
 use hypercolor_types::device::{
@@ -12,7 +14,9 @@ use hypercolor_types::device::{
 use hypercolor_types::effect::EffectId;
 use hypercolor_types::event::{HypercolorEvent, SceneChangeReason};
 use hypercolor_types::layer::{BlendMode, LayerSource, SceneLayer, SceneLayerId};
-use hypercolor_types::portable_setup::{PortableDevice, PortableScene, SetupBindings};
+use hypercolor_types::portable_setup::{
+    PortableDevice, PortableScene, PortableSetupV1, SetupBindings,
+};
 use hypercolor_types::scene::{
     DisplayFaceTarget, Scene, SceneId, SceneKind, SceneMutationMode, UnassignedBehavior, Zone,
     ZoneId, ZoneRole,
@@ -21,6 +25,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{Fixture, SetupIdentity, options};
+use crate::app_state::AppState;
+use crate::domain::DomainError;
 use crate::domain::portable_setup::journal::RestoreJournal;
 use crate::domain::portable_setup::{PortableSetupService, PortableSetupSnapshot};
 use crate::runtime_state::{self, StoredSession, ZonedSession};
@@ -259,7 +265,7 @@ const OLD_SESSION: &str =
 
 /// The captured rig as the setup document v0.10.0 exported for it: scenes
 /// whole, every id as it was.
-fn old_setup(base: &PortableSetupSnapshot) -> hypercolor_types::portable_setup::PortableSetupV1 {
+fn old_setup(base: &PortableSetupSnapshot) -> PortableSetupV1 {
     let store: Value = serde_json::from_str(OLD_SCENES).expect("valid JSON");
     let mut scenes: BTreeMap<Uuid, Scene> =
         serde_json::from_value(store["scenes"].clone()).expect("captured scenes");
@@ -287,7 +293,7 @@ fn old_setup(base: &PortableSetupSnapshot) -> hypercolor_types::portable_setup::
 
     let mut setup = base.manifest.clone();
     let mut bindings = SetupBindings::default();
-    let describe = |name: &str, setup: &mut hypercolor_types::portable_setup::PortableSetupV1| {
+    let describe = |name: &str, setup: &mut PortableSetupV1| {
         let id = Uuid::new_v5(&Uuid::NAMESPACE_OID, name.as_bytes());
         setup.devices.insert(
             id,
@@ -410,46 +416,214 @@ async fn a_setup_from_before_the_rig_had_zones_brings_its_partition() {
     assert_eq!(again.applied.manifest.scenes, exported.manifest.scenes);
 }
 
-/// v0.10.0 crashed with its journal written and some stores replaced, and
-/// the next start is this release's.
+/// A scene with no LED zone took the whole rig and left it dark.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_restore_an_older_release_left_unfinished_is_finished() {
-    for scenes_were_written in [false, true] {
+async fn a_blackout_in_an_old_setup_still_leaves_the_rig_dark() {
+    let (setup_id, portable) = (Uuid::now_v7(), Uuid::now_v7());
+    for screens in 0..2 {
+        let machine = Machine::new(setup_id, portable).await;
+        let base = machine.export().await;
+        let mut setup = old_setup(&base);
+        let mut blackout = setup.scenes[&SceneId::DEFAULT.0].clone();
+        blackout.kind = SceneKind::Named;
+        blackout.name = "Blackout".into();
+        blackout
+            .zones
+            .retain(|zone| zone.display_target.is_some() && screens > 0);
+        assert_eq!(blackout.zones.len(), screens);
+        for zone in &mut blackout.zones {
+            zone.display_target.as_mut().expect("a screen").device = portable;
+        }
+        let blackout_id = SceneId::new();
+        setup.scenes.insert(blackout_id.0, blackout);
+        setup.selection.active_scene_id = Some(blackout_id);
+
+        machine
+            .fixture
+            .drive(machine.fixture.service.restore(
+                &setup,
+                &machine.bindings,
+                options(base.revision),
+            ))
+            .await
+            .expect("an old setup restores");
+
+        let manager = machine.fixture.state.scene_manager.snapshot().await;
+        assert_eq!(manager.active_scene_id(), Some(&blackout_id));
+        assert_eq!(manager.zone_records().len(), 2);
+        let scene = manager.get(&blackout_id).expect("the scene");
+        assert_eq!(scene.zones.len(), 2 + screens);
+        for record in manager.zone_records() {
+            assert_eq!(manager.zone_owner(record.id), Some(blackout_id));
+            let look = scene.zones.iter().find(|zone| zone.id == record.id);
+            assert!(look.expect("a look").layers.is_empty());
+        }
+    }
+}
+
+/// A scene of this release can have a look for a screen and for no zone.
+async fn author_screen_scene(machine: &Machine) -> SceneId {
+    let scenes = &machine.fixture.state.scene_manager;
+    let mut mutation = scenes.begin_mutation().await;
+    let mut scene = hypercolor_core::scene::make_scene("Screen only");
+    scene.zones = vec![face(machine.screen, "Screen face")];
+    let id = scene.id;
+    mutation.create_scene(scene).expect("the scene is valid");
+    mutation
+        .activate(id, None, SceneChangeReason::UserActivate)
+        .expect("the scene activates");
+    scenes.commit_mutation(mutation).await.expect("commits");
+    id
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_scene_for_a_screen_alone_is_not_taken_for_a_blackout() {
+    let (setup_id, portable) = (Uuid::now_v7(), Uuid::now_v7());
+    let first = Machine::new(setup_id, portable).await;
+    let second = Machine::new(setup_id, portable).await;
+    let id = author_screen_scene(&first).await;
+    let sent = first.export().await;
+
+    let received = second.take(&sent).await;
+
+    assert_eq!(received.manifest, sent.manifest);
+    assert_eq!(second.scene(id).await.zones.len(), 1);
+    let manager = second.fixture.state.scene_manager.snapshot().await;
+    assert_eq!(manager.active_scene_id(), Some(&id));
+    let primary = manager.zone_records()[0].id;
+    assert_eq!(manager.zone_owner(primary), Some(SceneId::DEFAULT));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_setup_whose_active_scene_needs_a_missing_screen_restores_the_rest() {
+    let (setup_id, portable) = (Uuid::now_v7(), Uuid::now_v7());
+    let source = Machine::new(setup_id, portable).await;
+    author(&source).await;
+    let id = author_screen_scene(&source).await;
+    let sent = source.export().await;
+    assert_eq!(sent.manifest.selection.active_scene_id, Some(id));
+    let target = Fixture::new("local");
+    let identity = SetupIdentity {
+        setup_id,
+        name: sent.manifest.name.clone(),
+    };
+    let before = target
+        .service
+        .export(identity.clone(), &SetupBindings::default())
+        .await
+        .expect("the setup exports");
+
+    let report = target
+        .drive(target.service.restore(
+            &sent.manifest,
+            &SetupBindings::default(),
+            options(before.revision),
+        ))
+        .await
+        .expect("a missing screen does not stop a restore");
+
+    assert_eq!(report.unresolved_bindings, [portable]);
+    assert_eq!(
+        report.applied.manifest.selection.active_scene_id,
+        Some(SceneId::DEFAULT),
+        "the report says what is on"
+    );
+    let manager = target.state.scene_manager.snapshot().await;
+    assert_eq!(manager.active_scene_id(), Some(&SceneId::DEFAULT));
+    assert!(manager.get(&id).is_some(), "the scene waits for its screen");
+    assert_eq!(named(&manager, "Film").zones.len(), 1);
+    drop(manager);
+    let exported = target
+        .service
+        .export(identity, &SetupBindings::default())
+        .await
+        .expect("the setup exports");
+    assert_eq!(
+        exported.manifest.scenes, sent.manifest.scenes,
+        "and is in the next backup, screen included"
+    );
+}
+
+/// A setup restore that v0.10.0 began and did not finish: its journal and
+/// its files, with the scenes replaced or not.
+struct Unfinished {
+    fixture: Fixture,
+    setup_id: Uuid,
+    store: String,
+}
+
+impl Unfinished {
+    async fn new(scenes_were_written: bool) -> Self {
         let fixture = Fixture::new("local");
         let empty = fixture.empty(Uuid::now_v7()).await;
-        let candidate = old_setup(&empty);
-        let mut before = old_setup(&empty);
+        let setup_id = empty.manifest.setup_id;
+        // A scene both setups have, which the restore brightens. Its zone has
+        // the Default scene's outputs under an id of its own, so the rig does
+        // not take the zone as it is.
+        let mut candidate = old_setup(&empty);
+        let mut reading = candidate.scenes[&SceneId::DEFAULT.0].clone();
+        reading.kind = SceneKind::Named;
+        reading.name = "Reading".into();
+        reading.zones.retain(|zone| zone.display_target.is_none());
+        reading.zones[0].id = ZoneId::new();
+        reading.zones[0].brightness = 0.125;
+        let reading_id = Uuid::now_v7();
+        let mut before = candidate.clone();
         before
             .scenes
-            .retain(|_, scene| scene.kind != SceneKind::Named || scene.name == "First Build");
+            .retain(|_, scene| scene.kind != SceneKind::Named);
+        before.scenes.insert(reading_id, reading.clone());
+        reading.zones[0].brightness = 0.875;
+        candidate.scenes.insert(reading_id, reading);
         before.selection.active_scene_id = Some(SceneId::DEFAULT);
-        let data = fixture.state.data_dir.clone();
-        let state_dir = fixture.state.state_dir.clone();
-        let setup_id = empty.manifest.setup_id;
 
-        // The files of the release that crashed.
-        let mut store: Value = serde_json::from_str(OLD_SCENES).expect("valid JSON");
-        if !scenes_were_written {
-            store["scenes"]
-                .as_object_mut()
-                .expect("scenes")
-                .retain(|_, scene| scene["name"] == "First Build");
-        }
-        std::fs::write(data.join("scenes.json"), store.to_string()).expect("scenes write");
-        let mut on_disk: Value = serde_json::from_str(OLD_SESSION).expect("valid JSON");
-        on_disk["active_scene_id"] = json!(SceneId::DEFAULT);
-        std::fs::write(state_dir.join("runtime-state.json"), on_disk.to_string())
-            .expect("session writes");
-        let Some(session @ StoredSession::Zoned(_)) =
-            runtime_state::read(&state_dir.join("runtime-state.json")).expect("session reads")
-        else {
-            panic!("an old session");
+        // The files, with every device as a machine that knows none of them
+        // has it.
+        let local = |setup: &PortableSetupV1| {
+            setup
+                .scenes
+                .iter()
+                .map(|(id, scene)| {
+                    let scene =
+                        scene.materialize(SceneId(*id), &SetupBindings::default(), (640, 480));
+                    (*id, scene)
+                })
+                .collect::<BTreeMap<_, _>>()
         };
-        let mut desired: Value = serde_json::from_str(OLD_SESSION).expect("valid JSON");
+        let mut on_disk = local(if scenes_were_written {
+            &candidate
+        } else {
+            &before
+        });
+        on_disk.remove(&SceneId::DEFAULT.0);
+        let store = json!({ "schema_version": 3, "scenes": on_disk });
+        let session = |setup: &PortableSetupV1| {
+            json!({
+                "schema_version": 1,
+                "active_scene_id": setup.selection.active_scene_id,
+                "default_scene_zones": local(setup)[&SceneId::DEFAULT.0].zones,
+                "active_layout_id": null,
+                "manual_paused": false,
+            })
+        };
+        let mut desired = session(&candidate);
         desired
             .as_object_mut()
             .expect("an object")
             .remove("schema_version");
+
+        let unfinished = Self {
+            fixture,
+            setup_id,
+            store: store.to_string(),
+        };
+        std::fs::write(unfinished.scenes(), &unfinished.store).expect("scenes write");
+        std::fs::write(unfinished.session(), session(&before).to_string()).expect("session writes");
+        let Some(session @ StoredSession::Zoned(_)) =
+            runtime_state::read(&unfinished.session()).expect("session reads")
+        else {
+            panic!("an old session");
+        };
         let journal = json!({
             "phase": "pending",
             "schema_version": 1,
@@ -461,6 +635,7 @@ async fn a_restore_an_older_release_left_unfinished_is_finished() {
             "runtime": { "before": session, "candidate": desired },
             "ancillary": null,
         });
+        let state_dir = &unfinished.fixture.state.state_dir;
         std::fs::create_dir_all(state_dir.join("portable-setups")).expect("journal directory");
         std::fs::write(
             state_dir.join(format!("portable-setups/{setup_id}.transaction.json")),
@@ -468,72 +643,173 @@ async fn a_restore_an_older_release_left_unfinished_is_finished() {
         )
         .expect("journal writes");
         assert!(
-            super::super::pending_restore_exists(&state_dir).expect("the journal decodes"),
+            super::super::pending_restore_exists(state_dir).expect("the journal decodes"),
             "startup sees that a restore owns the files"
         );
+        unfinished
+    }
 
+    fn scenes(&self) -> PathBuf {
+        self.fixture.state.data_dir.join("scenes.json")
+    }
+
+    fn session(&self) -> PathBuf {
+        self.fixture.state.state_dir.join("runtime-state.json")
+    }
+
+    /// A daemon on the files as they are now.
+    fn start(&self) -> (Arc<AppState>, PortableSetupService) {
         let state = Arc::new(
-            crate::app_state::AppStateBuilder::new(data.clone())
-                .with_state_dir(state_dir.clone())
-                .with_config_manager(Arc::clone(&fixture.config))
+            crate::app_state::AppStateBuilder::new(self.fixture.state.data_dir.clone())
+                .with_state_dir(self.fixture.state.state_dir.clone())
+                .with_config_manager(Arc::clone(&self.fixture.config))
                 .build(),
         );
         let service = PortableSetupService::new(Arc::clone(&state)).expect("service");
-        let recover = async {
-            let future = service.recover();
-            tokio::pin!(future);
-            loop {
-                tokio::select! {
-                    result = &mut future => break result,
-                    () = tokio::task::yield_now() => {
-                        state
-                            .layout_publication_test_executor()
-                            .execute_next_layout_publication()
-                            .await
-                            .expect("the layout publishes");
-                    }
-                }
-            }
-        };
-        tokio::time::timeout(std::time::Duration::from_secs(15), recover)
-            .await
-            .expect("recovery ends")
-            .expect("recovery succeeds");
+        (state, service)
+    }
 
+    async fn assert_finished(&self, state: &AppState, service: &PortableSetupService) {
         let manager = state.scene_manager.snapshot().await;
-        assert_eq!(manager.scene_count(), 5);
+        assert_eq!(manager.scene_count(), 6);
         assert_eq!(manager.zone_records().len(), 2);
         assert_eq!(
             manager.active_scene_id(),
             Some(&named(&manager, "Workday").id)
         );
+        assert!(
+            named(&manager, "Reading").zones[0].brightness > 0.5,
+            "the scene both setups have is the restored one"
+        );
         assert!(matches!(
-            service.read_journal(setup_id).expect("the journal reads"),
+            service
+                .read_journal(self.setup_id)
+                .expect("the journal reads"),
             Some(RestoreJournal::Committed {
                 finalized: true,
                 ..
             })
         ));
-        let store = crate::scene_store::load(&data.join("scenes.json")).expect("store loads");
+        let store = crate::scene_store::load(&self.scenes()).expect("store loads");
         assert_eq!(store.zones(), Some(manager.zone_records()));
-        let saved = runtime_state::load(&state_dir.join("runtime-state.json"))
+        let saved = runtime_state::load(&self.session())
             .expect("the session is this release's")
             .expect("a session");
         assert_eq!(saved.active_scene_id(), manager.active_scene_id().copied());
+        let copy = self
+            .fixture
+            .state
+            .data_dir
+            .join("scenes.json.pre-durable-zones.bak");
         assert_eq!(
-            std::fs::read_to_string(data.join("scenes.json.pre-durable-zones.bak"))
-                .expect("a copy of the old store"),
-            serde_json::to_string(&{
-                let mut store: Value = serde_json::from_str(OLD_SCENES).expect("valid JSON");
-                if !scenes_were_written {
-                    store["scenes"]
-                        .as_object_mut()
-                        .expect("scenes")
-                        .retain(|_, scene| scene["name"] == "First Build");
-                }
-                store
-            })
-            .expect("serializes")
+            std::fs::read_to_string(copy).expect("a copy of the old store"),
+            self.store
         );
     }
+}
+
+/// Recover as startup does, with the renderer's part of it.
+async fn recover(state: &AppState, service: &PortableSetupService) -> Result<(), DomainError> {
+    let recovery = async {
+        let future = service.recover();
+        tokio::pin!(future);
+        loop {
+            tokio::select! {
+                result = &mut future => break result,
+                () = tokio::task::yield_now() => {
+                    state
+                        .layout_publication_test_executor()
+                        .execute_next_layout_publication()
+                        .await
+                        .expect("the layout publishes");
+                }
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(15), recovery)
+        .await
+        .expect("recovery ends")
+}
+
+/// The next start after the crash is this release's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restore_an_older_release_left_unfinished_is_finished() {
+    for scenes_were_written in [false, true] {
+        let unfinished = Unfinished::new(scenes_were_written).await;
+        let (state, service) = unfinished.start();
+
+        recover(&state, &service).await.expect("recovery succeeds");
+
+        unfinished.assert_finished(&state, &service).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_crash_while_finishing_an_older_releases_restore_is_recovered_too() {
+    for scenes_were_written in [false, true] {
+        let unfinished = Unfinished::new(scenes_were_written).await;
+        for stuck in [unfinished.scenes(), unfinished.session()] {
+            // The daemon dies with the journal rewritten and this file not.
+            let as_it_was = std::fs::read(&stuck).expect("the file reads");
+            let (state, service) = unfinished.start();
+            let writer = crate::persistence::AtomicFileWriter::new(&stuck).expect("a writer");
+            writer.set_injected_commit_failures(usize::MAX);
+            let recovery = {
+                let service = service.clone();
+                tokio::spawn(async move { service.recover().await })
+            };
+            tokio::time::timeout(Duration::from_secs(15), async {
+                while writer.pending_failure().is_none() {
+                    assert!(!recovery.is_finished(), "recovery stopped before the write");
+                    state
+                        .layout_publication_test_executor()
+                        .execute_next_layout_publication()
+                        .await
+                        .expect("the layout publishes");
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("recovery never wrote {}", stuck.display()));
+            state.layout_publication_test_executor().close_renderer();
+            service
+                .shutdown_when_writers_closed()
+                .await
+                .expect("the daemon stops");
+            recovery
+                .await
+                .expect("recovery returns")
+                .expect_err("recovery is left for the next start");
+            writer.set_injected_commit_failures(0);
+            writer
+                .flush(Duration::from_secs(3))
+                .expect("the writer is free");
+            std::fs::write(&stuck, as_it_was).expect("the file goes back");
+            writer.forget_durable_bytes();
+        }
+
+        let (state, service) = unfinished.start();
+        recover(&state, &service).await.expect("recovery succeeds");
+
+        unfinished.assert_finished(&state, &service).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn scenes_changed_since_an_older_releases_crash_are_not_replaced() {
+    let unfinished = Unfinished::new(false).await;
+    let changed = unfinished.store.replace("Reading", "Changed since");
+    assert_ne!(changed, unfinished.store);
+    std::fs::write(unfinished.scenes(), &changed).expect("scenes write");
+    let (state, service) = unfinished.start();
+
+    let error = recover(&state, &service)
+        .await
+        .expect_err("somebody's edit is in the way");
+
+    assert!(matches!(&error, DomainError::Conflict { .. }), "{error:?}");
+    assert_eq!(
+        std::fs::read_to_string(unfinished.scenes()).expect("scenes read"),
+        changed
+    );
 }

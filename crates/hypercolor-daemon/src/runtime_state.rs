@@ -258,9 +258,9 @@ pub fn read(path: &Path) -> Result<Option<StoredSession>, RuntimeSessionError> {
 ///
 /// # Errors
 ///
-/// Returns an error when either file cannot be read, the old one does not
-/// hold a session this build knows, the destination cannot be prepared, or
-/// the old file cannot be retired.
+/// Returns an error when either file cannot be read or is from a newer
+/// release, the old one is all there is and is damaged, the destination
+/// cannot be prepared, or the old file cannot be retired.
 pub fn relocate(
     legacy_path: &Path,
     canonical_path: &Path,
@@ -275,12 +275,18 @@ pub fn relocate(
         legacy_path.to_path_buf(),
         canonical_path.to_path_buf(),
     );
-    let migrated = migrate(&SessionRelocation, &entry, &writer)?;
+    let relocation = SessionRelocation {
+        moved: canonical_path.exists(),
+    };
+    let migrated = migrate(&relocation, &entry, &writer)?;
     Ok((migrated.document, migrated.outcome))
 }
 
 /// Carries a session's bytes across the move as they are.
-struct SessionRelocation;
+struct SessionRelocation {
+    /// Whether there is a session in the new place.
+    moved: bool,
+}
 
 impl MigratedStore for SessionRelocation {
     type Document = Vec<u8>;
@@ -291,9 +297,13 @@ impl MigratedStore for SessionRelocation {
         path: &Path,
     ) -> Result<VersionedDocument<Self::Document>, Self::Error> {
         let raw = read_bytes(path)?;
-        // A damaged session in the right place is for the reader to report.
-        let schema =
-            decode(path, &raw).map_or(RUNTIME_SESSION_SCHEMA_VERSION, |found| found.schema);
+        let schema = match decode(path, &raw) {
+            Ok(found) => found.schema,
+            Err(error @ RuntimeSessionError::UnsupportedSchema { .. }) => return Err(error),
+            // A damaged session in the right place is for the reader to
+            // report, and nothing in the old place outranks it.
+            Err(_) => RUNTIME_SESSION_SCHEMA_VERSION,
+        };
         Ok(VersionedDocument::new(schema, raw))
     }
 
@@ -302,8 +312,19 @@ impl MigratedStore for SessionRelocation {
         path: &Path,
     ) -> Result<Option<VersionedDocument<Self::Document>>, Self::Error> {
         let raw = read_bytes(path)?;
-        let schema = decode(path, &raw)?.schema;
-        Ok(Some(VersionedDocument::new(schema, raw)))
+        match decode(path, &raw) {
+            Ok(found) => Ok(Some(VersionedDocument::new(found.schema, raw))),
+            // Damage here must not cost the session that has moved already.
+            Err(RuntimeSessionError::Parse { source, .. }) if self.moved => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %source,
+                    "Ignored a damaged runtime session in the place an older release used"
+                );
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn encode(&self, document: &Self::Document) -> Result<Vec<u8>, Self::Error> {

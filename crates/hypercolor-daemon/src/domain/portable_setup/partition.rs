@@ -6,10 +6,13 @@
 //! machines. The Default scene covers every zone, so once a document agrees
 //! with itself, that scene's zones are the rig's.
 
+use std::collections::BTreeMap;
+
 use hypercolor_core::scene::partition::{AdoptionReport, adopt_partition, adopt_scene};
 use hypercolor_types::device::DeviceId;
 use hypercolor_types::portable_setup::{PortableScene, PortableSetupV1, SetupBindings};
 use hypercolor_types::scene::{Scene, SceneId, Zone, ZoneRecord};
+use uuid::Uuid;
 
 /// Bring every scene of `setup` to one partition, the document's own.
 ///
@@ -17,13 +20,25 @@ use hypercolor_types::scene::{Scene, SceneId, Zone, ZoneRecord};
 /// scene says nothing about the rig and is left as it is too.
 pub(super) fn adopt(setup: &mut PortableSetupV1) -> AdoptionReport {
     let document = Document::of(setup);
-    let mut scenes = document.scenes(setup);
+    let mut scenes = document.scenes(&setup.scenes);
     let Some(default) = take_default(&mut scenes) else {
         return AdoptionReport::default();
     };
-    let adopted = adopt_partition(default, setup.selection.active_scene_id, scenes);
-    // The Default scene is beneath every other, so some scene is active.
-    setup.selection.active_scene_id = adopted.stack.first().map(|entry| entry.scene_id);
+    scenes.retain(|scene| !is_for_screens_alone(&setup.scenes[&scene.id.0]));
+    // A scene for screens alone leaves the zones to the Default scene, so
+    // that is what they show while it is active.
+    let active = setup.selection.active_scene_id;
+    let on_zones = active.filter(|id| {
+        setup
+            .scenes
+            .get(&id.0)
+            .is_none_or(|scene| !is_for_screens_alone(scene))
+    });
+    let adopted = adopt_partition(default, on_zones, scenes);
+    if on_zones == active {
+        // The Default scene is beneath every other, so some scene is active.
+        setup.selection.active_scene_id = adopted.stack.first().map(|entry| entry.scene_id);
+    }
     document.replace_scenes(
         setup,
         adopted
@@ -41,7 +56,7 @@ pub(super) fn adopt(setup: &mut PortableSetupV1) -> AdoptionReport {
 pub(super) fn align(setup: &mut PortableSetupV1) -> AdoptionReport {
     let mut report = AdoptionReport::default();
     let document = Document::of(setup);
-    let mut scenes = document.scenes(setup);
+    let mut scenes = document.scenes(&setup.scenes);
     let Some(default) = take_default(&mut scenes) else {
         return report;
     };
@@ -51,6 +66,35 @@ pub(super) fn align(setup: &mut PortableSetupV1) -> AdoptionReport {
     }
     document.replace_scenes(setup, scenes);
     report
+}
+
+/// `scenes` with a display zone under the id this release gives it, and each
+/// with the zones it came with. They are of `setup`, or of a version of it
+/// with the same devices.
+pub(super) fn rewritten(
+    setup: &PortableSetupV1,
+    scenes: &BTreeMap<Uuid, PortableScene>,
+) -> BTreeMap<Uuid, PortableScene> {
+    let document = Document::of(setup);
+    document
+        .scenes(scenes)
+        .iter()
+        .map(|scene| (scene.id.0, document.project(scene)))
+        .collect()
+}
+
+/// Whether a scene has a look for screens and for no LED zone, on purpose.
+///
+/// Before the rig had zones, a scene without any took all of it and left it
+/// dark. Only since then does a document have a display zone under the id of
+/// its screen.
+fn is_for_screens_alone(scene: &PortableScene) -> bool {
+    !scene.zones.is_empty()
+        && scene.zones.iter().all(|zone| {
+            zone.display_target
+                .as_ref()
+                .is_some_and(|target| zone.id == target.zone_id())
+        })
 }
 
 /// The LED zones of a scene as the rig's records.
@@ -90,19 +134,21 @@ impl Document {
         }
     }
 
-    fn scenes(&self, setup: &PortableSetupV1) -> Vec<Scene> {
-        setup
-            .scenes
+    fn scenes(&self, scenes: &BTreeMap<Uuid, PortableScene>) -> Vec<Scene> {
+        scenes
             .iter()
             .map(|(id, scene)| scene.materialize(SceneId(*id), &self.identity, self.canvas))
             .collect()
     }
 
+    fn project(&self, scene: &Scene) -> PortableScene {
+        PortableScene::project(scene, &self.identity)
+            .expect("a document's own device ids are its bindings")
+    }
+
     fn replace_scenes(&self, setup: &mut PortableSetupV1, scenes: impl IntoIterator<Item = Scene>) {
         for scene in scenes {
-            let portable = PortableScene::project(&scene, &self.identity)
-                .expect("a document's own device ids are its bindings");
-            setup.scenes.insert(scene.id.0, portable);
+            setup.scenes.insert(scene.id.0, self.project(&scene));
         }
     }
 }

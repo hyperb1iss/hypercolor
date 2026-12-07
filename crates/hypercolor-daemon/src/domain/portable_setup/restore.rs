@@ -320,6 +320,7 @@ impl PortableSetupService {
             options,
             runtime,
             ancillary,
+            zoned_scenes,
             ..
         }) = journal
         else {
@@ -338,6 +339,7 @@ impl PortableSetupService {
             Some(RestoreRecovery {
                 runtime,
                 bindings: previous_bindings,
+                zoned_scenes,
             }),
             ancillary,
         ))

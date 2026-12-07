@@ -451,6 +451,7 @@ async fn recovery_preserves_a_third_device_output_value_on_the_original_binding(
                 candidate: StoredSession::Current(runtime),
             },
             bindings,
+            zoned_scenes: None,
         }),
         None,
     ))

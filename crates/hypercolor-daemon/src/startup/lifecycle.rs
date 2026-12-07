@@ -630,6 +630,7 @@ impl DaemonState {
                 .apply_runtime_session_snapshot(snapshot, restore_last_selection)
                 .await
             {
+                self.startup_replaces_old_session = false;
                 warn!(%error, "Failed to restore runtime session snapshot");
             }
             if restore_last_selection
@@ -654,6 +655,13 @@ impl DaemonState {
 
         if !restore_last_selection {
             self.activate_configured_start_scene(scene_mode).await;
+        }
+        // Last, so that a crash anywhere above leaves the next start the same
+        // session to do it all from.
+        if std::mem::take(&mut self.startup_replaces_old_session)
+            && let Err(error) = self.persist_runtime_session_snapshot().await
+        {
+            warn!(%error, "Failed to replace the session from before the rig's zones");
         }
     }
 
