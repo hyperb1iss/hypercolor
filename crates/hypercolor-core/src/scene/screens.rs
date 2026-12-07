@@ -1104,72 +1104,101 @@ pub(super) fn stored_faces_of(
 /// Carry a zone's layer scopes across a wholesale replacement of its
 /// outputs.
 ///
-/// A stored layout mints its own output ids, so the same device segment
-/// can come back from another layout under another id. A scope names an
-/// output by id, and a layer scoped to the old id would go dormant while
-/// its device sits right there. For each scope id the new outputs lack,
-/// the old output it named is matched by device and segment: when the
-/// segment is held exactly once on each side, the id is rewritten to the
-/// new output's.
+/// A stored layout mints its own output ids, and cuts a channel into
+/// components as it likes, so the LEDs a scope names can come back from
+/// another layout under other ids. A scope gains every new output that
+/// [takes over](takes_over) from its outputs that left. An id whose LEDs the
+/// scope's new outputs take over in turn leaves the scope. Any other stays,
+/// dormant, for the LEDs that went nowhere.
 ///
-/// Components share a segment, each on a run of LEDs of its own, and two
-/// layouts can cut one segment differently. Where a side holds the segment
-/// more than once, the layer follows its LEDs: to every new output that has
-/// some of them and none of an old output outside the scope. That is
-/// identity, not widening.
-///
-/// With no match the id stays, as any id whose output left does. When two
-/// new outputs have the same LEDs, nothing says which one the layer means,
-/// so the id is left alone too: it is dormant until its own output returns,
-/// and a round trip through another layout brings it back where it was.
+/// The same question decides both, so the way back undoes it: the outputs
+/// that left return to the scope and the ones that came leave it, and the
+/// layer is on the same LEDs as before. That needs a scope whose ids are all
+/// in the zone, or at least not only in the other layout. Keeping every id
+/// would break it: one layout's id can be other LEDs in a third, and the
+/// layer would come back from there with those as well.
 ///
 /// Returns whether any scope changed.
 pub(super) fn follow_outputs(zone: &mut Zone, new: &[Output]) -> bool {
     let mut changed = false;
     let old = &zone.layout.zones;
     for layer in &mut zone.layers {
-        let Some(scope) = layer.scope.as_mut() else {
+        let Some(before) = &layer.scope else {
             continue;
         };
-        let followers = |id: &String| {
-            let was = old
+        let (left, others) = gone_from(old, new, before);
+        let mut scope = before.clone();
+        scope.outputs.extend(
+            only_in(new, old)
+                .filter(|now| takes_over(&left, &others, now))
+                .map(|now| now.id.clone()),
+        );
+        let (came, others) = gone_from(new, old, &scope);
+        scope.outputs.retain(|id| {
+            !left
                 .iter()
-                .find(|output| output.id == *id)
-                .filter(|_| new.iter().all(|output| output.id != *id))?;
-            let whole = only(new.iter().filter(|output| output.shares_segment(was)))
-                .filter(|_| only(old.iter().filter(|output| output.shares_segment(was))).is_some());
-            if let Some(now) = whole {
-                return Some(vec![now.id.clone()]);
-            }
-            let now = new
-                .iter()
-                .filter(|now| now.shares_leds(was) && old.iter().all(|was| was.id != now.id))
-                .filter(|now| {
-                    old.iter()
-                        .filter(|was| was.shares_leds(now))
-                        .all(|was| scope.contains(&was.id))
-                })
-                .filter(|now| only(new.iter().filter(|other| other.shares_leds(now))).is_some())
-                .map(|now| now.id.clone())
-                .collect::<Vec<_>>();
-            (!now.is_empty()).then_some(now)
-        };
-        let outputs = scope
-            .outputs
-            .iter()
-            .flat_map(|id| followers(id).unwrap_or_else(|| vec![id.clone()]))
-            .collect::<Vec<_>>();
-        if outputs != scope.outputs {
-            *scope = LayerScope { outputs }.normalized();
+                .any(|was| was.id == *id && takes_over(&came, &others, was))
+        });
+        let scope = scope.normalized();
+        if scope != *before {
+            layer.scope = Some(scope);
             changed = true;
         }
     }
     changed
 }
 
-/// The item of an iterator that has exactly one.
-fn only<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
-    items.next().filter(|_| items.next().is_none())
+/// The outputs of `here` that `there` has none of by id.
+fn only_in<'a>(here: &'a [Output], there: &'a [Output]) -> impl Iterator<Item = &'a Output> {
+    here.iter()
+        .filter(|output| there.iter().all(|other| other.id != output.id))
+}
+
+/// The outputs `scope` names that are only in `here`, and the outputs of
+/// `here` it does not name.
+fn gone_from<'a>(
+    here: &'a [Output],
+    there: &'a [Output],
+    scope: &LayerScope,
+) -> (Vec<&'a Output>, Vec<&'a Output>) {
+    let scoped = only_in(here, there).filter(|output| scope.contains(&output.id));
+    let others = here.iter().filter(|output| !scope.contains(&output.id));
+    (scoped.collect(), others.collect())
+}
+
+/// Whether `output` is only LEDs that the outputs `scoped` have between
+/// them, and none that one of `others` has. A layer on those outputs and not
+/// on the others can be on this one instead, and light nothing it did not.
+pub(super) fn takes_over(scoped: &[&Output], others: &[&Output], output: &Output) -> bool {
+    hold_all_leds(scoped, output) && others.iter().all(|other| !other.shares_leds(output))
+}
+
+/// Whether the outputs `held` have every LED of `output` between them.
+///
+/// An output that is no component has its whole segment, and nothing here
+/// says how long that is: its samples are stretched over it. So only another
+/// such output is sure to have all of it.
+pub(super) fn hold_all_leds(held: &[&Output], output: &Output) -> bool {
+    let Some(mut runs) = held
+        .iter()
+        .filter(|held| held.shares_segment(output))
+        .map(|held| held.led_run())
+        .collect::<Option<Vec<_>>>()
+    else {
+        return true;
+    };
+    let Some(wanted) = output.led_run() else {
+        return false;
+    };
+    runs.sort_unstable_by_key(|run| run.start);
+    let held_to = runs.iter().fold(wanted.start, |held_to, run| {
+        if run.start <= held_to {
+            held_to.max(run.end)
+        } else {
+            held_to
+        }
+    });
+    !runs.is_empty() && held_to >= wanted.end
 }
 
 /// Take one screen out of a shared layer's scope and give it a copy of its

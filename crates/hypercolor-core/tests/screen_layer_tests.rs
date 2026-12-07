@@ -1944,7 +1944,7 @@ fn one_screen_named_three_ways_keeps_its_face_through_each_layout_and_a_clear() 
 }
 
 #[test]
-fn a_scope_is_left_alone_when_no_segment_or_more_than_one_could_be_meant() {
+fn a_scoped_layer_is_on_every_output_that_has_its_segment_and_waits_for_one_that_does() {
     let rig = rig();
     let keys = scoped(effect_layer(), &["keys"]);
     let authored = scene(vec![primary(
@@ -1967,18 +1967,18 @@ fn a_scope_is_left_alone_when_no_segment_or_more_than_one_could_be_meant() {
     let followed = scoped(keys, &["keys-one"]);
     assert_eq!(layers(&manager), vec![followed.clone()]);
 
-    // The layout holds the keyboard's segment twice: nothing says which
-    // one the layer meant.
+    // The layout holds the keyboard's segment twice: both are the keyboard.
     let twice = layout(vec![
         renamed("keys-left", &strip("keys")),
         renamed("keys-right", &strip("keys")),
     ]);
     assert!(manager.sync_primary_zone_layout(&twice));
-    assert_eq!(layers(&manager), vec![followed.clone()], "the id waits");
+    let on_both = scoped(followed, &["keys-left", "keys-right"]);
+    assert_eq!(layers(&manager), vec![on_both.clone()]);
 
-    // And a layout without the segment leaves the id waiting too.
+    // A layout without the segment leaves the ids waiting.
     assert!(manager.sync_primary_zone_layout(&layout(Vec::new())));
-    assert_eq!(layers(&manager), vec![followed]);
+    assert_eq!(layers(&manager), vec![on_both]);
 }
 
 /// `led_count` LEDs of one channel, as one component among several.
@@ -2034,9 +2034,9 @@ fn a_scoped_layer_follows_its_leds_through_layouts_that_cut_a_channel_differentl
 }
 
 /// A layout that holds one device segment twice next to a layout that
-/// holds it once. A scope authored under either comes back live after a
-/// trip through the other, because an id is only rewritten when the
-/// segment is single on both sides.
+/// holds it once. A scope authored under either comes back as it was after a
+/// trip through the other. The one output is not the layer's when the layer
+/// was on one of the two and left the other alone.
 #[test]
 fn a_scope_survives_a_round_trip_through_a_layout_that_holds_its_segment_differently() {
     let rig = rig();
@@ -2046,7 +2046,10 @@ fn a_scope_survives_a_round_trip_through_a_layout_that_holds_its_segment_differe
     ]);
     let once = layout(vec![renamed("board-one", &strip("keys"))]);
 
-    for (home, away, id) in [(&twice, &once, "board-a"), (&once, &twice, "board-one")] {
+    for (home, away, id, abroad_ids) in [
+        (&twice, &once, "board-a", vec!["board-a"]),
+        (&once, &twice, "board-one", vec!["board-a", "board-b"]),
+    ] {
         let overlay = scoped(effect_layer(), &[id]);
         let authored = scene(vec![primary(home.zones.clone(), vec![overlay.clone()])]);
         let scene_id = authored.id;
@@ -2060,9 +2063,10 @@ fn a_scope_survives_a_round_trip_through_a_layout_that_holds_its_segment_differe
         };
 
         assert!(manager.sync_primary_zone_layout(away));
-        let abroad = zone(&manager);
-        assert_eq!(abroad.layers, vec![overlay.clone()], "the id is kept");
-        assert!(abroad.layer_is_dormant(&abroad.layers[0]));
+        assert_eq!(
+            zone(&manager).layers,
+            vec![scoped(overlay.clone(), &abroad_ids)]
+        );
 
         assert!(manager.sync_primary_zone_layout(home));
         let back = zone(&manager);

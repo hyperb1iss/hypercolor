@@ -409,34 +409,6 @@ fn shared_outputs(members: &[Output], held: &[Output]) -> usize {
         .count()
 }
 
-/// Whether the outputs `held` have every LED of `output` between them.
-///
-/// An output that is no component has its whole segment, and nothing here
-/// says how long that is: its samples are stretched over it. So only another
-/// such output is sure to have all of it.
-fn hold_all_leds(held: &[&Output], output: &Output) -> bool {
-    let Some(mut runs) = held
-        .iter()
-        .filter(|held| held.shares_segment(output))
-        .map(|held| held.led_run())
-        .collect::<Option<Vec<_>>>()
-    else {
-        return true;
-    };
-    let Some(wanted) = output.led_run() else {
-        return false;
-    };
-    runs.sort_unstable_by_key(|run| run.start);
-    let held_to = runs.iter().fold(wanted.start, |held_to, run| {
-        if run.start <= held_to {
-            held_to.max(run.end)
-        } else {
-            held_to
-        }
-    });
-    !runs.is_empty() && held_to >= wanted.end
-}
-
 fn led_zones(scene: &Scene) -> impl Iterator<Item = &Zone> {
     scene.zones.iter().filter(|zone| zone.is_led_zone())
 }
@@ -586,9 +558,9 @@ fn make_names_unique(records: &mut [ZoneRecord]) -> Vec<RenamedZone> {
 /// An output a record has under the same id keeps its zone there, with the
 /// LEDs it has in `scene`. An output whose LEDs no record has joins the
 /// primary one, where the scene placed it. Neither is possible where an
-/// output the scene does not know has some of the same LEDs. Nor can an
-/// output that a layer is scoped to be part of a longer one, where the layer
-/// would have to leave the rest of it dark.
+/// output the scene does not know has some of the same LEDs. Nor can a
+/// layer's outputs be part of a longer one, where the layer would have to
+/// leave the rest of it dark.
 fn place_outputs_of(records: &mut [ZoneRecord], scene: &Scene) -> bool {
     let lit = led_zones(scene)
         .flat_map(|zone| &zone.layout.zones)
@@ -611,22 +583,29 @@ fn place_outputs_of(records: &mut [ZoneRecord], scene: &Scene) -> bool {
         .iter()
         .flat_map(|record| &record.layout.zones)
         .collect::<Vec<_>>();
-    let (renamed, missing): (Vec<_>, Vec<_>) = lit
+    let missing = lit
         .iter()
         .copied()
         .filter(|output| held.iter().all(|held| held.id != output.id))
-        .partition(|output| hold_all_leds(&held, output));
-    let scoped = |output: &&&Output| {
-        led_zones(scene)
-            .flat_map(|zone| &zone.layers)
+        .filter(|output| !screens::hold_all_leds(&held, output))
+        .collect::<Vec<_>>();
+    let keeps_its_layers = |zone: &Zone| {
+        zone.layers
+            .iter()
             .filter_map(|layer| layer.scope.as_ref())
-            .any(|scope| scope.contains(&output.id))
+            .all(|scope| {
+                let (scoped, others): (Vec<_>, Vec<_>) = zone
+                    .layout
+                    .zones
+                    .iter()
+                    .partition(|output| scope.contains(&output.id));
+                held.iter()
+                    .filter(|held| named(&held.id).is_none())
+                    .filter(|held| scoped.iter().any(|output| output.shares_leds(held)))
+                    .all(|held| screens::takes_over(&scoped, &others, held))
+            })
     };
-    if renamed.iter().filter(scoped).any(|output| {
-        held.iter()
-            .filter(|held| held.shares_leds(output))
-            .any(|held| !hold_all_leds(&[output], held))
-    }) {
+    if !led_zones(scene).all(keeps_its_layers) {
         return false;
     }
     placed.extend(&missing);
