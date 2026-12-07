@@ -3063,10 +3063,10 @@ with its zone and stack position before and after and its scope before and
 after. To undo an edit exactly, send the reversed `changes` together with the
 reversed `layer_moves`: the daemon then applies those moves and carries nothing
 else. `layer_moves` is only valid beside explicit `changes`. Each move has to
-follow an output that the same edit moves between zones: it may drop the ids of
-outputs that leave the layer's zone, add the ids of outputs that arrive in it,
-and take the layer to the zone one of its outputs goes to. Any other move is
-`422` with `details.layer_id`.
+follow an output that the same edit moves between zones. Within its zone, a layer
+may lose the ids of outputs that leave and gain the ids of outputs that arrive.
+To another zone, it goes with one of its outputs and keeps its scope. Any other
+move is `422` with `details.layer_id`.
 
 Membership is the rig's, so an edit reaches every scene. The response lists only
 layers that are on show. In a scene that is not, and in a locked one, a layer
