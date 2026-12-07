@@ -184,11 +184,29 @@ pub async fn update_zone(
 /// # Errors
 ///
 /// As [`update_zone`], plus [`DomainError::Conflict`] when the zone's
-/// role forbids deletion through this path.
+/// role forbids deletion through this path. When it is the last custom zone,
+/// also an active layout that will not persist, with nothing committed.
 pub async fn delete_zone(
     ctx: &SceneContext,
     command: DeleteZone,
 ) -> Result<ZoneRemoved, DomainError> {
+    // The layout store write and the scene commit it belongs to finish
+    // together even when the caller goes away between them.
+    let ctx = ctx.clone();
+    crate::audit_log::spawn_attributed(async move { delete_zone_workflow(&ctx, command).await })
+        .await
+        .map_err(|error| {
+            DomainError::Internal(anyhow::anyhow!("zone deletion workflow failed: {error}"))
+        })?
+}
+
+async fn delete_zone_workflow(
+    ctx: &SceneContext,
+    command: DeleteZone,
+) -> Result<ZoneRemoved, DomainError> {
+    // Taken before the zones are read, so the active layout cannot be
+    // replaced between that read and the commit that may write it.
+    let layout_guard = ctx.layout().acquire_update_guard().await;
     let mut mutation = ctx.begin_mutation().await;
     let scene_id = mutation.live_scene_id()?;
     check_scene_fence(&mutation, command.fence.as_ref())?;
@@ -199,6 +217,7 @@ pub async fn delete_zone(
         .delete_zone(scene_id, command.zone_id)
         .map_err(|error| zone_error(error, scene_id, Some(command.zone_id), None))?;
     mutation.retire_zone_preview(scene_id, command.zone_id);
+    mutation.settle_screens();
     let scene = mutation
         .scenes()
         .active_scene()
@@ -206,7 +225,12 @@ pub async fn delete_zone(
         .ok_or_else(|| DomainError::not_found(ResourceKind::Scene, "active"))?;
     let views = mutation.scenes().screen_views(&scene.id);
 
-    let commit = ctx.commit(mutation).await?;
+    let commit = ctx
+        .layout()
+        .commit_followed_zone_under_guard(&layout_guard, mutation, &zone)
+        .await?;
+    // Connectivity convergence takes the guard itself.
+    drop(layout_guard);
     settle_zone_mutation(ctx).await;
     ctx.layout()
         .remove_zone_auto_exclusions(command.zone_id)
