@@ -31,7 +31,7 @@ use crate::components::scene_picker::use_scene_rows;
 use crate::components::section_label::{LabelSize, LabelTone, label_class};
 use crate::components::sidebar::SidebarAudioToggle;
 use crate::components::silk_select::next_highlight;
-use crate::components::zone_now_playing::set_zone_enabled;
+use crate::components::zone_now_playing::{SceneSuffix, set_zone_enabled};
 use crate::components::zone_tabs::{OFF_DIM, ZoneDot, power_icon};
 use crate::icons::*;
 use crate::route_ui::NowPlayingCanvasMode;
@@ -396,6 +396,7 @@ fn SheetZoneRow(state: ZoneEffectState) -> impl IntoView {
         if enabled { "off" } else { "on" }
     );
     let id = StoredValue::new(state.zone.id.clone());
+    let scene_name = Memo::new(move |_| id.with_value(|id| zones_ctx.other_scene(id)));
     let selected = Memo::new(move |_| {
         zones_ctx
             .target_zone()
@@ -419,7 +420,10 @@ fn SheetZoneRow(state: ZoneEffectState) -> impl IntoView {
                 </span>
                 <span class="min-w-0 flex-1">
                     <span class="block truncate text-sm font-medium text-fg-primary">{state.zone.name.clone()}</span>
-                    <span class="block truncate text-xs text-fg-tertiary">{label}</span>
+                    <span class="block truncate text-xs text-fg-tertiary">
+                        {label}
+                        <SceneSuffix name=scene_name />
+                    </span>
                 </span>
             </button>
             <button

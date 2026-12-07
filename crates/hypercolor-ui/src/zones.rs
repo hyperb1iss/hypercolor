@@ -86,6 +86,14 @@ impl ZonesContext {
             .with_untracked(|zones| surface::target_zone(zones, focused.as_deref()).cloned())
     }
 
+    /// The scene the zone `id` shows, when it is not the one the scene
+    /// picker names. See [`Surface::other_scene`].
+    pub fn other_scene(&self, id: &str) -> Option<String> {
+        let zone = self.zone(id)?;
+        self.active_scene
+            .with(|live| zone.other_scene(live.as_ref()).map(str::to_owned))
+    }
+
     /// The primary LED zone of the active scene.
     pub fn primary_zone(&self) -> Option<Surface> {
         self.zones

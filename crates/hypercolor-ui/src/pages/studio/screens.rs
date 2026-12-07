@@ -38,6 +38,8 @@ use crate::toasts;
 use crate::zones::surface::zone_display_name;
 use hypercolor_types::scene::ZoneRole;
 
+use crate::zones::shown::{SceneNote, screens_note};
+
 use super::StudioContext;
 use super::drag::DragController;
 use super::drag_model::{DropAction, MovePayload};
@@ -361,6 +363,13 @@ impl Screens {
             unplaced,
             placing,
         }
+    }
+
+    /// What to say of the scene the selected screens show.
+    pub fn scene_note(self, live: &api::SceneDocument) -> Option<SceneNote> {
+        let kept = self.kept.with(|kept| *kept != KeptSelection::None);
+        self.face_devices
+            .with(|device_ids| screens_note(live, device_ids, kept))
     }
 
     /// What the layer `layer_id` of the zone `zone_id` stays limited to

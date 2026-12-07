@@ -34,6 +34,7 @@ use crate::display_rotation::{mounted_footprint, mounted_preview};
 use crate::display_utils::display_preview_shell_url;
 use crate::icons::*;
 use crate::ws::messages::zone_has_degraded_layer;
+use crate::zones::shown::scene_note;
 
 use super::composition_panel::{COMPOSITION_PANEL_ID, COMPOSITION_TRIGGER_ID};
 use super::layer_target::PickBanner;
@@ -577,6 +578,18 @@ fn NowPlayingChip(#[prop(into)] surface: Signal<Option<Surface>>) -> impl IntoVi
         None => Some(playing.get()),
     };
     let action = move || chip.get().map_or("Layers", |chip| chip.action());
+    // The scene its layers belong to, when the picker names another.
+    let scene_name = Memo::new(move |_| {
+        studio.active_scene.with(|live| {
+            let live = live.as_ref()?;
+            let note = if on_screens.get() {
+                screens.scene_note(live)
+            } else {
+                surface.with(|surface| scene_note(surface.as_ref()?.scene.as_ref(), Some(live)))
+            };
+            note.filter(|note| note.other).map(|note| note.name)
+        })
+    });
     view! {
         <button
             type="button"
@@ -615,6 +628,15 @@ fn NowPlayingChip(#[prop(into)] surface: Signal<Option<Surface>>) -> impl IntoVi
                 <span class="min-w-0 max-w-[200px] truncate text-[12px] font-medium text-fg-secondary group-hover:text-fg-primary">
                     {label}
                 </span>
+                {move || scene_name.get().map(|name| view! {
+                    <span
+                        class="min-w-0 max-w-[140px] truncate text-[11px] text-fg-tertiary"
+                        title=format!("Shows {name}")
+                        data-zone-scene=""
+                    >
+                        {name.clone()}
+                    </span>
+                })}
             })}
             <span
                 class="shrink-0 text-[11px] group-hover:text-fg-secondary"

@@ -6,6 +6,7 @@ mod rig;
 
 use hypercolor_ui::api::zones::PatchZoneRequest;
 use hypercolor_ui::api::{SceneDocument, SceneSwitch};
+use hypercolor_ui::components::zone_now_playing::with_scene;
 use hypercolor_ui::pages::studio::history::{rename_is_noop, zone_patch_before};
 use hypercolor_ui::pages::studio::tab_model::{ReorderTarget, deletable, zone_move_index};
 use hypercolor_ui::zones::shown::{
@@ -190,6 +191,14 @@ fn a_zone_names_its_scene_only_when_the_picker_names_another() {
     assert_eq!(name(THEATER), None);
     assert_eq!(name(DESK).as_deref(), Some("Evening"));
     assert_eq!(name(SHELF).as_deref(), Some("Default"));
+    assert_eq!(
+        with_scene("Breathing".to_owned(), name(DESK).as_deref()),
+        "Breathing \u{00b7} Evening"
+    );
+    assert_eq!(
+        with_scene("Breathing".to_owned(), name(THEATER).as_deref()),
+        "Breathing"
+    );
 }
 
 #[test]

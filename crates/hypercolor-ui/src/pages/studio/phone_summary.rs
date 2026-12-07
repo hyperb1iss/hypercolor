@@ -526,6 +526,8 @@ fn ZoneCard(
     let power_title = format!("Turn {} {}", zone.name, if enabled { "off" } else { "on" });
     let change_label = format!("Change the effect on {}", zone.name);
     let pick_zone = zone.clone();
+    let shown_id = zone.id.clone();
+    let scene_name = Memo::new(move |_| zones_ctx.other_scene(&shown_id));
 
     view! {
         <article
@@ -573,9 +575,23 @@ fn ZoneCard(
                     <span class="block truncate text-sm font-medium text-fg-primary">
                         {effect_label.unwrap_or_else(|| "No effect".to_owned())}
                     </span>
-                    {(!category.is_empty()).then(|| view! {
-                        <span class="block truncate text-[11px] capitalize text-fg-tertiary">{category.clone()}</span>
-                    })}
+                    // What sort of effect it is, then the scene it comes
+                    // from when that is not the one the picker names.
+                    {move || {
+                        let scene = scene_name.get();
+                        (!category.is_empty() || scene.is_some()).then(|| view! {
+                            <span class="block truncate text-[11px] text-fg-tertiary">
+                                <span class="capitalize">{category.clone()}</span>
+                                {scene.map(|scene| {
+                                    if category.is_empty() {
+                                        scene
+                                    } else {
+                                        format!(" \u{00b7} {scene}")
+                                    }
+                                })}
+                            </span>
+                        })
+                    }}
                 </span>
                 <span class="flex shrink-0 items-center gap-1 text-xs font-medium text-accent">
                     "Change"
