@@ -788,6 +788,42 @@ fn scenes_without_an_led_zone_make_no_records() {
     );
 }
 
+// ── A session over zones that are settled ───────────────────────────────
+
+#[test]
+fn a_session_zone_keeps_its_look_when_the_zone_has_other_outputs_now() {
+    let default = default_scene(vec![Zone {
+        brightness: 0.5,
+        ..with_layers(
+            primary(DESK, "Desk", &["keys"]),
+            vec![layer(20), scoped(21, &["keys"])],
+        )
+    }]);
+    let moved = [
+        primary(DESK, "Desk", &["lamp"]),
+        custom(THEATER, "Theater", &["keys"]),
+    ];
+
+    for rig in [&moved[..1], &moved[..]] {
+        let mut report = AdoptionReport::default();
+        let adopted = adopt_session(&records(rig), default.clone(), None, &[], &mut report);
+
+        assert_eq!(
+            adopted.default_scene.zones[0].look(),
+            default.zones[0].look(),
+            "the zone goes by its id"
+        );
+        if let Some(theater) = adopted.default_scene.zones.get(1) {
+            assert_eq!(
+                shown_on(&adopted.default_scene, "usb:keys", 0),
+                shown_on(&default, "usb:keys", 0),
+                "and the keyboard still shows what it showed: {theater:?}"
+            );
+        }
+        assert!(report.is_empty(), "{report:?}");
+    }
+}
+
 // ── Making a scene's zones records ──────────────────────────────────────
 
 #[test]

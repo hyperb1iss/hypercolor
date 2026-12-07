@@ -636,8 +636,9 @@ fn place_outputs_of(records: &mut [ZoneRecord], scene: &Scene) -> bool {
 /// Split the one zone that holds an undivided scene's outputs into a zone
 /// per record that holds any of them, so each output keeps its layers.
 ///
-/// One part, the primary record's if it has one, is the zone itself with
-/// every layer under its own id. The others are copies without the layers
+/// One part is the zone itself with every layer under its own id: that of
+/// the record that has the zone's id, whatever outputs it holds now, else the
+/// primary record's if it has one. The others are copies without the layers
 /// scoped to outputs they lack. A copied layer is a layer of its own, so it
 /// gets an id of its own, derived from the record's and the original's.
 fn divide_along(records: &[ZoneRecord], scene: &mut Scene) {
@@ -648,9 +649,11 @@ fn divide_along(records: &[ZoneRecord], scene: &mut Scene) {
     let whole = scene.zones.remove(index);
     let mut lit = records
         .iter()
-        .filter(|record| shared_outputs(&record.layout.zones, &whole.layout.zones) > 0)
+        .filter(|record| {
+            record.id == whole.id || shared_outputs(&record.layout.zones, &whole.layout.zones) > 0
+        })
         .collect::<Vec<_>>();
-    lit.sort_by_key(|record| record.role != ZoneRole::Primary);
+    lit.sort_by_key(|record| (record.id != whole.id, record.role != ZoneRole::Primary));
     if let (UnassignedBehavior::Fallback(zone_id), Some(first)) =
         (&mut scene.unassigned_behavior, lit.first())
         && *zone_id == whole.id
