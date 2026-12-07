@@ -811,6 +811,31 @@ fn a_file_from_a_newer_release_stops_the_start_and_nothing_is_touched() {
     }
 }
 
+/// The session used to be in the data directory, and a copy can be there
+/// still.
+#[test]
+fn a_damaged_copy_in_the_old_place_costs_nothing() {
+    const OLD_PLACE: &str = "data/runtime-state.json";
+    let newer = json!({"schema_version": 3, "from_the_future": true}).to_string();
+    let home = Home::with(SCENES, &newer);
+    home.write(OLD_PLACE, "{ not a session");
+    let before = home.files();
+
+    let error = home
+        .open_as(Access::Update)
+        .expect_err("a newer session must be refused");
+
+    assert!(format!("{error:#}").contains("schema 3"), "{error:#}");
+    assert_eq!(home.files(), before);
+
+    let home = Home::with(SCENES, SESSION);
+    home.write(OLD_PLACE, "{ not a session");
+    assert_eq!(
+        session_of(&home.open()).active_scene_id(),
+        Some(named(&captured(SCENES), "Workday").id)
+    );
+}
+
 /// A scene that was skipped at load would be gone from the file at the next
 /// save.
 #[test]
