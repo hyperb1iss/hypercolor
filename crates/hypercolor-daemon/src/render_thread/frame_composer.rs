@@ -54,9 +54,8 @@ pub(crate) struct RenderStageStats {
     pub(crate) scope_class_count: u32,
     pub(crate) active_display_zone_ids: Vec<ZoneId>,
     pub(crate) led_sampling_strategy: LedSamplingStrategy,
-    /// A single-zone scene's own pre-transition frame, kept so a transition
-    /// out of a multi-zone scene can sample it instead of the crossfade.
-    #[cfg_attr(not(feature = "wgpu"), allow(dead_code))]
+    /// A single-zone scene's own frame, kept in a transition so the LEDs
+    /// sample it instead of the crossfade.
     pub(crate) led_transition_source: Option<ProducerFrame>,
     pub(crate) producer_render_us: u32,
     pub(crate) producer_scene_compose_us: u32,
@@ -248,6 +247,13 @@ impl ComposeContext<'_> {
         self.compose
             .render_zone_runtime
             .request_scene_picture(scene_picture_wanted);
+        self.compose.render_zone_runtime.hold_loading_zones(
+            self.scene_snapshot
+                .scene_runtime
+                .active_transition
+                .as_ref()
+                .is_some_and(|transition| transition.awaits_content),
+        );
         let (render_zone_result, effect_retained) = self.compose.reuse_or_render_scene(
             self.scene_snapshot,
             live_dependency_key,
@@ -397,14 +403,18 @@ impl ComposeContext<'_> {
                 self.publish_effect_recovered();
                 self.publish_layer_runtime_events();
                 let scene_frame = render_zone_result.scene_frame.clone();
+                let held = render_zone_result
+                    .scene_frame_zone
+                    .is_some_and(|zone_id| self.compose.render_zone_runtime.holds_zone(zone_id));
                 let led_transition_source = led_transition_source(
                     &render_zone_result.led_sampling_strategy,
                     &scene_frame,
-                    self.scene_snapshot
-                        .scene_runtime
-                        .active_transition
-                        .is_some(),
-                    self.compose.last_published_per_zone,
+                    !held
+                        && self
+                            .scene_snapshot
+                            .scene_runtime
+                            .active_transition
+                            .is_some(),
                     self.compose.sparkleflinger,
                 );
                 let composition_start = Instant::now();
@@ -681,11 +691,8 @@ impl ComposeContext<'_> {
     }
 
     /// How the LEDs of a frame that renders no scene of zones sample `frame`,
-    /// the black or screen frame it shows: from the compositor output, and,
-    /// in a transition out of a scene sampled per zone, from `frame` itself,
-    /// so they fade toward it in LED space as a single-zone scene's do. The
-    /// crossfade they would otherwise sample starts from the outgoing
-    /// scene's picture, which exists only while something watches it.
+    /// the black or screen frame it shows: from the compositor output, and in
+    /// a transition from `frame` itself, as a single-zone scene's do.
     fn frame_led_sampling(
         &mut self,
         frame: &ProducerFrame,
@@ -699,7 +706,6 @@ impl ComposeContext<'_> {
                 .scene_runtime
                 .active_transition
                 .is_some(),
-            self.compose.last_published_per_zone,
             self.compose.sparkleflinger,
         );
         (strategy, source)
@@ -983,27 +989,23 @@ fn native_copy_failure_retains_last_frame(screen_queue: &ProducerQueue) -> bool 
 #[cfg(test)]
 mod tests;
 
-/// The single-zone scene frame a transition out of a multi-zone scene
-/// samples instead of the crossfade. Kept only while a scene transition is
-/// active, so ordinary frames never pay for the copy. An imported effect
-/// frame is composed into a texture the sampler can read, before the
-/// crossfade takes over the compositor output, and only when the fade
-/// starts from per-zone LEDs and will sample it.
+/// The single-zone scene frame a transition samples instead of the
+/// crossfade. Kept only while a scene transition is active and the zone is
+/// not held, so ordinary frames never pay for the copy. An imported effect
+/// frame is composed into
+/// a texture the sampler can read, before the crossfade takes over the
+/// compositor output.
 fn led_transition_source(
     strategy: &LedSamplingStrategy,
     scene_frame: &ProducerFrame,
-    transition_active: bool,
-    last_published_per_zone: bool,
+    wanted: bool,
     sparkleflinger: &mut SparkleFlinger,
 ) -> Option<ProducerFrame> {
-    if !transition_active || !matches!(strategy, LedSamplingStrategy::SparkleFlinger(_)) {
+    if !wanted || !matches!(strategy, LedSamplingStrategy::SparkleFlinger(_)) {
         return None;
     }
     #[cfg(feature = "servo-gpu-import")]
     if matches!(scene_frame, ProducerFrame::Gpu(_)) {
-        if !last_published_per_zone {
-            return None;
-        }
         return sparkleflinger
             .sampleable_imported_frame(scene_frame)
             .unwrap_or_else(|error| {
@@ -1012,7 +1014,7 @@ fn led_transition_source(
             });
     }
     #[cfg(not(feature = "servo-gpu-import"))]
-    let _ = (last_published_per_zone, sparkleflinger);
+    let _ = sparkleflinger;
     Some(scene_frame.clone())
 }
 

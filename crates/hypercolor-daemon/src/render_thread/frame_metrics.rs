@@ -496,6 +496,7 @@ mod tests {
                     to_scene: None,
                     progress: 0.25,
                     eased_progress: 0.5,
+                    awaits_content: true,
                     color_interpolation: ColorInterpolation::Srgb,
                 }),
                 resolved_zones: Arc::<[Zone]>::from(Vec::<Zone>::new()),

@@ -40,12 +40,12 @@ impl DeviceOutputBrightness {
 /// The brightness each scene zone applies to the outputs it owns, keyed by
 /// output id.
 ///
-/// Every LED zone output has an entry, full brightness included, so a
-/// crossfade can tell an output both scenes hold from one only the old or
-/// only the new scene holds. The router multiplies the factor into the
-/// same linear-light term as the master and device brightness, so a zone
-/// at 0.5 dims its outputs exactly as a master brightness of 0.5 would,
-/// and a zone at 1.0 encodes exactly as it would with no table at all.
+/// Every LED zone output has an entry, full brightness included, so an
+/// output no zone holds is one without an entry, whatever its id looks
+/// like. The router multiplies the factor into the same linear-light term
+/// as the master and device brightness, so a zone at 0.5 dims its outputs
+/// exactly as a master brightness of 0.5 would, and a zone at 1.0 encodes
+/// exactly as it would with no table at all.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneZoneBrightness {
     by_output: HashMap<String, f32>,
@@ -105,56 +105,15 @@ impl SceneZoneBrightness {
         }
     }
 
-    /// The factor for the outputs no zone holds.
-    #[must_use]
-    pub const fn unassigned(&self) -> f32 {
-        self.unassigned
+    /// Whether `output_id` names a transient output no zone holds.
+    fn is_unassigned(&self, output_id: &str) -> bool {
+        is_unassigned_output_id(output_id) && !self.by_output.contains_key(output_id)
     }
 
     /// Whether every output routes at full brightness.
     #[must_use]
     pub fn is_full_brightness(&self) -> bool {
         self.unassigned >= 1.0 && self.by_output.values().all(|factor| *factor >= 1.0)
-    }
-
-    /// The factors `progress` of the way through a crossfade from `from`
-    /// to `to`, by the same eased progress the colors blend with.
-    ///
-    /// An output both scenes hold moves from its old factor to its new
-    /// one. An output only the old scene holds keeps its old factor while
-    /// its color fades out, and one only the new scene holds takes its new
-    /// factor while its color fades in, so neither flashes brighter than
-    /// either scene ever showed it.
-    #[must_use]
-    pub fn crossfade(from: &Self, to: &Self, progress: f32) -> Self {
-        let progress = progress.clamp(0.0, 1.0);
-        let lerp = |start: f32, end: f32| (end - start).mul_add(progress, start);
-        let mut by_output = to
-            .by_output
-            .iter()
-            .map(|(output_id, &end)| {
-                let factor = from
-                    .by_output
-                    .get(output_id)
-                    .map_or(end, |&start| lerp(start, end));
-                (output_id.clone(), factor)
-            })
-            .collect::<HashMap<_, _>>();
-        for (output_id, &start) in &from.by_output {
-            by_output.entry(output_id.clone()).or_insert(start);
-        }
-        Self {
-            by_output,
-            unassigned: lerp(from.unassigned, to.unassigned),
-        }
-    }
-
-    /// Whether a crossfade from `from` to `to` routes any output at a
-    /// factor other than the one `to` alone gives it. When it does not,
-    /// the fade can hand the router `to` as it is.
-    #[must_use]
-    pub fn crossfade_differs(from: &Self, to: &Self) -> bool {
-        !from.agrees_with(to)
     }
 
     /// Whether the router would route every output at the same factor
@@ -199,6 +158,11 @@ impl SceneZoneBrightnessState {
     /// The factor the output `output_id` names routes at.
     pub(super) fn factor(&self, output_id: &str) -> f32 {
         self.table.get(output_id)
+    }
+
+    /// Whether `output_id` names a transient output no zone holds.
+    pub(super) fn is_unassigned(&self, output_id: &str) -> bool {
+        self.table.is_unassigned(output_id)
     }
 
     pub(super) const fn generation(&self) -> u64 {

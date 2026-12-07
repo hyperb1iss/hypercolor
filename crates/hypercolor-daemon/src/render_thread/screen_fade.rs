@@ -177,11 +177,6 @@ impl ScreenFades {
         self.last_flat = Some(color);
     }
 
-    /// Whether any screen is part way through a fade.
-    pub(super) fn in_progress(&self) -> bool {
-        self.transition.is_some() && !self.bases.is_empty()
-    }
-
     fn base(&self, device_id: DeviceId, width: u32, height: u32) -> Option<&ScreenFadeBase> {
         self.bases
             .get(&device_id)
@@ -674,11 +669,9 @@ mod tests {
                 picture: FadePicture::Pixels(solid(4, 2, [255, 0, 0])),
             },
         );
-        assert!(fades.in_progress());
-
         fades.retire_for_off_output(Vec::new(), [0, 0, 0]);
 
-        assert!(!fades.in_progress());
+        assert!(fades.bases.is_empty());
         assert!(!fades.fades_pixels(screen, 4, 2));
         assert_eq!(fades.transition, None);
         assert_eq!(fades.last_flat, Some([0, 0, 0]));

@@ -731,12 +731,9 @@ scene's extent keeps its picture when it does: its base class frame is the
 ground of the scene canvas, in place of black, and each output's box is then
 drawn from its class (§5.9).
 
-**Transitions.** Spec 86 §4.1 blends in LED space when either scene is sampled
-per zone. A zone with more than one class is sampled per class, so it is on
-that path in both directions with no further test. A fade out of per-zone LEDs
-into a single-zone scene samples the incoming zone's own frame and blends that.
-When the incoming frame is on the CPU its colors are in hand, and the sampling
-set resolves with no GPU dispatch, on either compositor backend.
+**Transitions.** Spec 86 §4.1 blends every transition on the LEDs, from the
+incoming scene's own samples. A zone with more than one class is sampled per
+class, so no output passes through a layer outside its scope on the way.
 
 ### 5.5 Framing: one mapping from a layer's source to the zone
 
@@ -1031,8 +1028,10 @@ for people, built from class textures with an explicit overlap order:
   any scoped LED box it overlaps. Otherwise, where boxes overlap, the later
   one wins, in the picture only.
   A lone zone with more than one class lays its base class under the boxes
-  (§5.4) and then draws no base-class box at all: the base already lies
-  under everything.
+  (§5.4) and then draws no base-class box at all, LED output or screen: the
+  base already lies under everything. So there, unlike in a canvas of several
+  zones, a scoped LED box shows over an unscoped screen box it overlaps. The
+  picture exists to show the scoped layers, and no screen reads it (§5.10).
 - **Zone preview.** Studio's per-zone preview (Spec 86 §5.2) for a zone with
   more than one class has no single frame that is its picture, so one is
   composed at the zone's extent: the base class everywhere, then the box of
@@ -1187,12 +1186,6 @@ on its own, and scope classes then only swap the frame it reads.
 ### 5.11 As built in W2
 
 What W2 measured, and the limits it ships with.
-
-**Builds without `wgpu`.** In a build without the `wgpu` feature, which no
-release artifact is and only CI's CPU test and smoke lanes use, a fade out of a
-scene sampled per zone or per class into a single-zone scene samples the
-flattened crossfade, so an output outside a scope can pass through a scoped
-layer's color on the way.
 
 **Placement.** `layer_placement_tests` holds the property test: over
 random frames, canvas aspects and layer transforms, a source point survives

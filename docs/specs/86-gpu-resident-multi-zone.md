@@ -213,7 +213,12 @@ A zone can reach a frame with nothing to compose, and the two causes differ:
   generation, so its LEDs hold their last colors. A zone with no initialized
   snapshot (a cold start) contributes no `Gpu` source that frame: its LEDs
   hold their last published colors when the published frame carries them
-  with a matching shape, and are black otherwise, the same rule §6 uses.
+  with a matching shape, and are black otherwise, the same rule §6 uses. A
+  scene composed on the CPU holds its LEDs the same way. An effect applied to
+  a settled scene therefore leaves the lights as they are until its page
+  draws. The scene canvas shows black for such a zone, never the picture of
+  the effect before, so no preview or captured cover shows one effect as
+  another.
   Spec 85's hold-then-swap governs what a loading layer shows once it does
   produce frames.
 
@@ -321,20 +326,70 @@ composed scene, so the scene composes only when a consumer in §5 asks.
 
 ### 4.1 Scene transitions
 
-A scene transition blends in LED space whenever the outgoing or incoming
-scene has more than one scene-contributing zone. The base is the last stable
-published LED colors, which the LED-space blend already captures
-(`frame_sampling.rs:787-833`); the current side is the incoming scene sampled
-before any canvas crossfade. For an incoming multi-zone scene that is the
-`SparkleFlingerZones` result. For an incoming single-zone scene, the
-single-zone path reports a one-zone `SparkleFlingerZones` over its own
-stabilized scene frame for the length of the transition, so LEDs never sample
-the crossfaded composite, whose base is a preview image with overlap baked
-in. The `uses_scene_sampled_zones` check (`frame_sampling.rs:442-445`)
-extends to `SparkleFlingerZones`. A frame that renders no scene of zones, an
-idle frame or the black frame of a failed render, does the same with the
-black or screen frame it shows, so its LEDs fade there too. Single-zone to
-single-zone transitions keep today's canvas crossfade.
+Every scene transition blends on the LEDs, in the router
+(`hypercolor-core/src/device/manager/scene_fade.rs`): each physical LED moves
+from the color it showed when the transition began to the one the incoming
+scene gives it. The router is the one place that knows which LED an output
+drives, so it does not matter what either scene calls its outputs. The same
+LEDs under another output id cross from color to color, and where two ranges
+only overlap, the incoming output drives the LEDs it has and the rest of the
+outgoing one fades out beside it. An LED's zone brightness fades with its
+color, and each color has the share of the light it gives at that point, so
+none shows brighter than its own scene did. A transition that interrupts
+another starts from the mix on the LEDs, and one that resumes after a static
+frame, such as the off color, from that. An LED nothing has written yet has no
+color to fade from, so the first scene a daemon shows is there at once.
+
+**The clock.** A transition holds at progress 0, where every LED, screen, and
+preview shows the outgoing scene exactly, until the incoming scene has colors,
+and then runs its full duration (`render_thread/scene_state.rs`). A cut waits
+for nothing. Samples still in flight when a transition starts are dropped: the
+two scenes can share a sampling plan, and a late readback of the outgoing one
+would pass for the incoming scene's colors.
+
+A scene has colors once no layer that draws in it is still loading and the LED
+sample of that content has landed, so a scene fades in whole instead of zone by
+zone or layer by layer. Whether a layer is loading is decided where it renders
+and reported as its `LayerHealth` (`render_zones/layer_rendering.rs`). An HTML
+effect has nothing to draw until its page's first frame: its renderer returns
+`Pending` and there is no placeholder. What another layer draws meanwhile, such
+as the page a web viewport showed before, is a stand-in, not content:
+
+| Layer | Loading while | Not waited for when |
+| --- | --- | --- |
+| Effect, web viewport | its renderer is warming (`EffectRenderer::is_warming`) or returns `Pending` | it is not installed, or its page failed or has an address it refuses |
+| Screen region, screen-reactive effect | capture is starting | capture is off, not allowed, or failed |
+| Media | it is not loaded, or a live stream has no frame | it is missing or failed |
+| Color fill | never | |
+
+A disabled or dormant layer, or one at no opacity, draws nothing and is not
+waited for. The black or screen frame of a frame that renders no zone, an idle
+frame or a failed render, counts as colors.
+
+While the fade waits, and while a live edit loads a layer again partway
+through, the LEDs of a zone with a loading layer hold the zone's last own
+colors instead of sampling its stand-in. The wait is at most two seconds. Past
+it the fade runs toward what the scene shows without the late layer, black
+where that is nothing, so a page that never loads cannot freeze the lights. A
+page that draws after that shows from its first frame, at the point the fade
+has reached.
+
+**The target.** LEDs sample the incoming scene's own frames and never the
+composed crossfade, whose base is a picture with overlap baked in. A zone set
+samples its textures, and a single-zone scene its one frame: a texture as a
+one-zone `SparkleFlingerZones`, pixels already on the CPU on the CPU. An LED
+the incoming scene does not drive takes what its policy gives an unassigned
+output (§4.3): black under `Off`, the color it shows under `Hold`. Under
+`Fallback` it does not fade. It holds with the rest, and shows the followed
+zone outright from the first color other than black that the zone gives it
+once the fade moves. While the zone gives it only black, it fades to that.
+
+**The published frame** shows the same fade by output id
+(`render_thread/led_transition.rs`). The scene's own latest colors are kept
+beside it: the router is sent them, and a frame with nothing fresh to sample
+holds them and not the blend, so a fade never turns back while a live edit of
+the incoming scene loads. A cut to another scene drops them with the fade. An
+output only the outgoing scene has is not in the published frame.
 
 The preview's canvas crossfade starts from the last picture of the outgoing
 scene. A scene kept on the GPU composes that picture only for frames that
@@ -362,7 +417,9 @@ written as the frame's output.
 
 ### 4.3 Unassigned outputs
 
-`Off` and `Hold` behave as today; they do not read zone pixels.
+`Off` and `Hold` do not read zone pixels. Under `Hold` a device no output
+drives is not written, and on one that is, the LEDs no output drives keep the
+colors they show.
 `UnassignedBehavior::Fallback(zone)` today samples unassigned outputs from
 `render_stage.zone_canvases`, which are CPU canvases
 (`unassigned_output.rs:52`, `:100`; `frame_executor.rs:594-599`). For a GPU
@@ -812,8 +869,7 @@ without it:
   LEDs and screens never read it, a fade out of a per-zone scene included
   (§4.1). On the owner's rig of two zones and about 82
   outputs this was 1.1 to 1.5 ms a frame of passes no surface showed. The
-  CPU reconstruction still composes every frame, since a build without
-  `wgpu` crossfades LEDs out of it (Spec 95 §5.11).
+  CPU reconstruction still composes every frame.
 - Live acceptance on the evidence rig against the branch build: the
   ten-minute hold with all display faces, frame `total_us` p95 against the
   single-zone scene, and the diagnose checks.

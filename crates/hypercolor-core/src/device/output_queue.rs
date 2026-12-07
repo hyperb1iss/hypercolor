@@ -1449,6 +1449,15 @@ fn requeue_cached_payload(
     Replay::Queued
 }
 
+/// The colors of a device's LEDs and the zone brightness each shows at,
+/// before the master brightness and the device's encoding. An LED past the
+/// end of `scale` shows at full zone brightness.
+#[derive(Debug, Clone, Default)]
+pub(super) struct LedFrame {
+    pub(super) colors: Vec<[u8; 3]>,
+    pub(super) scale: Vec<f32>,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct DeviceStagingBuffer {
     pub(super) output: Vec<[u8; 3]>,
@@ -1460,6 +1469,10 @@ pub(super) struct DeviceStagingBuffer {
     pub(super) has_segmented_write: bool,
     pub(super) required_len: usize,
     pub(super) frame_generation: u64,
+    /// What the last frame left on the LEDs.
+    pub(super) shown: LedFrame,
+    /// What the LEDs showed when the running scene transition began.
+    pub(super) fade_base: LedFrame,
 }
 
 impl DeviceStagingBuffer {

@@ -41,6 +41,7 @@ impl ZoneRuntime {
             "render-zone resources were not admitted before scene rendering"
         );
         self.begin_zone_content_pass();
+        self.unrendered_classes.clear();
         // Until this pass is retained, it may render over the textures the
         // retained frame's class frames point at.
         self.retained_textures_overwritten = true;
@@ -85,8 +86,7 @@ impl ZoneRuntime {
         }
         // LEDs and screens read each zone's own textures, so a scene kept on
         // the GPU composes its scene canvas only for a frame that reads it
-        // (Spec 86 §5.1). The CPU reconstruction keeps composing: a build
-        // without `wgpu` crossfades LEDs out of it (Spec 95 §5.11).
+        // (Spec 86 §5.1). The CPU reconstruction composes on every frame.
         let compose_scene_picture = !gpu_resident || self.scene_picture_wanted;
         let project_scene_with_sparkleflinger = gpu_resident
             && compose_scene_picture
@@ -336,7 +336,8 @@ impl ZoneRuntime {
             let frame = zone_frames
                 .iter()
                 .find(|(frame_key, _)| *frame_key == key)
-                .map(|(_, frame)| frame);
+                .map(|(_, frame)| frame)
+                .filter(|_| !self.holds_zone(zone.id));
             let source = match frame {
                 Some(ProducerFrame::GpuTexture(texture)) => {
                     gpu_textures.push(ZoneTextureSample {
@@ -348,8 +349,9 @@ impl ZoneRuntime {
                 Some(frame) if !producer_frame_is_gpu(frame) => {
                     cpu_zone_sample_source(spatial_engine, frame)
                 }
-                // A zone that has not produced a frame yet, or an imported GPU
-                // frame the sampler cannot bind directly.
+                // A zone that has not produced a frame yet or is held while it
+                // loads, or an imported GPU frame the sampler cannot bind
+                // directly.
                 _ => ZoneSampleSource::Held,
             };
             sampled.push(ZoneSampling {

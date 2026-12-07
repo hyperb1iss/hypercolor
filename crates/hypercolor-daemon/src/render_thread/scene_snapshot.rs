@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use hypercolor_core::bus::{DisplayZoneOutputRoute, DisplayZoneViewport};
-use hypercolor_core::scene::ScenePlanSnapshot;
+use hypercolor_core::device::SceneFade;
+use hypercolor_core::scene::{ScenePlanSnapshot, TransitionIdentity};
 use hypercolor_core::spatial::SpatialEngine;
 use hypercolor_types::device::{DeviceId, DeviceInfo};
 use hypercolor_types::display::{DisplayDescriptor, DisplayPixelFormat};
@@ -24,7 +25,24 @@ pub(crate) struct SceneTransitionSnapshot {
     pub to_scene: Option<SceneId>,
     pub progress: f32,
     pub eased_progress: f32,
+    /// Whether LEDs hold a zone's last colors while it loads.
+    pub awaits_content: bool,
     pub color_interpolation: ColorInterpolation,
+}
+
+impl SceneTransitionSnapshot {
+    /// This frame of the transition, for the LEDs.
+    pub(crate) fn led_fade(&self) -> Option<SceneFade> {
+        Some(SceneFade {
+            transition: TransitionIdentity {
+                epoch: self.epoch,
+                from_scene: self.from_scene?,
+                to_scene: self.to_scene?,
+            },
+            progress: self.eased_progress,
+            color_interpolation: self.color_interpolation.clone(),
+        })
+    }
 }
 
 impl Default for SceneTransitionSnapshot {
@@ -35,6 +53,7 @@ impl Default for SceneTransitionSnapshot {
             to_scene: None,
             progress: 0.0,
             eased_progress: 0.0,
+            awaits_content: true,
             color_interpolation: ColorInterpolation::Srgb,
         }
     }
@@ -312,6 +331,7 @@ async fn snapshot_scene_runtime(
                 to_scene: Some(transition.to_scene),
                 progress: frame.progress,
                 eased_progress: frame.eased_progress,
+                awaits_content: frame.awaits_content,
                 color_interpolation: transition.spec.color_interpolation.clone(),
             },
         ),

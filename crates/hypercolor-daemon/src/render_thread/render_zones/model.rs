@@ -162,6 +162,9 @@ pub(crate) struct ZoneFrameInputs<'a> {
     pub(crate) audio: &'a AudioData,
     pub(crate) interaction: &'a InteractionData,
     pub(crate) screen: Option<&'a Arc<ScreenBranchPublication>>,
+    /// Whether `screen` is missing because capture has yet to deliver, and not
+    /// because it cannot.
+    pub(crate) screen_starting: bool,
     pub(crate) sensors: &'a SystemSnapshot,
     pub(crate) input_availability: InputSourceAvailability,
     pub(crate) media: Option<&'a MediaState>,

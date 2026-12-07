@@ -26,7 +26,7 @@ use hypercolor_core::input::screen::planner::{
 };
 use hypercolor_core::input::{
     DataSourceKind, InputData, InputGraphSnapshot, InputSourceSlot, InteractionData,
-    MotionAggregate, PointerMode, SourceKind,
+    MotionAggregate, PointerMode, SourceKind, SourceState, SourceStatusAvailability,
 };
 use hypercolor_core::spatial::SpatialEngine;
 use hypercolor_types::audio::{AudioData, CHROMA_BINS, MEL_BANDS, SPECTRUM_BINS};
@@ -56,6 +56,7 @@ use super::input_publication::{
     InputPublicationConsumer, InputPublicationDemand, InputPublicationDemandHandle,
     InputPublicationDemandRegistration, InputPublicationReader, OwnedInputPublicationDemand,
 };
+use super::led_transition::LedTransition;
 use super::producer_queue::ProducerQueue;
 #[cfg(feature = "wgpu")]
 use super::render_zones::ZoneContentRevision;
@@ -100,6 +101,9 @@ pub(crate) struct FrameInputs {
     pub(crate) audio_was_published: bool,
     pub(crate) interaction: hypercolor_core::input::InteractionData,
     pub(crate) screen_publication: Option<Arc<ScreenBranchPublication>>,
+    /// Whether there is no publication yet and a source that can still
+    /// deliver one.
+    pub(crate) screen_starting: bool,
     pub(crate) screen_zones: Option<ScreenZonesSnapshot>,
     pub(crate) screen_delivery_state: Option<ScreenBranchDeliveryState>,
     pub(crate) screen_invalidation_epoch: u64,
@@ -178,6 +182,8 @@ impl InputReuseState {
             .expect("render canvas dimensions are non-empty");
         let (generation, publication, delivery_state) =
             self.routes.read_screen(screen_target, screen_extent);
+        self.cached_inputs.screen_starting =
+            publication.is_none() && self.routes.screen_can_deliver();
         self.cached_inputs.screen_publication = publication;
         self.cached_inputs.screen_zones = self.routes.read_screen_zones();
         self.cached_inputs.screen_invalidation_epoch =
@@ -202,6 +208,15 @@ impl InputReuseState {
 
         &mut self.cached_inputs
     }
+}
+
+/// Whether a source is set up and nothing keeps it from delivering: it is on,
+/// allowed, and has not failed. One that has yet to start still can.
+fn source_can_deliver(source: &SourceStatusAvailability) -> bool {
+    !source.retired
+        && source.configured
+        && source.consented
+        && !matches!(source.state, SourceState::Unavailable | SourceState::Failed)
 }
 
 #[derive(Clone)]
@@ -340,6 +355,16 @@ impl InputRouteCache {
             );
         }
         (plan_generation, publication, delivery_state)
+    }
+
+    fn screen_can_deliver(&self) -> bool {
+        let now = Instant::now();
+        self.reader
+            .graph_snapshot()
+            .slots()
+            .iter()
+            .filter(|slot| slot.kind() == SourceKind::Screen)
+            .any(|slot| source_can_deliver(&slot.status().availability_at(now)))
     }
 
     /// Observe the exact zones branch leased for the WebSocket zones relay.
@@ -531,6 +556,7 @@ impl FrameInputs {
             audio_was_published: false,
             interaction: InteractionData::default(),
             screen_publication: None,
+            screen_starting: false,
             screen_zones: None,
             screen_delivery_state: None,
             screen_invalidation_epoch: 0,
@@ -1657,7 +1683,7 @@ pub(crate) struct RenderCaches {
     #[cfg(feature = "wgpu")]
     pub(crate) display_finalize_runtime: DisplayFinalizeRuntime,
     pub(crate) deferred_sampling: DeferredSamplingState,
-    pub(crate) zone_transition_planner: ZoneTransitionPlanner,
+    pub(crate) led_transition: LedTransition,
     pub(crate) render_zone_runtime: ZoneRuntime,
     pub(crate) output_artifacts: OutputArtifactsState,
     pub(crate) pending_layout_activation: Option<PreparedLayoutActivation>,
@@ -1765,9 +1791,6 @@ pub(crate) struct ComposeRuntime<'a> {
     pub(crate) render_zone_runtime: &'a mut ZoneRuntime,
     pub(crate) output_artifacts: &'a mut OutputArtifactsState,
     pub(crate) effect_delta_clock: &'a mut EffectDeltaClock,
-    /// Whether the LEDs published last frame were sampled per zone, so a
-    /// transition starting from them samples its incoming scene per zone.
-    pub(crate) last_published_per_zone: bool,
 }
 
 #[cfg(feature = "wgpu")]
@@ -1884,6 +1907,7 @@ impl ComposeRuntime<'_> {
         #[cfg(feature = "wgpu")]
         self.discard_display_finalizations_except(&[]);
         self.render_zone_runtime.release_retained_scene_frame();
+        self.render_zone_runtime.forget_loading_zones();
         if self.render_zone_runtime.needs_reconcile(dependency_key) {
             self.render_zone_runtime.clear_inactive_zones();
         }
@@ -1952,6 +1976,7 @@ impl ComposeRuntime<'_> {
                 interaction: &inputs.interaction,
                 input_availability: inputs.input_availability,
                 screen: inputs.screen_publication.as_ref(),
+                screen_starting: inputs.screen_starting,
                 sensors: inputs.sensors.as_ref(),
                 media: inputs.media.as_deref(),
                 net: inputs.net.as_deref(),
@@ -1969,8 +1994,9 @@ impl ComposeRuntime<'_> {
 pub(crate) struct SamplingRuntime<'a> {
     pub(crate) sparkleflinger: &'a mut SparkleFlinger,
     pub(crate) deferred_sampling: &'a mut DeferredSamplingState,
-    pub(crate) zone_transition_planner: &'a mut ZoneTransitionPlanner,
+    pub(crate) led_transition: &'a mut LedTransition,
     pub(crate) output_artifacts: &'a mut OutputArtifactsState,
+    pub(crate) render_zone_runtime: &'a ZoneRuntime,
 }
 
 #[derive(Default)]
@@ -2162,74 +2188,6 @@ pub(crate) struct RenderSurfaceSnapshot {
     pub(crate) compositor_pool_dequeued_slots: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SceneTransitionKey {
-    pub(crate) epoch: u64,
-    pub(crate) from_scene: SceneId,
-    pub(crate) to_scene: SceneId,
-}
-
-pub(crate) struct RetainedZoneFrame {
-    pub(crate) layout: Arc<SpatialLayout>,
-    pub(crate) zones: Vec<ZoneColors>,
-}
-
-#[derive(Default)]
-pub(crate) struct ZoneTransitionPlanner {
-    pub(crate) active_transition: Option<SceneTransitionKey>,
-    pub(crate) transition_base: Option<RetainedZoneFrame>,
-    /// Layout of the most recently published frame, settled or mid-fade.
-    /// Zone colors are deliberately not retained here: every frame's zones
-    /// end up in (or already are) the published frame, so a transition's base
-    /// captures them lazily from the published frame when it starts, one zone
-    /// deep copy per transition instead of one per frame. A transition that
-    /// interrupts another starts from the blend the LEDs were showing.
-    pub(crate) last_published_layout: Option<Arc<SpatialLayout>>,
-    /// Whether the most recently published LEDs were sampled per zone: a
-    /// multi-zone scene, or a fade blended in LED space. Neither has a
-    /// faithful composited preview to crossfade from, so a transition that
-    /// starts from them, or interrupts them, blends in LED space whatever the
-    /// incoming scene is (Spec 86 §4.1).
-    pub(crate) last_published_per_zone: bool,
-    /// The latest fresh, fully assembled sample of the incoming zone set
-    /// during a transition, which deferred frames blend from.
-    pub(crate) latest_zone_set_sample: Vec<ZoneColors>,
-    /// The active transition's routing layout, kept while its endpoints hold
-    /// so every frame of the fade routes through one layout identity.
-    pub(crate) transition_layout: Option<CachedTransitionLayout>,
-}
-
-pub(crate) struct CachedTransitionLayout {
-    pub(crate) key: SceneTransitionKey,
-    pub(crate) base: Arc<SpatialLayout>,
-    pub(crate) current: Arc<SpatialLayout>,
-    pub(crate) layout: Arc<SpatialLayout>,
-}
-
-impl ZoneTransitionPlanner {
-    pub(crate) fn clear(&mut self) {
-        self.active_transition = None;
-        self.transition_base = None;
-        self.transition_layout = None;
-    }
-
-    /// Forget the finished transition once a settled frame publishes.
-    pub(crate) fn record_stable(&mut self) {
-        self.clear();
-        self.latest_zone_set_sample.clear();
-    }
-
-    /// Note what this frame publishes, for the next transition to start
-    /// from. `per_zone` is `None` for a frame that says nothing new about how
-    /// its LEDs were sampled (a retained or reused frame).
-    pub(crate) fn record_published(&mut self, layout: Arc<SpatialLayout>, per_zone: Option<bool>) {
-        self.last_published_layout = Some(layout);
-        if let Some(per_zone) = per_zone {
-            self.last_published_per_zone = per_zone;
-        }
-    }
-}
-
 impl RenderCaches {
     #[cfg(feature = "wgpu")]
     pub(crate) fn service_screen_parity(
@@ -2274,7 +2232,6 @@ impl RenderCaches {
             render_zone_runtime: &mut self.render_zone_runtime,
             output_artifacts: &mut self.output_artifacts,
             effect_delta_clock: &mut self.effect_delta_clock,
-            last_published_per_zone: self.zone_transition_planner.last_published_per_zone,
         }
     }
 
@@ -2282,8 +2239,9 @@ impl RenderCaches {
         SamplingRuntime {
             sparkleflinger: &mut self.sparkleflinger,
             deferred_sampling: &mut self.deferred_sampling,
-            zone_transition_planner: &mut self.zone_transition_planner,
+            led_transition: &mut self.led_transition,
             output_artifacts: &mut self.output_artifacts,
+            render_zone_runtime: &self.render_zone_runtime,
         }
     }
 
@@ -2358,7 +2316,6 @@ impl RenderCaches {
         self.render_zone_runtime
             .commit_scene_resize(prepared.render_zone_runtime);
         self.composition_planner = CompositionPlanner::new();
-        self.zone_transition_planner = ZoneTransitionPlanner::default();
         self.output_artifacts
             .reset_for_canvas_resize(prepared.static_surfaces);
     }
@@ -2692,7 +2649,7 @@ impl PipelineRuntime {
                 #[cfg(feature = "wgpu")]
                 display_finalize_runtime: DisplayFinalizeRuntime::default(),
                 deferred_sampling: DeferredSamplingState::default(),
-                zone_transition_planner: ZoneTransitionPlanner::default(),
+                led_transition: LedTransition::default(),
                 render_zone_runtime: match asset_library {
                     Some(asset_library) => ZoneRuntime::try_with_asset_library(
                         canvas_width,
@@ -2739,7 +2696,8 @@ mod tests {
         DataSource, DataSourceKind, DataSourceRole, InputData, InputGraphSnapshot, InputManager,
         InputSourceSlot, InteractionData, InteractionSource, InteractionSourceRole, ManagedSource,
         ManagedSourceKey, ManagedSourceRole, MotionAggregate, Q16_16_SCALE, ScrollAggregate,
-        SourceIssue, SourceKind, SourceRoleBinding, SourceStatusWriter, SourceSwapTarget,
+        SourceIssue, SourceKind, SourceRoleBinding, SourceStatusReporter, SourceStatusWriter,
+        SourceSwapTarget,
     };
     use hypercolor_core::spatial::{
         SpatialEngine, SpatialSamplingCapacity, SpatialSamplingWorkspaceUsage,
@@ -3221,6 +3179,42 @@ mod tests {
             InputEvent::Key { key, state, .. }
                 if key == "KeyB" && *state == InputButtonState::Released
         )));
+    }
+
+    /// A scene that shows the screen waits for capture that is starting, and
+    /// not for capture that is off, refused, or has failed.
+    #[test]
+    fn only_a_source_that_can_still_start_is_waited_for() {
+        let now = Instant::now();
+        let screen = |configured, consented| {
+            let mut reporter = SourceStatusReporter::new(
+                "test-screen",
+                SourceKind::Screen,
+                "test",
+                configured,
+                consented,
+                true,
+            );
+            reporter.set_source_graph_generation(1);
+            reporter
+        };
+        let can_deliver = |reporter: &SourceStatusReporter| {
+            super::source_can_deliver(&reporter.handle().availability_at(now))
+        };
+
+        let mut reporter = screen(true, true);
+        assert!(can_deliver(&reporter), "not started yet");
+        let session = reporter
+            .begin_session()
+            .expect("the session should begin")
+            .expect("a bound source creates a session");
+        assert!(can_deliver(&reporter), "starting");
+        session.unavailable(SourceIssue::new("test", "no portal", true));
+        assert!(!can_deliver(&reporter), "unavailable");
+        session.failed(SourceIssue::new("test", "capture failed", false));
+        assert!(!can_deliver(&reporter), "failed");
+        assert!(!can_deliver(&screen(false, true)), "turned off");
+        assert!(!can_deliver(&screen(true, false)), "not allowed");
     }
 
     #[test]

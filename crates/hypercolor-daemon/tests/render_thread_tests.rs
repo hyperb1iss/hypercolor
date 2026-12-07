@@ -4756,7 +4756,13 @@ async fn assert_zone_brightness_crossfades_with_the_scene(mode: RenderAccelerati
     let room_middle = backend.last_colors(&room).unwrap_or_default();
     let new_middle = backend.last_colors(&new).unwrap_or_default();
 
-    tokio::time::sleep_until(started + FADE + Duration::from_millis(750)).await;
+    // The fade runs from the dim scene's first colors, not from activation,
+    // so its end is waited for and then given time to settle.
+    wait_for_device_colors(&backend, old, "the old strip to fade to black", |colors| {
+        colors.iter().all(|led| *led == [0, 0, 0])
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(750)).await;
     let room_last = backend.last_colors(&room).unwrap_or_default();
     let old_last = backend.last_colors(&old).unwrap_or_default();
     let new_last = backend.last_colors(&new).unwrap_or_default();

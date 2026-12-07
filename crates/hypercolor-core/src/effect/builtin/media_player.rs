@@ -186,6 +186,14 @@ impl EffectRenderer for MediaPlayerRenderer {
         Ok(())
     }
 
+    fn is_warming(&self) -> bool {
+        // Any other outcome of resolving the asset is final.
+        self.asset_dirty
+            || self.producer.as_ref().is_some_and(|producer| {
+                !producer.has_renderable_frame() && producer.live_stream_error().is_none()
+            })
+    }
+
     fn bind_asset_library(&mut self, library: Arc<RwLock<AssetLibrary>>) {
         self.asset_library = Some(library);
         if !self.asset.is_empty() {

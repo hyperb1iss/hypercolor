@@ -250,9 +250,7 @@ impl ZoneRuntime {
             );
         }
         let Some(frame) = frame else {
-            if let Some(target) = self.target_canvases.get_mut(&key) {
-                target.clear();
-            }
+            self.clear_unrendered_class(key);
             return Ok(());
         };
         let frame = if project_scene_with_sparkleflinger {
@@ -465,8 +463,9 @@ impl ZoneRuntime {
     /// base class shows where no output sits, as the zone's whole canvas
     /// did before any layer was scoped. It takes the place of the black
     /// the projection starts from, and then lies under every box already,
-    /// so a base-class box adds nothing. Within any other zone, base-class
-    /// boxes go under the scoped ones of the same stratum.
+    /// so a base-class box, LED output or screen, could only cover a scoped
+    /// one, and none is drawn. Within any other zone, base-class boxes go
+    /// under the scoped ones of the same stratum.
     pub(super) fn project_zone<'frame>(
         &self,
         zone: &Zone,
@@ -614,6 +613,16 @@ impl ZoneRuntime {
         Ok(Some(frame))
     }
 
+    /// A class of a scene composed on the CPU whose layers had nothing to
+    /// draw leaves the scene canvas black, and its LEDs their last colors, as
+    /// one kept on the GPU does.
+    fn clear_unrendered_class(&mut self, key: ZoneClassKey) {
+        if let Some(target) = self.target_canvases.get_mut(&key) {
+            target.clear();
+        }
+        self.unrendered_classes.push(key);
+    }
+
     /// Keep a class's frame of a scene composed on the CPU in the class's
     /// own canvas, which its LEDs sample and the scene canvas reads.
     fn settle_cpu_class_frame(
@@ -623,9 +632,7 @@ impl ZoneRuntime {
         output: &mut RenderedZonePassOutput,
     ) -> Result<Option<ProducerFrame>> {
         let Some(frame) = frame else {
-            if let Some(target) = self.target_canvases.get_mut(&key) {
-                target.clear();
-            }
+            self.clear_unrendered_class(key);
             return Ok(None);
         };
         let target = self
