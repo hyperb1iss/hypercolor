@@ -86,7 +86,7 @@ async fn fixture() -> (AppState, tempfile::TempDir, Scene, RuntimeZoneTarget) {
         });
     let mut independent = primary.clone();
     independent.id = ZoneId::new();
-    independent.name = "independent".to_owned();
+    "independent".clone_into(&mut independent.name);
     independent.layout.zones.clear();
     independent.role = ZoneRole::Custom;
     independent.layers = vec![layer()];
@@ -440,11 +440,7 @@ async fn default_scene_color_requires_the_written_runtime_payload() {
         .expect("read runtime")
         .expect("saved projection");
     assert_eq!(
-        disk.default_scene_zones
-            .iter()
-            .find(|z| z.id == target.zone_id)
-            .expect("persisted zone")
-            .layers,
+        disk.default_looks[&target.zone_id].layers,
         result.zone.layers
     );
 }

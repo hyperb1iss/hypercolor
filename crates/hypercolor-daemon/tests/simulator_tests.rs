@@ -784,7 +784,7 @@ async fn deleting_simulated_display_prunes_scene_display_zones_and_persists_clea
         runtime_state::load(&state.runtime_state_path).expect("runtime state should load");
     let persisted = persisted.expect("runtime state should exist");
     assert!(
-        persisted.default_scene_zones.iter().all(|zone| {
+        persisted.default_screens.iter().all(|zone| {
             zone.display_target
                 .as_ref()
                 .is_none_or(|target| target.device_id != device_id)

@@ -166,7 +166,11 @@ async fn transaction_preserves_layout_evidence_until_dependents_are_durable() {
     let scenes = SceneService::new(
         manager,
         Arc::clone(&event_bus),
-        crate::scene_store::load_for_test(&scenes_path).expect("scene store"),
+        crate::scene_store::SceneStore::holding(
+            &scenes_path,
+            crate::scene_store::StoredRig::default(),
+        )
+        .expect("scene store"),
         Arc::new(ZoneLayoutPreviewStore::default()),
         crate::domain::scene_run::SceneRun::ephemeral(),
     );
@@ -481,8 +485,22 @@ async fn transaction_preserves_layout_evidence_until_dependents_are_durable() {
         .expect("reload runtime state")
         .expect("runtime snapshot");
     assert_eq!(
-        runtime.default_scene_zones[0].layout.zones[0].device_id,
-        CANONICAL_LAYOUT_ID
+        runtime.default_looks.keys().copied().collect::<Vec<_>>(),
+        stored_scenes
+            .zones()
+            .expect("the store holds the rig's zones")
+            .iter()
+            .map(|zone| zone.id)
+            .collect::<Vec<_>>(),
+        "the session shows the migrated zones"
+    );
+    assert!(
+        stored_scenes
+            .zones()
+            .into_iter()
+            .flatten()
+            .flat_map(|zone| &zone.layout.zones)
+            .all(|output| output.device_id == CANONICAL_LAYOUT_ID)
     );
     let logical =
         crate::logical_devices::load_segments(&logical_path).expect("reload logical devices");
@@ -591,7 +609,11 @@ async fn unscoped_display_target_remap_persists_one_zone_per_display() {
     let scenes = SceneService::new(
         manager,
         Arc::clone(&event_bus),
-        crate::scene_store::load_for_test(&scenes_path).expect("scene store"),
+        crate::scene_store::SceneStore::holding(
+            &scenes_path,
+            crate::scene_store::StoredRig::default(),
+        )
+        .expect("scene store"),
         Arc::new(ZoneLayoutPreviewStore::default()),
         crate::domain::scene_run::SceneRun::ephemeral(),
     );

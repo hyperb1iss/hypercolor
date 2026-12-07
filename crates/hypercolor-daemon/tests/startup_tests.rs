@@ -98,6 +98,18 @@ struct SeededEffectIdentity {
     scene_id: SceneId,
 }
 
+/// Write a session the way v0.10.0 did, at schema 1.
+fn write_old_session(path: &Path, session: &runtime_state::ZonedSession) {
+    let mut document = serde_json::to_value(session).expect("session should serialize");
+    document["schema_version"] = serde_json::json!(1);
+    std::fs::create_dir_all(path.parent().expect("a directory")).expect("directory should exist");
+    std::fs::write(
+        path,
+        serde_json::to_vec_pretty(&document).expect("session should serialize"),
+    )
+    .expect("session should write");
+}
+
 fn deterministic_html_effect_id(path: &Path) -> EffectId {
     let mut hash: u128 = 0x6c62_69f0_7bb0_14d9_8d4f_1283_7ec6_3b8b;
     for byte in format!("hypercolor:html:{}", path.display()).bytes() {
@@ -148,9 +160,9 @@ async fn seed_effect_identity_stores(
     named_scene.zones.push(zone);
     write_scene_store(&guard.scenes_path(), [named_scene.clone()]);
 
-    runtime_state::save(
+    write_old_session(
         &guard.legacy_state_path("runtime-state.json"),
-        &runtime_state::RuntimeSessionSnapshot {
+        &runtime_state::ZonedSession {
             active_scene_id: Some(SceneId::DEFAULT.to_string()),
             default_scene_zones: named_scene.zones.clone(),
             active_layout_id: None,
@@ -158,8 +170,7 @@ async fn seed_effect_identity_stores(
             output_stopped: false,
             default_scene_settings: None,
         },
-    )
-    .expect("runtime identity should persist");
+    );
 
     let device_id = DeviceId::new();
     let mut display =
@@ -224,9 +235,10 @@ async fn assert_effect_identity_everywhere(
         .expect("runtime state should exist");
     assert_eq!(
         runtime
-            .default_scene_zones
-            .iter()
-            .flat_map(Zone::effect_ids)
+            .default_looks
+            .values()
+            .flat_map(|look| &look.layers)
+            .filter_map(SceneLayer::effect_id)
             .collect::<Vec<_>>(),
         vec![expected_id]
     );
@@ -445,6 +457,39 @@ impl TestDataDirGuard {
     fn scenes_path(&self) -> PathBuf {
         self.data_dir.join("scenes.json")
     }
+
+    /// Bring the scene store and the session to this release, as the first
+    /// start on them does, without starting.
+    fn upgrade_rig(&self) {
+        hypercolor_daemon::stored_rig::open(
+            &hypercolor_daemon::stored_rig::RigSource {
+                scenes: &self.scenes_path(),
+                session: &self.runtime_state_path(),
+                legacy_session: &self.legacy_state_path("runtime-state.json"),
+                profiles: &self.data_dir.join("profiles.json"),
+                layouts: &HashMap::new(),
+                default_layout: &empty_layout(),
+                effect_ids: &HashMap::new(),
+            },
+            hypercolor_daemon::stored_rig::Access::Update,
+        )
+        .expect("the rig upgrades");
+    }
+}
+
+/// The layout of a rig that has none yet.
+fn empty_layout() -> SpatialLayout {
+    SpatialLayout {
+        id: "default".to_owned(),
+        name: "Default Layout".to_owned(),
+        description: None,
+        canvas_width: DEFAULT_CANVAS_WIDTH,
+        canvas_height: DEFAULT_CANVAS_HEIGHT,
+        zones: Vec::new(),
+        default_sampling_mode: SamplingMode::Bilinear,
+        default_edge_behavior: EdgeBehavior::Clamp,
+        version: 1,
+    }
 }
 
 #[tokio::test]
@@ -469,7 +514,7 @@ async fn daemon_initialization_relocates_machine_state_out_of_data() {
         ),
         (
             "runtime-state.json",
-            serde_json::to_value(runtime_state::RuntimeSessionSnapshot::default())
+            serde_json::to_value(runtime_state::ZonedSession::default())
                 .expect("runtime snapshot should serialize"),
         ),
         (
@@ -1882,9 +1927,7 @@ async fn initialize_refuses_a_session_from_a_newer_release_without_overwriting_i
     )
     .expect("state directory should be created");
     let newer = serde_json::json!({
-        "schema_version": 2,
-        "active_scene_id": null,
-        "default_scene_zones": [],
+        "schema_version": 3,
         "written_by_a_newer_release": true,
     })
     .to_string();
@@ -1906,7 +1949,7 @@ async fn initialize_refuses_a_session_from_a_newer_release_without_overwriting_i
         message.contains("failed to load the runtime session"),
         "the startup error identifies the session: {message}"
     );
-    assert!(message.contains("schema 2"), "{message}");
+    assert!(message.contains("schema 3"), "{message}");
     assert!(message.contains("newer Hypercolor"), "{message}");
     assert_eq!(
         std::fs::read_to_string(guard.runtime_state_path())
@@ -1980,9 +2023,9 @@ async fn daemon_start_restores_persisted_active_layout_from_disk() {
     };
     layouts.insert(restored_layout.id.clone(), restored_layout.clone());
     write_layout_store_fixture(&guard.layouts_path(), &layouts);
-    runtime_state::save(
+    write_old_session(
         &guard.runtime_state_path(),
-        &runtime_state::RuntimeSessionSnapshot {
+        &runtime_state::ZonedSession {
             active_scene_id: Some(SceneId::DEFAULT.to_string()),
             default_scene_zones: Vec::new(),
             active_layout_id: Some(restored_layout.id.clone()),
@@ -1990,8 +2033,7 @@ async fn daemon_start_restores_persisted_active_layout_from_disk() {
             output_stopped: false,
             default_scene_settings: None,
         },
-    )
-    .expect("runtime state should save");
+    );
 
     let mut config = default_config();
     config.daemon.start_scene = "last".into();
@@ -2189,12 +2231,14 @@ async fn runtime_state_and_driver_inventory_persist_independently() {
     let snapshot = runtime_state::load(&state.runtime_state_path)
         .expect("runtime state should load")
         .expect("runtime state snapshot should exist");
-    assert_eq!(snapshot.active_scene_id, Some(SceneId::DEFAULT.to_string()));
-    assert_eq!(snapshot.default_scene_zones.len(), 1);
+    assert_eq!(snapshot.active_scene_id(), Some(SceneId::DEFAULT));
+    assert_eq!(snapshot.default_looks.len(), 1);
     assert!(matches!(
-        snapshot.default_scene_zones[0]
-            .layers
-            .first()
+        snapshot
+            .default_looks
+            .values()
+            .flat_map(|look| &look.layers)
+            .next()
             .map(|layer| &layer.source),
         Some(LayerSource::Effect {
             effect_id,
@@ -2295,9 +2339,9 @@ async fn shutdown_leaves_the_patched_state_on_disk_with_a_write_in_flight() {
         .expect("runtime state should load")
         .expect("runtime state should exist");
     let speed = snapshot
-        .default_scene_zones
-        .iter()
-        .flat_map(|zone| &zone.layers)
+        .default_looks
+        .values()
+        .flat_map(|look| &look.layers)
         .find(|layer| layer.id == layer_id)
         .and_then(|layer| match &layer.source {
             LayerSource::Effect { controls, .. } => controls.get("speed").cloned(),
@@ -2435,9 +2479,9 @@ async fn waiting_face_is_stored_once_its_device_is_known(clear: Option<ClearBefo
     named_scene.zones.push(primary);
     let named_scene_id = named_scene.id;
     write_scene_store(&guard.scenes_path(), [named_scene]);
-    runtime_state::save(
+    write_old_session(
         &guard.runtime_state_path(),
-        &runtime_state::RuntimeSessionSnapshot {
+        &runtime_state::ZonedSession {
             active_scene_id: Some(named_scene_id.to_string()),
             default_scene_zones: Vec::new(),
             active_layout_id: None,
@@ -2445,8 +2489,10 @@ async fn waiting_face_is_stored_once_its_device_is_known(clear: Option<ClearBefo
             output_stopped: false,
             default_scene_settings: None,
         },
-    )
-    .expect("runtime state should save");
+    );
+    // The start that upgrades the files keeps every output that was lit. The
+    // layout has its way with the zone on the ones after it.
+    guard.upgrade_rig();
 
     let mut config = default_config();
     config.daemon.start_scene = "last".into();
@@ -2570,9 +2616,9 @@ async fn daemon_start_restores_named_active_scene_and_default_zones() {
         controls_version: 0,
         layers_version: 0,
     };
-    runtime_state::save(
+    write_old_session(
         &guard.runtime_state_path(),
-        &runtime_state::RuntimeSessionSnapshot {
+        &runtime_state::ZonedSession {
             active_scene_id: Some(named_scene_id.to_string()),
             default_scene_zones: vec![default_zone.clone()],
             active_layout_id: None,
@@ -2580,8 +2626,7 @@ async fn daemon_start_restores_named_active_scene_and_default_zones() {
             output_stopped: false,
             default_scene_settings: None,
         },
-    )
-    .expect("runtime state should save");
+    );
 
     let mut config = default_config();
     config.daemon.start_scene = "last".into();
@@ -2600,14 +2645,27 @@ async fn daemon_start_restores_named_active_scene_and_default_zones() {
     let default_scene = scenes
         .get(&SceneId::DEFAULT)
         .expect("default scene should exist");
-    assert_eq!(default_scene.zones, vec![default_zone]);
+    let [zone] = default_scene.zones.as_slice() else {
+        panic!("the saved zone and no other: {:?}", default_scene.zones);
+    };
+    assert_eq!(
+        zone.layout.id, "default",
+        "a rig's only zone has the active layout"
+    );
+    assert_eq!(
+        *zone,
+        Zone {
+            layout: zone.layout.clone(),
+            ..default_zone
+        }
+    );
     drop(scenes);
 
     state.shutdown().await.expect("shutdown should succeed");
 }
 
 #[tokio::test]
-async fn startup_preserves_snapshot_scene_primary_layout() {
+async fn outputs_only_a_locked_scene_held_stay_lit_after_the_upgrade() {
     let guard = TestDataDirGuard::new();
     let captured = SpatialLayout {
         id: "default".into(),
@@ -2628,15 +2686,14 @@ async fn startup_preserves_snapshot_scene_primary_layout() {
     )];
     let scene_id = scene.id;
     write_scene_store(&guard.scenes_path(), [scene]);
-    runtime_state::save(
+    write_old_session(
         &guard.runtime_state_path(),
-        &runtime_state::RuntimeSessionSnapshot {
+        &runtime_state::ZonedSession {
             active_scene_id: Some(scene_id.to_string()),
             active_layout_id: Some("default".into()),
-            ..runtime_state::RuntimeSessionSnapshot::default()
+            ..runtime_state::ZonedSession::default()
         },
-    )
-    .expect("saved runtime selection");
+    );
     let mut config = default_config();
     config.daemon.canvas_width = 832;
     config.daemon.canvas_height = 468;
@@ -2658,27 +2715,28 @@ async fn startup_preserves_snapshot_scene_primary_layout() {
     )
     .expect("initialize snapshot setup");
     state.start().await.expect("start snapshot setup");
-    let actual = state
-        .scene_manager
-        .snapshot()
-        .await
+    let scenes = state.scene_manager.snapshot().await;
+    assert_eq!(scenes.active_scene_id(), Some(&scene_id));
+    let zone = scenes
         .get(&scene_id)
-        .expect("saved scene")
-        .primary_zone()
-        .expect("saved primary zone")
-        .layout
-        .clone();
-    let render_layout = state.spatial_engine.snapshot();
-    let render_dimensions = (
-        render_layout.layout().canvas_width,
-        render_layout.layout().canvas_height,
-    );
+        .and_then(hypercolor_types::scene::Scene::primary_zone)
+        .cloned()
+        .expect("saved primary zone");
+    let render_layout = state.spatial_engine.snapshot().layout();
     state.shutdown().await.expect("shutdown snapshot setup");
-    assert_eq!(render_dimensions, (832, 468));
     assert_eq!(
-        actual, captured,
-        "startup must preserve snapshot-owned geometry"
+        (render_layout.canvas_width, render_layout.canvas_height),
+        (832, 468)
     );
+    assert_eq!(
+        zone.layout.name, render_layout.name,
+        "the rig's only zone follows the active layout, under a locked scene too"
+    );
+    assert_eq!(
+        zone.layout.zones, captured.zones,
+        "which has taken the outputs the scene was lighting"
+    );
+    assert_eq!(render_layout.zones.len(), captured.zones.len());
 }
 
 #[tokio::test]
@@ -2767,7 +2825,7 @@ async fn default_scene_contents_restore_on_restart() {
     }
     config.daemon.start_scene = "last".into();
     let temp = temp_config_file();
-    let mut state = DaemonState::initialize(
+    let state = DaemonState::initialize(
         boot_config(&config),
         config_manager_for(&config, temp.path()),
         guard.host(),
@@ -2801,9 +2859,9 @@ async fn default_scene_contents_restore_on_restart() {
         .metadata
         .insert("room".to_owned(), "Studio".to_owned());
 
-    runtime_state::save(
+    write_old_session(
         &guard.runtime_state_path(),
-        &runtime_state::RuntimeSessionSnapshot {
+        &runtime_state::ZonedSession {
             active_scene_id: Some(SceneId::DEFAULT.to_string()),
             default_scene_zones: vec![Zone {
                 id: zone_id,
@@ -2840,9 +2898,15 @@ async fn default_scene_contents_restore_on_restart() {
             output_stopped: false,
             default_scene_settings: Some(default_settings),
         },
-    )
-    .expect("runtime state should save");
+    );
 
+    drop(state);
+    let mut state = DaemonState::initialize(
+        boot_config(&config),
+        config_manager_for(&config, temp.path()),
+        guard.host(),
+    )
+    .expect("initialization should succeed");
     state.start().await.expect("start should succeed");
 
     let scenes = state.scene_manager.snapshot().await;
@@ -2913,8 +2977,6 @@ async fn named_startup_preserves_inactive_default_scene_across_restart() {
         .clone();
     saved.description = Some("Saved inactive lighting".into());
     saved.metadata.insert("room".into(), "Studio".into());
-    saved.zones[0].id = ZoneId::new();
-    saved.zones[0].name = "Saved inactive primary".into();
     saved.zones[0].brightness = 0.37;
     let effect_id = first
         .effect_registry
@@ -2939,12 +3001,9 @@ async fn named_startup_preserves_inactive_default_scene_across_restart() {
     runtime_state::save(
         &data.runtime_state_path(),
         &runtime_state::RuntimeSessionSnapshot {
-            active_scene_id: Some(SceneId::DEFAULT.to_string()),
-            default_scene_zones: saved.zones.clone(),
+            default_looks: [(saved_zone, saved.zones[0].look())].into(),
             default_scene_settings: Some((&saved).into()),
-            active_layout_id: None,
-            manual_paused: false,
-            output_stopped: false,
+            ..runtime_state::RuntimeSessionSnapshot::default()
         },
     )
     .expect("saved default content");
@@ -2980,7 +3039,6 @@ async fn named_startup_preserves_inactive_default_scene_across_restart() {
         .get(&SceneId::DEFAULT.0)
         .expect("portable default");
     assert_eq!(default.zones[0].id, saved_zone);
-    assert_eq!(default.zones[0].name, "Saved inactive primary");
     assert_eq!(default.zones[0].brightness, 0.37);
     assert_eq!(default.zones[0].layers, saved.zones[0].layers);
     assert_eq!(default.description, saved.description);
@@ -3055,7 +3113,7 @@ async fn fresh_portable_setup_is_identical_after_graceful_restart() {
 }
 
 #[tokio::test]
-async fn explicitly_inactive_runtime_selection_survives_restart() {
+async fn a_session_with_no_active_scene_starts_on_the_default_scene() {
     let guard = TestDataDirGuard::new();
     let mut config = default_config();
     for driver in config.drivers.values_mut() {
@@ -3063,15 +3121,14 @@ async fn explicitly_inactive_runtime_selection_survives_restart() {
     }
     config.daemon.start_scene = "last".into();
     let temp = temp_config_file();
-    runtime_state::save(
+    write_old_session(
         &guard.runtime_state_path(),
-        &runtime_state::RuntimeSessionSnapshot {
+        &runtime_state::ZonedSession {
             active_scene_id: None,
             output_stopped: true,
-            ..runtime_state::RuntimeSessionSnapshot::default()
+            ..runtime_state::ZonedSession::default()
         },
-    )
-    .expect("save inactive session");
+    );
     let mut state = DaemonState::initialize(
         boot_config(&config),
         config_manager_for(&config, temp.path()),
@@ -3079,25 +3136,21 @@ async fn explicitly_inactive_runtime_selection_survives_restart() {
     )
     .expect("initialize isolated runtime");
     state.start().await.expect("start isolated runtime");
-    assert!(
-        state
-            .scene_manager
-            .snapshot()
-            .await
-            .active_scene_id()
-            .is_none()
+    assert_eq!(
+        state.scene_manager.snapshot().await.active_scene_id(),
+        Some(&SceneId::DEFAULT)
     );
     assert_eq!(
         state.output_power.snapshot().output_override,
         hypercolor_daemon::output_power::OutputOverride::Stopped
     );
     state.shutdown().await.expect("shutdown isolated runtime");
-    assert!(
+    assert_eq!(
         runtime_state::load(&guard.runtime_state_path())
             .expect("saved runtime")
             .expect("runtime exists")
-            .active_scene_id
-            .is_none()
+            .active_scene_id(),
+        Some(SceneId::DEFAULT)
     );
 }
 
@@ -3266,15 +3319,14 @@ async fn public_startup_recovers_interrupted_setup_without_private_extensions() 
 #[tokio::test]
 async fn paused_startup_seeds_and_reasserts_late_connected_device_output() {
     let guard = TestDataDirGuard::new();
-    runtime_state::save(
+    write_old_session(
         &guard.runtime_state_path(),
-        &runtime_state::RuntimeSessionSnapshot {
+        &runtime_state::ZonedSession {
             active_scene_id: Some(SceneId::DEFAULT.to_string()),
             manual_paused: true,
-            ..runtime_state::RuntimeSessionSnapshot::default()
+            ..runtime_state::ZonedSession::default()
         },
-    )
-    .expect("runtime state should save");
+    );
 
     let mut config = default_config();
     config.daemon.start_scene = "last".into();
@@ -4157,19 +4209,11 @@ async fn startup_adopts_members_the_default_scene_held_while_it_was_active() {
     let guard = TestDataDirGuard::new();
     let config = last_session_config();
     let temp = temp_config_file();
-    let mut state = DaemonState::initialize(
-        boot_config(&config),
-        config_manager_for(&config, temp.path()),
-        guard.host(),
-    )
-    .expect("initialization should succeed");
-    let mut zone = hypercolor_core::scene::default_primary_zone(
-        state.spatial_engine.snapshot().layout().as_ref().clone(),
-    );
+    let mut zone = hypercolor_core::scene::default_primary_zone(empty_layout());
     zone.layout.zones.push(test_zone("fan-ring", "usb:radio"));
-    runtime_state::save(
+    write_old_session(
         &guard.runtime_state_path(),
-        &runtime_state::RuntimeSessionSnapshot {
+        &runtime_state::ZonedSession {
             active_scene_id: Some(SceneId::DEFAULT.to_string()),
             default_scene_zones: vec![zone],
             active_layout_id: None,
@@ -4177,8 +4221,13 @@ async fn startup_adopts_members_the_default_scene_held_while_it_was_active() {
             output_stopped: false,
             default_scene_settings: None,
         },
+    );
+    let mut state = DaemonState::initialize(
+        boot_config(&config),
+        config_manager_for(&config, temp.path()),
+        guard.host(),
     )
-    .expect("runtime state should save");
+    .expect("initialization should succeed");
 
     state.start().await.expect("start should succeed");
 

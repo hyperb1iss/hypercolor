@@ -1235,18 +1235,17 @@ async fn a_scoped_layer_is_persisted_behind_the_new_schemas_and_reloads() {
     let scenes: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&scenes_path).expect("scenes.json"))
             .expect("scene store JSON");
-    assert_eq!(scenes["schema_version"], 3);
+    let primary = scenes["zones"][0]["id"].as_str().expect("a zone id");
     assert_eq!(
-        scenes["scenes"][scene_id.to_string()]["zones"][0]["layers"][1]["scope"],
+        scenes["scenes"][scene_id.to_string()]["looks"][primary]["layers"][1]["scope"],
         json!({"outputs": [KEYS, LOGO]})
     );
     let session: serde_json::Value = serde_json::from_slice(
         &std::fs::read(&rig.state.runtime_state_path).expect("runtime-state.json"),
     )
     .expect("runtime session JSON");
-    assert_eq!(session["schema_version"], 1);
     assert_eq!(
-        session["default_scene_zones"][0]["layers"][1]["scope"],
+        session["default_looks"][primary]["layers"][1]["scope"],
         json!({"outputs": [KEYS, LOGO]})
     );
 
@@ -1257,8 +1256,6 @@ async fn a_scoped_layer_is_persisted_behind_the_new_schemas_and_reloads() {
     let reloaded = hypercolor_daemon::runtime_state::load(&rig.state.runtime_state_path)
         .expect("runtime session reloads")
         .expect("runtime session exists");
-    assert_eq!(
-        reloaded.default_scene_zones[0].layers[1].scope,
-        Some(scope(&[KEYS, LOGO]))
-    );
+    let look = reloaded.default_looks.values().next().expect("one look");
+    assert_eq!(look.layers[1].scope, Some(scope(&[KEYS, LOGO])));
 }

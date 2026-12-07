@@ -56,8 +56,8 @@ impl RuntimeZoneColorOutcome {
                 projection,
                 snapshot: Ok(AtomicWriteOutcome::Written),
                 ..
-            } if projection.default_scene_zones.iter().any(|zone|
-                zone.id == self.zone.id && zone.layers == self.zone.layers)
+            } if projection.default_looks.get(&self.zone.id)
+                .is_some_and(|look| look.layers == self.zone.layers)
         )
     }
 }

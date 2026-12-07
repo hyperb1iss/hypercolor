@@ -310,14 +310,7 @@ mod renderable {
         let install = Install::with_bundled(FIRST_RUN_FAVORITES);
         runtime_state::save(
             &install.runtime_state_path(),
-            &RuntimeSessionSnapshot {
-                active_scene_id: Some(SceneId::DEFAULT.to_string()),
-                default_scene_zones: Vec::new(),
-                active_layout_id: None,
-                manual_paused: false,
-                output_stopped: false,
-                default_scene_settings: None,
-            },
+            &RuntimeSessionSnapshot::default(),
         )
         .expect("runtime session should save");
 

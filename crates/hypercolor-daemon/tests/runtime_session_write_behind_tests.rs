@@ -182,9 +182,9 @@ impl Fixture {
             .expect("runtime state should load")
             .expect("runtime state should exist");
         snapshot
-            .default_scene_zones
-            .iter()
-            .flat_map(|zone| &zone.layers)
+            .default_looks
+            .values()
+            .flat_map(|look| &look.layers)
             .find(|layer| layer.id == self.layer_id)
             .and_then(|layer| match &layer.source {
                 LayerSource::Effect { controls, .. } => controls.get("speed").cloned(),

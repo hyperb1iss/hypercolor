@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::{
     DomainError, HypercolorEvent, OwnedRwLockWriteGuard, SceneId, SceneLibraryChangeKind,
-    SceneManager, SceneService, SceneStore, SceneStoreSave,
+    SceneManager, SceneService, SceneStore, SceneStoreSave, StoredRig,
 };
 use crate::persistence::{AtomicWriteWaitOutcome, PersistenceShutdown};
 
@@ -17,7 +17,7 @@ pub(crate) struct PreparedPortableScenes {
     store: OwnedRwLockWriteGuard<SceneStore>,
     candidate: Option<SceneManager>,
     pending: Option<SceneStoreSave>,
-    stored: Option<std::collections::HashMap<SceneId, hypercolor_types::scene::Scene>>,
+    stored: Option<StoredRig>,
     events: Vec<HypercolorEvent>,
     _snapshot_guard: OwnedRwLockWriteGuard<()>,
 }
@@ -136,7 +136,7 @@ impl SceneService {
             .write_owned()
             .await;
         let pending = store
-            .reserve_save(candidate.list().into_iter().cloned())
+            .reserve_save(StoredRig::of(&candidate))
             .map_err(|error| DomainError::Internal(error.into()))?;
         Ok(PreparedPortableScenes {
             service: self.clone(),
@@ -225,7 +225,7 @@ impl PreparedPortableScenes {
             .stored
             .take()
             .expect("scene candidate durable before publication");
-        self.store.replace_named_scenes(stored.into_values());
+        self.store.replace_rig(stored);
         *self.manager = self
             .candidate
             .take()

@@ -26,7 +26,7 @@ use hypercolor_types::effect::{
 };
 use hypercolor_types::event::ChangeTrigger;
 use hypercolor_types::library::PresetId;
-use hypercolor_types::scene::{SceneId, ZoneRole};
+use hypercolor_types::scene::SceneId;
 use hypercolor_types::spatial::{
     EdgeBehavior, LedTopology, NormalizedPosition, Output, SamplingMode, SpatialLayout,
     StripDirection,
@@ -659,18 +659,13 @@ async fn saved_primary_zone_placement_is_restored_after_a_restart() {
     let snapshot = runtime_state::load(&rig.state.runtime_state_path)
         .expect("runtime state should load")
         .expect("runtime state should exist after Save");
-    assert_eq!(snapshot.active_scene_id, Some(SceneId::DEFAULT.to_string()));
+    assert_eq!(snapshot.active_scene_id(), Some(SceneId::DEFAULT));
     assert_eq!(snapshot.active_layout_id.as_deref(), Some(ACTIVE_LAYOUT_ID));
-    let persisted_primary = snapshot
-        .default_scene_zones
-        .iter()
-        .find(|zone| zone.role == ZoneRole::Primary)
-        .expect("persisted primary zone");
-    assert_eq!(strip_a_in_layout(&persisted_primary.layout), SAVED_POSITION);
     let mut stored = layout_store::load(&rig.layouts_path())
         .expect("layout store should load")
         .remove(ACTIVE_LAYOUT_ID)
         .expect("the runtime session's active layout is stored");
+    assert_eq!(strip_a_in_layout(&stored), SAVED_POSITION);
 
     let restarted = rig_with_running_effect().await;
     // Startup binds normalized stored geometry to the configured canvas.

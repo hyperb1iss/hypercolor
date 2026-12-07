@@ -3,7 +3,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hypercolor_core::spatial::SpatialEngine;
-use hypercolor_types::scene::SceneId;
 use hypercolor_types::spatial::SpatialLayout;
 
 use crate::domain::DomainError;
@@ -81,12 +80,8 @@ impl LayoutPublication {
                                 driver_host.refresh_driver_inventory().await;
                             },
                             move |snapshot| {
-                                if let LayoutPersistencePhase::Precommit(candidate) = phase {
-                                    snapshot.active_layout_id = Some(candidate.layout.id);
-                                    if candidate.active_scene_id == Some(SceneId::DEFAULT) {
-                                        snapshot.default_scene_zones =
-                                            candidate.resolved_zones.to_vec();
-                                    }
+                                if let LayoutPersistencePhase::Precommit(layout_id) = phase {
+                                    snapshot.active_layout_id = Some(layout_id);
                                 }
                             },
                         )
@@ -319,11 +314,8 @@ async fn persist_layout_runtime_phase(
                 driver_host.refresh_driver_inventory().await;
             },
             move |snapshot| {
-                if let LayoutPersistencePhase::Precommit(candidate) = phase {
-                    snapshot.active_layout_id = Some(candidate.layout.id);
-                    if candidate.active_scene_id == Some(SceneId::DEFAULT) {
-                        snapshot.default_scene_zones = candidate.resolved_zones.to_vec();
-                    }
+                if let LayoutPersistencePhase::Precommit(layout_id) = phase {
+                    snapshot.active_layout_id = Some(layout_id);
                 }
             },
         )

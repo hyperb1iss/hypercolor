@@ -263,6 +263,8 @@ pub struct DaemonState {
 
     pub(super) startup_device_aliases: Option<crate::device_aliases::DeviceAliasFile>,
     pub(super) startup_runtime_snapshot: Option<crate::runtime_state::RuntimeSessionSnapshot>,
+    /// See [`crate::stored_rig::OpenRig::shown_zone`].
+    pub(super) startup_shown_zone: Option<hypercolor_types::scene::Zone>,
     pub(super) portable_setup: Option<crate::domain::portable_setup::PortableSetupService>,
     pub(super) portable_binding_task: Option<JoinHandle<()>>,
 

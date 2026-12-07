@@ -22,7 +22,7 @@ use hypercolor_types::library::{
 use hypercolor_types::scene::{DisplayFaceTarget, SceneId, SceneKind, SceneMutationMode, ZoneRole};
 use tempfile::TempDir;
 
-use super::remap_zones;
+use super::remap_layers;
 use crate::api::extract::{ApiJson, ApiPath};
 use crate::app_state::{AppState, AppStateBuilder};
 use crate::display_preferences::DisplayPreference;
@@ -344,8 +344,8 @@ fn remaps_effect_layers_without_touching_other_layer_state() {
         None,
     )];
 
-    let migrated = remap_zones(
-        std::slice::from_mut(&mut zone),
+    let migrated = remap_layers(
+        &mut zone.layers,
         &HashMap::from([(legacy_id, canonical_id)]),
     );
 
@@ -597,9 +597,11 @@ async fn late_rescan_migrates_every_live_and_durable_reference_before_publicatio
         .expect("runtime state should exist");
     assert!(
         runtime
-            .default_scene_zones
-            .iter()
-            .flat_map(hypercolor_types::scene::Zone::effect_ids)
+            .default_looks
+            .values()
+            .flat_map(|look| &look.layers)
+            .chain(runtime.default_screens.iter().flat_map(|zone| &zone.layers),)
+            .filter_map(hypercolor_types::layer::SceneLayer::effect_id)
             .all(|effect_id| effect_id == fixture.canonical_id)
     );
     let scenes = crate::scene_store::load(&fixture.state.data_dir.join("scenes.json"))
@@ -1579,9 +1581,11 @@ async fn runtime_save_cannot_overtake_identity_publication() {
         .expect("runtime state should exist after the race");
     assert!(
         runtime
-            .default_scene_zones
-            .iter()
-            .flat_map(hypercolor_types::scene::Zone::effect_ids)
+            .default_looks
+            .values()
+            .flat_map(|look| &look.layers)
+            .chain(runtime.default_screens.iter().flat_map(|zone| &zone.layers),)
+            .filter_map(hypercolor_types::layer::SceneLayer::effect_id)
             .all(|effect_id| effect_id == fixture.canonical_id)
     );
 }
