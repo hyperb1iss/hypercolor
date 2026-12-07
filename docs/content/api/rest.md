@@ -2947,7 +2947,8 @@ Unknown fields are rejected.
 Takes the active scene off. Each zone it had goes back to the scene beneath it,
 down to the default scene. With `zones`, each an id or an exact name, only those
 zones are handed back, each from the scene that owns it, and everything else
-stays on. Answers with the new live scene document.
+stays on. An empty body, with any content type, is the same as none. Answers with
+the new live scene document.
 
 ```json
 {

@@ -1178,47 +1178,77 @@ async fn the_live_document_is_refused_while_it_shows_other_scenes() {
     assert_eq!(replaced, saved, "and nothing else");
 }
 
-/// Clearing takes an optional body, and a request that is not JSON is
-/// refused, not read as a request for every zone.
+/// Deactivating took no body before it took `zones`, so whatever sent none
+/// still may, with any content type. Clearing always read its body, and a
+/// JSON request that lost it is no request to clear every zone.
 #[tokio::test]
-async fn an_empty_body_is_absent_only_for_json() {
+async fn an_empty_body_is_absent_only_where_there_never_was_one() {
     let (home, theater) = Home::with_theater().await;
     home.effect("Aurora").await;
-    let clear = async |content_type: Option<&str>| {
-        home.apply("Aurora", &theater).await;
+    home.apply("Aurora", &theater).await;
+    home.post("/api/v1/scenes", json!({ "name": "Work" })).await;
+    let send = async |route: &str, content_type: Option<&str>, body: &'static str| {
         let mut request = Request::builder()
             .method(Method::POST)
-            .uri("/api/v1/scene/clear");
+            .uri(format!("/api/v1/scene/{route}"));
         if let Some(content_type) = content_type {
             request = request.header(http::header::CONTENT_TYPE, content_type);
         }
-        let response = home
-            .app
+        home.app
             .clone()
-            .oneshot(request.body(Body::empty()).expect("request should build"))
+            .oneshot(request.body(Body::from(body)).expect("a request"))
             .await
-            .expect("request should run");
-        let layers = home.zone(&theater).await["layers"]
-            .as_array()
-            .map_or(0, Vec::len);
-        (response.status(), layers)
+            .expect("request should run")
+            .status()
     };
+    let shows = async || {
+        let zone = home.zone(&theater).await;
+        (
+            text(&zone["scene"]["name"]),
+            zone["layers"].as_array().map_or(0, Vec::len),
+        )
+    };
+    let json = Some("application/json");
 
-    for refused in ["text/plain", "application/x-www-form-urlencoded", "json"] {
-        assert_eq!(
-            clear(Some(refused)).await,
-            (StatusCode::UNSUPPORTED_MEDIA_TYPE, 1),
-            "{refused}"
-        );
-    }
-    for absent in [
-        None,
-        Some("application/json"),
-        Some("application/json; charset=utf-8"),
-        Some("application/merge-patch+json"),
+    for (content_type, body, status) in [
+        (json, "", StatusCode::BAD_REQUEST),
+        (Some("text/plain"), "", StatusCode::UNSUPPORTED_MEDIA_TYPE),
     ] {
-        assert_eq!(clear(absent).await, (StatusCode::OK, 0), "{absent:?}");
+        assert_eq!(send("clear", content_type, body).await, status);
+        assert_eq!(shows().await, ("Default".to_owned(), 1));
     }
+
+    for (content_type, body, status) in [
+        (None, "", StatusCode::OK),
+        (json, "", StatusCode::OK),
+        (
+            Some("application/x-www-form-urlencoded"),
+            "",
+            StatusCode::OK,
+        ),
+        (json, r#"{ "zones": ["Theater"] }"#, StatusCode::OK),
+        (json, r#"{ "zones": ["#, StatusCode::BAD_REQUEST),
+        (
+            Some("text/plain"),
+            r#"{ "zones": ["Theater"] }"#,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ),
+    ] {
+        home.post("/api/v1/scenes/Work/activate", json!({})).await;
+        assert_eq!(
+            send("deactivate", content_type, body).await,
+            status,
+            "{content_type:?} {body}"
+        );
+        let left = if status == StatusCode::OK {
+            ("Default".to_owned(), 1)
+        } else {
+            ("Work".to_owned(), 0)
+        };
+        assert_eq!(shows().await, left, "{content_type:?} {body}");
+    }
+
+    assert_eq!(send("clear", None, "").await, StatusCode::OK);
 }
 
 /// A zone can be named by id and by name in one request, and it is still one
