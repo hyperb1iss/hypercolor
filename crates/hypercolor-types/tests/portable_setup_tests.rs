@@ -473,3 +473,42 @@ fn unavailable_face_deferral_preserves_structural_and_bound_resource_validation(
             .is_err()
     );
 }
+
+/// The zone of a screen goes by its device, which every installation knows
+/// by another id.
+#[test]
+fn a_display_zone_goes_by_the_device_wherever_it_is() {
+    let manifest: PortableSetupV1 =
+        serde_json::from_str(include_str!("fixtures/portable_setup_v1.json"))
+            .expect("portable wire fixture");
+    let (id, portable) = manifest.scenes.iter().next().expect("a scene");
+    let mut portable = portable.clone();
+    portable.unassigned_behavior = UnassignedBehavior::Fallback(portable.zones[0].id);
+    let target = portable.zones[0].display_target.clone().expect("a screen");
+    assert_ne!(
+        portable.zones[0].id,
+        target.zone_id(),
+        "the fixture is from before screens had ids of their own"
+    );
+
+    let documents = [DeviceId::new(), DeviceId::new()].map(|device| {
+        let bindings = SetupBindings {
+            devices: HashMap::from([(device, target.device)]),
+            outputs: HashMap::new(),
+        };
+        let scene = portable.materialize(SceneId(*id), &bindings, (800, 600));
+        assert_eq!(scene.zones[0].id, ZoneId::of_screen(device));
+        assert_eq!(
+            scene.unassigned_behavior,
+            UnassignedBehavior::Fallback(scene.zones[0].id)
+        );
+        PortableScene::project(&scene, &bindings).expect("a bound screen")
+    });
+
+    assert_eq!(documents[0], documents[1]);
+    assert_eq!(documents[0].zones[0].id, target.zone_id());
+    assert_eq!(
+        documents[0].unassigned_behavior,
+        UnassignedBehavior::Fallback(target.zone_id())
+    );
+}

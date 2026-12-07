@@ -1,0 +1,539 @@
+//! Setups and the rig's zones: one setup on two machines, a setup from
+//! before the rig had zones, and a restore such a release left unfinished.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+
+use hypercolor_core::scene::screens::screen_zone_id;
+use hypercolor_types::device::{
+    ConnectionType, DeviceCapabilities, DeviceColorFormat, DeviceFamily, DeviceId, DeviceInfo,
+    DeviceOrigin, DeviceTopologyHint, DisplayFrameFormat, SegmentInfo,
+};
+use hypercolor_types::effect::EffectId;
+use hypercolor_types::event::{HypercolorEvent, SceneChangeReason};
+use hypercolor_types::layer::{BlendMode, LayerSource, SceneLayer, SceneLayerId};
+use hypercolor_types::portable_setup::{PortableDevice, PortableScene, SetupBindings};
+use hypercolor_types::scene::{
+    DisplayFaceTarget, Scene, SceneId, SceneKind, SceneMutationMode, UnassignedBehavior, Zone,
+    ZoneId, ZoneRole,
+};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{Fixture, SetupIdentity, options};
+use crate::domain::portable_setup::journal::RestoreJournal;
+use crate::domain::portable_setup::{PortableSetupService, PortableSetupSnapshot};
+use crate::runtime_state::{self, StoredSession, ZonedSession};
+
+/// A machine with one screen, which goes by `portable` in the shared setup.
+struct Machine {
+    fixture: Fixture,
+    identity: SetupIdentity,
+    bindings: SetupBindings,
+    screen: DeviceId,
+}
+
+impl Machine {
+    async fn new(setup_id: Uuid, portable: Uuid) -> Self {
+        let fixture = Fixture::new("local");
+        let screen = DeviceId::new();
+        fixture
+            .state
+            .device_registry
+            .add(DeviceInfo {
+                id: screen,
+                name: "Pump LCD".into(),
+                vendor: "test".into(),
+                family: DeviceFamily::new_static("test", "Test"),
+                model: None,
+                connection_type: ConnectionType::Usb,
+                origin: DeviceOrigin::native("test", "usb", ConnectionType::Usb),
+                segments: vec![SegmentInfo {
+                    name: "Display".into(),
+                    led_count: 0,
+                    topology: DeviceTopologyHint::Display {
+                        width: 480,
+                        height: 480,
+                        circular: true,
+                        format: DisplayFrameFormat::Jpeg,
+                    },
+                    color_format: DeviceColorFormat::Rgb,
+                    layout_hint: None,
+                }],
+                firmware_version: None,
+                capabilities: DeviceCapabilities::default(),
+            })
+            .await;
+        Self {
+            fixture,
+            identity: SetupIdentity {
+                setup_id,
+                name: "Both machines".into(),
+            },
+            bindings: SetupBindings {
+                devices: HashMap::from([(screen, portable)]),
+                outputs: HashMap::new(),
+            },
+            screen,
+        }
+    }
+
+    async fn export(&self) -> PortableSetupSnapshot {
+        self.fixture
+            .service
+            .export(self.identity.clone(), &self.bindings)
+            .await
+            .expect("the setup exports")
+    }
+
+    /// Take a setup the way a sync does, and return what the machine exports
+    /// afterwards.
+    async fn take(&self, incoming: &PortableSetupSnapshot) -> PortableSetupSnapshot {
+        let current = self.export().await;
+        self.fixture
+            .drive(self.fixture.service.restore(
+                &incoming.manifest,
+                &self.bindings,
+                options(current.revision),
+            ))
+            .await
+            .expect("the setup restores");
+        self.export().await
+    }
+
+    async fn scene(&self, id: SceneId) -> Scene {
+        self.fixture
+            .state
+            .scene_manager
+            .snapshot()
+            .await
+            .get(&id)
+            .cloned()
+            .expect("the scene")
+    }
+}
+
+fn face(device_id: DeviceId, name: &str) -> Zone {
+    let mut zone = hypercolor_core::scene::default_primary_zone(
+        hypercolor_core::scene::screens::screen_face_layout(device_id, name, 480, 480),
+    );
+    zone.id = ZoneId::new();
+    zone.name = name.into();
+    zone.role = ZoneRole::Display;
+    zone.layers = vec![SceneLayer {
+        source: LayerSource::ColorFill {
+            rgba: [0.0, 1.0, 1.0, 1.0],
+        },
+        ..SceneLayer::from_effect(
+            SceneLayerId::new(),
+            EffectId::new(Uuid::nil()),
+            HashMap::new(),
+            HashMap::new(),
+            None,
+        )
+    }];
+    zone.display_target = Some(DisplayFaceTarget {
+        device_id,
+        blend_mode: BlendMode::Alpha,
+        opacity: 1.0,
+    });
+    zone
+}
+
+/// A locked scene over the rig's zone with a face of its own for the screen,
+/// on screen, over a Default scene that stores another.
+async fn author(machine: &Machine) -> SceneId {
+    let scenes = &machine.fixture.state.scene_manager;
+    let mut mutation = scenes.begin_mutation().await;
+    let mut default = mutation
+        .scenes()
+        .get(&SceneId::DEFAULT)
+        .cloned()
+        .expect("the Default scene");
+    let mut film = hypercolor_core::scene::make_scene("Film");
+    film.zones = default.zones.clone();
+    film.zones[0].brightness = 0.5;
+    film.zones.push(face(machine.screen, "Film face"));
+    film.unassigned_behavior = UnassignedBehavior::Fallback(film.zones.last().expect("a face").id);
+    film.mutation_mode = SceneMutationMode::Snapshot;
+    let film_id = film.id;
+    default.zones.push(face(machine.screen, "Default face"));
+    mutation
+        .update_scene(default)
+        .expect("the Default scene takes a face");
+    mutation.create_scene(film).expect("the scene is valid");
+    mutation
+        .activate(film_id, None, SceneChangeReason::UserActivate)
+        .expect("the scene activates");
+    scenes.commit_mutation(mutation).await.expect("commits");
+    film_id
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_setup_with_stored_screens_settles_between_two_machines() {
+    let (setup_id, portable) = (Uuid::now_v7(), Uuid::now_v7());
+    let first = Machine::new(setup_id, portable).await;
+    let second = Machine::new(setup_id, portable).await;
+    assert_ne!(first.screen, second.screen);
+    let film = author(&first).await;
+    let sent = first.export().await;
+
+    let received = second.take(&sent).await;
+
+    assert_eq!(
+        received.manifest, sent.manifest,
+        "both machines write the same document"
+    );
+    for (machine, what) in [(&first, "first"), (&second, "second")] {
+        for id in [SceneId::DEFAULT, film] {
+            let scene = machine.scene(id).await;
+            let screens = scene
+                .zones
+                .iter()
+                .filter(|zone| !zone.is_led_zone())
+                .map(|zone| zone.id)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                screens,
+                [screen_zone_id(machine.screen)],
+                "{what}: at home the zone goes by the local device"
+            );
+        }
+        assert_eq!(
+            machine.scene(film).await.unassigned_behavior,
+            UnassignedBehavior::Fallback(screen_zone_id(machine.screen)),
+            "{what}"
+        );
+    }
+
+    // The document goes round with nothing left to change on either side.
+    let mut events = first.fixture.state.event_bus.subscribe_all();
+    for machine in [&first, &second, &first, &second] {
+        assert_eq!(machine.take(&received).await.manifest, sent.manifest);
+    }
+    while let Ok(event) = events.try_recv() {
+        assert!(
+            !matches!(event.event, HypercolorEvent::SceneLibraryChanged { .. }),
+            "nothing changed: {:?}",
+            event.event
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn taking_a_setup_that_changes_nothing_leaves_the_stack_alone() {
+    let machine = Machine::new(Uuid::now_v7(), Uuid::now_v7()).await;
+    let film = author(&machine).await;
+    let scenes = &machine.fixture.state.scene_manager;
+    let mut mutation = scenes.begin_mutation().await;
+    let mut beneath = hypercolor_core::scene::make_scene("Beneath");
+    beneath.zones = mutation
+        .scenes()
+        .zone_records()
+        .iter()
+        .map(|zone| zone.with_look(hypercolor_types::scene::ZoneLook::default()))
+        .collect();
+    let beneath_id = beneath.id;
+    mutation.create_scene(beneath).expect("the scene is valid");
+    for id in [beneath_id, film] {
+        mutation
+            .activate(id, None, SceneChangeReason::UserActivate)
+            .expect("the scene activates");
+    }
+    scenes.commit_mutation(mutation).await.expect("commits");
+    let stack = || async { scenes.snapshot().await.priority_stack().entries().to_vec() };
+    let before = stack().await;
+    assert_eq!(before.len(), 3);
+
+    let setup = machine.export().await;
+    machine.take(&setup).await;
+
+    assert_eq!(stack().await, before);
+}
+
+/// Scenes as v0.10.0 stored them, each with its own zones, as a setup.
+/// Frozen: never edit it to make a test pass.
+const OLD_SCENES: &str = include_str!("../../../../tests/fixtures/storage_v0_10_0/scenes.json");
+const OLD_SESSION: &str =
+    include_str!("../../../../tests/fixtures/storage_v0_10_0/runtime-state.json");
+
+/// The captured rig as the setup document v0.10.0 exported for it: scenes
+/// whole, every id as it was.
+fn old_setup(base: &PortableSetupSnapshot) -> hypercolor_types::portable_setup::PortableSetupV1 {
+    let store: Value = serde_json::from_str(OLD_SCENES).expect("valid JSON");
+    let mut scenes: BTreeMap<Uuid, Scene> =
+        serde_json::from_value(store["scenes"].clone()).expect("captured scenes");
+    let session: ZonedSession = {
+        let mut session: Value = serde_json::from_str(OLD_SESSION).expect("valid JSON");
+        session
+            .as_object_mut()
+            .expect("an object")
+            .remove("schema_version");
+        serde_json::from_value(session).expect("captured session")
+    };
+    let mut default = hypercolor_core::scene::SceneManager::with_default()
+        .get(&SceneId::DEFAULT)
+        .cloned()
+        .expect("a Default scene");
+    default.zones = session.default_scene_zones;
+    scenes.insert(SceneId::DEFAULT.0, default);
+
+    for zone in scenes.values_mut().flat_map(|scene| &mut scene.zones) {
+        // The components are catalogued apart from the scenes.
+        for output in &mut zone.layout.zones {
+            output.attachment = None;
+        }
+    }
+
+    let mut setup = base.manifest.clone();
+    let mut bindings = SetupBindings::default();
+    let describe = |name: &str, setup: &mut hypercolor_types::portable_setup::PortableSetupV1| {
+        let id = Uuid::new_v5(&Uuid::NAMESPACE_OID, name.as_bytes());
+        setup.devices.insert(
+            id,
+            PortableDevice {
+                name: name.into(),
+                portable_key: None,
+                driver_id: "test".into(),
+                vendor_id: None,
+                product_id: None,
+                model: None,
+                led_count: 16,
+                binding_hint: None,
+            },
+        );
+        id
+    };
+    for zone in scenes.values().flat_map(|scene| &scene.zones) {
+        for output in &zone.layout.zones {
+            let id = describe(&output.device_id, &mut setup);
+            bindings.outputs.insert(output.device_id.clone(), id);
+        }
+        if let Some(target) = &zone.display_target {
+            let id = describe(&target.device_id.to_string(), &mut setup);
+            bindings.devices.insert(target.device_id, id);
+        }
+    }
+    setup.scenes = scenes
+        .iter()
+        .map(|(id, scene)| {
+            let mut portable = PortableScene::project(scene, &bindings).expect("bound");
+            for (portable, zone) in portable.zones.iter_mut().zip(&scene.zones) {
+                portable.id = zone.id;
+            }
+            portable.unassigned_behavior = scene.unassigned_behavior.clone();
+            (*id, portable)
+        })
+        .collect();
+    setup.selection.active_scene_id = session
+        .active_scene_id
+        .map(|id| SceneId(id.parse().expect("an id")));
+    setup
+}
+
+fn named<'a>(manager: &'a hypercolor_core::scene::SceneManager, name: &str) -> &'a Scene {
+    manager
+        .list()
+        .into_iter()
+        .find(|scene| scene.name == name)
+        .expect("a scene by this name")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_setup_from_before_the_rig_had_zones_brings_its_partition() {
+    let fixture = Fixture::new("local");
+    let empty = fixture.empty(Uuid::now_v7()).await;
+    // A scene only this machine has, on the zone it has now.
+    let local = {
+        let mut mutation = fixture.state.scene_manager.begin_mutation().await;
+        let mut scene = hypercolor_core::scene::make_scene("Only here");
+        scene.zones = mutation
+            .scenes()
+            .get(&SceneId::DEFAULT)
+            .expect("the Default scene")
+            .zones
+            .clone();
+        scene.zones[0].brightness = 0.25;
+        mutation.create_scene(scene).expect("the scene is valid");
+        fixture
+            .state
+            .scene_manager
+            .commit_mutation(mutation)
+            .await
+            .expect("commits");
+        fixture.empty(empty.manifest.setup_id).await
+    };
+    let setup = old_setup(&empty);
+
+    let report = fixture
+        .drive(
+            fixture
+                .service
+                .restore(&setup, &SetupBindings::default(), options(local.revision)),
+        )
+        .await
+        .expect("an old setup restores");
+
+    let manager = fixture.state.scene_manager.snapshot().await;
+    assert_eq!(
+        manager
+            .zone_records()
+            .iter()
+            .map(|zone| (zone.name.as_str(), zone.layout.zones.len()))
+            .collect::<Vec<_>>(),
+        [("Desk", 5), ("Lounge", 3)]
+    );
+    assert_eq!(named(&manager, "Workday").zones.len(), 2);
+    assert_eq!(named(&manager, "First Build").zones.len(), 1);
+    assert_eq!(
+        manager.active_scene_id(),
+        Some(&named(&manager, "Workday").id)
+    );
+    let only_here = named(&manager, "Only here");
+    assert_eq!(only_here.zones[0].name, "Desk");
+    assert!((only_here.zones[0].brightness - 0.25).abs() < f32::EPSILON);
+    drop(manager);
+
+    let exported = fixture.empty(empty.manifest.setup_id).await;
+    assert_eq!(
+        exported.manifest.scenes, report.applied.manifest.scenes,
+        "what was applied is what the machine has"
+    );
+    let again = fixture
+        .drive(fixture.service.restore(
+            &setup,
+            &SetupBindings::default(),
+            options(exported.revision),
+        ))
+        .await
+        .expect("the same setup restores again");
+    assert_eq!(again.applied.manifest.scenes, exported.manifest.scenes);
+}
+
+/// v0.10.0 crashed with its journal written and some stores replaced, and
+/// the next start is this release's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restore_an_older_release_left_unfinished_is_finished() {
+    for scenes_were_written in [false, true] {
+        let fixture = Fixture::new("local");
+        let empty = fixture.empty(Uuid::now_v7()).await;
+        let candidate = old_setup(&empty);
+        let mut before = old_setup(&empty);
+        before
+            .scenes
+            .retain(|_, scene| scene.kind != SceneKind::Named || scene.name == "First Build");
+        before.selection.active_scene_id = Some(SceneId::DEFAULT);
+        let data = fixture.state.data_dir.clone();
+        let state_dir = fixture.state.state_dir.clone();
+        let setup_id = empty.manifest.setup_id;
+
+        // The files of the release that crashed.
+        let mut store: Value = serde_json::from_str(OLD_SCENES).expect("valid JSON");
+        if !scenes_were_written {
+            store["scenes"]
+                .as_object_mut()
+                .expect("scenes")
+                .retain(|_, scene| scene["name"] == "First Build");
+        }
+        std::fs::write(data.join("scenes.json"), store.to_string()).expect("scenes write");
+        let mut on_disk: Value = serde_json::from_str(OLD_SESSION).expect("valid JSON");
+        on_disk["active_scene_id"] = json!(SceneId::DEFAULT);
+        std::fs::write(state_dir.join("runtime-state.json"), on_disk.to_string())
+            .expect("session writes");
+        let Some(session @ StoredSession::Zoned(_)) =
+            runtime_state::read(&state_dir.join("runtime-state.json")).expect("session reads")
+        else {
+            panic!("an old session");
+        };
+        let mut desired: Value = serde_json::from_str(OLD_SESSION).expect("valid JSON");
+        desired
+            .as_object_mut()
+            .expect("an object")
+            .remove("schema_version");
+        let journal = json!({
+            "phase": "pending",
+            "schema_version": 1,
+            "before": before,
+            "candidate": candidate,
+            "requested_revision": "requested",
+            "bindings": SetupBindings::default(),
+            "options": options("expected".into()),
+            "runtime": { "before": session, "candidate": desired },
+            "ancillary": null,
+        });
+        std::fs::create_dir_all(state_dir.join("portable-setups")).expect("journal directory");
+        std::fs::write(
+            state_dir.join(format!("portable-setups/{setup_id}.transaction.json")),
+            journal.to_string(),
+        )
+        .expect("journal writes");
+        assert!(
+            super::super::pending_restore_exists(&state_dir).expect("the journal decodes"),
+            "startup sees that a restore owns the files"
+        );
+
+        let state = Arc::new(
+            crate::app_state::AppStateBuilder::new(data.clone())
+                .with_state_dir(state_dir.clone())
+                .with_config_manager(Arc::clone(&fixture.config))
+                .build(),
+        );
+        let service = PortableSetupService::new(Arc::clone(&state)).expect("service");
+        let recover = async {
+            let future = service.recover();
+            tokio::pin!(future);
+            loop {
+                tokio::select! {
+                    result = &mut future => break result,
+                    () = tokio::task::yield_now() => {
+                        state
+                            .layout_publication_test_executor()
+                            .execute_next_layout_publication()
+                            .await
+                            .expect("the layout publishes");
+                    }
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(15), recover)
+            .await
+            .expect("recovery ends")
+            .expect("recovery succeeds");
+
+        let manager = state.scene_manager.snapshot().await;
+        assert_eq!(manager.scene_count(), 5);
+        assert_eq!(manager.zone_records().len(), 2);
+        assert_eq!(
+            manager.active_scene_id(),
+            Some(&named(&manager, "Workday").id)
+        );
+        assert!(matches!(
+            service.read_journal(setup_id).expect("the journal reads"),
+            Some(RestoreJournal::Committed {
+                finalized: true,
+                ..
+            })
+        ));
+        let store = crate::scene_store::load(&data.join("scenes.json")).expect("store loads");
+        assert_eq!(store.zones(), Some(manager.zone_records()));
+        let saved = runtime_state::load(&state_dir.join("runtime-state.json"))
+            .expect("the session is this release's")
+            .expect("a session");
+        assert_eq!(saved.active_scene_id(), manager.active_scene_id().copied());
+        assert_eq!(
+            std::fs::read_to_string(data.join("scenes.json.pre-durable-zones.bak"))
+                .expect("a copy of the old store"),
+            serde_json::to_string(&{
+                let mut store: Value = serde_json::from_str(OLD_SCENES).expect("valid JSON");
+                if !scenes_were_written {
+                    store["scenes"]
+                        .as_object_mut()
+                        .expect("scenes")
+                        .retain(|_, scene| scene["name"] == "First Build");
+                }
+                store
+            })
+            .expect("serializes")
+        );
+    }
+}

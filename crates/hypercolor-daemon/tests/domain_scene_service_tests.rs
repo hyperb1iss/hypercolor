@@ -699,10 +699,7 @@ async fn activation_persists_zones_after_auto_layout_convergence() {
     let runtime = hypercolor_daemon::runtime_state::load(&state.runtime_state_path)
         .expect("runtime state should load")
         .expect("activation should write runtime state");
-    assert_eq!(
-        runtime.active_scene_id.as_deref(),
-        Some(scene_id.to_string().as_str())
-    );
+    assert_eq!(runtime.active_scene_id(), Some(scene_id));
 }
 
 #[tokio::test]

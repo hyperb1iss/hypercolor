@@ -11,9 +11,8 @@
 //! and what could not be kept is in the [`AdoptionReport`].
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use hypercolor_types::device::DeviceId;
 use hypercolor_types::layer::SceneLayerId;
 use hypercolor_types::scene::{
     Scene, SceneId, UnassignedBehavior, Zone, ZoneId, ZoneLook, ZoneRecord, ZoneRole,
@@ -21,8 +20,8 @@ use hypercolor_types::scene::{
 use hypercolor_types::spatial::Output;
 use uuid::Uuid;
 
-use super::rig::zone_name_key;
-use super::screens;
+use super::rig::{covered_zones, join_zones, zone_name_key};
+use super::{StackEntry, screens};
 
 /// Where [`adopt_partition`] keeps the Default scene in its working list.
 const DEFAULT_SCENE: usize = 0;
@@ -41,9 +40,10 @@ pub struct AdoptedRig {
     /// The named scenes, in the order they were given.
     pub named_scenes: Vec<Scene>,
 
-    /// The scenes on the stack, bottom first: the Default scene, then the
-    /// active one unless it holds no zone at all.
-    pub stack: Vec<StackedScene>,
+    /// The scene stack, highest first: the active scene, unless it holds no
+    /// zone at all, over the Default scene. Each covers every zone it holds a
+    /// look for.
+    pub stack: Vec<StackEntry>,
 
     /// The scene whose zones became the records.
     pub source: Option<SceneId>,
@@ -52,13 +52,14 @@ pub struct AdoptedRig {
     pub report: AdoptionReport,
 }
 
-/// One scene on the stack and the records it speaks for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StackedScene {
-    pub scene_id: SceneId,
-    /// Every record the scene holds a look for, in rig order. Empty for a
-    /// scene that only stores screens.
-    pub coverage: Vec<ZoneId>,
+/// What a session says about the rig's scenes, over the rig's zones.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdoptedSession {
+    /// See [`AdoptedRig::default_scene`].
+    pub default_scene: Scene,
+
+    /// See [`AdoptedRig::stack`].
+    pub stack: Vec<StackEntry>,
 }
 
 /// Everything an adoption changed that a user could miss.
@@ -81,6 +82,14 @@ impl AdoptionReport {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Add what a later step could not keep.
+    pub fn append(&mut self, later: Self) {
+        self.dropped.extend(later.dropped);
+        self.renamed.extend(later.renamed);
+        self.fallbacks_cleared.extend(later.fallbacks_cleared);
+        self.missing_active_scene = self.missing_active_scene.or(later.missing_active_scene);
     }
 }
 
@@ -122,9 +131,6 @@ pub struct RenamedZone {
 
 /// Give a set of scenes one partition.
 ///
-/// `screen_zone_id` names a screen's display zone. The id belongs to the
-/// device, so it is the same in every scene.
-///
 /// # Whose zones become the records
 ///
 /// The scene on screen is the active one, or the Default scene when none is
@@ -153,7 +159,6 @@ pub fn adopt_partition(
     default_scene: Scene,
     active_scene_id: Option<SceneId>,
     named_scenes: Vec<Scene>,
-    screen_zone_id: impl Fn(DeviceId) -> ZoneId,
 ) -> AdoptedRig {
     let mut report = AdoptionReport::default();
     let mut scenes = named_scenes;
@@ -183,22 +188,12 @@ pub fn adopt_partition(
         divide_along(&records, &mut scenes[on_screen]);
     }
     for scene in &mut scenes {
-        adopt_scene(&records, scene, &screen_zone_id, &mut report);
+        adopt_scene(&records, scene, &mut report);
     }
     let default_scene = &mut scenes[DEFAULT_SCENE];
-    for record in &records {
-        if !led_zones(default_scene).any(|zone| zone.id == record.id) {
-            default_scene
-                .zones
-                .push(record.with_look(ZoneLook::default()));
-        }
-    }
-    sort_in_rig_order(&records, default_scene);
-
-    let mut stack = vec![stacked(&scenes[DEFAULT_SCENE])];
-    if on_screen != DEFAULT_SCENE && !scenes[on_screen].zones.is_empty() {
-        stack.push(stacked(&scenes[on_screen]));
-    }
+    default_scene.zones = join_zones(&records, &default_scene.zones, true);
+    let active = (on_screen != DEFAULT_SCENE).then(|| &scenes[on_screen]);
+    let stack = stack_of(active, &scenes[DEFAULT_SCENE]);
     report
         .dropped
         .sort_by_key(|zone| (zone.scene_id.0, zone.zone_id));
@@ -213,6 +208,41 @@ pub fn adopt_partition(
     }
 }
 
+/// Bring the Default scene and the stack to a partition the named scenes
+/// already share.
+///
+/// [`adopt_partition`] writes two things a store keeps apart: the records
+/// with the named scenes, and the session. This is the second from the
+/// first, so a session that was not rewritten with its scenes still comes
+/// out as it would have then.
+#[must_use]
+pub fn adopt_session(
+    records: &[ZoneRecord],
+    mut default_scene: Scene,
+    active_scene_id: Option<SceneId>,
+    named_scenes: &[Scene],
+    report: &mut AdoptionReport,
+) -> AdoptedSession {
+    let active = active_scene_id
+        .filter(|active| *active != default_scene.id)
+        .and_then(|id| {
+            let active = named_scenes.iter().find(|scene| scene.id == id);
+            if active.is_none() {
+                report.missing_active_scene = Some(id);
+            }
+            active
+        });
+    if active.is_none() && holding_zones(&default_scene) < 2 {
+        divide_along(records, &mut default_scene);
+    }
+    adopt_scene(records, &mut default_scene, report);
+    default_scene.zones = join_zones(records, &default_scene.zones, true);
+    AdoptedSession {
+        stack: stack_of(active, &default_scene),
+        default_scene,
+    }
+}
+
 /// Rewrite one scene's zones as looks over `records`.
 ///
 /// - A zone [`match_zones`] finds a record for keeps its layers, brightness
@@ -223,7 +253,7 @@ pub fn adopt_partition(
 ///   showing on outputs one record now holds moves to the top of the scene's
 ///   look for that record, as a scoped layer does when its outputs are moved
 ///   between zones.
-/// - A stored display zone passes through under `screen_zone_id`. Where a
+/// - A stored display zone passes through under its screen's id. Where a
 ///   scene stores two for one screen, the first is the one readers see, and
 ///   it stays.
 /// - Unassigned outputs that fell back to one of the scene's zones fall back
@@ -231,12 +261,7 @@ pub fn adopt_partition(
 ///
 /// The scene then lists its LED zones in rig order, with its screens after
 /// them.
-pub fn adopt_scene(
-    records: &[ZoneRecord],
-    scene: &mut Scene,
-    screen_zone_id: impl Fn(DeviceId) -> ZoneId,
-    report: &mut AdoptionReport,
-) {
+pub fn adopt_scene(records: &[ZoneRecord], scene: &mut Scene, report: &mut AdoptionReport) {
     let (zones, stored_screens): (Vec<_>, Vec<_>) = std::mem::take(&mut scene.zones)
         .into_iter()
         .partition(Zone::is_led_zone);
@@ -275,7 +300,7 @@ pub fn adopt_scene(
     let mut screens_kept = HashSet::new();
     for mut zone in stored_screens {
         if let Some(device_id) = zone.display_target.as_ref().map(|target| target.device_id) {
-            let id = screen_zone_id(device_id);
+            let id = screens::screen_zone_id(device_id);
             new_ids.insert(zone.id, id);
             if !screens_kept.insert(device_id) {
                 report
@@ -396,11 +421,28 @@ fn led_zones(scene: &Scene) -> impl Iterator<Item = &Zone> {
     scene.zones.iter().filter(|zone| zone.is_led_zone())
 }
 
-fn stacked(scene: &Scene) -> StackedScene {
-    StackedScene {
-        scene_id: scene.id,
-        coverage: led_zones(scene).map(|zone| zone.id).collect(),
-    }
+/// How many of a scene's LED zones hold outputs.
+fn holding_zones(scene: &Scene) -> usize {
+    led_zones(scene)
+        .filter(|zone| !zone.layout.zones.is_empty())
+        .count()
+}
+
+/// The stack an activation of the whole of `active` leaves over the Default
+/// scene, highest first.
+fn stack_of(active: Option<&Scene>, default_scene: &Scene) -> Vec<StackEntry> {
+    active
+        .filter(|scene| !scene.zones.is_empty())
+        .into_iter()
+        .chain([default_scene])
+        .map(|scene| StackEntry {
+            scene_id: scene.id,
+            priority: scene.priority,
+            coverage: covered_zones(scene),
+            screens: true,
+            dials: BTreeMap::new(),
+        })
+        .collect()
 }
 
 /// Whether `other` already has every LED zone of `scene`, exactly.
@@ -417,16 +459,11 @@ fn adds_no_zone(scene: &Scene, other: &Scene) -> bool {
 /// with an LED zone. `preferred` is asked first, then the Default scene, then
 /// the named scenes by how much of the rig they know.
 fn partition_source(scenes: &[Scene], preferred: usize) -> Option<usize> {
-    let holding = |index: usize| {
-        led_zones(&scenes[index])
-            .filter(|zone| !zone.layout.zones.is_empty())
-            .count()
-    };
     let mut named = (DEFAULT_SCENE + 1..scenes.len()).collect::<Vec<_>>();
     named.sort_by_key(|index| {
         let scene = &scenes[*index];
         let outputs = led_zones(scene).map(|zone| zone.layout.zones.len()).sum();
-        let zones = holding(*index);
+        let zones = holding_zones(scene);
         Reverse::<(usize, usize, u64, Reverse<Uuid>)>((
             outputs,
             zones,
@@ -436,9 +473,9 @@ fn partition_source(scenes: &[Scene], preferred: usize) -> Option<usize> {
     });
     let order = [preferred, DEFAULT_SCENE].into_iter().chain(named);
     [2, 1, 0].into_iter().find_map(|least| {
-        order
-            .clone()
-            .find(|index| led_zones(&scenes[*index]).next().is_some() && holding(*index) >= least)
+        order.clone().find(|index| {
+            led_zones(&scenes[*index]).next().is_some() && holding_zones(&scenes[*index]) >= least
+        })
     })
 }
 
@@ -647,14 +684,4 @@ fn dropped_zone(scene: &Scene, zone: &Zone, reason: DropReason) -> DroppedZone {
         members: zone.layout.zones.len(),
         reason,
     }
-}
-
-/// List a scene's LED zones in rig order, ahead of its screens.
-fn sort_in_rig_order(records: &[ZoneRecord], scene: &mut Scene) {
-    scene.zones.sort_by_key(|zone| {
-        records
-            .iter()
-            .position(|record| record.id == zone.id)
-            .unwrap_or(records.len())
-    });
 }

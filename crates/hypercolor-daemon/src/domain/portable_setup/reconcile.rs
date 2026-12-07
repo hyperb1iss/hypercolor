@@ -61,7 +61,8 @@ impl PortableSetupService {
             }
             let current = service.export_raw(identity, &bindings).await?;
             let mut candidate = current.manifest.clone();
-            let saved = &receipt.applied.manifest;
+            let mut saved = receipt.applied.manifest.clone();
+            super::partition::adopt(&mut saved);
             for id in &newly_bound {
                 let default = PortableDeviceOutput {
                     disabled: false,

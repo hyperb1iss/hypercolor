@@ -71,7 +71,7 @@ use crate::domain::spatial::SpatialService;
 use crate::domain::{DomainError, DomainErrorDetails, ResourceKind};
 use crate::persistence::{AtomicFileWriter, AtomicWriteOutcome};
 use crate::scene_store::{
-    AdmittedSceneStoreSave, PreparedSceneStoreSave, SceneStore, SceneStoreSave,
+    AdmittedSceneStoreSave, PreparedSceneStoreSave, SceneStore, SceneStoreSave, StoredRig,
 };
 use crate::scene_transactions::{LayoutTransactionRejection, LayoutUpdateGuard};
 use crate::zone_layout_preview::ZoneLayoutPreviewStore;
@@ -113,7 +113,7 @@ pub(crate) struct AdmittedSceneEffectIdMigration {
 pub(crate) struct PersistedSceneEffectIdMigration {
     base_revision: SceneRevision,
     candidate: SceneManager,
-    stored_scenes: Option<HashMap<SceneId, Scene>>,
+    stored_scenes: Option<StoredRig>,
     snapshot_save_guard: OwnedRwLockWriteGuard<()>,
 }
 
@@ -121,7 +121,7 @@ pub(crate) struct SceneEffectIdMigrationPublication {
     manager: OwnedRwLockWriteGuard<SceneManager>,
     store: Option<OwnedRwLockWriteGuard<SceneStore>>,
     candidate: Option<SceneManager>,
-    stored_scenes: Option<HashMap<SceneId, Scene>>,
+    stored_scenes: Option<StoredRig>,
     _snapshot_save_guard: OwnedRwLockWriteGuard<()>,
 }
 
@@ -145,7 +145,7 @@ pub(crate) struct AdmittedSceneDeviceBindingMigration {
 pub(crate) struct PersistedSceneDeviceBindingMigration {
     base_revision: SceneRevision,
     candidate: SceneManager,
-    stored_scenes: Option<HashMap<SceneId, Scene>>,
+    stored_scenes: Option<StoredRig>,
     events: Vec<HypercolorEvent>,
     snapshot_save_guard: OwnedRwLockWriteGuard<()>,
 }
@@ -154,7 +154,7 @@ pub(crate) struct SceneDeviceBindingMigrationPublication {
     manager: OwnedRwLockWriteGuard<SceneManager>,
     store: Option<OwnedRwLockWriteGuard<SceneStore>>,
     candidate: Option<SceneManager>,
-    stored_scenes: Option<HashMap<SceneId, Scene>>,
+    stored_scenes: Option<StoredRig>,
     events: Vec<HypercolorEvent>,
     _snapshot_save_guard: OwnedRwLockWriteGuard<()>,
 }
@@ -474,7 +474,7 @@ impl SceneService {
                 store
                     .read()
                     .await
-                    .reserve_save(candidate.list().into_iter().cloned())
+                    .reserve_save(StoredRig::of(&candidate))
                     .map_err(|error| DomainError::Internal(error.into()))?,
             ),
             None => None,
@@ -500,12 +500,7 @@ impl SceneService {
             candidate.remap_device_bindings(&remaps.layout_device_ids, &remaps.physical_device_ids);
         let events = device_binding_migration_events(&manager, &candidate);
         let store = match self.0.store.as_ref() {
-            Some(store) => Some(
-                store
-                    .read()
-                    .await
-                    .reserve_save(candidate.list().into_iter().cloned())?,
-            ),
+            Some(store) => Some(store.read().await.reserve_save(StoredRig::of(&candidate))?),
             None => None,
         };
         Ok(SceneDeviceBindingMigration {
@@ -554,7 +549,7 @@ impl SceneService {
         if let (Some(store), Some(stored_scenes)) =
             (publication.store.as_mut(), publication.stored_scenes.take())
         {
-            store.replace_named_scenes(stored_scenes.into_values());
+            store.replace_rig(stored_scenes);
         }
         *publication.manager = publication
             .candidate
@@ -626,7 +621,7 @@ impl SceneService {
         } = publication;
 
         if let (Some(store), Some(stored_scenes)) = (store.as_mut(), stored_scenes.take()) {
-            store.replace_named_scenes(stored_scenes.into_values());
+            store.replace_rig(stored_scenes);
         }
 
         **manager = candidate
@@ -730,7 +725,7 @@ impl SceneService {
         // it is serialized before the write lock; only its generation is
         // ordered under the lock.
         let prepare = || {
-            PreparedSceneStoreSave::new(candidate.list().into_iter().cloned()).map_err(|error| {
+            PreparedSceneStoreSave::new(StoredRig::of(&candidate)).map_err(|error| {
                 DomainError::Internal(anyhow::anyhow!("Failed to persist scene: {error}"))
             })
         };
@@ -909,25 +904,19 @@ impl SceneService {
                 }
             }
         }
-        let (scenes, reservation, store_epoch, store_revision) = {
+        let (rig, reservation, store_epoch, store_revision) = {
             let manager = self.0.manager.read().await;
             // Commits reserve under the write lock, so reserving under this
             // read lock gives the snapshot a generation no older state can
-            // follow. Only the named scenes are copied out of the lock.
-            let scenes = manager
-                .list()
-                .into_iter()
-                .filter(|scene| scene.kind == SceneKind::Named && !scene.id.is_default())
-                .cloned()
-                .collect::<Vec<_>>();
+            // follow. Only what the store keeps is copied out of the lock.
             (
-                scenes,
+                StoredRig::of(&manager),
                 writer.reserve(),
                 self.store_epoch(),
                 self.store_projection(),
             )
         };
-        let pending = PreparedSceneStoreSave::new(scenes)?.with_reservation(reservation);
+        let pending = PreparedSceneStoreSave::new(rig)?.with_reservation(reservation);
         let outcome = save_store_reserved(store, pending).await?;
         if outcome == AtomicWriteOutcome::Written {
             self.note_store_receipt(store_revision, store_epoch);
@@ -1669,13 +1658,6 @@ impl SceneMutation {
         self.restack(reason, |scenes| {
             scenes.restore_stack(entries);
         });
-    }
-
-    /// Restore a runtime selection that names no scene, which leaves the
-    /// Default scene alone in the stack.
-    pub(crate) fn restore_inactive_selection(&mut self) {
-        self.restore_stack(Vec::new(), SceneChangeReason::DaemonStart);
-        self.candidate.invalidate_resolved_zones();
     }
 
     /// Align the rig's zones with a newly authoritative layout: a primary

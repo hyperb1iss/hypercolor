@@ -1,14 +1,16 @@
 //! Prepared portable scene replacement under the normal scene write authority.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use hypercolor_core::scene::StackEntry;
 use hypercolor_types::portable_setup::{PortableScene, SetupBindings};
 use uuid::Uuid;
 
 use super::{
     DomainError, HypercolorEvent, OwnedRwLockWriteGuard, SceneId, SceneLibraryChangeKind,
-    SceneManager, SceneService, SceneStore, SceneStoreSave,
+    SceneManager, SceneService, SceneStore, SceneStoreSave, StoredRig,
 };
+use crate::domain::portable_setup::partition::records;
 use crate::persistence::{AtomicWriteWaitOutcome, PersistenceShutdown};
 
 pub(crate) struct PreparedPortableScenes {
@@ -17,14 +19,9 @@ pub(crate) struct PreparedPortableScenes {
     store: OwnedRwLockWriteGuard<SceneStore>,
     candidate: Option<SceneManager>,
     pending: Option<SceneStoreSave>,
-    stored: Option<std::collections::HashMap<SceneId, hypercolor_types::scene::Scene>>,
+    stored: Option<StoredRig>,
     events: Vec<HypercolorEvent>,
     _snapshot_guard: OwnedRwLockWriteGuard<()>,
-}
-
-pub(crate) enum PortableSceneSelection {
-    Preserve,
-    Apply(Option<SceneId>),
 }
 
 impl SceneService {
@@ -70,6 +67,11 @@ impl SceneService {
                 "scenes changed before setup restoration",
             ));
         }
+        // The rig's zones are the Default scene's, which covers all of them.
+        let zones = desired
+            .get(&SceneId::DEFAULT.0)
+            .map(|scene| records(&scene.materialize(SceneId::DEFAULT, bindings, canvas)))
+            .ok_or_else(|| DomainError::validation("a setup needs its default scene"))?;
         let mut candidate = manager.clone();
         let mut events = Vec::new();
         for scene in manager.list() {
@@ -81,6 +83,12 @@ impl SceneService {
                     name: None,
                 });
             }
+        }
+        let repartitioned = zones != manager.zone_records();
+        if repartitioned {
+            candidate
+                .restore_partition(zones)
+                .map_err(|error| DomainError::validation(error.to_string()))?;
         }
         for (id, definition) in desired {
             let mut scene = definition.materialize(SceneId(*id), bindings, canvas);
@@ -127,6 +135,10 @@ impl SceneService {
                 name: Some(scene.name),
             });
         }
+        if repartitioned {
+            let stack = restacked(&manager, &candidate);
+            candidate.restore_stack(stack);
+        }
         let store = self
             .0
             .store
@@ -136,7 +148,7 @@ impl SceneService {
             .write_owned()
             .await;
         let pending = store
-            .reserve_save(candidate.list().into_iter().cloned())
+            .reserve_save(StoredRig::of(&candidate))
             .map_err(|error| DomainError::Internal(error.into()))?;
         Ok(PreparedPortableScenes {
             service: self.clone(),
@@ -151,11 +163,38 @@ impl SceneService {
     }
 }
 
+/// The stack of `before` over the zones of `after`. An activation that
+/// claimed all its scene covered still does, and any other keeps the zones
+/// that are still there.
+fn restacked(before: &SceneManager, after: &SceneManager) -> Vec<StackEntry> {
+    let covered = |manager: &SceneManager, id: &SceneId| {
+        let zones = manager.get(id).map(records).unwrap_or_default();
+        zones
+            .into_iter()
+            .map(|zone| zone.id)
+            .collect::<BTreeSet<_>>()
+    };
+    before
+        .priority_stack()
+        .entries()
+        .iter()
+        .cloned()
+        .map(|mut entry| {
+            if entry.coverage == covered(before, &entry.scene_id) {
+                entry.coverage = covered(after, &entry.scene_id);
+            }
+            entry
+        })
+        .collect()
+}
+
 impl PreparedPortableScenes {
+    /// Make `selected` active, or leave the stack alone when there is none to
+    /// apply.
     pub(crate) fn prepare_runtime(
         &mut self,
         expected_active: Option<SceneId>,
-        selection: PortableSceneSelection,
+        selected: Option<SceneId>,
         preferences: &crate::display_preferences::DisplayPreferencesStore,
         devices: &std::collections::HashMap<
             hypercolor_types::device::DeviceId,
@@ -171,28 +210,26 @@ impl PreparedPortableScenes {
             .candidate
             .as_mut()
             .expect("unpublished scene candidate");
-        if let PortableSceneSelection::Apply(selected) = selection {
-            let previous = candidate.active_scene_id().copied();
+        // A setup names the active scene and not the stack under it, so a
+        // selection that changes nothing leaves the stack alone.
+        let previous = candidate.active_scene_id().copied();
+        if let Some(id) = selected.filter(|_| selected != previous) {
             candidate.restore_stack(Vec::new());
-            if let Some(id) = selected {
-                let mut transition = candidate
-                    .get(&id)
-                    .ok_or_else(|| DomainError::validation("restored active scene is missing"))?
-                    .transition
-                    .clone();
-                transition.duration_ms = 0;
-                candidate
-                    .activate(&id, Some(transition))
-                    .map_err(DomainError::Internal)?;
-                if let Some(current) = candidate.active_scene() {
-                    self.events.push(super::active_scene_changed_event(
-                        previous,
-                        current,
-                        hypercolor_types::event::SceneChangeReason::UserActivate,
-                    ));
-                }
-            } else {
-                candidate.invalidate_resolved_zones();
+            let mut transition = candidate
+                .get(&id)
+                .ok_or_else(|| DomainError::validation("restored active scene is missing"))?
+                .transition
+                .clone();
+            transition.duration_ms = 0;
+            candidate
+                .activate(&id, Some(transition))
+                .map_err(DomainError::Internal)?;
+            if let Some(current) = candidate.active_scene() {
+                self.events.push(super::active_scene_changed_event(
+                    previous,
+                    current,
+                    hypercolor_types::event::SceneChangeReason::UserActivate,
+                ));
             }
         }
         crate::domain::display::restore_preference_overlays(candidate, preferences, devices);
@@ -225,7 +262,7 @@ impl PreparedPortableScenes {
             .stored
             .take()
             .expect("scene candidate durable before publication");
-        self.store.replace_named_scenes(stored.into_values());
+        self.store.replace_rig(stored);
         *self.manager = self
             .candidate
             .take()

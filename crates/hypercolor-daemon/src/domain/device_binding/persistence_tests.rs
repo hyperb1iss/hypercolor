@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use hypercolor_core::bus::HypercolorBus;
 use hypercolor_core::device::{DeviceLifecycleManager, DeviceRegistry};
-use hypercolor_core::scene::{SceneManager, default_primary_zone, make_scene};
+use hypercolor_core::scene::screens::screen_zone_id;
+use hypercolor_core::scene::{SceneManager, ZoneMetaPatch, default_primary_zone, make_scene};
 use hypercolor_core::spatial::SpatialEngine;
 use hypercolor_driver_api::{DiscoveredDevice, DiscoveryConnectBehavior};
 use hypercolor_types::attachment::DeviceComponentProfile;
@@ -16,7 +17,9 @@ use hypercolor_types::device::{
 use hypercolor_types::effect::EffectId;
 use hypercolor_types::event::{HypercolorEvent, SceneLibraryChangeKind, ZoneChangeKind};
 use hypercolor_types::layer::{BlendMode, SceneLayer, SceneLayerId};
-use hypercolor_types::scene::{DisplayFaceTarget, Zone, ZoneId, ZoneRole};
+use hypercolor_types::scene::{
+    DisplayFaceTarget, SceneId, SceneMutationMode, Zone, ZoneId, ZoneRole,
+};
 use hypercolor_types::spatial::{
     EdgeBehavior, LedTopology, NormalizedPosition, Output, SamplingMode, SpatialLayout,
     StripDirection,
@@ -157,16 +160,37 @@ async fn transaction_preserves_layout_evidence_until_dependents_are_durable() {
     let mut named_zone = default_primary_zone(legacy_layout.clone());
     named_zone.display_target = Some(DisplayFaceTarget::new(legacy_physical_id));
     named_zone.role = ZoneRole::Display;
-    let named_zone_id = named_zone.id;
     let named_scene_id = named.id;
     named.zones.push(named_zone);
+    named.mutation_mode = SceneMutationMode::Snapshot;
     manager.create(named).expect("named scene should be valid");
+    let (legacy_screen, canonical_screen) = (
+        screen_zone_id(legacy_physical_id),
+        screen_zone_id(canonical_physical_id),
+    );
+    manager
+        .activate(&named_scene_id, None)
+        .expect("named scene should activate");
+    manager
+        .update_zone_meta(
+            &named_scene_id,
+            legacy_screen,
+            ZoneMetaPatch {
+                brightness: Some(0.25),
+                ..ZoneMetaPatch::default()
+            },
+        )
+        .expect("the screen dims");
 
     let event_bus = Arc::new(HypercolorBus::new());
     let scenes = SceneService::new(
         manager,
         Arc::clone(&event_bus),
-        crate::scene_store::load_for_test(&scenes_path).expect("scene store"),
+        crate::scene_store::SceneStore::holding(
+            &scenes_path,
+            crate::scene_store::StoredRig::default(),
+        )
+        .expect("scene store"),
         Arc::new(ZoneLayoutPreviewStore::default()),
         crate::domain::scene_run::SceneRun::ephemeral(),
     );
@@ -441,10 +465,11 @@ async fn transaction_preserves_layout_evidence_until_dependents_are_durable() {
     assert_eq!(
         named_scene_changes,
         vec![
-            format!("zone {named_zone_id} {:?}", ZoneChangeKind::Updated),
+            format!("zone {canonical_screen} {:?}", ZoneChangeKind::Created),
+            format!("zone {legacy_screen} {:?}", ZoneChangeKind::Removed),
             format!("library {:?}", SceneLibraryChangeKind::Updated),
         ],
-        "the rebound saved scene announces its rewritten zone"
+        "a screen's zone goes by its device, so another takes its place"
     );
     context.journal.clear().expect("clear migration journal");
     assert!(
@@ -468,6 +493,7 @@ async fn transaction_preserves_layout_evidence_until_dependents_are_durable() {
         .next()
         .expect("stored named scene")
         .zones[0];
+    assert_eq!(stored_zone.id, canonical_screen);
     assert_eq!(stored_zone.layout.zones[0].device_id, CANONICAL_LAYOUT_ID);
     assert_eq!(
         stored_zone
@@ -481,8 +507,37 @@ async fn transaction_preserves_layout_evidence_until_dependents_are_durable() {
         .expect("reload runtime state")
         .expect("runtime snapshot");
     assert_eq!(
-        runtime.default_scene_zones[0].layout.zones[0].device_id,
-        CANONICAL_LAYOUT_ID
+        runtime.default_looks.keys().copied().collect::<Vec<_>>(),
+        stored_scenes
+            .zones()
+            .expect("the store holds the rig's zones")
+            .iter()
+            .map(|zone| zone.id)
+            .collect::<Vec<_>>(),
+        "the session shows the migrated zones"
+    );
+    assert_eq!(
+        runtime
+            .stack
+            .iter()
+            .map(|entry| (
+                entry.scene_id,
+                entry.dials.keys().copied().collect::<Vec<_>>()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (named_scene_id, vec![canonical_screen]),
+            (SceneId::DEFAULT, Vec::new()),
+        ],
+        "the screen comes back as dim as it was"
+    );
+    assert!(
+        stored_scenes
+            .zones()
+            .into_iter()
+            .flatten()
+            .flat_map(|zone| &zone.layout.zones)
+            .all(|output| output.device_id == CANONICAL_LAYOUT_ID)
     );
     let logical =
         crate::logical_devices::load_segments(&logical_path).expect("reload logical devices");
@@ -591,7 +646,11 @@ async fn unscoped_display_target_remap_persists_one_zone_per_display() {
     let scenes = SceneService::new(
         manager,
         Arc::clone(&event_bus),
-        crate::scene_store::load_for_test(&scenes_path).expect("scene store"),
+        crate::scene_store::SceneStore::holding(
+            &scenes_path,
+            crate::scene_store::StoredRig::default(),
+        )
+        .expect("scene store"),
         Arc::new(ZoneLayoutPreviewStore::default()),
         crate::domain::scene_run::SceneRun::ephemeral(),
     );

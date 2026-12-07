@@ -12,7 +12,7 @@ mod identity;
 pub(crate) mod portable;
 
 pub(crate) use identity::{
-    EffectIdMigrations, EffectIdentityResources, remap_effect_id, remap_zones,
+    EffectIdMigrations, EffectIdentityResources, remap_effect_id, remap_layers,
 };
 
 use std::collections::HashMap;

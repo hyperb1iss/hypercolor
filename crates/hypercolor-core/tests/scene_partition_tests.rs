@@ -2,13 +2,14 @@
 //! which record a zone is, whose zones become the records, and what every
 //! scene keeps.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use hypercolor_core::scene::make_scene;
 use hypercolor_core::scene::partition::{
-    AdoptedRig, AdoptionReport, DropReason, DroppedZone, RenamedZone, StackedScene,
-    adopt_partition, match_zones,
+    AdoptedRig, AdoptedSession, AdoptionReport, DropReason, DroppedZone, RenamedZone,
+    adopt_partition, adopt_session, match_zones,
 };
+use hypercolor_core::scene::screens::screen_zone_id;
+use hypercolor_core::scene::{SceneManager, StackEntry, make_scene};
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::device::DeviceId;
 use hypercolor_types::effect::EffectId;
@@ -30,13 +31,6 @@ const THEATER: ZoneId = zone_id(0xd2);
 
 const fn zone_id(value: u128) -> ZoneId {
     ZoneId(Uuid::from_u128(value))
-}
-
-fn screen_id(device_id: DeviceId) -> ZoneId {
-    ZoneId(Uuid::new_v5(
-        &Uuid::NAMESPACE_OID,
-        device_id.as_uuid().as_bytes(),
-    ))
 }
 
 /// An output that is the only one of its device segment.
@@ -178,7 +172,18 @@ fn default_scene(zones: Vec<Zone>) -> Scene {
 }
 
 fn adopt(default: &Scene, active: Option<SceneId>, named: &[Scene]) -> AdoptedRig {
-    adopt_partition(default.clone(), active, named.to_vec(), screen_id)
+    adopt_partition(default.clone(), active, named.to_vec())
+}
+
+/// The stack entry of a scene that was activated whole.
+fn entry(scene: &Scene, coverage: &[ZoneId]) -> StackEntry {
+    StackEntry {
+        scene_id: scene.id,
+        priority: scene.priority,
+        coverage: coverage.iter().copied().collect(),
+        screens: true,
+        dials: BTreeMap::new(),
+    }
 }
 
 fn records(zones: &[Zone]) -> Vec<ZoneRecord> {
@@ -412,15 +417,10 @@ fn the_active_scenes_zones_become_the_rigs_and_the_others_keep_their_looks() {
     assert_eq!(
         rig.stack,
         [
-            StackedScene {
-                scene_id: SceneId::DEFAULT,
-                coverage: vec![DESK, THEATER],
-            },
-            StackedScene {
-                scene_id: studio.id,
-                coverage: vec![DESK, THEATER],
-            },
-        ]
+            entry(&studio, &[DESK, THEATER]),
+            entry(&default, &[DESK, THEATER])
+        ],
+        "highest first"
     );
     assert_eq!(
         rig.report,
@@ -536,13 +536,7 @@ fn an_active_scene_nobody_has_leaves_the_default_scene_on_screen() {
     let rig = adopt(&default, Some(missing), &[]);
 
     assert_eq!(rig.default_scene, default);
-    assert_eq!(
-        rig.stack,
-        [StackedScene {
-            scene_id: SceneId::DEFAULT,
-            coverage: vec![DESK],
-        }]
-    );
+    assert_eq!(rig.stack, [entry(&default, &[DESK])]);
     assert_eq!(rig.report.missing_active_scene, Some(missing));
 }
 
@@ -605,7 +599,7 @@ fn scenes_without_an_led_zone_make_no_records() {
             .iter()
             .map(|entry| entry.scene_id)
             .collect::<Vec<_>>(),
-        [SceneId::DEFAULT, faces.id],
+        [faces.id, SceneId::DEFAULT],
         "a scene that stores a screen still shows it"
     );
 
@@ -944,12 +938,15 @@ fn a_stored_screen_takes_the_devices_id_in_every_scene() {
     assert_eq!(
         rig.named_scenes[0].zones[2],
         Zone {
-            id: screen_id(device),
+            id: screen_zone_id(device),
             ..studio.zones[0].clone()
         },
         "only the id changes, and screens follow the LED zones"
     );
-    assert_eq!(zone_ids(&rig.named_scenes[1]), [DESK, screen_id(device)]);
+    assert_eq!(
+        zone_ids(&rig.named_scenes[1]),
+        [DESK, screen_zone_id(device)]
+    );
     assert_eq!(layer_ids(&rig.named_scenes[1].zones[1]), [42]);
     assert_eq!(
         rig.report
@@ -961,7 +958,7 @@ fn a_stored_screen_takes_the_devices_id_in_every_scene() {
     );
     assert_eq!(
         zone_ids(&rig.default_scene),
-        [DESK, THEATER, screen_id(device)]
+        [DESK, THEATER, screen_zone_id(device)]
     );
 }
 
@@ -1255,7 +1252,7 @@ fn assert_scenes_are_looks_over_the_records(rig: &AdoptedRig) {
             .map(|zone| {
                 if !zone.is_led_zone() {
                     let target = zone.display_target.as_ref().expect("a screen");
-                    assert_eq!(zone.id, screen_id(target.device_id));
+                    assert_eq!(zone.id, screen_zone_id(target.device_id));
                     return rig.records.len();
                 }
                 let index = rig
@@ -1352,6 +1349,80 @@ fn any_set_of_scenes_gets_one_partition_and_keeps_it() {
             assert_eq!(
                 case.adopt().stack,
                 adopt(&rig.default_scene, case.active, &rig.named_scenes).stack
+            );
+        });
+    }
+}
+
+/// The store and the session are two files, so a crash can leave the scenes
+/// adopted and the session as it was.
+#[test]
+fn a_session_adopted_after_its_scenes_comes_out_the_same() {
+    for wildness in [Wildness::Valid, Wildness::MintedIds] {
+        for_any_set(wildness, |case, _| {
+            let rig = case.adopt();
+            let mut report = AdoptionReport::default();
+            let AdoptedSession {
+                default_scene,
+                stack,
+            } = adopt_session(
+                &rig.records,
+                case.default.clone(),
+                case.active,
+                &rig.named_scenes,
+                &mut report,
+            );
+            assert_eq!(default_scene, rig.default_scene);
+            assert_eq!(stack, rig.stack);
+            assert_eq!(report.missing_active_scene, rig.report.missing_active_scene);
+            assert!(
+                report
+                    .dropped
+                    .iter()
+                    .all(|zone| rig.report.dropped.contains(zone))
+            );
+        });
+    }
+}
+
+/// A scene the manager refused at startup would be missing from the next
+/// save, so nothing an adoption returns may be refused.
+#[test]
+fn the_manager_takes_every_adopted_rig_as_it_is() {
+    for wildness in [Wildness::Valid, Wildness::MintedIds, Wildness::Broken] {
+        for_any_set(wildness, |case, _| {
+            let rig = case.adopt();
+            let mut manager = SceneManager::with_default();
+            manager
+                .restore_partition(rig.records.clone())
+                .expect("the partition is valid");
+            let mut default = manager
+                .get(&SceneId::DEFAULT)
+                .cloned()
+                .expect("a Default scene");
+            default.zones.clone_from(&rig.default_scene.zones);
+            manager.update(default).expect("the Default scene fits");
+            for scene in &rig.named_scenes {
+                manager.create(scene.clone()).expect("every scene fits");
+                assert_eq!(manager.get(&scene.id), Some(scene));
+            }
+            assert_eq!(
+                manager
+                    .get(&SceneId::DEFAULT)
+                    .map(|scene| scene.zones.as_slice()),
+                Some(rig.default_scene.zones.as_slice())
+            );
+
+            manager.restore_stack(rig.stack.clone());
+            let coverage = |entries: &[StackEntry]| {
+                entries
+                    .iter()
+                    .map(|entry| (entry.scene_id, entry.coverage.clone()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                coverage(manager.priority_stack().entries()),
+                coverage(&rig.stack)
             );
         });
     }
