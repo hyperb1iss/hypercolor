@@ -194,6 +194,7 @@ fn a_snapshot_scene_neither_refuses_nor_gains_a_new_zone() {
 fn metadata_patch_can_promote_primary_atomically() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -245,6 +246,7 @@ fn metadata_patch_can_promote_primary_atomically() {
 fn three_zone_manager() -> (SceneManager, [ZoneId; 3]) {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     let primary = manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -431,6 +433,7 @@ fn a_move_reorders_the_rig_in_a_snapshot_scene_too() {
 fn apply_effect_to_zone_targets_a_named_zone_and_keeps_its_layout() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -480,6 +483,7 @@ fn apply_effect_to_zone_targets_a_named_zone_and_keeps_its_layout() {
 #[test]
 fn apply_effect_to_zone_rejects_an_unknown_zone() {
     let mut manager = SceneManager::with_default();
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -502,6 +506,7 @@ fn apply_effect_to_zone_rejects_an_unknown_zone() {
 fn assignment_moves_zones_and_resets_cross_zone_placement() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("device-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -570,6 +575,7 @@ fn assignment_moves_zones_and_resets_cross_zone_placement() {
 fn preserved_assignment_keeps_caller_placement() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("device-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -619,6 +625,7 @@ fn preserved_assignment_keeps_caller_placement() {
 fn primary_and_display_zones_cannot_be_deleted_as_custom_zones() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -722,6 +729,7 @@ fn fallback_unassigned_behavior_rejects_display_zone() {
 fn effect_apply_preserves_primary_assignment_when_custom_zones_exist() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -818,6 +826,7 @@ fn a_document_without_zones_takes_none_from_the_rig() {
 fn layout_sync_preserves_primary_assignment_when_custom_zones_exist() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -850,6 +859,7 @@ fn layout_sync_preserves_primary_assignment_when_custom_zones_exist() {
 fn primary_zone_follows_active_layout_until_a_custom_led_zone_exists() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -879,6 +889,7 @@ fn primary_zone_follows_active_layout_until_a_custom_led_zone_exists() {
 fn update_zone_layout_merges_placement_and_preserves_identity() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("out-1"));
     manager
         .upsert_primary_zone(
             &sample_effect("Glow"),
@@ -943,6 +954,7 @@ fn update_zone_layout_merges_placement_and_preserves_identity() {
 fn update_zone_layout_rejects_output_set_changes() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("out-1"));
     manager
         .upsert_primary_zone(
             &sample_effect("Glow"),
@@ -982,6 +994,7 @@ fn update_zone_layout_rejects_output_set_changes() {
 fn update_zone_layout_retunes_sampling_but_led_canvas_follows_the_layout() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("out-1"));
     manager
         .upsert_primary_zone(
             &sample_effect("Glow"),
@@ -1019,6 +1032,7 @@ fn update_zone_layout_adopts_request_output_order() {
     let scene_id = SceneId::DEFAULT;
     let mut seed = sample_layout("out-a");
     seed.zones.push(sample_zone("out-b"));
+    manager.sync_primary_zone_layout(&seed);
     manager
         .upsert_primary_zone(&sample_effect("Glow"), HashMap::new(), None, seed)
         .expect("primary should be created");
@@ -1059,6 +1073,7 @@ fn led_canvases(manager: &SceneManager) -> Vec<(u32, u32)> {
 fn every_led_zone_follows_a_resized_layout_canvas() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -1102,6 +1117,7 @@ fn every_led_zone_follows_a_resized_layout_canvas() {
 fn a_new_custom_zone_shares_its_aligned_siblings_canvas() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),

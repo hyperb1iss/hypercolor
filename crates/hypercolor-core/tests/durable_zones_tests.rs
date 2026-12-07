@@ -2208,6 +2208,26 @@ fn the_first_zone_of_an_empty_rig_is_its_primary_zone() {
     assert_eq!(members(&applied.layout), vec![KEYS]);
 }
 
+/// An effect is a look, and a look never says which outputs a zone has. The
+/// layout an apply brings is for the zone it may have to make.
+#[test]
+fn an_effect_leaves_the_outputs_of_the_zone_it_lands_in_alone() {
+    let mut manager = SceneManager::with_default();
+    manager
+        .upsert_primary_zone(&effect("aurora"), HashMap::new(), None, layout(&[KEYS]))
+        .expect("an apply makes the zone it needs");
+    manager.sync_primary_zone_layout(&layout(&[KEYS, STRIP]));
+    let followed = manager.zone_records()[0].clone();
+
+    let applied = manager
+        .upsert_primary_zone(&effect("plasma"), HashMap::new(), None, layout(&[KEYS]))
+        .expect("apply to the primary zone")
+        .clone();
+    check(&manager);
+    assert_eq!(manager.zone_records(), [followed]);
+    assert_eq!(members(&applied.layout), vec![KEYS, STRIP]);
+}
+
 // ── Following the active layout ──────────────────────────────────────────
 
 /// On 2026-12-06 the owner's rig lost 25 outputs this way: a fold deleted the

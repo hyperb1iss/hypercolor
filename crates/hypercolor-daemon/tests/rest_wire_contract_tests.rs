@@ -756,6 +756,7 @@ async fn seed_zone_with_one_output(state: &Arc<AppState>) -> ZoneId {
         version: 1,
     };
     let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&layout);
     let zone_id = mutation
         .upsert_primary_zone(
             &base,

@@ -1007,8 +1007,6 @@ pub async fn apply_effect(
         )));
     }
 
-    let layout = ctx.full_scope_layout();
-
     let mut mutation = ctx.scene.begin_mutation().await;
     crate::domain::scene_tree::check_scene_fence(&mutation, command.fence.as_ref())?;
 
@@ -1056,7 +1054,7 @@ pub async fn apply_effect(
             &metadata,
             controls,
             command.preset_id,
-            layout,
+            ctx.full_scope_layout(),
             meta.trigger,
             previous_effect.clone(),
         )?;

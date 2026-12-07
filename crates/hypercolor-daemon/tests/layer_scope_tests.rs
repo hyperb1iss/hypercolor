@@ -207,6 +207,7 @@ async fn rig() -> Rig {
     let bubbles = register(&state, "Bubbles").await;
     let ripple = register(&state, "Ripple").await;
     let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&layout());
     let main = mutation
         .upsert_primary_zone(
             &bubbles,

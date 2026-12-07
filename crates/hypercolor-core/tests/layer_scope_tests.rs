@@ -125,6 +125,7 @@ struct Rig {
 
 fn rig() -> Rig {
     let mut manager = SceneManager::with_default();
+    manager.sync_primary_zone_layout(&layout(&[KEYS, LOGO, STRIP, SCREEN]));
     let main = manager
         .upsert_primary_zone(
             &effect("Bubbles"),
@@ -987,6 +988,7 @@ fn unassigning_a_scoped_output_keeps_the_scope_and_readding_revives_it() {
 #[test]
 fn a_followed_layout_that_drops_an_output_keeps_the_scope() {
     let mut manager = SceneManager::with_default();
+    manager.sync_primary_zone_layout(&layout(&[KEYS, STRIP]));
     let main = manager
         .upsert_primary_zone(
             &effect("Bubbles"),

@@ -369,11 +369,11 @@ segment: a stored layout mints its own, so the same segment of the same device
 can be held under a different id by each layout. Two rules follow.
 
 - **A wholesale replacement of a zone's outputs carries its scopes across.**
-  When a primary zone that follows the active layout takes a layout whole, or
-  an effect apply does the same, each scope id the new outputs lack is matched
-  through the old output it named: if that device and segment is held exactly
-  once among the outputs being replaced and exactly once among the outputs
-  replacing them, the id is rewritten to the new output's. That is identity,
+  When a primary zone that follows the active layout takes a layout whole,
+  each scope id the new outputs lack is matched through the old output it
+  named: if that device and segment is held exactly once among the outputs
+  being replaced and exactly once among the outputs replacing them, the id is
+  rewritten to the new output's. That is identity,
   not widening. It needs nothing but the zone, so it holds at startup and in a
   snapshot-locked scene. If either side holds the segment more than once,
   nothing says which one the layer means and the id is left alone: it is

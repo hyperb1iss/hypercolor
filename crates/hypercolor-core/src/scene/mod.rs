@@ -499,11 +499,8 @@ impl SceneManager {
 
     // ── Looks ───────────────────────────────────────────────────────
 
-    /// Apply an effect to the primary zone, in the scene that owns it.
-    ///
-    /// A primary zone that follows the active layout takes
-    /// `full_scope_layout` first, and a rig with no zone gets a primary zone
-    /// with that layout.
+    /// Apply an effect to the primary zone, in the scene that owns it. A rig
+    /// with no zone gets a primary zone with `full_scope_layout` first.
     pub fn upsert_primary_zone(
         &mut self,
         effect: &EffectMetadata,
@@ -516,8 +513,6 @@ impl SceneManager {
         }
         if self.zones.is_empty() {
             self.add_zone(default_primary_zone(full_scope_layout).record());
-        } else if self.followed_primary_zone().is_some() {
-            self.sync_primary_zone_layout(&full_scope_layout);
         }
         let primary = self
             .zones

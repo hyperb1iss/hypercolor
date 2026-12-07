@@ -601,6 +601,7 @@ async fn seed_multi_zone_primary_assignment(
     let primary_layout = test_layout("primary-layout", vec![test_device_zone("primary-zone")]);
     let custom_zone = test_device_zone("custom-zone");
     let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&primary_layout);
     mutation
         .upsert_primary_zone(
             metadata,
@@ -2329,6 +2330,7 @@ async fn seed_scope_rig(state: &Arc<AppState>) -> (EffectMetadata, DeviceId) {
         ],
     );
     let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&layout);
     mutation
         .upsert_primary_zone(
             &base,
@@ -2629,6 +2631,7 @@ async fn add_layer_gathers_a_device_split_into_logical_devices() {
         ],
     );
     let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&layout);
     mutation
         .upsert_primary_zone(
             &base,

@@ -778,6 +778,13 @@ under `/scene/zones`. A zone is named by `id`, or by `name` when it has no id,
 and one the rig does not have is `422`: create it with `POST /scene/zones`
 first. A zone left out of the body is one the scene stops covering.
 
+Each zone that was read carries the `scene` it shows, and one that names another
+scene is not about this one. The live document from `GET /scene` can list such
+zones, since several scenes can be on at once. The replacement ignores what such
+a zone says and keeps what this scene has stored for it, so a scene that does not
+cover the zone still does not. To copy a look from another scene, leave `scene`
+out.
+
 Existing layer ids must already belong to this scene. Omit a layer's id only
 when creating the layer, and the daemon mints it.
 
@@ -956,9 +963,9 @@ zone follows depends on the output:
   rebuild of the zone brings it back.
 - **A light's output** stays in the layout. The layout is the rig: the device
   stays connected, and the scene's `unassigned_behavior` applies to it. The
-  next rebuild of the zone from the layout (a layout apply, an effect apply, a
-  restart) puts the light back in the zone. Keeping a light out of a rig's only
-  zone for good is not supported yet.
+  next rebuild of the zone from the layout (a layout apply, a scene that names a
+  layout, a restart) puts the light back in the zone. Keeping a light out of a
+  rig's only zone for good is not supported yet.
 
 # POST /api/v1/scene/members/edit
 
@@ -978,12 +985,12 @@ unchanged. The response contains the committed `document` and canonical
 `changes` receipts with complete output snapshots for undo and redo. The
 committed revision is available in `document.revision` and the response `ETag`.
 
-A rig's only LED zone follows the active layout: layout applies, effect applies,
-and a restart rebuild it from that layout. An output that arrives in such a zone, or moves within it, is
-written to the layout in the same commit, as published and as stored: a new
-output is placed at its `index`, and one the layout already holds takes the
-new placement and keeps the rest of its stored copy. A screen that leaves the
-zone leaves the layout too.
+A rig's only LED zone follows the active layout: a layout apply, a scene that
+names a layout, and a restart rebuild it from that layout. An output that
+arrives in such a zone, or moves within it, is written to the layout in the same
+commit, as published and as stored: a new output is placed at its `index`, and
+one the layout already holds takes the new placement and keeps the rest of its
+stored copy. A screen that leaves the zone leaves the layout too.
 
 A light that leaves the zone stays in the layout, so its device stays in the
 rig, connected, under the scene's `unassigned_behavior`. The next rebuild of

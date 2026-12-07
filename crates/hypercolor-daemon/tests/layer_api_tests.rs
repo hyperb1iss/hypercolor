@@ -648,6 +648,7 @@ async fn scope_rig() -> ScopeRig {
     layout.zones.push(strip);
 
     let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&layout);
     let zone_id = mutation
         .upsert_primary_zone(
             &base,
