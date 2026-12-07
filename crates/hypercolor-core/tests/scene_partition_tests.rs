@@ -2,7 +2,7 @@
 //! which record a zone is, whose zones become the records, and what every
 //! scene keeps.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use hypercolor_core::scene::make_scene;
 use hypercolor_core::scene::partition::{
@@ -963,4 +963,520 @@ fn a_stored_screen_takes_the_devices_id_in_every_scene() {
         zone_ids(&rig.default_scene),
         [DESK, THEATER, screen_id(device)]
     );
+}
+
+// ── Any set of scenes ───────────────────────────────────────────────────
+
+/// SplitMix64: enough spread for test data, and a failing case is one seed.
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut value = self.0;
+        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        value ^ (value >> 31)
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        let bound = u64::try_from(bound).expect("bound fits");
+        usize::try_from(self.next() % bound).expect("below a usize")
+    }
+
+    /// True once in `times`.
+    fn one_in(&mut self, times: usize) -> bool {
+        self.below(times) == 0
+    }
+
+    fn uuid(&mut self) -> Uuid {
+        Uuid::from_u64_pair(self.next(), self.next())
+    }
+
+    fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+        &items[self.below(items.len())]
+    }
+
+    fn shuffle<T>(&mut self, items: &mut [T]) {
+        for index in (1..items.len()).rev() {
+            items.swap(index, self.below(index + 1));
+        }
+    }
+}
+
+const LIGHTS: usize = 12;
+const ZONE_NAMES: [&str; 6] = ["Main", " main", "Desk", "Theater", "Shelf", "Shelf 2"];
+
+/// What a generated set may contain.
+#[derive(Clone, Copy, PartialEq)]
+enum Wildness {
+    /// Scenes that validate, whose layouts share output ids.
+    Valid,
+    /// Scenes that validate, each layout naming its outputs itself.
+    MintedIds,
+    /// Scenes no build writes: outputs in two zones, any number of primary
+    /// zones, two zones with one id, two display zones for a screen.
+    Broken,
+}
+
+struct Case {
+    default: Scene,
+    active: Option<SceneId>,
+    named: Vec<Scene>,
+}
+
+impl Case {
+    fn adopt(&self) -> AdoptedRig {
+        adopt(&self.default, self.active, &self.named)
+    }
+
+    fn scenes(&self) -> impl Iterator<Item = &Scene> {
+        std::iter::once(&self.default).chain(&self.named)
+    }
+
+    fn on_screen(&self) -> &Scene {
+        self.active
+            .and_then(|active| self.named.iter().find(|scene| scene.id == active))
+            .unwrap_or(&self.default)
+    }
+}
+
+fn random_layers(random: &mut Random, output_id: &dyn Fn(usize) -> String) -> Vec<SceneLayer> {
+    (0..random.below(4))
+        .map(|_| {
+            let mut layer = layer(u128::from(random.next() >> 1));
+            layer.enabled = !random.one_in(4);
+            if random.one_in(2) {
+                let outputs = (0..=random.below(3))
+                    .map(|_| output_id(random.below(LIGHTS)))
+                    .collect();
+                layer.scope = Some(LayerScope { outputs }.normalized());
+            }
+            layer
+        })
+        .collect()
+}
+
+fn random_zones(
+    random: &mut Random,
+    wildness: Wildness,
+    shared_ids: &[ZoneId],
+    devices: &[DeviceId],
+) -> Vec<Zone> {
+    let suffix = match wildness {
+        Wildness::MintedIds => format!("@{}", random.below(3)),
+        Wildness::Valid | Wildness::Broken => String::new(),
+    };
+    let output_id = |light: usize| format!("light-{light}{suffix}");
+    let broken = wildness == Wildness::Broken;
+
+    let mut zones: Vec<Zone> = Vec::new();
+    let primary = if random.one_in(6) { 9 } else { random.below(4) };
+    for index in 0..random.below(5) {
+        let shared = *random.pick(shared_ids);
+        let free = broken || zones.iter().all(|zone| zone.id != shared);
+        let id = if free && random.one_in(2) {
+            shared
+        } else {
+            ZoneId(random.uuid())
+        };
+        let role = if index == primary || (broken && random.one_in(3)) {
+            ZoneRole::Primary
+        } else {
+            ZoneRole::Custom
+        };
+        let mut zone = zone(id, random.pick(&ZONE_NAMES), role, Vec::new());
+        zone.layers = random_layers(random, &output_id);
+        zone.brightness = *random.pick(&[0.25, 0.5, 1.0]);
+        zone.enabled = !random.one_in(4);
+        zone.layers_version = random.next() % 100;
+        zones.push(zone);
+    }
+    let held = random.below(LIGHTS + 1);
+    let mut lights = (0..LIGHTS).collect::<Vec<_>>();
+    random.shuffle(&mut lights);
+    let spread = 1 + random.below(zones.len().max(1));
+    for light in lights.into_iter().take(held) {
+        for _ in 0..if broken && random.one_in(4) { 2 } else { 1 } {
+            let index = random.below(spread);
+            if let Some(zone) = zones.get_mut(index) {
+                zone.layout
+                    .zones
+                    .push(minted(&format!("light-{light}"), &output_id(light)));
+            }
+        }
+    }
+    for device in devices {
+        for _ in 0..if broken {
+            random.below(3)
+        } else {
+            random.below(2)
+        } {
+            let mut face = screen(ZoneId(random.uuid()), *device);
+            face.layers = vec![layer(u128::from(random.next() >> 1))];
+            let index = random.below(zones.len() + 1);
+            zones.insert(index, face);
+        }
+    }
+    zones
+}
+
+fn random_case(seed: u64, wildness: Wildness) -> Case {
+    let random = &mut Random(seed);
+    let shared_ids = (0..5).map(|_| ZoneId(random.uuid())).collect::<Vec<_>>();
+    let devices = [
+        DeviceId::from_uuid(random.uuid()),
+        DeviceId::from_uuid(random.uuid()),
+    ];
+    let mut scenes: Vec<Scene> = Vec::new();
+    for index in 0..=random.below(5) {
+        // A snapshot copies another scene's zones, ids included.
+        let zones = if index > 0 && random.one_in(4) {
+            let mut zones = random.pick(&scenes).zones.clone();
+            if random.one_in(2) && !zones.is_empty() {
+                let gone = random.below(zones.len());
+                zones.remove(gone);
+            }
+            zones
+        } else {
+            random_zones(random, wildness, &shared_ids, &devices)
+        };
+        let mut scene = scene(random.uuid().as_u128(), &format!("Scene {index}"), zones);
+        scene.zones_revision = random.next() % 3;
+        if random.one_in(3) {
+            scene.unassigned_behavior =
+                UnassignedBehavior::Fallback(match scene.zones.as_slice() {
+                    zones if !zones.is_empty() && !random.one_in(4) => random.pick(zones).id,
+                    _ => *random.pick(&shared_ids),
+                });
+        }
+        scenes.push(scene);
+    }
+    let mut default = scenes.remove(0);
+    default.id = SceneId::DEFAULT;
+    let active = match random.below(6) {
+        0 => None,
+        1 => Some(SceneId::DEFAULT),
+        2 => Some(SceneId(random.uuid())),
+        _ if scenes.is_empty() => None,
+        _ => Some(random.pick(&scenes).id),
+    };
+    Case {
+        default,
+        active,
+        named: scenes,
+    }
+}
+
+/// Run `check` on many generated sets, naming the seed that fails.
+fn for_any_set(wildness: Wildness, check: impl Fn(&Case, &mut Random)) {
+    for seed in 0..4_000 {
+        let case = random_case(seed, wildness);
+        if wildness != Wildness::Broken {
+            for scene in case.scenes() {
+                assert_eq!(scene.validate(), Ok(()), "generator, seed {seed}");
+            }
+        }
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            check(&case, &mut Random(!seed));
+        }));
+        if let Err(panic) = outcome {
+            eprintln!("failing seed: {seed}");
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
+fn led_zones(scene: &Scene) -> Vec<&Zone> {
+    scene
+        .zones
+        .iter()
+        .filter(|zone| zone.is_led_zone())
+        .collect()
+}
+
+fn assert_one_partition(case: &Case, rig: &AdoptedRig) {
+    let ids = rig.records.iter().map(|record| record.id);
+    assert_eq!(
+        ids.clone().collect::<HashSet<_>>().len(),
+        rig.records.len(),
+        "record ids are unique"
+    );
+    let source = case.scenes().find(|scene| Some(scene.id) == rig.source);
+    let source_ids = source
+        .map(|scene| led_zones(scene).iter().map(|zone| zone.id).collect())
+        .unwrap_or_else(HashSet::new);
+    assert_eq!(
+        ids.collect::<HashSet<_>>(),
+        source_ids,
+        "every LED zone of the source scene is a record, and nothing else is"
+    );
+
+    let outputs = rig
+        .records
+        .iter()
+        .flat_map(|record| members(&record.layout))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        outputs.iter().collect::<HashSet<_>>().len(),
+        outputs.len(),
+        "no output is in two zones"
+    );
+    let lights = rig
+        .records
+        .iter()
+        .flat_map(|record| &record.layout.zones)
+        .map(|output| &output.device_id)
+        .collect::<HashSet<_>>();
+    assert_eq!(lights.len(), outputs.len(), "no light is in two zones");
+
+    let names = rig
+        .records
+        .iter()
+        .map(|record| record.name.trim().to_lowercase())
+        .collect::<HashSet<_>>();
+    assert_eq!(names.len(), rig.records.len(), "names are unique");
+
+    let any_led_zone = case.scenes().any(|scene| !led_zones(scene).is_empty());
+    let primaries = rig
+        .records
+        .iter()
+        .filter(|record| record.role == ZoneRole::Primary)
+        .count();
+    assert_eq!(primaries, usize::from(any_led_zone), "one primary zone");
+}
+
+fn assert_scenes_are_looks_over_the_records(rig: &AdoptedRig) {
+    for scene in std::iter::once(&rig.default_scene).chain(&rig.named_scenes) {
+        assert_eq!(scene.validate(), Ok(()));
+        let positions = scene
+            .zones
+            .iter()
+            .map(|zone| {
+                if !zone.is_led_zone() {
+                    let target = zone.display_target.as_ref().expect("a screen");
+                    assert_eq!(zone.id, screen_id(target.device_id));
+                    return rig.records.len();
+                }
+                let index = rig
+                    .records
+                    .iter()
+                    .position(|record| record.id == zone.id)
+                    .expect("an LED zone has a record");
+                assert_eq!(zone.record(), rig.records[index]);
+                index
+            })
+            .collect::<Vec<_>>();
+        assert!(positions.is_sorted(), "rig order, then screens");
+        if let UnassignedBehavior::Fallback(zone_id) = scene.unassigned_behavior {
+            assert!(
+                rig.records.iter().any(|record| record.id == zone_id)
+                    || scene.zones.iter().any(|zone| zone.id == zone_id),
+                "a fallback names a zone that exists"
+            );
+        }
+    }
+    assert_eq!(
+        led_zones(&rig.default_scene).len(),
+        rig.records.len(),
+        "the Default scene covers every zone"
+    );
+}
+
+/// What one light shows in a scene: its zone's brightness and power, and the
+/// layers that reach it, without the ids and scopes that only address them.
+fn shown_on(scene: &Scene, light: &str) -> Option<(f32, bool, Vec<SceneLayer>)> {
+    led_zones(scene).into_iter().find_map(|zone| {
+        let output = zone
+            .layout
+            .zones
+            .iter()
+            .find(|output| output.device_id == light)?;
+        let layers = zone
+            .layers
+            .iter()
+            .filter(|layer| {
+                layer
+                    .scope
+                    .as_ref()
+                    .is_none_or(|scope| scope.contains(&output.id))
+            })
+            .map(|layer| SceneLayer {
+                id: SceneLayerId::from_uuid(Uuid::nil()),
+                scope: None,
+                ..layer.clone()
+            })
+            .collect();
+        Some((zone.brightness, zone.enabled, layers))
+    })
+}
+
+fn assert_the_rig_shows_what_it_showed(case: &Case, rig: &AdoptedRig) {
+    let before = case.on_screen();
+    let after = std::iter::once(&rig.default_scene)
+        .chain(&rig.named_scenes)
+        .find(|scene| scene.id == before.id)
+        .expect("no scene is lost");
+    for light in led_zones(before)
+        .iter()
+        .flat_map(|zone| &zone.layout.zones)
+        .map(|output| &output.device_id)
+    {
+        assert_eq!(shown_on(after, light), shown_on(before, light), "{light}");
+    }
+}
+
+fn assert_adopting_again_changes_nothing(rig: &AdoptedRig, active: Option<SceneId>) {
+    let again = adopt(&rig.default_scene, active, &rig.named_scenes);
+    assert_eq!(again.records, rig.records);
+    assert_eq!(again.default_scene, rig.default_scene);
+    assert_eq!(again.named_scenes, rig.named_scenes);
+    assert_eq!(
+        AdoptionReport {
+            missing_active_scene: None,
+            ..again.report
+        },
+        AdoptionReport::default()
+    );
+}
+
+#[test]
+fn any_set_of_scenes_gets_one_partition_and_keeps_it() {
+    for wildness in [Wildness::Valid, Wildness::MintedIds] {
+        for_any_set(wildness, |case, _| {
+            let rig = case.adopt();
+            assert_one_partition(case, &rig);
+            assert_scenes_are_looks_over_the_records(&rig);
+            assert_the_rig_shows_what_it_showed(case, &rig);
+            assert_adopting_again_changes_nothing(&rig, case.active);
+            assert_eq!(
+                case.adopt().stack,
+                adopt(&rig.default_scene, case.active, &rig.named_scenes).stack
+            );
+        });
+    }
+}
+
+#[test]
+fn even_scenes_no_build_writes_get_one_partition() {
+    for_any_set(Wildness::Broken, |case, _| {
+        let rig = case.adopt();
+        assert_one_partition(case, &rig);
+        assert_scenes_are_looks_over_the_records(&rig);
+        assert_adopting_again_changes_nothing(&rig, case.active);
+    });
+}
+
+#[test]
+fn every_zone_is_kept_with_its_layers_or_reported() {
+    for_any_set(Wildness::Valid, |case, _| {
+        let rig = case.adopt();
+        let after = std::iter::once(&rig.default_scene).chain(&rig.named_scenes);
+        for (before, after) in case.scenes().zip(after) {
+            let dropped = rig
+                .report
+                .dropped
+                .iter()
+                .filter(|zone| zone.scene_id == before.id)
+                .collect::<Vec<_>>();
+            let mut carried = 0;
+            for zone in led_zones(before) {
+                if let Some(report) = dropped.iter().find(|report| report.zone_id == zone.id) {
+                    assert_eq!(report.zone_name, zone.name);
+                    assert_eq!(report.scene_name, before.name);
+                    assert_eq!(report.layers, zone.layers.len());
+                    assert_eq!(report.members, zone.layout.zones.len());
+                    carried += report.layers_kept;
+                    continue;
+                }
+                let kept = led_zones(after)
+                    .into_iter()
+                    .filter(|kept| kept.layers.starts_with(&zone.layers))
+                    .find(|kept| {
+                        kept.enabled == zone.enabled
+                            && kept.layers_version == zone.layers_version
+                            && (kept.brightness - zone.brightness).abs() < f32::EPSILON
+                    });
+                assert!(
+                    kept.is_some(),
+                    "{} of {} is neither kept nor reported",
+                    zone.name,
+                    before.name
+                );
+            }
+            assert_eq!(
+                dropped
+                    .iter()
+                    .filter(|report| !before.zones.iter().any(|zone| zone.id == report.zone_id))
+                    .count(),
+                0,
+                "only zones that existed are reported"
+            );
+
+            let layers = |scene: &Scene| {
+                led_zones(scene)
+                    .iter()
+                    .flat_map(|zone| zone.layers.iter().map(|layer| layer.id))
+                    .collect::<HashSet<_>>()
+            };
+            let lost = layers(before).difference(&layers(after)).count();
+            let expected = dropped.iter().map(|zone| zone.layers).sum::<usize>() - carried;
+            assert_eq!(lost, expected, "the report counts every lost layer");
+            assert_eq!(
+                before.zones.len() - led_zones(before).len(),
+                after.zones.len() - led_zones(after).len(),
+                "every screen is kept"
+            );
+        }
+    });
+}
+
+#[test]
+fn the_order_of_scenes_and_of_their_zones_does_not_matter() {
+    for wildness in [Wildness::Valid, Wildness::MintedIds] {
+        for_any_set(wildness, |case, random| {
+            let rig = case.adopt();
+            let mut shuffled = Case {
+                default: case.default.clone(),
+                active: case.active,
+                named: case.named.clone(),
+            };
+            random.shuffle(&mut shuffled.named);
+            for scene in std::iter::once(&mut shuffled.default).chain(shuffled.named.iter_mut()) {
+                // The order of the source scene's zones is the rig's order,
+                // and the order of a scene's screens is kept.
+                if Some(scene.id) != rig.source {
+                    let (mut led, screens): (Vec<_>, Vec<_>) = std::mem::take(&mut scene.zones)
+                        .into_iter()
+                        .partition(Zone::is_led_zone);
+                    random.shuffle(&mut led);
+                    scene.zones = screens.into_iter().chain(led).collect();
+                }
+            }
+
+            let mut again = shuffled.adopt();
+            again.named_scenes.sort_by_key(|scene| {
+                case.named
+                    .iter()
+                    .position(|original| original.id == scene.id)
+            });
+            assert_eq!(again, rig);
+        });
+    }
+}
+
+#[test]
+fn scenes_that_cover_part_of_a_shared_partition_are_left_alone() {
+    for_any_set(Wildness::Valid, |case, random| {
+        let mut rig = case.adopt();
+        for scene in &mut rig.named_scenes {
+            scene
+                .zones
+                .retain(|zone| !zone.is_led_zone() || !random.one_in(2));
+        }
+        assert_adopting_again_changes_nothing(&rig, None);
+        for scene in &rig.named_scenes {
+            assert_adopting_again_changes_nothing(&rig, Some(scene.id));
+        }
+    });
 }
