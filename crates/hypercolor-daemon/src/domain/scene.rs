@@ -1778,10 +1778,11 @@ impl SceneMutation {
         &mut self,
         scene_id: SceneId,
         zone_id: ZoneId,
+        absent: &ScreenSurfaces,
     ) -> Result<(), ZoneMutationError> {
         let removed = self.zone_in(scene_id, zone_id);
         self.restack(SceneChangeReason::UserDeactivate, |scenes| {
-            scenes.delete_zone(&scene_id, zone_id)
+            scenes.delete_zone(&scene_id, zone_id, absent)
         })?;
         self.persists_scene_content = true;
         if let Some(zone) = removed {

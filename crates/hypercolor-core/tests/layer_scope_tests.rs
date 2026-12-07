@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use hypercolor_core::scene::screens::ScreenSurfaces;
 use hypercolor_core::scene::{
     LayerMutationError, OutputMove, OutputPlacement, SceneManager, plan_layer_carry,
 };
@@ -1023,7 +1024,7 @@ fn deleting_a_zone_removes_its_scoped_layers_and_frees_its_outputs() {
     assert_eq!(rig.stack(rig.desk), vec![layer]);
 
     rig.manager
-        .delete_zone(&SCENE, rig.desk)
+        .delete_zone(&SCENE, rig.desk, &ScreenSurfaces::new())
         .expect("delete the custom zone");
 
     let scene = rig.scene();

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use hypercolor_core::scene::screens::ScreenSurfaces;
 use hypercolor_core::scene::{
     OutputPlacement, SceneManager, ZoneMetaPatch, ZoneMutationError, make_scene,
 };
@@ -155,7 +156,7 @@ fn create_and_delete_custom_zone_refreshes_resolved_zone_cache() {
     );
 
     manager
-        .delete_zone(&scene_id, zone_id)
+        .delete_zone(&scene_id, zone_id, &ScreenSurfaces::new())
         .expect("custom zone should be deleted");
 
     assert!(
@@ -648,13 +649,13 @@ fn primary_and_display_zones_cannot_be_deleted_as_custom_zones() {
         .expect("display zone should exist");
 
     assert_eq!(
-        manager.delete_zone(&scene_id, primary_id),
+        manager.delete_zone(&scene_id, primary_id, &ScreenSurfaces::new()),
         Err(ZoneMutationError::InvalidRole {
             role: ZoneRole::Primary
         })
     );
     assert_eq!(
-        manager.delete_zone(&scene_id, display_id),
+        manager.delete_zone(&scene_id, display_id, &ScreenSurfaces::new()),
         Err(ZoneMutationError::InvalidRole {
             role: ZoneRole::Display
         })
@@ -869,7 +870,7 @@ fn primary_zone_follows_active_layout_until_a_custom_led_zone_exists() {
     );
 
     manager
-        .delete_zone(&scene_id, custom)
+        .delete_zone(&scene_id, custom, &ScreenSurfaces::new())
         .expect("custom zone should delete");
     assert!(follows(&manager));
 }

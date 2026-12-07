@@ -15,6 +15,7 @@ use hypercolor_types::scene::{Scene, SceneId, Zone, ZoneId, ZoneLook, ZoneRecord
 use hypercolor_types::spatial::{NormalizedPosition, Output, SpatialLayout};
 
 use super::layer_scope::{self, OutputMove, StackHistory, plan_layer_carry};
+use super::screens::ScreenSurfaces;
 use super::{
     SceneManager, ZoneDials, ZoneMetaPatch, ZoneMutationError, bump_zones_revision, screens,
 };
@@ -372,7 +373,10 @@ impl SceneManager {
     ///
     /// Its outputs belong to no zone afterwards. Its lighting goes with it.
     /// Its screens are unplaced, and an unplaced screen keeps its stack in a
-    /// stored display zone, in every scene that had a face for it.
+    /// stored display zone, in every scene that had a face for it. `absent`
+    /// says which device each panel of the zone is, by the layout device id
+    /// its output carries, when the device has not been seen yet: a stored
+    /// face belongs to a device, and the deletion is the last to know which.
     ///
     /// When this was the last custom zone, the primary zone follows the
     /// active layout from here on: see [`Self::followed_primary_zone`].
@@ -384,19 +388,22 @@ impl SceneManager {
         &mut self,
         scene_id: &SceneId,
         zone_id: ZoneId,
+        absent: &ScreenSurfaces,
     ) -> Result<(), ZoneMutationError> {
         let role = self.addressed_zone(scene_id, zone_id)?.role;
         if role != ZoneRole::Custom {
             return Err(ZoneMutationError::InvalidRole { role });
         }
+        let mut surfaces = absent.clone();
+        surfaces.extend(self.screen_surfaces.clone());
         self.zones.retain(|record| record.id != zone_id);
         for scene in self.scenes.values_mut() {
             let Some(look) = zone_in(scene, zone_id) else {
                 continue;
             };
-            let faces = screens::stored_faces_of(look, &self.screen_surfaces, |device_id| {
+            let faces = screens::stored_faces_of(look, &surfaces, |device_id| {
                 scene.display_zone_for(device_id).is_some()
-                    || screens::rig_places(&self.zones, &self.screen_surfaces, device_id)
+                    || screens::rig_places(&self.zones, &surfaces, device_id)
             });
             scene.zones.extend(faces);
         }

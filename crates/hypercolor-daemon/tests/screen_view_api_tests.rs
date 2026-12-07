@@ -1992,6 +1992,74 @@ async fn deleting_a_zone_answers_with_the_views_it_committed() {
     assert_eq!(view["layers"][0]["source"]["effect_id"], face.to_string());
 }
 
+/// A panel that has not been seen since the daemon started is still the
+/// panel its output names, so deleting its zone keeps the face every scene
+/// has for it, and the face is there once the panel is.
+#[tokio::test]
+async fn deleting_a_zone_keeps_the_faces_of_a_panel_that_was_never_plugged_in() {
+    let rig = rig();
+    let live_face = rig.face("clock").await;
+    let saved_face = rig.face("gauge").await;
+    let screen = rig.screen("Pump", false).await;
+    let desk = rig
+        .ok(
+            Method::POST,
+            "/api/v1/scene/zones",
+            Some(json!({ "name": "Desk" })),
+        )
+        .await;
+    rig.edit_members(json!([{
+        "before": null,
+        "after": { "zone_id": desk["id"], "index": 0, "output": screen_output(&screen) },
+    }]))
+    .await;
+    rig.put_face(&screen, saved_face, "scene").await;
+    let saved = rig
+        .ok(
+            Method::POST,
+            "/api/v1/scenes/snapshot",
+            Some(json!({ "name": "Saved" })),
+        )
+        .await;
+    rig.put_face(&screen, live_face, "scene").await;
+
+    let registry = &rig.state.device_registry;
+    registry
+        .remove(&screen.device)
+        .await
+        .expect("the panel was registered");
+    rig.state.domains.display.sync_connected_surfaces().await;
+    rig.ok(
+        Method::DELETE,
+        &format!("/api/v1/scene/zones/{}", desk["id"].as_str().expect("id")),
+        None,
+    )
+    .await;
+
+    activate_simulated_displays(
+        &rig.state.driver_host().discovery_runtime(),
+        &rig.state.simulated_displays,
+    )
+    .await
+    .expect("the panel comes back");
+    rig.state.domains.display.sync_connected_surfaces().await;
+    assert_eq!(
+        rig.get_face(&screen).await["effect"]["id"],
+        live_face.to_string()
+    );
+    let saved_id = saved["id"].as_str().expect("scene id");
+    rig.ok(
+        Method::POST,
+        &format!("/api/v1/scenes/{saved_id}/activate"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        rig.get_face(&screen).await["effect"]["id"],
+        saved_face.to_string()
+    );
+}
+
 // ── Events for a view ────────────────────────────────────────────────────
 
 /// The display zones a commit published a change for, with the kind.

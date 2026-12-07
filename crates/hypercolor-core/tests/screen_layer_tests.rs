@@ -1614,7 +1614,7 @@ fn deleting_a_zone_takes_its_lighting_and_returns_the_faces_of_its_screens() {
     let mut manager = active(&rig, authored);
 
     manager
-        .delete_zone(&scene_id, desk_id)
+        .delete_zone(&scene_id, desk_id, &ScreenSurfaces::new())
         .expect("the zone should be deleted");
 
     let stored = manager.get(&scene_id).expect("scene");

@@ -1947,7 +1947,7 @@ fn deleting_a_zone_removes_its_look_from_every_scene() {
     let mut rig = Rig::watching();
 
     rig.manager
-        .delete_zone(&rig.movie, rig.theater)
+        .delete_zone(&rig.movie, rig.theater, &ScreenSurfaces::new())
         .expect("delete the theater");
     check(&rig.manager);
 
@@ -1973,7 +1973,7 @@ fn deleting_a_zone_stores_the_faces_of_its_screens_in_every_scene_that_had_one()
     let movie_face = rig.add_layer(rig.movie, rig.theater, &[PUMP]);
 
     rig.manager
-        .delete_zone(&SceneId::DEFAULT, rig.theater)
+        .delete_zone(&SceneId::DEFAULT, rig.theater, &ScreenSurfaces::new())
         .expect("delete the theater");
     check(&rig.manager);
 
@@ -1995,6 +1995,36 @@ fn deleting_a_zone_stores_the_faces_of_its_screens_in_every_scene_that_had_one()
         Some(rig.movie),
         "a scene that stores a screen still has something to show"
     );
+}
+
+/// A panel that is unplugged when its zone is deleted still belongs to its
+/// device, and every scene's face for it is there when it is plugged in.
+#[test]
+fn deleting_a_zone_keeps_the_faces_of_a_panel_that_is_not_there() {
+    let mut rig = rig();
+    rig.assign(rig.theater, &[PUMP]);
+    let studio_face = rig.add_layer(rig.studio, rig.theater, &[PUMP]);
+    let movie_face = rig.add_layer(rig.movie, rig.theater, &[PUMP]);
+    rig.lock(rig.movie);
+    let held = rig.manager.screen_placements();
+
+    let mut unplugged = pump_surfaces(rig.pump);
+    unplugged.get_mut("usb:pump").expect("the pump").connected = false;
+    rig.manager
+        .delete_zone(&SceneId::DEFAULT, rig.theater, &unplugged)
+        .expect("delete the theater");
+    rig.manager.settle_screens(&held);
+    check(&rig.manager);
+
+    rig.know_the_pump();
+    rig.manager.settle_screens(&rig.manager.screen_placements());
+    for (scene, face) in [(rig.studio, studio_face), (rig.movie, movie_face)] {
+        let stored = rig
+            .stored(scene)
+            .display_zone_for(rig.pump)
+            .expect("the face waited for its panel");
+        assert_eq!(layer_ids(stored), vec![face]);
+    }
 }
 
 #[test]
@@ -2063,7 +2093,7 @@ fn a_screen_the_rig_still_places_under_another_output_keeps_no_stored_face() {
         let held = rig.manager.screen_placements();
         if delete {
             rig.manager
-                .delete_zone(&SceneId::DEFAULT, rig.theater)
+                .delete_zone(&SceneId::DEFAULT, rig.theater, &ScreenSurfaces::new())
                 .expect("delete the theater");
         } else {
             rig.manager
@@ -2201,7 +2231,7 @@ fn deleting_the_last_custom_zone_unassigns_its_outputs_and_moves_no_other() {
     let desk = rig.resolved(rig.desk);
 
     rig.manager
-        .delete_zone(&rig.studio, rig.theater)
+        .delete_zone(&rig.studio, rig.theater, &ScreenSurfaces::new())
         .expect("delete the last custom zone");
     check(&rig.manager);
 
@@ -2229,7 +2259,7 @@ fn whether_the_primary_zone_follows_the_layout_does_not_depend_on_the_scene() {
     let mut rig = rig();
     rig.activate(rig.studio);
     rig.manager
-        .delete_zone(&rig.studio, rig.theater)
+        .delete_zone(&rig.studio, rig.theater, &ScreenSurfaces::new())
         .expect("one zone left");
     assert!(rig.manager.followed_primary_zone().is_some());
     let attic = rig
@@ -2241,7 +2271,7 @@ fn whether_the_primary_zone_follows_the_layout_does_not_depend_on_the_scene() {
         assert!(rig.manager.followed_primary_zone().is_none());
     }
     rig.manager
-        .delete_zone(&rig.studio, attic)
+        .delete_zone(&rig.studio, attic, &ScreenSurfaces::new())
         .expect("delete it");
     assert!(rig.manager.followed_primary_zone().is_some());
 }
@@ -2320,7 +2350,9 @@ fn step(manager: &mut SceneManager, dice: &mut Dice, pump: DeviceId) -> (&'stati
         ),
         2 => (
             "delete_zone",
-            manager.delete_zone(&scene_id, zone_id).is_ok(),
+            manager
+                .delete_zone(&scene_id, zone_id, &ScreenSurfaces::new())
+                .is_ok(),
         ),
         3 => (
             "update_zone_meta",
