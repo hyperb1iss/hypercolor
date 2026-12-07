@@ -24,11 +24,6 @@ pub(crate) struct PreparedPortableScenes {
     _snapshot_guard: OwnedRwLockWriteGuard<()>,
 }
 
-pub(crate) enum PortableSceneSelection {
-    Preserve,
-    Apply(Option<SceneId>),
-}
-
 impl SceneService {
     pub(crate) async fn prepare_portable_replace(
         &self,
@@ -194,10 +189,12 @@ fn restacked(before: &SceneManager, after: &SceneManager) -> Vec<StackEntry> {
 }
 
 impl PreparedPortableScenes {
+    /// Make `selected` active, or leave the stack alone when there is none to
+    /// apply.
     pub(crate) fn prepare_runtime(
         &mut self,
         expected_active: Option<SceneId>,
-        selection: PortableSceneSelection,
+        selected: Option<SceneId>,
         preferences: &crate::display_preferences::DisplayPreferencesStore,
         devices: &std::collections::HashMap<
             hypercolor_types::device::DeviceId,
@@ -216,29 +213,23 @@ impl PreparedPortableScenes {
         // A setup names the active scene and not the stack under it, so a
         // selection that changes nothing leaves the stack alone.
         let previous = candidate.active_scene_id().copied();
-        if let PortableSceneSelection::Apply(selected) = selection
-            && selected != previous
-        {
+        if let Some(id) = selected.filter(|_| selected != previous) {
             candidate.restore_stack(Vec::new());
-            if let Some(id) = selected {
-                let mut transition = candidate
-                    .get(&id)
-                    .ok_or_else(|| DomainError::validation("restored active scene is missing"))?
-                    .transition
-                    .clone();
-                transition.duration_ms = 0;
-                candidate
-                    .activate(&id, Some(transition))
-                    .map_err(DomainError::Internal)?;
-                if let Some(current) = candidate.active_scene() {
-                    self.events.push(super::active_scene_changed_event(
-                        previous,
-                        current,
-                        hypercolor_types::event::SceneChangeReason::UserActivate,
-                    ));
-                }
-            } else {
-                candidate.invalidate_resolved_zones();
+            let mut transition = candidate
+                .get(&id)
+                .ok_or_else(|| DomainError::validation("restored active scene is missing"))?
+                .transition
+                .clone();
+            transition.duration_ms = 0;
+            candidate
+                .activate(&id, Some(transition))
+                .map_err(DomainError::Internal)?;
+            if let Some(current) = candidate.active_scene() {
+                self.events.push(super::active_scene_changed_event(
+                    previous,
+                    current,
+                    hypercolor_types::event::SceneChangeReason::UserActivate,
+                ));
             }
         }
         crate::domain::display::restore_preference_overlays(candidate, preferences, devices);

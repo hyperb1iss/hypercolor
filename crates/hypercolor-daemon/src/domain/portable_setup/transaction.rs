@@ -361,13 +361,10 @@ impl PortableSetupService {
             .await?;
         scenes.prepare_runtime(
             source.selection.active_scene_id,
-            if options.apply_selection {
-                crate::domain::scene::portable::PortableSceneSelection::Apply(
-                    candidate.selection.active_scene_id,
-                )
-            } else {
-                crate::domain::scene::portable::PortableSceneSelection::Preserve
-            },
+            candidate
+                .selection
+                .active_scene_id
+                .filter(|_| options.apply_selection),
             faces.candidate(),
             &devices.infos,
         )?;
