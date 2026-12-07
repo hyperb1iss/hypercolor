@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use hypercolor_core::scene::TransitionScope;
 use hypercolor_core::spatial::{LayerFrame, LayerPlacement, is_led_sampled_zone};
 use hypercolor_types::scene::{SceneId, Zone, ZoneId};
 
@@ -85,6 +86,8 @@ pub(crate) struct CompositionPlanner {
     last_composed_opaque: bool,
     /// The zones of the last frame compiled here.
     last_zones: Option<Arc<[Zone]>>,
+    /// What the last transition frame compiled here was moving.
+    last_scope: TransitionScope,
 }
 
 impl CompositionPlanner {
@@ -99,6 +102,7 @@ impl CompositionPlanner {
             last_composed_frame: None,
             last_composed_opaque: false,
             last_zones: None,
+            last_scope: TransitionScope::WholeRig,
         }
     }
 
@@ -221,6 +225,9 @@ impl CompositionPlanner {
             interrupted_frame,
         );
         self.last_zones = Some(Arc::clone(&scene_runtime.resolved_zones));
+        if let Some(transition) = &scene_runtime.active_transition {
+            self.last_scope.clone_from(&transition.scope);
+        }
         Self::compile(width, height, scene_runtime, layers)
     }
 
@@ -296,18 +303,21 @@ impl CompositionPlanner {
     }
 
     /// Note whose pictures the base of a transition holds. One taken from an
-    /// interrupted transition also holds what that one was fading out.
+    /// interrupted transition also holds what that one was fading out, and
+    /// nothing of a zone that had gone dark outside it.
     fn begin_base_zones(&mut self, scene_runtime: &SceneRuntimeSnapshot, interrupted: bool) {
-        if !interrupted {
-            self.transition_base_zones.clear();
-        }
+        self.transition_base_zones
+            .retain(|zone| interrupted && self.last_scope.includes(*zone));
         let zones = self
             .last_zones
             .as_ref()
             .filter(|_| interrupted || self.last_stable_frame.is_some())
             .unwrap_or(&scene_runtime.resolved_zones);
-        self.transition_base_zones
-            .extend(zones.iter().filter(|zone| draws(zone)).map(|zone| zone.id));
+        for zone in zones.iter().filter(|zone| draws(zone)) {
+            if !self.transition_base_zones.contains(&zone.id) {
+                self.transition_base_zones.push(zone.id);
+            }
+        }
     }
 
     /// The boxes of the canvas, in the order they are drawn, and whether each
@@ -691,50 +701,77 @@ mod tests {
         zone
     }
 
+    /// A planner whose pictures are rows of one color.
+    struct Rows {
+        planner: CompositionPlanner,
+        sparkleflinger: SparkleFlinger,
+    }
+
+    impl Rows {
+        fn new() -> Self {
+            Self {
+                planner: CompositionPlanner::new(),
+                sparkleflinger: SparkleFlinger::cpu(),
+            }
+        }
+
+        /// The row shown when `zones` draw `color`, in the transition with
+        /// this epoch, progress, and moving zone if there is one.
+        fn show(
+            &mut self,
+            color: [u8; 3],
+            zones: &[&Zone],
+            transition: Option<(u64, f32, &Zone)>,
+        ) -> Vec<[u8; 3]> {
+            let zones = zones.iter().copied().cloned().collect::<Vec<_>>();
+            let runtime = SceneRuntimeSnapshot {
+                resolved_zones: zones.into(),
+                active_transition: transition.map(|(epoch, progress, moving)| {
+                    SceneTransitionSnapshot {
+                        epoch,
+                        from_scene: Some(hypercolor_types::scene::SceneId::DEFAULT),
+                        to_scene: Some(hypercolor_types::scene::SceneId::DEFAULT),
+                        progress,
+                        eased_progress: progress,
+                        scope: TransitionScope::zones([moving.id], false),
+                        ..SceneTransitionSnapshot::default()
+                    }
+                }),
+                ..SceneRuntimeSnapshot::default()
+            };
+            let interrupted = self
+                .planner
+                .take_interruption_handoff(&runtime)
+                .and_then(|handoff| Some((handoff.frame?, handoff.opaque)));
+            let live = row(Rgba::new(color[0], color[1], color[2], 255));
+            let compiled =
+                self.planner
+                    .compile_primary_frame(8, 1, &runtime, live, true, interrupted);
+            let composed = self.sparkleflinger.compose(compiled.plan);
+            let canvas = composed.sampling_canvas.expect("a CPU canvas");
+            let shown = canvas
+                .as_rgba_bytes()
+                .chunks(4)
+                .map(|pixel| [pixel[0], pixel[1], pixel[2]])
+                .collect();
+            self.planner
+                .observe_composed_frame(&runtime, Some(ProducerFrame::Canvas(canvas)));
+            shown
+        }
+    }
+
     /// A partial transition halfway, from a blue picture to a green one, over
     /// zones as they were and as they are. `M` is a pixel halfway between the
     /// two, `g` one of the live picture, `?` any other mix.
-    fn halfway(before: &[Zone], now: &[Zone], moving: &Zone) -> String {
-        let mut planner = CompositionPlanner::new();
-        let mut sparkleflinger = SparkleFlinger::cpu();
-        let before = SceneRuntimeSnapshot {
-            resolved_zones: before.to_vec().into(),
-            ..SceneRuntimeSnapshot::default()
-        };
-        let blue = row(Rgba::new(0, 0, 255, 255));
-        let _ = planner.compile_primary_frame(8, 1, &before, blue, true, None);
-        let pixels =
-            |planner: &mut CompositionPlanner, sparkleflinger: &mut SparkleFlinger, scope| {
-                let runtime = SceneRuntimeSnapshot {
-                    resolved_zones: now.to_vec().into(),
-                    active_transition: Some(SceneTransitionSnapshot {
-                        epoch: 1,
-                        from_scene: Some(hypercolor_types::scene::SceneId::new()),
-                        to_scene: Some(hypercolor_types::scene::SceneId::new()),
-                        progress: 0.5,
-                        eased_progress: 0.5,
-                        scope,
-                        ..SceneTransitionSnapshot::default()
-                    }),
-                    ..SceneRuntimeSnapshot::default()
-                };
-                let green = row(Rgba::new(0, 255, 0, 255));
-                let compiled = planner.compile_primary_frame(8, 1, &runtime, green, true, None);
-                let composed = sparkleflinger.compose(compiled.plan);
-                let canvas = composed.sampling_canvas.expect("a CPU canvas");
-                canvas.as_rgba_bytes().to_vec()
-            };
-        let partial = pixels(
-            &mut planner,
-            &mut sparkleflinger,
-            TransitionScope::zones([moving.id], false),
-        );
-        partial
-            .chunks(4)
+    fn halfway(before: &[&Zone], now: &[&Zone], moving: &Zone) -> String {
+        let mut rows = Rows::new();
+        rows.show([0, 0, 255], before, None);
+        rows.show([0, 255, 0], now, Some((1, 0.5, moving)))
+            .into_iter()
             .map(|pixel| match pixel {
-                [0, 255, 0, _] => 'g',
+                [0, 255, 0] => 'g',
                 // Half of each color's light.
-                [0, green @ 180..=195, blue @ 180..=195, _] if green.abs_diff(*blue) < 4 => 'M',
+                [0, green @ 180..=195, blue @ 180..=195] if green.abs_diff(blue) < 4 => 'M',
                 _ => '?',
             })
             .collect()
@@ -746,7 +783,7 @@ mod tests {
     fn a_partial_canvas_fade_follows_the_zone_on_top() {
         let theater = row_zone(true, &[(0, 4)]);
         let desk = row_zone(true, &[(2, 6)]);
-        let zones = [theater.clone(), desk.clone()];
+        let zones = [&theater, &desk];
         assert_eq!(halfway(&zones, &zones, &theater), "MMgggggg", "desk on top");
         assert_eq!(halfway(&zones, &zones, &desk), "ggMMMMgg", "desk on top");
     }
@@ -755,7 +792,7 @@ mod tests {
     fn a_partial_canvas_fade_blends_overlapping_outputs_once() {
         let shared = row_zone(true, &[(0, 4), (2, 6)]);
         let shelf = row_zone(true, &[(7, 8)]);
-        let zones = [shared.clone(), shelf];
+        let zones = [&shared, &shelf];
         assert_eq!(halfway(&zones, &zones, &shared), "MMMMMMgg");
     }
 
@@ -770,19 +807,58 @@ mod tests {
         dark.layers.clear();
         let desk = row_zone(true, &[(0, 4)]);
         assert_eq!(
-            halfway(
-                &[desk.clone(), dark.clone()],
-                &[desk.clone(), theater.clone()],
-                &theater
-            ),
+            halfway(&[&desk, &dark], &[&desk, &theater], &theater),
             "ggggggMM",
             "a zone that was dark"
         );
         assert_eq!(
-            halfway(&[desk.clone(), theater.clone()], &[desk, dark], &theater),
+            halfway(&[&desk, &theater], &[&desk, &dark], &theater),
             "ggMMggMM",
             "a zone that goes dark"
         );
+    }
+
+    /// The desk goes dark while the theater under it fades. From then on its
+    /// box shows the theater, and an interruption fades the theater there as
+    /// it does beside it.
+    #[test]
+    fn a_zone_dark_before_an_interruption_is_no_window_of_the_next_fade() {
+        let theater = row_zone(true, &[(0, 4)]);
+        let desk = row_zone(true, &[(2, 4)]);
+        let shelf = row_zone(true, &[(6, 8)]);
+        let mut dark = desk.clone();
+        dark.enabled = false;
+        let mut rows = Rows::new();
+        rows.show([255, 0, 0], &[&theater, &desk, &shelf], None);
+        let lit = [&theater, &desk, &shelf];
+        rows.show([0, 0, 255], &lit, Some((1, 0.5, &theater)));
+        let now = [&theater, &dark, &shelf];
+        let last = rows.show([0, 0, 255], &now, Some((1, 0.5, &theater)));
+        let next = rows.show([0, 255, 0], &now, Some((2, 0.0, &theater)));
+        assert_eq!(
+            next[..4],
+            last[..4],
+            "the theater starts from what it showed"
+        );
+        assert_eq!(next[6..], [[0, 255, 0]; 2], "the shelf is live");
+    }
+
+    #[test]
+    fn interruptions_note_each_zone_of_the_base_once() {
+        let theater = row_zone(true, &[(0, 4)]);
+        let desk = row_zone(true, &[(4, 8)]);
+        let zones = [&theater, &desk];
+        let mut rows = Rows::new();
+        rows.show([255, 0, 0], &zones, None);
+        for epoch in 1..6 {
+            let moving = zones[usize::from(epoch % 2 == 0)];
+            rows.show([0, 0, 255], &zones, Some((epoch, 0.5, moving)));
+            let noted = &rows.planner.transition_base_zones;
+            assert!(
+                noted.len() == 2 && zones.iter().all(|zone| noted.contains(&zone.id)),
+                "transition {epoch}: {noted:?}"
+            );
+        }
     }
 
     #[test]
