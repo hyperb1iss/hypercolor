@@ -1152,6 +1152,49 @@ async fn the_live_document_replaces_only_what_the_scene_shows_in_it() {
     assert_eq!(after["zones"], before["zones"]);
 }
 
+/// Clearing takes an optional body, and a request that is not JSON is
+/// refused, not read as a request for every zone.
+#[tokio::test]
+async fn an_empty_body_is_absent_only_for_json() {
+    let (home, theater) = Home::with_theater().await;
+    home.effect("Aurora").await;
+    let clear = async |content_type: Option<&str>| {
+        home.apply("Aurora", &theater).await;
+        let mut request = Request::builder()
+            .method(Method::POST)
+            .uri("/api/v1/scene/clear");
+        if let Some(content_type) = content_type {
+            request = request.header(http::header::CONTENT_TYPE, content_type);
+        }
+        let response = home
+            .app
+            .clone()
+            .oneshot(request.body(Body::empty()).expect("request should build"))
+            .await
+            .expect("request should run");
+        let layers = home.zone(&theater).await["layers"]
+            .as_array()
+            .map_or(0, Vec::len);
+        (response.status(), layers)
+    };
+
+    for refused in ["text/plain", "application/x-www-form-urlencoded", "json"] {
+        assert_eq!(
+            clear(Some(refused)).await,
+            (StatusCode::UNSUPPORTED_MEDIA_TYPE, 1),
+            "{refused}"
+        );
+    }
+    for absent in [
+        None,
+        Some("application/json"),
+        Some("application/json; charset=utf-8"),
+        Some("application/merge-patch+json"),
+    ] {
+        assert_eq!(clear(absent).await, (StatusCode::OK, 0), "{absent:?}");
+    }
+}
+
 /// The effect a takeover replaced is the one that was showing, which was the
 /// locked scene's and not the one beneath it.
 #[tokio::test]
