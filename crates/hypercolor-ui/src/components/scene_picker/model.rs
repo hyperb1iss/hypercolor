@@ -401,3 +401,62 @@ pub enum NewSceneStart {
     /// Nothing in any of its zones.
     Blank,
 }
+
+/// No zone is ticked, so there is nothing to make a scene of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoZones;
+
+/// The zones a new scene covers: the whole rig, or the ones ticked.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SceneZones {
+    /// Whether the checklist counts. Off is the whole rig.
+    pub some: bool,
+    pub ticked: BTreeSet<String>,
+}
+
+impl SceneZones {
+    /// The whole rig, with the zone being edited ticked for whoever turns
+    /// to the checklist.
+    #[must_use]
+    pub fn starting_at(focused: Option<&str>) -> Self {
+        Self {
+            some: false,
+            ticked: focused.map(str::to_owned).into_iter().collect(),
+        }
+    }
+
+    /// The `zones` a request carries: none for the whole rig, else the
+    /// ticked zones in rig order. A rig with one zone has no checklist and
+    /// always saves whole.
+    ///
+    /// # Errors
+    /// [`NoZones`] when the checklist counts and nothing in it is ticked.
+    pub fn request(&self, rig: &[ZoneMark]) -> Result<Option<Vec<String>>, NoZones> {
+        if !self.some || rig.len() < 2 {
+            return Ok(None);
+        }
+        let zones = ticked_zones(rig, &self.ticked);
+        if zones.is_empty() {
+            Err(NoZones)
+        } else {
+            Ok(Some(zones))
+        }
+    }
+
+    /// What making the scene does, said under the choices.
+    #[must_use]
+    pub const fn describe(&self, start: NewSceneStart, multi_zone: bool) -> &'static str {
+        match (start, multi_zone, self.some) {
+            (NewSceneStart::Duplicate, false, _) => "Copies what is showing now.",
+            (NewSceneStart::Blank, false, _) => "Starts with no effects.",
+            (NewSceneStart::Duplicate, true, false) => "Copies what every zone shows now.",
+            (NewSceneStart::Blank, true, false) => "Covers every zone, with no effects yet.",
+            (NewSceneStart::Duplicate, true, true) => {
+                "Copies what these zones show now. Other zones stay as they are when you put it on."
+            }
+            (NewSceneStart::Blank, true, true) => {
+                "Covers these zones, with no effects yet. Other zones stay as they are when you put it on."
+            }
+        }
+    }
+}

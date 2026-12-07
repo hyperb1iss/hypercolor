@@ -8,10 +8,11 @@ use std::collections::BTreeSet;
 use hypercolor_types::api::scene::SceneDocument;
 use hypercolor_types::api::scenes::SceneSummary;
 use hypercolor_types::scene::SceneMutationMode;
-use hypercolor_ui::api::SceneSwitch;
+use hypercolor_ui::api::{SceneSwitch, blank_scene_request, save_scene_request};
 use hypercolor_ui::components::scene_picker::model::{
-    MenuItem, SceneAction, SceneRow, ZoneMark, active_saved_scene_id, active_scene_label,
-    menu_items, scene_actions, scene_rows, take_off_ticks, trigger_locked,
+    MenuItem, NewSceneStart, NoZones, SceneAction, SceneRow, SceneZones, ZoneMark,
+    active_saved_scene_id, active_scene_label, menu_items, scene_actions, scene_rows,
+    take_off_ticks, trigger_locked,
 };
 use hypercolor_ui::zones::surface::{surfaces_from_zones, target_zone};
 
@@ -57,6 +58,13 @@ fn ids(zones: &[ZoneMark]) -> Vec<&str> {
 
 fn ticks(zones: &[&str]) -> BTreeSet<String> {
     zones.iter().map(|zone| (*zone).to_owned()).collect()
+}
+
+fn rig_marks() -> Vec<ZoneMark> {
+    surfaces_from_zones(&live_everywhere(Shows::Live(DEFAULT)).zones)
+        .iter()
+        .map(ZoneMark::from)
+        .collect()
 }
 
 // ── The list ─────────────────────────────────────────────────────────────
@@ -363,6 +371,55 @@ fn a_rows_offers_follow_it_in_the_menu() {
     );
 }
 
+// ── A new scene's zones ──────────────────────────────────────────────────
+
+#[test]
+fn a_new_scene_covers_the_whole_rig_until_told_otherwise() {
+    let zones = SceneZones::starting_at(Some(THEATER));
+    assert!(!zones.some);
+    let sent = zones.request(&rig_marks()).expect("complete");
+    for body in [
+        serde_json::to_value(save_scene_request("Late", sent.clone())),
+        serde_json::to_value(blank_scene_request("Late", sent)),
+    ] {
+        assert_eq!(
+            body.expect("serializes"),
+            serde_json::json!({ "name": "Late" }),
+            "the whole rig names no zones"
+        );
+    }
+}
+
+#[test]
+fn the_checklist_starts_with_the_focused_zone_and_sends_the_ticked_ones() {
+    let mut zones = SceneZones::starting_at(Some(THEATER));
+    zones.some = true;
+    assert_eq!(
+        zones.request(&rig_marks()),
+        Ok(Some(vec![THEATER.to_owned()]))
+    );
+    zones.ticked.insert(DESK.to_owned());
+    let sent = zones.request(&rig_marks()).expect("complete");
+    assert_eq!(
+        serde_json::to_value(save_scene_request("Late", sent.clone())).expect("serializes"),
+        serde_json::json!({ "name": "Late", "zones": [DESK, THEATER] })
+    );
+    assert_eq!(
+        serde_json::to_value(blank_scene_request("Late", sent)).expect("serializes"),
+        serde_json::json!({ "name": "Late", "zones": [DESK, THEATER] })
+    );
+}
+
+#[test]
+fn an_empty_checklist_makes_no_scene() {
+    let mut zones = SceneZones::starting_at(None);
+    zones.some = true;
+    assert_eq!(zones.request(&rig_marks()), Err(NoZones));
+    // A tick on a zone that has since been deleted is no tick.
+    zones.ticked = ticks(&["aaaaaaaa-0000-4000-8000-00000000dead"]);
+    assert_eq!(zones.request(&rig_marks()), Err(NoZones));
+}
+
 // ── One zone ─────────────────────────────────────────────────────────────
 
 #[test]
@@ -390,5 +447,21 @@ fn a_rig_with_one_zone_sees_no_zone_furniture() {
             assert!(row.removable().is_empty());
         }
         assert_eq!(menu_items(&rows, &[]).len(), rows.len());
+    }
+}
+
+#[test]
+fn a_rig_with_one_zone_saves_whole_and_reads_no_zone() {
+    let one: Vec<ZoneMark> = rig_marks().into_iter().take(1).collect();
+    // The second zone can be deleted while the form is open.
+    let zones = SceneZones {
+        some: true,
+        ticked: ticks(&[DESK]),
+    };
+    assert_eq!(zones.request(&one), Ok(None));
+    for start in [NewSceneStart::Duplicate, NewSceneStart::Blank] {
+        let words = zones.describe(start, false);
+        assert!(!words.to_lowercase().contains("zone"), "{words}");
+        assert!(zones.describe(start, true).contains("zones"));
     }
 }

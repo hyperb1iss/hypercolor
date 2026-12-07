@@ -37,12 +37,12 @@ use crate::icons::*;
 use crate::toasts;
 use crate::zones::{ScenesContext, ZonesContext};
 use model::{
-    MenuItem, NewSceneStart, SceneAction, SceneRow, active_saved_scene_id, active_scene_label,
-    menu_items, scene_actions, scene_rows, take_off_ticks, trigger_locked,
+    MenuItem, NewSceneStart, SceneAction, SceneRow, SceneZones, ZoneMark, active_saved_scene_id,
+    active_scene_label, menu_items, scene_actions, scene_rows, take_off_ticks, trigger_locked,
 };
 use parts::{
     FORM_NOTE, FORM_TITLE, LockGlyph, MenuItemProps, QUIET_BUTTON, SUBMIT_BUTTON, TakeOffButton,
-    TakeOffForm, ThisZoneButton, ZoneDots,
+    TakeOffForm, ThisZoneButton, ZoneChecklist, ZoneDots,
 };
 
 const PANEL_WIDTH: f64 = 272.0;
@@ -118,6 +118,12 @@ pub fn ScenePicker() -> impl IntoView {
     let highlighted = RwSignal::new(None::<usize>);
     let draft = RwSignal::new(String::new());
     let new_start = RwSignal::new(NewSceneStart::default());
+    let new_some = RwSignal::new(false);
+    let new_ticked = RwSignal::new(BTreeSet::<String>::new());
+    let new_zones = Signal::derive(move || SceneZones {
+        some: new_some.get(),
+        ticked: new_ticked.get(),
+    });
     let take_off_zones = RwSignal::new(BTreeSet::<String>::new());
     let busy = RwSignal::new(false);
     let trigger_ref = NodeRef::<leptos::html::Button>::new();
@@ -129,6 +135,11 @@ pub fn ScenePicker() -> impl IntoView {
     let item_id = move |index: usize| format!("scene-picker-{picker_id}-item-{index}");
 
     let focused = Memo::new(move |_| zones_ctx.target_zone().map(|zone| zone.id));
+    let rig = Memo::new(move |_| {
+        zones_ctx
+            .led_zones
+            .with(|zones| zones.iter().map(ZoneMark::from).collect::<Vec<_>>())
+    });
     let rows = use_scene_rows(scenes_ctx, zones_ctx);
     let actions = Memo::new(move |_| {
         scenes_ctx
@@ -268,6 +279,9 @@ pub fn ScenePicker() -> impl IntoView {
         SceneAction::New => {
             draft.set(String::new());
             new_start.set(NewSceneStart::Duplicate);
+            let zones = SceneZones::starting_at(focused.get_untracked().as_deref());
+            new_some.set(zones.some);
+            new_ticked.set(zones.ticked);
             panel_view.set(PanelView::Create);
         }
         SceneAction::Rename => {
@@ -326,15 +340,20 @@ pub fn ScenePicker() -> impl IntoView {
         if name.is_empty() || busy.get_untracked() {
             return;
         }
+        let Ok(zones) =
+            rig.with_untracked(|rig| new_zones.with_untracked(|zones| zones.request(rig)))
+        else {
+            return;
+        };
         let start = new_start.get_untracked();
         busy.set(true);
         spawn_local(async move {
             let created = match start {
                 NewSceneStart::Duplicate => {
-                    api::snapshot_active_scene(&api::save_scene_request(&name, None)).await
+                    api::snapshot_active_scene(&api::save_scene_request(&name, zones)).await
                 }
                 NewSceneStart::Blank => {
-                    api::create_scene(&api::blank_scene_request(&name, None)).await
+                    api::create_scene(&api::blank_scene_request(&name, zones)).await
                 }
             };
             let summary = match created {
@@ -580,10 +599,19 @@ pub fn ScenePicker() -> impl IntoView {
                                         submit_label="Create scene"
                                         draft=draft
                                         busy=busy
+                                        incomplete=Signal::derive(move || {
+                                            rig.with(|rig| new_zones.with(|zones| zones.request(rig).is_err()))
+                                        })
                                         on_submit=Callback::new(move |()| commit_create())
                                         on_cancel=Callback::new(move |()| back_to_list())
                                     >
-                                        <StartChoice start=new_start />
+                                        <StartChoice
+                                            start=new_start
+                                            some=new_some
+                                            ticked=new_ticked
+                                            zones=new_zones
+                                            rig=rig
+                                        />
                                     </NameForm>
                                 }
                                     .into_any(),
@@ -852,6 +880,9 @@ fn NameForm(
     submit_label: &'static str,
     draft: RwSignal<String>,
     busy: RwSignal<bool>,
+    /// Whether the fields above the name still need a choice.
+    #[prop(optional, into)]
+    incomplete: Signal<bool>,
     on_submit: Callback<()>,
     on_cancel: Callback<()>,
     #[prop(optional)] children: Option<Children>,
@@ -867,14 +898,18 @@ fn NameForm(
 
     view! {
         <form
-            class="flex flex-col gap-2.5 p-3"
+            class="flex min-h-0 flex-col gap-2.5 p-3"
             on:submit=move |ev: leptos::ev::SubmitEvent| {
                 ev.prevent_default();
                 on_submit.run(());
             }
         >
             <div class=FORM_TITLE>{title}</div>
-            {children.map(|children| children())}
+            // The choices scroll on a short screen; the name and the
+            // buttons stay in view.
+            {children.map(|children| view! {
+                <div class="min-h-0 overflow-y-auto scrollbar-dropdown">{children()}</div>
+            })}
             <input
                 type="text"
                 node_ref=input_ref
@@ -901,7 +936,7 @@ fn NameForm(
                 <button
                     type="submit"
                     class=SUBMIT_BUTTON
-                    disabled=move || busy.get() || empty()
+                    disabled=move || busy.get() || empty() || incomplete.get()
                 >
                     {submit_label}
                 </button>
@@ -910,9 +945,18 @@ fn NameForm(
     }
 }
 
-/// The two starting points for a new scene.
+/// What a new scene starts from and, once there is a choice of zones,
+/// which it covers: the whole rig, or the ones ticked.
 #[component]
-fn StartChoice(start: RwSignal<NewSceneStart>) -> impl IntoView {
+fn StartChoice(
+    start: RwSignal<NewSceneStart>,
+    some: RwSignal<bool>,
+    ticked: RwSignal<BTreeSet<String>>,
+    /// `some` and `ticked` together.
+    zones: Signal<SceneZones>,
+    rig: Memo<Vec<ZoneMark>>,
+) -> impl IntoView {
+    let multi_zone = Memo::new(move |_| rig.with(|rig| rig.len() > 1));
     view! {
         <div class="flex flex-col gap-2">
             <div class=CHOICE_GROUP role="group" aria-label="Start from">
@@ -927,11 +971,25 @@ fn StartChoice(start: RwSignal<NewSceneStart>) -> impl IntoView {
                     on_choose=Callback::new(move |()| start.set(NewSceneStart::Blank))
                 />
             </div>
+            <Show when=move || multi_zone.get()>
+                <div class=CHOICE_GROUP role="group" aria-label="Zones in the scene">
+                    <ChoiceButton
+                        text="Whole rig"
+                        chosen=Signal::derive(move || !some.get())
+                        on_choose=Callback::new(move |()| some.set(false))
+                    />
+                    <ChoiceButton
+                        text="Some zones"
+                        chosen=some
+                        on_choose=Callback::new(move |()| some.set(true))
+                    />
+                </div>
+                <Show when=move || some.get()>
+                    <ZoneChecklist zones=rig ticked=ticked label="Zones in the scene" />
+                </Show>
+            </Show>
             <p class=FORM_NOTE>
-                {move || match start.get() {
-                    NewSceneStart::Duplicate => "Copies what is showing now.",
-                    NewSceneStart::Blank => "Starts with no effects.",
-                }}
+                {move || zones.with(|zones| zones.describe(start.get(), multi_zone.get()))}
             </p>
         </div>
     }
