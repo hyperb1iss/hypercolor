@@ -216,7 +216,7 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
         }
         PaletteEntry::Scene { id, active, .. } => {
             if !active {
-                scenes_ctx.activate.run(id.clone());
+                scenes_ctx.put_on(Some(id.clone()));
                 on_close.run(());
             }
         }
@@ -391,7 +391,7 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                                                             if active {
                                                                 return;
                                                             }
-                                                            scenes_ctx.activate.run(id.clone());
+                                                            scenes_ctx.put_on(Some(id.clone()));
                                                             on_close.run(());
                                                         }
                                                     >

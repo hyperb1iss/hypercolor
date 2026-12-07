@@ -348,10 +348,7 @@ pub fn ScenePicker() -> impl IntoView {
             close();
             return;
         }
-        match row.id {
-            Some(id) => scenes_ctx.activate.run(id),
-            None => scenes_ctx.return_to_default.run(()),
-        }
+        scenes_ctx.put_on(row.id);
     };
 
     let run_action = move |action: SceneAction| match action {
@@ -398,8 +395,12 @@ pub fn ScenePicker() -> impl IntoView {
         busy.set(true);
         spawn_local(async move {
             let created = match start {
-                NewSceneStart::Duplicate => api::snapshot_active_scene(&name).await,
-                NewSceneStart::Blank => api::create_scene(&name).await,
+                NewSceneStart::Duplicate => {
+                    api::snapshot_active_scene(&api::save_scene_request(&name, None)).await
+                }
+                NewSceneStart::Blank => {
+                    api::create_scene(&api::blank_scene_request(&name, None)).await
+                }
             };
             let summary = match created {
                 Ok(summary) => summary,
@@ -424,7 +425,7 @@ pub fn ScenePicker() -> impl IntoView {
             let _ = busy.try_set(false);
             toasts::toast_success("Scene created");
             let _ = panel_view.try_set(PanelView::List);
-            scenes_ctx.activate.run(summary.id);
+            scenes_ctx.put_on(Some(summary.id));
         });
     };
 

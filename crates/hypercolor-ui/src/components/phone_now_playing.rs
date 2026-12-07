@@ -467,10 +467,7 @@ fn SheetScenes() -> impl IntoView {
         if row.active || switching.get_untracked().is_some() {
             return;
         }
-        match row.id {
-            Some(id) => scenes_ctx.activate.run(id),
-            None => scenes_ctx.return_to_default.run(()),
-        }
+        scenes_ctx.put_on(row.id);
     };
     let on_keydown = move |ev: web_sys::KeyboardEvent| {
         let tokens: Vec<String> = rows.with_untracked(|rows| {

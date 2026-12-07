@@ -359,7 +359,7 @@ pub fn EffectsPage() -> impl IntoView {
             },
         ))
     });
-    // Deactivation reports itself as a switch to the empty scene id.
+    // Putting Default on reports itself as a switch of the empty scene id.
     let returning_to_default =
         Memo::new(move |_| scenes_ctx.switching.with(|id| id.as_deref() == Some("")));
 
@@ -732,7 +732,7 @@ pub fn EffectsPage() -> impl IntoView {
                         <button
                             class="shrink-0 rounded-lg border border-status-warning/28 px-3 py-1.5 text-[11px] font-medium text-status-warning/92 transition-all duration-200 hover:bg-status-warning/8 disabled:cursor-wait disabled:opacity-60"
                             disabled=move || returning_to_default.get()
-                            on:click=move |_| scenes_ctx.return_to_default.run(())
+                            on:click=move |_| scenes_ctx.put_on(None)
                         >
                             {move || if returning_to_default.get() {
                                 "Returning..."

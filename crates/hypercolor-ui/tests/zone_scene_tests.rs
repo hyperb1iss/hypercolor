@@ -4,8 +4,8 @@
 #[path = "support/rig.rs"]
 mod rig;
 
-use hypercolor_ui::api::SceneDocument;
 use hypercolor_ui::api::zones::PatchZoneRequest;
+use hypercolor_ui::api::{SceneDocument, SceneSwitch};
 use hypercolor_ui::pages::studio::history::{rename_is_noop, zone_patch_before};
 use hypercolor_ui::pages::studio::tab_model::{ReorderTarget, deletable, zone_move_index};
 use hypercolor_ui::zones::shown::{
@@ -90,6 +90,24 @@ fn the_warning_says_effects_and_presets_still_work() {
         format!("{}{}", theater.scene, theater.detail),
         "Movie Night is locked, so its layers and controls can't be changed. Picking an effect \
          or a preset still works, and takes the scene off Theater."
+    );
+}
+
+#[test]
+fn the_warnings_button_frees_one_zone_in_one_request() {
+    // Taking the scene off would show the one beneath, which may be locked
+    // too. Default never is.
+    let scene = movie_over_evening();
+    let notice = lock_notice(Some(&surface(&scene, THEATER)), true).expect("locked");
+    let (path, body) = SceneSwitch::PutOn {
+        scene: None,
+        zones: Some(vec![notice.zone_id]),
+    }
+    .request();
+    assert_eq!(path, "/api/v1/scenes/default/activate");
+    assert_eq!(
+        serde_json::to_value(body).expect("serializes"),
+        serde_json::json!({ "zones": [THEATER] })
     );
 }
 

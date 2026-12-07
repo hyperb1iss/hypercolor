@@ -12,6 +12,8 @@ pub mod brightness;
 pub mod shown;
 pub mod surface;
 
+use std::collections::HashSet;
+
 use hypercolor_types::scene::ZoneRole;
 use leptos::prelude::*;
 
@@ -268,16 +270,24 @@ pub struct ScenesContext {
     pub scenes: Memo<Vec<api::SceneSummary>>,
     /// The shared active scene — same memo as [`ZonesContext::active_scene`].
     pub active: Memo<Option<api::SceneDocument>>,
-    /// Scene id mid-activation. Switchers disable and spin on this row;
-    /// the displayed value flips only when the daemon confirms.
+    /// The scene being switched, as [`api::SceneSwitch::scene_token`] names
+    /// it. Switchers disable and spin on this row; the displayed value
+    /// flips only when the daemon confirms.
     pub switching: ReadSignal<Option<String>>,
     /// Refetch both the list and the active scene.
     pub refresh: Callback<()>,
-    /// Activate a saved scene by id. No optimistic flip: activation
-    /// rewrites zones wholesale and can fail validation daemon-side.
-    pub activate: Callback<String>,
-    /// Put the Default scene on, taking off every saved one.
-    pub return_to_default: Callback<()>,
+    /// Change which scenes are on. No optimistic flip: a switch can change
+    /// every zone and can fail validation daemon-side.
+    pub switch: Callback<api::SceneSwitch>,
+}
+
+impl ScenesContext {
+    /// Put a scene on in every zone it covers. `None` is Default, which
+    /// takes every saved scene off.
+    pub fn put_on(self, scene: Option<String>) {
+        self.switch
+            .run(api::SceneSwitch::PutOn { scene, zones: None });
+    }
 }
 
 /// The completed shared read, including requests whose document is unchanged.
@@ -404,35 +414,26 @@ pub fn provide_scene_contexts(
     });
 
     let (switching, set_switching) = signal(None::<String>);
-    let activate = Callback::new(move |scene_id: String| {
+    let switch = Callback::new(move |switch: api::SceneSwitch| {
         if switching.get_untracked().is_some() {
             return;
         }
-        set_switching.set(Some(scene_id.clone()));
+        set_switching.set(Some(switch.scene_token().to_owned()));
         leptos::task::spawn_local(async move {
-            match api::activate_scene(&scene_id).await {
-                Ok(()) => {
-                    active_read.refresh();
-                    scenes_resource.refetch();
-                }
-                Err(error) => toasts::toast_error(&format!("Couldn't switch scene: {error}")),
-            }
-            set_switching.set(None);
-        });
-    });
-    let return_to_default = Callback::new(move |()| {
-        if switching.get_untracked().is_some() {
-            return;
-        }
-        set_switching.set(Some(String::new()));
-        leptos::task::spawn_local(async move {
-            match api::return_to_default_scene().await {
+            match api::switch_scene(&switch).await {
                 Ok(()) => {
                     active_read.refresh();
                     scenes_resource.refetch();
                 }
                 Err(error) => {
-                    toasts::toast_error(&format!("Couldn't return to the default scene: {error}"));
+                    let failed = match &switch {
+                        api::SceneSwitch::PutOn { scene: Some(_), .. } => "Couldn't switch scene",
+                        api::SceneSwitch::PutOn { scene: None, .. } => {
+                            "Couldn't return to the default scene"
+                        }
+                        api::SceneSwitch::TakeOff { .. } => "Couldn't take the scene off",
+                    };
+                    toasts::toast_error(&format!("{failed}: {error}"));
                 }
             }
             set_switching.set(None);
@@ -473,6 +474,24 @@ pub fn provide_scene_contexts(
         current
     });
 
+    // A zone that joins or leaves the rig changes which zones the saved
+    // scenes cover, and no library event says so.
+    let zone_ids = Memo::new(move |_| {
+        zones.with(|zones| {
+            zones
+                .iter()
+                .map(|zone| zone.id.clone())
+                .collect::<HashSet<_>>()
+        })
+    });
+    Effect::new(move |previous: Option<HashSet<String>>| {
+        let current = zone_ids.get();
+        if previous.is_some_and(|previous| !previous.is_empty() && previous != current) {
+            scenes_resource.refetch();
+        }
+        current
+    });
+
     let zones_ctx = ZonesContext {
         active_scene,
         zones,
@@ -488,8 +507,7 @@ pub fn provide_scene_contexts(
         active: active_scene,
         switching,
         refresh: refresh_all,
-        activate,
-        return_to_default,
+        switch,
     };
     provide_context(zones_ctx);
     provide_context(scenes_ctx);
