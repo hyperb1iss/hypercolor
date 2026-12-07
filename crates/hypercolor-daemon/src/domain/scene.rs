@@ -2316,12 +2316,19 @@ impl SceneMutation {
         report
     }
 
-    /// The zone and output that place a screen in the active scene.
+    /// The zone and output that place a screen, when the scene that says
+    /// what the screen shows is also the one that zone shows.
+    ///
+    /// That scene keeps the screen's stack as layers of the zone. A scene
+    /// that speaks for a screen from outside the zone keeps it in a stored
+    /// display zone, and the zone's layers for it are another scene's.
     #[must_use]
     pub fn screen_placement(&self, device_id: DeviceId) -> Option<(ZoneId, String)> {
         let scene = self.candidate.active_scene()?;
-        screens::screen_placement(scene, self.candidate.screen_surfaces(), device_id)
-            .map(|(zone, output)| (zone.id, output.id.clone()))
+        let (zone, output) =
+            screens::screen_placement(scene, self.candidate.screen_surfaces(), device_id)?;
+        (self.candidate.zone_owner(zone.id) == self.candidate.screen_owner(device_id))
+            .then(|| (zone.id, output.id.clone()))
     }
 
     /// Make sure the scene stores a display zone for a screen no zone
