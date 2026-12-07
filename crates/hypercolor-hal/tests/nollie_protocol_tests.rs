@@ -1,10 +1,11 @@
 use std::time::Duration;
 
 use hypercolor_hal::drivers::nollie::{
-    CDC_SERIAL_REPORT_SIZE, GpuCableType, Nollie32Config, NollieModel, NollieProtocol,
-    ProtocolVersion, build_nollie_8_v2_protocol, build_nollie_32_protocol, build_prism_8_protocol,
+    CDC_SERIAL_REPORT_SIZE, GEN1_HID_REPORT_SIZE, GpuCableType, Nollie32Config, NollieModel,
+    NollieProtocol, ProtocolVersion, build_nollie_8_v2_protocol, build_nollie_32_protocol,
+    build_prism_8_protocol,
 };
-use hypercolor_hal::protocol::{Protocol, ProtocolCommand};
+use hypercolor_hal::protocol::{FrameBatch, Protocol, ProtocolCommand};
 use hypercolor_types::device::DeviceTopologyHint;
 
 fn command_data_ptrs(commands: &[ProtocolCommand]) -> Vec<*const u8> {
@@ -386,35 +387,152 @@ fn nollie32_strimer_config_adds_matrix_zones_and_mos_byte() {
 fn nollie8_steady_state_skips_unchanged_black_packets_and_clears_on_blackout() {
     let protocol = build_nollie_8_v2_protocol();
     let mut colors = vec![[0_u8, 0_u8, 0_u8]; 1_008];
-    // Light only the first LED of channels 1..4 (each fits in packet 0 of its channel)
+    // Light only the first LED of channels 1..4 (each fits in packet 0 of its channel).
     for ch in 0..4 {
         colors[ch * 126] = [10, 20, 30];
     }
 
+    let mut commands = Vec::new();
     // First frame emits all 48 data packets + 1 commit to clear any prior controller state.
-    let first_frame = protocol.encode_frame(&colors);
-    assert_eq!(first_frame.len(), 49);
+    let FrameBatch::Write {
+        completion: Some(tok1),
+        ..
+    } = protocol.encode_frame_into(&colors, &mut commands)
+    else {
+        panic!("expected Write batch with completion token");
+    };
+    assert_eq!(commands.len(), 49);
+    assert!(
+        commands
+            .iter()
+            .all(|c| c.data.len() == GEN1_HID_REPORT_SIZE)
+    );
+    protocol.frame_write_finished(tok1, true);
 
     // Steady-state frame emits only the 4 active packets (ids 0, 6, 12, 18) + 1 commit.
-    let steady = protocol.encode_frame(&colors);
-    assert_eq!(steady.len(), 5);
+    let FrameBatch::Write {
+        completion: Some(tok2),
+        ..
+    } = protocol.encode_frame_into(&colors, &mut commands)
+    else {
+        panic!("expected Write batch with completion token");
+    };
+    assert_eq!(commands.len(), 5);
+    assert!(
+        commands
+            .iter()
+            .all(|c| c.data.len() == GEN1_HID_REPORT_SIZE)
+    );
     assert_eq!(
-        steady.iter().map(|c| c.data[1]).collect::<Vec<_>>(),
+        commands.iter().map(|c| c.data[1]).collect::<Vec<_>>(),
         vec![0, 6, 12, 18, 0xFF]
     );
+    protocol.frame_write_finished(tok2, true);
 
     // Turning channel 4 off emits packet 18 one final time as all-zero, then skips it.
     colors[3 * 126] = [0, 0, 0];
-    let turning_off = protocol.encode_frame(&colors);
+    let FrameBatch::Write {
+        completion: Some(tok3),
+        ..
+    } = protocol.encode_frame_into(&colors, &mut commands)
+    else {
+        panic!("expected Write batch with completion token");
+    };
+    assert_eq!(commands.len(), 5);
+    assert!(
+        commands
+            .iter()
+            .all(|c| c.data.len() == GEN1_HID_REPORT_SIZE)
+    );
     assert_eq!(
-        turning_off.iter().map(|c| c.data[1]).collect::<Vec<_>>(),
+        commands.iter().map(|c| c.data[1]).collect::<Vec<_>>(),
         vec![0, 6, 12, 18, 0xFF]
     );
-    assert!(turning_off[3].data[2..].iter().all(|&b| b == 0));
+    assert_eq!(commands[3].data[0], 0x00);
+    assert_eq!(commands[3].data[1], 18);
+    assert!(commands[3].data[2..].iter().all(|&b| b == 0));
+    protocol.frame_write_finished(tok3, true);
 
-    let after_off = protocol.encode_frame(&colors);
+    let FrameBatch::Write {
+        completion: Some(tok4),
+        ..
+    } = protocol.encode_frame_into(&colors, &mut commands)
+    else {
+        panic!("expected Write batch with completion token");
+    };
+    assert_eq!(commands.len(), 4);
+    assert!(
+        commands
+            .iter()
+            .all(|c| c.data.len() == GEN1_HID_REPORT_SIZE)
+    );
     assert_eq!(
-        after_off.iter().map(|c| c.data[1]).collect::<Vec<_>>(),
+        commands.iter().map(|c| c.data[1]).collect::<Vec<_>>(),
         vec![0, 6, 12, 0xFF]
     );
+    protocol.frame_write_finished(tok4, true);
+}
+
+#[test]
+fn nollie8_failed_write_invalidates_gen1_packet_cache() {
+    let protocol = build_nollie_8_v2_protocol();
+    let mut colors = vec![[0_u8, 0_u8, 0_u8]; 1_008];
+    colors[0] = [100, 40, 20];
+
+    let mut commands = Vec::new();
+    let FrameBatch::Write {
+        completion: Some(tok1),
+        ..
+    } = protocol.encode_frame_into(&colors, &mut commands)
+    else {
+        panic!("expected Write batch with completion token");
+    };
+    assert_eq!(commands.len(), 49);
+    protocol.frame_write_finished(tok1, true);
+
+    // Attempt to turn channel 1 off, but simulate a transient USB write failure.
+    colors[0] = [0, 0, 0];
+    let FrameBatch::Write {
+        completion: Some(tok2),
+        ..
+    } = protocol.encode_frame_into(&colors, &mut commands)
+    else {
+        panic!("expected Write batch with completion token");
+    };
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[0].data.len(), GEN1_HID_REPORT_SIZE);
+    assert_eq!(commands[0].data[1], 0);
+    assert!(commands[0].data[2..].iter().all(|&b| b == 0));
+    protocol.frame_write_finished(tok2, false);
+
+    // Because the write failed, the cache must be invalidated so the next black frame
+    // re-emits all clearing packets instead of leaving LEDs stuck lit.
+    let FrameBatch::Write {
+        completion: Some(tok3),
+        ..
+    } = protocol.encode_frame_into(&colors, &mut commands)
+    else {
+        panic!("expected Write batch with completion token");
+    };
+    assert_eq!(commands.len(), 49);
+    assert!(
+        commands
+            .iter()
+            .all(|c| c.data.len() == GEN1_HID_REPORT_SIZE)
+    );
+    assert_eq!(commands[0].data[1], 0);
+    assert!(commands[0].data[2..].iter().all(|&b| b == 0));
+    protocol.frame_write_finished(tok3, true);
+
+    // After the retry succeeds, steady-state black emits only the commit packet.
+    let FrameBatch::Write {
+        completion: Some(_),
+        ..
+    } = protocol.encode_frame_into(&colors, &mut commands)
+    else {
+        panic!("expected Write batch with completion token");
+    };
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].data.len(), GEN1_HID_REPORT_SIZE);
+    assert_eq!(commands[0].data[1], 0xFF);
 }

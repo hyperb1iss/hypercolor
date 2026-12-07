@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use zerocopy::{FromZeros, Immutable, IntoBytes, KnownLayout};
 
-use crate::protocol::{CommandBuffer, ProtocolCommand, TransferType};
+use crate::protocol::{CommandBuffer, FrameBatch, ProtocolCommand, TransferType};
 
 use super::protocol::{
     CHANNELS_NOLLIE_1, CHANNELS_NOLLIE_8, CHANNELS_NOLLIE_28_12, GEN1_HID_REPORT_SIZE,
@@ -78,7 +78,7 @@ pub(super) fn encode_frame_into(
     protocol: &NollieProtocol,
     colors: &[[u8; 3]],
     commands: &mut Vec<ProtocolCommand>,
-) {
+) -> FrameBatch {
     let normalized = protocol.normalize_colors(colors);
     let normalized = normalized.as_ref();
     let model = protocol.model();
@@ -86,6 +86,8 @@ pub(super) fn encode_frame_into(
     let leds_per_channel = leds_per_channel(model);
     let packet_interval = packet_interval(model);
 
+    let known_nonzero = protocol.begin_gen1_frame();
+    let mut next_nonzero = [false; 64];
     let mut command_buffer = CommandBuffer::new(commands);
 
     for channel in 0..channel_count {
@@ -98,7 +100,14 @@ pub(super) fn encode_frame_into(
             let packet_id =
                 u8::try_from(packet_index + channel * packet_interval).unwrap_or(u8::MAX);
             let is_nonzero = chunk.iter().any(|c| *c != [0, 0, 0]);
-            if !protocol.should_emit_gen1_packet(packet_id, is_nonzero) {
+            let idx = usize::from(packet_id);
+            let should_emit = if idx < next_nonzero.len() {
+                next_nonzero[idx] = is_nonzero;
+                is_nonzero || known_nonzero[idx]
+            } else {
+                true
+            };
+            if !should_emit {
                 continue;
             }
             let mut packet = Gen1DataPacket::new_zeroed();
@@ -133,6 +142,14 @@ pub(super) fn encode_frame_into(
     }
 
     command_buffer.finish();
+    if commands.is_empty() {
+        FrameBatch::Unchanged
+    } else {
+        FrameBatch::Write {
+            pixel_bytes: None,
+            completion: Some(protocol.stage_gen1_frame(next_nonzero)),
+        }
+    }
 }
 
 fn hardware_effect_packet() -> Vec<u8> {

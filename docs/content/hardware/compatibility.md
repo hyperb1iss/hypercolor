@@ -211,7 +211,7 @@ If you run an unverified device and it works, [open an issue](https://github.com
 | Nollie | Nollie 32 | 0x4714 | ARGB controller | `nollie` | Hardware | USB HID | — | VID 0x3061 grouped Gen-2 HID; VID 0x16D5 NOS2 HID; supports ATX/GPU Strimer rows |
 | Nollie | Nollie 32 NOS2 | 0x2A32 | ARGB controller | `nollie` | Unverified | USB HID | — | VID 0x16D5 alternate PID, NOS2 single-channel 1024-byte HID |
 | Nollie | Nollie 4 | 0x4711 | ARGB controller | `nollie` | Unverified | USB HID | — | VID 0x3061, interface 3, 4 channels x 636 LEDs |
-| Nollie | Nollie 8 CDC | 0x2A08 | ARGB controller | `nollie` | Unverified | USB serial | — | VID 0x16D5, 115200 8N1 CDC transport |
+| Nollie | Nollie 8 | 0x2A08 | ARGB controller | `nollie` | Unverified | USB HID | — | VID 0x16D5 OS2_1 composite device, interface 2 HID, 8 channels x 126 LEDs, GRB byte order |
 | Nollie | Nollie 8 legacy / Nollie 8 v1.2 | 0x1612 | ARGB controller | `nollie` | Unverified | USB HID | — | VID 0x16D1 legacy 8x100 and VID 0x16D2 v1.2 8x525 are both supported |
 | Nollie | Nollie 8 v2 / PrismRGB Prism 8 | 0x1F01 | ARGB controller | `nollie` | Unverified | USB HID | — | VID 0x16D2 as Nollie 8 v2; VID 0x16D5 is also used by PrismRGB Prism 8 |
 | Nollie | Nollie 8 Youth | 0x4712 | ARGB controller | `nollie` | Unverified | USB HID | — | VID 0x3061, interface 3, 8 channels x 300 LEDs |
@@ -1230,7 +1230,7 @@ _Source: [`data/drivers/vendors/nanoleaf.toml`](https://github.com/hyperb1iss/hy
 | Nollie 32 | 0x4714 | ARGB controller | `nollie` | Hardware | USB HID | VID 0x3061 grouped Gen-2 HID; VID 0x16D5 NOS2 HID; supports ATX/GPU Strimer rows |
 | Nollie 32 NOS2 | 0x2A32 | ARGB controller | `nollie` | Unverified | USB HID | VID 0x16D5 alternate PID, NOS2 single-channel 1024-byte HID |
 | Nollie 4 | 0x4711 | ARGB controller | `nollie` | Unverified | USB HID | VID 0x3061, interface 3, 4 channels x 636 LEDs |
-| Nollie 8 CDC | 0x2A08 | ARGB controller | `nollie` | Unverified | USB serial | VID 0x16D5, 115200 8N1 CDC transport |
+| Nollie 8 | 0x2A08 | ARGB controller | `nollie` | Unverified | USB HID | VID 0x16D5 OS2_1 composite device, interface 2 HID, 8 channels x 126 LEDs, GRB byte order |
 | Nollie 8 legacy / Nollie 8 v1.2 | 0x1612 | ARGB controller | `nollie` | Unverified | USB HID | VID 0x16D1 legacy 8x100 and VID 0x16D2 v1.2 8x525 are both supported |
 | Nollie 8 v2 / PrismRGB Prism 8 | 0x1F01 | ARGB controller | `nollie` | Unverified | USB HID | VID 0x16D2 as Nollie 8 v2; VID 0x16D5 is also used by PrismRGB Prism 8 |
 | Nollie 8 Youth | 0x4712 | ARGB controller | `nollie` | Unverified | USB HID | VID 0x3061, interface 3, 8 channels x 300 LEDs |
