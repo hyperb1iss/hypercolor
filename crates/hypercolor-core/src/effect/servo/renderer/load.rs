@@ -225,7 +225,7 @@ impl ServoRenderer {
                 self.load_task = None;
                 let message = error.to_string();
                 if self.load_failed.as_deref() != Some(message.as_str()) {
-                    warn!(%error, "ServoRenderer load failed; rendering placeholder frames");
+                    warn!(%error, "ServoRenderer load failed; its layer draws nothing");
                 }
                 self.load_failed = Some(message);
             }
@@ -239,7 +239,7 @@ impl ServoRenderer {
                 if self.load_failed.as_deref() != Some(message.as_str()) {
                     warn!(
                         message,
-                        "ServoRenderer load failed; rendering placeholder frames"
+                        "ServoRenderer load failed; its layer draws nothing"
                     );
                 }
                 self.load_failed = Some(message);

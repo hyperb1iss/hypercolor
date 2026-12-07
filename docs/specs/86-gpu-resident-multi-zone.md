@@ -213,7 +213,12 @@ A zone can reach a frame with nothing to compose, and the two causes differ:
   generation, so its LEDs hold their last colors. A zone with no initialized
   snapshot (a cold start) contributes no `Gpu` source that frame: its LEDs
   hold their last published colors when the published frame carries them
-  with a matching shape, and are black otherwise, the same rule §6 uses.
+  with a matching shape, and are black otherwise, the same rule §6 uses. A
+  scene composed on the CPU holds its LEDs the same way. An effect applied to
+  a settled scene therefore leaves the lights as they are until its page
+  draws. The scene canvas shows black for such a zone, never the picture of
+  the effect before, so no preview or captured cover shows one effect as
+  another.
   Spec 85's hold-then-swap governs what a loading layer shows once it does
   produce frames.
 
@@ -343,12 +348,14 @@ for nothing.
 A scene has colors once no layer that draws in it is still loading and the LED
 sample of that content has landed, so a scene fades in whole instead of zone by
 zone or layer by layer. Whether a layer is loading is decided where it renders
-and reported as its `LayerHealth` (`render_zones/layer_rendering.rs`). What it
-draws meanwhile, a page's placeholder or nothing, is a stand-in, not content:
+and reported as its `LayerHealth` (`render_zones/layer_rendering.rs`). An HTML
+effect has nothing to draw until its page's first frame: its renderer returns
+`Pending` and there is no placeholder. What another layer draws meanwhile, such
+as the page a web viewport showed before, is a stand-in, not content:
 
 | Layer | Loading while | Not waited for when |
 | --- | --- | --- |
-| Effect, web viewport | its renderer is warming (`EffectRenderer::is_warming`) or returns `Pending` | it is not installed, or its page failed |
+| Effect, web viewport | its renderer is warming (`EffectRenderer::is_warming`) or returns `Pending` | it is not installed, or its page failed or has an address it refuses |
 | Screen region, screen-reactive effect | capture is starting | capture is off, not allowed, or failed |
 | Media | it is not loaded, or a live stream has no frame | it is missing or failed |
 | Color fill | never | |
@@ -361,7 +368,9 @@ While the fade waits, and while a live edit loads a layer again partway
 through, the LEDs of a zone with a loading layer hold the zone's last own
 colors instead of sampling its stand-in. The wait is at most two seconds. Past
 it the fade runs toward what the scene shows without the late layer, black
-where that is nothing, so a page that never loads cannot freeze the lights.
+where that is nothing, so a page that never loads cannot freeze the lights. A
+page that draws after that shows from its first frame, at the point the fade
+has reached.
 
 **The target.** LEDs sample the incoming scene's own frames and never the
 composed crossfade, whose base is a picture with overlap baked in. A zone set

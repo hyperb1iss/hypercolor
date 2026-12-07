@@ -420,7 +420,7 @@ impl EffectPool {
     }
 
     /// Whether one layer's renderer is still warming up, so what it last
-    /// drew is a placeholder. See [`EffectRenderer::is_warming`].
+    /// drew is not its content. See [`EffectRenderer::is_warming`].
     #[must_use]
     pub fn layer_warming(&self, zone_id: ZoneId, layer_id: SceneLayerId) -> bool {
         self.slots
@@ -590,20 +590,15 @@ impl EffectPool {
                 layer.id
             )
         })?;
-        if self.cpu_frames_only {
-            let mut canvas = Canvas::try_new(slot.canvas_width, slot.canvas_height)?;
-            slot.render_into(
-                delta_secs,
-                audio,
-                interaction,
-                screen,
-                sensors,
-                sources,
-                &mut canvas,
-            )?;
-            return Ok(EffectRenderOutput::Cpu(canvas));
-        }
-        slot.render_output(delta_secs, audio, interaction, screen, sensors, sources)
+        slot.render_output(
+            self.cpu_frames_only,
+            delta_secs,
+            audio,
+            interaction,
+            screen,
+            sensors,
+            sources,
+        )
     }
 
     #[expect(
@@ -913,8 +908,13 @@ impl EffectSlot {
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "rendering needs the full frame input plus where the frame may live"
+    )]
     fn render_output(
         &mut self,
+        cpu_frames_only: bool,
         delta_secs: f32,
         audio: &AudioData,
         interaction: &InteractionData,
@@ -945,7 +945,11 @@ impl EffectSlot {
             canvas_width: self.canvas_width,
             canvas_height: self.canvas_height,
         };
-        let output = self.renderer.render_output(&input)?;
+        let output = if cpu_frames_only {
+            self.renderer.render_cpu_output(&input)?
+        } else {
+            self.renderer.render_output(&input)?
+        };
         self.frame_number = self.frame_number.wrapping_add(1);
         Ok(output)
     }

@@ -18,7 +18,7 @@ use hypercolor_types::config::RenderAccelerationMode;
 use hypercolor_types::device::DeviceId;
 use hypercolor_types::event::{FrameData, SceneChangeReason};
 use hypercolor_types::layer::LayerScope;
-use hypercolor_types::scene::{Scene, UnassignedBehavior};
+use hypercolor_types::scene::{Scene, TransitionSpec, UnassignedBehavior};
 use tokio::sync::{Mutex, watch};
 
 use super::*;
@@ -848,13 +848,13 @@ async fn an_interrupting_fade_never_heads_for_the_scene_it_interrupted() {
 /// Why the first frames of a fade have no colors of the incoming scene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Unsampled {
-    /// Every page is still loading, as an HTML effect's is on the first
-    /// frames of a scene switch, and draws its renderer's placeholder.
-    Placeholder,
-    /// Every page is loading, and every other frame skips its scene pass.
-    PlaceholderWithSkippedPasses,
-    /// Every layer reports `Pending` and draws nothing.
-    Pending,
+    /// Every page is still loading and has nothing to draw, as an HTML
+    /// effect's is on the first frames of a scene switch.
+    Loading,
+    /// The same, and every other frame skips its scene pass.
+    LoadingWithSkippedPasses,
+    /// Every layer draws something else while it loads.
+    StandIn,
     /// The layers rendered, and the GPU has not finished their samples.
     InFlight,
 }
@@ -863,22 +863,43 @@ enum Unsampled {
 /// the time a fade waits for them.
 const UNSAMPLED_FRAMES: usize = 3;
 
-/// Keep every layer of `zones` on its page's placeholder, or let it render.
+/// Keep every layer of `zones` without a frame, or let it render.
 fn set_loading(pipeline: &mut SteppedPipeline, zones: &[Zone], loading: bool) {
     for layer in zones.iter().flat_map(|zone| &zone.layers) {
         pipeline
             .zone_runtime()
-            .show_placeholder_for_test(layer.id, loading);
+            .pend_effect_layer_renders_for_test(layer.id, if loading { u32::MAX } else { 0 });
     }
 }
 
-/// Keep every layer of `zones` without a frame, or let it render.
-fn set_pending(pipeline: &mut SteppedPipeline, zones: &[Zone], pending: bool) {
+/// Keep every layer of `zones` on a picture that is not its content, or let
+/// it render.
+fn set_standing_in(pipeline: &mut SteppedPipeline, zones: &[Zone], standing_in: bool) {
     for layer in zones.iter().flat_map(|zone| &zone.layers) {
         pipeline
             .zone_runtime()
-            .pend_effect_layer_renders_for_test(layer.id, if pending { u32::MAX } else { 0 });
+            .show_stand_in_for_test(layer.id, standing_in);
     }
+}
+
+/// The green of a fade from blue that has run since `since`. A fade's
+/// progress is summed from its frames, so it never passes this, however a
+/// runner paces them.
+fn furthest_green(transition: &TransitionSpec, since: Instant) -> u8 {
+    let elapsed = since.elapsed().as_secs_f32() * 1000.0
+        / f32::from(u16::try_from(transition.duration_ms).expect("a short fade"));
+    let scene = hypercolor_types::scene::SceneId::new();
+    hypercolor_core::device::SceneFade {
+        transition: hypercolor_core::scene::TransitionIdentity {
+            epoch: 0,
+            from_scene: scene,
+            to_scene: scene,
+        },
+        progress: transition.easing.apply(elapsed.min(1.0)),
+        color_interpolation: transition.color_interpolation.clone(),
+    }
+    .blend(BLUE, GREEN)[1]
+        .saturating_add(2)
 }
 
 /// Two scenes on four one-LED devices. The outgoing one is blue on
@@ -1069,17 +1090,17 @@ impl FadeRig {
 async fn a_fade_holds_until_the_incoming_scene_has_colors() {
     use RenderAccelerationMode::{Cpu, Gpu};
     for (mode, zones, unsampled) in [
-        (Gpu, (3, 3), Unsampled::Placeholder),
-        (Gpu, (3, 3), Unsampled::PlaceholderWithSkippedPasses),
-        (Gpu, (3, 3), Unsampled::Pending),
+        (Gpu, (3, 3), Unsampled::Loading),
+        (Gpu, (3, 3), Unsampled::LoadingWithSkippedPasses),
+        (Gpu, (3, 3), Unsampled::StandIn),
         (Gpu, (3, 3), Unsampled::InFlight),
-        (Gpu, (3, 1), Unsampled::Placeholder),
-        (Gpu, (1, 1), Unsampled::Placeholder),
-        (Gpu, (1, 1), Unsampled::Pending),
-        (Cpu, (3, 3), Unsampled::Placeholder),
-        (Cpu, (3, 3), Unsampled::PlaceholderWithSkippedPasses),
-        (Cpu, (3, 3), Unsampled::Pending),
-        (Cpu, (1, 1), Unsampled::Placeholder),
+        (Gpu, (3, 1), Unsampled::Loading),
+        (Gpu, (1, 1), Unsampled::Loading),
+        (Gpu, (1, 1), Unsampled::StandIn),
+        (Cpu, (3, 3), Unsampled::Loading),
+        (Cpu, (3, 3), Unsampled::LoadingWithSkippedPasses),
+        (Cpu, (3, 3), Unsampled::StandIn),
+        (Cpu, (1, 1), Unsampled::Loading),
     ] {
         let case = format!("{mode:?}, {zones:?} zones, {unsampled:?}");
         let Some(mut rig) = FadeRig::start(mode, zones, |_| {}).await else {
@@ -1092,15 +1113,15 @@ async fn a_fade_holds_until_the_incoming_scene_has_colors() {
             rig.activate(&[]).await;
             rig.pipeline.frame().await;
         } else {
-            if unsampled == Unsampled::Pending {
-                set_pending(&mut rig.pipeline, &incoming.zones, true);
+            if unsampled == Unsampled::StandIn {
+                set_standing_in(&mut rig.pipeline, &incoming.zones, true);
                 rig.activate(&[]).await;
             } else {
                 rig.activate(&incoming.zones).await;
             }
             for index in 0..UNSAMPLED_FRAMES {
                 waited_since = Instant::now();
-                let skips = unsampled == Unsampled::PlaceholderWithSkippedPasses && index % 2 == 1;
+                let skips = unsampled == Unsampled::LoadingWithSkippedPasses && index % 2 == 1;
                 let frame = if skips {
                     rig.pipeline.frame_with(SkipDecision::ReuseCanvas).await
                 } else {
@@ -1125,35 +1146,23 @@ async fn a_fade_holds_until_the_incoming_scene_has_colors() {
                 );
             }
             set_loading(&mut rig.pipeline, &incoming.zones, false);
-            set_pending(&mut rig.pipeline, &incoming.zones, false);
+            set_standing_in(&mut rig.pipeline, &incoming.zones, false);
         }
 
-        let transition = &incoming.transition;
-        loop {
+        let mut green = 0;
+        for _ in 0..600 {
             let frame = rig.pipeline.frame().await;
-            let green = zone_led(&frame, "shared").map_or(0, |led| led[1]);
-            // Progress is summed from the frames since the wait, so it never
-            // passes the time since, however the runner paces them.
-            let elapsed = waited_since.elapsed().as_secs_f32() * 1000.0
-                / f32::from(u16::try_from(transition.duration_ms).expect("a short fade"));
-            let furthest = hypercolor_core::device::SceneFade {
-                transition: hypercolor_core::scene::TransitionIdentity {
-                    epoch: 0,
-                    from_scene: incoming.id,
-                    to_scene: incoming.id,
-                },
-                progress: transition.easing.apply(elapsed.min(1.0)),
-                color_interpolation: transition.color_interpolation.clone(),
-            }
-            .blend(BLUE, GREEN)[1];
+            green = zone_led(&frame, "shared").map_or(0, |led| led[1]);
+            let furthest = furthest_green(&incoming.transition, waited_since);
             assert!(
-                green <= furthest.saturating_add(2),
+                green <= furthest,
                 "{case}: shared jumped to {green} where the fade is at most at {furthest}"
             );
             if green == 255 {
                 break;
             }
         }
+        assert_eq!(green, 255, "{case}: shared never finished its fade");
         rig.settle().await;
         rig.assert_faded(&case);
     }
@@ -1193,8 +1202,7 @@ async fn a_scene_that_never_loads_fades_to_black() {
         };
         let incoming = rig.incoming.clone();
         let activated = Instant::now();
-        set_pending(&mut rig.pipeline, &incoming.zones, true);
-        rig.activate(&[]).await;
+        rig.activate(&incoming.zones).await;
         rig.step_until("the fade moving", |rig| rig.shows("shared") != BLUE)
             .await;
         assert!(
@@ -1215,7 +1223,7 @@ async fn a_scene_that_never_loads_fades_to_black() {
                 "{mode:?}: {device} should fade out: {sent:?}"
             );
         }
-        set_pending(&mut rig.pipeline, &incoming.zones, false);
+        set_loading(&mut rig.pipeline, &incoming.zones, false);
         rig.settle().await;
     }
 }
@@ -1259,19 +1267,19 @@ impl LateLayer {
 #[tokio::test]
 async fn a_fade_waits_for_every_layer_that_draws() {
     for mode in [RenderAccelerationMode::Gpu, RenderAccelerationMode::Cpu] {
-        for (late, pending) in [
+        for (late, draws) in [
             (LateLayer::Overlay, false),
             (LateLayer::Overlay, true),
             (LateLayer::Scoped, false),
             (LateLayer::Scoped, true),
         ] {
-            let case = format!("{mode:?}, {late:?}, pending: {pending}");
+            let case = format!("{mode:?}, {late:?}, draws while it loads: {draws}");
             let Some(mut rig) =
                 FadeRig::start(mode, (3, 1), |incoming| late.add_to(incoming)).await
             else {
                 return;
             };
-            let set = if pending { set_pending } else { set_loading };
+            let set = if draws { set_standing_in } else { set_loading };
             let incoming = rig.incoming.clone();
             set(&mut rig.pipeline, &incoming.zones, true);
             rig.activate(&[]).await;
@@ -1309,9 +1317,8 @@ async fn a_fade_that_waited_for_nothing_shows_what_there_is() {
             return;
         };
         let incoming = rig.incoming.clone();
-        set_pending(&mut rig.pipeline, &incoming.zones, true);
         let activated = Instant::now();
-        rig.activate(&[]).await;
+        rig.activate(&incoming.zones).await;
         rig.step_until("the fade moving", |rig| rig.shows("shared") != BLUE)
             .await;
         assert!(
@@ -1330,43 +1337,58 @@ async fn a_fade_that_waited_for_nothing_shows_what_there_is() {
     }
 }
 
-/// The same wait against a real page: an HTML effect whose script blocks for
-/// 500 ms before it draws. Three of them load one after another, still within
-/// the time a fade waits. Ignored because it hosts Servo in the test
-/// process, which can crash as the process exits after the test has passed.
+/// The same against real pages, whose scripts block before they draw. Three
+/// of the quick ones load one after another, still within the time a fade
+/// waits. A slow one takes longer, and the LEDs fade toward black until it
+/// draws. A cut to a page holds the lights until it draws. Ignored because it hosts Servo in the test process, which can crash
+/// as the process exits after the test has passed.
 #[cfg(feature = "servo")]
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "hosts a real Servo page; run it on its own"]
 async fn a_fade_waits_for_a_real_page_to_load() {
     let pages = tempfile::tempdir().expect("page directory should be created");
-    let page = pages.path().join("slow-green.html");
-    std::fs::write(
-        &page,
-        r#"<!doctype html><html><head><title>Slow Green</title>
+    let [quick, slow] = [500, 2800].map(|blocks_ms| {
+        let page = pages.path().join(format!("green-after-{blocks_ms}.html"));
+        std::fs::write(
+            &page,
+            format!(
+                r#"<!doctype html><html><head><title>Green After {blocks_ms}</title>
 <meta description="Draws green after a slow start"/><meta publisher="test"/></head>
 <body style="margin:0"><canvas id="exCanvas" width="320" height="200"></canvas><script>
 const started = Date.now();
-while (Date.now() - started < 500) {}
+while (Date.now() - started < {blocks_ms}) {{}}
 const context = document.getElementById("exCanvas").getContext("2d");
-function draw() {
+function draw() {{
   context.fillStyle = "rgb(0,255,0)";
   context.fillRect(0, 0, 320, 200);
   requestAnimationFrame(draw);
-}
+}}
 draw();
-</script></body></html>"#,
-    )
-    .expect("the page should be written");
-    let entry = hypercolor_core::effect::load_html_effect_file(&page)
-        .expect("the page should be read")
-        .expect("the page should be an effect");
-    let effect_id = entry.metadata.id;
+</script></body></html>"#
+            ),
+        )
+        .expect("the page should be written");
+        hypercolor_core::effect::load_html_effect_file(&page)
+            .expect("the page should be read")
+            .expect("the page should be an effect")
+    });
     for mode in [RenderAccelerationMode::Gpu, RenderAccelerationMode::Cpu] {
-        for zones in [(3, 3), (1, 1)] {
-            let case = format!("{mode:?}, {zones:?} zones");
+        for (zones, entry, duration_ms) in [
+            ((3, 3), &quick, 1600),
+            ((1, 1), &quick, 1600),
+            ((3, 3), &slow, 1600),
+            ((1, 1), &slow, 1600),
+            ((1, 1), &slow, 0),
+        ] {
+            let case = format!(
+                "{mode:?}, {zones:?} zones, {}, over {duration_ms} ms",
+                entry.metadata.name
+            );
+            let in_time = entry.metadata.id == quick.metadata.id;
             let Some(mut rig) = FadeRig::start(mode, zones, |incoming| {
+                incoming.transition.duration_ms = duration_ms;
                 for zone in &mut incoming.zones {
-                    set_effect_zone(zone, effect_id, HashMap::new());
+                    set_effect_zone(zone, entry.metadata.id, HashMap::new());
                 }
             })
             .await
@@ -1381,21 +1403,59 @@ draw();
                 .register(entry.clone());
             let activated = Instant::now();
             rig.activate(&[]).await;
-            rig.step_until("the fade moving", |rig| rig.shows("shared") != BLUE)
-                .await;
-            let waited = activated.elapsed();
+            let mut shown = vec![(0, rig.shows("shared"))];
+            let mut waited = None;
+            while rig.shows("shared") != GREEN && activated.elapsed() < Duration::from_secs(20) {
+                rig.pipeline.frame().await;
+                let led = rig.shows("shared");
+                if led != BLUE {
+                    waited.get_or_insert_with(|| activated.elapsed());
+                }
+                shown.push((activated.elapsed().as_millis(), led));
+            }
             rig.settle().await;
-            eprintln!("{case}: waited {waited:?}, shared {:?}", rig.sent("shared"));
+            let every_200_ms = shown
+                .iter()
+                .enumerate()
+                .filter(|(index, (at, _))| *index == 0 || at / 200 != shown[index - 1].0 / 200)
+                .map(|(_, shown)| shown)
+                .collect::<Vec<_>>();
+            let largest_step = shown
+                .windows(2)
+                .map(|pair| (pair[0].1[1].abs_diff(pair[1].1[1]), pair[1].0))
+                .max();
+            eprintln!(
+                "{case}: waited {waited:?}, largest green step {largest_step:?}, \
+                 shared {every_200_ms:?}"
+            );
+            let waited = waited.expect("the fade should move");
             assert!(
-                waited >= Duration::from_millis(450),
+                waited >= Duration::from_millis(if in_time { 450 } else { 1900 }),
                 "{case}: the fade moved {waited:?} after activation, before the page drew"
             );
-            rig.assert_faded(&case);
-            let shared = rig.sent("shared");
-            assert!(
-                shared.iter().all(|led| led[0] <= 4),
-                "{case}: shared should never show the page's placeholder: {shared:?}"
-            );
+            if duration_ms == 0 {
+                let sent = rig.sent("shared");
+                assert!(
+                    sent.iter().all(|led| [BLUE, GREEN].contains(led)),
+                    "{case}: shared should go from blue straight to green: {sent:?}"
+                );
+            } else if in_time {
+                rig.assert_faded(&case);
+            }
+            // Blue, black, and green are all there is to see. A page that
+            // draws late shows at the point its fade has reached, so the blue
+            // it fades from comes back with it.
+            for device in ["shared", "renamed", "joining"] {
+                let sent = rig.sent(device);
+                assert!(
+                    sent.iter().all(|led| led[0] <= 4)
+                        && sent.windows(2).all(|pair| {
+                            let drew = pair[0][1] == 0 && pair[1][1] > 0;
+                            pair[1][1] >= pair[0][1] && (drew || pair[1][2] <= pair[0][2])
+                        }),
+                    "{case}: {device} should show the scenes' own colors alone: {sent:?}"
+                );
+            }
         }
     }
 }
@@ -1406,8 +1466,8 @@ draw();
 #[tokio::test]
 async fn a_cut_out_of_a_fade_never_shows_the_abandoned_scene() {
     for mode in [RenderAccelerationMode::Gpu, RenderAccelerationMode::Cpu] {
-        for pending in [false, true] {
-            let case = format!("{mode:?}, pending: {pending}");
+        for loading in [false, true] {
+            let case = format!("{mode:?}, loading: {loading}");
             let Some(mut rig) = FadeRig::start(mode, (3, 3), |_| {}).await else {
                 return;
             };
@@ -1415,14 +1475,14 @@ async fn a_cut_out_of_a_fade_never_shows_the_abandoned_scene() {
             rig.activate(&[]).await;
             rig.step_until("the fade under way", |rig| rig.shows("joining")[1] > 0)
                 .await;
-            set_pending(&mut rig.pipeline, &cut.zones, pending);
+            set_loading(&mut rig.pipeline, &cut.zones, loading);
             rig.writes_before = rig.backend.write_count();
             rig.pipeline.activate(cut.id).await;
             let mut published = Vec::new();
             for _ in 0..UNSAMPLED_FRAMES {
                 published.push(zone_led(&rig.pipeline.frame().await, "shared"));
             }
-            set_pending(&mut rig.pipeline, &cut.zones, false);
+            set_loading(&mut rig.pipeline, &cut.zones, false);
             rig.step_until("the cut scene", |rig| rig.shows("shared") == RED)
                 .await;
             let sent = rig.sent("shared");
@@ -1487,6 +1547,67 @@ async fn an_interrupting_fade_holds_what_the_leds_show() {
     }
 }
 
+/// New layers in a settled scene, as applying an effect makes them, draw
+/// nothing until their pages do. Every LED holds its color until then, on
+/// both backends, in a scene of one zone or several, and where the layer is
+/// scoped to its outputs. The scene canvas goes black instead: a preview or a
+/// captured cover would show the effect before as the one applied.
+#[tokio::test]
+async fn applying_an_effect_holds_the_lights_until_it_draws() {
+    for mode in [RenderAccelerationMode::Gpu, RenderAccelerationMode::Cpu] {
+        for (zones, scoped) in [(1, false), (3, false), (1, true)] {
+            let case = format!("{mode:?}, {zones} zones, scoped: {scoped}");
+            let Some(mut rig) = FadeRig::start(mode, (3, zones), |incoming| {
+                incoming.transition.duration_ms = 0;
+            })
+            .await
+            else {
+                return;
+            };
+            rig.activate(&[]).await;
+            rig.settle().await;
+            let _watched = rig.pipeline.state.preview_runtime.scene_canvas_receiver();
+
+            let solid_id = builtin_effect_id(&builtin_registry(), "solid_color");
+            let mut applied = rig.incoming.clone();
+            for zone in &mut applied.zones {
+                zone.layers = solid_zone("Applied", solid_id, RED, Vec::new()).layers;
+            }
+            if scoped {
+                LateLayer::Scoped.add_to(&mut applied);
+            }
+            set_loading(&mut rig.pipeline, &applied.zones, true);
+            rig.writes_before = rig.backend.write_count();
+            rig.pipeline.update_scene(applied.clone()).await;
+            let mut published = Vec::new();
+            for _ in 0..UNSAMPLED_FRAMES {
+                published.push(zone_led(&rig.pipeline.frame().await, "shared"));
+            }
+            assert_eq!(
+                published,
+                [Some(GREEN); UNSAMPLED_FRAMES],
+                "{case}: the published frame should hold"
+            );
+            if mode == RenderAccelerationMode::Gpu {
+                assert_eq!(rig.pipeline.scene_output_center(), BLACK, "{case}");
+            }
+            set_loading(&mut rig.pipeline, &applied.zones, false);
+            let lit = ["shared", "renamed", "joining"];
+            rig.step_until("the applied effect", |rig| {
+                lit.map(|device| rig.shows(device)) == [RED; 3]
+            })
+            .await;
+            for device in lit {
+                let sent = rig.sent(device);
+                assert!(
+                    sent.iter().all(|led| [GREEN, RED].contains(led)),
+                    "{case}: {device} should go from green straight to red: {sent:?}"
+                );
+            }
+        }
+    }
+}
+
 /// A live edit of the incoming scene mid-fade, of one zone or every zone and
 /// with an output added, leaves its edited layers loading. The fade keeps
 /// going toward the colors each output last sampled, so none turns back.
@@ -1494,8 +1615,7 @@ async fn an_interrupting_fade_holds_what_the_leds_show() {
 async fn an_edit_of_the_incoming_scene_never_turns_its_fade_back() {
     for edited_zones in [1, 3] {
         let Some(mut rig) = FadeRig::start(RenderAccelerationMode::Gpu, (3, 3), |incoming| {
-            // Long enough that the edit loads inside it on a slow runner: a
-            // settled scene shows a loading page's placeholder.
+            // Long enough that the edit loads inside it on a slow runner.
             incoming.transition.duration_ms = 4000;
         })
         .await

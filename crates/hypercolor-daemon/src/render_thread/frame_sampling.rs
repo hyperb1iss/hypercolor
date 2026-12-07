@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -128,11 +127,9 @@ impl ZoneSamplingSet {
                 }
                 ZoneSampleSource::Cpu(colors) => zones.extend(colors.iter().cloned()),
                 ZoneSampleSource::Held => {
-                    zones.extend(
-                        zone.prepared_zones
-                            .iter()
-                            .map(|plan| held_or_black(plan, published)),
-                    );
+                    zones.extend(zone.prepared_zones.iter().map(|plan| {
+                        held_or_black(&plan.zone_id, plan.sample_positions.len(), published)
+                    }));
                 }
             }
         }
@@ -155,17 +152,14 @@ impl ZoneSamplingSet {
 /// published frame carries for it when they have the same shape, and black
 /// otherwise. An output the published frame never held, or held at another
 /// LED count, has no colors of its own to keep.
-fn held_or_black(plan: &PreparedZonePlan, published: &[ZoneColors]) -> ZoneColors {
+fn held_or_black(output_id: &str, led_count: usize, published: &[ZoneColors]) -> ZoneColors {
     published
         .iter()
-        .find(|published| {
-            published.zone_id == plan.zone_id
-                && published.colors.len() == plan.sample_positions.len()
-        })
+        .find(|published| published.zone_id == output_id && published.colors.len() == led_count)
         .cloned()
         .unwrap_or_else(|| ZoneColors {
-            zone_id: plan.zone_id.clone(),
-            colors: vec![[0, 0, 0]; plan.sample_positions.len()],
+            zone_id: output_id.into(),
+            colors: vec![[0, 0, 0]; led_count],
         })
 }
 
@@ -179,7 +173,11 @@ fn hold_published_outputs<'a>(
     zones: &mut Vec<ZoneColors>,
 ) {
     zones.clear();
-    zones.extend(plans.into_iter().map(|plan| held_or_black(plan, published)));
+    zones.extend(
+        plans
+            .into_iter()
+            .map(|plan| held_or_black(&plan.zone_id, plan.sample_positions.len(), published)),
+    );
 }
 
 /// Unassigned outputs sampled from the fallback zone's texture in the same
@@ -1149,17 +1147,22 @@ pub(crate) fn resolve_led_sampling(
         && !holds
         && zone_sources.held == 0
         && (gpu_zone_sampling || zone_set_resolved_on_cpu || !samples_zone_set);
-    let held_outputs = zones
-        .iter()
-        .filter(|zone| sampling.render_zone_runtime.holds_zone(zone.id))
-        .flat_map(|zone| zone.layout.zones.iter().map(|output| output.id.as_str()))
-        .collect::<HashSet<_>>();
-    if sampling.led_transition.publish(
-        fade.as_ref(),
-        holds,
-        &held_outputs,
-        sampling.output_artifacts.zones_mut(),
-    ) {
+    let held_outputs = sampling.render_zone_runtime.held_outputs(zones);
+    if !holds && !held_outputs.is_empty() {
+        let last = sampling.led_transition.held(&state.event_bus);
+        for zone in sampling
+            .output_artifacts
+            .zones_mut()
+            .iter_mut()
+            .filter(|zone| held_outputs.contains(zone.zone_id.as_str()))
+        {
+            *zone = held_or_black(&zone.zone_id, zone.colors.len(), &last);
+        }
+    }
+    if sampling
+        .led_transition
+        .publish(fade.as_ref(), holds, sampling.output_artifacts.zones_mut())
+    {
         render_stage.led_sampling_strategy = LedSamplingStrategy::PreSampled(Arc::clone(&layout));
     }
 

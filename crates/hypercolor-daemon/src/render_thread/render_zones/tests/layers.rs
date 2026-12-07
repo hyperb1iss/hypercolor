@@ -714,7 +714,7 @@ fn a_zone_loads_until_every_layer_that_draws_has_its_content() {
         layer.id = hypercolor_types::layer::SceneLayerId::new();
         layer.source = source;
         layer.opacity = opacity;
-        runtime.show_placeholder_for_test(layer.id, starting == Page);
+        runtime.show_stand_in_for_test(layer.id, starting == Page);
         zone.layers.push(layer);
         let busy = (starting == Library)
             .then(|| library.try_write().expect("nothing else holds the library"));

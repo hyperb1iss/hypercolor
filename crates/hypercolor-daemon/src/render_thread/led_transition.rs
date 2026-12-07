@@ -6,7 +6,7 @@
 //! scene's own colors are kept here instead: the router is sent them, and a
 //! frame with nothing fresh to sample holds them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Deref;
 
 use hypercolor_core::bus::HypercolorBus;
@@ -79,13 +79,11 @@ impl LedTransition {
 
     /// Blend the scene's colors in `zones` for publication, or the held ones
     /// when this frame has none of its own, and say whether a transition did.
-    /// `held_outputs` hold by themselves: their zone is still loading. The
-    /// first frame after a transition publishes the scene's own colors.
+    /// The first frame after a transition publishes the scene's own colors.
     pub(super) fn publish(
         &mut self,
         fade: Option<&SceneFade>,
         holds: bool,
-        held_outputs: &HashSet<&str>,
         zones: &mut Vec<ZoneColors>,
     ) -> bool {
         if self.running.is_none() {
@@ -99,17 +97,6 @@ impl LedTransition {
                 &self.incoming
             });
         } else {
-            for zone in zones
-                .iter_mut()
-                .filter(|zone| held_outputs.contains(zone.zone_id.as_str()))
-            {
-                match self.incoming.iter().find(|last| {
-                    last.zone_id == zone.zone_id && last.colors.len() == zone.colors.len()
-                }) {
-                    Some(last) => zone.colors.clone_from(&last.colors),
-                    None => zone.colors.fill([0, 0, 0]),
-                }
-            }
             self.incoming.clone_from(zones);
         }
         let Some(fade) = fade else {

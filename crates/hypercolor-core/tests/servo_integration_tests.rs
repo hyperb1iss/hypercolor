@@ -12,7 +12,7 @@
 //! runner, that covers its load, retries, and pixel checks.
 //!
 //! Only frames the worker presented count. A renderer that loses its
-//! session or fails its load stops warming and returns placeholders, so
+//! session or fails its load stops warming and draws nothing, so
 //! every check reads [`ServoRenderer::presented_frames`] instead of trusting
 //! the canvas, and a poisoned runtime fails the case and the run.
 //!
@@ -565,7 +565,7 @@ impl ServoRun {
             self.tick();
             // A render only succeeds without a stall, so a renderer that
             // stopped warming here failed its load or lost its session and
-            // is drawing placeholders.
+            // draws nothing.
             assert!(
                 self.renderer.presented_frames() > 0 || self.renderer.is_warming(),
                 "{}: Servo stopped warming without presenting a frame{}",
@@ -919,9 +919,8 @@ fn rejects_a_page_that_never_draws() -> Outcome {
     Outcome::Passed
 }
 
-/// A page whose load fails stops warming and renders placeholders, which
-/// change every frame and clear the lit threshold. Readiness must fail on
-/// the missing presentation instead of waiting for the deadline.
+/// A page whose load fails stops warming and draws nothing. Readiness must
+/// fail on the missing presentation instead of waiting for the deadline.
 fn rejects_a_page_that_never_presents() -> Outcome {
     let dir = tempdir().expect("tempdir should create");
     let metadata = page_metadata(dir.path().join("missing-page.html"));

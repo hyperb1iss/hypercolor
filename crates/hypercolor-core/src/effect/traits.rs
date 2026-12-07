@@ -221,13 +221,19 @@ pub trait EffectRenderer: Send {
     /// timeout, etc.). The engine may retry or transition to an error state.
     fn render_into(&mut self, input: &FrameInput<'_>, target: &mut Canvas) -> anyhow::Result<()>;
 
+    /// Produce a frame in CPU memory, for a consumer that can use no other.
+    /// A renderer that can have none yet overrides this to say so.
+    fn render_cpu_output(&mut self, input: &FrameInput<'_>) -> anyhow::Result<EffectRenderOutput> {
+        let mut canvas = Canvas::try_new(input.canvas_width, input.canvas_height)?;
+        self.render_into(input, &mut canvas)?;
+        Ok(EffectRenderOutput::Cpu(canvas))
+    }
+
     /// Produce a frame that may stay GPU-resident when the renderer supports it.
     ///
     /// The default keeps existing renderers on the CPU canvas contract.
     fn render_output(&mut self, input: &FrameInput<'_>) -> anyhow::Result<EffectRenderOutput> {
-        let mut canvas = Canvas::new(input.canvas_width, input.canvas_height);
-        self.render_into(input, &mut canvas)?;
-        Ok(EffectRenderOutput::Cpu(canvas))
+        self.render_cpu_output(input)
     }
 
     /// Advance an output-capable renderer without requiring the caller to
