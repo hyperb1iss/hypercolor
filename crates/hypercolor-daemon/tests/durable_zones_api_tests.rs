@@ -1240,6 +1240,35 @@ async fn an_id_means_the_same_zone_in_a_path_and_in_a_body() {
     assert_eq!(scene["covers"], json!([theater]));
 }
 
+/// Putting a saved scene on again takes it back to what was saved, and
+/// whoever dimmed or darkened a zone by hand hears about it.
+#[tokio::test]
+async fn putting_a_scene_on_again_announces_the_dials_it_resets() {
+    let (home, theater) = Home::with_theater().await;
+    let primary = home.primary().await;
+    home.post("/api/v1/scenes/snapshot", json!({ "name": "Saved" }))
+        .await;
+    home.post("/api/v1/scenes/Saved/activate", json!({})).await;
+    for (zone, patch) in [
+        (&theater, json!({ "enabled": false })),
+        (&primary, json!({ "brightness": 0.25 })),
+    ] {
+        home.ok(Method::PATCH, &format!("/api/v1/scene/zones/{zone}"), patch)
+            .await;
+        let mut events = home.state.event_bus.subscribe_all();
+        home.post("/api/v1/scenes/Saved/activate", json!({})).await;
+        let now = home.zone(zone).await;
+        assert_eq!(
+            (&now["enabled"], &now["brightness"]),
+            (&json!(true), &json!(1.0))
+        );
+        assert_eq!(
+            seen(&mut events),
+            [Seen::Zone(zone.clone(), ZoneChangeKind::Updated)]
+        );
+    }
+}
+
 /// The effect a takeover replaced is the one that was showing, which was the
 /// locked scene's and not the one beneath it.
 #[tokio::test]

@@ -772,7 +772,7 @@ impl SceneService {
                 })
                 .await;
             announce_display_zones(listed_display_zones(&manager), &candidate, &mut events);
-            announce_owner_changes(&manager, &candidate, &mut events);
+            announce_live_changes(&manager, &candidate, &mut events);
             *manager = candidate;
             if let Some(layout) = layout_at_commit {
                 layout.spatial.replace(layout.engine);
@@ -3867,10 +3867,12 @@ fn announce_display_zones(
     }
 }
 
-/// Announce each zone whose owner a commit changes, when nothing else in
-/// the commit is already said about it. The zone is the same zone under
-/// another scene, so to a client of the live scene it was updated.
-fn announce_owner_changes(
+/// Announce each lighting zone whose owner, power, or brightness a commit
+/// changes, when nothing else in the commit is already said about it. The
+/// zone is the same zone under another scene, or under the same one put on
+/// again without the dials it was given, so to a client of the live scene it
+/// was updated.
+fn announce_live_changes(
     before: &SceneManager,
     after: &SceneManager,
     events: &mut Vec<HypercolorEvent>,
@@ -3878,13 +3880,21 @@ fn announce_owner_changes(
     let Some(live) = after.active_scene() else {
         return;
     };
+    let shown = |manager: &SceneManager, zone_id: ZoneId| {
+        let zone = manager
+            .active_scene()?
+            .zones
+            .iter()
+            .find(|zone| zone.id == zone_id)?;
+        Some((manager.zone_owner(zone_id), zone.enabled, zone.brightness))
+    };
     for zone in live.zones.iter().filter(|zone| zone.is_led_zone()) {
         let announced = || {
             events.iter().any(|event| {
                 matches!(event, HypercolorEvent::ZoneChanged { zone_id, .. } if *zone_id == zone.id)
             })
         };
-        if before.zone_owner(zone.id) != after.zone_owner(zone.id) && !announced() {
+        if shown(before, zone.id) != shown(after, zone.id) && !announced() {
             events.push(zone_changed_event(live.id, zone, ZoneChangeKind::Updated));
         }
     }
