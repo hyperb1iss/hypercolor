@@ -631,3 +631,44 @@ async fn the_preview_fades_only_where_the_transition_does() {
         assert_eq!(rig.preview()[0], GREEN, "{mode:?}: the theater's part");
     }
 }
+
+/// An effect that starts with a switch starts at its beginning, however many
+/// passes were skipped before it. The desk goes on through the switch, and its
+/// effect is still owed the time of those passes.
+#[tokio::test]
+async fn an_effect_that_starts_with_a_switch_is_owed_no_time() {
+    let mut runs = Vec::new();
+    for skipped in [0, 3] {
+        let step = Duration::from_millis(40);
+        let mut rig = SplitRig::start(RenderAccelerationMode::Cpu, step, "rainbow", |incoming| {
+            incoming.transition.duration_ms = 0;
+            let rainbow_id = builtin_effect_id(&builtin_registry(), "rainbow");
+            set_effect_zone(&mut incoming.zones[0], rainbow_id, HashMap::new());
+        })
+        .await
+        .expect("a CPU pipeline should start");
+        // Both runs switch at the same time.
+        for _ in skipped..6 {
+            rig.frame().await;
+        }
+        for _ in 0..skipped {
+            rig.frame_with(SkipDecision::ReuseCanvas).await;
+        }
+        rig.switch().await;
+        let mut frames = Vec::new();
+        for _ in 0..4 {
+            frames.push(rig.frame().await);
+        }
+        runs.push(frames);
+    }
+    for (index, (plain, skipped)) in runs[0].iter().zip(&runs[1]).enumerate() {
+        assert_eq!(
+            plain.theater, skipped.theater,
+            "frame {index}: the effect that starts"
+        );
+        assert_eq!(
+            plain.desk, skipped.desk,
+            "frame {index}: the effect that goes on"
+        );
+    }
+}

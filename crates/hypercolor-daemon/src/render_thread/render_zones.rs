@@ -93,6 +93,7 @@ const PREVIEW_SCENE_SURFACE_POOL_MAX_SLOTS: usize = 16;
 pub(crate) struct ZoneRuntime {
     asset_library: Option<Arc<RwLock<AssetLibrary>>>,
     effect_pool: EffectPool,
+    effect_starts: effect_starts::EffectStarts,
     media_producers: HashMap<AssetId, CachedMediaProducer>,
     /// The CPU canvas each scope class of a scene zone composes into.
     target_canvases: HashMap<ZoneClassKey, Canvas>,
@@ -267,6 +268,7 @@ impl ZoneRuntime {
         Ok(Self {
             asset_library: None,
             effect_pool: EffectPool::new(),
+            effect_starts: effect_starts::EffectStarts::default(),
             media_producers: HashMap::new(),
             target_canvases: HashMap::new(),
             scene_projection_cache: HashMap::new(),
@@ -550,6 +552,7 @@ impl ZoneRuntime {
 mod device_surfaces;
 mod display_retention;
 mod effect_errors;
+mod effect_starts;
 mod frame_helpers;
 mod layer_rendering;
 mod model;

@@ -30,6 +30,22 @@ use super::zone_state::{
 };
 
 impl ZoneRuntime {
+    /// Render a scene whose `context` covers the passes skipped before it as
+    /// well as this frame's `frame_secs`. An effect that starts here has only
+    /// this frame to render.
+    pub(crate) fn render_scene_after_skips(
+        &mut self,
+        frame_secs: f32,
+        context: RenderSceneContext<'_>,
+        sparkleflinger: &mut SparkleFlinger,
+        zones: &mut Vec<ZoneColors>,
+    ) -> Result<ZoneResult> {
+        self.effect_starts.begin_pass(frame_secs);
+        let result = self.render_scene(context, sparkleflinger, zones);
+        self.effect_starts.end_pass();
+        result
+    }
+
     pub(crate) fn render_scene(
         &mut self,
         context: RenderSceneContext<'_>,
