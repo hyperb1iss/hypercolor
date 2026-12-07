@@ -343,7 +343,9 @@ color to fade from, so the first scene a daemon shows is there at once.
 **The clock.** A transition holds at progress 0, where every LED, screen, and
 preview shows the outgoing scene exactly, until the incoming scene has colors,
 and then runs its full duration (`render_thread/scene_state.rs`). A cut waits
-for nothing.
+for nothing. Samples still in flight when a transition starts are dropped: the
+two scenes can share a sampling plan, and a late readback of the outgoing one
+would pass for the incoming scene's colors.
 
 A scene has colors once no layer that draws in it is still loading and the LED
 sample of that content has landed, so a scene fades in whole instead of zone by

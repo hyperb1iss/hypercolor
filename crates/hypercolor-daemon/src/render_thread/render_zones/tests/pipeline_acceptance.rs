@@ -1149,10 +1149,10 @@ async fn a_fade_holds_until_the_incoming_scene_has_colors() {
             set_standing_in(&mut rig.pipeline, &incoming.zones, false);
         }
 
-        let mut green = 0;
+        let mut shown = BLACK;
         for _ in 0..600 {
-            let frame = rig.pipeline.frame().await;
-            green = zone_led(&frame, "shared").map_or(0, |led| led[1]);
+            shown = zone_led(&rig.pipeline.frame().await, "shared").unwrap_or_default();
+            let green = shown[1];
             let furthest = furthest_green(&incoming.transition, waited_since);
             assert!(
                 green <= furthest,
@@ -1162,7 +1162,10 @@ async fn a_fade_holds_until_the_incoming_scene_has_colors() {
                 break;
             }
         }
-        assert_eq!(green, 255, "{case}: shared never finished its fade");
+        assert_eq!(
+            shown[1], 255,
+            "{case}: shared never finished its fade, last at {shown:?}"
+        );
         rig.settle().await;
         rig.assert_faded(&case);
     }
@@ -1544,6 +1547,96 @@ async fn an_interrupting_fade_holds_what_the_leds_show() {
             devices.map(|device| rig.shows(device)) == [BLACK, RED, BLACK, BLACK]
         })
         .await;
+    }
+}
+
+/// Colors sampled before a switch are the outgoing scene's, even when both
+/// scenes have the same zones and so the same sampling plans. A readback of
+/// them that lands after the switch does not start the fade: its first step
+/// is one frame long, however late the incoming scene's own readback is.
+#[tokio::test]
+async fn a_late_readback_of_the_outgoing_scene_does_not_start_the_fade() {
+    let solid_id = builtin_effect_id(&builtin_registry(), "solid_color");
+    let outputs = || ["shared", "beside"].map(|id| led_output(id, 1));
+    for zone_count in [2, 1] {
+        let mut outgoing = make_scene("Outgoing");
+        outgoing.unassigned_behavior = UnassignedBehavior::Off;
+        outgoing.transition.duration_ms = 0;
+        outgoing.zones = if zone_count == 1 {
+            vec![solid_zone("Both", solid_id, BLUE, outputs().to_vec())]
+        } else {
+            outputs()
+                .map(|output| solid_zone(&output.id.clone(), solid_id, BLUE, vec![output]))
+                .to_vec()
+        };
+        for zone in &mut outgoing.zones {
+            // A stored layout has its LED positions, so a zone keeps its
+            // sampling plan from one scene to the next.
+            let engine = SpatialEngine::try_new(zone.layout.clone()).expect("a valid layout");
+            zone.layout = engine.layout().as_ref().clone();
+        }
+        // Two layers to a zone, so one zone composes on the GPU as well.
+        LateLayer::Overlay.add_to(&mut outgoing);
+        let mut incoming = outgoing.clone();
+        incoming.id = hypercolor_types::scene::SceneId::new();
+        incoming.name = "Incoming".into();
+        incoming.transition.duration_ms = 600;
+        for zone in &mut incoming.zones {
+            zone.layers[1] = solid_zone("Green", solid_id, GREEN, Vec::new()).layers[0].clone();
+        }
+        let Some(mut pipeline) = SteppedPipeline::start(
+            RenderAccelerationMode::Gpu,
+            vec![outgoing.clone(), incoming.clone()],
+            outgoing.id,
+            BackendManager::new(),
+        )
+        .await
+        else {
+            return;
+        };
+        pipeline
+            .frame_where("the outgoing scene lit", |frame| {
+                zone_led(frame, "shared") == Some(BLUE)
+            })
+            .await;
+
+        // The outgoing scene's last readback, of a shade not sampled before,
+        // lands a few frames late, and the incoming scene's own a few frames
+        // after it.
+        let late = WithheldReadbackPolls::hold(1);
+        for zone in &outgoing.zones {
+            pipeline.zone_runtime().inject_effect_layer_frame_for_test(
+                zone.layers[1].id,
+                ProducerFrame::Canvas(filled_canvas([0, 0, 240])),
+            );
+        }
+        pipeline.frame().await;
+        drop(late);
+        pipeline.activate(incoming.id).await;
+        let later = WithheldReadbackPolls::hold(24);
+        let mut started = Instant::now();
+        let mut shown = Vec::new();
+        for _ in 0..600 {
+            let frame_before = std::mem::replace(&mut started, Instant::now());
+            let led = zone_led(&pipeline.frame().await, "shared").unwrap_or_default();
+            shown.push(led);
+            if led[1] > 0 {
+                let furthest = furthest_green(&incoming.transition, frame_before);
+                assert!(
+                    led[1] <= furthest,
+                    "{zone_count} zones: the fade began at {} where one frame takes it to at \
+                     most {furthest}: {shown:?}",
+                    led[1]
+                );
+                break;
+            }
+        }
+        drop(later);
+        pipeline
+            .frame_where("the incoming scene lit", |frame| {
+                zone_led(frame, "shared") == Some(GREEN)
+            })
+            .await;
     }
 }
 

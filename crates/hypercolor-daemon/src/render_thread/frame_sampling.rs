@@ -653,7 +653,7 @@ pub(crate) fn resolve_led_sampling(
     sampling: &mut SamplingRuntime<'_>,
     scene_snapshot: &FrameSceneSnapshot,
     render_stage: &mut RenderStageStats,
-    completed_deferred_sampling: Option<PendingZoneSampling>,
+    mut completed_deferred_sampling: Option<PendingZoneSampling>,
     mut stale_deferred_sampling: Option<PendingZoneSampling>,
 ) -> LedSamplingOutcome {
     let fade = scene_snapshot
@@ -661,11 +661,20 @@ pub(crate) fn resolve_led_sampling(
         .active_transition
         .as_ref()
         .and_then(SceneTransitionSnapshot::led_fade);
-    sampling.led_transition.observe(
+    let transition_started = sampling.led_transition.observe(
         fade.as_ref(),
         scene_snapshot.scene_runtime.active_scene_id,
         &state.event_bus,
     );
+    if transition_started {
+        // Two scenes can share a sampling plan, so a readback of the outgoing
+        // one that lands late would pass for the incoming scene's colors.
+        completed_deferred_sampling = None;
+        if let Some(stale) = stale_deferred_sampling.take() {
+            sampling.sparkleflinger.discard_pending_zone_sampling(stale);
+        }
+        discard_zone_sampling_backlog(sampling);
+    }
     if fade.is_some() {
         sample_cpu_transition_source(render_stage, sampling.output_artifacts.zones_mut());
     }

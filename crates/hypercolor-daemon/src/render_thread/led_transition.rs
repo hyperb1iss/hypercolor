@@ -49,24 +49,29 @@ impl LedTransition {
     /// blend of one it interrupts included. Drop one that was cut short, by
     /// another scene or before it moved: the incoming colors kept here are not
     /// what the scene that is live now shows.
+    ///
+    /// Returns whether a transition started: colors sampled before it are the
+    /// outgoing scene's.
     pub(super) fn observe(
         &mut self,
         fade: Option<&SceneFade>,
         active_scene: Option<SceneId>,
         bus: &HypercolorBus,
-    ) {
+    ) -> bool {
         let Some(fade) = fade else {
             self.running = self
                 .running
                 .filter(|running| self.moved && active_scene == Some(running.to_scene));
-            return;
+            return false;
         };
-        if self.running != Some(fade.transition) {
+        let started = self.running != Some(fade.transition);
+        if started {
             self.running = Some(fade.transition);
             self.base.clone_from(&bus.frame_lane().borrow().zones);
             self.incoming.clear();
         }
         self.moved = fade.progress > 0.0;
+        started
     }
 
     pub(super) fn held<'a>(&'a self, bus: &'a HypercolorBus) -> HeldColors<'a> {
