@@ -252,10 +252,11 @@ impl SceneManager {
 
     /// Register a new scene. Returns an error if a scene with the same
     /// ID already exists.
-    pub fn create(&mut self, scene: Scene) -> Result<()> {
+    pub fn create(&mut self, mut scene: Scene) -> Result<()> {
         if self.scenes.contains_key(&scene.id) {
             bail!("scene already exists: {}", scene.id);
         }
+        screens::adopt_screen_zone_ids(&mut scene);
         if let Err(errors) = scene.validate() {
             bail!("scene '{}' is invalid: {}", scene.name, errors.join("; "));
         }
@@ -277,7 +278,7 @@ impl SceneManager {
 
     /// Update an existing scene in-place. Returns an error if the scene
     /// does not exist.
-    pub fn update(&mut self, scene: Scene) -> Result<()> {
+    pub fn update(&mut self, mut scene: Scene) -> Result<()> {
         let Some(existing) = self.scenes.get(&scene.id) else {
             bail!("scene not found: {}", scene.id);
         };
@@ -287,6 +288,7 @@ impl SceneManager {
         if scene.id.is_default() && scene.name != existing.name {
             bail!("default scene cannot be renamed");
         }
+        screens::adopt_screen_zone_ids(&mut scene);
         if let Err(errors) = scene.validate() {
             bail!("scene '{}' is invalid: {}", scene.name, errors.join("; "));
         }
@@ -497,6 +499,7 @@ impl SceneManager {
                 .sum::<usize>();
             scene_migrated +=
                 display_collisions::collapse_retargeted_display_zones(scene, &retargeted);
+            screens::adopt_screen_zone_ids(scene);
             if scene_migrated > 0 {
                 bump_zones_revision(scene);
                 migrated += scene_migrated;
@@ -698,11 +701,10 @@ impl SceneManager {
         // The zone's lighting goes with it. Its screens are unplaced, and
         // an unplaced screen keeps its stack in a stored display zone.
         let removed = scene.zones.remove(index);
-        let faces =
-            screens::stored_faces_of(*scene_id, &removed, &self.screen_surfaces, |device_id| {
-                scene.display_zone_for(device_id).is_some()
-                    || screens::screen_placement(scene, &self.screen_surfaces, device_id).is_some()
-            });
+        let faces = screens::stored_faces_of(&removed, &self.screen_surfaces, |device_id| {
+            scene.display_zone_for(device_id).is_some()
+                || screens::screen_placement(scene, &self.screen_surfaces, device_id).is_some()
+        });
         scene.zones.extend(faces);
         bump_zones_revision(scene);
         if active_scene_id == Some(*scene_id) {
@@ -1670,7 +1672,7 @@ impl SceneManager {
             .into_iter()
             .map(|surface| surface.device_id)
             .filter(|device_id| scene.display_zone_for(*device_id).is_none())
-            .find(|device_id| screens::screen_zone_id(*scene_id, *device_id) == zone_id)
+            .find(|device_id| screens::screen_zone_id(*device_id) == zone_id)
     }
 
     /// Rewrite a scene's stored display zones into screen layers where the
@@ -1831,7 +1833,7 @@ impl SceneManager {
         if let Some(zone) = scene.display_zone_for(device_id) {
             return Ok(zone.id);
         }
-        let zone = screens::stored_display_zone(*scene_id, &surface);
+        let zone = screens::stored_display_zone(&surface);
         let zone_id = zone.id;
         scene.zones.push(zone);
         bump_zones_revision(scene);

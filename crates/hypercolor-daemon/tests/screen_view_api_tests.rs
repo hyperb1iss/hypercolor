@@ -114,21 +114,19 @@ impl Rig {
         .await
         .expect("simulated display should activate");
         self.state.domains.display.sync_connected_surfaces().await;
-        let (scene_id, layout_id) = {
-            let manager = self.state.scene_manager.snapshot().await;
-            (
-                *manager.active_scene_id().expect("a scene is active"),
-                manager
-                    .screen_surfaces()
-                    .iter()
-                    .find(|(_, surface)| surface.device_id == config.id)
-                    .map(|(layout_id, _)| layout_id.clone())
-                    .expect("a registered display is a known screen"),
-            )
-        };
+        let layout_id = self
+            .state
+            .scene_manager
+            .snapshot()
+            .await
+            .screen_surfaces()
+            .iter()
+            .find(|(_, surface)| surface.device_id == config.id)
+            .map(|(layout_id, _)| layout_id.clone())
+            .expect("a registered display is a known screen");
         let screen = Screen {
             device: config.id,
-            view: screen_zone_id(scene_id, config.id).to_string(),
+            view: screen_zone_id(config.id).to_string(),
             output: format!("{layout_id}-display"),
             layout_id,
         };
@@ -1006,7 +1004,7 @@ async fn a_screen_placed_in_a_zone_that_follows_a_layout_stays_placed_across_sce
         assert_face(
             &read,
             face,
-            &screen_zone_id(ids[0], screen.device).to_string(),
+            &screen_zone_id(screen.device).to_string(),
             "scene",
             (true, false),
             "scene",
@@ -1212,7 +1210,6 @@ async fn activating_a_scene_decides_once_against_the_layout_it_follows() {
                 screen.device,
             )));
         let mut stored = hypercolor_core::scene::screens::stored_display_zone(
-            scene.id,
             rig.state
                 .scene_manager
                 .snapshot()
@@ -1258,7 +1255,7 @@ async fn activating_a_scene_decides_once_against_the_layout_it_follows() {
                 converts,
                 "the face is where the scene's own layout puts its screen"
             );
-            let view = screen_zone_id(scene_id, screen.device).to_string();
+            let view = screen_zone_id(screen.device).to_string();
             let read = rig.get_face(&screen).await;
             assert_face(&read, face, &view, "scene", (true, false), "scene");
             match &first {

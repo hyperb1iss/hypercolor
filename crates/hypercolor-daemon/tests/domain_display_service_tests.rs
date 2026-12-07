@@ -455,7 +455,7 @@ async fn setting_a_face_for_a_screen_no_zone_places_stores_a_display_zone() {
     assert_eq!(written.owner, None, "no zone places the screen");
     assert_eq!(
         written.zone.id,
-        hypercolor_core::scene::screens::screen_zone_id(SceneId::DEFAULT, device_id),
+        hypercolor_core::scene::screens::screen_zone_id(device_id),
         "the stored zone answers to the id the screen's empty view had"
     );
     let scene = active_scene(&state).await;

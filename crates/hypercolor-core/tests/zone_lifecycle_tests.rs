@@ -91,7 +91,7 @@ fn store_display_zone(
 
     let mut scene = manager.active_scene().cloned()?;
     let zone = Zone {
-        id: ZoneId::new(),
+        id: hypercolor_core::scene::screens::screen_zone_id(device_id),
         name: format!("{device_name} Face"),
         description: None,
         layers: vec![SceneLayer::from_effect(

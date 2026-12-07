@@ -1096,8 +1096,8 @@ async fn connected_screens_are_listed_as_views_across_scene_switches() {
     let screen = &views[0].zone;
     assert_eq!(
         screen.id,
-        hypercolor_core::scene::screens::screen_zone_id(scene_id, connected_device),
-        "each scene has its own view of the screen"
+        hypercolor_core::scene::screens::screen_zone_id(connected_device),
+        "the screen's view has one id in every scene"
     );
     assert_eq!(screen.role, ZoneRole::Display);
     assert_eq!(

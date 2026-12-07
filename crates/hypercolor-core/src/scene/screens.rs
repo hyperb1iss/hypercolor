@@ -18,7 +18,9 @@ use std::collections::{BTreeMap, HashSet};
 
 use hypercolor_types::device::DeviceId;
 use hypercolor_types::layer::{BlendMode, LayerScope, LayerSource, SceneLayer, SceneLayerId};
-use hypercolor_types::scene::{DisplayFaceTarget, Scene, SceneId, Zone, ZoneId, ZoneRole};
+use hypercolor_types::scene::{
+    DisplayFaceTarget, Scene, SceneId, UnassignedBehavior, Zone, ZoneId, ZoneRole,
+};
 use hypercolor_types::spatial::{EdgeBehavior, Output, SamplingMode, SpatialLayout};
 use uuid::Uuid;
 
@@ -48,12 +50,31 @@ pub type ScreenSurfaces = BTreeMap<String, ScreenSurface>;
 /// The id of the display zone a screen's stack is lowered into, and of the
 /// view that stands for the screen on the wire.
 ///
-/// It depends only on the scene and the device, so it survives every
-/// refresh, a restart, and a move of the screen between zones, and a moved
-/// screen's face keeps its renderer.
+/// It depends only on the device, so it is the same in every scene and
+/// survives every refresh, a restart, and a move of the screen between
+/// zones, and a moved screen's face keeps its renderer. The namespace is the
+/// Default scene's id, which leaves the ids that scene always had.
 #[must_use]
-pub fn screen_zone_id(scene_id: SceneId, device_id: DeviceId) -> ZoneId {
-    ZoneId(Uuid::new_v5(&scene_id.0, device_id.as_uuid().as_bytes()))
+pub fn screen_zone_id(device_id: DeviceId) -> ZoneId {
+    ZoneId(Uuid::new_v5(
+        &SceneId::DEFAULT.0,
+        device_id.as_uuid().as_bytes(),
+    ))
+}
+
+/// Give each display zone a scene stores the id of its screen, and let a
+/// fallback that names the zone follow it.
+pub(super) fn adopt_screen_zone_ids(scene: &mut Scene) {
+    for zone in &mut scene.zones {
+        let Some(target) = &zone.display_target else {
+            continue;
+        };
+        let id = screen_zone_id(target.device_id);
+        if scene.unassigned_behavior == UnassignedBehavior::Fallback(zone.id) {
+            scene.unassigned_behavior = UnassignedBehavior::Fallback(id);
+        }
+        zone.id = id;
+    }
 }
 
 /// The panel-resolution canvas one screen's stack composes in.
@@ -319,7 +340,7 @@ pub fn screen_view(
     Some(ScreenView {
         device_id,
         zone: Zone {
-            id: screen_zone_id(scene.id, device_id),
+            id: screen_zone_id(device_id),
             name: surface.name.clone(),
             description: None,
             layers,
@@ -407,7 +428,7 @@ pub(super) fn lower_zones(scene: &Scene, surfaces: &ScreenSurfaces) -> Vec<Zone>
                 continue;
             }
             let stack = ScreenStack::Placed { zone, output }.layers();
-            if let Some(lowered) = derived_zone(scene.id, zone, surface, &stack) {
+            if let Some(lowered) = derived_zone(zone, surface, &stack) {
                 derived.push(lowered);
             }
         }
@@ -424,12 +445,7 @@ pub(super) fn lower_zones(scene: &Scene, surfaces: &ScreenSurfaces) -> Vec<Zone>
 /// target, and that clone is set to replace at full opacity so the opacity
 /// is applied once. Clones keep their authored ids, so control patches and
 /// effect slots address them.
-fn derived_zone(
-    scene_id: SceneId,
-    owner: &Zone,
-    surface: &ScreenSurface,
-    stack: &[&SceneLayer],
-) -> Option<Zone> {
+fn derived_zone(owner: &Zone, surface: &ScreenSurface, stack: &[&SceneLayer]) -> Option<Zone> {
     let bottom = stack.iter().position(|layer| layer.enabled)?;
     let target = normalize_face_target(DisplayFaceTarget {
         device_id: surface.device_id,
@@ -450,7 +466,7 @@ fn derived_zone(
         })
         .collect();
     Some(Zone {
-        id: screen_zone_id(scene_id, surface.device_id),
+        id: screen_zone_id(surface.device_id),
         name: surface.name.clone(),
         description: None,
         layers,
@@ -716,9 +732,9 @@ pub fn screen_placements(scene: &Scene) -> ScenePlacements {
 /// effect slots of the screen's layers stay the same whichever spelling
 /// holds its stack.
 #[must_use]
-pub fn stored_display_zone(scene_id: SceneId, surface: &ScreenSurface) -> Zone {
+pub fn stored_display_zone(surface: &ScreenSurface) -> Zone {
     Zone {
-        id: screen_zone_id(scene_id, surface.device_id),
+        id: screen_zone_id(surface.device_id),
         name: format!("{} Face", surface.name),
         description: Some(format!("Display face for {}", surface.name)),
         layers: Vec::new(),
@@ -907,7 +923,7 @@ pub fn settle_screens(
                 }
                 zone.layers_version = zone.layers_version.saturating_add(1);
                 let counters = (zone.controls_version, zone.layers_version);
-                let (stored, exact) = store_screen_stack(scene.id, &surface, stack, counters);
+                let (stored, exact) = store_screen_stack(&surface, stack, counters);
                 if !exact {
                     report.approximated.push(device_id);
                 }
@@ -991,13 +1007,12 @@ fn take_screen_stack(zone: &mut Zone, output_id: &str, layers: &[SceneLayerId]) 
 /// places is not paused by any zone. It carries the version counters of
 /// the zone its layers came from, so a client's fence keeps moving forward.
 fn store_screen_stack(
-    scene_id: SceneId,
     surface: &ScreenSurface,
     mut stack: Vec<SceneLayer>,
     counters: (u64, u64),
 ) -> (Zone, bool) {
     let base = stack.iter().position(|layer| layer.enabled).unwrap_or(0);
-    let mut zone = stored_display_zone(scene_id, surface);
+    let mut zone = stored_display_zone(surface);
     zone.display_target = Some(normalize_face_target(DisplayFaceTarget {
         device_id: surface.device_id,
         blend_mode: stack[base].blend,
@@ -1017,7 +1032,6 @@ fn store_screen_stack(
 /// with the zone. A screen whose device is not known, or that already has
 /// a stored display zone, has nothing stored here.
 pub(super) fn stored_faces_of(
-    scene_id: SceneId,
     zone: &Zone,
     surfaces: &ScreenSurfaces,
     held_elsewhere: impl Fn(DeviceId) -> bool,
@@ -1048,7 +1062,7 @@ pub(super) fn stored_faces_of(
             continue;
         }
         let counters = (zone.controls_version, zone.layers_version);
-        stored.push(store_screen_stack(scene_id, surface, stack, counters).0);
+        stored.push(store_screen_stack(surface, stack, counters).0);
     }
     stored
 }

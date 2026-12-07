@@ -312,9 +312,7 @@ fn a_screen_layer_leaves_its_zone_and_renders_in_a_derived_display_zone() {
             overlay.clone(),
         ],
     );
-    let authored = scene(vec![zone.clone()]);
-    let scene_id = authored.id;
-    let manager = active(&rig, authored);
+    let manager = active(&rig, scene(vec![zone.clone()]));
 
     let resolved = manager.resolved_zones();
     assert_eq!(resolved.len(), 2);
@@ -326,7 +324,7 @@ fn a_screen_layer_leaves_its_zone_and_renders_in_a_derived_display_zone() {
     );
 
     let lowered = &resolved[1];
-    assert_eq!(lowered.id, screen_zone_id(scene_id, rig.pump));
+    assert_eq!(lowered.id, screen_zone_id(rig.pump));
     assert_eq!(lowered.role, ZoneRole::Display);
     assert_eq!(lowered.name, "Pump");
     assert!(lowered.enabled);
@@ -435,7 +433,7 @@ fn a_screen_with_no_surface_lowers_to_nothing_and_returns_with_its_device() {
     manager.set_screen_surfaces(rig.surfaces.clone());
     assert_eq!(
         lowered_for(&manager, rig.pump).map(|zone| zone.id),
-        Some(screen_zone_id(scene_id, rig.pump))
+        Some(screen_zone_id(rig.pump))
     );
 }
 
@@ -544,7 +542,7 @@ fn a_stored_display_zone_passes_through_and_is_the_screens_whole_stack() {
 
     let zones = display_zones(&manager);
     assert_eq!(zones.len(), 1, "the screen layer is not lowered beside it");
-    assert_eq!(zones[0].id, stored.id);
+    assert_eq!(zones[0].id, screen_zone_id(rig.pump));
     assert_eq!(zones[0].layers, stored.layers);
     assert_eq!(zones[0].display_target, stored.display_target);
     assert_eq!(
@@ -669,7 +667,8 @@ fn a_stored_display_zone_decides_the_kept_face_by_the_same_two_predicates() {
 
     let zones = display_zones(&manager);
     assert_eq!(zones.len(), 1, "assigned, so the kept face stays hidden");
-    assert_eq!(zones[0].id, stored.id);
+    assert_eq!(zones[0].id, screen_zone_id(rig.pump));
+    assert_eq!(zones[0].layers, stored.layers);
 }
 
 // ── Conversion ───────────────────────────────────────────────────────────
@@ -856,8 +855,8 @@ fn a_zone_whose_screen_no_zone_places_stays_stored_until_the_screen_is_placed() 
         "no output is added on the screen's behalf"
     );
     assert_eq!(
-        lower(&rig, &converted, rig.pump).map(|zone| zone.id),
-        Some(stored.id),
+        lower(&rig, &converted, rig.pump).map(|zone| zone.layers),
+        Some(stored.layers.clone()),
         "the stored zone keeps rendering as it does"
     );
 
@@ -1108,7 +1107,7 @@ fn a_face_for_a_screen_no_zone_places_is_stored_as_a_display_zone() {
 
     assert_eq!(
         written.id,
-        screen_zone_id(scene_id, rig.pump),
+        screen_zone_id(rig.pump),
         "the stored zone takes the id the screen's empty view had"
     );
     assert_eq!(written.role, ZoneRole::Display);
@@ -1304,7 +1303,7 @@ fn a_screen_whose_output_leaves_gets_its_layers_back_as_a_stored_display_zone() 
     let owner = settled.zones[0].id;
     assert_eq!(
         report.returned,
-        vec![(rig.pump, screen_zone_id(settled.id, rig.pump), owner)]
+        vec![(rig.pump, screen_zone_id(rig.pump), owner)]
     );
     assert_eq!(
         settled.zones[0].layers,
@@ -1315,7 +1314,7 @@ fn a_screen_whose_output_leaves_gets_its_layers_back_as_a_stored_display_zone() 
         .display_zone_for(rig.pump)
         .expect("the screen's stack is a stored display zone")
         .clone();
-    assert_eq!(stored.id, screen_zone_id(settled.id, rig.pump));
+    assert_eq!(stored.id, screen_zone_id(rig.pump));
     assert_eq!(
         stored
             .layers
@@ -1706,7 +1705,7 @@ fn a_stored_zone_that_converts_and_returns_is_the_zone_that_was_stored() {
             vec![strip("keys")],
             vec![effect_layer(), scoped(color_layer(), &["keys"])],
         )]);
-        let mut manager_free = stored_display_zone_for(&rig, authored.id);
+        let mut manager_free = stored_display_zone_for(&rig);
         manager_free.layers = layers;
         manager_free.display_target = Some(target(rig.pump, blend, opacity));
         authored.zones.push(manager_free);
@@ -1758,9 +1757,8 @@ fn screen_layers_that_return_and_convert_are_the_layers_that_were_authored() {
 
 /// The display zone the daemon stores for the pump screen when no zone
 /// places it, empty.
-fn stored_display_zone_for(rig: &Rig, scene_id: hypercolor_types::scene::SceneId) -> Zone {
+fn stored_display_zone_for(rig: &Rig) -> Zone {
     hypercolor_core::scene::screens::stored_display_zone(
-        scene_id,
         rig.surfaces.get(PUMP).expect("pump surface"),
     )
 }
@@ -2141,23 +2139,24 @@ fn effect_slots(manager: &SceneManager) -> Vec<(ZoneId, SceneLayerId)> {
 }
 
 #[test]
-fn conversion_starts_a_faces_renderer_once_and_nothing_restarts_it_afterwards() {
+fn nothing_restarts_a_faces_renderer_not_even_conversion() {
     let rig = rig();
     let face = effect_layer();
     let stored = legacy_zone(vec![face.clone()], DisplayFaceTarget::new(rig.pump));
     let owner = primary(vec![strip("keys"), screen(PUMP_SCREEN, PUMP)], Vec::new());
     let desk = custom("Desk", vec![strip("desk")], Vec::new());
-    let authored = scene(vec![owner, desk, stored.clone()]);
+    let authored = scene(vec![owner, desk, stored]);
     let scene_id = authored.id;
     let mut manager = active(&rig, authored);
-    assert_eq!(effect_slots(&manager), vec![(stored.id, face.id)]);
+    let converted = vec![(screen_zone_id(rig.pump), face.id)];
+    assert_eq!(effect_slots(&manager), converted);
 
-    manager.convert_legacy_display_zones(&scene_id);
-    let converted = vec![(screen_zone_id(scene_id, rig.pump), face.id)];
+    let report = manager.convert_legacy_display_zones(&scene_id);
+    assert_eq!(report.converted.len(), 1);
     assert_eq!(
         effect_slots(&manager),
         converted,
-        "one slot before and one after: the face restarts once, under its new zone id"
+        "the stored zone already had its screen's id, so the face runs on"
     );
 
     // Converting again, the device table arriving again, and an unrelated
@@ -2245,7 +2244,7 @@ fn every_connected_screen_has_a_view_whether_or_not_it_has_a_stack() {
         .iter()
         .find(|view| view.device_id == rig.pump)
         .expect("pump view");
-    assert_eq!(pump.zone.id, screen_zone_id(authored.id, rig.pump));
+    assert_eq!(pump.zone.id, screen_zone_id(rig.pump));
     assert_eq!(pump.zone.name, "Pump");
     assert_eq!(pump.zone.role, ZoneRole::Display);
     assert!(pump.zone.enabled);
@@ -2269,7 +2268,7 @@ fn every_connected_screen_has_a_view_whether_or_not_it_has_a_stack() {
         .iter()
         .find(|view| view.device_id == rig.fan)
         .expect("fan view");
-    assert_eq!(fan.zone.id, screen_zone_id(authored.id, rig.fan));
+    assert_eq!(fan.zone.id, screen_zone_id(rig.fan));
     assert!(fan.zone.layers.is_empty());
     assert_eq!(
         fan.zone.display_target,

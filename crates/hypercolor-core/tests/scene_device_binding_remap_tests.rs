@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use hypercolor_core::scene::screens::screen_zone_id;
 use hypercolor_core::scene::{SceneManager, make_scene};
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::device::{DeviceFingerprint, DeviceId};
@@ -103,7 +104,11 @@ fn remapped_legacy_face_absorbs_the_empty_surface_minted_for_the_new_identity() 
     let face_id = face.id;
     let mut scene = make_scene("Studio Session");
     scene.zones = vec![
-        display_zone("Ableton Push 2", physical_id(LEGACY_PUSH2), Vec::new()),
+        display_zone(
+            "Ableton Push 2, remapped",
+            physical_id(LEGACY_PUSH2),
+            Vec::new(),
+        ),
         display_zone("Corsair iCUE LINK LCD", physical_id(LEGACY_LCD), vec![face]),
         display_zone("Ableton Push 2", physical_id(CURRENT_PUSH2), Vec::new()),
         display_zone(
@@ -112,8 +117,6 @@ fn remapped_legacy_face_absorbs_the_empty_surface_minted_for_the_new_identity() 
             Vec::new(),
         ),
     ];
-    let legacy_push_zone = scene.zones[0].id;
-    let legacy_lcd_zone = scene.zones[1].id;
     let (mut manager, scene_id) = activate(scene);
     let revision_before = manager
         .get(&scene_id)
@@ -132,18 +135,16 @@ fn remapped_legacy_face_absorbs_the_empty_surface_minted_for_the_new_identity() 
     let [lcd] = display_zones_for(scene, physical_id(CURRENT_LCD))[..] else {
         panic!("the LCD should keep exactly one display zone");
     };
-    assert_eq!(
-        lcd.id, legacy_lcd_zone,
-        "the zone carrying the face survives"
-    );
-    assert_eq!(lcd.layers.len(), 1);
+    assert_eq!(lcd.id, screen_zone_id(physical_id(CURRENT_LCD)));
+    assert_eq!(lcd.layers.len(), 1, "the zone carrying the face survives");
     assert_eq!(lcd.layers[0].id, face_id);
 
     let [push] = display_zones_for(scene, physical_id(CURRENT_PUSH2))[..] else {
         panic!("the Push 2 should keep exactly one display zone");
     };
+    assert_eq!(push.id, screen_zone_id(physical_id(CURRENT_PUSH2)));
     assert_eq!(
-        push.id, legacy_push_zone,
+        push.name, "Ableton Push 2, remapped",
         "with no layers on either side the remapped zone survives"
     );
     assert!(scene.zones_revision > revision_before);
@@ -177,7 +178,6 @@ fn most_recently_assigned_layers_win_when_both_zones_carry_layers() {
         display_zone("LCD", physical_id(LEGACY_LCD), vec![older]),
         display_zone("LCD", physical_id(CURRENT_LCD), vec![newer]),
     ];
-    let current_zone = scene.zones[1].id;
     let (mut manager, scene_id) = activate(scene);
 
     manager.remap_device_bindings(&HashMap::new(), &identity_remaps());
@@ -186,7 +186,7 @@ fn most_recently_assigned_layers_win_when_both_zones_carry_layers() {
     let [lcd] = display_zones_for(scene, physical_id(CURRENT_LCD))[..] else {
         panic!("the LCD should keep exactly one display zone");
     };
-    assert_eq!(lcd.id, current_zone);
+    assert_eq!(lcd.id, screen_zone_id(physical_id(CURRENT_LCD)));
     assert_eq!(lcd.layers[0].id, newer_id);
 }
 
@@ -203,7 +203,6 @@ fn remapped_zone_wins_when_layer_assignment_time_is_unknown() {
         display_zone("LCD", physical_id(CURRENT_LCD), vec![current]),
         display_zone("LCD", physical_id(LEGACY_LCD), vec![legacy]),
     ];
-    let legacy_zone = scene.zones[1].id;
     let (mut manager, scene_id) = activate(scene);
 
     manager.remap_device_bindings(&HashMap::new(), &identity_remaps());
@@ -212,7 +211,7 @@ fn remapped_zone_wins_when_layer_assignment_time_is_unknown() {
     let [lcd] = display_zones_for(scene, physical_id(CURRENT_LCD))[..] else {
         panic!("the LCD should keep exactly one display zone");
     };
-    assert_eq!(lcd.id, legacy_zone);
+    assert_eq!(lcd.id, screen_zone_id(physical_id(CURRENT_LCD)));
     assert_eq!(lcd.layers[0].id, legacy_id);
 }
 

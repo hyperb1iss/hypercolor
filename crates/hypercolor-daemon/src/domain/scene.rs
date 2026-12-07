@@ -3132,9 +3132,10 @@ pub async fn replace_scene(
             && !(zone.role == hypercolor_types::scene::ZoneRole::Display
                 && zone.id.is_some_and(|id| {
                     !stored.contains(&id)
-                        && zone.display_target.as_ref().is_some_and(|target| {
-                            screens::screen_zone_id(scene_id, target.device_id) == id
-                        })
+                        && zone
+                            .display_target
+                            .as_ref()
+                            .is_some_and(|target| screens::screen_zone_id(target.device_id) == id)
                 }))
     });
     // A read-back body echoes the fence it was read at, run included. That
