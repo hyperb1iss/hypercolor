@@ -73,13 +73,13 @@ The **Default** row is always in the panel. Choose it to take every saved scene 
 
 A scene saved with `hypercolor scenes snapshot`, or through the API, is locked: it stays as it was saved. Scenes you create in the picker are not.
 
-A lock belongs to the scene, so it holds only in the zones that show the scene. In those, you cannot change its layers or its controls. Everything else still works:
+A lock belongs to the scene, so it holds only in the zones that show the scene. In those, you cannot change its layers or its controls: they show what the scene holds, dimmed, and hovering one says which scene is locked. **Default** in the list of presets puts controls back, so it is off as well. Everything else still works:
 
 - Power and brightness turn as usual. The saved scene does not take them over, so putting it on again brings back what you saved.
 - Picking an effect or a preset works. The scene comes off that zone, unchanged, and your effect plays there instead.
 - The zone's name, color, devices, and canvas are the rig's, and no scene locks them.
 
-When the zone you have selected shows a locked scene, the Effects page says so above the grid and offers to return that zone to Default, where everything can be edited. In Studio, the composition panel shows the lock and the scene's name beside the zone's. A screen follows the scene that gives it its face, which can be another one than its zone shows.
+When the zone you have selected shows a locked scene, the Effects page says so above the grid and offers to return that zone to Default, where everything can be edited. In Studio, the composition panel shows the lock and the scene's name beside the zone's, and says why above the layers. A screen follows the scene that gives it its face, which can be another one than its zone shows. **All screens** passes over a screen whose scene is locked. Undoing a layer change made before the scene was locked does not work either: Studio says so and takes the step out of history.
 
 ## Create a scene
 
