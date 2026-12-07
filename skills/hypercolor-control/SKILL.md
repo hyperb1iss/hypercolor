@@ -59,7 +59,7 @@ before calling them:
 - `set_effect` (`query` required, plus `zone`, `controls`, and `transition`) replaces one zone's whole-zone layers with one effect, the primary zone's when `zone` is omitted. It also switches that zone on and resumes paused output, as turning on a light with an effect would. Layers that `add_layer` limited to some outputs stay on top. `transition` is an object, `{"type": "cut"}`, never the bare string.
 - `set_color` (`color` required, plus `zone` and `brightness`) sets a solid color on one zone, the primary zone when `zone` is omitted, switching it on and resuming output as `set_effect` does. `color` accepts CSS names, hex, `rgb()`, `hsl()`, or a natural-language description.
 - `clear_zone` (`zone` optional) clears one non-display zone's layer stack, scoped layers included, except a layer scoped only to screens. Omitting `zone` clears every non-display zone and quiesces output.
-- `activate_scene` (`name` required, plus `transition_ms` default 1000 and `zones`, to put it on in some of the zones it covers)
+- `activate_scene` (`name` required, plus `transition_ms` default 1000 and `zones`, to put it on in some of the zones it covers; `Default` takes saved scenes off)
 - `set_display_face` (`device` required, plus `effect_id`, `clear`, `scope` one of `default`, `scene`, and `controls`)
 - `install_effect` (`html` required, plus `file_name`) validates and installs one HTML page, replacing an installed effect with the same file name in place. It returns `console_after`, the console cursor to read the new page's output from. Writing or debugging an effect is its own loop: follow the `effect-livecoding` skill
 

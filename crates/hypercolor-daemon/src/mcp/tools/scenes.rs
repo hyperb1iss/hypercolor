@@ -24,7 +24,7 @@ pub(super) fn build_activate_scene() -> ToolDefinition {
     ToolDefinition {
         name: "activate_scene".into(),
         title: "Activate Scene".into(),
-        description: "Activate a saved lighting scene. It changes the zones it covers, or the ones named in zones, and leaves every other zone as it is.".into(),
+        description: "Activate a saved lighting scene. It changes the zones it covers, or the ones named in zones, and leaves every other zone as it is. Activate Default to take saved scenes off.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {

@@ -4658,4 +4658,25 @@ async fn scenes_are_created_and_activated_for_named_zones() {
     assert_eq!(details["parameter"], "zones");
     assert_eq!(details["suggestion"], "Theater");
     assert_eq!(owners().await, ["Default", "Work"], "and nothing changed");
+
+    // Default takes saved scenes off one zone, however many are on, and then
+    // off the rest.
+    for name in ["Movie Night", "Work"] {
+        execute_tool_with_state("activate_scene", &json!({ "name": name }), state.as_ref())
+            .await
+            .expect("the scene should activate");
+    }
+    assert_eq!(owners().await, ["Work", "Work"]);
+    for (arguments, left) in [
+        (
+            json!({ "name": "Default", "zones": ["Theater"] }),
+            ["Work", "Default"],
+        ),
+        (json!({ "name": "Default" }), ["Default", "Default"]),
+    ] {
+        execute_tool_with_state("activate_scene", &arguments, state.as_ref())
+            .await
+            .expect("the Default scene should activate");
+        assert_eq!(owners().await, left);
+    }
 }
