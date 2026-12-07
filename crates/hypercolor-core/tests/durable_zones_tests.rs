@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use hypercolor_core::scene::screens::{ScreenSurface, ScreenSurfaces, screen_zone_id};
 use hypercolor_core::scene::{
     LayerMutationError, OutputMove, OutputPlacement, OwnerChange, SceneManager, StackEntry,
-    TransitionPlan, ZoneMetaPatch, ZoneMutationError, make_scene,
+    TransitionPlan, TransitionScope, ZoneMetaPatch, ZoneMutationError, make_scene,
 };
 use hypercolor_core::spatial::DISPLAY_ZONE_NAME;
 use hypercolor_types::api::scene::LayerMove;
@@ -665,6 +665,64 @@ fn activating_over_the_primary_zone_says_so() {
             fade,
             "and the fade in progress goes on"
         );
+    }
+}
+
+/// A fade moves the zones that change hands. What belongs to no zone goes
+/// with the primary one.
+#[test]
+fn a_fade_moves_the_zones_that_change_hands() {
+    let mut rig = rig();
+    let scope = |rig: &Rig| {
+        let plan = rig.manager.transition_plan().expect("a fade");
+        (plan.to_scene, plan.scope.clone())
+    };
+
+    rig.activate(rig.studio);
+    let whole = TransitionScope::zones([rig.desk, rig.theater], true);
+    assert_eq!(scope(&rig), (rig.studio, whole));
+
+    rig.activate(rig.movie);
+    let theater = TransitionScope::zones([rig.theater], false);
+    assert_eq!(scope(&rig), (rig.movie, theater));
+
+    rig.activate(rig.studio);
+    let theater = TransitionScope::zones([rig.theater], false);
+    assert_eq!(scope(&rig), (rig.studio, theater));
+}
+
+/// A change without a fade shows its zones at once. It ends a fade that was
+/// moving one of them and leaves a fade elsewhere on the rig alone.
+#[test]
+fn a_cut_ends_only_a_fade_of_its_own_zones() {
+    let fade = |rig: &Rig| rig.manager.transition_plan().map(TransitionPlan::identity);
+    for (zone_name, goes_on) in [("Desk", true), ("Theater", false)] {
+        let mut rig = rig();
+        let zone_id = rig
+            .manager
+            .zone_records()
+            .iter()
+            .find(|record| record.name == zone_name)
+            .expect("a zone of the rig")
+            .id;
+        rig.activate(rig.movie);
+        let started = fade(&rig);
+        assert!(started.is_some());
+
+        let mut cut = rig.stored(rig.studio).transition.clone();
+        cut.duration_ms = 0;
+        let change = rig
+            .manager
+            .activate_zones(&rig.studio, &[zone_id], Some(cut))
+            .expect("activate");
+        check(&rig.manager);
+        assert_eq!(change.zones, vec![zone_id]);
+        let left = started.filter(|_| goes_on);
+        assert_eq!(fade(&rig), left, "cut {zone_name}");
+
+        rig.manager.deactivate_current();
+        check(&rig.manager);
+        assert_eq!(fade(&rig), left, "cut {zone_name} back");
     }
 }
 

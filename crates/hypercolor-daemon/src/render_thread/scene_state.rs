@@ -28,9 +28,6 @@ pub(crate) struct FrameState {
     transition_progress: f32,
     wait_left_secs: f32,
     has_colors: bool,
-    /// The scope of every plan, for a test whose scene manager gives none.
-    #[cfg(test)]
-    pub(crate) scope_for_test: Option<TransitionScope>,
 }
 
 impl FrameState {
@@ -50,13 +47,10 @@ impl FrameState {
             // What an unfinished transition was still moving goes on from
             // where it is, with this one. Left out, it would jump to its end.
             let interrupts = self.transition_identity.is_some() && self.transition_progress < 1.0;
-            let scope = plan.scope.clone();
-            #[cfg(test)]
-            let scope = self.scope_for_test.clone().unwrap_or(scope);
             self.scope = if interrupts {
-                scope.union(&self.scope)
+                plan.scope.union(&self.scope)
             } else {
-                scope
+                plan.scope.clone()
             };
             self.transition_identity = Some(identity);
             self.transition_progress = 0.0;

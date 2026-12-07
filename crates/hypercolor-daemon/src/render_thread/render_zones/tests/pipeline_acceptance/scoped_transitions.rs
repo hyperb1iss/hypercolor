@@ -1,8 +1,9 @@
-//! Transitions that move part of the rig: the theater changes scene and the
-//! desk does not. Every case runs the whole frame pipeline, so it covers the
-//! desk's renderers and their phase as much as the LEDs they end up on.
+//! Transitions that move part of the rig: a scene that speaks for the theater
+//! goes on over one that speaks for the theater and the desk. Every case runs
+//! the whole frame pipeline, so it covers the desk's renderers and their phase
+//! as much as the LEDs they end up on.
 
-use hypercolor_core::scene::TransitionScope;
+use hypercolor_types::event::SceneChangeReason;
 
 use super::*;
 
@@ -31,8 +32,8 @@ struct SplitFrame {
 }
 
 impl SplitRig {
-    /// Both scenes hold the same desk. `edit` makes the incoming scene's
-    /// theater, which is green, and the scene's own settings.
+    /// The incoming scene has a look for the theater alone, which is green.
+    /// `edit` changes it and the scene's own settings.
     ///
     /// `None` when a GPU pipeline cannot start and GPU tests are optional.
     async fn start(
@@ -56,6 +57,7 @@ impl SplitRig {
         let sconces = outputs(THEATER_X, ["sconces", "low"]);
         let theater = solid_zone("Theater", solid_id, BLUE, sconces);
         let mut desk = solid_zone("Desk", solid_id, RED, outputs(DESK_X, ["keys", "high"]));
+        desk.role = ZoneRole::Primary;
         desk.brightness = 0.6;
         if desk_effect != "solid_color" {
             set_effect_zone(
@@ -72,6 +74,7 @@ impl SplitRig {
         incoming.id = SceneId::new();
         incoming.name = "Movie Night".into();
         incoming.transition.duration_ms = 400;
+        incoming.zones.truncate(1);
         incoming.zones[0].layers = solid_zone("Green", solid_id, GREEN, Vec::new()).layers;
         edit(&mut incoming);
 
@@ -86,24 +89,17 @@ impl SplitRig {
             );
         }
         devices.insert("strip".to_owned(), strip);
-        let mut pipeline = SteppedPipeline::start(
-            mode,
-            vec![outgoing.clone(), incoming.clone()],
-            outgoing.id,
-            manager,
-        )
-        .await?;
+        let mut pipeline =
+            SteppedPipeline::start(mode, vec![outgoing.clone()], outgoing.id, manager).await?;
         pipeline.runtime.frame_loop.clock.step_for_test = Some(step);
-        let mut rig = Self {
+        Some(Self {
             pipeline,
             backend,
             devices,
             outgoing,
             incoming,
             desk_shade: None,
-        };
-        rig.scope_transitions_to(rig.outgoing.zones[0].id);
-        Some(rig)
+        })
     }
 
     /// Have every LED sample land when it is first asked for, for a case that
@@ -113,18 +109,12 @@ impl SplitRig {
         sparkleflinger.settles_led_samples_for_test = true;
     }
 
-    /// Have the transitions from here on move `zone` alone.
-    fn scope_transitions_to(&mut self, zone: ZoneId) {
-        let transitions = self.pipeline.runtime.scene.render_state.frame_state_mut();
-        transitions.scope_for_test = Some(TransitionScope::zones([zone], false));
-    }
-
     fn theater(&self) -> Vec<Zone> {
-        self.incoming.zones[..1].to_vec()
+        self.incoming.zones.clone()
     }
 
     fn desk(&self) -> Vec<Zone> {
-        self.incoming.zones[1..].to_vec()
+        self.outgoing.zones[1..].to_vec()
     }
 
     /// The scene canvas in the middle of each zone's first output: the
@@ -146,8 +136,24 @@ impl SplitRig {
         })
     }
 
-    async fn switch(&mut self) {
-        self.pipeline.activate(self.incoming.id).await;
+    async fn switch(&self) {
+        self.put_on(&self.incoming).await;
+    }
+
+    /// Save a scene and activate it over the rig as it is.
+    async fn put_on(&self, scene: &Scene) {
+        let scenes = &self.pipeline.state.scene_manager;
+        let mut mutation = scenes.begin_mutation().await;
+        mutation
+            .create_scene(scene.clone())
+            .expect("the scene should be created");
+        mutation
+            .activate(scene.id, None, SceneChangeReason::UserActivate)
+            .expect("the scene should activate");
+        scenes
+            .commit_mutation(mutation)
+            .await
+            .expect("the scene should commit");
     }
 
     /// The LEDs `device` was sent last, empty before its first frame.
@@ -522,54 +528,49 @@ async fn a_readback_from_before_the_switch_still_reaches_a_zone_left_out() {
     .await;
 }
 
-/// The desk changes hands while the theater is still fading. The theater goes
-/// on from where it is instead of jumping to its end.
+/// The desk changes hands while the theater is still fading, over a transition
+/// of its own or at once. The theater goes on from where it is instead of
+/// jumping to its end.
 #[tokio::test]
 async fn a_transition_goes_on_when_another_zone_changes_hands() {
-    let step = Duration::from_millis(20);
-    let mut rig = SplitRig::start(RenderAccelerationMode::Cpu, step, "solid_color", |_| {})
-        .await
-        .expect("a CPU pipeline should start");
-    rig.step_until("both zones", |frame| {
-        frame.theater[0] == [BLUE; HALF] && frame.desk[0] == [RED; HALF]
-    })
-    .await;
-    let solid_id = builtin_effect_id(&builtin_registry(), "solid_color");
-    let mut third = rig.incoming.clone();
-    third.id = SceneId::new();
-    third.name = "Late Desk".into();
-    third.zones[1].layers = solid_zone("Blue", solid_id, BLUE, Vec::new()).layers;
-    let mut mutation = rig.pipeline.state.scene_manager.begin_mutation().await;
-    mutation
-        .create_scene(third.clone())
-        .expect("the scene should be created");
-    rig.pipeline
-        .state
-        .scene_manager
-        .commit_mutation(mutation)
-        .await
-        .expect("the scene should commit");
-
-    rig.switch().await;
-    let green = |frame: &SplitFrame| frame.theater[2][0][1];
-    let halfway = rig
-        .step_until("the theater on its way", |frame| green(frame) > 20)
+    for duration_ms in [400, 0] {
+        let case = format!("a desk that takes {duration_ms} ms");
+        let step = Duration::from_millis(20);
+        let mut rig = SplitRig::start(RenderAccelerationMode::Cpu, step, "solid_color", |_| {})
+            .await
+            .expect("a CPU pipeline should start");
+        rig.step_until("both zones", |frame| {
+            frame.theater[0] == [BLUE; HALF] && frame.desk[0] == [RED; HALF]
+        })
         .await;
-    rig.scope_transitions_to(third.zones[1].id);
-    rig.pipeline.activate(third.id).await;
-    let mut shown = vec![green(&halfway)];
-    while shown.last() != Some(&255) && shown.len() < 100 {
-        shown.push(green(&rig.frame().await));
+        let solid_id = builtin_effect_id(&builtin_registry(), "solid_color");
+        let mut late_desk = rig.outgoing.clone();
+        late_desk.id = SceneId::new();
+        late_desk.name = "Late Desk".into();
+        late_desk.transition.duration_ms = duration_ms;
+        late_desk.zones.remove(0);
+        late_desk.zones[0].layers = solid_zone("Blue", solid_id, BLUE, Vec::new()).layers;
+
+        rig.switch().await;
+        let green = |frame: &SplitFrame| frame.theater[2][0][1];
+        let halfway = rig
+            .step_until("the theater on its way", |frame| green(frame) > 20)
+            .await;
+        rig.put_on(&late_desk).await;
+        let mut shown = vec![green(&halfway)];
+        while shown.last() != Some(&255) && shown.len() < 100 {
+            shown.push(green(&rig.frame().await));
+        }
+        assert!(
+            shown
+                .windows(2)
+                .all(|pair| pair[0] <= pair[1] && pair[1] - pair[0] < 64),
+            "{case}: the theater should go on without a jump: {shown:?}"
+        );
+        let frame = rig.frame().await;
+        assert_eq!(frame.theater[0], [GREEN; HALF], "{case}: the theater");
+        assert_eq!(frame.desk[0], [BLUE; HALF], "{case}: the desk");
     }
-    assert!(
-        shown
-            .windows(2)
-            .all(|pair| pair[0] <= pair[1] && pair[1] - pair[0] < 64),
-        "the theater should go on without a jump: {shown:?}"
-    );
-    let frame = rig.frame().await;
-    assert_eq!(frame.theater[0], [GREEN; HALF], "the theater");
-    assert_eq!(frame.desk[0], [BLUE; HALF], "the desk");
 }
 
 /// The preview of the whole canvas fades where the theater is and nowhere

@@ -15,7 +15,10 @@ use hypercolor_types::device::DeviceId;
 use hypercolor_types::scene::{Scene, SceneId, TransitionSpec, Zone, ZoneId, ZoneRole};
 
 use super::rig::{covered_zones, zone_in, zone_in_mut};
-use super::{PriorityStack, SceneManager, ScenePlanSnapshot, StackEntry, TransitionPlan, screens};
+use super::{
+    PriorityStack, SceneManager, ScenePlanSnapshot, StackEntry, TransitionPlan, TransitionScope,
+    screens,
+};
 
 /// The zones a change of the stack handed from one scene to another.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -116,13 +119,20 @@ impl SceneManager {
             }
             stack.push(entry);
         });
-        // An activation that takes no zone has nothing to fade, and leaves a
-        // fade in progress alone.
-        if !change.zones.is_empty() {
-            self.transition_plan = from.filter(|_| spec.duration_ms > 0).map(|from| {
+        if let Some(from) = from
+            && spec.duration_ms > 0
+        {
+            // An activation that takes no zone has nothing to fade, and
+            // leaves a fade in progress alone.
+            if !change.zones.is_empty() {
                 self.transition_epoch = self.transition_epoch.saturating_add(1);
-                TransitionPlan::new(self.transition_epoch, from, *id, spec)
-            });
+                let scope = TransitionScope::zones(change.zones.iter().copied(), change.primary);
+                self.transition_plan = Some(
+                    TransitionPlan::new(self.transition_epoch, from, *id, spec).with_scope(scope),
+                );
+            }
+        } else {
+            self.cut(&change);
         }
         Ok(change)
     }
@@ -133,10 +143,20 @@ impl SceneManager {
         if self.active_scene_id().is_none_or(SceneId::is_default) {
             return OwnerChange::default();
         }
-        self.transition_plan = None;
-        self.restack(|stack| {
+        let change = self.restack(|stack| {
             stack.pop();
-        })
+        });
+        self.cut(&change);
+        change
+    }
+
+    /// Show the zones a change handed over at once. That ends a fade that was
+    /// moving one of them. A fade elsewhere on the rig goes on.
+    fn cut(&mut self, change: &OwnerChange) {
+        self.transition_plan = self
+            .transition_plan
+            .take()
+            .filter(|plan| !change.zones.iter().any(|zone| plan.scope.includes(*zone)));
     }
 
     /// Stop an active scene from covering some zones, each of which goes to
