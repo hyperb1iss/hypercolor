@@ -381,7 +381,8 @@ one-zone `SparkleFlingerZones`, pixels already on the CPU on the CPU. An LED
 the incoming scene does not drive takes what its policy gives an unassigned
 output (§4.3): black under `Off`, the color it shows under `Hold`. Under
 `Fallback` it does not fade. It holds with the rest, and shows the followed
-zone outright once the fade moves and the zone has given it a color.
+zone outright from the first color other than black that the zone gives it
+once the fade moves. While the zone gives it only black, it fades to that.
 
 **The published frame** shows the same fade by output id
 (`render_thread/led_transition.rs`). The scene's own latest colors are kept
