@@ -19,7 +19,7 @@ use hypercolor_network::DriverModuleRegistry;
 use hypercolor_types::device::{DriverModuleKind, DriverTransportKind};
 use hypercolor_types::host_software::HardwareBrokerReport;
 use hypercolor_types::layer::{LayerSource, SceneLayer};
-use hypercolor_types::scene::{Scene, SceneId};
+use hypercolor_types::scene::SceneId;
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
 use crate::device_metrics::DeviceMetricsSnapshotStore;
@@ -36,7 +36,7 @@ use crate::domain::layout::{LayoutContext, LayoutRuntime};
 use crate::domain::output::OutputContext;
 use crate::domain::scene::{
     COMMIT_ATTEMPTS, MEDIA_SOFT_PRODUCER_COST_US, MediaAdmissionContext, SceneLibraryContext,
-    SceneMediaAdmission, SceneMutation, SceneService,
+    SceneMutation, SceneService,
 };
 use crate::domain::scene_tree::SceneTreeContext;
 use crate::domain::spatial::SpatialService;
@@ -1171,11 +1171,6 @@ impl SceneContext {
             return None;
         }
         Some(self.media_admission_context().await)
-    }
-
-    /// Evaluate a complete scene against the current media producer policy.
-    pub async fn evaluate_media_admission(&self, scene: &Scene) -> SceneMediaAdmission {
-        self.media_admission_context().await.evaluate(scene)
     }
 
     /// Preemptively lower the render tier when admitted media cost exceeds the soft cap.

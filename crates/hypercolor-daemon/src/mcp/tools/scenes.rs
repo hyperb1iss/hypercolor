@@ -7,7 +7,7 @@ use super::{ToolDefinition, ToolError, output_schema, serialize_result};
 use crate::app_state::AppState;
 use crate::domain::scene::{ActivateScene, CreateScene, activate_scene, create_scene};
 use crate::domain::scene_tree::{ClearScene, PatchLayerControls};
-use crate::domain::{DomainError, MutationContext};
+use crate::domain::{DomainError, DomainErrorDetails, MutationContext};
 use crate::mcp::results::{
     ActivateSceneResult, AdjustControlsResult, CreateSceneResult, SceneListItem, SceneListResult,
 };
@@ -204,11 +204,6 @@ pub(super) async fn handle_activate_scene_with_state(
             .map_err(|error| ToolError::selector("name", error))?
     };
 
-    let admission = state.domains.scene.evaluate_media_admission(&scene).await;
-    if let Some(details) = admission.violation.as_ref() {
-        return Err(ToolError::Conflict(details.message.clone()));
-    }
-
     let activated = activate_scene(
         &state.domains.scene_library,
         ActivateScene {
@@ -217,7 +212,16 @@ pub(super) async fn handle_activate_scene_with_state(
             transition_ms: Some(transition_ms),
         },
     )
-    .await?;
+    .await
+    .map_err(|error| match error {
+        // Every argument is fine; the rig cannot show this much media.
+        DomainError::Validation {
+            message,
+            details: Some(DomainErrorDetails::MediaAdmission(_)),
+            ..
+        } => ToolError::Conflict(message),
+        error => error.into(),
+    })?;
 
     serialize_result(ActivateSceneResult {
         activated: true,

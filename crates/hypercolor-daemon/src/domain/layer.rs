@@ -21,14 +21,14 @@ use hypercolor_core::scene::LayerMutationError;
 use hypercolor_types::api::scene::SceneFence;
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::layer::{SceneLayer, SceneLayerId};
-use hypercolor_types::scene::{Scene, SceneId, Zone, ZoneId};
+use hypercolor_types::scene::{Zone, ZoneId};
 
+use crate::domain::DomainError;
 use crate::domain::commit::SceneCommit;
 use crate::domain::context::SceneContext;
 use crate::domain::effect::EffectContext;
 use crate::domain::scene::SceneMutation;
 use crate::domain::screen;
-use crate::domain::{DomainError, ResourceKind};
 
 /// The outcome of a layer-stack mutation.
 #[derive(Debug)]
@@ -70,7 +70,7 @@ pub async fn insert_layer(
     if let Some(view) = screen::view_target(&mutation, zone_id) {
         view.create_layer(&mut mutation, layer)?;
         if let Some(media_admission) = media_admission {
-            media_admission.validate(live_scene(&mutation)?)?;
+            media_admission.admit(mutation.live_scene()?)?;
         }
         return finish_view(ctx, mutation, view).await;
     }
@@ -80,7 +80,7 @@ pub async fn insert_layer(
         Err(refusal) => return Ok(Err(refusal)),
     };
     if let Some(media_admission) = media_admission {
-        media_admission.validate(live_scene(&mutation)?)?;
+        media_admission.admit(mutation.live_scene()?)?;
     }
     finish(ctx, mutation, zone).await
 }
@@ -135,27 +135,6 @@ pub async fn reorder_layers(
         Err(refusal) => return Ok(Err(refusal)),
     };
     finish(ctx, mutation, zone).await
-}
-
-/// What the rig shows once the mutation commits, which is what its media
-/// producers have to keep up with.
-fn live_scene(mutation: &SceneMutation) -> Result<&Scene, DomainError> {
-    mutation
-        .scenes()
-        .active_scene()
-        .ok_or_else(|| DomainError::not_found(ResourceKind::Scene, "active"))
-}
-
-pub(crate) async fn validate_candidate_media_admission(
-    ctx: &SceneContext,
-    mutation: &SceneMutation,
-    scene_id: SceneId,
-) -> Result<(), DomainError> {
-    let scene = mutation
-        .scenes()
-        .get(&scene_id)
-        .ok_or_else(|| DomainError::not_found(crate::domain::ResourceKind::Scene, scene_id))?;
-    ctx.media_admission_context().await.validate(scene)
 }
 
 /// Merge control overrides into one effect layer.

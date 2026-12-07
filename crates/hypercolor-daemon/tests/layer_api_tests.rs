@@ -184,6 +184,76 @@ async fn install_media_scene(state: &Arc<AppState>, layers: Vec<SceneLayer>) -> 
     scene_id
 }
 
+/// The caps are the compositor's, so scenes that are on together count
+/// together, and one that is on for some of its zones counts those alone.
+#[tokio::test]
+async fn activation_counts_the_media_the_rig_will_show() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let mut assets = Vec::new();
+    for seed in 1..=3_u8 {
+        assets.push(insert_mp4_asset(&state, &format!("{seed}.mp4"), seed).await);
+    }
+    let zone = |name: &str, layers: Vec<SceneLayer>| Zone {
+        id: ZoneId::new(),
+        name: name.to_owned(),
+        description: None,
+        layers,
+        layout: sample_layout(&format!("media:{name}")),
+        brightness: 1.0,
+        enabled: true,
+        color: None,
+        display_target: None,
+        role: ZoneRole::Custom,
+        controls_version: 0,
+        layers_version: 0,
+    };
+    let mut desk = make_scene("Desk Videos");
+    desk.zones = vec![zone(
+        "desk",
+        vec![media_layer(assets[0]), media_layer(assets[1])],
+    )];
+    let mut theater = make_scene("Theater Video");
+    theater.zones = vec![zone("theater", vec![media_layer(assets[2])])];
+    let mut both = make_scene("Every Video");
+    both.zones = vec![desk.zones[0].clone(), theater.zones[0].clone()];
+    let mut mutation = state.scene_manager.begin_mutation().await;
+    rig::install_rig(&mut mutation, &both.zones);
+    for scene in [&desk, &theater, &both] {
+        mutation
+            .create_scene(scene.clone())
+            .expect("scene should create");
+    }
+    hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
+        .await
+        .expect("scenes should commit");
+    let activate = async |scene: &hypercolor_types::scene::Scene, zones: Option<Vec<ZoneId>>| {
+        hypercolor_daemon::domain::scene::activate_scene(
+            &state.domains.scene_library,
+            hypercolor_daemon::domain::scene::ActivateScene {
+                scene_id: scene.id,
+                zones,
+                transition_ms: Some(0),
+            },
+        )
+        .await
+    };
+
+    activate(&desk, None).await.expect("two videos are allowed");
+    let refused = activate(&theater, None)
+        .await
+        .expect_err("the theater's video is the third");
+    assert!(
+        refused.to_string().contains("video producers 3/2"),
+        "{refused}"
+    );
+    activate(&both, Some(vec![theater.zones[0].id]))
+        .await
+        .expect_err("and so it is when a scene brings it for one zone");
+    activate(&both, Some(vec![desk.zones[0].id]))
+        .await
+        .expect("the zones a scene does not take cost nothing");
+}
+
 #[tokio::test]
 async fn activate_scene_rejects_video_media_cap() {
     let (state, _tmp) = isolated_state_with_tempdir();

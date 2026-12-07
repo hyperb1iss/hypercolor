@@ -1407,6 +1407,17 @@ impl SceneMutation {
             .ok_or_else(|| DomainError::Internal(anyhow::anyhow!("No active scene available")))
     }
 
+    /// What the rig shows once this mutation commits.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::live_scene_id`].
+    pub fn live_scene(&self) -> Result<&Scene, DomainError> {
+        self.candidate
+            .active_scene()
+            .ok_or_else(|| DomainError::Internal(anyhow::anyhow!("No active scene available")))
+    }
+
     /// The live scene's id, for an edit of what a zone shows. The zone may be
     /// a stored display zone or a screen's view.
     ///
@@ -2581,16 +2592,6 @@ impl MediaAdmissionCounts {
     }
 }
 
-/// What activating a scene would cost the compositor, and whether it
-/// exceeds the hard producer caps.
-#[derive(Debug)]
-pub struct SceneMediaAdmission {
-    /// Estimated per-frame producer cost in microseconds.
-    pub estimated_cost_us: u64,
-    /// The hard-cap violation, when the scene has one.
-    pub violation: Option<MediaAdmissionViolationDetails>,
-}
-
 /// Media-cap inputs resolved before a candidate transaction begins.
 #[derive(Debug)]
 pub struct MediaAdmissionContext {
@@ -2609,72 +2610,23 @@ impl MediaAdmissionContext {
         }
     }
 
-    /// Reject a mutated candidate that exceeds the configured producer caps.
-    pub fn validate(&self, scene: &Scene) -> Result<(), DomainError> {
-        let admission = self.evaluate(scene);
-        let Some(violation) = admission.violation else {
-            return Ok(());
-        };
-        Err(DomainError::validation_details(
-            violation.message.clone(),
-            DomainErrorDetails::MediaAdmission(Box::new(violation)),
-        ))
+    /// Hold a scene to the media producers the compositor can keep up with,
+    /// and answer with what they cost a frame, in microseconds.
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::Validation`] with the canonical cap, count, and layer
+    /// details when the scene exceeds a configured producer limit.
+    pub fn admit(&self, scene: &Scene) -> Result<u64, DomainError> {
+        let counts = scene_media_admission_counts(scene, &self.asset_mime_types);
+        match scene_media_admission_violation_details(&counts, &self.media_config) {
+            Some(violation) => Err(DomainError::validation_details(
+                violation.message.clone(),
+                DomainErrorDetails::MediaAdmission(Box::new(violation)),
+            )),
+            None => Ok(counts.estimated_cost_us()),
+        }
     }
-
-    /// Evaluate a complete scene against these resolved inputs.
-    #[must_use]
-    pub fn evaluate(&self, scene: &Scene) -> SceneMediaAdmission {
-        evaluate_scene_media_admission(scene, &self.asset_mime_types, &self.media_config)
-    }
-}
-
-impl SceneMediaAdmission {
-    /// The violation message, when the scene exceeds its caps.
-    #[must_use]
-    pub fn rejection_message(&self) -> Option<&str> {
-        self.violation
-            .as_ref()
-            .map(|violation| violation.message.as_str())
-    }
-}
-
-/// Evaluate a scene's media producer admission against live config.
-///
-/// Both transports render their own frozen shape for a violation, so
-/// they call this for the details and then call
-/// [`activate_scene`], which enforces the same rule again. The check
-/// cannot be skipped by an adapter that forgets it.
-pub fn evaluate_scene_media_admission(
-    scene: &Scene,
-    asset_mime_types: &HashMap<AssetId, String>,
-    media_config: &MediaConfig,
-) -> SceneMediaAdmission {
-    let counts = scene_media_admission_counts(scene, asset_mime_types);
-    SceneMediaAdmission {
-        estimated_cost_us: counts.estimated_cost_us(),
-        violation: scene_media_admission_violation_details(&counts, media_config),
-    }
-}
-
-/// Enforce the hard media-producer caps for a complete scene candidate.
-///
-/// # Errors
-///
-/// [`DomainError::Validation`] with the canonical cap, count, and layer
-/// details when the candidate exceeds a configured producer limit.
-pub fn validate_scene_media_admission(
-    scene: &Scene,
-    asset_mime_types: &HashMap<AssetId, String>,
-    media_config: &MediaConfig,
-) -> Result<(), DomainError> {
-    let admission = evaluate_scene_media_admission(scene, asset_mime_types, media_config);
-    let Some(violation) = admission.violation else {
-        return Ok(());
-    };
-    Err(DomainError::validation_details(
-        violation.message.clone(),
-        DomainErrorDetails::MediaAdmission(Box::new(violation)),
-    ))
 }
 
 fn scene_media_admission_violation_details(
@@ -2818,9 +2770,9 @@ pub struct SceneActivated {
     pub commit: SceneCommit,
 }
 
-/// Activate a scene: validate its media admission, put it on the stack,
-/// apply soft admission, reconcile connectivity, then persist the converged
-/// runtime projection.
+/// Activate a scene: put it on the stack, hold what the rig then shows to
+/// the media producer caps, apply soft admission, reconcile connectivity,
+/// then persist the converged runtime projection.
 ///
 /// Its named layout and activation brightness are about the whole rig, so
 /// they apply only when the scene owns the primary zone afterwards.
@@ -2828,8 +2780,8 @@ pub struct SceneActivated {
 /// # Errors
 ///
 /// [`DomainError::NotFound`] for an unknown scene,
-/// [`DomainError::Validation`] when the scene exceeds its hard media
-/// producer caps or does not cover a zone it is asked to take, and
+/// [`DomainError::Validation`] when the rig would exceed the hard media
+/// producer caps or the scene does not cover a zone it is asked to take, and
 /// [`DomainError::Conflict`] when it covers no zone at all or a concurrent
 /// scene mutation lands first.
 pub async fn activate_scene(
@@ -2862,10 +2814,6 @@ pub async fn activate_scene(
         transition.duration_ms = duration_ms;
         transition
     });
-    let admission = media_admission.evaluate(scene);
-    if let Some(message) = admission.rejection_message() {
-        return Err(DomainError::validation(message.to_owned()));
-    }
     mutation.set_screen_surfaces(screens);
 
     let reason = SceneChangeReason::UserActivate;
@@ -2873,6 +2821,7 @@ pub async fn activate_scene(
         Some(zones) => mutation.activate_zones(command.scene_id, zones, transition, reason)?,
         None => mutation.activate(command.scene_id, transition, reason)?,
     }
+    let estimated_cost_us = media_admission.admit(mutation.live_scene()?)?;
     if !mutation.speaks_for_the_rig(command.scene_id) {
         layout_id = None;
         activation_brightness = None;
@@ -2891,7 +2840,7 @@ pub async fn activate_scene(
     let commit = ctx.scene.commit(mutation).await?;
 
     ctx.scene
-        .apply_media_soft_admission(command.scene_id, &scene_name, admission.estimated_cost_us)
+        .apply_media_soft_admission(command.scene_id, &scene_name, estimated_cost_us)
         .await;
     let layout = apply_activation_layout(ctx, layout_guard, layout_id).await;
     let brightness = apply_activation_brightness(ctx, activation_brightness).await;
@@ -2906,7 +2855,7 @@ pub async fn activate_scene(
         scene_id: command.scene_id,
         scene_name,
         previous_scene_id,
-        estimated_cost_us: admission.estimated_cost_us,
+        estimated_cost_us,
         layout,
         brightness,
         commit,
@@ -3358,8 +3307,9 @@ pub async fn replace_scene(
         .get(&updated.id)
         .cloned()
         .unwrap_or(updated);
-    crate::domain::layer::validate_candidate_media_admission(&ctx.scene, &mutation, updated.id)
-        .await?;
+    let media_admission = ctx.scene.media_admission_context().await;
+    media_admission.admit(&updated)?;
+    media_admission.admit(mutation.live_scene()?)?;
     mutation.retire_scene_previews(updated.id);
     let commit = ctx.scene.commit(mutation).await?;
     ctx.scene.save_runtime_session().await;

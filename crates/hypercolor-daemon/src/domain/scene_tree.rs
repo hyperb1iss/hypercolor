@@ -680,7 +680,7 @@ pub async fn replace_layer(
         // whatever the request says about scope.
         view.replace_layer(&mut mutation, command.layer_id, command.layer)?;
         if let Some(media_admission) = media_admission {
-            media_admission.validate(&active_scene(&mutation)?)?;
+            media_admission.admit(mutation.live_scene()?)?;
         }
         return finish_view_mutation(ctx, mutation, view).await;
     }
@@ -707,7 +707,7 @@ pub async fn replace_layer(
         .replace_layer(scene_id, command.zone_id, command.layer_id, command.layer)
         .map_err(|error| layer_error(error, command.zone_id, Some(command.layer_id)))?;
     if let Some(media_admission) = media_admission {
-        media_admission.validate(&active_scene(&mutation)?)?;
+        media_admission.admit(mutation.live_scene()?)?;
     }
 
     finish_layer_mutation(ctx, mutation, zone).await
