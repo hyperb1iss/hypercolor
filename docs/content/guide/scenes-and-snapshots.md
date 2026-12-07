@@ -72,8 +72,9 @@ hypercolor scenes active
 hypercolor scenes deactivate
 ```
 
-Names are fuzzy matched when activating or inspecting a scene. Deactivate
-returns to the auto-managed Default scene.
+Names are fuzzy matched when activating or inspecting a scene. Deactivate takes
+the active scene off and shows the one beneath it. To take every saved scene off
+at once, run `hypercolor scenes activate default`.
 
 Scene activation commits the scene switch first. A scene that covers the primary
 zone then applies its optional named layout and activation brightness; one that

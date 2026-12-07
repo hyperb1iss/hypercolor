@@ -12,7 +12,9 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow, bail, ensure};
 
 use hypercolor_types::device::DeviceId;
-use hypercolor_types::scene::{Scene, SceneId, TransitionSpec, Zone, ZoneId, ZoneRole};
+use hypercolor_types::scene::{
+    Scene, SceneId, ScenePriority, TransitionSpec, Zone, ZoneId, ZoneRole,
+};
 
 use super::rig::{covered_zones, zone_in, zone_in_mut};
 use super::{
@@ -46,6 +48,8 @@ impl SceneManager {
     /// The scene goes to the top of its priority, replacing the entry it had
     /// if it was already active. `transition_override` takes the place of
     /// the scene's own transition.
+    ///
+    /// Activating the Default scene takes off every scene a user put on.
     ///
     /// # Errors
     ///
@@ -112,12 +116,20 @@ impl SceneManager {
 
         let from = self.active_scene_id().copied();
         let change = self.restack(|stack| {
-            // The Default scene covers every zone, so an entry it outranks
-            // could not show and leaves instead of waiting beneath it.
+            // The Default scene is on always, beneath every other, so putting
+            // it on takes the zones from the scenes that are over it. One
+            // that outranks what a user puts on keeps them.
             if entry.scene_id.is_default() {
-                stack.retain_mut(|held| held.priority > entry.priority);
+                stack.retain_mut(|held| {
+                    if !held.scene_id.is_default() && held.priority <= ScenePriority::USER {
+                        held.coverage.retain(|id| !entry.coverage.contains(id));
+                        held.screens &= !entry.screens;
+                    }
+                    true
+                });
+            } else {
+                stack.push(entry);
             }
-            stack.push(entry);
         });
         if let Some(from) = from
             && spec.duration_ms > 0
@@ -164,11 +176,13 @@ impl SceneManager {
     /// its entry leaves the stack once it has nothing left to show. The
     /// Default scene covers every zone always and releases none.
     pub fn release_zones(&mut self, id: &SceneId, zones: &[ZoneId]) -> OwnerChange {
-        self.restack(|stack| {
+        let change = self.restack(|stack| {
             if let Some(entry) = stack.get_mut(id) {
                 entry.coverage.retain(|zone_id| !zones.contains(zone_id));
             }
-        })
+        });
+        self.cut(&change);
+        change
     }
 
     /// Release a zone from each locked scene that owns it, one beneath the

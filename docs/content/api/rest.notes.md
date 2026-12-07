@@ -798,6 +798,9 @@ Every other zone stays as it is. Pass `zones`, each an id or an exact name, to
 put it on in some of its zones only; one it does not cover is `422`. Activating
 a scene that is already on puts it on top again and replaces the zones it has.
 
+The default scene is on always, beneath every other. Use `default` as the `{id}`
+to take every saved scene off at once, or off the zones in `zones`.
+
 ```json
 {
   "transition_ms": 250,

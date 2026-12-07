@@ -639,6 +639,63 @@ async fn one_zone_is_deactivated_and_the_rest_stay() {
     );
 }
 
+/// Two saved scenes are on, one over the other. Deactivating shows the one
+/// beneath, and putting the Default scene on takes off both.
+#[tokio::test]
+async fn returning_to_default_takes_off_every_saved_scene() {
+    let (home, theater) = Home::with_theater().await;
+    let primary = home.primary().await;
+    for effect in ["Aurora", "Ember"] {
+        home.effect(effect).await;
+    }
+    for zone in [&primary, &theater] {
+        home.apply("Aurora", zone).await;
+    }
+    for name in ["First", "Second"] {
+        home.post("/api/v1/scenes/snapshot", json!({ "name": name }))
+            .await;
+    }
+    for zone in [&primary, &theater] {
+        home.apply("Ember", zone).await;
+    }
+    let both_on = async || {
+        for name in ["First", "Second"] {
+            home.post(&format!("/api/v1/scenes/{name}/activate"), json!({}))
+                .await;
+        }
+    };
+
+    both_on().await;
+    let beneath = home.post("/api/v1/scene/deactivate", Value::Null).await;
+    assert_eq!(beneath["name"], "First");
+
+    both_on().await;
+    home.post(
+        "/api/v1/scenes/default/activate",
+        json!({ "zones": ["Theater"] }),
+    )
+    .await;
+    assert_eq!(
+        home.shown().await,
+        [
+            row("Main", "Second", Some("Aurora")),
+            row("Theater", "Default", Some("Ember")),
+        ]
+    );
+
+    home.post("/api/v1/scenes/default/activate", json!({}))
+        .await;
+    assert_eq!(
+        home.shown().await,
+        [
+            row("Main", "Default", Some("Ember")),
+            row("Theater", "Default", Some("Ember")),
+        ]
+    );
+    let live = home.get("/api/v1/scene").await;
+    assert_eq!(live["name"], "Default");
+}
+
 /// `zones` takes ids and exact names, and a request that names a zone the
 /// rig or the scene does not have changes nothing.
 #[tokio::test]
