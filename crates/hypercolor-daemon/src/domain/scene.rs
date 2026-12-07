@@ -2862,10 +2862,12 @@ pub async fn activate_scene(
     // each screen's stack lives is decided once, against the outputs the
     // zone will have, and not once for the current layout and again for
     // its own.
-    if let Some(layout_id) = &layout_id
-        && let Some(layout) = ctx.layout.get(layout_id).await
-    {
-        mutation.realign_primary_layout(&layout);
+    let named_layout = match &layout_id {
+        Some(layout_id) => ctx.layout.get(layout_id).await,
+        None => None,
+    };
+    if let Some(layout) = &named_layout {
+        mutation.realign_primary_layout(layout);
     }
 
     let commit = ctx.scene.commit(mutation).await?;
@@ -2873,7 +2875,8 @@ pub async fn activate_scene(
     ctx.scene
         .apply_media_soft_admission(command.scene_id, &scene_name, estimated_cost_us)
         .await;
-    let layout = apply_activation_layout(ctx, layout_guard, layout_id).await;
+    let layout =
+        apply_activation_layout(ctx, layout_guard, command.scene_id, layout_id, named_layout).await;
     let brightness = apply_activation_brightness(ctx, activation_brightness).await;
 
     // Which scene is active decides which devices are worth connecting.
@@ -2893,10 +2896,44 @@ pub async fn activate_scene(
     })
 }
 
+/// Put the rig back on the layout that is active, after a scene went on with
+/// the rig already on a layout that was then not published.
+///
+/// Answers with the scene as that left it, or `None` when it could not be
+/// committed. The caller's guard keeps the active layout the active one.
+pub(super) async fn return_to_active_layout(
+    ctx: &SceneLibraryContext,
+    _guard: &LayoutUpdateGuard,
+    scene_id: SceneId,
+) -> Option<super::scene_activation::ObservedScene> {
+    loop {
+        let mut mutation = ctx.scene.begin_mutation().await;
+        mutation.realign_primary_layout(&ctx.layout.current());
+        mutation.settle_screens();
+        let scene = mutation.scenes().get(&scene_id).cloned();
+        match ctx.scene.commit(mutation).await {
+            Ok(commit) => {
+                let revision = commit.revision();
+                return scene
+                    .map(|scene| super::scene_activation::ObservedScene { scene, revision });
+            }
+            Err(error) if super::scene_tree::scene_commit_was_superseded(&error) => {}
+            Err(error) => {
+                tracing::warn!(%error, "the rig is not on the active layout");
+                return None;
+            }
+        }
+    }
+}
+
+/// Publish the layout a scene names. `layout` is the one the rig was aligned
+/// with when the scene went on, `None` when there is none by that id.
 async fn apply_activation_layout(
     ctx: &SceneLibraryContext,
     guard: LayoutUpdateGuard,
+    scene_id: SceneId,
     layout_id: Option<hypercolor_types::identity::LayoutId>,
+    layout: Option<SpatialLayout>,
 ) -> SceneLayoutActivationOutcome {
     let Some(layout_id) = layout_id else {
         return SceneLayoutActivationOutcome {
@@ -2905,7 +2942,6 @@ async fn apply_activation_layout(
             message: None,
         };
     };
-    let layout = ctx.layout.get(&layout_id).await;
     let Some(layout) = layout else {
         let message = format!("scene layout '{layout_id}' is not available");
         ctx.event_bus.publish(HypercolorEvent::Error {
@@ -2924,6 +2960,9 @@ async fn apply_activation_layout(
         .layout
         .admit_persisted_update_under_guard(&guard, layout, ctx.scene.layout_runtime())
         .await;
+    if result.is_err() {
+        return_to_active_layout(ctx, &guard, scene_id).await;
+    }
     drop(guard);
     match result {
         Ok(_) => SceneLayoutActivationOutcome {

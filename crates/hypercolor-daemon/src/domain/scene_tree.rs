@@ -1461,7 +1461,7 @@ async fn normalize_against_layer(
     })
 }
 
-fn scene_commit_was_superseded(error: &DomainError) -> bool {
+pub(super) fn scene_commit_was_superseded(error: &DomainError) -> bool {
     matches!(
         error,
         DomainError::Conflict {
