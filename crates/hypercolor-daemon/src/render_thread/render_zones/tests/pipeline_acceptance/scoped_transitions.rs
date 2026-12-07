@@ -42,6 +42,18 @@ impl SplitRig {
         desk_effect: &str,
         edit: impl FnOnce(&mut Scene),
     ) -> Option<Self> {
+        Self::start_at(DESK_X, mode, step, desk_effect, edit).await
+    }
+
+    /// The same with the desk's outputs centered on `desk_x`. The desk is
+    /// drawn over the theater where they overlap.
+    async fn start_at(
+        desk_x: f32,
+        mode: RenderAccelerationMode,
+        step: Duration,
+        desk_effect: &str,
+        edit: impl FnOnce(&mut Scene),
+    ) -> Option<Self> {
         let registry = builtin_registry();
         let solid_id = builtin_effect_id(&registry, "solid_color");
         let outputs = |x: f32, ids: [&str; 2]| {
@@ -56,7 +68,7 @@ impl SplitRig {
         };
         let sconces = outputs(THEATER_X, ["sconces", "low"]);
         let theater = solid_zone("Theater", solid_id, BLUE, sconces);
-        let mut desk = solid_zone("Desk", solid_id, RED, outputs(DESK_X, ["keys", "high"]));
+        let mut desk = solid_zone("Desk", solid_id, RED, outputs(desk_x, ["keys", "high"]));
         desk.role = ZoneRole::Primary;
         desk.brightness = 0.6;
         if desk_effect != "solid_color" {
@@ -669,6 +681,40 @@ async fn an_effect_that_starts_with_a_switch_is_owed_no_time() {
         assert_eq!(
             plain.desk, skipped.desk,
             "frame {index}: the effect that goes on"
+        );
+    }
+}
+
+/// A zone's layout covers the whole canvas, so zones overlap. Where the desk
+/// lies over the theater the canvas shows the desk, and a transition of the
+/// theater leaves that part of it alone.
+#[tokio::test]
+async fn the_preview_shows_the_desk_where_it_covers_a_fading_theater() {
+    for mode in [RenderAccelerationMode::Cpu, RenderAccelerationMode::Gpu] {
+        let step = Duration::from_millis(20);
+        let rig = SplitRig::start_at(THEATER_X, mode, step, "solid_color", |_| {}).await;
+        let Some(mut rig) = rig else {
+            return;
+        };
+        let _watched = rig.pipeline.state.preview_runtime.scene_canvas_receiver();
+        rig.settle_samples();
+        rig.desk_shade = Some(40);
+        rig.step_until("both zones", |frame| {
+            shade(frame) == 40 && frame.theater[0] == [BLUE; HALF]
+        })
+        .await;
+        rig.switch().await;
+        let mut seen = Vec::new();
+        for shade in 41..=80 {
+            rig.desk_shade = Some(shade);
+            rig.frame().await;
+            seen.push(rig.preview()[0]);
+        }
+        assert!(
+            seen.iter().all(|pixel| pixel[1..] == [0, 0])
+                && seen.windows(2).all(|pair| pair[0][0] <= pair[1][0])
+                && seen[9][0] > 45,
+            "{mode:?}: the canvas should follow the desk: {seen:?}"
         );
     }
 }
