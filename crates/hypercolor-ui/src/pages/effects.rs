@@ -27,7 +27,7 @@ use crate::control_session::{
 };
 use crate::icons::*;
 use crate::toasts;
-use crate::zones::shown::lock_notice;
+use crate::zones::shown::{SceneEdit, lock_notice};
 use crate::zones::{ScenesContext, ZoneEffectState, ZonesContext};
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::effect::{ControlDefinition, EffectCategory};
@@ -38,7 +38,7 @@ mod zone_controls;
 
 use phone_view::{PANEL_ID, PhoneView, VIEW_PARAM, view_for_key};
 use support::{LoadingSkeleton, drag_callbacks, expand_control_updates, persist_to_storage};
-use zone_controls::{ControlsZoneName, ZoneControlSchemaCache, ZoneScopedControls};
+use zone_controls::{ControlsLock, ControlsZoneName, ZoneControlSchemaCache, ZoneScopedControls};
 
 use crate::style_utils::{category_accent_rgb, filter_chips};
 
@@ -163,6 +163,14 @@ pub fn EffectsPage() -> impl IntoView {
             }
         })
     });
+    // Why the controls of the primary panel can't be changed, when they
+    // can't: they belong to the scene the zone they edit shows.
+    let controls_refusal = Memo::new(move |_| {
+        let zone_id = fx
+            .active_effect_target
+            .with(|target| target.as_ref().map(|target| target.zone_id.clone()))?;
+        zones_ctx.refusal(SceneEdit::Controls, &zone_id)
+    });
     let control_session = use_control_patch_session(ControlPatchConfig {
         target: Signal::derive(move || {
             fx.active_effect_target
@@ -180,6 +188,7 @@ pub fn EffectsPage() -> impl IntoView {
         recover: Callback::new(move |()| fx.refresh_active_effect()),
         on_committed,
         flush_guard: None,
+        locked: Signal::derive(move || controls_refusal.with(Option::is_some)),
     });
 
     // Persist filter changes to localStorage
@@ -937,6 +946,7 @@ pub fn EffectsPage() -> impl IntoView {
                                                             "Controls"
                                                         </h3>
                                                         <ControlsZoneName />
+                                                        <ControlsLock />
                                                         <div class="flex-1" />
                                                         <button
                                                             class="p-1 rounded-md hover:bg-surface-hover/40 text-fg-tertiary/50 hover:text-fg-secondary transition-all duration-150 max-md:hidden"
@@ -955,6 +965,7 @@ pub fn EffectsPage() -> impl IntoView {
                                                         control_values=control_values
                                                         accent_rgb=accent_rgb
                                                         on_control_change=on_control_change
+                                                        refusal=controls_refusal
                                                         schema_cache=zone_schema_cache
                                                     />
                                                     <CaptureSharedControls
@@ -1014,6 +1025,7 @@ pub fn EffectsPage() -> impl IntoView {
                                                                 "Controls"
                                                             </h3>
                                                             <ControlsZoneName />
+                                                            <ControlsLock />
                                                             <div class="flex-1" />
                                                             <button
                                                                 class="p-1 rounded-md hover:bg-surface-hover/40 text-fg-tertiary/50 hover:text-fg-secondary transition-all duration-150"
@@ -1032,6 +1044,7 @@ pub fn EffectsPage() -> impl IntoView {
                                                             control_values=control_values
                                                             accent_rgb=accent_rgb
                                                             on_control_change=on_control_change
+                                                            refusal=controls_refusal
                                                             schema_cache=zone_schema_cache
                                                         />
                                                         <CaptureSharedControls

@@ -34,6 +34,7 @@ use super::source::{blend_options, blend_value, fit_options, fit_value, parse_bl
 use super::{
     LayerTargetHost, LayerWrites, TargetSubject, delete_layer, reorder_layer, update_layer,
 };
+use crate::components::locked_edits::LockedEdits;
 use crate::components::silk_select::SilkSelect;
 use crate::components::value_slider::{ValueFormat, ValueRange, ValueSlider};
 use crate::face_blend::{
@@ -186,6 +187,18 @@ pub fn LayerRow(
 ) -> impl IntoView {
     let initial = layer.get_untracked();
     let on_layers_mutated = writes.mutated;
+    // Why the layer can't be changed, when it can't. What only reads it
+    // stays: its values, its disclosures, and copying it elsewhere.
+    let refusal = Memo::new({
+        let zone_id = zone_id.clone();
+        move |_| writes.refusal(&zone_id)
+    });
+    let locked = move || refusal.with(Option::is_some);
+    let remove_words = move || {
+        remove_title
+            .and_then(|title| title.get())
+            .unwrap_or_else(|| "Delete layer".to_owned())
+    };
     let (icon, accent_rgb, kind_word) = source_meta(&initial.source);
     let is_face = on_screen && matches!(initial.source, LayerSource::Effect { .. });
     let kind_word = if is_face { "Face" } else { kind_word };
@@ -258,7 +271,8 @@ pub fn LayerRow(
         }
     });
     // A host with nowhere to choose outputs gets the same words as plain
-    // text: a chip that opens nothing is worse than none.
+    // text, and so does a locked layer: a chip that opens nothing is worse
+    // than none.
     let fixed_target = targets.with_untracked(|host| host.as_ref().is_some_and(|host| host.fixed));
     let edit_target = move |ev: web_sys::MouseEvent| {
         ev.stop_propagation();
@@ -301,6 +315,9 @@ pub fn LayerRow(
     });
     let composition_zone = zone_id.clone();
     let set_composition = Callback::new(move |(mode, opacity): (BlendMode, f32)| {
+        if writes.refuses(&composition_zone) {
+            return;
+        }
         // A stack that replaces what is behind it has no amount to blend by.
         let opacity = if meets_backdrop.get_untracked() && !mode.blends_with_base() {
             1.0
@@ -355,6 +372,7 @@ pub fn LayerRow(
                                     layer=layer
                                     effect_cache=effect_cache
                                     on_layers_mutated=on_layers_mutated
+                                    refusal=refusal
                                     face=is_face
                                 />
                             </div>
@@ -364,12 +382,19 @@ pub fn LayerRow(
                     .then(|| {
                         view! {
                             <div class=controls_class>
-                                <MediaPlaybackSection
-                                    zone_id=zone_id.clone()
-                                    layer=layer
-                                    fence=fence
-                                    writes=writes
-                                />
+                                {
+                                    let zone_id = zone_id.clone();
+                                    view! {
+                                        <LockedEdits refusal=refusal>
+                                            <MediaPlaybackSection
+                                                zone_id=zone_id.clone()
+                                                layer=layer
+                                                fence=fence
+                                                writes=writes
+                                            />
+                                        </LockedEdits>
+                                    }
+                                }
                             </div>
                         }
                     })}
@@ -530,7 +555,7 @@ pub fn LayerRow(
                         </span>
                         {move || {
                             let RowTarget { words, detail } = target.get()?;
-                            if fixed_target {
+                            if fixed_target || locked() {
                                 return match words {
                                     TargetWords::WholeZone => None,
                                     TargetWords::Outputs { label, .. } => Some(view! {
@@ -669,8 +694,9 @@ pub fn LayerRow(
                                 <button
                                     type="button"
                                     class="rounded-md p-1.5 text-fg-tertiary transition-colors hover:text-fg-primary disabled:opacity-25"
-                                    disabled=move || !can_move_up()
-                                    title="Move layer up"
+                                    disabled=move || !can_move_up() || locked()
+                                    aria-label="Move layer up"
+                                    title=move || refusal.get().unwrap_or_else(|| "Move layer up".to_owned())
                                     on:click=move |_| reorder_layer(
                                         zone_up.clone(),
                                         group.get_untracked(),
@@ -686,8 +712,9 @@ pub fn LayerRow(
                                 <button
                                     type="button"
                                     class="rounded-md p-1.5 text-fg-tertiary transition-colors hover:text-fg-primary disabled:opacity-25"
-                                    disabled=move || !can_move_down()
-                                    title="Move layer down"
+                                    disabled=move || !can_move_down() || locked()
+                                    aria-label="Move layer down"
+                                    title=move || refusal.get().unwrap_or_else(|| "Move layer down".to_owned())
                                     on:click=move |_| reorder_layer(
                                         zone_down.clone(),
                                         group.get_untracked(),
@@ -704,12 +731,10 @@ pub fn LayerRow(
                         })}
                     <button
                         type="button"
-                        class="rounded-md p-1.5 text-fg-tertiary transition-colors hover:text-status-error btn-press"
-                        title=move || {
-                            remove_title
-                                .and_then(|title| title.get())
-                                .unwrap_or_else(|| "Delete layer".to_owned())
-                        }
+                        class="rounded-md p-1.5 text-fg-tertiary transition-colors hover:text-status-error btn-press disabled:cursor-not-allowed disabled:opacity-25 disabled:hover:text-fg-tertiary"
+                        disabled=locked
+                        aria-label=remove_words
+                        title=move || refusal.get().unwrap_or_else(remove_words)
                         data-layer-remove=""
                         on:click={
                             let zone_id = zone_id.clone();
@@ -783,14 +808,21 @@ pub fn LayerRow(
                                     }}
                                 </span>
                             </summary>
-                            <div class="space-y-3 border-t border-edge-subtle/45 px-3 py-3">
-                                {blend_controls()}
+                            <div class="border-t border-edge-subtle/45 px-3 py-3">
+                                <LockedEdits refusal=refusal>
+                                    <div class="space-y-3">{blend_controls()}</div>
+                                </LockedEdits>
                             </div>
                         </details>
                     }
                     .into_any()
                 } else {
-                    blend_controls().into_any()
+                    view! {
+                        <LockedEdits refusal=refusal>
+                            <div class="space-y-3">{blend_controls()}</div>
+                        </LockedEdits>
+                    }
+                    .into_any()
                 }}
                 </div>
                 {(!on_screen).then(source_controls)}
@@ -816,8 +848,11 @@ pub fn LayerRow(
                         <Show when=move || shaped.get()>
                             <button
                                 type="button"
-                                class="ml-auto rounded px-1.5 py-0.5 text-[10px] font-medium text-fg-tertiary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary btn-press"
-                                title="Reset fit, brightness, saturation, tint and scale"
+                                class="ml-auto rounded px-1.5 py-0.5 text-[10px] font-medium text-fg-tertiary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary btn-press disabled:cursor-not-allowed disabled:opacity-40"
+                                disabled=locked
+                                title=move || refusal.get().unwrap_or_else(|| {
+                                    "Reset fit, brightness, saturation, tint and scale".to_owned()
+                                })
                                 data-layer-reset=""
                                 on:click=move |event| {
                                     // The button sits in the summary and
@@ -836,135 +871,139 @@ pub fn LayerRow(
                             </button>
                         </Show>
                     </summary>
-                    <div class="space-y-3 border-t border-edge-subtle/45 px-3 py-3">
-                        <SilkSelect
-                            aria_label="Fit"
-                            value=Signal::derive(move || fit_value(layer.get().transform.fit).to_owned())
-                            options=Signal::derive(fit_options)
-                            on_change=Callback::new({
-                                let zone_id = zone_id.clone();
-                                move |value: String| {
-                                    let mut next = layer.get_untracked();
-                                    next.transform.fit = parse_fit(&value);
-                                    update_layer(
-                                        zone_id.clone(),
-                                        next,
-                                        fence.get_untracked(),
-                                        writes,
-                                    );
-                                }
-                            })
-                            placeholder="Fit"
-                            class="border border-edge-subtle bg-surface-sunken/55 px-2.5 py-1.5 text-[11px] text-fg-primary"
-                            label_class="font-mono"
-                        />
-                        <div class="space-y-0.5">
-                            <LayerSlider
-                                label="Brightness"
-                                value=Signal::derive(move || layer.get().adjust.brightness)
-                                min=0.0
-                                max=4.0
-                                step=0.05
-                                default=LayerAdjust::default().brightness
-                                on_change=Callback::new({
-                                    let zone_id = zone_id.clone();
-                                    move |value: f32| {
-                                        let mut next = layer.get_untracked();
-                                        next.adjust.brightness = value.clamp(0.0, 4.0);
-                                        update_layer(
-                                            zone_id.clone(),
-                                            next,
-                                            fence.get_untracked(),
-                                            writes,
-                                        );
-                                    }
-                                })
-                            />
-                            <LayerSlider
-                                label="Saturation"
-                                value=Signal::derive(move || layer.get().adjust.saturation)
-                                min=0.0
-                                max=4.0
-                                step=0.05
-                                default=LayerAdjust::default().saturation
-                                on_change=Callback::new({
-                                    let zone_id = zone_id.clone();
-                                    move |value: f32| {
-                                        let mut next = layer.get_untracked();
-                                        next.adjust.saturation = value.clamp(0.0, 4.0);
-                                        update_layer(
-                                            zone_id.clone(),
-                                            next,
-                                            fence.get_untracked(),
-                                            writes,
-                                        );
-                                    }
-                                })
-                            />
-                            <LayerSlider
-                                label="Tint"
-                                value=Signal::derive(move || layer.get().adjust.tint_strength)
-                                min=0.0
-                                max=1.0
-                                step=0.01
-                                default=LayerAdjust::default().tint_strength
-                                on_change=Callback::new({
-                                    let zone_id = zone_id.clone();
-                                    move |value: f32| {
-                                        let mut next = layer.get_untracked();
-                                        next.adjust.tint_strength = value.clamp(0.0, 1.0);
-                                        update_layer(
-                                            zone_id.clone(),
-                                            next,
-                                            fence.get_untracked(),
-                                            writes,
-                                        );
-                                    }
-                                })
-                            />
-                            <LayerSlider
-                                label="Scale X"
-                                value=Signal::derive(move || layer.get().transform.scale[0])
-                                min=0.1
-                                max=4.0
-                                step=0.05
-                                default=LayerTransform::default().scale[0]
-                                on_change=Callback::new({
-                                    let zone_id = zone_id.clone();
-                                    move |value: f32| {
-                                        let mut next = layer.get_untracked();
-                                        next.transform.scale[0] = value.clamp(0.1, 4.0);
-                                        update_layer(
-                                            zone_id.clone(),
-                                            next,
-                                            fence.get_untracked(),
-                                            writes,
-                                        );
-                                    }
-                                })
-                            />
-                            <LayerSlider
-                                label="Scale Y"
-                                value=Signal::derive(move || layer.get().transform.scale[1])
-                                min=0.1
-                                max=4.0
-                                step=0.05
-                                default=LayerTransform::default().scale[1]
-                                on_change=Callback::new({
-                                    let zone_id = zone_id.clone();
-                                    move |value: f32| {
-                                        let mut next = layer.get_untracked();
-                                        next.transform.scale[1] = value.clamp(0.1, 4.0);
-                                        update_layer(
-                                            zone_id.clone(),
-                                            next,
-                                            fence.get_untracked(),
-                                            writes,
-                                        );
-                                    }
-                                })
-                            />
-                        </div>
+                    <div class="border-t border-edge-subtle/45 px-3 py-3">
+                        <LockedEdits refusal=refusal>
+                            <div class="space-y-3">
+                                <SilkSelect
+                                    aria_label="Fit"
+                                    value=Signal::derive(move || fit_value(layer.get().transform.fit).to_owned())
+                                    options=Signal::derive(fit_options)
+                                    on_change=Callback::new({
+                                        let zone_id = zone_id.clone();
+                                        move |value: String| {
+                                            let mut next = layer.get_untracked();
+                                            next.transform.fit = parse_fit(&value);
+                                            update_layer(
+                                                zone_id.clone(),
+                                                next,
+                                                fence.get_untracked(),
+                                                writes,
+                                            );
+                                        }
+                                    })
+                                    placeholder="Fit"
+                                    class="border border-edge-subtle bg-surface-sunken/55 px-2.5 py-1.5 text-[11px] text-fg-primary"
+                                    label_class="font-mono"
+                                />
+                                <div class="space-y-0.5">
+                                    <LayerSlider
+                                        label="Brightness"
+                                        value=Signal::derive(move || layer.get().adjust.brightness)
+                                        min=0.0
+                                        max=4.0
+                                        step=0.05
+                                        default=LayerAdjust::default().brightness
+                                        on_change=Callback::new({
+                                            let zone_id = zone_id.clone();
+                                            move |value: f32| {
+                                                let mut next = layer.get_untracked();
+                                                next.adjust.brightness = value.clamp(0.0, 4.0);
+                                                update_layer(
+                                                    zone_id.clone(),
+                                                    next,
+                                                    fence.get_untracked(),
+                                                    writes,
+                                                );
+                                            }
+                                        })
+                                    />
+                                    <LayerSlider
+                                        label="Saturation"
+                                        value=Signal::derive(move || layer.get().adjust.saturation)
+                                        min=0.0
+                                        max=4.0
+                                        step=0.05
+                                        default=LayerAdjust::default().saturation
+                                        on_change=Callback::new({
+                                            let zone_id = zone_id.clone();
+                                            move |value: f32| {
+                                                let mut next = layer.get_untracked();
+                                                next.adjust.saturation = value.clamp(0.0, 4.0);
+                                                update_layer(
+                                                    zone_id.clone(),
+                                                    next,
+                                                    fence.get_untracked(),
+                                                    writes,
+                                                );
+                                            }
+                                        })
+                                    />
+                                    <LayerSlider
+                                        label="Tint"
+                                        value=Signal::derive(move || layer.get().adjust.tint_strength)
+                                        min=0.0
+                                        max=1.0
+                                        step=0.01
+                                        default=LayerAdjust::default().tint_strength
+                                        on_change=Callback::new({
+                                            let zone_id = zone_id.clone();
+                                            move |value: f32| {
+                                                let mut next = layer.get_untracked();
+                                                next.adjust.tint_strength = value.clamp(0.0, 1.0);
+                                                update_layer(
+                                                    zone_id.clone(),
+                                                    next,
+                                                    fence.get_untracked(),
+                                                    writes,
+                                                );
+                                            }
+                                        })
+                                    />
+                                    <LayerSlider
+                                        label="Scale X"
+                                        value=Signal::derive(move || layer.get().transform.scale[0])
+                                        min=0.1
+                                        max=4.0
+                                        step=0.05
+                                        default=LayerTransform::default().scale[0]
+                                        on_change=Callback::new({
+                                            let zone_id = zone_id.clone();
+                                            move |value: f32| {
+                                                let mut next = layer.get_untracked();
+                                                next.transform.scale[0] = value.clamp(0.1, 4.0);
+                                                update_layer(
+                                                    zone_id.clone(),
+                                                    next,
+                                                    fence.get_untracked(),
+                                                    writes,
+                                                );
+                                            }
+                                        })
+                                    />
+                                    <LayerSlider
+                                        label="Scale Y"
+                                        value=Signal::derive(move || layer.get().transform.scale[1])
+                                        min=0.1
+                                        max=4.0
+                                        step=0.05
+                                        default=LayerTransform::default().scale[1]
+                                        on_change=Callback::new({
+                                            let zone_id = zone_id.clone();
+                                            move |value: f32| {
+                                                let mut next = layer.get_untracked();
+                                                next.transform.scale[1] = value.clamp(0.1, 4.0);
+                                                update_layer(
+                                                    zone_id.clone(),
+                                                    next,
+                                                    fence.get_untracked(),
+                                                    writes,
+                                                );
+                                            }
+                                        })
+                                    />
+                                </div>
+                            </div>
+                        </LockedEdits>
                     </div>
                 </details>
             </div>

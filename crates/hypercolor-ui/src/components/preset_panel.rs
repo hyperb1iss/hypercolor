@@ -8,8 +8,9 @@ use std::collections::HashMap;
 
 use crate::api;
 use crate::control_value_json::controls_to_json;
-use crate::icons::LuZap;
+use crate::icons::{LuLock, LuZap};
 use crate::toasts;
+use crate::zones::shown::SceneEdit;
 use hypercolor_color::Hsl;
 use hypercolor_leptos_ext::events::{document as browser_document, target_closest};
 use hypercolor_types::control::ControlValue;
@@ -167,6 +168,13 @@ pub fn PresetToolbar(
 
     let has_editable_selection =
         Memo::new(move |_| selected_preset.get().is_some_and(|preset| preset.editable));
+    // "Default" is no preset: it replaces the layer with the effect's
+    // defaults, which a locked scene refuses. A preset applies the effect
+    // again, which always works.
+    let reset_refusal = Memo::new(move |_| {
+        let zone = zones_ctx.target_zone()?;
+        zones_ctx.refusal(SceneEdit::ResetControls, &zone.id)
+    });
 
     // Refresh helper
     let refresh_presets = move || {
@@ -400,6 +408,7 @@ pub fn PresetToolbar(
                                     selected_id=selected_id
                                     active_preset_modified=active_preset_modified
                                     has_editable_selection=has_editable_selection
+                                    reset_refusal=reset_refusal
                                     accent_rgb=accent_rgb
                                     on_select=Callback::new(on_select_value)
                                     on_save=on_save
@@ -460,6 +469,7 @@ fn PresetSelectorRow(
     selected_id: ReadSignal<Option<String>>,
     active_preset_modified: Signal<bool>,
     has_editable_selection: Memo<bool>,
+    reset_refusal: Memo<Option<String>>,
     accent_rgb: Signal<String>,
     on_select: Callback<String>,
     on_save: impl Fn(leptos::ev::MouseEvent) + 'static,
@@ -625,6 +635,7 @@ fn PresetSelectorRow(
                                     value="".to_string()
                                     label="Default".to_string()
                                     swatch_rgb=default_swatch
+                                    refusal=reset_refusal
                                     is_selected=Signal::derive(move || selected_id.get().is_none())
                                     on_click=Callback::new(move |val: String| {
                                         on_select.run(val);
@@ -843,6 +854,9 @@ fn DropdownItem(
     #[prop(optional, into)] description: String,
     #[prop(into)] swatch_rgb: String,
     #[prop(into)] is_selected: Signal<bool>,
+    /// Why the item can't be chosen, when it can't.
+    #[prop(optional, into)]
+    refusal: Signal<Option<String>>,
     on_click: Callback<String>,
 ) -> impl IntoView {
     let val = value.clone();
@@ -852,7 +866,9 @@ fn DropdownItem(
         <button
             type="button"
             class="preset-option w-full text-left pl-4 pr-3 py-[9px] text-xs cursor-pointer \
-                   flex items-center gap-2.5"
+                   flex items-center gap-2.5 disabled:cursor-not-allowed disabled:opacity-60"
+            disabled=move || refusal.with(Option::is_some)
+            title=move || refusal.get()
             class=("preset-option-active", move || is_selected.get())
             class=("text-[var(--text-tertiary)]", move || !is_selected.get())
             style=format!("--item-rgb: {swatch_rgb}")
@@ -866,6 +882,12 @@ fn DropdownItem(
                     </span>
                 })}
             </span>
+
+            {move || refusal.with(Option::is_some).then(|| view! {
+                <span class="flex shrink-0 text-[var(--status-warning)]">
+                    <Icon icon=LuLock width="11px" height="11px" />
+                </span>
+            })}
 
             // Right-side "● Now" dot when selected — pulses in the item's
             // own colour, so the active row's accent bleeds all the way

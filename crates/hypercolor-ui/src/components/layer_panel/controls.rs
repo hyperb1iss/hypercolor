@@ -15,6 +15,7 @@ use leptos::prelude::*;
 use crate::api;
 use crate::components::control_panel::ControlPanel;
 use crate::components::control_panel::capture_group::CaptureSharedControls;
+use crate::components::locked_edits::LockedEdits;
 use crate::components::section_label::{LabelSize, LabelTone, label_class};
 use crate::components::value_slider::{ValueFormat, ValueRange, ValueSlider};
 use crate::control_session::{
@@ -41,6 +42,9 @@ pub fn EffectControlsSection(
     layer: Signal<SceneLayer>,
     effect_cache: super::LayerEffectCache,
     on_layers_mutated: Callback<()>,
+    /// Why the controls can't be changed, when they can't.
+    #[prop(into)]
+    refusal: Signal<Option<String>>,
     /// The layer is a screen's face, whose controls are its settings and
     /// are called that wherever they are named.
     #[prop(optional)]
@@ -157,6 +161,7 @@ pub fn EffectControlsSection(
         }),
         on_committed: None,
         flush_guard: None,
+        locked: Signal::derive(move || refusal.with(Option::is_some)),
     });
     Effect::new(move |_| {
         if let LayerSource::Effect { controls, .. } = layer.get().source {
@@ -174,12 +179,15 @@ pub fn EffectControlsSection(
                     <div class="rounded-lg border border-edge-subtle/50 bg-surface-sunken/40 px-3 py-4 text-center text-[11px] text-fg-tertiary/55">{loading}</div>
                 }
             >
-                <ControlPanel
-                    controls=defs
-                    control_values=values
-                    accent_rgb=Signal::derive(|| LAYER_ACCENT_RGB.to_owned())
-                    on_change=on_change
-                />
+                <LockedEdits refusal=refusal>
+                    <ControlPanel
+                        controls=defs
+                        control_values=values
+                        accent_rgb=Signal::derive(|| LAYER_ACCENT_RGB.to_owned())
+                        on_change=on_change
+                    />
+                </LockedEdits>
+                // These tune capture for the whole rig, not this layer.
                 <CaptureSharedControls
                     visible=screen_reactive
                     accent_rgb=Signal::derive(|| LAYER_ACCENT_RGB.to_owned())

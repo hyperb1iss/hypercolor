@@ -21,6 +21,7 @@ pub mod layer_panel;
 pub mod layout_builder;
 pub mod layout_canvas;
 pub mod layout_zone_properties;
+pub mod locked_edits;
 pub mod media_grid;
 pub mod media_kind;
 pub mod media_preview;

@@ -58,11 +58,13 @@ use leptos_icons::Icon;
 
 use crate::api;
 use crate::app::{CapabilitiesContext, WsContext};
+use crate::components::locked_edits::LockNote;
 use crate::components::section_label::{LabelSize, LabelTone, label_class};
 use crate::components::silk_select::SilkSelect;
 use crate::icons::*;
 use crate::toasts;
 use crate::ws::messages::layer_health_key;
+use crate::zones::shown::{SceneEdit, refusal, zone_scene};
 use crate::zones::surface::zone_display_name;
 
 use mount::{MountedRow, RowKey, RowSlot, inherit_mounts};
@@ -153,14 +155,47 @@ pub struct LayerWrites {
     pub capabilities: Option<CapabilitiesContext>,
     /// The host's undo history, when it keeps one.
     pub history: Option<LayerHistoryHost>,
+    /// The live scene, which says whether a zone's layers can be written.
+    /// It is the host's, so it still answers a row on its way out.
+    pub scene: Signal<Option<api::SceneDocument>>,
 }
 
 impl LayerWrites {
+    /// Why the layers of the zone `zone_id` can't be written, when they
+    /// can't.
+    fn refusal(&self, zone_id: &str) -> Option<String> {
+        layers_refusal(self.scene, zone_id)
+    }
+
+    /// Whether a write to the zone `zone_id` would be refused now. Nothing
+    /// on screen offers one then, but a slider that leaves as the lock
+    /// comes still writes the value it held.
+    fn refuses(&self, zone_id: &str) -> bool {
+        untrack(|| self.refusal(zone_id)).is_some()
+    }
+
     /// Whether a replace sent now names the layer's scope.
     fn scope_field(&self) -> api::ScopeField {
         self.capabilities
             .map_or(api::ScopeField::Omitted, |caps| caps.layer_scope_field())
     }
+}
+
+/// Why the layers of the zone `zone_id` of `scene` can't be changed, when
+/// they can't. A screen's own stored zone is asked like any other.
+#[must_use]
+pub(crate) fn layers_refusal(
+    scene: Signal<Option<api::SceneDocument>>,
+    zone_id: &str,
+) -> Option<String> {
+    scene
+        .try_with(|scene| {
+            refusal(
+                SceneEdit::Layers,
+                zone_scene(&scene.as_ref()?.zones, zone_id),
+            )
+        })
+        .flatten()
 }
 
 /// One layer of a screen's own stack, as the panel lists it.
@@ -203,6 +238,9 @@ pub struct ScreenView {
     pub add_label: String,
     /// Why nothing can be added, when nothing can.
     pub no_add: Option<String>,
+    /// Why the screens' layers can't be changed, when they can't: one of
+    /// the screens shows a locked scene.
+    pub refusal: Option<String>,
 }
 
 /// One face among a zone's screens, for the zone's own list.
@@ -361,6 +399,20 @@ pub fn LayerPanel(
     let screen_view = screens.as_ref().map(|host| host.view);
     let view_now = Memo::new(move |_| screen_view.and_then(|view| view.get()));
     let on_screens = Memo::new(move |_| view_now.with(Option::is_some));
+    // Why what the panel lists can't be changed, when it can't: the scene
+    // the zone shows is locked, or the one the screens show.
+    let panel_refusal = Memo::new(move |_| {
+        view_now.with(|view| match view {
+            Some(view) => view.refusal.clone(),
+            None => layers_refusal(active_scene, &selected_zone_id.get()?),
+        })
+    });
+    // Why nothing can be added here, when nothing can.
+    let no_add = Memo::new(move |_| {
+        panel_refusal
+            .get()
+            .or_else(|| view_now.with(|view| view.as_ref()?.no_add.clone()))
+    });
     // The stack of any zone of the scene: the selected zone's as last
     // read, another's (a screen's stored zone) as the scene has it.
     let stack_of = move |zone_id: &str| -> Vec<SceneLayer> {
@@ -537,19 +589,16 @@ pub fn LayerPanel(
     // host that shows them.
     let picker_on_screens = RwSignal::new(false);
     let open_picker = move || {
+        if let Some(reason) = no_add.get_untracked() {
+            toasts::toast_error(&reason);
+            return;
+        }
         let on_screens = on_screens.get_untracked();
         let target = (!on_screens).then(|| add_target.get_untracked()).flatten();
         if let Some((target, outputs)) = &target
             && let Err(stopped) = create_scope(target, outputs)
         {
             toasts::toast_error(stopped.message());
-            return;
-        }
-        if on_screens
-            && let Some(reason) =
-                view_now.with_untracked(|view| view.as_ref().and_then(|view| view.no_add.clone()))
-        {
-            toasts::toast_error(&reason);
             return;
         }
         // The asset list is decoupled from any host page's refresh tick,
@@ -582,9 +631,14 @@ pub fn LayerPanel(
     }
     // Outputs that leave while the picker is open take its target with
     // them: the picker closes and says why, rather than go on offering
-    // content for nothing. So does a selection of screens that ends.
+    // content for nothing. So does a selection of screens that ends, and
+    // a scene that locks: the panel says why where the picker was.
     Effect::new(move |_| {
         if !show_picker.get() {
+            return;
+        }
+        if panel_refusal.with(Option::is_some) {
+            set_show_picker.set(false);
             return;
         }
         if picker_on_screens.get() {
@@ -738,6 +792,8 @@ pub fn LayerPanel(
                 />
             </Show>
 
+            <LockNote refusal=panel_refusal />
+
             // The zone's own list leads with Add layer; a selection of
             // screens leads with their layers and adds beneath them.
             <Show when=move || !on_screens.get()>
@@ -745,14 +801,15 @@ pub fn LayerPanel(
                     <button
                         type="button"
                         class="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-accent-muted/30 bg-accent/10 px-3 py-2 text-xs font-semibold text-accent transition-colors hover:bg-accent/15 btn-press disabled:cursor-not-allowed disabled:opacity-45"
-                        disabled=move || selected_zone_id.get().is_none()
+                        disabled=move || selected_zone_id.get().is_none() || no_add.with(Option::is_some)
+                        title=move || no_add.get()
                         on:click=move |_| open_picker()
                     >
                         <Icon icon=LuPlus width="13px" height="13px" />
                         "Add layer"
                     </button>
                     // What the new layer will apply to, and the way to change it.
-                    <Show when=move || add_target_words.with(Option::is_some)>
+                    <Show when=move || add_target_words.with(Option::is_some) && no_add.with(Option::is_none)>
                         <div class="mt-1.5 flex justify-center">
                             <button
                                 type="button"
@@ -1004,6 +1061,7 @@ pub fn LayerPanel(
                             replaced,
                             capabilities,
                             history,
+                            scene: active_scene,
                         };
                         let copies = on_screen
                             && view_row.with_untracked(|row| row.as_ref().is_some_and(|row| row.copies));
@@ -1071,8 +1129,8 @@ pub fn LayerPanel(
                 <button
                     type="button"
                     class="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-accent-muted/30 bg-accent/10 px-3 py-2 text-xs font-semibold text-accent transition-colors hover:bg-accent/15 btn-press disabled:cursor-not-allowed disabled:opacity-45"
-                    disabled=move || view_now.with(|view| view.as_ref().is_some_and(|view| view.no_add.is_some()))
-                    title=move || view_now.with(|view| view.as_ref().and_then(|view| view.no_add.clone()))
+                    disabled=move || no_add.with(Option::is_some)
+                    title=move || no_add.get()
                     data-screen-add=""
                     on:click=move |_| open_picker()
                 >
@@ -1196,6 +1254,9 @@ fn LayerLoadingSkeleton() -> impl IntoView {
 
 /// Push a single-field layer update, guarded by the `If-Match` precondition.
 fn update_layer(zone_id: String, layer: SceneLayer, fence: api::Fence, writes: LayerWrites) {
+    if writes.refuses(&zone_id) {
+        return;
+    }
     let layer_id = layer.id.to_string();
     let request = api::update_request_from_layer(&layer, writes.scope_field());
     let before = writes.stack.get_untracked();
@@ -1235,6 +1296,9 @@ fn delete_layer(
     fence: api::Fence,
     writes: LayerWrites,
 ) {
+    if writes.refuses(&zone_id) {
+        return;
+    }
     if let Some(history) = writes.history {
         history.remove.run((zone_id, layer_id, name));
         return;
@@ -1268,6 +1332,9 @@ fn reorder_layer(
     fence: api::Fence,
     writes: LayerWrites,
 ) {
+    if writes.refuses(&zone_id) {
+        return;
+    }
     if let Some(history) = writes.history {
         history.reorder.run((zone_id, group, layer_id, delta, name));
         return;

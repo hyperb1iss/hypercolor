@@ -71,6 +71,12 @@ pub struct ControlPatchConfig {
     /// drops the pending batch; the guard performs its own user feedback
     /// (toast, value revert) before returning.
     pub flush_guard: Option<Callback<(), bool>>,
+    /// Whether the daemon refuses edits of these controls. While it does,
+    /// the session takes none. As it starts to, everything not yet
+    /// confirmed is let go and the daemon's values come back, and a write
+    /// already out that is refused for it says nothing: the controls say
+    /// why by then.
+    pub locked: Signal<bool>,
 }
 
 /// Handle returned by [`use_control_patch_session`].
@@ -155,6 +161,7 @@ pub fn use_control_patch_session(config: ControlPatchConfig) -> ControlPatchSess
         recover,
         on_committed,
         flush_guard,
+        locked,
     } = config;
 
     let optimistic = OptimisticControlSession::new();
@@ -167,8 +174,18 @@ pub fn use_control_patch_session(config: ControlPatchConfig) -> ControlPatchSess
         move || active.store(false, Ordering::Release)
     });
 
+    let refuses = move || locked.try_get_untracked().unwrap_or(false);
+    Effect::new(move |was_locked: Option<bool>| {
+        let now = locked.get();
+        if now && was_locked == Some(false) {
+            optimistic.fail_flush();
+            recover.run(());
+        }
+        now
+    });
+
     let flush_core = move || {
-        if !active.load(Ordering::Acquire) {
+        if !active.load(Ordering::Acquire) || refuses() {
             optimistic.clear_pending();
             return;
         }
@@ -283,7 +300,9 @@ pub fn use_control_patch_session(config: ControlPatchConfig) -> ControlPatchSess
                     return;
                 }
                 recover.run(());
-                on_error.run(error.to_string());
+                if !refuses() {
+                    on_error.run(error.to_string());
+                }
             },
         );
     };
@@ -291,14 +310,14 @@ pub fn use_control_patch_session(config: ControlPatchConfig) -> ControlPatchSess
     let debounced_flush = use_debounce_fn(flush_core.clone(), debounce_ms);
     let debounced_single_flush = debounced_flush.clone();
     let on_change = Callback::new(move |(name, raw): (String, serde_json::Value)| {
-        let Some(target) = target.get_untracked() else {
+        let Some(target) = target.get_untracked().filter(|_| !refuses()) else {
             return;
         };
         optimistic.admit_raw_update_to(target, set_values, &defs.get_untracked(), &name, &raw);
         debounced_single_flush();
     });
     let on_changes = Callback::new(move |updates: Vec<(String, serde_json::Value)>| {
-        let Some(target) = target.get_untracked() else {
+        let Some(target) = target.get_untracked().filter(|_| !refuses()) else {
             return;
         };
         optimistic.admit_raw_updates_to(target, set_values, &defs.get_untracked(), &updates);

@@ -32,7 +32,7 @@ use crate::components::layer_panel::scope::{
     outputs_label, zone_target_outputs,
 };
 use crate::components::layer_panel::target_checklist::{TargetChecklist, hang_popover};
-use crate::components::layer_panel::{LayerTargetHost, TargetSubject};
+use crate::components::layer_panel::{LayerTargetHost, TargetSubject, layers_refusal};
 use crate::icons::*;
 use crate::layout_utils;
 
@@ -553,6 +553,19 @@ pub(super) fn TargetEditorHost() -> impl IntoView {
         targets.light(if pointed.is_empty() { named } else { pointed });
     });
 
+    // A zone whose scene locks refuses what the editor, or a pick on the
+    // canvas, would write. Both let go.
+    Effect::new(move |_| {
+        let locked = studio
+            .selected_surface_id
+            .get()
+            .is_some_and(|zone_id| layers_refusal(studio.active_scene, &zone_id).is_some());
+        if locked {
+            targets.close_editor(studio, false);
+            targets.end_pick(studio, false);
+        }
+    });
+
     Effect::new(move |_| {
         if open.get() && !phone.get_untracked() {
             request_animation_frame(move || {
@@ -882,7 +895,13 @@ pub(crate) fn OutputLayerButton(output_ids: Vec<String>) -> impl IntoView {
                 .get()
                 .is_some_and(|zone_id| ids.with_value(|ids| offers_layer(studio, &zone_id, ids)))
     });
-    const BUTTON: &str = "btn-press mr-1 flex h-7 shrink-0 items-center gap-1 rounded-md border border-edge-subtle px-2 text-[11px] font-medium text-fg-secondary transition-colors hover:border-accent-muted hover:bg-surface-overlay hover:text-fg-primary";
+    let refused = Memo::new(move |_| {
+        if on_screens.get() {
+            return studio.screens.refusal(studio);
+        }
+        layers_refusal(studio.active_scene, &studio.selected_surface_id.get()?)
+    });
+    const BUTTON: &str = "btn-press mr-1 flex h-7 shrink-0 items-center gap-1 rounded-md border border-edge-subtle px-2 text-[11px] font-medium text-fg-secondary transition-colors hover:border-accent-muted hover:bg-surface-overlay hover:text-fg-primary disabled:cursor-not-allowed disabled:opacity-50";
     view! {
         <Show when=move || on_screens.get()>
             <button
@@ -909,7 +928,10 @@ pub(crate) fn OutputLayerButton(output_ids: Vec<String>) -> impl IntoView {
                 type="button"
                 id="output-add-layer"
                 class=BUTTON
-                title="Add a layer that plays on this selection alone"
+                disabled=move || refused.with(Option::is_some)
+                title=move || refused.get().unwrap_or_else(|| {
+                    "Add a layer that plays on this selection alone".to_owned()
+                })
                 aria-label="Add layer to the selection"
                 on:click=move |_| {
                     if on_screens.get_untracked() {

@@ -27,11 +27,15 @@ const OFFER_BUTTON: &str = "flex shrink-0 items-center rounded-md px-1.5 \
      hover:text-fg-primary disabled:cursor-not-allowed disabled:opacity-50 max-md:min-h-11 \
      max-md:px-2 max-md:text-xs";
 
-/// The glyph of a locked scene.
+/// The glyph of a locked scene. Beside something the lock refuses, `title`
+/// says what.
 #[component]
-pub fn LockGlyph(#[prop(default = "11px")] size: &'static str) -> impl IntoView {
+pub fn LockGlyph(
+    #[prop(default = "11px")] size: &'static str,
+    #[prop(default = "Locked scene".to_owned(), into)] title: String,
+) -> impl IntoView {
     view! {
-        <span class="flex shrink-0 text-status-warning" title="Locked scene">
+        <span class="flex shrink-0 text-status-warning" title=title>
             <Icon icon=LuLock width=size height=size />
             <span class="sr-only">"Locked"</span>
         </span>

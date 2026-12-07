@@ -8,19 +8,21 @@ mod rig;
 use std::collections::{HashMap, HashSet};
 
 use hypercolor_types::api::displays::{DisplayFaceRendering, DisplayFaceScope};
-use hypercolor_types::api::scene::{ZoneMember, ZoneMemberId, ZoneResource, ZoneViewOf};
+use hypercolor_types::api::scene::{
+    ZoneMember, ZoneMemberId, ZoneResource, ZoneSceneRef, ZoneViewOf,
+};
 use hypercolor_types::device::DeviceId;
 use hypercolor_types::effect::EffectId;
 use hypercolor_types::layer::{
     BlendMode, LayerAdjust, LayerScope, LayerSource, LayerTransform, SceneLayer, SceneLayerId,
 };
-use hypercolor_types::scene::{DisplayFaceTarget, SceneMutationMode, ZoneId, ZoneRole};
+use hypercolor_types::scene::{DisplayFaceTarget, SceneId, SceneMutationMode, ZoneId, ZoneRole};
 use hypercolor_ui::pages::studio::screen_model::{
     Composition, FaceReport, KEPT_CHIP, KEPT_NOTICE, KeptFaceRow, KeptSelection, PlacedScreen,
     ScreenRef, StackHome, UnplacedDisplay, add_outcome_words, card_face, copy_layer_to_scene,
     copy_prompt, faceless_displays, is_screen_layer, kept_face_row, kept_selection, placed_screens,
     plan_add_to_all_screens, plan_screen_adds, reorder_within, screen_chip, screen_panel,
-    screens_label, selected_screens, takes_copies, unplaced_face, unplaced_screen,
+    screens_label, screens_refusal, selected_screens, takes_copies, unplaced_face, unplaced_screen,
     unplaced_screens, zone_screen_lines,
 };
 use hypercolor_ui::pages::studio::screen_model::{layer_scene_id, unplaced_screen_lines};
@@ -1009,6 +1011,60 @@ fn add_to_all_screens_makes_one_layer_per_zone_that_owns_screens() {
     assert_eq!(
         plan.summary(),
         "3 screens in Main and Desk. Spare panel is in no zone and is skipped."
+    );
+}
+
+/// Put a scene in the rig's zone at `index`.
+fn shows(rig: &mut Rig, index: usize, mutation_mode: SceneMutationMode) {
+    rig.zones[index].scene = Some(ZoneSceneRef {
+        id: SceneId::new(),
+        name: "Movie Night".to_owned(),
+        mutation_mode,
+    });
+}
+
+#[test]
+fn a_screen_with_a_locked_scene_refuses_for_those_edited_with_it() {
+    let mut rig = Rig::new();
+    let screens = rig.screens();
+    assert_eq!(screens_refusal(&rig.zones, &screens), None);
+
+    // Zones 2, 3, and 4 are the screens' own, in the order of `screens`.
+    shows(&mut rig, 2, SceneMutationMode::Live);
+    shows(&mut rig, 3, SceneMutationMode::Snapshot);
+    assert_eq!(screens_refusal(&rig.zones, &screens[..1]), None);
+    let locked = Some("Movie Night is locked. Its layers and controls can't be changed.");
+    assert_eq!(
+        screens_refusal(&rig.zones, &screens[1..2]).as_deref(),
+        locked
+    );
+    assert_eq!(
+        screens_refusal(&rig.zones, &screens[..2]).as_deref(),
+        locked
+    );
+
+    // Main locks, and the first screen's own scene still says it is open.
+    shows(&mut rig, 0, SceneMutationMode::Snapshot);
+    assert_eq!(screens_refusal(&rig.zones, &screens[..1]), None);
+    // A screen the rig does not list yet goes by where its layers live.
+    rig.zones.remove(2);
+    assert_eq!(
+        screens_refusal(&rig.zones, &screens[..1]).as_deref(),
+        locked
+    );
+}
+
+#[test]
+fn add_to_all_screens_passes_over_a_locked_scene() {
+    let mut rig = Rig::new();
+    shows(&mut rig, 4, SceneMutationMode::Snapshot);
+    let plan = plan_add_to_all_screens(&rig.zones, &rig.screens(), &[]);
+    assert_eq!(plan.adds.len(), 1);
+    assert_eq!(plan.zone_names(), ["Main"]);
+    assert_eq!(plan.locked, ["Pump"]);
+    assert_eq!(
+        plan.summary(),
+        "2 screens in Main. Pump shows a locked scene and is skipped."
     );
 }
 

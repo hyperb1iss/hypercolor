@@ -573,6 +573,8 @@ fn NowPlayingChip(#[prop(into)] surface: Signal<Option<Surface>>) -> impl IntoVi
     });
     let offers_face =
         Memo::new(move |_| chip.with(|chip| chip.as_ref().is_some_and(ScreenChip::offers_face)));
+    // "+ Face" adds a layer, which the scene the screens show may refuse.
+    let no_face = Memo::new(move |_| offers_face.get().then(|| screens.refusal(studio)).flatten());
     let label = move || match chip.get() {
         Some(chip) => chip.face,
         None => Some(playing.get()),
@@ -596,11 +598,15 @@ fn NowPlayingChip(#[prop(into)] surface: Signal<Option<Surface>>) -> impl IntoVi
             id=COMPOSITION_TRIGGER_ID
             aria-controls=COMPOSITION_PANEL_ID
             aria-expanded=move || studio.composition_open.get().to_string()
-            class="group flex min-w-0 items-center gap-2 rounded-lg border border-edge-subtle/60 bg-surface-overlay/40 px-3 py-1.5 transition-colors hover:border-accent-muted hover:bg-surface-overlay/70"
+            class="group flex min-w-0 items-center gap-2 rounded-lg border border-edge-subtle/60 bg-surface-overlay/40 px-3 py-1.5 transition-colors hover:border-accent-muted hover:bg-surface-overlay/70 disabled:cursor-not-allowed disabled:opacity-60"
+            disabled=move || no_face.with(Option::is_some)
             title=move || {
-                chip.with(|chip| {
-                    chip.as_ref()
-                        .map_or("Edit this zone's layers and their settings", ScreenChip::title)
+                no_face.get().unwrap_or_else(|| {
+                    chip.with(|chip| {
+                        chip.as_ref()
+                            .map_or("Edit this zone's layers and their settings", ScreenChip::title)
+                            .to_owned()
+                    })
                 })
             }
             data-studio-chip=move || if on_screens.get() { "screen" } else { "zone" }
