@@ -5,22 +5,29 @@
 //! docks above the bottom tab bar on every page, like a mini player: what
 //! is playing, play or pause, and next, all in thumb reach. Tapping it
 //! opens a sheet with the full transport, global brightness, the zones of
-//! a multi-zone scene, and the scene list.
+//! a multi-zone rig, and the scene list.
 //!
 //! Both read the shared [`NowPlaying`] model, so they steer exactly what
 //! the desktop sidebar steers.
+
+use std::collections::BTreeSet;
 
 use leptos::prelude::*;
 use leptos_icons::Icon;
 use leptos_router::components::A;
 
+use crate::api;
 use crate::app::EffectsContext;
 use crate::components::bottom_sheet::BottomSheet;
 use crate::components::canvas_preview::CanvasPreview;
 use crate::components::now_playing::{
     CaptionInputs, NowPlaying, now_playing_caption, use_now_playing,
 };
-use crate::components::scene_picker::{SceneRow, scene_rows};
+use crate::components::scene_picker::model::{SceneRow, take_off_ticks};
+use crate::components::scene_picker::parts::{
+    LockGlyph, TakeOffButton, TakeOffForm, ThisZoneButton, ZoneDots,
+};
+use crate::components::scene_picker::use_scene_rows;
 use crate::components::section_label::{LabelSize, LabelTone, label_class};
 use crate::components::sidebar::SidebarAudioToggle;
 use crate::components::silk_select::next_highlight;
@@ -353,7 +360,9 @@ fn NowPlayingSheet(on_close: Callback<()>) -> impl IntoView {
     }
 }
 
-/// Every LED zone with what it shows and its power.
+/// Every LED zone with what it shows and its power. Tapping one selects it,
+/// as the sidebar's zone selector does: the player steers it, and it is the
+/// zone the scene list below offers to change alone.
 #[component]
 fn SheetZones() -> impl IntoView {
     let fx = expect_context::<EffectsContext>();
@@ -386,16 +395,33 @@ fn SheetZoneRow(state: ZoneEffectState) -> impl IntoView {
         state.zone.name,
         if enabled { "off" } else { "on" }
     );
+    let id = StoredValue::new(state.zone.id.clone());
+    let selected = Memo::new(move |_| {
+        zones_ctx
+            .target_zone()
+            .is_some_and(|zone| id.with_value(|id| zone.id == *id))
+    });
 
     view! {
-        <div class="flex min-h-13 items-center gap-3 pl-3 pr-1" class=(OFF_DIM, !enabled)>
-            <span class="flex shrink-0 text-sm">
-                <ZoneDot color=Signal::stored(state.zone.color.clone()) />
-            </span>
-            <div class="min-w-0 flex-1 py-2">
-                <div class="truncate text-sm font-medium text-fg-primary">{state.zone.name.clone()}</div>
-                <div class="truncate text-xs text-fg-tertiary">{label}</div>
-            </div>
+        <div
+            class="flex min-h-13 items-center pr-1 transition-colors first:rounded-t-lg last:rounded-b-lg"
+            class=(OFF_DIM, !enabled)
+            class=("bg-accent/10", move || selected.get())
+        >
+            <button
+                type="button"
+                class="flex min-w-0 flex-1 items-center gap-3 self-stretch py-2 pl-3 text-left"
+                aria-pressed=move || selected.get().to_string()
+                on:click=move |_| zones_ctx.focused_zone.set(Some(id.get_value()))
+            >
+                <span class="flex shrink-0 text-sm">
+                    <ZoneDot color=Signal::stored(state.zone.color.clone()) />
+                </span>
+                <span class="min-w-0 flex-1">
+                    <span class="block truncate text-sm font-medium text-fg-primary">{state.zone.name.clone()}</span>
+                    <span class="block truncate text-xs text-fg-tertiary">{label}</span>
+                </span>
+            </button>
             <button
                 type="button"
                 class="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg btn-press"
@@ -435,46 +461,59 @@ fn scene_radio_id(token: &str) -> String {
     }
 }
 
-/// Default and every saved scene; a tap switches. Creating, renaming, and
-/// deleting scenes stay in the page header's scene picker.
+/// Default and every saved scene; a tap puts one on. Creating, renaming,
+/// and deleting scenes stay in the page header's scene picker.
 ///
-/// The list is a radio group with one tab stop, the checked scene. Arrow
-/// keys, Home, and End move focus and check the scene they land on, as
-/// radio groups do. While a switch is in flight the other rows are
-/// `aria-disabled` rather than disabled, so focus can still move; a check
-/// that lands then is ignored until the switch settles.
+/// With one zone the list is a radio group with one tab stop, the checked
+/// scene. Arrow keys, Home, and End move focus and check the scene they
+/// land on, as radio groups do. Once several zones can each show a scene,
+/// several can be on, so the rows are plain buttons with their own tab
+/// stops, and each offers what it can do for the zone being steered. While
+/// a switch is in flight the other rows are `aria-disabled` rather than
+/// disabled, so focus can still move; a check that lands then is ignored
+/// until the switch settles.
 #[component]
 fn SheetScenes() -> impl IntoView {
     let scenes_ctx = expect_context::<ScenesContext>();
+    let zones_ctx = expect_context::<ZonesContext>();
+    let multi_zone = zones_ctx.multi_zone;
     let switching = scenes_ctx.switching;
-    let rows = Memo::new(move |_| {
-        scenes_ctx.scenes.with(|scenes| {
-            scenes_ctx
-                .active
-                .with(|active| scene_rows(scenes, active.as_ref()))
-        })
+    let rows = use_scene_rows(scenes_ctx, zones_ctx);
+    // The scene whose zones are being ticked to take it off.
+    let taking_off = RwSignal::new(None::<String>);
+    let ticked = RwSignal::new(BTreeSet::<String>::new());
+    let row_of =
+        move |token: &str| rows.with(|rows| rows.iter().find(|row| row.token() == token).cloned());
+    let taking_off_row = Memo::new(move |_| {
+        taking_off
+            .get()
+            .and_then(|token| row_of(&token))
+            .filter(|row| !row.removable().is_empty())
     });
+    let form_open =
+        Memo::new(move |_| taking_off_row.with(|row| row.as_ref().map(|row| row.label.clone())));
     // The roving tab stop: the checked row, or the first when none is.
     let tab_stop = Memo::new(move |_| {
         rows.with(|rows| {
             rows.iter()
-                .find(|row| row.active)
+                .find(|row| row.top)
                 .or_else(|| rows.first())
-                .map(|row| row.id.clone().unwrap_or_default())
+                .map(|row| row.token().to_owned())
         })
     });
-    let choose = move |row: SceneRow| {
-        if row.active || switching.get_untracked().is_some() {
-            return;
+    let switch = move |switch: Option<api::SceneSwitch>| {
+        if let Some(switch) = switch
+            && switching.get_untracked().is_none()
+        {
+            scenes_ctx.switch.run(switch);
         }
-        scenes_ctx.put_on(row.id);
     };
     let on_keydown = move |ev: web_sys::KeyboardEvent| {
-        let tokens: Vec<String> = rows.with_untracked(|rows| {
-            rows.iter()
-                .map(|row| row.id.clone().unwrap_or_default())
-                .collect()
-        });
+        if multi_zone.get_untracked() {
+            return;
+        }
+        let tokens: Vec<String> =
+            rows.with_untracked(|rows| rows.iter().map(|row| row.token().to_owned()).collect());
         let focused = browser_document()
             .and_then(|doc| doc.active_element())
             .map(|element| element.id());
@@ -493,98 +532,138 @@ fn SheetScenes() -> impl IntoView {
         {
             let _ = element.focus();
         }
-        if let Some(row) = rows.with_untracked(|rows| rows.get(target).cloned()) {
-            choose(row);
+        switch(rows.with_untracked(|rows| rows.get(target).and_then(SceneRow::choose)));
+    };
+    let take_off = move |row: &SceneRow| {
+        let focused = zones_ctx.target_zone_untracked().map(|zone| zone.id);
+        let ticks = take_off_ticks(row.removable(), focused.as_deref());
+        if row.removable().len() == 1 {
+            switch(row.take_off(&ticks));
+        } else {
+            ticked.set(ticks);
+            taking_off.set(Some(row.token().to_owned()));
         }
     };
 
     view! {
         <section aria-label="Scenes">
             <h3 class=format!("{} mb-2", label_class(LabelSize::Small, LabelTone::Default))>"Scene"</h3>
+            {move || form_open.get().map(|name| view! {
+                <div class="rounded-lg border border-edge-subtle/60 bg-surface-sunken/40">
+                    <TakeOffForm
+                        scene=name
+                        zones=Signal::derive(move || {
+                            taking_off_row.with(|row| {
+                                row.as_ref().map(|row| row.removable().to_vec()).unwrap_or_default()
+                            })
+                        })
+                        ticked=ticked
+                        busy=Signal::derive(move || switching.get().is_some())
+                        on_submit=Callback::new(move |()| {
+                            let off = taking_off_row.with_untracked(|row| {
+                                ticked.with_untracked(|ticked| row.as_ref()?.take_off(ticked))
+                            });
+                            taking_off.set(None);
+                            switch(off);
+                        })
+                        on_cancel=Callback::new(move |()| taking_off.set(None))
+                    />
+                </div>
+            })}
             <div
                 class="divide-y divide-edge-subtle/40 rounded-lg border border-edge-subtle/60 bg-surface-sunken/40"
-                role="radiogroup"
+                class:hidden=move || form_open.with(Option::is_some)
+                role=move || if multi_zone.get() { "group" } else { "radiogroup" }
                 aria-label="Scene"
                 on:keydown=on_keydown
             >
-                // Keyed by scene, so an activation updates rows in place
-                // and keyboard focus survives it.
+                // Keyed by scene, so a switch updates rows in place and
+                // keyboard focus survives it.
                 <For
                     each=move || rows.get()
-                    key=|row| row.id.clone().unwrap_or_default()
+                    key=|row| row.token().to_owned()
                     children=move |row| {
-                        let token = row.id.clone().unwrap_or_default();
-                        let lookup = token.clone();
-                        let state = Memo::new(move |_| {
-                            rows.with(|rows| {
-                                rows.iter()
-                                    .find(|row| row.id.clone().unwrap_or_default() == lookup)
-                                    .map(|row| (row.active, row.locked, row.label.clone()))
-                                    .unwrap_or_default()
+                        let token = StoredValue::new(row.token().to_owned());
+                        let row = Memo::new(move |_| {
+                            token.with_value(|token| row_of(token)).unwrap_or_default()
+                        });
+                        let is_on = Memo::new(move |_| row.with(SceneRow::is_on));
+                        // Putting Default on reports an empty token, which
+                        // the Default row's matches.
+                        let is_switching = Memo::new(move |_| {
+                            switching.with(|switching| {
+                                token.with_value(|token| switching.as_ref() == Some(token))
                             })
                         });
-                        let active = Memo::new(move |_| state.with(|state| state.0));
-                        // Deactivation reports `switching == Some("")`, which
-                        // the Default row's empty token matches.
-                        let switch_token = token.clone();
-                        let is_switching = Memo::new(move |_| {
-                            switching.get().as_deref() == Some(switch_token.as_str())
-                        });
                         let waiting = Memo::new(move |_| switching.get().is_some() && !is_switching.get());
-                        let stop_token = token.clone();
                         let is_tab_stop = Memo::new(move |_| {
-                            tab_stop.get().as_deref() == Some(stop_token.as_str())
+                            multi_zone.get()
+                                || tab_stop.with(|stop| token.with_value(|token| stop.as_ref() == Some(token)))
                         });
+                        let busy = Signal::derive(move || switching.get().is_some());
                         view! {
-                            <button
-                                type="button"
-                                role="radio"
-                                id=scene_radio_id(&token)
-                                aria-checked=move || active.get().to_string()
-                                aria-disabled=move || waiting.get().then_some("true")
-                                tabindex=move || if is_tab_stop.get() { "0" } else { "-1" }
-                                class="flex min-h-12 w-full items-center gap-3 px-3 text-left text-sm \
-                                       active:bg-surface-hover/30"
-                                class=("text-fg-primary", move || active.get())
-                                class=("text-fg-secondary", move || !active.get())
-                                class=("opacity-50", move || waiting.get())
-                                on:click=move |_| {
-                                    let row = rows.with_untracked(|rows| {
-                                        rows.iter()
-                                            .find(|row| row.id.clone().unwrap_or_default() == token)
-                                            .cloned()
-                                    });
-                                    if let Some(row) = row {
-                                        choose(row);
-                                    }
-                                }
-                            >
-                                <span class="flex h-4 w-4 shrink-0 items-center justify-center">
-                                    {move || if is_switching.get() {
-                                        Some(view! {
-                                            <span class="flex animate-spin text-fg-tertiary">
-                                                <Icon icon=LuLoader width="14px" height="14px" />
-                                                <span class="sr-only">"Switching"</span>
-                                            </span>
-                                        }.into_any())
-                                    } else if active.get() {
-                                        Some(view! {
-                                            <span class="flex text-accent">
-                                                <Icon icon=LuCheck width="14px" height="14px" />
-                                            </span>
-                                        }.into_any())
-                                    } else {
-                                        None
+                            <div class="flex items-center">
+                                <button
+                                    type="button"
+                                    role=move || (!multi_zone.get()).then_some("radio")
+                                    id=scene_radio_id(&token.get_value())
+                                    aria-checked=move || (!multi_zone.get()).then(|| row.with(SceneRow::checked))
+                                    aria-pressed=move || multi_zone.get().then(|| row.with(SceneRow::checked))
+                                    aria-disabled=move || waiting.get().then_some("true")
+                                    tabindex=move || if is_tab_stop.get() { "0" } else { "-1" }
+                                    class="flex min-h-12 min-w-0 flex-1 items-center gap-3 px-3 py-1.5 text-left text-sm \
+                                           active:bg-surface-hover/30"
+                                    class=("text-fg-primary", move || is_on.get())
+                                    class=("text-fg-secondary", move || !is_on.get())
+                                    class=("opacity-50", move || waiting.get())
+                                    on:click=move |_| switch(row.with_untracked(SceneRow::choose))
+                                >
+                                    <span class="flex h-4 w-4 shrink-0 items-center justify-center">
+                                        {move || if is_switching.get() {
+                                            Some(view! {
+                                                <span class="flex animate-spin text-fg-tertiary">
+                                                    <Icon icon=LuLoader width="14px" height="14px" />
+                                                    <span class="sr-only">"Switching"</span>
+                                                </span>
+                                            }.into_any())
+                                        } else if is_on.get() {
+                                            Some(view! {
+                                                <span class="flex text-accent">
+                                                    <Icon icon=LuCheck width="14px" height="14px" />
+                                                </span>
+                                            }.into_any())
+                                        } else {
+                                            None
+                                        }}
+                                    </span>
+                                    <span class="flex min-w-0 flex-1 flex-col">
+                                        <span class="flex min-w-0 items-center gap-2">
+                                            <span class="truncate">{move || row.with(|row| row.label.clone())}</span>
+                                            {move || view! { <ZoneDots row=row.get() /> }}
+                                            {move || row.with(|row| row.locked).then(|| view! { <LockGlyph size="13px" /> })}
+                                        </span>
+                                        {move || row.with(|row| row.on_words.clone()).map(|words| view! {
+                                            <span class="line-clamp-2 text-xs leading-tight text-fg-tertiary">{words}</span>
+                                        })}
+                                    </span>
+                                </button>
+                                <span class="flex shrink-0 items-center pr-1 empty:hidden">
+                                    {move || view! {
+                                        <ThisZoneButton
+                                            row=row.get()
+                                            disabled=busy
+                                            on_choose=Callback::new(move |()| {
+                                                switch(row.with_untracked(SceneRow::choose_this_zone));
+                                            })
+                                        />
+                                        <TakeOffButton
+                                            row=row.get()
+                                            disabled=busy
+                                            on_choose=Callback::new(move |()| row.with_untracked(take_off))
+                                        />
                                     }}
                                 </span>
-                                <span class="min-w-0 flex-1 truncate">{move || state.with(|state| state.2.clone())}</span>
-                                {move || state.with(|state| state.1).then(|| view! {
-                                    <span class="flex shrink-0 text-status-warning" title="Snapshot-locked scene">
-                                        <Icon icon=LuLock width="13px" height="13px" />
-                                        <span class="sr-only">"Snapshot-locked"</span>
-                                    </span>
-                                })}
-                            </button>
+                            </div>
                         }
                     }
                 />

@@ -1,16 +1,23 @@
-//! The scene picker: one control for the active scene, mounted in the
+//! The scene picker: one control for which scenes are on, mounted in the
 //! title row of every page header that depends on it.
 //!
-//! The trigger names the active scene. Its portaled panel lists Default
-//! and every saved scene, then the actions that make, rename, and delete
-//! scenes; new names and the delete confirmation happen inside the panel.
-//! Everything reads [`ScenesContext`], and activation has no optimistic
-//! flip: the trigger's name changes only when the shared scene resource
-//! confirms the switch, while a spinner marks the scene being switched to.
+//! The trigger names the scene put on last. Its portaled panel lists
+//! Default and every saved scene, then the actions that make, rename, and
+//! delete scenes; new names, the zone checklists, and the delete
+//! confirmation happen inside the panel. Everything reads
+//! [`ScenesContext`], and a switch has no optimistic flip: the trigger's
+//! name changes only when the shared scene resource confirms it, while a
+//! spinner marks the scene being switched.
 //!
-//! The row and action rules are pure ([`scene_rows`], [`scene_actions`]),
-//! so they are testable without a DOM.
+//! Once the rig has a second zone, a row also says which zones its scene
+//! is for and where it is on, and offers to put it on in the zone being
+//! edited alone or to take it off. The rules behind all of it are pure
+//! ([`model`]), so they are testable without a DOM.
 
+pub mod model;
+pub(crate) mod parts;
+
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use hypercolor_leptos_ext::events::{Input, document as browser_document};
@@ -23,16 +30,25 @@ use leptos::task::spawn_local;
 use leptos_icons::Icon;
 use web_sys::KeyboardEvent;
 
-use hypercolor_types::scene::{SceneKind, SceneMutationMode};
-
 use crate::api;
 use crate::components::control_panel::ControlDropdownDismissHandlers;
 use crate::components::silk_select::next_highlight;
 use crate::icons::*;
 use crate::toasts;
 use crate::zones::{ScenesContext, ZonesContext};
+use model::{
+    MenuItem, NewSceneStart, SceneAction, SceneRow, active_saved_scene_id, active_scene_label,
+    menu_items, scene_actions, scene_rows, take_off_ticks, trigger_locked,
+};
+use parts::{
+    FORM_NOTE, FORM_TITLE, LockGlyph, MenuItemProps, QUIET_BUTTON, SUBMIT_BUTTON, TakeOffButton,
+    TakeOffForm, ThisZoneButton, ZoneDots,
+};
 
 const PANEL_WIDTH: f64 = 272.0;
+/// The panel once its rows carry zones beside their names.
+const ZONES_PANEL_WIDTH: f64 = 336.0;
+const PANEL_MAX_HEIGHT: f64 = 560.0;
 const PANEL_MARGIN: f64 = 12.0;
 const PANEL_GAP: f64 = 6.0;
 
@@ -41,147 +57,31 @@ fn next_scene_picker_id() -> u64 {
     COUNTER.fetch_add(1, Ordering::Relaxed)
 }
 
-/// One scene in the picker list. `id` is `None` for the Default row,
-/// which returns to the ephemeral default scene via deactivation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SceneRow {
-    /// Saved scene id, or `None` for the Default row.
-    pub id: Option<String>,
-    /// User-facing name.
-    pub label: String,
-    /// Snapshot-locked scenes carry a lock glyph; still activatable.
-    pub locked: bool,
-    /// Whether this row is the scene currently on screen.
-    pub active: bool,
-}
-
-/// An action listed after the scenes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SceneAction {
-    /// Make a scene, by duplicating the current one or starting blank.
-    New,
-    /// Rename the active saved scene.
-    Rename,
-    /// Delete the active saved scene.
-    Delete,
-}
-
-impl SceneAction {
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::New => "New scene",
-            Self::Rename => "Rename",
-            Self::Delete => "Delete",
-        }
-    }
-}
-
-/// What a new scene starts from.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum NewSceneStart {
-    /// A copy of the scene running now: its zones, layers, and layout.
-    #[default]
-    Duplicate,
-    /// A fresh scene: one Main zone holding every output in the rig, with
-    /// no layers.
-    Blank,
-}
-
-/// The saved scene currently active, if any. The ephemeral default
-/// reports `None`; it is represented by the Default row instead.
-#[must_use]
-pub fn active_saved_scene_id(active: Option<&api::SceneDocument>) -> Option<String> {
-    active
-        .filter(|scene| scene.kind != SceneKind::Ephemeral)
-        .map(|scene| scene.id.to_string())
-}
-
-/// The name the trigger shows: the saved scene's name, or "Default"
-/// while the ephemeral default is running.
-#[must_use]
-pub fn active_scene_label(active: Option<&api::SceneDocument>) -> String {
-    active
-        .filter(|scene| scene.kind != SceneKind::Ephemeral)
-        .map_or_else(|| "Default".to_owned(), |scene| scene.name.clone())
-}
-
-/// Whether the active scene is snapshot-locked (the trigger's lock
-/// glyph). The ephemeral default is never locked.
-#[must_use]
-pub fn active_scene_locked(active: Option<&api::SceneDocument>) -> bool {
-    active.is_some_and(|scene| {
-        scene.kind != SceneKind::Ephemeral && scene.mutation_mode == SceneMutationMode::Snapshot
-    })
-}
-
-/// The picker rows: Default first, always, then every saved scene in list
-/// order. An active scene the list does not know yet (a fresh activation
-/// racing the list refetch) is folded in after Default so the active row
-/// always exists. Exactly one row is active.
-#[must_use]
-pub fn scene_rows(
-    scenes: &[api::SceneSummary],
-    active: Option<&api::SceneDocument>,
-) -> Vec<SceneRow> {
-    let active_id = active_saved_scene_id(active);
-    let mut rows = Vec::with_capacity(scenes.len() + 1);
-    rows.push(SceneRow {
-        id: None,
-        label: "Default".to_owned(),
-        locked: false,
-        active: active_id.is_none(),
-    });
-    if let Some(scene) = active.filter(|scene| {
-        scene.kind != SceneKind::Ephemeral
-            && !scenes
-                .iter()
-                .any(|listed| listed.id == scene.id.to_string())
-    }) {
-        rows.push(SceneRow {
-            id: Some(scene.id.to_string()),
-            label: scene.name.clone(),
-            locked: scene.mutation_mode == SceneMutationMode::Snapshot,
-            active: true,
-        });
-    }
-    rows.extend(scenes.iter().map(|scene| SceneRow {
-        id: Some(scene.id.clone()),
-        label: scene.name.clone(),
-        locked: scene.mutation_mode == SceneMutationMode::Snapshot,
-        active: active_id.as_deref() == Some(scene.id.as_str()),
-    }));
-    rows
-}
-
-/// The actions after the scene list. New is always offered, so a rig
-/// with nothing but Default can still make its first scene. Rename and
-/// Delete act on the active saved scene and are absent while Default runs.
-#[must_use]
-pub fn scene_actions(active: Option<&api::SceneDocument>) -> Vec<SceneAction> {
-    if active_saved_scene_id(active).is_some() {
-        vec![SceneAction::New, SceneAction::Rename, SceneAction::Delete]
-    } else {
-        vec![SceneAction::New]
-    }
-}
-
-/// What the open panel shows. Rename and delete remember the scene they
-/// were opened for, so a switch from another client cancels them instead
-/// of acting on whatever became active.
+/// What the open panel shows. Rename, delete, and take off remember the
+/// scene they were opened for, so a switch from another client cancels
+/// them instead of acting on whatever is on by then.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PanelView {
     List,
     Create,
+    TakeOff { scene_id: String, name: String },
     Rename { scene_id: String },
     ConfirmDelete { scene_id: String, name: String },
 }
 
 impl PanelView {
-    fn target_scene(&self) -> Option<&str> {
+    /// Whether the view still has the scene it was opened for: the one the
+    /// trigger names (`named`) for rename and delete, one that some zone
+    /// shows for take off.
+    fn stands(&self, named: Option<&str>, rows: &[SceneRow]) -> bool {
         match self {
-            Self::Rename { scene_id } | Self::ConfirmDelete { scene_id, .. } => Some(scene_id),
-            Self::List | Self::Create => None,
+            Self::Rename { scene_id } | Self::ConfirmDelete { scene_id, .. } => {
+                named == Some(scene_id)
+            }
+            Self::TakeOff { scene_id, .. } => rows
+                .iter()
+                .any(|row| row.token() == scene_id && !row.removable().is_empty()),
+            Self::List | Self::Create => true,
         }
     }
 }
@@ -189,20 +89,20 @@ impl PanelView {
 /// Fixed-position style for the portaled panel. The trigger sits at the
 /// trailing end of the page header, so the panel's right edge lines up
 /// with the trigger's and the panel grows leftward.
-fn panel_style(trigger: Option<web_sys::HtmlButtonElement>) -> String {
+fn panel_style(trigger: Option<web_sys::HtmlButtonElement>, width: f64) -> String {
     let Some(trigger) = trigger else {
         return String::new();
     };
     let rect = trigger.get_bounding_client_rect();
     let viewport_width = browser_viewport_width(rect.right());
     let viewport_height = browser_viewport_height(rect.bottom());
-    let width = PANEL_WIDTH
+    let width = width
         .max(rect.width())
         .min((viewport_width - 2.0 * PANEL_MARGIN).max(160.0));
     let max_left = (viewport_width - width - PANEL_MARGIN).max(PANEL_MARGIN);
     let left = (rect.right() - width).clamp(PANEL_MARGIN, max_left);
     let top = rect.bottom() + PANEL_GAP;
-    let max_height = (viewport_height - top - PANEL_MARGIN).clamp(160.0, 440.0);
+    let max_height = (viewport_height - top - PANEL_MARGIN).clamp(160.0, PANEL_MAX_HEIGHT);
     format!("top: {top}px; left: {left}px; width: {width}px; max-height: {max_height}px")
 }
 
@@ -218,6 +118,7 @@ pub fn ScenePicker() -> impl IntoView {
     let highlighted = RwSignal::new(None::<usize>);
     let draft = RwSignal::new(String::new());
     let new_start = RwSignal::new(NewSceneStart::default());
+    let take_off_zones = RwSignal::new(BTreeSet::<String>::new());
     let busy = RwSignal::new(false);
     let trigger_ref = NodeRef::<leptos::html::Button>::new();
     let menu_ref = NodeRef::<leptos::html::Div>::new();
@@ -227,13 +128,8 @@ pub fn ScenePicker() -> impl IntoView {
     let menu_id = StoredValue::new(format!("scene-picker-{picker_id}-menu"));
     let item_id = move |index: usize| format!("scene-picker-{picker_id}-item-{index}");
 
-    let rows = Memo::new(move |_| {
-        scenes_ctx.scenes.with(|scenes| {
-            scenes_ctx
-                .active
-                .with(|active| scene_rows(scenes, active.as_ref()))
-        })
-    });
+    let focused = Memo::new(move |_| zones_ctx.target_zone().map(|zone| zone.id));
+    let rows = use_scene_rows(scenes_ctx, zones_ctx);
     let actions = Memo::new(move |_| {
         scenes_ctx
             .active
@@ -245,18 +141,23 @@ pub fn ScenePicker() -> impl IntoView {
             .with(|active| active_scene_label(active.as_ref()))
     });
     let locked = Memo::new(move |_| {
+        let target = zones_ctx.target_zone();
         scenes_ctx
             .active
-            .with(|active| active_scene_locked(active.as_ref()))
+            .with(|active| trigger_locked(active.as_ref(), target.as_ref()))
     });
     let active_saved = Memo::new(move |_| {
         scenes_ctx
             .active
             .with(|active| active_saved_scene_id(active.as_ref()))
     });
-    let active_row_index =
-        move || rows.with_untracked(|rows| rows.iter().position(|row| row.active));
-    let item_count = move || rows.with_untracked(Vec::len) + actions.with_untracked(Vec::len);
+    let items =
+        Memo::new(move |_| rows.with(|rows| actions.with(|actions| menu_items(rows, actions))));
+    // The menu opens on the scene the trigger names.
+    let top_item = move || {
+        let top = rows.with_untracked(|rows| rows.iter().position(|row| row.top))?;
+        items.with_untracked(|items| items.iter().position(|item| *item == MenuItem::Scene(top)))
+    };
 
     let focus_trigger = move || {
         if let Some(trigger) = trigger_ref.get_untracked() {
@@ -295,15 +196,14 @@ pub fn ScenePicker() -> impl IntoView {
         }
     });
 
-    // Rename and delete act on the scene they were opened for. When a
-    // different scene becomes active first, they quietly stand down.
+    // Rename, delete, and take off act on the scene they were opened for.
+    // When it goes off or another takes its place first, they quietly
+    // stand down.
     Effect::new(move |_| {
-        let active = active_saved.get();
-        let stale = panel_view.with_untracked(|view| {
-            view.target_scene()
-                .is_some_and(|target| active.as_deref() != Some(target))
-        });
-        if stale {
+        let named = active_saved.get();
+        let stands =
+            rows.with(|rows| panel_view.with_untracked(|view| view.stands(named.as_deref(), rows)));
+        if !stands {
             panel_view.set(PanelView::List);
         }
     });
@@ -340,16 +240,29 @@ pub fn ScenePicker() -> impl IntoView {
         });
     });
 
-    let choose_row = move |row: SceneRow| {
+    let run_switch = move |switch: Option<api::SceneSwitch>| {
         if switching.get_untracked().is_some() {
             return;
         }
-        if row.active {
-            close();
-            return;
+        match switch {
+            Some(switch) => scenes_ctx.switch.run(switch),
+            None => close(),
         }
-        scenes_ctx.put_on(row.id);
     };
+    // One zone comes off at once; more of them go through the checklist.
+    let take_off = move |row: &SceneRow| {
+        let ticks = take_off_ticks(row.removable(), focused.get_untracked().as_deref());
+        if row.removable().len() == 1 {
+            run_switch(row.take_off(&ticks));
+        } else {
+            take_off_zones.set(ticks);
+            panel_view.set(PanelView::TakeOff {
+                scene_id: row.token().to_owned(),
+                name: row.label.clone(),
+            });
+        }
+    };
+    let row_at = move |index: usize| rows.with_untracked(|rows| rows.get(index).cloned());
 
     let run_action = move |action: SceneAction| match action {
         SceneAction::New => {
@@ -373,16 +286,38 @@ pub fn ScenePicker() -> impl IntoView {
         }
     };
 
-    let activate_item = move |index: usize| {
-        let row_count = rows.with_untracked(Vec::len);
-        if index < row_count {
-            if let Some(row) = rows.with_untracked(|rows| rows.get(index).cloned()) {
-                choose_row(row);
+    let choose_item = move |item: MenuItem| match item {
+        MenuItem::Scene(index) => {
+            if let Some(row) = row_at(index) {
+                run_switch(row.choose());
             }
-        } else if let Some(action) =
-            actions.with_untracked(|actions| actions.get(index - row_count).copied())
-        {
-            run_action(action);
+        }
+        MenuItem::ThisZone(index) => {
+            if let Some(row) = row_at(index) {
+                run_switch(row.choose_this_zone());
+            }
+        }
+        MenuItem::TakeOff(index) => {
+            if let Some(row) = row_at(index) {
+                take_off(&row);
+            }
+        }
+        MenuItem::Action(action) => run_action(action),
+    };
+
+    let commit_take_off = move || {
+        let switch = panel_view.with_untracked(|view| {
+            let PanelView::TakeOff { scene_id, .. } = view else {
+                return None;
+            };
+            rows.with_untracked(|rows| {
+                rows.iter()
+                    .find(|row| row.token() == scene_id)
+                    .and_then(|row| take_off_zones.with_untracked(|zones| row.take_off(zones)))
+            })
+        });
+        if switch.is_some() {
+            run_switch(switch);
         }
     };
 
@@ -418,7 +353,7 @@ pub fn ScenePicker() -> impl IntoView {
                 let _ = busy.try_set(false);
                 scenes_ctx.refresh.run(());
                 toasts::toast_error(&format!(
-                    "Created \"{name}\", but it is still snapshot-locked: {error}"
+                    "Created \"{name}\", but it is still locked: {error}"
                 ));
                 return;
             }
@@ -494,7 +429,7 @@ pub fn ScenePicker() -> impl IntoView {
             "ArrowDown" | "ArrowUp" | "Home" | "End" if !open.get_untracked() => {
                 ev.prevent_default();
                 set_open.set(true);
-                highlighted.set(active_row_index().or(Some(0)));
+                highlighted.set(top_item().or(Some(0)));
             }
             _ => {}
         }
@@ -509,14 +444,17 @@ pub fn ScenePicker() -> impl IntoView {
                 ev.prevent_default();
                 highlighted.set(next_highlight(
                     highlighted.get_untracked(),
-                    item_count(),
+                    items.with_untracked(Vec::len),
                     &key,
                 ));
             }
             "Enter" | " " => {
                 ev.prevent_default();
-                match highlighted.get_untracked() {
-                    Some(index) => activate_item(index),
+                let item = highlighted
+                    .get_untracked()
+                    .and_then(|index| items.with_untracked(|items| items.get(index).copied()));
+                match item {
+                    Some(item) => choose_item(item),
                     None => close(),
                 }
             }
@@ -561,7 +499,7 @@ pub fn ScenePicker() -> impl IntoView {
                 on:click=move |_| {
                     set_open.update(|value| *value = !*value);
                     if open.get_untracked() && highlighted.get_untracked().is_none() {
-                        highlighted.set(active_row_index());
+                        highlighted.set(top_item());
                     }
                 }
                 on:keydown=on_trigger_keydown
@@ -584,12 +522,7 @@ pub fn ScenePicker() -> impl IntoView {
                             .into_any()
                     }
                 }}
-                {move || locked.get().then(|| view! {
-                    <span class="flex shrink-0 text-status-warning" title="Snapshot-locked scene">
-                        <Icon icon=LuLock width="11px" height="11px" />
-                        <span class="sr-only">"Snapshot-locked"</span>
-                    </span>
-                })}
+                {move || locked.get().then(|| view! { <LockGlyph /> })}
                 {move || switching.get().is_some().then(|| view! {
                     <span class="flex shrink-0 animate-spin text-fg-tertiary">
                         <Icon icon=LuLoader width="12px" height="12px" />
@@ -616,7 +549,14 @@ pub fn ScenePicker() -> impl IntoView {
                             class="fixed z-[9999] flex flex-col overflow-hidden rounded-xl border \
                                    border-edge-subtle bg-surface-overlay/98 backdrop-blur-xl \
                                    dropdown-glow animate-enter-down"
-                            style=move || panel_style(trigger_ref.get())
+                            style=move || {
+                                let width = if zones_ctx.multi_zone.get() {
+                                    ZONES_PANEL_WIDTH
+                                } else {
+                                    PANEL_WIDTH
+                                };
+                                panel_style(trigger_ref.get(), width)
+                            }
                             on:pointerdown=|ev: leptos::ev::PointerEvent| ev.stop_propagation()
                             on:keydown=on_panel_keydown
                         >
@@ -624,14 +564,13 @@ pub fn ScenePicker() -> impl IntoView {
                                 PanelView::List => view! {
                                     <SceneList
                                         rows=rows
-                                        actions=actions
+                                        items=items
                                         highlighted=highlighted
                                         menu_id=menu_id.get_value()
                                         menu_ref=menu_ref
                                         on_keydown=Callback::new(on_menu_keydown)
                                         item_id=Callback::new(item_id)
-                                        on_choose=Callback::new(choose_row)
-                                        on_action=Callback::new(run_action)
+                                        on_choose=Callback::new(choose_item)
                                     />
                                 }
                                     .into_any(),
@@ -646,6 +585,24 @@ pub fn ScenePicker() -> impl IntoView {
                                     >
                                         <StartChoice start=new_start />
                                     </NameForm>
+                                }
+                                    .into_any(),
+                                PanelView::TakeOff { scene_id, name } => view! {
+                                    <TakeOffForm
+                                        scene=name
+                                        zones=Signal::derive(move || {
+                                            rows.with(|rows| {
+                                                rows.iter()
+                                                    .find(|row| row.token() == scene_id)
+                                                    .map(|row| row.removable().to_vec())
+                                                    .unwrap_or_default()
+                                            })
+                                        })
+                                        ticked=take_off_zones
+                                        busy=Signal::derive(move || switching.get().is_some())
+                                        on_submit=Callback::new(move |()| commit_take_off())
+                                        on_cancel=Callback::new(move |()| back_to_list())
+                                    />
                                 }
                                     .into_any(),
                                 PanelView::Rename { .. } => view! {
@@ -677,24 +634,39 @@ pub fn ScenePicker() -> impl IntoView {
     }
 }
 
-/// One menu holding the scene rows (radio items, the active scene
-/// checked) and, after a divider, the actions, each group labelled. The
-/// menu holds focus while open and names the highlighted item through
-/// `aria-activedescendant`, so every item carries an id.
+/// The scene rows for the live rig and the zone being edited.
+pub(crate) fn use_scene_rows(
+    scenes_ctx: ScenesContext,
+    zones_ctx: ZonesContext,
+) -> Memo<Vec<SceneRow>> {
+    Memo::new(move |_| {
+        let focused = zones_ctx.target_zone().map(|zone| zone.id);
+        scenes_ctx.scenes.with(|scenes| {
+            scenes_ctx
+                .active
+                .with(|active| scene_rows(scenes, active.as_ref(), focused.as_deref()))
+        })
+    })
+}
+
+/// One menu holding the scene rows and, after a divider, the actions, each
+/// group labelled. With one zone the scenes are radio items, one of them
+/// checked; with more, several can be on, so they are checkbox items, and
+/// a row's own offers follow it. The menu holds focus while open and names
+/// the highlighted item through `aria-activedescendant`, so every item
+/// carries an id.
 #[component]
 fn SceneList(
     rows: Memo<Vec<SceneRow>>,
-    actions: Memo<Vec<SceneAction>>,
+    items: Memo<Vec<MenuItem>>,
     highlighted: RwSignal<Option<usize>>,
     menu_id: String,
     menu_ref: NodeRef<leptos::html::Div>,
     on_keydown: Callback<KeyboardEvent>,
     item_id: Callback<usize, String>,
-    on_choose: Callback<SceneRow>,
-    on_action: Callback<SceneAction>,
+    on_choose: Callback<MenuItem>,
 ) -> impl IntoView {
-    let scenes_ctx = expect_context::<ScenesContext>();
-    let switching = scenes_ctx.switching;
+    let multi_zone = expect_context::<ZonesContext>().multi_zone;
 
     view! {
         <div
@@ -713,64 +685,29 @@ fn SceneList(
             class="min-h-0 flex-1 overflow-y-auto py-1 scrollbar-dropdown"
         >
             {move || {
+                let multi_zone = multi_zone.get();
+                let items = items.get();
+                // Where an item of this row sits among the menu's stops.
+                let props = move |item: MenuItem| {
+                    let index = items.iter().position(|other| *other == item).unwrap_or_default();
+                    MenuItemProps {
+                        id: item_id.run(index),
+                        highlighted: Signal::derive(move || highlighted.get() == Some(index)),
+                    }
+                };
                 rows.get()
                     .into_iter()
                     .enumerate()
-                    .map(|(index, row)| {
-                        // Returning to Default reports `switching == Some("")`,
-                        // so the Default row's empty token matches it.
-                        let token = row.id.clone().unwrap_or_default();
-                        let is_switching =
-                            move || switching.get().as_deref() == Some(token.as_str());
-                        let is_active = row.active;
-                        let row_label = row.label.clone();
-                        let locked = row.locked;
-                        view! {
-                            <button
-                                type="button"
-                                id=item_id.run(index)
-                                role="menuitemradio"
-                                aria-checked=is_active.to_string()
-                                tabindex="-1"
-                                class="dropdown-option flex w-full items-center gap-2 px-3 py-[7px] max-md:min-h-[44px] \
-                                       text-left text-xs text-fg-secondary \
-                                       disabled:cursor-not-allowed disabled:opacity-50"
-                                class=("dropdown-option-active", is_active)
-                                class=("dropdown-option-keyboard", move || highlighted.get() == Some(index))
-                                disabled=move || switching.get().is_some()
-                                on:click=move |_| on_choose.run(row.clone())
-                            >
-                                <span class="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
-                                    {move || {
-                                        if is_switching() {
-                                            Some(view! {
-                                                <span class="flex animate-spin text-fg-tertiary">
-                                                    <Icon icon=LuLoader width="12px" height="12px" />
-                                                    <span class="sr-only">"Switching"</span>
-                                                </span>
-                                            }.into_any())
-                                        } else if is_active {
-                                            Some(view! {
-                                                <span class="flex text-accent">
-                                                    <Icon icon=LuCheck width="12px" height="12px" />
-                                                </span>
-                                            }.into_any())
-                                        } else {
-                                            None
-                                        }
-                                    }}
-                                </span>
-                                <span class="min-w-0 flex-1 truncate" class:text-fg-primary=is_active>
-                                    {row_label}
-                                </span>
-                                {locked.then(|| view! {
-                                    <span class="flex shrink-0 text-status-warning" title="Snapshot-locked scene">
-                                        <Icon icon=LuLock width="11px" height="11px" />
-                                        <span class="sr-only">"Snapshot-locked"</span>
-                                    </span>
-                                })}
-                            </button>
-                        }
+                    .map(|(index, row)| view! {
+                        <SceneListRow
+                            multi_zone=multi_zone
+                            item=props(MenuItem::Scene(index))
+                            this_zone_item=props(MenuItem::ThisZone(index))
+                            take_off_item=props(MenuItem::TakeOff(index))
+                            index=index
+                            row=row
+                            on_choose=on_choose
+                        />
                     })
                     .collect_view()
             }}
@@ -778,13 +715,15 @@ fn SceneList(
         <div class="mx-2 h-px shrink-0 bg-edge-subtle/60" aria-hidden="true" />
         <div class="shrink-0 py-1" role="group" aria-label="Scene actions">
             {move || {
-                let row_count = rows.with(Vec::len);
-                actions
+                items
                     .get()
                     .into_iter()
                     .enumerate()
-                    .map(|(offset, action)| {
-                        let index = row_count + offset;
+                    .filter_map(|(index, item)| match item {
+                        MenuItem::Action(action) => Some((index, action)),
+                        _ => None,
+                    })
+                    .map(|(index, action)| {
                         let icon = match action {
                             SceneAction::New => LuPlus,
                             SceneAction::Rename => LuPencil,
@@ -805,7 +744,7 @@ fn SceneList(
                                     "dropdown-option flex w-full items-center gap-2 px-3 py-[7px] max-md:min-h-[44px] text-left text-xs {tone}"
                                 )
                                 class=("dropdown-option-keyboard", move || highlighted.get() == Some(index))
-                                on:click=move |_| on_action.run(action)
+                                on:click=move |_| on_choose.run(MenuItem::Action(action))
                             >
                                 <span class="flex h-3.5 w-3.5 shrink-0 items-center justify-center opacity-80">
                                     <Icon icon=icon width="12px" height="12px" />
@@ -817,6 +756,90 @@ fn SceneList(
                     .collect_view()
             }}
         </div>
+        </div>
+    }
+}
+
+/// One scene: the row that puts it on, then what it offers for zones.
+#[component]
+fn SceneListRow(
+    index: usize,
+    row: SceneRow,
+    multi_zone: bool,
+    item: MenuItemProps,
+    this_zone_item: MenuItemProps,
+    take_off_item: MenuItemProps,
+    on_choose: Callback<MenuItem>,
+) -> impl IntoView {
+    let switching = expect_context::<ScenesContext>().switching;
+    let waiting = Signal::derive(move || switching.get().is_some());
+    // Putting Default on reports an empty token, as the Default row's is.
+    let token = row.token().to_owned();
+    let is_switching = move || switching.get().as_deref() == Some(token.as_str());
+    let is_on = row.is_on();
+    let offers = row.clone();
+
+    view! {
+        <div class="flex items-center gap-0.5" role="presentation">
+            <button
+                type="button"
+                id=item.id
+                role=if multi_zone { "menuitemcheckbox" } else { "menuitemradio" }
+                aria-checked=row.checked()
+                tabindex="-1"
+                class="dropdown-option flex min-w-0 flex-1 items-center gap-2 px-3 py-[7px] max-md:min-h-[44px] \
+                       text-left text-xs text-fg-secondary \
+                       disabled:cursor-not-allowed disabled:opacity-50"
+                class=("dropdown-option-active", row.top)
+                class=("dropdown-option-keyboard", item.highlighted)
+                disabled=waiting
+                on:click=move |_| on_choose.run(MenuItem::Scene(index))
+            >
+                <span class="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                    {move || {
+                        if is_switching() {
+                            Some(view! {
+                                <span class="flex animate-spin text-fg-tertiary">
+                                    <Icon icon=LuLoader width="12px" height="12px" />
+                                    <span class="sr-only">"Switching"</span>
+                                </span>
+                            }.into_any())
+                        } else if is_on {
+                            Some(view! {
+                                <span class="flex text-accent">
+                                    <Icon icon=LuCheck width="12px" height="12px" />
+                                </span>
+                            }.into_any())
+                        } else {
+                            None
+                        }
+                    }}
+                </span>
+                <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span class="flex min-w-0 items-center gap-2">
+                        <span class="truncate" class:text-fg-primary=is_on>{row.label.clone()}</span>
+                        <ZoneDots row=row.clone() />
+                        {row.locked.then(|| view! { <LockGlyph /> })}
+                    </span>
+                    {row.on_words.clone().map(|words| view! {
+                        <span class="line-clamp-2 text-[11px] leading-tight text-fg-tertiary">{words}</span>
+                    })}
+                </span>
+            </button>
+            <span class="flex shrink-0 items-center pr-1.5 empty:hidden" role="presentation">
+                <ThisZoneButton
+                    row=offers.clone()
+                    disabled=waiting
+                    item=Some(this_zone_item)
+                    on_choose=Callback::new(move |()| on_choose.run(MenuItem::ThisZone(index)))
+                />
+                <TakeOffButton
+                    row=offers
+                    disabled=waiting
+                    item=Some(take_off_item)
+                    on_choose=Callback::new(move |()| on_choose.run(MenuItem::TakeOff(index)))
+                />
+            </span>
         </div>
     }
 }
@@ -850,9 +873,7 @@ fn NameForm(
                 on_submit.run(());
             }
         >
-            <div class="text-[10px] font-semibold uppercase tracking-[0.14em] text-fg-tertiary">
-                {title}
-            </div>
+            <div class=FORM_TITLE>{title}</div>
             {children.map(|children| children())}
             <input
                 type="text"
@@ -872,17 +893,14 @@ fn NameForm(
             <div class="flex items-center justify-end gap-2">
                 <button
                     type="button"
-                    class="rounded-lg px-2.5 py-1.5 text-xs text-fg-secondary transition-colors \
-                           hover:bg-surface-hover hover:text-fg-primary btn-press"
+                    class=QUIET_BUTTON
                     on:click=move |_| on_cancel.run(())
                 >
                     "Cancel"
                 </button>
                 <button
                     type="submit"
-                    class="rounded-lg border border-accent-muted/40 bg-accent/15 px-3 py-1.5 text-xs \
-                           font-semibold text-accent transition-colors hover:bg-accent/25 btn-press \
-                           disabled:cursor-not-allowed disabled:opacity-50"
+                    class=SUBMIT_BUTTON
                     disabled=move || busy.get() || empty()
                 >
                     {submit_label}
@@ -892,43 +910,56 @@ fn NameForm(
     }
 }
 
-/// The two starting points for a new scene. Duplicate is the default:
-/// a copy keeps the current zone split and layout.
+/// The two starting points for a new scene.
 #[component]
 fn StartChoice(start: RwSignal<NewSceneStart>) -> impl IntoView {
-    let option = move |value: NewSceneStart, text: &'static str| {
-        view! {
-            <button
-                type="button"
-                aria-pressed=move || (start.get() == value).to_string()
-                class="rounded-md px-2 py-1 text-[11px] font-medium transition-colors"
-                class=("bg-accent/15", move || start.get() == value)
-                class=("text-fg-primary", move || start.get() == value)
-                class=("text-fg-tertiary", move || start.get() != value)
-                class=("hover:text-fg-secondary", move || start.get() != value)
-                on:click=move |_| start.set(value)
-            >
-                {text}
-            </button>
-        }
-    };
     view! {
-        <div class="flex flex-col gap-1.5">
-            <div
-                class="grid grid-cols-2 gap-0.5 rounded-lg border border-edge-subtle bg-surface-sunken p-0.5"
-                role="group"
-                aria-label="Start from"
-            >
-                {option(NewSceneStart::Duplicate, "Duplicate current")}
-                {option(NewSceneStart::Blank, "Blank")}
+        <div class="flex flex-col gap-2">
+            <div class=CHOICE_GROUP role="group" aria-label="Start from">
+                <ChoiceButton
+                    text="Duplicate current"
+                    chosen=Signal::derive(move || start.get() == NewSceneStart::Duplicate)
+                    on_choose=Callback::new(move |()| start.set(NewSceneStart::Duplicate))
+                />
+                <ChoiceButton
+                    text="Blank"
+                    chosen=Signal::derive(move || start.get() == NewSceneStart::Blank)
+                    on_choose=Callback::new(move |()| start.set(NewSceneStart::Blank))
+                />
             </div>
-            <p class="text-[11px] leading-snug text-fg-tertiary">
+            <p class=FORM_NOTE>
                 {move || match start.get() {
-                    NewSceneStart::Duplicate => "Copies the zones, layers, and layout running now.",
-                    NewSceneStart::Blank => "One Main zone with every device in the rig, and no effects yet.",
+                    NewSceneStart::Duplicate => "Copies what is showing now.",
+                    NewSceneStart::Blank => "Starts with no effects.",
                 }}
             </p>
         </div>
+    }
+}
+
+const CHOICE_GROUP: &str =
+    "grid grid-cols-2 gap-0.5 rounded-lg border border-edge-subtle bg-surface-sunken p-0.5";
+
+/// One side of a two-way choice.
+#[component]
+fn ChoiceButton(
+    text: &'static str,
+    #[prop(into)] chosen: Signal<bool>,
+    on_choose: Callback<()>,
+) -> impl IntoView {
+    view! {
+        <button
+            type="button"
+            aria-pressed=move || chosen.get().to_string()
+            class="rounded-md px-2 py-1 text-[11px] font-medium transition-colors max-md:min-h-10 max-md:text-xs"
+            class=("bg-accent/15", move || chosen.get())
+            class=("text-fg-primary", move || chosen.get())
+            class=("text-fg-tertiary", move || !chosen.get())
+            class=("hover:text-fg-secondary", move || !chosen.get())
+            on:click=move |_| on_choose.run(())
+        >
+            {text}
+        </button>
     }
 }
 
@@ -955,15 +986,14 @@ fn DeleteConfirm(
                     {format!("Delete \"{name}\"?")}
                 </p>
                 <p class="text-[11px] leading-snug text-fg-tertiary">
-                    "Its zones and layers go with it. This can't be undone."
+                    "Its layers go with it. This can't be undone."
                 </p>
             </div>
             <div class="flex items-center justify-end gap-2">
                 <button
                     type="button"
                     node_ref=keep_ref
-                    class="rounded-lg px-2.5 py-1.5 text-xs text-fg-secondary transition-colors \
-                           hover:bg-surface-hover hover:text-fg-primary btn-press"
+                    class=QUIET_BUTTON
                     on:click=move |_| on_keep.run(())
                 >
                     "Keep scene"

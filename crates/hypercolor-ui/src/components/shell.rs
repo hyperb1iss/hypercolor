@@ -7,14 +7,13 @@ use leptos_icons::Icon;
 use leptos_router::hooks::use_navigate;
 use wasm_bindgen::JsCast;
 
-use hypercolor_types::scene::SceneMutationMode;
-
 use crate::app::EffectsContext;
 use crate::components::mobile_nav::MobileNav;
 use crate::components::now_playing::provide_now_playing;
 use crate::components::page_search_bar::PAGE_SEARCH_INPUT_ID;
 use crate::components::phone_now_playing::PhoneNowPlaying;
-use crate::components::scene_picker::active_saved_scene_id;
+use crate::components::scene_picker::model::{SceneRow, scene_rows};
+use crate::components::scene_picker::parts::LockGlyph;
 use crate::components::sidebar::Sidebar;
 use crate::components::zone_now_playing::provide_zone_brightness;
 use crate::components::zone_tabs::ZoneTabLabel;
@@ -115,16 +114,12 @@ pub fn Shell(children: Children) -> impl IntoView {
 }
 
 /// One command palette result row: an effect (Enter applies it) or a
-/// saved scene (Enter activates it; a no-op when already active).
+/// saved scene (Enter puts it on; a no-op when it already is in every zone
+/// it covers).
 #[derive(Clone, PartialEq)]
 enum PaletteEntry {
     Effect(Box<crate::api::EffectSummary>),
-    Scene {
-        id: String,
-        name: String,
-        locked: bool,
-        active: bool,
-    },
+    Scene(Box<SceneRow>),
 }
 
 /// Command palette — fuzzy search over effects and scenes with one-click
@@ -186,24 +181,20 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
             .take(10)
             .collect::<Vec<_>>();
 
-        // Scenes match by name and append after the effects; the active
-        // scene is marked so Enter on it is an honest no-op.
-        let active_id = scenes_ctx
-            .active
-            .with(|active| active_saved_scene_id(active.as_ref()));
-        entries.extend(
+        // Scenes match by name and append after the effects, as the scene
+        // picker lists them; the ones that are on are marked so Enter on
+        // one is an honest no-op.
+        let rows = scenes_ctx.scenes.with(|scenes| {
             scenes_ctx
-                .scenes
-                .get()
-                .into_iter()
-                .filter(|scene| scene.name.to_lowercase().contains(&q))
+                .active
+                .with(|active| scene_rows(scenes, active.as_ref(), None))
+        });
+        entries.extend(
+            rows.into_iter()
+                .filter(|row| row.id.is_some() && row.label.to_lowercase().contains(&q))
                 .take(4)
-                .map(|scene| PaletteEntry::Scene {
-                    active: active_id.as_deref() == Some(scene.id.as_str()),
-                    locked: scene.mutation_mode == SceneMutationMode::Snapshot,
-                    id: scene.id,
-                    name: scene.name,
-                }),
+                .map(Box::new)
+                .map(PaletteEntry::Scene),
         );
         entries
     });
@@ -214,9 +205,9 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
             fx.apply_effect(effect.id.clone());
             on_close.run(());
         }
-        PaletteEntry::Scene { id, active, .. } => {
-            if !active {
-                scenes_ctx.put_on(Some(id.clone()));
+        PaletteEntry::Scene(row) => {
+            if let Some(switch) = row.choose() {
+                scenes_ctx.switch.run(switch);
                 on_close.run(());
             }
         }
@@ -373,7 +364,9 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                                                     </button>
                                                 }.into_any()
                                             }
-                                            PaletteEntry::Scene { id, name, locked, active } => {
+                                            PaletteEntry::Scene(row) => {
+                                                let is_on = row.is_on();
+                                                let switch = row.choose();
                                                 view! {
                                                     <button
                                                         class="w-full flex items-center gap-3 px-4 py-2.5 text-left
@@ -388,30 +381,25 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                                                             }
                                                         }
                                                         on:click=move |_| {
-                                                            if active {
-                                                                return;
+                                                            if let Some(switch) = switch.clone() {
+                                                                scenes_ctx.switch.run(switch);
+                                                                on_close.run(());
                                                             }
-                                                            scenes_ctx.put_on(Some(id.clone()));
-                                                            on_close.run(());
                                                         }
                                                     >
                                                         <div class="flex-1 min-w-0 flex items-center gap-2">
-                                                            {active.then(|| view! {
+                                                            {is_on.then(|| view! {
                                                                 <span class="flex shrink-0 text-accent">
                                                                     <Icon icon=LuCheck width="13px" height="13px" />
                                                                 </span>
                                                             })}
                                                             <span class="text-sm text-fg-secondary group-hover:text-fg-primary truncate transition-colors duration-150">
-                                                                {name}
+                                                                {row.label}
                                                             </span>
-                                                            {locked.then(|| view! {
-                                                                <span
-                                                                    class="flex shrink-0 text-status-warning/70"
-                                                                    title="Snapshot-locked scene"
-                                                                >
-                                                                    <Icon icon=LuLock width="11px" height="11px" />
-                                                                </span>
+                                                            {row.on_words.map(|words| view! {
+                                                                <span class="shrink-0 text-[10px] text-fg-tertiary">{words}</span>
                                                             })}
+                                                            {row.locked.then(|| view! { <LockGlyph /> })}
                                                         </div>
                                                         <span
                                                             class="text-[10px] shrink-0 px-2 py-0.5 rounded-full"

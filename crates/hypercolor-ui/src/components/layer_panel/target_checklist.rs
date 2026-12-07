@@ -79,7 +79,8 @@ pub fn hang_popover(anchor: (f64, f64, f64), viewport: (f64, f64), width: f64) -
     }
 }
 
-const ROW: &str = "flex w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left \
+/// One row of a checklist.
+pub(crate) const ROW: &str = "flex w-full min-w-0 items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left \
      text-[12px] text-fg-secondary transition-colors hover:bg-surface-hover/40 \
      hover:text-fg-primary pointer-coarse:min-h-11 max-md:py-2.5 max-md:text-sm";
 
@@ -251,9 +252,9 @@ pub fn TargetChecklist(
     }
 }
 
-/// A checkbox glyph: empty, ticked, or part of a device.
+/// A checkbox glyph: empty, ticked, or ticked in part.
 #[component]
-fn CheckBox(#[prop(into)] checked: Signal<Checked>) -> impl IntoView {
+pub(crate) fn CheckBox(#[prop(into)] checked: Signal<Checked>) -> impl IntoView {
     let on = move || checked.get() != Checked::None;
     view! {
         <span

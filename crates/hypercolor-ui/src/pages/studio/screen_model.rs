@@ -23,6 +23,7 @@ use hypercolor_types::scene::{SceneMutationMode, ZoneRole};
 
 use crate::components::layer_panel::scope::is_screen_member;
 pub use crate::components::layer_panel::scope::{is_screen_layer, reorder_within};
+use crate::label_utils::join_names;
 use crate::zones::surface::zone_display_name;
 
 use super::tab_model::screen_labels;
@@ -1022,15 +1023,6 @@ fn count_words(count: usize, noun: &str) -> String {
         format!("1 {noun}")
     } else {
         format!("{count} {noun}s")
-    }
-}
-
-/// "Main", "Main and Desk", "Main, Desk and Shelf".
-fn join_names(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
