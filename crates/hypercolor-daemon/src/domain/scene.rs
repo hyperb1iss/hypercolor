@@ -1040,11 +1040,19 @@ impl SceneService {
         // layout, which can take a screen's output away or bring one in.
         // It is a scene write like any other, so the screens are settled
         // and their zones announced here as a commit does. This runs on
-        // the render thread, so it reads the two things the settle and
-        // the announcement compare against and copies nothing else: both
-        // are empty for a rig with no screen.
+        // the render thread, so it reads what the settle, the announcement
+        // and the previews compare against and copies nothing else: all
+        // three are empty for a rig with no screen and nobody trying out a
+        // layout.
         let held_before = manager.screen_placements();
         let listed_before = listed_display_zones(&manager);
+        let previews = &self.0.zone_layout_previews;
+        let previewed = previews
+            .zones()
+            .await
+            .into_iter()
+            .map(|zone_id| (zone_id, live_layout(&manager, zone_id).cloned()))
+            .collect::<HashMap<_, _>>();
         manager.sync_primary_zone_layout(candidate_spatial_engine.layout().as_ref());
         let settled = manager.settle_screens(&held_before);
         let mut events = Vec::new();
@@ -1054,6 +1062,13 @@ impl SceneService {
             events.extend(settled_layer_events(scene, &settled));
         }
         announce_display_zones(listed_before, &manager, &mut events);
+        previews
+            .retain_zones(|zone_id| {
+                previewed
+                    .get(&zone_id)
+                    .is_none_or(|layout| layout.as_ref() == live_layout(&manager, zone_id))
+            })
+            .await;
         let ticket = self.0.commits.admit(Arc::clone(&self.0.event_bus));
         // The synced primary zone may belong to a named scene, which only a
         // later store save persists.

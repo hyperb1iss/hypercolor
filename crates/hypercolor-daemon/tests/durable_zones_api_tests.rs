@@ -9,12 +9,14 @@ use hypercolor_core::bus::TimestampedEvent;
 use hypercolor_core::effect::EffectEntry;
 use hypercolor_daemon::api;
 use hypercolor_daemon::app_state::AppState;
+use hypercolor_daemon::zone_layout_preview::ZoneLayoutPreviewOwner;
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::effect::{
     ControlDefinition, ControlKind, ControlType, EffectCategory, EffectId, EffectMetadata,
     EffectSource, EffectState,
 };
 use hypercolor_types::event::{HypercolorEvent, ZoneChangeKind};
+use hypercolor_types::scene::ZoneId;
 use hypercolor_types::spatial::{LedTopology, NormalizedPosition, Output, StripDirection};
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -1267,6 +1269,39 @@ async fn putting_a_scene_on_again_announces_the_dials_it_resets() {
             [Seen::Zone(zone.clone(), ZoneChangeKind::Updated)]
         );
     }
+}
+
+/// A layout someone is trying out was made for the outputs the zone had. A
+/// layout applied to the rig ends it, unless the zone stays as it was.
+#[tokio::test]
+async fn applying_another_layout_ends_a_preview() {
+    let home = Home::new().await;
+    let primary = home.primary().await;
+    let zone_id = primary.parse().map(ZoneId).expect("a zone id");
+    let layout = home
+        .state
+        .spatial_engine
+        .snapshot()
+        .layout()
+        .as_ref()
+        .clone();
+    home.state
+        .zone_layout_previews
+        .set(ZoneLayoutPreviewOwner::new(), zone_id, layout)
+        .await;
+
+    home.apply_layout().await;
+    assert_eq!(home.state.zone_layout_previews.overrides().await.len(), 1);
+
+    let other = home
+        .post("/api/v1/layouts", json!({ "name": "Other" }))
+        .await;
+    let other = format!("/api/v1/layouts/{}", text(&other["id"]));
+    let outputs = json!({ "zones": [strip("lamp", 0.5)] });
+    home.ok(Method::PUT, &other, outputs).await;
+    home.post(&format!("{other}/apply"), json!({})).await;
+    assert_eq!(members(&home.zone(&primary).await), ["lamp"]);
+    assert!(home.state.zone_layout_previews.overrides().await.is_empty());
 }
 
 /// The effect a takeover replaced is the one that was showing, which was the
