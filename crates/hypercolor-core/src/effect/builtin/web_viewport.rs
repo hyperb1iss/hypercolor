@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use hypercolor_types::canvas::Canvas;
+use hypercolor_types::canvas::{Canvas, Rgba};
 use hypercolor_types::control::{ControlDeltaBatch, ControlValue};
 use hypercolor_types::effect::{
     ControlDefinition, EffectCategory, EffectMetadata, EffectSource, PreviewSource,
@@ -113,7 +113,9 @@ impl WebViewportRenderer {
     /// cannot load, so neither is awaited.
     fn load_url_now(&mut self) -> anyhow::Result<()> {
         let url = normalize_web_url_input(&self.url);
-        let loaded = validate_web_url(&url).and_then(|()| match self.session.as_mut() {
+        let valid = validate_web_url(&url);
+        let accepted = valid.is_ok();
+        let loaded = valid.and_then(|()| match self.session.as_mut() {
             Some(session) => session.load_url(&url),
             None => Ok(()),
         });
@@ -128,7 +130,9 @@ impl WebViewportRenderer {
         } else {
             self.loaded_url = None;
             self.preview_canvas = None;
-            if let Some(session) = self.session.as_mut() {
+            // A load waits on the Servo worker, and this runs on the render
+            // path, so an address that was never sent to it stays away.
+            if accepted && let Some(session) = self.session.as_mut() {
                 let _ = session.load_url(BLANK_URL);
             }
         }
@@ -209,14 +213,13 @@ impl EffectRenderer for WebViewportRenderer {
 
         if let Err(error) = self.maybe_load_pending_url() {
             note_servo_session_error("web viewport URL load failed", &error);
-            return Ok(());
-        }
-        if let Err(error) = self.maybe_reload(input.time_secs) {
+        } else if let Err(error) = self.maybe_reload(input.time_secs) {
             note_servo_session_error("web viewport refresh failed", &error);
-            return Ok(());
         }
-        // The session still holds the page before the one that failed.
+        // A page that failed draws nothing over the layers below it, and the
+        // session still holds the page before it.
         if self.load_failed {
+            canvas.fill(Rgba::TRANSPARENT);
             return Ok(());
         }
 

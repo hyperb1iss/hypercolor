@@ -156,6 +156,33 @@ fn canvas_is_black(canvas: &Canvas) -> bool {
         .all(|[r, g, b, _]| r == 0 && g == 0 && b == 0)
 }
 
+/// An address the viewport refuses draws nothing, so the layers below it
+/// show through for as long as it stays set.
+#[test]
+fn a_refused_address_draws_nothing_over_the_layers_below() {
+    let mut renderer = WebViewportRenderer::new();
+    renderer.apply_test_control("url", &ControlValue::Text("192.168.1.8:8080".into()));
+
+    let mut canvas = Canvas::new(OUTPUT_WIDTH, OUTPUT_HEIGHT);
+    for number in 0..200 {
+        renderer
+            .render_into(&frame(number), &mut canvas)
+            .expect("a refused address is not a render error");
+        if renderer.has_failed() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(renderer.has_failed(), "the address should be refused");
+    for number in 200..203 {
+        canvas.fill(Rgba::new(255, 0, 0, 255));
+        renderer
+            .render_into(&frame(number), &mut canvas)
+            .expect("a failed viewport still renders");
+        assert_eq!(canvas.get_pixel(0, 0), Rgba::TRANSPARENT);
+    }
+}
+
 #[test]
 #[ignore = "requires full Servo runtime and local file rendering"]
 fn web_viewport_renders_local_fixture_and_exposes_preview_canvas() {
