@@ -1,6 +1,8 @@
+use hypercolor_core::spatial::{LayerFrame, LayerPlacement};
 use hypercolor_types::scene::SceneId;
 
 use super::producer_queue::ProducerFrame;
+use super::render_zones::zone_is_active;
 use super::scene_snapshot::SceneRuntimeSnapshot;
 use super::sparkleflinger::{CompositionLayer, CompositionMode, CompositionPlan};
 
@@ -10,6 +12,8 @@ pub(crate) struct PlannedSceneLayer {
     mode: CompositionMode,
     opacity: f32,
     opaque_hint: bool,
+    /// The part of the canvas the layer is drawn in, or all of it.
+    window: Option<LayerPlacement>,
 }
 
 impl PlannedSceneLayer {
@@ -19,6 +23,7 @@ impl PlannedSceneLayer {
             mode: CompositionMode::Replace,
             opacity: 1.0,
             opaque_hint,
+            window: None,
         }
     }
 
@@ -28,6 +33,14 @@ impl PlannedSceneLayer {
             mode: CompositionMode::Alpha,
             opacity,
             opaque_hint,
+            window: None,
+        }
+    }
+
+    fn in_window(self, window: LayerPlacement) -> Self {
+        Self {
+            window: Some(window),
+            ..self
         }
     }
 }
@@ -135,12 +148,16 @@ impl CompositionPlanner {
         let composition_layers = layers
             .into_iter()
             .map(|layer| {
-                CompositionLayer::from_parts(
+                let composed = CompositionLayer::from_parts(
                     layer.frame,
                     layer.mode,
                     layer.opacity,
                     layer.opaque_hint,
-                )
+                );
+                match layer.window {
+                    Some(window) => composed.with_placement(window),
+                    None => composed,
+                }
             })
             .collect::<Vec<_>>();
         let plan = if composition_layers.len() == 1 {
@@ -225,6 +242,15 @@ impl CompositionPlanner {
 
             let opacity =
                 transition.map_or(1.0, |transition| transition.eased_progress.clamp(0.0, 1.0));
+            if let Some(boxes) = changing_boxes(scene_runtime) {
+                self.last_composed_opaque = current_frame_opaque;
+                return self.partial_transition_layers(
+                    &boxes,
+                    current_frame,
+                    current_frame_opaque,
+                    opacity,
+                );
+            }
             self.last_composed_opaque =
                 self.transition_base_opaque || opacity >= 1.0 && current_frame_opaque;
             let mut layers = Vec::with_capacity(2);
@@ -257,6 +283,58 @@ impl CompositionPlanner {
             )]
         }
     }
+
+    /// The live picture, with what `boxes` showed before the transition
+    /// fading out over it.
+    fn partial_transition_layers(
+        &self,
+        boxes: &[LayerFrame],
+        current_frame: &ProducerFrame,
+        current_frame_opaque: bool,
+        opacity: f32,
+    ) -> Vec<PlannedSceneLayer> {
+        let mut layers = vec![PlannedSceneLayer::replace(
+            current_frame.clone(),
+            current_frame_opaque,
+        )];
+        if let Some(base) = self
+            .transition_base_frame
+            .as_ref()
+            .filter(|_| opacity < 1.0)
+        {
+            let size = |frame: &ProducerFrame| (frame.width(), frame.height());
+            layers.extend(boxes.iter().filter_map(|shown| {
+                let window = LayerPlacement::window(shown, size(base), size(current_frame))?;
+                let fading = PlannedSceneLayer::alpha(
+                    base.clone(),
+                    1.0 - opacity,
+                    self.transition_base_opaque,
+                );
+                Some(fading.in_window(window))
+            }));
+        }
+        layers
+    }
+}
+
+/// The boxes of the canvas a transition fades when it leaves another part of
+/// the picture alone: the outputs of the zones it moves. `None` when every
+/// zone in the picture is one of them, and the whole canvas fades.
+fn changing_boxes(scene_runtime: &SceneRuntimeSnapshot) -> Option<Vec<LayerFrame>> {
+    let scope = &scene_runtime.active_transition.as_ref()?.scope;
+    let zones = || {
+        let zones = scene_runtime.resolved_zones.iter();
+        zones.filter(|zone| zone.display_target.is_none())
+    };
+    zones()
+        .any(|zone| zone_is_active(zone) && !scope.includes(zone.id))
+        .then(|| {
+            zones()
+                .filter(|zone| scope.includes(zone.id))
+                .flat_map(|zone| &zone.layout.zones)
+                .filter_map(LayerFrame::of_output)
+                .collect()
+        })
 }
 
 fn composition_metadata(

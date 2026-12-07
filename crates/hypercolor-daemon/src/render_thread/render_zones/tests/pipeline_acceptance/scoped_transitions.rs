@@ -127,6 +127,25 @@ impl SplitRig {
         self.incoming.zones[1..].to_vec()
     }
 
+    /// The scene canvas in the middle of each zone's first output: the
+    /// theater's, then the desk's.
+    fn preview(&self) -> [[u8; 3]; 2] {
+        let canvas = self.pipeline.state.event_bus.scene_canvas_lane().borrow();
+        [THEATER_X, DESK_X].map(|x| {
+            if (canvas.width, canvas.height) != CANVAS {
+                return BLACK;
+            }
+            let x = if x < 0.5 {
+                CANVAS.0 / 4
+            } else {
+                CANVAS.0 * 3 / 4
+            };
+            let start = usize::try_from((CANVAS.1 / 5 * CANVAS.0 + x) * 4).expect("fits usize");
+            let pixel = &canvas.rgba_bytes()[start..start + 3];
+            [pixel[0], pixel[1], pixel[2]]
+        })
+    }
+
     async fn switch(&mut self) {
         self.pipeline.activate(self.incoming.id).await;
     }
@@ -551,4 +570,63 @@ async fn a_transition_goes_on_when_another_zone_changes_hands() {
     let frame = rig.frame().await;
     assert_eq!(frame.theater[0], [GREEN; HALF], "the theater");
     assert_eq!(frame.desk[0], [BLUE; HALF], "the desk");
+}
+
+/// The preview of the whole canvas fades where the theater is and nowhere
+/// else: the desk's part of it goes on while the transition waits and while
+/// it runs.
+#[tokio::test]
+async fn the_preview_fades_only_where_the_transition_does() {
+    for mode in [RenderAccelerationMode::Cpu, RenderAccelerationMode::Gpu] {
+        let step = Duration::from_millis(1);
+        let Some(mut rig) = SplitRig::start(mode, step, "solid_color", |_| {}).await else {
+            return;
+        };
+        let _watched = rig.pipeline.state.preview_runtime.scene_canvas_receiver();
+        rig.desk_shade = Some(40);
+        for _ in 0..600 {
+            rig.frame().await;
+            if rig.preview() == [BLUE, [40, 0, 0]] {
+                break;
+            }
+        }
+        assert_eq!(rig.preview(), [BLUE, [40, 0, 0]], "{mode:?}: before");
+
+        let theater = rig.theater();
+        set_loading(&mut rig.pipeline, &theater, true);
+        rig.switch().await;
+        let mut seen = Vec::new();
+        let mut partway = false;
+        for shade in 41..=255 {
+            rig.desk_shade = Some(shade);
+            rig.frame().await;
+            let [theater_shows, desk_shows] = rig.preview();
+            assert!(
+                desk_shows[1..] == [0, 0] && desk_shows[0] <= shade,
+                "{mode:?}: the desk's part shows the desk: {desk_shows:?}"
+            );
+            seen.push(desk_shows[0]);
+            if shade < 70 {
+                assert_eq!(theater_shows, BLUE, "{mode:?}: the theater's part waits");
+            } else if shade == 70 {
+                assert!(
+                    desk_shows[0] > 50,
+                    "{mode:?}: the desk's part goes on: {seen:?}"
+                );
+                set_loading(&mut rig.pipeline, &theater, false);
+                let step = Duration::from_millis(20);
+                rig.pipeline.runtime.frame_loop.clock.step_for_test = Some(step);
+            }
+            partway |= theater_shows[1] > 16 && theater_shows[2] > 16;
+            if theater_shows == GREEN {
+                break;
+            }
+        }
+        assert!(
+            seen.windows(2).all(|pair| pair[0] <= pair[1]),
+            "{mode:?}: the desk's part never goes back: {seen:?}"
+        );
+        assert!(partway, "{mode:?}: the theater's part should cross over");
+        assert_eq!(rig.preview()[0], GREEN, "{mode:?}: the theater's part");
+    }
 }

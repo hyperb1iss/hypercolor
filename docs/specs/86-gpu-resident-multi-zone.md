@@ -419,7 +419,10 @@ scene. A scene kept on the GPU composes that picture only for frames that
 read it (§5.1), so the base is the picture the last such frame composed of
 the same scene, which a watched scene composed at most one preview interval
 before the transition; a scene nothing watched has none, and its crossfade
-starts from the incoming scene's own first frame. LEDs never read it.
+starts from the incoming scene's own first frame. When the transition leaves
+part of the picture alone, the canvas is the live one, and the old picture
+fades out over it in the boxes of the outputs that change hands. LEDs never
+read it.
 
 ### 4.2 Retained scenes
 
