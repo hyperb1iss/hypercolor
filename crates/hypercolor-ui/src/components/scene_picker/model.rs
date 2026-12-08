@@ -11,6 +11,7 @@ use hypercolor_types::scene::{SceneKind, SceneMutationMode};
 
 use crate::api;
 use crate::label_utils::join_names;
+use crate::zones::shown::{outranks_default, scene_label, yields_to_default};
 use crate::zones::surface::{Surface, surfaces_from_zones};
 
 /// How many zone dots a row draws before it counts the rest.
@@ -45,16 +46,6 @@ pub fn zone_names(zones: &[ZoneMark]) -> String {
     )
 }
 
-/// "This zone only" on a row: the zone it changes, and what it sends.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThisZoneOnly {
-    pub zone: ZoneMark,
-    /// The zones the scene is on in afterwards, in rig order. A request
-    /// replaces the zones a scene has, so the ones that show it already go
-    /// along and nothing but `zone` changes.
-    pub zones: Vec<String>,
-}
-
 /// One scene in the list. `id` is `None` for the Default row.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SceneRow {
@@ -76,8 +67,11 @@ pub struct SceneRow {
     pub dots: Vec<ZoneMark>,
     /// Where the scene is on, in words, when the check alone does not say.
     pub on_words: Option<String>,
-    /// What "This zone only" does, when the row offers it.
-    pub this_zone: Option<ThisZoneOnly>,
+    /// The zone "This zone only" puts the scene on in, when the row offers
+    /// it.
+    pub this_zone: Option<ZoneMark>,
+    /// Why choosing the row could change nothing, when it could not.
+    pub unavailable: Option<String>,
 }
 
 impl SceneRow {
@@ -121,11 +115,18 @@ impl SceneRow {
         (!self.dots.is_empty()).then(|| format!("Changes {} only", zone_names(&self.dots)))
     }
 
+    /// The line under the name: why the scene can't be put on, or where it
+    /// is on.
+    #[must_use]
+    pub fn note(&self) -> Option<&str> {
+        self.unavailable.as_deref().or(self.on_words.as_deref())
+    }
+
     /// What choosing the row asks for: the scene in every zone it covers,
-    /// or nothing while it is on in all of them.
+    /// or nothing while it is on in all of them or can't be put on.
     #[must_use]
     pub fn choose(&self) -> Option<api::SceneSwitch> {
-        (!self.settled).then(|| api::SceneSwitch::PutOn {
+        (!self.settled && self.unavailable.is_none()).then(|| api::SceneSwitch::PutOn {
             scene: self.id.clone(),
             zones: None,
         })
@@ -134,15 +135,13 @@ impl SceneRow {
     /// What "This zone only" asks for.
     #[must_use]
     pub fn choose_this_zone(&self) -> Option<api::SceneSwitch> {
-        self.this_zone.as_ref().map(|only| api::SceneSwitch::PutOn {
+        self.this_zone.as_ref().map(|zone| api::SceneSwitch::PutOn {
             scene: self.id.clone(),
-            zones: Some(only.zones.clone()),
+            zones: Some(vec![zone.id.clone()]),
         })
     }
 
-    /// What taking the scene off `zones` asks for. Only zones that show it
-    /// now count: a request names zones and not the scene, so a zone that
-    /// has moved on would lose another scene.
+    /// What taking the scene off `zones` asks for, of those that show it.
     #[must_use]
     pub fn take_off(&self, zones: &BTreeSet<String>) -> Option<api::SceneSwitch> {
         let scene = self.id.clone()?;
@@ -197,12 +196,14 @@ pub fn trigger_locked(active: Option<&api::SceneDocument>, target: Option<&Surfa
 /// the list refetch) is folded in after Default, so the scene the trigger
 /// names always has a row.
 ///
-/// `focused` is the zone being edited. Which zones show a scene is read
-/// from the live document, as the trigger and the locks are, so the rows
-/// never disagree with them while the list catches up.
+/// `empty` names the saved scenes that hold nothing for this rig, and
+/// `focused` the zone being edited. Which zones show a scene is read from
+/// the live document, as the trigger and the locks are, so the rows never
+/// disagree with them while the list catches up.
 #[must_use]
 pub fn scene_rows(
     scenes: &[api::SceneSummary],
+    empty: &HashSet<String>,
     active: Option<&api::SceneDocument>,
     focused: Option<&str>,
 ) -> Vec<SceneRow> {
@@ -213,12 +214,19 @@ pub fn scene_rows(
     // `covers` is `None` for a scene that covers every zone there is.
     let row = |id: Option<&str>, label: &str, locked: bool, covers: Option<HashSet<String>>| {
         let top = top_id.as_deref() == id;
+        let unavailable = match id {
+            Some(id) => empty
+                .contains(id)
+                .then(|| "Has nothing to show on this rig".to_owned()),
+            None => default_is_outranked(&zones, scenes),
+        };
         let plain = SceneRow {
             id: id.map(str::to_owned),
             label: label.to_owned(),
             locked,
             top,
             settled: top,
+            unavailable,
             ..SceneRow::default()
         };
         if marks.len() < 2 {
@@ -244,20 +252,14 @@ pub fn scene_rows(
         let in_list = |list: &[ZoneMark], zone_id: &str| list.iter().any(|zone| zone.id == zone_id);
         let this_zone = focused
             .filter(|_| covered.len() > 1)
-            .and_then(|focused| covered.iter().find(|zone| zone.id == focused))
-            .filter(|zone| !in_list(&shown, &zone.id))
-            .map(|zone| ThisZoneOnly {
-                zone: zone.clone(),
-                zones: marks
-                    .iter()
-                    // Default is on beneath the rest already, wherever it
-                    // shows, so it is asked for the one zone.
-                    .filter(|mark| {
-                        mark.id == zone.id || (id.is_some() && in_list(&shown, &mark.id))
-                    })
-                    .map(|mark| mark.id.clone())
-                    .collect(),
-            });
+            .and_then(|focused| zones.iter().find(|zone| zone.id == focused))
+            .filter(|zone| in_list(&covered, &zone.id) && !in_list(&shown, &zone.id))
+            // Default takes no zone from a scene that outranks it.
+            .filter(|zone| {
+                let returns = |scene| yields_to_default(scenes, scene);
+                id.is_some() || zone.scene.as_ref().is_some_and(returns)
+            })
+            .map(ZoneMark::from);
         let settled = if covered.is_empty() {
             top
         } else {
@@ -306,66 +308,146 @@ pub fn scene_rows(
     rows
 }
 
-/// An action listed after the scenes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SceneAction {
-    /// Make a scene from what is showing, or a blank one.
-    New,
-    /// Rename the saved scene the trigger names.
-    Rename,
-    /// Delete the saved scene the trigger names.
-    Delete,
+/// Why putting Default on could change nothing: every scene that is on
+/// outranks what a person puts on, so each keeps its zones.
+fn default_is_outranked(zones: &[Surface], scenes: &[api::SceneSummary]) -> Option<String> {
+    let mut on: Vec<&str> = Vec::new();
+    for scene in zones.iter().filter_map(|zone| zone.scene.as_ref()) {
+        if scene.id.is_default() {
+            continue;
+        }
+        if !outranks_default(scenes, scene) {
+            return None;
+        }
+        if !on.contains(&scene_label(scene)) {
+            on.push(scene_label(scene));
+        }
+    }
+    let stay = if on.len() == 1 { "stays" } else { "stay" };
+    (!on.is_empty()).then(|| format!("{} {stay} on over it", join_names(&on)))
 }
 
-impl SceneAction {
+/// Whether some zone shows the scene `token` names, so that it can come off.
+#[must_use]
+pub fn can_take_off(rows: &[SceneRow], token: &str) -> bool {
+    rows.iter()
+        .any(|row| row.token() == token && !row.removable().is_empty())
+}
+
+/// One stop of the menu's arrow keys, told apart by what it does: the scene
+/// it acts on, by its row's token, and the zone it acts in. A list that
+/// changes under the highlight never hands it to another action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuItem {
+    /// Put the scene on in every zone it covers.
+    Scene(String),
+    ThisZone {
+        scene: String,
+        zone: String,
+    },
+    TakeOff {
+        scene: String,
+        /// The one zone it comes off at once. `None` opens the checklist.
+        zone: Option<String>,
+    },
+    /// Rename or delete the scene.
+    Edit(String),
+    /// Make a scene from what is showing, or a blank one.
+    New,
+}
+
+impl MenuItem {
+    /// The scene the item belongs to, by its row's token.
     #[must_use]
-    pub const fn label(self) -> &'static str {
+    pub fn scene(&self) -> Option<&str> {
         match self {
-            Self::New => "New scene",
-            Self::Rename => "Rename",
-            Self::Delete => "Delete",
+            Self::Scene(scene)
+            | Self::ThisZone { scene, .. }
+            | Self::TakeOff { scene, .. }
+            | Self::Edit(scene) => Some(scene),
+            Self::New => None,
         }
     }
 }
 
-/// The actions after the scene list. New is always offered, so a rig
-/// with nothing but Default can still make its first scene. Rename and
-/// Delete act on the saved scene the trigger names and are absent while
-/// that is Default.
-#[must_use]
-pub fn scene_actions(active: Option<&api::SceneDocument>) -> Vec<SceneAction> {
-    if active_saved_scene_id(active).is_some() {
-        vec![SceneAction::New, SceneAction::Rename, SceneAction::Delete]
-    } else {
-        vec![SceneAction::New]
+impl SceneRow {
+    /// "This zone only" as a stop of the menu, when the row offers it.
+    #[must_use]
+    pub fn this_zone_item(&self) -> Option<MenuItem> {
+        self.this_zone.as_ref().map(|zone| MenuItem::ThisZone {
+            scene: self.token().to_owned(),
+            zone: zone.id.clone(),
+        })
+    }
+
+    /// "Take off" as a stop of the menu, when the row offers it.
+    #[must_use]
+    pub fn take_off_item(&self) -> Option<MenuItem> {
+        let zone = match self.removable() {
+            [] => return None,
+            [zone] => Some(zone.id.clone()),
+            _ => None,
+        };
+        Some(MenuItem::TakeOff {
+            scene: self.token().to_owned(),
+            zone,
+        })
+    }
+
+    /// Rename or delete as a stop of the menu. Default is nobody's to name.
+    #[must_use]
+    pub fn edit_item(&self) -> Option<MenuItem> {
+        self.id.clone().map(MenuItem::Edit)
     }
 }
 
-/// One stop of the menu's arrow keys. A row's offers follow the row, which
-/// is named by its place in the list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MenuItem {
-    Scene(usize),
-    ThisZone(usize),
-    TakeOff(usize),
-    Action(SceneAction),
-}
-
-/// Every stop of the menu, in the order it is drawn.
+/// Every stop of the menu, in the order it is drawn: each row with what it
+/// offers, then "New scene", which is always there, so a rig with nothing
+/// but Default can make its first scene.
 #[must_use]
-pub fn menu_items(rows: &[SceneRow], actions: &[SceneAction]) -> Vec<MenuItem> {
+pub fn menu_items(rows: &[SceneRow]) -> Vec<MenuItem> {
     rows.iter()
-        .enumerate()
-        .flat_map(|(index, row)| {
+        .flat_map(|row| {
             [
-                Some(MenuItem::Scene(index)),
-                row.this_zone.as_ref().map(|_| MenuItem::ThisZone(index)),
-                (!row.removable().is_empty()).then_some(MenuItem::TakeOff(index)),
+                Some(MenuItem::Scene(row.token().to_owned())),
+                row.this_zone_item(),
+                row.take_off_item(),
+                row.edit_item(),
             ]
         })
         .flatten()
-        .chain(actions.iter().copied().map(MenuItem::Action))
+        .chain([MenuItem::New])
         .collect()
+}
+
+/// Where the highlight sits among `items`: on the action it was put on, or,
+/// once that is gone, on the row the action belonged to.
+#[must_use]
+pub fn highlighted_at(highlighted: Option<&MenuItem>, items: &[MenuItem]) -> Option<usize> {
+    let highlighted = highlighted?;
+    let at = |item: &MenuItem| items.iter().position(|other| other == item);
+    at(highlighted).or_else(|| at(&MenuItem::Scene(highlighted.scene()?.to_owned())))
+}
+
+/// What Enter does with the highlight.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Press {
+    Run(MenuItem),
+    /// The action is gone. The highlight moves here and nothing runs:
+    /// nobody has asked for this one.
+    Moved(MenuItem),
+    /// Nothing is highlighted.
+    Nothing,
+}
+
+/// [`Press`] for the highlight among `items` as they are now.
+#[must_use]
+pub fn press(highlighted: Option<&MenuItem>, items: &[MenuItem]) -> Press {
+    match highlighted_at(highlighted, items).map(|index| items[index].clone()) {
+        Some(item) if Some(&item) == highlighted => Press::Run(item),
+        Some(item) => Press::Moved(item),
+        None => Press::Nothing,
+    }
 }
 
 /// The ticked zones of a checklist, in its order. A tick left on a zone
@@ -402,9 +484,27 @@ pub enum NewSceneStart {
     Blank,
 }
 
-/// No zone is ticked, so there is nothing to make a scene of.
+/// Why a checklist of zones can't be made a scene of yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NoZones;
+pub enum ZonesGap {
+    NoneTicked,
+    /// The rig has not been read, so nobody can say what its zones are.
+    Unknown,
+    /// A zone that was ticked has been deleted since.
+    Gone,
+}
+
+impl ZonesGap {
+    /// What the form says about it. An empty checklist speaks for itself.
+    #[must_use]
+    pub const fn words(self) -> Option<&'static str> {
+        match self {
+            Self::NoneTicked => None,
+            Self::Unknown => Some("Your zones couldn't be read, so there are none to tick yet."),
+            Self::Gone => Some("A zone you ticked has been deleted."),
+        }
+    }
+}
 
 /// The zones a new scene covers: the whole rig, or the ones ticked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -425,19 +525,21 @@ impl SceneZones {
         }
     }
 
-    /// The `zones` a request carries: none for the whole rig, else the
-    /// ticked zones in rig order. A rig with one zone has no checklist and
-    /// always saves whole.
+    /// The `zones` a request carries: none for the whole rig, which only a
+    /// person chooses, else the ticked zones in rig order. `rig` is `None`
+    /// while the rig has not been read.
     ///
     /// # Errors
-    /// [`NoZones`] when the checklist counts and nothing in it is ticked.
-    pub fn request(&self, rig: &[ZoneMark]) -> Result<Option<Vec<String>>, NoZones> {
-        if !self.some || rig.len() < 2 {
+    /// [`ZonesGap`] when the checklist counts and does not say which zones.
+    pub fn request(&self, rig: Option<&[ZoneMark]>) -> Result<Option<Vec<String>>, ZonesGap> {
+        if !self.some {
             return Ok(None);
         }
-        let zones = ticked_zones(rig, &self.ticked);
-        if zones.is_empty() {
-            Err(NoZones)
+        let zones = ticked_zones(rig.ok_or(ZonesGap::Unknown)?, &self.ticked);
+        if zones.len() < self.ticked.len() {
+            Err(ZonesGap::Gone)
+        } else if zones.is_empty() {
+            Err(ZonesGap::NoneTicked)
         } else {
             Ok(Some(zones))
         }

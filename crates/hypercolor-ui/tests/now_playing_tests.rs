@@ -160,3 +160,21 @@ fn scene_radios_step_with_arrows_and_jump_with_home_and_end() {
     assert_eq!(radio_step(Some(1), 4, " "), None);
     assert_eq!(radio_step(None, 0, "ArrowDown"), None);
 }
+
+#[test]
+fn a_zone_renamed_elsewhere_makes_its_row_in_the_player_anew() {
+    use hypercolor_ui::components::phone_now_playing::sheet_zone_key;
+    let desk = zone("Desk", Some("Borealis"));
+    let key = sheet_zone_key(&desk);
+    let changed = |change: fn(&mut Surface)| {
+        let mut state = desk.clone();
+        change(&mut state.zone);
+        sheet_zone_key(&state) != key
+    };
+    assert!(changed(|zone| zone.name = "Studio".to_owned()));
+    assert!(changed(|zone| zone.color = Some("#80ffea".to_owned())));
+    assert!(changed(|zone| zone.enabled = false));
+    let mut read_again = desk.clone();
+    read_again.revision += 1;
+    assert_eq!(sheet_zone_key(&read_again), key, "nothing drawn changed");
+}

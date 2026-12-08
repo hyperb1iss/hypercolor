@@ -299,6 +299,7 @@ async fn execute_deactivate(
     ctx: &OutputContext,
 ) -> Result<()> {
     let body = DeactivateSceneRequest {
+        scene: None,
         zones: named_zones(&args.zone),
     };
     let response: SceneDocument = client.post("/scene/deactivate", &body).await?;

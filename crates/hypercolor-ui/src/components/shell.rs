@@ -185,9 +185,11 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
         // picker lists them; the ones that are on are marked so Enter on
         // one is an honest no-op.
         let rows = scenes_ctx.scenes.with(|scenes| {
-            scenes_ctx
-                .active
-                .with(|active| scene_rows(scenes, active.as_ref(), None))
+            scenes_ctx.empty.with(|empty| {
+                scenes_ctx
+                    .active
+                    .with(|active| scene_rows(scenes, empty, active.as_ref(), None))
+            })
         });
         entries.extend(
             rows.into_iter()
@@ -367,10 +369,14 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                                             PaletteEntry::Scene(row) => {
                                                 let is_on = row.is_on();
                                                 let switch = row.choose();
+                                                let unavailable = row.unavailable.is_some();
+                                                let note = row.note().map(str::to_owned);
                                                 view! {
                                                     <button
                                                         class="w-full flex items-center gap-3 px-4 py-2.5 text-left
-                                                               hover:bg-accent/[0.05] btn-press group animate-enter-up"
+                                                               hover:bg-accent/[0.05] btn-press group animate-enter-up
+                                                               aria-disabled:cursor-not-allowed"
+                                                        aria-disabled=unavailable.then_some("true")
                                                         style=row_style
                                                         id=format!("palette-opt-{i}")
                                                         role="option"
@@ -393,10 +399,13 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                                                                     <Icon icon=LuCheck width="13px" height="13px" />
                                                                 </span>
                                                             })}
-                                                            <span class="text-sm text-fg-secondary group-hover:text-fg-primary truncate transition-colors duration-150">
+                                                            <span
+                                                                class="text-sm text-fg-secondary group-hover:text-fg-primary truncate transition-colors duration-150"
+                                                                class:opacity-50=unavailable
+                                                            >
                                                                 {row.label}
                                                             </span>
-                                                            {row.on_words.map(|words| view! {
+                                                            {note.map(|words| view! {
                                                                 <span class="shrink-0 text-[10px] text-fg-tertiary">{words}</span>
                                                             })}
                                                             {row.locked.then(|| view! { <LockGlyph /> })}

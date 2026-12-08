@@ -98,7 +98,7 @@ pub fn StatusBanner(
                     </div>
                 </div>
                 {children.map(|render| view! {
-                    <div class="shrink-0 max-md:basis-full max-md:pl-[26px]">{render()}</div>
+                    <div class="shrink-0 empty:hidden max-md:basis-full max-md:pl-[26px]">{render()}</div>
                 })}
             </div>
         </div>

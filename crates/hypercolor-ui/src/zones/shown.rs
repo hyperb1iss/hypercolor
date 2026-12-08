@@ -12,7 +12,8 @@
 //! layout), which no scene holds. Kept Leptos-free for tests.
 
 use hypercolor_types::api::scene::{SceneDocument, ZoneResource, ZoneSceneRef};
-use hypercolor_types::scene::{SceneMutationMode, ZoneRole};
+use hypercolor_types::api::scenes::SceneSummary;
+use hypercolor_types::scene::{SceneMutationMode, ScenePriority, ZoneRole};
 
 use super::surface::{Surface, multi_led_zone};
 
@@ -31,6 +32,25 @@ pub fn scene_label(scene: &ZoneSceneRef) -> &str {
     } else {
         &scene.name
     }
+}
+
+/// Whether the scene `shown` is known to outrank what a person puts on.
+/// Default takes no zone from it.
+#[must_use]
+pub fn outranks_default(scenes: &[SceneSummary], shown: &ZoneSceneRef) -> bool {
+    listed(scenes, shown).is_some_and(|scene| scene.priority > ScenePriority::USER.0)
+}
+
+/// Whether putting Default on is known to take the scene `shown` off. A
+/// scene the list does not hold yet could be one that stays.
+#[must_use]
+pub fn yields_to_default(scenes: &[SceneSummary], shown: &ZoneSceneRef) -> bool {
+    listed(scenes, shown).is_some_and(|scene| scene.priority <= ScenePriority::USER.0)
+}
+
+fn listed<'a>(scenes: &'a [SceneSummary], shown: &ZoneSceneRef) -> Option<&'a SceneSummary> {
+    let id = shown.id.to_string();
+    scenes.iter().find(|scene| scene.id == id)
 }
 
 impl Surface {
@@ -220,19 +240,25 @@ pub struct LockNotice {
     pub scene: String,
     /// The rest of it: what is refused, and what is not.
     pub detail: String,
-    /// The button that frees the zone.
-    pub action: String,
+    /// The button that returns the zone to Default. `None` for a scene that
+    /// Default takes no zone from.
+    pub action: Option<String>,
     /// The one zone the button frees.
     pub zone_id: String,
 }
 
 /// The notice for the zone being edited, or `None` while the scene it shows
 /// can be edited, whatever else is on. A rig with one zone reads no zone in
-/// it.
+/// it. `scenes` is the library, which says what outranks Default.
 #[must_use]
-pub fn lock_notice(target: Option<&Surface>, multi_zone: bool) -> Option<LockNotice> {
+pub fn lock_notice(
+    target: Option<&Surface>,
+    multi_zone: bool,
+    scenes: &[SceneSummary],
+) -> Option<LockNotice> {
     let zone = target?;
-    let scene = scene_label(zone.locked_scene()?).to_owned();
+    let shown = zone.locked_scene()?;
+    let scene = scene_label(shown).to_owned();
     let (off, action) = if multi_zone {
         (
             format!("off {}", zone.name),
@@ -247,7 +273,7 @@ pub fn lock_notice(target: Option<&Surface>, multi_zone: bool) -> Option<LockNot
             " is locked, so its layers and controls can't be changed. Picking an effect or a \
              preset still works, and takes the scene {off}."
         ),
-        action,
+        action: yields_to_default(scenes, shown).then_some(action),
         zone_id: zone.id.clone(),
     })
 }

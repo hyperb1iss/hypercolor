@@ -4,6 +4,8 @@
 #[path = "support/rig.rs"]
 mod rig;
 
+use hypercolor_types::api::scenes::SceneSummary;
+use hypercolor_types::scene::{SceneMutationMode, ScenePriority};
 use hypercolor_ui::api::zones::PatchZoneRequest;
 use hypercolor_ui::api::{SceneDocument, SceneSwitch};
 use hypercolor_ui::components::zone_now_playing::with_scene;
@@ -17,8 +19,18 @@ use hypercolor_ui::zones::surface::{Surface, apply_zone_id, surfaces_from_zones,
 
 use rig::{
     DEFAULT, DESK, EVENING, LCD, LCD_TWO, MOVIE, SHELF, Shows, THEATER, live, live_one_zone,
-    with_screen,
+    summary, with_screen,
 };
+
+/// Both scenes as a person's own, with the priority those have.
+fn library() -> Vec<SceneSummary> {
+    [
+        (EVENING, SceneMutationMode::Live),
+        (MOVIE, SceneMutationMode::Snapshot),
+    ]
+    .map(|(id, mode)| summary(id, mode, &[DESK, SHELF, THEATER]))
+    .into()
+}
 
 fn surface(scene: &SceneDocument, zone_id: &str) -> Surface {
     surfaces_from_zones(&scene.zones)
@@ -75,19 +87,23 @@ fn a_locked_scene_beneath_an_editable_one_still_locks_its_zone() {
 fn the_effects_page_warns_only_about_the_zone_it_edits() {
     let scene = movie_over_evening();
     let zones = surfaces_from_zones(&scene.zones);
-    let notice = |focused: Option<&str>| lock_notice(target_zone(&zones, focused), true);
+    let notice =
+        |focused: Option<&str>| lock_notice(target_zone(&zones, focused), true, &library());
     assert_eq!(notice(Some(DESK)), None);
     assert_eq!(notice(None), None, "the primary zone shows Evening");
     let theater = notice(Some(THEATER)).expect("the theater shows a locked scene");
     assert_eq!(theater.scene, "Movie Night");
     assert_eq!(theater.zone_id, THEATER);
-    assert_eq!(theater.action, "Return Theater to Default");
+    assert_eq!(
+        theater.action.as_deref().unwrap_or_default(),
+        "Return Theater to Default"
+    );
 }
 
 #[test]
 fn the_warning_says_effects_and_presets_still_work() {
     let scene = movie_over_evening();
-    let theater = lock_notice(Some(&surface(&scene, THEATER)), true).expect("locked");
+    let theater = lock_notice(Some(&surface(&scene, THEATER)), true, &library()).expect("locked");
     assert_eq!(
         format!("{}{}", theater.scene, theater.detail),
         "Movie Night is locked, so its layers and controls can't be changed. Picking an effect \
@@ -100,7 +116,7 @@ fn the_warnings_button_frees_one_zone_in_one_request() {
     // Taking the scene off would show the one beneath, which may be locked
     // too. Default never is.
     let scene = movie_over_evening();
-    let notice = lock_notice(Some(&surface(&scene, THEATER)), true).expect("locked");
+    let notice = lock_notice(Some(&surface(&scene, THEATER)), true, &library()).expect("locked");
     let (path, body) = SceneSwitch::PutOn {
         scene: None,
         zones: Some(vec![notice.zone_id]),
@@ -117,10 +133,55 @@ fn the_warnings_button_frees_one_zone_in_one_request() {
 fn a_rig_with_one_zone_reads_no_zone_in_the_warning() {
     let scene = live_one_zone(Shows::Locked(MOVIE));
     let zones = surfaces_from_zones(&scene.zones);
-    let notice = lock_notice(target_zone(&zones, None), false).expect("locked");
-    assert_eq!(notice.action, "Return to Default");
+    let notice = lock_notice(target_zone(&zones, None), false, &library()).expect("locked");
+    assert_eq!(
+        notice.action.as_deref().unwrap_or_default(),
+        "Return to Default"
+    );
     assert!(!notice.detail.contains("Desk"), "{}", notice.detail);
     assert!(!notice.detail.to_lowercase().contains("zone"));
+}
+
+#[test]
+fn the_way_back_to_default_is_offered_only_where_it_works() {
+    let scene = movie_over_evening();
+    let action = |scenes: &[SceneSummary]| {
+        lock_notice(Some(&surface(&scene, THEATER)), true, scenes)
+            .expect("locked")
+            .action
+    };
+    assert_eq!(
+        action(&library()).as_deref(),
+        Some("Return Theater to Default")
+    );
+    // Default takes no zone from a scene above what a person puts on.
+    let mut alarm = library();
+    for scene in &mut alarm {
+        scene.priority = ScenePriority::USER.0 + 1;
+    }
+    assert_eq!(action(&alarm), None);
+    // Nor is it offered before the list says which kind this is.
+    assert_eq!(action(&[]), None);
+}
+
+// ── A read that fails ────────────────────────────────────────────────────
+
+#[test]
+fn a_failed_read_is_no_news_about_the_rig() {
+    use hypercolor_ui::zones::held;
+    use leptos::prelude::*;
+    let owner = Owner::new();
+    owner.with(|| {
+        let read = RwSignal::new(None::<SceneDocument>);
+        let rig = held(Memo::new(move |_| read.get()));
+        assert_eq!(rig.get(), None, "nothing has been read yet");
+        read.set(Some(movie_over_evening()));
+        read.set(None);
+        assert_eq!(rig.get(), Some(movie_over_evening()));
+        read.set(Some(live_one_zone(Shows::Live(DEFAULT))));
+        assert_eq!(rig.get().map(|rig| rig.zones.len()), Some(1));
+    });
+    owner.cleanup();
 }
 
 // ── A screen has a lock of its own ───────────────────────────────────────

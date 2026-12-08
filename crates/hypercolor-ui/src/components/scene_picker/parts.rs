@@ -77,7 +77,7 @@ pub fn ThisZoneButton(
     item: Option<MenuItemProps>,
     on_choose: Callback<()>,
 ) -> impl IntoView {
-    let zone = row.this_zone.as_ref()?.zone.clone();
+    let zone = row.this_zone.clone()?;
     let words = if row.id.is_some() {
         format!(
             "Put {} on in {} and change no other zone",
@@ -114,6 +114,35 @@ pub fn TakeOffButton(
         <OfferButton words=words disabled=disabled item=item on_choose=on_choose>
             {label}
         </OfferButton>
+    })
+}
+
+/// Rename or delete the row's scene. A pencil that shows as the row is
+/// pointed at or reached by key, so a list at rest is names alone.
+#[component]
+pub fn EditButton(row: SceneRow, item: MenuItemProps, on_choose: Callback<()>) -> impl IntoView {
+    row.id.as_ref()?;
+    let words = format!("Rename or delete {}", row.label);
+    let lit = item.highlighted;
+    Some(view! {
+        <button
+            type="button"
+            id=item.id
+            role="menuitem"
+            tabindex="-1"
+            class=format!(
+                "{OFFER_BUTTON} opacity-0 group-hover/scene:opacity-100 focus-visible:opacity-100 \
+                 max-md:opacity-100 [@media(hover:none)]:opacity-100"
+            )
+            class=("opacity-100", move || lit.get())
+            class=("bg-surface-hover/50", move || lit.get())
+            class=("text-fg-primary", move || lit.get())
+            title=words.clone()
+            aria-label=words
+            on:click=move |_| on_choose.run(())
+        >
+            <Icon icon=LuPencil width="12px" height="12px" />
+        </button>
     })
 }
 
@@ -222,8 +251,15 @@ pub fn TakeOffForm(
             let _ = button.focus();
         }
     });
-    let nothing =
-        move || zones.with(|zones| ticked.with(|ticked| ticked_zones(zones, ticked).is_empty()));
+    // A zone that stops showing the scene takes its tick along. Should the
+    // scene come back to it, nobody has asked to take it off there.
+    Effect::new(move |_| {
+        let shown = zones.with(|zones| ticked.with_untracked(|ticked| ticked_zones(zones, ticked)));
+        if shown.len() < ticked.with_untracked(BTreeSet::len) {
+            ticked.set(shown.into_iter().collect());
+        }
+    });
+    let nothing = move || ticked.with(BTreeSet::is_empty);
     let title = format!("Take {scene} off");
     view! {
         <div class="flex min-h-0 flex-col gap-2.5 p-3" role="group" aria-label=title>

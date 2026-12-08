@@ -23,7 +23,7 @@ use crate::components::canvas_preview::CanvasPreview;
 use crate::components::now_playing::{
     CaptionInputs, NowPlaying, now_playing_caption, use_now_playing,
 };
-use crate::components::scene_picker::model::{SceneRow, take_off_ticks};
+use crate::components::scene_picker::model::{SceneRow, can_take_off, take_off_ticks};
 use crate::components::scene_picker::parts::{
     LockGlyph, TakeOffButton, TakeOffForm, ThisZoneButton, ZoneDots,
 };
@@ -373,12 +373,29 @@ fn SheetZones() -> impl IntoView {
             <div class="divide-y divide-edge-subtle/40 rounded-lg border border-edge-subtle/60 bg-surface-sunken/40">
                 <For
                     each=move || fx.zone_effects.get()
-                    key=|state| (state.zone.id.clone(), state.zone.enabled, state.display_label())
+                    key=sheet_zone_key
                     children=move |state| view! { <SheetZoneRow state=state /> }
                 />
             </div>
         </section>
     }
+}
+
+/// Everything a zone's row draws, which is fixed when the row is made. A
+/// zone renamed elsewhere makes its row anew, so the name being tapped is
+/// the zone's own.
+#[must_use]
+pub fn sheet_zone_key(
+    state: &ZoneEffectState,
+) -> (String, String, Option<String>, bool, Option<String>) {
+    let zone = &state.zone;
+    (
+        zone.id.clone(),
+        zone.name.clone(),
+        zone.color.clone(),
+        zone.enabled,
+        state.display_label(),
+    )
 }
 
 #[component]
@@ -488,11 +505,16 @@ fn SheetScenes() -> impl IntoView {
     let ticked = RwSignal::new(BTreeSet::<String>::new());
     let row_of =
         move |token: &str| rows.with(|rows| rows.iter().find(|row| row.token() == token).cloned());
-    let taking_off_row = Memo::new(move |_| {
-        taking_off
-            .get()
-            .and_then(|token| row_of(&token))
-            .filter(|row| !row.removable().is_empty())
+    let taking_off_row = Memo::new(move |_| taking_off.get().and_then(|token| row_of(&token)));
+    // A scene that went off everywhere takes the question with it. Left to
+    // wait, the form would come back with its old ticks once the scene did.
+    Effect::new(move |_| {
+        let stands = rows.with(|rows| {
+            taking_off.with(|token| token.as_ref().is_none_or(|token| can_take_off(rows, token)))
+        });
+        if !stands {
+            taking_off.set(None);
+        }
     });
     let form_open =
         Memo::new(move |_| taking_off_row.with(|row| row.as_ref().map(|row| row.label.clone())));
@@ -600,6 +622,8 @@ fn SheetScenes() -> impl IntoView {
                             })
                         });
                         let waiting = Memo::new(move |_| switching.get().is_some() && !is_switching.get());
+                        let unavailable = Memo::new(move |_| row.with(|row| row.unavailable.is_some()));
+                        let dimmed = Memo::new(move |_| waiting.get() || unavailable.get());
                         let is_tab_stop = Memo::new(move |_| {
                             multi_zone.get()
                                 || tab_stop.with(|stop| token.with_value(|token| stop.as_ref() == Some(token)))
@@ -613,13 +637,13 @@ fn SheetScenes() -> impl IntoView {
                                     id=scene_radio_id(&token.get_value())
                                     aria-checked=move || (!multi_zone.get()).then(|| row.with(SceneRow::checked))
                                     aria-pressed=move || multi_zone.get().then(|| row.with(SceneRow::checked))
-                                    aria-disabled=move || waiting.get().then_some("true")
+                                    aria-disabled=move || dimmed.get().then_some("true")
                                     tabindex=move || if is_tab_stop.get() { "0" } else { "-1" }
                                     class="flex min-h-12 min-w-0 flex-1 items-center gap-3 px-3 py-1.5 text-left text-sm \
                                            active:bg-surface-hover/30"
                                     class=("text-fg-primary", move || is_on.get())
                                     class=("text-fg-secondary", move || !is_on.get())
-                                    class=("opacity-50", move || waiting.get())
+                                    class=("opacity-50", move || dimmed.get())
                                     on:click=move |_| switch(row.with_untracked(SceneRow::choose))
                                 >
                                     <span class="flex h-4 w-4 shrink-0 items-center justify-center">
@@ -646,7 +670,7 @@ fn SheetScenes() -> impl IntoView {
                                             {move || view! { <ZoneDots row=row.get() /> }}
                                             {move || row.with(|row| row.locked).then(|| view! { <LockGlyph size="13px" /> })}
                                         </span>
-                                        {move || row.with(|row| row.on_words.clone()).map(|words| view! {
+                                        {move || row.with(|row| row.note().map(str::to_owned)).map(|words| view! {
                                             <span class="line-clamp-2 text-xs leading-tight text-fg-tertiary">{words}</span>
                                         })}
                                     </span>

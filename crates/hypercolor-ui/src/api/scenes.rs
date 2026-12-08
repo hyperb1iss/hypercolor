@@ -45,12 +45,13 @@ pub enum SceneSwitch {
     /// which is on beneath all others, so putting it on takes them off.
     PutOn {
         scene: Option<String>,
-        /// The zones it goes on in, by id; every zone it covers for `None`.
-        /// For a saved scene these are all the zones it has afterwards.
+        /// The zones it goes on in, by id, leaving every other zone as it
+        /// is; every zone it covers for `None`.
         zones: Option<Vec<String>>,
     },
     /// Take a scene off zones that show it. Each goes back to the scene
-    /// beneath, which is the one it showed before.
+    /// beneath, which is the one it showed before. The request names the
+    /// scene, so a zone that shows another one by then keeps it.
     TakeOff { scene: String, zones: Vec<String> },
 }
 
@@ -86,9 +87,10 @@ impl SceneSwitch {
                     zones: zones.clone(),
                 }),
             ),
-            Self::TakeOff { zones, .. } => (
+            Self::TakeOff { scene, zones } => (
                 "/api/v1/scene/deactivate".to_owned(),
                 SceneSwitchBody::Deactivate(DeactivateSceneRequest {
+                    scene: Some(scene.clone()),
                     zones: Some(zones.clone()),
                 }),
             ),

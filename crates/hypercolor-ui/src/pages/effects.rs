@@ -334,7 +334,10 @@ pub fn EffectsPage() -> impl IntoView {
     // be visible. Only the zone this page edits counts: a lock on a scene
     // that is on in another zone stops nothing here.
     let locked_zone = Memo::new(move |_| {
-        lock_notice(zones_ctx.target_zone().as_ref(), zones_ctx.multi_zone.get())
+        let target = zones_ctx.target_zone();
+        scenes_ctx
+            .scenes
+            .with(|scenes| lock_notice(target.as_ref(), zones_ctx.multi_zone.get(), scenes))
     });
     let degraded_effect = Memo::new(move |_| {
         let effect_error = fx.last_effect_error.get()?;
@@ -736,20 +739,22 @@ pub fn EffectsPage() -> impl IntoView {
                         >
                             // Default is the one scene that is never locked,
                             // and the scene beneath this one may be.
-                            <button
-                                class="rounded-lg border border-status-warning/28 px-3 py-1.5 text-[11px] font-medium text-status-warning/92 transition-all duration-200 hover:bg-status-warning/8 disabled:cursor-wait disabled:opacity-60 max-md:min-h-11 max-md:text-xs"
-                                disabled=move || returning_to_default.get()
-                                on:click=move |_| scenes_ctx.switch.run(api::SceneSwitch::PutOn {
-                                    scene: None,
-                                    zones: Some(zones.clone()),
-                                })
-                            >
-                                {move || if returning_to_default.get() {
-                                    "Returning...".to_owned()
-                                } else {
-                                    notice.action.clone()
-                                }}
-                            </button>
+                            {notice.action.map(|action| view! {
+                                <button
+                                    class="rounded-lg border border-status-warning/28 px-3 py-1.5 text-[11px] font-medium text-status-warning/92 transition-all duration-200 hover:bg-status-warning/8 disabled:cursor-wait disabled:opacity-60 max-md:min-h-11 max-md:text-xs"
+                                    disabled=move || returning_to_default.get()
+                                    on:click=move |_| scenes_ctx.switch.run(api::SceneSwitch::PutOn {
+                                        scene: None,
+                                        zones: Some(zones.clone()),
+                                    })
+                                >
+                                    {move || if returning_to_default.get() {
+                                        "Returning...".to_owned()
+                                    } else {
+                                        action.clone()
+                                    }}
+                                </button>
+                            })}
                         </StatusBanner>
                     </div>
                 }
