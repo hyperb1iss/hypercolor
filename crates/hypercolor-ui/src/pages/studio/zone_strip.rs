@@ -20,6 +20,7 @@ use leptos_icons::Icon;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
+use crate::api;
 use crate::app::{CapabilitiesContext, WsContext};
 use crate::components::value_slider::{ValueFormat, ValueRange, ValueSlider};
 use crate::components::zone_now_playing::ZoneBrightness;
@@ -40,8 +41,8 @@ use super::drag::{DragController, DropLook};
 use super::drag_model::DropTarget;
 use super::surface::{Surface, surfaces_from_zones};
 use super::tab_model::{
-    DeletePrompt, ZONE_COLOR_PRESETS, deletable, delete_prompt, drag_target, drop_slot,
-    fit_tab_count, menu_slider_keeps_key, nudge_target, split_overflow, zone_device_count,
+    DeletePrompt, ZONE_COLOR_PRESETS, ask_again, deletable, drag_target, drop_slot, fit_tab_count,
+    menu_slider_keeps_key, nudge_target, split_overflow, zone_delete_prompt,
     zone_menu_offers_brightness,
 };
 use super::undo_notice::UndoNotice;
@@ -203,6 +204,42 @@ pub fn ZoneStrip() -> impl IntoView {
         studio.history.delete_zone(zone_id, on_deleted);
         neighbor
     };
+    // Deletes the zone, unless more goes with it by now than the person was
+    // `asked` about: another client can have saved a scene since, and an undo
+    // would not bring back what that one showed here.
+    let checking = RwSignal::new(false);
+    let delete_checked = Callback::new(move |(zone_id, asked): (String, Option<DeletePrompt>)| {
+        if checking.get_untracked() {
+            return;
+        }
+        checking.set(true);
+        leptos::task::spawn_local(async move {
+            let saved = api::list_scenes().await;
+            let Some(scene) = studio.active_scene.try_get_untracked().flatten() else {
+                return;
+            };
+            checking.set(false);
+            let saved = match saved {
+                Ok(saved) => saved,
+                Err(error) => {
+                    toasts::toast_error(&format!(
+                        "The zone was not deleted, because your saved scenes couldn't be checked: {error}"
+                    ));
+                    return;
+                }
+            };
+            let now = zone_delete_prompt(&scene.zones, &saved, &zone_id);
+            if let Some(prompt) = ask_again(asked.as_ref(), now) {
+                confirm.set(Some((zone_id, prompt)));
+                return;
+            }
+            confirm.set(None);
+            let next = run_delete(zone_id);
+            if let (Some(_), Some(next)) = (asked, next) {
+                focus_soon(zone_tab_dom_id(&next));
+            }
+        });
+    });
     let request_delete = Callback::new(move |zone_id: String| {
         let Some(scene) = studio.active_scene.get_untracked() else {
             return;
@@ -211,31 +248,10 @@ pub fn ZoneStrip() -> impl IntoView {
             toasts::toast_info(block.reason());
             return;
         }
-        let Some(zone) = scene
-            .zones
-            .iter()
-            .find(|zone| zone.id.to_string() == zone_id)
-        else {
-            return;
-        };
-        let name = lights
-            .with_untracked(|lights| {
-                lights
-                    .iter()
-                    .find(|surface| surface.id == zone_id)
-                    .map(|surface| surface.name.clone())
-            })
-            .unwrap_or_else(|| zone.name.clone());
-        let covering = scenes.with_untracked(|scenes| {
-            scenes
-                .iter()
-                .filter(|scene| scene.covers.contains(&zone.id))
-                .count()
-        });
-        match delete_prompt(&name, zone_device_count(zone), covering) {
-            None => {
-                run_delete(zone_id);
-            }
+        let prompt =
+            scenes.with_untracked(|scenes| zone_delete_prompt(&scene.zones, scenes, &zone_id));
+        match prompt {
+            None => delete_checked.run((zone_id, None)),
             Some(prompt) => confirm.set(Some((zone_id, prompt))),
         }
     });
@@ -452,7 +468,8 @@ pub fn ZoneStrip() -> impl IntoView {
         <OverflowMenu anchor=overflow_menu hidden_ids=hidden_ids handles=handles />
         <DeleteZoneConfirm
             confirm=confirm
-            on_delete=Callback::new(move |zone_id: String| run_delete(zone_id))
+            checking=checking
+            on_delete=delete_checked
         />
     }
 }
@@ -1167,15 +1184,18 @@ fn ColorSwatches(
     }
 }
 
-/// The confirmation before deleting a zone with devices: an alert dialog
-/// that opens on "Keep zone", keeps the zone on Escape or a backdrop
-/// click, traps Tab between its two choices, and hands focus back to the
-/// strip when it closes. `on_delete` returns the tab that will take the
-/// selection.
+/// The confirmation before deleting a zone that takes something with it: an
+/// alert dialog that opens on "Keep zone", keeps the zone on Escape or a
+/// backdrop click, traps Tab between its two choices, and hands focus back to
+/// the strip when it closes. `on_delete` hears the zone and what the person
+/// read; when more goes with the zone by then, the dialog says so and asks
+/// again, back on "Keep zone".
 #[component]
 fn DeleteZoneConfirm(
     confirm: RwSignal<Option<(String, DeletePrompt)>>,
-    on_delete: Callback<String, Option<String>>,
+    /// A delete is being checked.
+    checking: RwSignal<bool>,
+    on_delete: Callback<(String, Option<DeletePrompt>)>,
 ) -> impl IntoView {
     let keep_ref = NodeRef::<html::Button>::new();
     let delete_ref = NodeRef::<html::Button>::new();
@@ -1195,11 +1215,8 @@ fn DeleteZoneConfirm(
         }
     };
     let delete = move || {
-        if let Some((zone_id, _)) = confirm.get_untracked() {
-            confirm.set(None);
-            if let Some(next) = on_delete.run(zone_id) {
-                focus_soon(zone_tab_dom_id(&next));
-            }
+        if let Some((zone_id, asked)) = confirm.get_untracked() {
+            on_delete.run((zone_id, Some(asked)));
         }
     };
     let on_keydown = move |ev: web_sys::KeyboardEvent| match ev.key().as_str() {
@@ -1242,7 +1259,11 @@ fn DeleteZoneConfirm(
                         <h2 id="zone-delete-title" class="text-sm font-medium text-fg-primary">
                             {move || confirm.get().map(|(_, prompt)| prompt.title)}
                         </h2>
-                        <p id="zone-delete-detail" class="mb-4 mt-1.5 text-xs text-fg-secondary">
+                        <p
+                            id="zone-delete-detail"
+                            class="mb-4 mt-1.5 text-xs text-fg-secondary"
+                            aria-live="assertive"
+                        >
                             {move || confirm.get().map(|(_, prompt)| prompt.detail)}
                         </p>
                         <div class="flex justify-end gap-2">
@@ -1257,7 +1278,8 @@ fn DeleteZoneConfirm(
                             <button
                                 node_ref=delete_ref
                                 type="button"
-                                class="btn-press rounded-lg border border-status-error/30 bg-status-error/10 px-3 py-2 text-xs text-status-error"
+                                class="btn-press rounded-lg border border-status-error/30 bg-status-error/10 px-3 py-2 text-xs text-status-error disabled:cursor-wait disabled:opacity-50"
+                                disabled=move || checking.get()
                                 on:click=move |_| delete()
                             >
                                 "Delete zone"
