@@ -204,21 +204,29 @@ pub fn ZoneStrip() -> impl IntoView {
         studio.history.delete_zone(zone_id, on_deleted);
         neighbor
     };
+    // The check of the saved scenes that is out, by its number. Keeping the
+    // zone takes the number away, and the answer then deletes nothing.
+    let checking = RwSignal::new(None::<u64>);
+    let checks = StoredValue::new(0_u64);
     // Deletes the zone, unless more goes with it by now than the person was
     // `asked` about: another client can have saved a scene since, and an undo
     // would not bring back what that one showed here.
-    let checking = RwSignal::new(false);
     let delete_checked = Callback::new(move |(zone_id, asked): (String, Option<DeletePrompt>)| {
-        if checking.get_untracked() {
+        if checking.get_untracked().is_some() {
             return;
         }
-        checking.set(true);
+        let check = checks.get_value().wrapping_add(1);
+        checks.set_value(check);
+        checking.set(Some(check));
         leptos::task::spawn_local(async move {
             let saved = api::list_scenes().await;
-            let Some(scene) = studio.active_scene.try_get_untracked().flatten() else {
+            if checking.try_get_untracked().flatten() != Some(check) {
+                return;
+            }
+            checking.set(None);
+            let Some(scene) = studio.active_scene.get_untracked() else {
                 return;
             };
-            checking.set(false);
             let saved = match saved {
                 Ok(saved) => saved,
                 Err(error) => {
@@ -241,6 +249,9 @@ pub fn ZoneStrip() -> impl IntoView {
         });
     });
     let request_delete = Callback::new(move |zone_id: String| {
+        if checking.get_untracked().is_some() {
+            return;
+        }
         let Some(scene) = studio.active_scene.get_untracked() else {
             return;
         };
@@ -1193,8 +1204,8 @@ fn ColorSwatches(
 #[component]
 fn DeleteZoneConfirm(
     confirm: RwSignal<Option<(String, DeletePrompt)>>,
-    /// A delete is being checked.
-    checking: RwSignal<bool>,
+    /// The check of a delete that is out. Keeping the zone calls it off.
+    checking: RwSignal<Option<u64>>,
     on_delete: Callback<(String, Option<DeletePrompt>)>,
 ) -> impl IntoView {
     let keep_ref = NodeRef::<html::Button>::new();
@@ -1210,6 +1221,7 @@ fn DeleteZoneConfirm(
     });
     let keep = move || {
         if let Some((zone_id, _)) = confirm.get_untracked() {
+            checking.set(None);
             confirm.set(None);
             focus_soon(zone_tab_dom_id(&zone_id));
         }
@@ -1279,7 +1291,7 @@ fn DeleteZoneConfirm(
                                 node_ref=delete_ref
                                 type="button"
                                 class="btn-press rounded-lg border border-status-error/30 bg-status-error/10 px-3 py-2 text-xs text-status-error disabled:cursor-wait disabled:opacity-50"
-                                disabled=move || checking.get()
+                                disabled=move || checking.get().is_some()
                                 on:click=move |_| delete()
                             >
                                 "Delete zone"
