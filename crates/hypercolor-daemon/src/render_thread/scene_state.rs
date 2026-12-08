@@ -75,7 +75,10 @@ impl FrameState {
         if self.scope.is_empty() || plan.spec.duration_ms == 0 {
             self.transition_progress = 1.0;
         } else if !self.has_colors && self.wait_left_secs > 0.0 {
-            self.wait_left_secs -= delta_secs;
+            // The first frame's delta is the time before the switch.
+            if !starts {
+                self.wait_left_secs -= delta_secs;
+            }
         } else {
             #[allow(clippy::cast_precision_loss, clippy::as_conversions)]
             let duration_secs = plan.spec.duration_ms as f64 / 1000.0;
@@ -287,14 +290,15 @@ mod tests {
     }
 
     /// A scene that never has colors holds its transition for two seconds,
-    /// and the transition then takes its full duration.
+    /// and the transition then takes its full duration. The seconds count from
+    /// the switch, however long ago the frame before it was.
     #[test]
     fn a_transition_waits_a_bounded_time_for_colors() {
         let mut state = FrameState::default();
         let transition = plan(1);
-        for _ in 0..8 {
+        for delta_secs in [5.0].into_iter().chain([0.25; 8]) {
             let frame = state
-                .reconcile(Some(&transition), 0.25)
+                .reconcile(Some(&transition), delta_secs)
                 .expect("a waiting transition is active");
             assert_eq!(frame.progress, 0.0);
         }
