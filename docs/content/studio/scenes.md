@@ -27,7 +27,7 @@ Edits land as you make them. There is no separate save step: a new layer is part
 
 ### Scenes that cover some of your zones
 
-A scene can cover a single zone, or a few. Putting it on changes those zones and leaves the rest as they are, so a "Movie Night" made for the Theater zone never touches your desk. Several scenes can be on at once this way, each in its own zones. Where two of them cover the same zone, the zone shows the one you put on last, and taking that one off gives the zone back to the other.
+A scene can cover a single zone, or a few. Putting it on changes those zones and leaves the rest as they are, so a "Movie Night" made for the Theater zone never touches your desk. Several scenes can be on at once this way, each in its own zones. Where two of them cover the same zone, the zone shows the one with the higher priority, and of two with the same priority the one you put on last. Taking that one off gives the zone back to the other.
 
 You choose the zones when you [create a scene](#create-a-scene). With a single zone there is nothing to choose, and none of what this page says about zones shows up anywhere.
 
@@ -57,7 +57,7 @@ Once you have a second zone, the rows say more:
 - **Dots** beside a name are the zones the scene covers, in the zones' colors, when that is only part of the rig. Hover them for the names.
 - **A line under the name** says where a scene is on, such as **On in Theater** or **On in every zone**. A scene beneath another one is still on in the zones the other leaves it.
 - **This zone only** puts a scene on in the zone you have selected and changes no other zone, its power and brightness included. It appears on scenes that cover that zone and others. On the **Default** row it returns that one zone to Default.
-- **Take off** takes a scene off and gives its zone back to what it showed before. For a scene that is on in several zones it opens a checklist, with the zone you have selected ticked, so you can take the scene off some of them and keep it on the rest. It takes off the scene you chose and no other: a zone that shows a different one by then keeps it.
+- **Take off** takes a scene off and gives its zone back to what it showed before. For a scene that is on in several zones it opens a checklist, so you can take the scene off some of them and keep it on the rest. When the zone you have selected shows the scene, only that zone starts ticked. When it does not, every zone that shows the scene does. Change the ticks before you choose **Take off**. It takes off the scene you chose and no other: a zone that shows a different one by then keeps it.
 
 A scene whose zones have all been deleted stays in the list, dimmed, with **Has nothing to show on this rig** under its name. It cannot be put on, and its pencil still deletes it.
 

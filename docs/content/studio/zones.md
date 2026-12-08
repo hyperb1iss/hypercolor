@@ -96,7 +96,7 @@ Either way, a bar at the bottom of the Stage then reads **Deleted** and the zone
 Undo rebuilds the zone: its name, color, layers, brightness, whether it was on, its position among the tabs, and the devices it held, back where they sat on its canvas. A device you moved somewhere else in the meantime stays where you put it. When the deleted zone was open, the tab to its left (or, for the first tab, its right) opens in its place.
 
 {% <callout type="warning"> %}
-Deleting a zone releases its devices to Unassigned and removes it from every scene, saved ones included, along with what each of them showed in it. Undo brings the zone, its devices, and what it showed on screen back; what other saved scenes showed in it is gone. A rebuilt zone shows the scene that is on in the Main zone. If the deleted one showed another, its devices come back and its layers do not, and Studio says so. Once you leave Studio the undo history is gone, so a delete is final from then on. The physical devices are never touched.
+Deleting a zone releases its devices to Unassigned and removes it from every scene, saved ones included, along with what each of them showed in it. Undo brings the zone, its devices, and what it showed on screen back; what other saved scenes showed in it is gone. A rebuilt zone shows the scene that is on in the Main zone. If the deleted one showed another, its devices come back, but its layers, its brightness, and whether it was off do not, and Studio says so. Once you leave Studio the undo history is gone, so a delete is final from then on. The physical devices are never touched.
 {% </callout> %}
 
 ## The Unassigned section
