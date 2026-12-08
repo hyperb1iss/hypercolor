@@ -12,10 +12,11 @@ use hypercolor_types::layer::{
     BlendMode, LayerAdjust, LayerScope, LayerSource, LayerTransform, SceneLayer, SceneLayerId,
 };
 use hypercolor_types::scene::{SceneId, SceneMutationMode, ZoneId, ZoneRole};
+use hypercolor_ui::api::Fence;
 use hypercolor_ui::pages::studio::history::{
-    AddedLayer, DeletedZone, MadeIn, RemovedLayer, Replay, Settled, StudioEdit, StudioJournal,
-    made_in, recreate_request, reorder_step, replay_announcement, replay_in, replayable_order,
-    restored_order,
+    AddedLayer, DeletedZone, LookBack, MadeIn, RemovedLayer, Replay, Settled, Showed, StudioEdit,
+    StudioJournal, made_in, recreate_request, reorder_step, replay_announcement, replay_in,
+    replayable_order, restored_order,
 };
 
 const CASE: &str = "11111111-1111-4111-8111-111111111111";
@@ -608,6 +609,26 @@ fn a_locked_scene_takes_no_layer_step_and_still_takes_power() {
     );
 }
 
+#[test]
+fn a_step_made_where_no_scene_was_on_replays_only_while_none_is() {
+    let [layer] = ids();
+    let then = made_in(&scenes_on(None, evening()).zones);
+    let off = patched(PatchZoneRequest {
+        enabled: Some(false),
+        ..PatchZoneRequest::default()
+    });
+    for step in [removed(CASE, layer, 0), off] {
+        assert_eq!(
+            replay_in(&scenes_on(None, evening()), &then, step.clone(), false),
+            go(step.clone())
+        );
+        assert_eq!(
+            replay_in(&scenes_on(evening(), evening()), &then, step, false),
+            Replay::Drop("Evening has come on in Case since.".to_owned())
+        );
+    }
+}
+
 /// One face on both zones, as one step.
 fn added_to_both(case: SceneLayerId, keyboard: SceneLayerId) -> StudioEdit {
     let (
@@ -684,7 +705,10 @@ fn a_step_follows_its_zone_to_the_id_a_restore_gave_it() {
     let restored = ZoneId::new();
     journal.remap_zone(CASE, restored);
     let scenes = journal.made_in(id).expect("recorded");
-    assert_eq!(scenes.get(&restored.to_string()), evening().as_ref());
+    assert_eq!(
+        scenes.get(&restored.to_string()),
+        Some(&Showed::of(evening().as_ref()))
+    );
     assert!(!scenes.contains_key(CASE));
 }
 
@@ -693,16 +717,32 @@ fn a_rebuilt_zone_gets_its_look_only_in_the_scene_it_was_in() {
     let mut gone = scenes_on(evening(), evening()).zones.remove(1);
     let [layer] = ids();
     gone.layers = vec![ripples(layer, None)];
+    let zone = gone.id;
     let record = DeletedZone::of(&gone, 1, 1);
-    let mut rebuilt = gone.clone();
-    rebuilt.layers.clear();
-    assert_eq!(record.look_left_out(&rebuilt), None);
-    rebuilt.scene = movie();
+
+    let same = scenes_on(movie(), evening());
     assert_eq!(
-        record.look_left_out(&rebuilt).as_deref(),
-        Some("what it showed was part of Evening, which is not on in it")
+        record.look_back(Some(&same), zone),
+        LookBack::At(Fence::of(&same)),
+        "written at the very read that says whose it is"
+    );
+    let other = scenes_on(evening(), movie());
+    assert_eq!(
+        record.look_back(Some(&other), zone),
+        LookBack::LeftOut(Some(
+            "what it showed was part of Evening, which is not on in it".to_owned()
+        ))
+    );
+    // A read that failed says nothing, and so does one without the zone.
+    assert_eq!(record.look_back(None, zone), LookBack::Unknown);
+    assert_eq!(
+        record.look_back(Some(&same), ZoneId::new()),
+        LookBack::Unknown
     );
     // A zone with nothing on it had nothing to leave out.
     gone.layers.clear();
-    assert_eq!(DeletedZone::of(&gone, 1, 1).look_left_out(&rebuilt), None);
+    assert_eq!(
+        DeletedZone::of(&gone, 1, 1).look_back(Some(&other), zone),
+        LookBack::LeftOut(None)
+    );
 }

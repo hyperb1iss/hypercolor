@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 
 use hypercolor_types::api::scene::{LayerMove, PatchZoneRequest, ZoneResource, ZoneSceneRef};
+use hypercolor_types::scene::ZoneRole;
 
 use super::StudioEdit;
 use super::layers::{AddedLayer, locate};
@@ -23,15 +24,40 @@ use crate::label_utils::join_names;
 use crate::zones::shown::{SceneEdit, refusal, scene_label, zone_scene};
 use crate::zones::surface::{multi_led_zone, zone_display_name};
 
-/// The scene each zone showed when a step was made, by zone id.
-pub type MadeIn = HashMap<String, ZoneSceneRef>;
+/// What a zone showed when a step was made. A screen can show no scene at
+/// all, which is as much a thing to come back to as any scene is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Showed {
+    Scene(ZoneSceneRef),
+    NoScene,
+}
+
+impl Showed {
+    #[must_use]
+    pub fn of(scene: Option<&ZoneSceneRef>) -> Self {
+        scene.map_or(Self::NoScene, |scene| Self::Scene(scene.clone()))
+    }
+
+    /// Whether a zone that shows `now` shows the same.
+    #[must_use]
+    pub fn still(&self, now: Option<&ZoneSceneRef>) -> bool {
+        match (self, now) {
+            (Self::Scene(then), Some(now)) => then.id == now.id,
+            (Self::NoScene, None) => true,
+            (Self::Scene(_), None) | (Self::NoScene, Some(_)) => false,
+        }
+    }
+}
+
+/// What each zone showed when a step was made, by zone id.
+pub type MadeIn = HashMap<String, Showed>;
 
 /// [`MadeIn`] for a step made among `zones` as they are.
 #[must_use]
 pub fn made_in(zones: &[ZoneResource]) -> MadeIn {
     zones
         .iter()
-        .filter_map(|zone| Some((zone.id.to_string(), zone.scene.clone()?)))
+        .map(|zone| (zone.id.to_string(), Showed::of(zone.scene.as_ref())))
         .collect()
 }
 
@@ -151,30 +177,36 @@ pub fn replay_in(
     }
 }
 
-/// Why something asked for among the scenes `then` can't go ahead in the
-/// zone `zone_id` any more: the zone shows another scene now.
+/// Why something asked for while the zone `zone_id` showed `then` can't go
+/// ahead any more: the zone shows something else now. A zone that was not
+/// there then had nothing to leave.
 pub(super) fn scene_left(
     zones: &[ZoneResource],
-    then: Option<&ZoneSceneRef>,
+    then: Option<&Showed>,
     zone_id: &str,
 ) -> Option<String> {
     let then = then?;
     let zone = zones.iter().find(|zone| zone.id.to_string() == zone_id)?;
-    if zone.scene.as_ref().is_some_and(|now| now.id == then.id) {
+    if then.still(zone.scene.as_ref()) {
         return None;
     }
-    let scene = scene_label(then);
-    Some(if multi_led_zone(zones) {
-        let zone = zone_display_name(&zone.name, zone.role);
-        format!("{scene} is no longer on in {zone}.")
+    let place = if multi_led_zone(zones) || zone.role == ZoneRole::Display {
+        format!(" in {}", zone_display_name(&zone.name, zone.role))
     } else {
-        format!("{scene} is no longer on.")
+        String::new()
+    };
+    Some(match (then, &zone.scene) {
+        (Showed::Scene(then), _) => format!("{} is no longer on{place}.", scene_label(then)),
+        (Showed::NoScene, Some(now)) => {
+            format!("{} has come on{place} since.", scene_label(now))
+        }
+        (Showed::NoScene, None) => return None,
     })
 }
 
 /// Why a layer of the scene `then` can't be written in the zone `zone_id`:
 /// the zone shows another scene now, or that scene is locked.
-fn stopped(zones: &[ZoneResource], then: Option<&ZoneSceneRef>, zone_id: &str) -> Option<String> {
+fn stopped(zones: &[ZoneResource], then: Option<&Showed>, zone_id: &str) -> Option<String> {
     scene_left(zones, then, zone_id)
         .or_else(|| refusal(SceneEdit::Layers, zone_scene(zones, zone_id)))
 }

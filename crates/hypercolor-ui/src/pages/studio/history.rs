@@ -48,9 +48,10 @@ pub use layers::{
     AddDone, AddOutcome, AddedLayer, LayerAdd, RemovedLayer, recreate_request, reorder_step,
     replayable_order, restored_order,
 };
-pub use looks::{MadeIn, Replay, made_in, replay_in};
+pub use looks::{MadeIn, Replay, Showed, made_in, replay_in};
 pub use zones::{
-    DeletedZone, light_neighbor, rename_is_noop, restore_layer_requests, zone_patch_before,
+    DeletedZone, LookBack, light_neighbor, rename_is_noop, restore_layer_requests,
+    zone_patch_before,
 };
 pub(crate) use zones::{Moved, NewZone};
 

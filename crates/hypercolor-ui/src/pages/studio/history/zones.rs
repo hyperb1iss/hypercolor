@@ -16,7 +16,7 @@ use leptos::task::spawn_local;
 
 use super::super::tab_model::describe_zone_failure;
 use super::held::{HeldWrite, Pending, Resume, Then, Unresolved};
-use super::looks::scene_left;
+use super::looks::{Showed, scene_left};
 use super::{
     Carried, EntryId, Fence, MOVED_ON, MadeIn, MovePlan, Sent, Settled, StudioEdit, StudioHistory,
     Written, assignment_failed, carried_announcement, edit_members, flip, made_in,
@@ -132,25 +132,46 @@ impl DeletedZone {
         }
     }
 
-    /// Why the zone `rebuilt`, made again for this one, gets its devices back
-    /// and not its look: a new zone shows whatever scene the rig gives it,
-    /// and this look is another scene's.
+    /// What becomes of the zone's look in `zone_id`, the zone made again for
+    /// it: a new zone shows whatever scene the rig gives it, and this look
+    /// belongs to one. `live` is the one read of the scene that both says
+    /// which that is and fences the layers that follow, so a zone that goes
+    /// to another scene in between takes none of them.
     #[must_use]
-    pub fn look_left_out(&self, rebuilt: &api::ZoneResource) -> Option<String> {
-        let shown = self.scene.as_ref()?;
-        if rebuilt.scene.as_ref().is_some_and(|now| now.id == shown.id) {
-            return None;
+    pub fn look_back(&self, live: Option<&api::SceneDocument>, zone_id: ZoneId) -> LookBack {
+        let rebuilt =
+            live.and_then(|live| Some((live, live.zones.iter().find(|zone| zone.id == zone_id)?)));
+        let Some((live, zone)) = rebuilt else {
+            return LookBack::Unknown;
+        };
+        if Showed::of(self.scene.as_ref()).still(zone.scene.as_ref()) {
+            return LookBack::At(Fence::of(live));
         }
         let bare = self.layers.is_empty()
             && self.enabled
-            && (self.brightness - rebuilt.brightness).abs() <= f32::EPSILON;
-        (!bare).then(|| {
-            format!(
+            && (self.brightness - zone.brightness).abs() <= f32::EPSILON;
+        LookBack::LeftOut((!bare).then(|| match &self.scene {
+            Some(then) => format!(
                 "what it showed was part of {}, which is not on in it",
-                scene_label(shown)
-            )
-        })
+                scene_label(then)
+            ),
+            None => "a scene is on in it now, and none was then".to_owned(),
+        }))
     }
+}
+
+/// Whether a deleted zone's layers, power, and brightness can go into the
+/// zone made again for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LookBack {
+    /// It shows the scene they were in, as of this fence.
+    At(Fence),
+    /// It shows another, and this is what to say about what stays out. `None`
+    /// when there was nothing to put back.
+    LeftOut(Option<String>),
+    /// Nobody can say what it shows: the read failed, or the zone is not in
+    /// it.
+    Unknown,
 }
 
 /// What putting a deleted zone's layers back comes to.
@@ -420,7 +441,7 @@ async fn restore_outputs(
 async fn patch_live_zone(
     zone_id: &str,
     request: &PatchZoneRequest,
-    then: Option<&ZoneSceneRef>,
+    then: Option<&Showed>,
 ) -> Wrote {
     let live = match live_scene().await {
         Ok(live) => live,
@@ -1208,7 +1229,7 @@ impl StudioHistory {
     /// Put the rest of a deleted zone back into `zone`, the zone made again
     /// for it: its outputs (those still unclaimed), its layers, power, and
     /// brightness (while it shows the scene they were in; see
-    /// [`DeletedZone::look_left_out`]), and, best effort, its position. Returns the zone, or
+    /// [`DeletedZone::look_back`]), and, best effort, its position. Returns the zone, or
     /// `None` when Studio closed under it partway.
     async fn finish_rebuild(
         self,
@@ -1262,23 +1283,21 @@ impl StudioHistory {
             }
         }
 
-        let left_out = live_zone(Some(&zone_key))
-            .await
-            .ok()
-            .flatten()
-            .and_then(|zone| record.look_left_out(&zone));
+        let live = live_scene().await.ok();
         if !self.is_current(generation) {
             return None;
         }
-        let looks_back = left_out.is_none();
-        problems.extend(left_out);
+        let look = record.look_back(live.as_ref(), zone_id);
+        let mut fence = match &look {
+            LookBack::At(fence) => Some(fence.clone()),
+            LookBack::LeftOut(_) | LookBack::Unknown => None,
+        };
+        let left_out = matches!(look, LookBack::LeftOut(_));
+        if let LookBack::LeftOut(Some(why)) = look {
+            problems.push(why);
+        }
 
-        if looks_back && !record.layers.is_empty() {
-            let live = live_scene().await;
-            if !self.is_current(generation) {
-                return None;
-            }
-            let live = live.ok();
+        if !left_out && !record.layers.is_empty() {
             let restored: HashSet<&str> = live
                 .iter()
                 .flat_map(|live| live.zones.iter())
@@ -1300,7 +1319,6 @@ impl StudioHistory {
                 .collect();
             let LayerRestore { requests, lost } =
                 restore_layer_requests(record, &restored, returned, &viewed);
-            let mut fence = live.as_ref().map(Fence::of);
             // Whether the layers all came back; `None` when no answer said.
             // A scoped layer none of whose outputs came back is not sent.
             let mut layers_back = Some(fence.is_some() && lost == 0);
@@ -1343,8 +1361,13 @@ impl StudioHistory {
                 .then_some(record.brightness),
             ..Default::default()
         };
-        if looks_back && (restyle.enabled.is_some() || restyle.brightness.is_some()) {
-            let patched = patch_live_zone(&zone_key, &restyle, record.scene.as_ref()).await;
+        if !left_out && (restyle.enabled.is_some() || restyle.brightness.is_some()) {
+            let patched = patch_live_zone(
+                &zone_key,
+                &restyle,
+                Some(&Showed::of(record.scene.as_ref())),
+            )
+            .await;
             if !self.is_current(generation) {
                 return None;
             }
