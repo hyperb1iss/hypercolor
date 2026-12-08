@@ -158,13 +158,10 @@ impl ZoneBrightness {
     /// Send every write that is due. Each one is heard out, and given the
     /// pace's time, before the next for its drag goes.
     fn send(self) {
-        let active = self
-            .zones
-            .active_scene
-            .with_untracked(|scene| scene.as_ref().map(|scene| scene.id));
+        let live = self.zones.active_scene.get_untracked();
         while let Some(write) = self
             .drags
-            .try_update(|drags| drags.next_write(active))
+            .try_update(|drags| drags.next_write(live.as_ref()))
             .flatten()
         {
             spawn_local(async move {
@@ -195,6 +192,27 @@ impl ZoneBrightness {
         if let Some(change) = self.zones.studio_zone_change.try_get_value().flatten() {
             let _ = change.try_run(StudioZoneChange::Dragged(step));
         }
+    }
+}
+
+/// What a zone shows and the scene that comes from, in one line:
+/// "Breathing \u{00b7} Evening". A zone that shows the scene the picker
+/// names has no `scene` to add.
+#[must_use]
+pub fn with_scene(shows: String, scene: Option<&str>) -> String {
+    match scene {
+        Some(scene) => format!("{shows} \u{00b7} {scene}"),
+        None => shows,
+    }
+}
+
+/// The scene half of [`with_scene`], a tone quieter than what it follows.
+#[component]
+pub fn SceneSuffix(#[prop(into)] name: Signal<Option<String>>) -> impl IntoView {
+    move || {
+        name.get().map(|name| {
+            view! { <span class="text-fg-tertiary" data-zone-scene="">{format!(" \u{00b7} {name}")}</span> }
+        })
     }
 }
 
@@ -231,6 +249,9 @@ pub fn SidebarZoneSelector() -> impl IntoView {
                 .unwrap_or_else(|| "No effect".to_owned())
         })
     });
+    // The scene the zone shows, when it is not the one the picker names.
+    let scene_name = Memo::new(move |_| zones.other_scene(&value.get()));
+    let shown_label = move || with_scene(effect_label.get(), scene_name.get().as_deref());
     let enabled =
         Memo::new(move |_| selected.with(|zone| zone.as_ref().is_none_or(|zone| zone.enabled)));
     let zone_name = Memo::new(move |_| {
@@ -248,7 +269,7 @@ pub fn SidebarZoneSelector() -> impl IntoView {
                     format!(
                         "Preview zone: {}, {}{}",
                         zone.name,
-                        effect_label.get(),
+                        shown_label(),
                         if zone.enabled { "" } else { ", off" },
                     )
                 },
@@ -291,8 +312,9 @@ pub fn SidebarZoneSelector() -> impl IntoView {
                             <span class="truncate text-[11px] font-medium leading-tight">
                                 {move || zone_name.get()}
                             </span>
-                            <span class="truncate text-[10px] text-fg-secondary" title=move || effect_label.get()>
+                            <span class="truncate text-[10px] text-fg-secondary" title=shown_label>
                                 {move || effect_label.get()}
+                                <SceneSuffix name=scene_name />
                             </span>
                         </span>
                     </span>

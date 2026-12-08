@@ -39,6 +39,8 @@ An apply lands in the app's **target zone**, which is always one LED zone of the
 
 In a multi-zone rig the command palette names the target zone next to its search field, so an apply never lands blind. With one zone, every apply lands in Main. A screen is never a target, and a target zone that has left the scene falls back to Main. For how zones and scenes compose, read [Zones](@/studio/zones.md) and [Scenes](@/studio/scenes.md).
 
+An apply works whatever scene the zone shows. Over a [locked scene](@/studio/scenes.md#locked-scenes) it takes that scene off the zone and leaves the saved scene unchanged. Changing a control does not work there: the Effects page says so above the grid, with a button that returns the zone to Default.
+
 ## The live control panel
 
 Once an effect layer exists, its parameter controls render inline under the layer in the composition panel. The panel reads the effect's own control schema from the daemon, so you get exactly the sliders, color pickers, dropdowns, and toggles that effect author defined. No two effects share a fixed control set.

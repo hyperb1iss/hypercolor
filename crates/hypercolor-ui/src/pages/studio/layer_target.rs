@@ -32,9 +32,10 @@ use crate::components::layer_panel::scope::{
     outputs_label, zone_target_outputs,
 };
 use crate::components::layer_panel::target_checklist::{TargetChecklist, hang_popover};
-use crate::components::layer_panel::{LayerTargetHost, TargetSubject};
+use crate::components::layer_panel::{LayerTargetHost, TargetSubject, layer_terms, layers_refusal};
 use crate::icons::*;
 use crate::layout_utils;
+use crate::zones::shown::EditTerms;
 
 use super::StudioContext;
 use super::screen_model::{PlacedScreen, StackHome};
@@ -553,6 +554,23 @@ pub(super) fn TargetEditorHost() -> impl IntoView {
         targets.light(if pointed.is_empty() { named } else { pointed });
     });
 
+    // The editor, and a pick on the canvas, choose for a layer of the scene
+    // the zone shows. Both let go when it locks or another takes its place.
+    Effect::new(move |before: Option<(Option<String>, EditTerms)>| {
+        let zone_id = studio.selected_surface_id.get();
+        let terms = zone_id
+            .as_deref()
+            .map(|zone_id| layer_terms(studio.active_scene, zone_id))
+            .unwrap_or_default();
+        let overtaken =
+            before.is_some_and(|(zone, before)| zone == zone_id && !before.stand(&terms));
+        if overtaken || terms.refusal.is_some() {
+            targets.close_editor(studio, false);
+            targets.end_pick(studio, false);
+        }
+        (zone_id, terms)
+    });
+
     Effect::new(move |_| {
         if open.get() && !phone.get_untracked() {
             request_animation_frame(move || {
@@ -882,7 +900,13 @@ pub(crate) fn OutputLayerButton(output_ids: Vec<String>) -> impl IntoView {
                 .get()
                 .is_some_and(|zone_id| ids.with_value(|ids| offers_layer(studio, &zone_id, ids)))
     });
-    const BUTTON: &str = "btn-press mr-1 flex h-7 shrink-0 items-center gap-1 rounded-md border border-edge-subtle px-2 text-[11px] font-medium text-fg-secondary transition-colors hover:border-accent-muted hover:bg-surface-overlay hover:text-fg-primary";
+    let refused = Memo::new(move |_| {
+        if on_screens.get() {
+            return studio.screens.refusal(studio);
+        }
+        layers_refusal(studio.active_scene, &studio.selected_surface_id.get()?)
+    });
+    const BUTTON: &str = "btn-press mr-1 flex h-7 shrink-0 items-center gap-1 rounded-md border border-edge-subtle px-2 text-[11px] font-medium text-fg-secondary transition-colors hover:border-accent-muted hover:bg-surface-overlay hover:text-fg-primary disabled:cursor-not-allowed disabled:opacity-50";
     view! {
         <Show when=move || on_screens.get()>
             <button
@@ -909,7 +933,10 @@ pub(crate) fn OutputLayerButton(output_ids: Vec<String>) -> impl IntoView {
                 type="button"
                 id="output-add-layer"
                 class=BUTTON
-                title="Add a layer that plays on this selection alone"
+                disabled=move || refused.with(Option::is_some)
+                title=move || refused.get().unwrap_or_else(|| {
+                    "Add a layer that plays on this selection alone".to_owned()
+                })
                 aria-label="Add layer to the selection"
                 on:click=move |_| {
                     if on_screens.get_untracked() {

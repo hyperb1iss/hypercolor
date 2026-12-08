@@ -34,6 +34,7 @@ use crate::display_rotation::{mounted_footprint, mounted_preview};
 use crate::display_utils::display_preview_shell_url;
 use crate::icons::*;
 use crate::ws::messages::zone_has_degraded_layer;
+use crate::zones::shown::scene_note;
 
 use super::composition_panel::{COMPOSITION_PANEL_ID, COMPOSITION_TRIGGER_ID};
 use super::layer_target::PickBanner;
@@ -572,22 +573,40 @@ fn NowPlayingChip(#[prop(into)] surface: Signal<Option<Surface>>) -> impl IntoVi
     });
     let offers_face =
         Memo::new(move |_| chip.with(|chip| chip.as_ref().is_some_and(ScreenChip::offers_face)));
+    // "+ Face" adds a layer, which the scene the screens show may refuse.
+    let no_face = Memo::new(move |_| offers_face.get().then(|| screens.refusal(studio)).flatten());
     let label = move || match chip.get() {
         Some(chip) => chip.face,
         None => Some(playing.get()),
     };
     let action = move || chip.get().map_or("Layers", |chip| chip.action());
+    // The scene its layers belong to, when the picker names another.
+    let scene_name = Memo::new(move |_| {
+        studio.active_scene.with(|live| {
+            let live = live.as_ref()?;
+            let note = if on_screens.get() {
+                screens.scene_note(live)
+            } else {
+                surface.with(|surface| scene_note(surface.as_ref()?.scene.as_ref(), Some(live)))
+            };
+            note.filter(|note| note.other).map(|note| note.name)
+        })
+    });
     view! {
         <button
             type="button"
             id=COMPOSITION_TRIGGER_ID
             aria-controls=COMPOSITION_PANEL_ID
             aria-expanded=move || studio.composition_open.get().to_string()
-            class="group flex min-w-0 items-center gap-2 rounded-lg border border-edge-subtle/60 bg-surface-overlay/40 px-3 py-1.5 transition-colors hover:border-accent-muted hover:bg-surface-overlay/70"
+            class="group flex min-w-0 items-center gap-2 rounded-lg border border-edge-subtle/60 bg-surface-overlay/40 px-3 py-1.5 transition-colors hover:border-accent-muted hover:bg-surface-overlay/70 disabled:cursor-not-allowed disabled:opacity-60"
+            disabled=move || no_face.with(Option::is_some)
             title=move || {
-                chip.with(|chip| {
-                    chip.as_ref()
-                        .map_or("Edit this zone's layers and their settings", ScreenChip::title)
+                no_face.get().unwrap_or_else(|| {
+                    chip.with(|chip| {
+                        chip.as_ref()
+                            .map_or("Edit this zone's layers and their settings", ScreenChip::title)
+                            .to_owned()
+                    })
                 })
             }
             data-studio-chip=move || if on_screens.get() { "screen" } else { "zone" }
@@ -615,6 +634,15 @@ fn NowPlayingChip(#[prop(into)] surface: Signal<Option<Surface>>) -> impl IntoVi
                 <span class="min-w-0 max-w-[200px] truncate text-[12px] font-medium text-fg-secondary group-hover:text-fg-primary">
                     {label}
                 </span>
+                {move || scene_name.get().map(|name| view! {
+                    <span
+                        class="min-w-0 max-w-[140px] truncate text-[11px] text-fg-tertiary"
+                        title=format!("Shows {name}")
+                        data-zone-scene=""
+                    >
+                        {name.clone()}
+                    </span>
+                })}
             })}
             <span
                 class="shrink-0 text-[11px] group-hover:text-fg-secondary"

@@ -33,8 +33,10 @@ hypercolor scenes create "Gaming Night" --description "Desk and displays"
 
 The new scene covers every zone and shows nothing in them yet. Activate it and
 build it up through Studio, the REST API, or the normal effect commands. To
-cover only some zones, name them in `zones` when you create the scene over
-[REST](@/api/rest.md) or with the MCP `create_scene` tool.
+cover only some zones, pick **Some zones** in the web UI's
+[scene picker](@/studio/scenes.md#create-a-scene), or name them in `zones` when
+you create the scene over [REST](@/api/rest.md) or with the MCP `create_scene`
+tool.
 
 Two more flags shape what you get. `--mutation-mode <live|snapshot>` sets the
 mode described above, defaulting to `live`, so `--mutation-mode snapshot`
@@ -82,9 +84,14 @@ Add `--zone` to `activate` or `deactivate` to do it in one zone. The other zones
 stay as they are, so a scene that covers the whole rig can be in front in the
 Theater and behind another scene at the desk.
 
+In the web UI, the [scene picker](@/studio/scenes.md#the-scene-picker) shows
+where each scene is on. **This zone only** puts one on in a single zone, and
+**Take off** takes it off the zones you choose.
+
 Scene activation commits the scene switch first. A scene that covers the primary
-zone then applies its optional named layout and activation brightness; one that
-does not leaves both alone, because they are about the whole rig. The REST response reports the
+zone then applies its optional named layout and activation brightness. One that
+does not leaves both alone, because they are about the whole rig, and so does
+putting a scene on in only some of its zones. The REST response reports the
 layout and brightness outcomes separately, so a missing layout or output error
 is visible without pretending the committed scene switch rolled back.
 

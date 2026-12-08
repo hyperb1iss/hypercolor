@@ -38,6 +38,8 @@ use crate::toasts;
 use crate::zones::surface::zone_display_name;
 use hypercolor_types::scene::ZoneRole;
 
+use crate::zones::shown::{EditTerms, SceneNote, screens_note};
+
 use super::StudioContext;
 use super::drag::DragController;
 use super::drag_model::{DropAction, MovePayload};
@@ -47,9 +49,9 @@ use super::screen_model::{
     Composition, FaceReport, KEPT_CHIP, KEPT_CHIP_SEVERAL, KEPT_NOTICE, KeptSelection,
     PlacedScreen, ScreenPanel, ScreenRef, StackHome, UnplacedDisplay, add_outcome_words, card_face,
     copy_layer_to_scene, copy_prompt, faceless_displays, is_screen_layer, kept_face_row,
-    kept_selection, placed_screens, plan_add_to_all_screens, plan_screen_adds, screen_panel,
-    screens_label, selected_screens, takes_copies, unplaced_face, unplaced_screen,
-    unplaced_screens,
+    kept_selection, layer_scene_id, placed_screens, plan_add_to_all_screens, plan_screen_adds,
+    screen_panel, screens_label, screens_refusal, selected_screens, takes_copies, unplaced_face,
+    unplaced_screen, unplaced_screens,
 };
 use super::screen_model::{FaceRemoval, face_removal, remove_saved_prompt};
 
@@ -250,6 +252,9 @@ pub(crate) struct KeptFace {
     pub refresh_face: Callback<()>,
     /// Read the scene again after a face became a layer of it.
     pub refresh_scene: Callback<()>,
+    /// Why the face can't become a layer of the scene, when it can't. The
+    /// saved face itself is no scene's, and its settings stay open.
+    pub refusal: Signal<Option<String>>,
 }
 
 impl Screens {
@@ -361,6 +366,22 @@ impl Screens {
             unplaced,
             placing,
         }
+    }
+
+    /// What to say of the scene the selected screens show.
+    pub fn scene_note(self, live: &api::SceneDocument) -> Option<SceneNote> {
+        let kept = self.kept.with(|kept| *kept != KeptSelection::None);
+        self.face_devices
+            .with(|device_ids| screens_note(live, device_ids, kept))
+    }
+
+    /// Why the selected screens' layers can't be changed, when they can't.
+    pub fn refusal(self, studio: StudioContext) -> Option<String> {
+        self.selected.with(|selected| {
+            studio
+                .active_scene
+                .with(|live| screens_refusal(&live.as_ref()?.zones, selected))
+        })
     }
 
     /// What the layer `layer_id` of the zone `zone_id` stays limited to
@@ -561,14 +582,15 @@ impl Screens {
                 toasts::toast_error("No active scene is available");
                 return;
             };
-            let placed = self.placed.get_untracked();
-            let selected = self.selected.get_untracked();
-            let screens: Vec<&PlacedScreen> = if everywhere {
-                placed.iter().collect()
+            // "All screens" adds what the line under the choice said. A
+            // screen in no zone only changes those words, never the adds.
+            let plans = if everywhere {
+                plan_add_to_all_screens(&scene.zones, &self.placed.get_untracked(), &[]).adds
             } else {
-                selected.iter().collect()
+                let selected = self.selected.get_untracked();
+                plan_screen_adds(&scene.zones, &selected.iter().collect::<Vec<_>>())
             };
-            let adds: Vec<LayerAdd> = plan_screen_adds(&scene.zones, &screens)
+            let adds: Vec<LayerAdd> = plans
                 .into_iter()
                 .map(|plan| {
                     let mut request =
@@ -668,6 +690,7 @@ impl Screens {
                     kept: self.kept.into(),
                     refresh_face: self.refresh_face,
                     refresh_scene: studio.refresh_scene,
+                    refusal: Signal::derive(move || self.refusal(studio)),
                 };
                 ViewFn::from(move || {
                     view! {
@@ -804,6 +827,7 @@ pub(crate) fn screen_view(
             "Add layer to this screen"
         }
         .to_owned(),
+        refusal: screens_refusal(zones, selected),
         // No home means the daemon is from before a screen's layers lived
         // in its zone and keeps no zone for this screen either, which it
         // only does once the screen has a face.
@@ -1064,9 +1088,11 @@ fn KeptFaceCard(kept: KeptFace) -> impl IntoView {
                 <div class="flex flex-wrap items-center gap-2 border-t border-edge-subtle/45 px-3 py-2.5">
                     <button
                         type="button"
-                        class="inline-flex items-center gap-1.5 rounded-md border border-accent-muted bg-accent/10 px-2.5 py-1.5 text-[11px] font-medium text-fg-primary transition-colors btn-press hover:bg-accent/15 disabled:cursor-wait disabled:opacity-60"
-                        title="Make this scene its own copy of the face, as a layer"
-                        disabled=move || busy.get()
+                        class="inline-flex items-center gap-1.5 rounded-md border border-accent-muted bg-accent/10 px-2.5 py-1.5 text-[11px] font-medium text-fg-primary transition-colors btn-press hover:bg-accent/15 disabled:cursor-not-allowed disabled:opacity-60"
+                        title=move || kept.refusal.get().unwrap_or_else(|| {
+                            "Make this scene its own copy of the face, as a layer".to_owned()
+                        })
+                        disabled=move || busy.get() || kept.refusal.with(Option::is_some)
                         on:click=promote
                     >
                         <Icon icon=LuCopy width="12px" height="12px" />
@@ -1196,6 +1222,8 @@ fn KeptFaceControls(kept: KeptFace, device_ids: Vec<String>, effect_id: String) 
         }),
         on_committed: None,
         flush_guard: None,
+        // The face is saved with its screen and no scene locks it.
+        terms: Signal::stored(EditTerms::default()),
     });
     Effect::new(move |_| {
         if let Some(controls) = stored() {
@@ -1316,11 +1344,11 @@ async fn plan_copies(
         Ok(summaries) => summaries,
         Err(error) => return CopyPlan::Nowhere(format!("Could not read your scenes: {error}")),
     };
-    let active_id = active.id.to_string();
+    let source_id = layer_scene_id(&active, &request.zone_id);
     let mut scenes = Vec::new();
     for summary in summaries
         .iter()
-        .filter(|summary| takes_copies(&summary.id, summary.mutation_mode, &active_id))
+        .filter(|summary| takes_copies(&summary.id, summary.mutation_mode, &source_id))
     {
         let Ok(mut document) = api::fetch_stored_scene(&summary.id).await else {
             continue;
@@ -1655,6 +1683,7 @@ pub(super) fn ScreenSheet(screen: PlacedScreen, on_close: Callback<()>) -> impl 
             set_face_tick.update(|tick| *tick = tick.wrapping_add(1));
         }),
         refresh_scene: refresh,
+        refusal: Signal::derive(move || view.with(|view| view.as_ref()?.refusal.clone())),
     };
     let host = ScreenHost {
         view: view.into(),

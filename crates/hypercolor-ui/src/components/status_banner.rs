@@ -84,7 +84,9 @@ pub fn StatusBanner(
 ) -> impl IntoView {
     view! {
         <div class=tone.container_class()>
-            <div class="flex items-start gap-3">
+            // A phone has no width for the action beside the words, so it
+            // goes under them, in line with the text.
+            <div class="flex items-start gap-3 max-md:flex-wrap">
                 <div class=tone.icon_class()>
                     <Icon icon=LuTriangleAlert width="14px" height="14px" />
                 </div>
@@ -95,7 +97,9 @@ pub fn StatusBanner(
                         {detail}
                     </div>
                 </div>
-                {children.map(|render| render())}
+                {children.map(|render| view! {
+                    <div class="shrink-0 empty:hidden max-md:basis-full max-md:pl-[26px]">{render()}</div>
+                })}
             </div>
         </div>
     }

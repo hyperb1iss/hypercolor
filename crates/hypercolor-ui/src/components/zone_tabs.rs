@@ -130,12 +130,22 @@ pub fn next_tab(current: Option<usize>, len: usize, key: &str) -> Option<usize> 
 /// keys just selected, or where a menu hands focus back. Looks the element
 /// up by id, so a frame that lands after its view is gone does nothing.
 pub fn focus_soon(dom_id: String) {
+    focus_first_soon([dom_id]);
+}
+
+/// [`focus_soon`] for the first of `dom_ids` that is there by then, in the
+/// order they are wanted.
+pub fn focus_first_soon(dom_ids: impl IntoIterator<Item = String> + 'static) {
     request_animation_frame(move || {
-        if let Some(tab) = browser_document()
-            .and_then(|doc| doc.get_element_by_id(&dom_id))
-            .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
-        {
-            let _ = tab.focus();
+        let Some(doc) = browser_document() else {
+            return;
+        };
+        let element = dom_ids
+            .into_iter()
+            .find_map(|id| doc.get_element_by_id(&id))
+            .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok());
+        if let Some(element) = element {
+            let _ = element.focus();
         }
     });
 }

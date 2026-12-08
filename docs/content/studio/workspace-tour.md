@@ -17,9 +17,9 @@ The page header has two rows. The title row carries **Studio** and, at its trail
 
 ### The scene picker
 
-The scene picker names the active scene: a **Scene** label, the scene's name, and a chevron. A lock glyph marks a snapshot-locked scene, and a spinner turns while a switch is in flight.
+The scene picker names the scene you put on last: a **Scene** label, the scene's name, and a chevron. A lock glyph means the open zone shows that scene and the scene is locked, and a spinner turns while a switch is in flight.
 
-Open it to see **Default** first, then every saved scene with a check on the active one, then the actions: **New scene**, **Rename**, and **Delete**. New scene duplicates the scene running now unless you pick **Blank**. Rename and Delete act on the active saved scene and do not appear while Default runs. The same picker sits in the same place on the Dashboard and the Effects page. See [Scenes](@/studio/scenes.md) for the full lifecycle.
+Open it to see **Default** first, then every saved scene with a check on what is on, then **New scene**. New scene duplicates what is showing now unless you pick **Blank**. With more than one zone, rows also show which zones a scene covers and where it is on, and offer **This zone only** and **Take off**. The pencil on a saved scene's row renames or deletes it. The same picker sits in the same place on the Dashboard and the Effects page. See [Scenes](@/studio/scenes.md) for the full lifecycle.
 
 The active scene is shared app-wide and kept fresh over the WebSocket, so a scene change made from another page, another client, or the command line lands in Studio without a manual refresh.
 

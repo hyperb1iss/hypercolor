@@ -16,6 +16,7 @@ use crate::api;
 use crate::components::layer_panel::{LayerAddDone, LayerHistoryHost, LayerPanel};
 use crate::components::zone_tabs::ZoneDot;
 use crate::icons::*;
+use crate::zones::shown::scene_note;
 
 use super::StudioContext;
 use super::history::{AddOutcome, LayerAdd};
@@ -98,6 +99,22 @@ pub fn CompositionPanel(
                 .iter()
                 .find(|zone| zone.id.to_string() == selected)
                 .and_then(|zone| zone.color.clone())
+        })
+    });
+    // The scene these layers belong to, named when the picker names
+    // another, and marked when it is locked.
+    let scene = Memo::new(move |_| {
+        active_scene.with(|live| {
+            let live = live.as_ref()?;
+            if is_screen.get() {
+                return studio.screens.scene_note(live);
+            }
+            let selected = selected_zone_id.get()?;
+            let zone = live
+                .zones
+                .iter()
+                .find(|zone| zone.id.to_string() == selected)?;
+            scene_note(zone.scene.as_ref(), Some(live))
         })
     });
     let layer_targets = studio.targets.host(studio);
@@ -201,6 +218,21 @@ pub fn CompositionPanel(
                                 <ZoneDot color=zone_color />
                             </Show>
                             <span class="truncate" data-composition-subject="">{name}</span>
+                        </span>
+                    })}
+                    {move || scene.get().map(|note| view! {
+                        <span
+                            class="flex min-w-0 items-center gap-1.5 border-l border-edge-subtle pl-2 text-[12px] font-normal leading-normal text-fg-tertiary"
+                            title=note.title()
+                            data-composition-scene=""
+                        >
+                            {note.refusal.is_some().then(|| view! {
+                                <span class="flex shrink-0 text-status-warning">
+                                    <Icon icon=LuLock width="11px" height="11px" />
+                                </span>
+                            })}
+                            <span class="truncate" aria-hidden="true">{note.name.clone()}</span>
+                            <span class="sr-only">{note.title()}</span>
                         </span>
                     })}
                 </h2>

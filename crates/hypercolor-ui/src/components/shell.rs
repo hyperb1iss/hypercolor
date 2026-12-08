@@ -7,15 +7,16 @@ use leptos_icons::Icon;
 use leptos_router::hooks::use_navigate;
 use wasm_bindgen::JsCast;
 
-use hypercolor_types::scene::SceneMutationMode;
-
 use crate::app::EffectsContext;
+use crate::components::highlight::{Press, highlighted_at, press};
 use crate::components::mobile_nav::MobileNav;
 use crate::components::now_playing::provide_now_playing;
 use crate::components::page_search_bar::PAGE_SEARCH_INPUT_ID;
 use crate::components::phone_now_playing::PhoneNowPlaying;
-use crate::components::scene_picker::active_saved_scene_id;
+use crate::components::scene_picker::model::{SceneRow, scene_rows};
+use crate::components::scene_picker::parts::LockGlyph;
 use crate::components::sidebar::Sidebar;
+use crate::components::silk_select::next_highlight;
 use crate::components::zone_now_playing::provide_zone_brightness;
 use crate::components::zone_tabs::ZoneTabLabel;
 use crate::icons::*;
@@ -115,16 +116,28 @@ pub fn Shell(children: Children) -> impl IntoView {
 }
 
 /// One command palette result row: an effect (Enter applies it) or a
-/// saved scene (Enter activates it; a no-op when already active).
+/// saved scene (Enter puts it on; a no-op when it already is in every zone
+/// it covers).
 #[derive(Clone, PartialEq)]
 enum PaletteEntry {
     Effect(Box<crate::api::EffectSummary>),
-    Scene {
-        id: String,
-        name: String,
-        locked: bool,
-        active: bool,
-    },
+    Scene(Box<SceneRow>),
+}
+
+/// What tells one palette result from every other, wherever it is listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PaletteKey {
+    Effect(String),
+    Scene(String),
+}
+
+impl PaletteEntry {
+    fn key(&self) -> PaletteKey {
+        match self {
+            Self::Effect(effect) => PaletteKey::Effect(effect.id.clone()),
+            Self::Scene(row) => PaletteKey::Scene(row.token().to_owned()),
+        }
+    }
 }
 
 /// Command palette — fuzzy search over effects and scenes with one-click
@@ -135,30 +148,12 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
     let scenes_ctx = expect_context::<ScenesContext>();
     let zones_ctx = expect_context::<ZonesContext>();
     let (query, set_query) = signal(String::new());
-    let (selected_idx, set_selected_idx) = signal(0_usize);
+    let selected = RwSignal::new(None::<PaletteKey>);
     let input_ref = NodeRef::<leptos::html::Input>::new();
 
     Effect::new(move |_| {
         if let Some(input) = input_ref.get() {
             let _ = input.focus();
-        }
-    });
-
-    // Reset selection when query changes
-    Effect::new(move |_| {
-        query.track();
-        set_selected_idx.set(0);
-    });
-
-    // Keep the keyboard-selected row visible while arrowing through a list
-    // longer than the panel. Nearest-edge alignment, so mouse-driven
-    // selection (already on-screen) never causes a scroll jump.
-    Effect::new(move |_| {
-        let idx = selected_idx.get();
-        if let Some(doc) = browser_document()
-            && let Some(el) = doc.get_element_by_id(&format!("palette-opt-{idx}"))
-        {
-            el.scroll_into_view_with_bool(false);
         }
     });
 
@@ -186,26 +181,57 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
             .take(10)
             .collect::<Vec<_>>();
 
-        // Scenes match by name and append after the effects; the active
-        // scene is marked so Enter on it is an honest no-op.
-        let active_id = scenes_ctx
-            .active
-            .with(|active| active_saved_scene_id(active.as_ref()));
+        // Scenes match by name and append after the effects, as the scene
+        // picker lists them; the ones that are on are marked so Enter on
+        // one is an honest no-op.
+        let rows = scenes_ctx.scenes.with(|scenes| {
+            scenes_ctx.empty.with(|empty| {
+                scenes_ctx
+                    .active
+                    .with(|active| scene_rows(scenes, empty, active.as_ref(), None))
+            })
+        });
         entries.extend(
-            scenes_ctx
-                .scenes
-                .get()
-                .into_iter()
-                .filter(|scene| scene.name.to_lowercase().contains(&q))
+            rows.into_iter()
+                .filter(|row| row.id.is_some() && row.label.to_lowercase().contains(&q))
                 .take(4)
-                .map(|scene| PaletteEntry::Scene {
-                    active: active_id.as_deref() == Some(scene.id.as_str()),
-                    locked: scene.mutation_mode == SceneMutationMode::Snapshot,
-                    id: scene.id,
-                    name: scene.name,
-                }),
+                .map(Box::new)
+                .map(PaletteEntry::Scene),
         );
         entries
+    });
+
+    let keys = Memo::new(move |_| {
+        filtered.with(|entries| entries.iter().map(PaletteEntry::key).collect::<Vec<_>>())
+    });
+    let first = move || keys.with_untracked(|keys| keys.first().cloned());
+    let lit = Memo::new(move |_| {
+        selected.with(|selected| {
+            keys.with(|keys| highlighted_at(selected.as_ref(), keys, |_| keys.first().cloned()))
+        })
+    });
+
+    // A new query starts on its first result, and so do results that come in
+    // after the query.
+    Effect::new(move |previous: Option<String>| {
+        let query = query.get();
+        keys.track();
+        if previous.as_ref() != Some(&query) || selected.with_untracked(Option::is_none) {
+            selected.set(first());
+        }
+        query
+    });
+
+    // Keep the keyboard-selected row visible while arrowing through a list
+    // longer than the panel. Nearest-edge alignment, so mouse-driven
+    // selection (already on-screen) never causes a scroll jump.
+    Effect::new(move |_| {
+        if let Some(index) = lit.get()
+            && let Some(doc) = browser_document()
+            && let Some(el) = doc.get_element_by_id(&format!("palette-opt-{index}"))
+        {
+            el.scroll_into_view_with_bool(false);
+        }
     });
 
     // Run one palette entry: apply the effect or activate the scene.
@@ -214,9 +240,9 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
             fx.apply_effect(effect.id.clone());
             on_close.run(());
         }
-        PaletteEntry::Scene { id, active, .. } => {
-            if !active {
-                scenes_ctx.activate.run(id.clone());
+        PaletteEntry::Scene(row) => {
+            if let Some(switch) = row.choose() {
+                scenes_ctx.switch.run(switch);
                 on_close.run(());
             }
         }
@@ -262,27 +288,31 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                             let key = ev.key();
                             match key.as_str() {
                                 "Escape" => on_close.run(()),
-                                "ArrowDown" => {
+                                "ArrowDown" | "ArrowUp" => {
                                     ev.prevent_default();
-                                    let count = filtered.get().len();
-                                    if count > 0 {
-                                        set_selected_idx.update(|i| *i = (*i + 1) % count);
-                                    }
-                                }
-                                "ArrowUp" => {
-                                    ev.prevent_default();
-                                    let count = filtered.get().len();
-                                    if count > 0 {
-                                        set_selected_idx.update(|i| {
-                                            *i = if *i == 0 { count - 1 } else { *i - 1 };
-                                        });
-                                    }
+                                    let next = keys.with_untracked(|keys| {
+                                        next_highlight(lit.get_untracked(), keys.len(), &key)
+                                            .and_then(|index| keys.get(index).cloned())
+                                    });
+                                    selected.set(next);
                                 }
                                 "Enter" => {
-                                    let items = filtered.get();
-                                    let idx = selected_idx.get();
-                                    if let Some(entry) = items.get(idx) {
-                                        run_entry(entry);
+                                    let pressed = selected.with_untracked(|selected| {
+                                        keys.with_untracked(|keys| {
+                                            press(selected.as_ref(), keys, |_| keys.first().cloned())
+                                        })
+                                    });
+                                    match pressed {
+                                        Press::Run(key) => {
+                                            let entry = filtered.with_untracked(|entries| {
+                                                entries.iter().find(|entry| entry.key() == key).cloned()
+                                            });
+                                            if let Some(entry) = entry {
+                                                run_entry(&entry);
+                                            }
+                                        }
+                                        Press::Moved(key) => selected.set(Some(key)),
+                                        Press::Nothing => {}
                                     }
                                 }
                                 _ => {}
@@ -330,7 +360,13 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                                 <div>
                                     {items.into_iter().enumerate().map(|(i, entry)| {
                                         let on_close = close_cb;
-                                        let is_selected = move || selected_idx.get() == i;
+                                        let is_selected = move || lit.get() == Some(i);
+                                        let key = entry.key();
+                                        let point = move |_| {
+                                            if selected.with_untracked(|selected| selected.as_ref() != Some(&key)) {
+                                                selected.set(Some(key.clone()));
+                                            }
+                                        };
                                         let row_style = move || if is_selected() {
                                             format!("animation-delay: {delay_ms}ms; background: rgba(225, 53, 255, 0.10)", delay_ms = i * 30)
                                         } else {
@@ -355,11 +391,7 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                                                         // `mousemove`, not `mouseenter`: arrow-key scrolling
                                                         // slides rows under a stationary cursor, and the
                                                         // resulting enter events would fight the keyboard.
-                                                        on:mousemove=move |_| {
-                                                            if selected_idx.get_untracked() != i {
-                                                                set_selected_idx.set(i);
-                                                            }
-                                                        }
+                                                        on:mousemove=point
                                                         on:click=move |_| {
                                                             fx.apply_effect(id.clone());
                                                             on_close.run(());
@@ -373,45 +405,45 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                                                     </button>
                                                 }.into_any()
                                             }
-                                            PaletteEntry::Scene { id, name, locked, active } => {
+                                            PaletteEntry::Scene(row) => {
+                                                let is_on = row.is_on();
+                                                let switch = row.choose();
+                                                let unavailable = row.unavailable.is_some();
+                                                let note = row.note().map(str::to_owned);
                                                 view! {
                                                     <button
                                                         class="w-full flex items-center gap-3 px-4 py-2.5 text-left
-                                                               hover:bg-accent/[0.05] btn-press group animate-enter-up"
+                                                               hover:bg-accent/[0.05] btn-press group animate-enter-up
+                                                               aria-disabled:cursor-not-allowed"
+                                                        aria-disabled=unavailable.then_some("true")
                                                         style=row_style
                                                         id=format!("palette-opt-{i}")
                                                         role="option"
                                                         aria-selected=move || is_selected().to_string()
-                                                        on:mousemove=move |_| {
-                                                            if selected_idx.get_untracked() != i {
-                                                                set_selected_idx.set(i);
-                                                            }
-                                                        }
+                                                        on:mousemove=point
                                                         on:click=move |_| {
-                                                            if active {
-                                                                return;
+                                                            if let Some(switch) = switch.clone() {
+                                                                scenes_ctx.switch.run(switch);
+                                                                on_close.run(());
                                                             }
-                                                            scenes_ctx.activate.run(id.clone());
-                                                            on_close.run(());
                                                         }
                                                     >
                                                         <div class="flex-1 min-w-0 flex items-center gap-2">
-                                                            {active.then(|| view! {
+                                                            {is_on.then(|| view! {
                                                                 <span class="flex shrink-0 text-accent">
                                                                     <Icon icon=LuCheck width="13px" height="13px" />
                                                                 </span>
                                                             })}
-                                                            <span class="text-sm text-fg-secondary group-hover:text-fg-primary truncate transition-colors duration-150">
-                                                                {name}
+                                                            <span
+                                                                class="text-sm text-fg-secondary group-hover:text-fg-primary truncate transition-colors duration-150"
+                                                                class:opacity-50=unavailable
+                                                            >
+                                                                {row.label}
                                                             </span>
-                                                            {locked.then(|| view! {
-                                                                <span
-                                                                    class="flex shrink-0 text-status-warning/70"
-                                                                    title="Snapshot-locked scene"
-                                                                >
-                                                                    <Icon icon=LuLock width="11px" height="11px" />
-                                                                </span>
+                                                            {note.map(|words| view! {
+                                                                <span class="shrink-0 text-[10px] text-fg-tertiary">{words}</span>
                                                             })}
+                                                            {row.locked.then(|| view! { <LockGlyph /> })}
                                                         </div>
                                                         <span
                                                             class="text-[10px] shrink-0 px-2 py-0.5 rounded-full"

@@ -14,7 +14,7 @@ use hypercolor_daemon::stored_rig::{Access, OpenRig, RigSource, open};
 use hypercolor_types::effect::EffectId;
 use hypercolor_types::layer::SceneLayer;
 use hypercolor_types::scene::{
-    Scene, SceneId, UnassignedBehavior, Zone, ZoneId, ZoneLook, ZoneRecord,
+    Scene, SceneId, ScenePriority, UnassignedBehavior, Zone, ZoneId, ZoneLook, ZoneRecord,
 };
 use hypercolor_types::spatial::{EdgeBehavior, SamplingMode, SpatialLayout};
 use serde_json::{Value, json};
@@ -360,6 +360,38 @@ fn a_blackout_from_0_10_keeps_the_whole_rig_dark() {
         coverage(&session_of(&rig).stack),
         [(blackout.id, zones.clone()), (SceneId::DEFAULT, zones)]
     );
+}
+
+/// v0.10.0 gave a scene saved from the Default one that scene's priority,
+/// and it could not be put on over any that was created.
+#[test]
+fn a_scene_saved_from_default_in_0_10_gets_the_priority_of_the_others() {
+    let saved = named(&captured(SCENES), "Film Night").id;
+    let quiet = named(&captured(SCENES), "First Build").id;
+    let mut scenes = parse(SCENES);
+    scenes["scenes"][saved.to_string()]["priority"] = json!(ScenePriority::AMBIENT);
+    scenes["scenes"][quiet.to_string()]["priority"] = json!(25);
+    let mut session = parse(SESSION);
+    session["active_scene_id"] = json!(saved);
+    let home = Home::with(&scenes.to_string(), &session.to_string());
+
+    for rig in [home.open(), home.open()] {
+        let priority = |id| rig.manager.get(&id).map(|scene| scene.priority);
+        assert_eq!(priority(saved), Some(ScenePriority::USER));
+        assert_eq!(priority(quiet), Some(ScenePriority(25)));
+        assert_eq!(priority(SceneId::DEFAULT), Some(ScenePriority::AMBIENT));
+        assert_eq!(
+            session_of(&rig)
+                .stack
+                .iter()
+                .map(|entry| (entry.scene_id, entry.priority))
+                .collect::<Vec<_>>(),
+            [
+                (saved, ScenePriority::USER),
+                (SceneId::DEFAULT, ScenePriority::AMBIENT)
+            ]
+        );
+    }
 }
 
 // ── What is written ─────────────────────────────────────────────────────

@@ -17,12 +17,14 @@ use std::collections::{HashMap, HashSet};
 use hypercolor_types::api::displays::{
     DisplayFaceRendering, DisplayFaceResponse, DisplayFaceScope,
 };
-use hypercolor_types::api::scene::{ZoneMember, ZoneResource};
+use hypercolor_types::api::scene::{SceneDocument, ZoneMember, ZoneResource};
 use hypercolor_types::layer::{LayerScope, LayerSource, SceneLayer, SceneLayerId};
 use hypercolor_types::scene::{SceneMutationMode, ZoneRole};
 
 use crate::components::layer_panel::scope::is_screen_member;
 pub use crate::components::layer_panel::scope::{is_screen_layer, reorder_within};
+use crate::label_utils::join_names;
+use crate::zones::shown::{SceneEdit, look_scene, refusal, screen_scene, zone_scene};
 use crate::zones::surface::zone_display_name;
 
 use super::tab_model::screen_labels;
@@ -933,6 +935,8 @@ pub struct AllScreensPlan {
     pub adds: Vec<ScreenAdd>,
     /// Screens no zone places, by name. A layer needs a zone to live in.
     pub skipped: Vec<String>,
+    /// Screens that show a locked scene, by name. It takes no layer.
+    pub locked: Vec<String>,
 }
 
 impl AllScreensPlan {
@@ -972,6 +976,15 @@ impl AllScreensPlan {
                 if skipped.len() == 1 { "is" } else { "are" },
             ));
         }
+        if !self.locked.is_empty() {
+            let locked: Vec<&str> = self.locked.iter().map(String::as_str).collect();
+            words.push_str(&format!(
+                " {} {} a locked scene and {} skipped.",
+                join_names(&locked),
+                if locked.len() == 1 { "shows" } else { "show" },
+                if locked.len() == 1 { "is" } else { "are" },
+            ));
+        }
         words
     }
 }
@@ -984,16 +997,19 @@ pub fn plan_add_to_all_screens(
     screens: &[PlacedScreen],
     unplaced: &[String],
 ) -> AllScreensPlan {
-    let every: Vec<&PlacedScreen> = screens.iter().collect();
-    let mut skipped: Vec<String> = screens
+    let (open, locked): (Vec<&PlacedScreen>, Vec<&PlacedScreen>) = screens
+        .iter()
+        .partition(|screen| screen_refusal(zones, screen).is_none());
+    let mut skipped: Vec<String> = open
         .iter()
         .filter(|screen| screen.home.is_none())
         .map(|screen| screen.name.clone())
         .collect();
     skipped.extend(unplaced.iter().cloned());
     AllScreensPlan {
-        adds: plan_screen_adds(zones, &every),
+        adds: plan_screen_adds(zones, &open),
         skipped,
+        locked: locked.iter().map(|screen| screen.name.clone()).collect(),
     }
 }
 
@@ -1025,15 +1041,6 @@ fn count_words(count: usize, noun: &str) -> String {
     }
 }
 
-/// "Main", "Main and Desk", "Main, Desk and Shelf".
-fn join_names(names: &[&str]) -> String {
-    match names {
-        [] => String::new(),
-        [one] => (*one).to_owned(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
 /// A screen as another scene would know it: by its device, since output
 /// ids belong to the scene that minted them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1044,11 +1051,42 @@ pub struct ScreenRef {
     pub layout_id: String,
 }
 
-/// Whether "Copy to every scene" writes to a saved scene: every scene but
-/// the one being copied from, and never one locked as a snapshot.
+/// Why the layers of `screen` can't be changed, when they can't: the scene
+/// its own zone resource names is locked. A screen the rig does not list
+/// answers with the scene of the zone its layers live in.
+fn screen_refusal(zones: &[ZoneResource], screen: &PlacedScreen) -> Option<String> {
+    let own = screen
+        .device_id
+        .as_deref()
+        .and_then(|device_id| screen_scene(zones, device_id));
+    refusal(
+        SceneEdit::Layers,
+        own.or_else(|| zone_scene(zones, screen.home_zone_id()?)),
+    )
+}
+
+/// Why the layers of `screens`, edited together, can't be changed, when
+/// they can't: one of them shows a locked scene, which would refuse its
+/// part of the edit.
 #[must_use]
-pub fn takes_copies(scene_id: &str, mode: SceneMutationMode, active_scene_id: &str) -> bool {
-    scene_id != active_scene_id && mode != SceneMutationMode::Snapshot
+pub fn screens_refusal(zones: &[ZoneResource], screens: &[PlacedScreen]) -> Option<String> {
+    screens
+        .iter()
+        .find_map(|screen| screen_refusal(zones, screen))
+}
+
+/// The scene the layers of the zone `zone_id` belong to: the one that zone
+/// shows, which need not be the scene put on last.
+#[must_use]
+pub fn layer_scene_id(live: &SceneDocument, zone_id: &str) -> String {
+    look_scene(live, zone_id).to_string()
+}
+
+/// Whether "Copy to every scene" writes to a saved scene: every scene but
+/// the one being copied from, and never a locked one.
+#[must_use]
+pub fn takes_copies(scene_id: &str, mode: SceneMutationMode, source_scene_id: &str) -> bool {
+    scene_id != source_scene_id && mode != SceneMutationMode::Snapshot
 }
 
 /// Put a copy of `layer` on `screens` in another scene's `zones`,

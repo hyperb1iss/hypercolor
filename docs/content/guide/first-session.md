@@ -437,7 +437,7 @@ The UI is organized into panels:
 - **Controls panel**: per-parameter sliders for the active effect; equivalent to `effects patch` but much easier for exploration
 - **Devices panel**: connection status for every discovered device, per-device brightness, and an identify button to flash a test pattern
 - **Studio Stage**: the spatial layout editor, always on for the open zone tab; drag, resize, and rotate that zone's device outputs on its own canvas
-- **Scenes**: the scene picker in the Dashboard, Effects, and Studio headers switches, creates, renames, and deletes scenes; **Duplicate current** copies the running scene into a new editable one, while a snapshot-locked capture is CLI and REST only (`hypercolor scenes snapshot`)
+- **Scenes**: the scene picker in the Dashboard, Effects, and Studio headers switches, creates, renames, and deletes scenes; **Duplicate current** copies what is showing into a new editable scene, for the whole rig or for some zones, while a capture that stays locked is CLI and REST only (`hypercolor scenes snapshot`)
 - **Studio**: the full multi-zone authoring workspace (see below)
 
 The canvas preview shows exactly what the render loop is producing, updated at the daemon's current target FPS.

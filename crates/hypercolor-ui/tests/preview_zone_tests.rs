@@ -21,6 +21,7 @@ fn zone(id: &str, role: ZoneRole, effect_id: &str) -> ZoneEffectState {
             color: None,
             layer_ids: vec![format!("{id}-layer")],
             top_layer: Some(effect_id.to_owned()),
+            scene: None,
         },
         effect_id: Some(effect_id.to_owned()),
         effect_name: Some(effect_id.to_owned()),

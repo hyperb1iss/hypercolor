@@ -27,6 +27,7 @@ use crate::components::zone_tabs::ZoneDot;
 use crate::icons::*;
 use crate::pointer_gesture::listener_element;
 use crate::toasts;
+use crate::zones::shown::{SceneEdit, primary_scene, refusal};
 
 use super::StudioContext;
 use super::device_assignment::{DeviceMeta, ZoneDeviceRow, saved_only_device_rows};
@@ -737,6 +738,15 @@ fn UnassignedPolicy(lights: Memo<Vec<Surface>>) -> impl IntoView {
                 .unwrap_or_default()
         })
     });
+    // The scene in the primary zone says what belongs to no zone.
+    let refused = Memo::new(move |_| {
+        studio.active_scene.with(|live| {
+            refusal(
+                SceneEdit::UnassignedDevices,
+                primary_scene(&live.as_ref()?.zones),
+            )
+        })
+    });
     // The policy is a scene write like any other, so it waits its turn.
     let on_change = Callback::new(move |picked: String| {
         let Some(behavior) = parse_unassigned_policy(&picked) else {
@@ -746,7 +756,13 @@ fn UnassignedPolicy(lights: Memo<Vec<Surface>>) -> impl IntoView {
         studio.history.set_unassigned_behavior(behavior);
     });
     view! {
-        <div class="w-32 min-w-0 shrink" title="What outputs in no zone show">
+        <div
+            class="w-32 min-w-0 shrink"
+            title=move || refused.get().unwrap_or_else(|| "What outputs in no zone show".to_owned())
+        >
+            {move || refused.get().map(|words| view! {
+                <span class="sr-only" role="note">{words}</span>
+            })}
             {move || {
                 if writable.get() {
                     view! {
@@ -754,7 +770,9 @@ fn UnassignedPolicy(lights: Memo<Vec<Surface>>) -> impl IntoView {
                             value=Signal::derive(move || value.get())
                             options=Signal::derive(move || options.get())
                             on_change=on_change
-                            disabled=Signal::derive(move || studio.history.busy.get())
+                            disabled=Signal::derive(move || {
+                                studio.history.busy.get() || refused.with(Option::is_some)
+                            })
                             aria_label="Outputs in no zone"
                             fit_options=true
                             class="rounded-md border border-edge-subtle/60 bg-surface-overlay/40 px-2 py-1 text-[11px] text-fg-secondary"

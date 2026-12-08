@@ -10,7 +10,7 @@ export const ANCHOR = "fixture:anchor";
 export const BASE = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 export const RIPPLES = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 export const HAZE = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
-const layer = (id, name, scope) => ({
+export const layer = (id, name, scope) => ({
   id, name, source: { type: "color_fill", rgba: [0.2, 0.4, 0.6, 1] },
   blend: "alpha", opacity: 1,
   transform: { anchor: { x: 0.5, y: 0.5 }, scale: [1, 1], rotation: 0, fit: "cover" },
@@ -43,7 +43,16 @@ const device = (id, name) => ({
 // and Haze over both, and the stand-in then moves layers as a daemon does:
 // by the `layer_moves` a write names, or, when it names none, by carrying a
 // layer whose outputs all left to the top of the stack they went to.
-export async function openHistory(page, { placedStand = false, offline = false, standLayer = false, beforeMemberReply } = {}) {
+//
+// `saved` is the scene library as the daemon lists it, and can be changed
+// while the page is open; `beforeSavedReply` runs before each answer to it.
+// `failSceneRead` says, for each read of the live scene, whether it fails, and
+// `madeIn` names the scene a zone made here shows. Such a zone is made with no
+// event, so the reads that follow are the history's own, in its order.
+export async function openHistory(page, {
+  placedStand = false, offline = false, standLayer = false, beforeMemberReply, saved, beforeSavedReply,
+  failSceneRead = () => false, madeIn,
+} = {}) {
   const anchor = output("anchor-output", ANCHOR, "Anchor light");
   const stand = output("stand-output", STAND, "Laptop stand");
   const outputs = new Map([[anchor.id, anchor], ...(placedStand ? [[stand.id, stand]] : [])]);
@@ -128,11 +137,16 @@ export async function openHistory(page, { placedStand = false, offline = false, 
     const path = new URL(request.url()).pathname;
     if (["GET", "HEAD"].includes(request.method())) {
       if (path === "/api/v1/scene") {
+        if (failSceneRead()) return route.abort("failed");
         return route.fulfill({ json: envelope(scene), headers: daemonHeaders(scene, { fence: true }) });
       }
       if (path === "/api/v1/devices") {
         const items = [device(ANCHOR, "Anchor light"), ...(!offline ? [device(STAND, "Laptop stand")] : [])];
         return route.fulfill({ json: envelope({ items, total: items.length }), headers: daemonHeaders(scene) });
+      }
+      if (saved && path === "/api/v1/scenes") {
+        if (beforeSavedReply) await beforeSavedReply();
+        return route.fulfill({ json: envelope({ items: saved, total: saved.length }), headers: daemonHeaders(scene) });
       }
       // Avoid allowing unrelated persisted layouts to contribute offline cards.
       if (path === "/api/v1/layouts") {
@@ -223,11 +237,11 @@ export async function openHistory(page, { placedStand = false, offline = false, 
     }
     if (path === "/api/v1/scene/zones" && request.method() === "POST") {
       expect(refuseFence(scene, ifMatch), `zone create fenced at ${ifMatch}`).toBeNull();
-      const made = zone(randomUUID(), body.name, "custom", []);
+      const made = { ...zone(randomUUID(), body.name, "custom", []), ...(madeIn ? { scene: madeIn } : {}) };
       scene.zones.push(made);
       scene.revision += 1;
       await route.fulfill({ status: 201, json: envelope(made), headers: daemonHeaders(scene, { fence: true }) });
-      notify();
+      if (!madeIn) notify();
       return;
     }
     const zoneMatch = path.match(/^\/api\/v1\/scene\/zones\/([^/]+)$/);
@@ -259,6 +273,14 @@ export async function openHistory(page, { placedStand = false, offline = false, 
   await expect(page.locator('[data-zone-id="anchor-output"]')).toBeVisible();
   return {
     scene, writes, rejected, unexpected,
+    // Tell the page that the live scene, or the library, has changed.
+    announce: (event = "zone_changed") => {
+      scene.revision += 1;
+      const data = event === "zone_changed"
+        ? { scene_id: scene.id, zone_id: FIRST, role: "primary", kind: "updated" }
+        : { scene_id: scene.id, kind: "created", name: null };
+      socket.send(JSON.stringify({ type: "event", event, data }));
+    },
     rejectNext: () => { rejectNext = true; },
     // The next membership write is refused as the daemon refuses a request
     // it read and will not apply: `refuseNext(422, "validation_error", "...")`.

@@ -9,7 +9,10 @@
 //! when a scene changes from another surface, another client, or the CLI.
 
 pub mod brightness;
+pub mod shown;
 pub mod surface;
+
+use std::collections::HashSet;
 
 use hypercolor_types::scene::ZoneRole;
 use leptos::prelude::*;
@@ -23,8 +26,9 @@ use surface::{Surface, surfaces_from_zones};
 /// Zone-level view of the active scene, provided at the app root.
 #[derive(Clone, Copy)]
 pub struct ZonesContext {
-    /// The active scene, shared by every consumer. `None` while loading
-    /// or when only the ephemeral default is running with no zones yet.
+    /// The active scene, shared by every consumer, as it was last read (see
+    /// [`Held`]). `None` only until the first read that succeeds, when the
+    /// rig is unknown and not empty.
     pub active_scene: Memo<Option<api::SceneDocument>>,
     /// All zones of the active scene in scene order (LED zones and
     /// display Screens), as the UI presents them.
@@ -81,6 +85,30 @@ impl ZonesContext {
         let focused = self.focused_zone.get_untracked();
         self.zones
             .with_untracked(|zones| surface::target_zone(zones, focused.as_deref()).cloned())
+    }
+
+    /// The scene the zone `id` shows, when it is not the one the scene
+    /// picker names. See [`Surface::other_scene`].
+    pub fn other_scene(&self, id: &str) -> Option<String> {
+        let zone = self.zone(id)?;
+        self.active_scene
+            .with(|live| zone.other_scene(live.as_ref()).map(str::to_owned))
+    }
+
+    /// What `edit` is made under in the zone `id`. See [`shown::EditTerms`].
+    pub fn terms(&self, edit: shown::SceneEdit, id: &str) -> shown::EditTerms {
+        self.active_scene.with(|live| {
+            let shown = live
+                .as_ref()
+                .and_then(|live| shown::zone_scene(&live.zones, id));
+            shown::EditTerms::of(edit, shown)
+        })
+    }
+
+    /// Why `edit` is refused in the zone `id`. See [`shown::refusal`].
+    pub fn refusal(&self, edit: shown::SceneEdit, id: &str) -> Option<String> {
+        self.active_scene
+            .with(|live| shown::refusal(edit, shown::zone_scene(&live.as_ref()?.zones, id)))
     }
 
     /// The primary LED zone of the active scene.
@@ -263,20 +291,136 @@ impl ZoneEffectState {
 /// Scene-library view, provided at the app root.
 #[derive(Clone, Copy)]
 pub struct ScenesContext {
-    /// Every saved scene (the daemon omits the ephemeral default).
+    /// Every saved scene (the daemon omits the ephemeral default), as last
+    /// read (see [`Held`]).
     pub scenes: Memo<Vec<api::SceneSummary>>,
+    /// The saved scenes that hold nothing for this rig, by id: the zones
+    /// they were made for are gone, and they store no screen.
+    pub empty: Memo<HashSet<String>>,
     /// The shared active scene — same memo as [`ZonesContext::active_scene`].
     pub active: Memo<Option<api::SceneDocument>>,
-    /// Scene id mid-activation. Switchers disable and spin on this row;
-    /// the displayed value flips only when the daemon confirms.
-    pub switching: ReadSignal<Option<String>>,
+    /// The scene being switched, as [`api::SceneSwitch::scene_token`] names
+    /// it, from the request until what it left has been read back (see
+    /// [`Switching`]). Switchers disable and spin on this row; the displayed
+    /// value flips only when the daemon confirms.
+    pub switching: Memo<Option<String>>,
     /// Refetch both the list and the active scene.
     pub refresh: Callback<()>,
-    /// Activate a saved scene by id. No optimistic flip: activation
-    /// rewrites zones wholesale and can fail validation daemon-side.
-    pub activate: Callback<String>,
-    /// Put the Default scene on, taking off every saved one.
-    pub return_to_default: Callback<()>,
+    /// Change which scenes are on. No optimistic flip: a switch can change
+    /// every zone and can fail validation daemon-side.
+    pub switch: Callback<api::SceneSwitch>,
+}
+
+impl ScenesContext {
+    /// Put a scene on in every zone it covers. `None` is Default, which
+    /// takes every saved scene off.
+    pub fn put_on(self, scene: Option<String>) {
+        self.switch
+            .run(api::SceneSwitch::PutOn { scene, zones: None });
+    }
+}
+
+/// What was last read of something the page reads again and again.
+///
+/// A read that failed is no news: the rig has the zones it had, the library
+/// its scenes, and a drag, a selection, or a form under way goes on as it
+/// was. A good read is kept as it comes in, whether or not anything on the
+/// page looks at it before the next one fails.
+pub struct Held<T: Send + Sync + 'static> {
+    value: RwSignal<Option<T>>,
+    /// How many reads have begun.
+    begun: StoredValue<u64>,
+    /// The place of the read that `value` is from.
+    taken: StoredValue<u64>,
+}
+
+// Handles alone, whatever `T` is.
+impl<T: Send + Sync + 'static> Clone for Held<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: Send + Sync + 'static> Copy for Held<T> {}
+
+impl<T: Clone + PartialEq + Send + Sync + 'static> Held<T> {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            value: RwSignal::new(None),
+            begun: StoredValue::new(0),
+            taken: StoredValue::new(0),
+        }
+    }
+
+    /// Begin a read. Returns its place among them.
+    #[must_use]
+    pub fn begin(self) -> u64 {
+        self.begun
+            .try_update_value(|begun| {
+                *begun += 1;
+                *begun
+            })
+            .unwrap_or_default()
+    }
+
+    /// The read at `place` came in with `read`, or failed. One that comes in
+    /// after a later read is old news.
+    pub fn finish(self, place: u64, read: Option<T>) {
+        if read.is_some()
+            && self
+                .taken
+                .try_get_value()
+                .is_some_and(|taken| taken < place)
+        {
+            self.taken.set_value(place);
+            self.value.set(read);
+        }
+    }
+
+    /// What it holds. `None` until the first read that succeeds.
+    #[must_use]
+    pub fn get(self) -> Memo<Option<T>> {
+        Memo::new(move |_| self.value.get())
+    }
+}
+
+impl<T: Clone + PartialEq + Send + Sync + 'static> Default for Held<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// A switch on its way. It ends when the page has read the scene it left,
+/// not when the daemon answers: until then every row still shows the zones
+/// as they were, and a second press would act on those.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Switching {
+    pub token: String,
+    /// The read of the live scene that shows it, once the daemon has
+    /// answered.
+    pub shown_by: Option<u64>,
+}
+
+impl Switching {
+    /// Whether it is still on its way when `read` is the newest read of the
+    /// live scene to finish. A read that failed counts: there is nothing
+    /// more to wait for.
+    #[must_use]
+    pub fn waits(&self, read: Option<u64>) -> bool {
+        self.shown_by
+            .is_none_or(|shown_by| read.is_none_or(|read| read < shown_by))
+    }
+}
+
+/// Whether a saved scene that covers no zone of this rig has nothing else to
+/// show: `document` is the scene as stored, and it stores no screen.
+#[must_use]
+pub fn stores_no_screen(document: &api::SceneDocument) -> bool {
+    !document
+        .zones
+        .iter()
+        .any(|zone| zone.role == ZoneRole::Display)
 }
 
 /// The completed shared read, including requests whose document is unchanged.
@@ -316,9 +460,21 @@ impl ActiveSceneRead {
             })
     }
 
-    fn refresh(self) {
+    /// Read the live scene again. Returns the read that will show it as it
+    /// is from now on.
+    fn refresh(self) -> u64 {
         self.requested
-            .update(|generation| *generation = generation.wrapping_add(1));
+            .try_update(|generation| {
+                *generation = generation.wrapping_add(1);
+                *generation
+            })
+            .unwrap_or_default()
+    }
+
+    /// The newest read to have finished, well or not.
+    fn finished(self) -> Option<u64> {
+        self.resource
+            .with(|read| read.as_ref().map(|(_, generation, _)| *generation))
     }
 }
 
@@ -349,25 +505,31 @@ pub fn provide_scene_contexts(
     // from before the socket opened is not taken for this connection's.
     let connection_generation = expect_context::<WsContext>().connection_generation;
     let requested = RwSignal::new(0_u64);
+    let held_scene = Held::new();
     let active_scene_resource = api::daemon_resource(move || {
         let connection = connection_generation.get_untracked();
         let generation = requested.get();
-        async move { (connection, generation, api::fetch_active_scene().await) }
+        let place = held_scene.begin();
+        async move {
+            let read = api::fetch_active_scene().await;
+            held_scene.finish(place, read.as_ref().ok().cloned());
+            (connection, generation, read)
+        }
     });
     let active_read = ActiveSceneRead {
         resource: active_scene_resource,
         requested,
     };
     provide_context(active_read);
-    let scenes_resource = api::daemon_resource(api::list_scenes);
+    let held_scenes = Held::new();
+    let scenes_resource = api::daemon_resource(move || {
+        let place = held_scenes.begin();
+        async move { held_scenes.finish(place, api::list_scenes().await.ok()) }
+    });
 
     // Memo (not derive) so refetches that return identical state don't
     // wake every zone-aware surface in the app.
-    let active_scene = Memo::new(move |_| {
-        active_scene_resource
-            .get()
-            .and_then(|(_, _, scene)| scene.ok())
-    });
+    let active_scene = held_scene.get();
     let scene_resolved = Memo::new(move |_| {
         let generation = connection_generation.get();
         active_scene_resource.with(|read| {
@@ -376,12 +538,36 @@ pub fn provide_scene_contexts(
             })
         })
     });
-    let scenes = Memo::new(move |_| {
-        scenes_resource
-            .get()
-            .and_then(Result::ok)
-            .unwrap_or_default()
+    let library = held_scenes.get();
+    let scenes = Memo::new(move |_| library.get().unwrap_or_default());
+    // The list says which zones a scene covers and not whether it stores a
+    // screen, so one that covers none is read whole. One that can't be read
+    // stays on offer, and the daemon has the last word.
+    let empty_resource = api::daemon_resource(move || {
+        // Every read of the list, since a scene can gain a screen and read
+        // the same there.
+        scenes_resource.track();
+        let bare: Vec<String> = scenes.with(|scenes| {
+            scenes
+                .iter()
+                .filter(|scene| scene.covers.is_empty())
+                .map(|scene| scene.id.clone())
+                .collect()
+        });
+        async move {
+            let mut empty = HashSet::new();
+            for id in bare {
+                if api::fetch_stored_scene(&id)
+                    .await
+                    .is_ok_and(|document| stores_no_screen(&document))
+                {
+                    empty.insert(id);
+                }
+            }
+            empty
+        }
     });
+    let empty = Memo::new(move |_| empty_resource.get().unwrap_or_default());
 
     let zones = Memo::new(move |_| {
         active_scene
@@ -396,45 +582,52 @@ pub fn provide_scene_contexts(
             .is_some_and(|scene| surface::multi_led_zone(&scene.zones))
     });
 
-    let refresh_active = Callback::new(move |()| active_read.refresh());
+    let refresh_active = Callback::new(move |()| {
+        active_read.refresh();
+    });
     let refresh_all = Callback::new(move |()| {
         active_read.refresh();
         scenes_resource.refetch();
     });
 
-    let (switching, set_switching) = signal(None::<String>);
-    let activate = Callback::new(move |scene_id: String| {
-        if switching.get_untracked().is_some() {
-            return;
-        }
-        set_switching.set(Some(scene_id.clone()));
-        leptos::task::spawn_local(async move {
-            match api::activate_scene(&scene_id).await {
-                Ok(()) => {
-                    active_read.refresh();
-                    scenes_resource.refetch();
-                }
-                Err(error) => toasts::toast_error(&format!("Couldn't switch scene: {error}")),
-            }
-            set_switching.set(None);
-        });
+    let on_its_way = RwSignal::new(None::<Switching>);
+    let switching = Memo::new(move |_| {
+        let read = active_read.finished();
+        on_its_way.with(|switching| {
+            switching
+                .as_ref()
+                .filter(|switching| switching.waits(read))
+                .map(|switching| switching.token.clone())
+        })
     });
-    let return_to_default = Callback::new(move |()| {
+    let switch = Callback::new(move |switch: api::SceneSwitch| {
         if switching.get_untracked().is_some() {
             return;
         }
-        set_switching.set(Some(String::new()));
+        let token = switch.scene_token().to_owned();
+        on_its_way.set(Some(Switching {
+            token: token.clone(),
+            shown_by: None,
+        }));
         leptos::task::spawn_local(async move {
-            match api::return_to_default_scene().await {
+            match api::switch_scene(&switch).await {
                 Ok(()) => {
-                    active_read.refresh();
+                    let shown_by = Some(active_read.refresh());
+                    on_its_way.set(Some(Switching { token, shown_by }));
                     scenes_resource.refetch();
                 }
                 Err(error) => {
-                    toasts::toast_error(&format!("Couldn't return to the default scene: {error}"));
+                    let failed = match &switch {
+                        api::SceneSwitch::PutOn { scene: Some(_), .. } => "Couldn't switch scene",
+                        api::SceneSwitch::PutOn { scene: None, .. } => {
+                            "Couldn't return to the default scene"
+                        }
+                        api::SceneSwitch::TakeOff { .. } => "Couldn't take the scene off",
+                    };
+                    on_its_way.set(None);
+                    toasts::toast_error(&format!("{failed}: {error}"));
                 }
             }
-            set_switching.set(None);
         });
     });
 
@@ -472,6 +665,24 @@ pub fn provide_scene_contexts(
         current
     });
 
+    // A zone that joins or leaves the rig changes which zones the saved
+    // scenes cover, and no library event says so.
+    let zone_ids = Memo::new(move |_| {
+        zones.with(|zones| {
+            zones
+                .iter()
+                .map(|zone| zone.id.clone())
+                .collect::<HashSet<_>>()
+        })
+    });
+    Effect::new(move |previous: Option<HashSet<String>>| {
+        let current = zone_ids.get();
+        if previous.is_some_and(|previous| !previous.is_empty() && previous != current) {
+            scenes_resource.refetch();
+        }
+        current
+    });
+
     let zones_ctx = ZonesContext {
         active_scene,
         zones,
@@ -484,11 +695,11 @@ pub fn provide_scene_contexts(
     };
     let scenes_ctx = ScenesContext {
         scenes,
+        empty,
         active: active_scene,
         switching,
         refresh: refresh_all,
-        activate,
-        return_to_default,
+        switch,
     };
     provide_context(zones_ctx);
     provide_context(scenes_ctx);

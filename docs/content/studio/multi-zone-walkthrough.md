@@ -128,7 +128,7 @@ Press `Ctrl+Z`, or use the **Undo** arrow button in the Stage header, to take ba
 
 Screen readers hear what each undo and redo did, such as "Undid: moved Razer Huntsman V2 back to Main" or "Redid: turned Main off".
 
-The undo history lasts while you stay in Studio on this scene. Switching scenes or leaving Studio starts it fresh.
+The undo history lasts while you stay in Studio, and leaving starts it fresh. It goes on when you switch scenes; a change to what a zone shows can be undone while the zone still shows the scene you made it in.
 
 ## 9. Decide what unassigned hardware does
 
@@ -156,7 +156,7 @@ graph TD
     UN --> POL[Unassigned policy:<br/>off / hold / follow a zone]
 {% </mermaid> %}
 
-All three zones render together and switch together when the scene changes. Changing one zone's look never disturbs the others. Switch back to the scene you started from with the scene picker any time; `Desk Session` waits in the list with the looks you gave it. The devices you moved stay in their new zones, so give those zones a look in your other scenes as well.
+All three zones render together, and `Desk Session` covers all of them, so they switch together when you put it on. Changing one zone's look never disturbs the others. To switch one zone by itself, open its tab and save its look as a scene of its own: **New scene**, then **Some zones**. See [scenes that cover some of your zones](@/studio/scenes.md#scenes-that-cover-some-of-your-zones). Switch back to the scene you started from with the scene picker any time; `Desk Session` waits in the list with the looks you gave it. The devices you moved stay in their new zones, so give those zones a look in your other scenes as well.
 
 ## Where to go next
 

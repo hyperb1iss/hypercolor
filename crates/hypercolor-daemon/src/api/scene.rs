@@ -113,15 +113,18 @@ pub async fn deactivate_scene(State(state): State<Arc<AppState>>, request: Reque
 
 /// The optional body of a deactivation. The route answered requests before
 /// it read one, and many clients name a content type on every request, so an
-/// empty body is absent whatever its type.
+/// empty body is absent whatever its type. One that is not empty has to be
+/// JSON and say so: taken for absent, a request to take one scene off would
+/// take off whichever is on top.
 async fn deactivate_request(request: Request) -> Result<DeactivateSceneRequest, DomainError> {
     let (parts, body) = buffer_request(request).await?;
     if body.is_empty() {
         return Ok(DeactivateSceneRequest::default());
     }
     let request = Request::from_parts(parts, Body::from(body));
-    let body = Option::<ApiJson<DeactivateSceneRequest>>::from_request(request, &()).await?;
-    Ok(body.map(|ApiJson(body)| body).unwrap_or_default())
+    let ApiJson(body) =
+        <ApiJson<DeactivateSceneRequest> as FromRequest<()>>::from_request(request, &()).await?;
+    Ok(body)
 }
 
 /// `POST /api/v1/scene/clear` — empty one zone's stack, or every one.

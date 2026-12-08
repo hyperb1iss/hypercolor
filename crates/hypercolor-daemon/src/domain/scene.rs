@@ -2826,8 +2826,8 @@ pub struct SceneActivated {
 /// then persist the converged runtime projection.
 ///
 /// Its named layout and activation brightness are about the whole rig, so
-/// they apply only when the activation takes the primary zone and the scene
-/// owns it afterwards.
+/// they apply only when the activation takes all the scene covers and the
+/// scene owns the primary zone afterwards.
 ///
 /// # Errors
 ///
@@ -2883,6 +2883,13 @@ pub async fn activate_scene(
             ),
         ));
     }
+    // Asked for some of its zones, a scene leaves the others alone, and its
+    // layout and brightness would reach them.
+    let whole_scene = scene
+        .zones
+        .iter()
+        .filter(|look| look.is_led_zone())
+        .all(|look| names_zone(command.zones.as_deref(), look.id));
     mutation.set_screen_surfaces(screens);
 
     let reason = SceneChangeReason::UserActivate;
@@ -2891,10 +2898,7 @@ pub async fn activate_scene(
         None => mutation.activate(command.scene_id, transition, reason)?,
     }
     let estimated_cost_us = media_admission.admit(mutation.live_scene()?)?;
-    let takes_the_rig = mutation
-        .primary_zone_id()
-        .is_none_or(|zone_id| names_zone(command.zones.as_deref(), zone_id));
-    if !takes_the_rig || !mutation.speaks_for_the_rig(command.scene_id) {
+    if !whole_scene || !mutation.speaks_for_the_rig(command.scene_id) {
         layout_id = None;
         activation_brightness = None;
     }
@@ -3258,6 +3262,9 @@ pub async fn snapshot_scene(
         },
         kind: SceneKind::Named,
         mutation_mode: SceneMutationMode::Snapshot,
+        // Not what is on now: the Default scene has the lowest there is, and a
+        // scene with that could not be put on over another.
+        priority: ScenePriority::USER,
         layout_id,
         activation_brightness: None,
         ..active
@@ -3806,11 +3813,12 @@ fn settled_layer_events(scene: &Scene, settled: &screens::ScreenSettle) -> Vec<H
 }
 
 /// The live scene and what it lists for its screens.
-type ListedDisplayZones = (SceneId, Vec<(Zone, bool)>);
+type ListedDisplayZones = (SceneId, Vec<(Zone, bool, Option<SceneId>)>);
 
-/// What a client sees of the live scene's screens: each one's zone, and
-/// whether the stack in it draws, which a paused owner changes with the
-/// zone left as it was. The zone carries its owner's version counters,
+/// What a client sees of the live scene's screens: each one's zone, whether
+/// the stack in it draws, which a paused owner changes with the zone left as
+/// it was, and the scene it shows, which can change between two that show the
+/// same. The zone carries its owner's version counters,
 /// which move on every write to the owner, so they are left out: a write
 /// about another screen or about the lighting is not a change to this one.
 fn listed_display_zones(manager: &SceneManager) -> Option<ListedDisplayZones> {
@@ -3835,7 +3843,11 @@ fn listed_display_zones(manager: &SceneManager) -> Option<ListedDisplayZones> {
                 .as_ref()
                 .and_then(|target| manager.active_screen_stack(target.device_id))
                 .is_some_and(screens::ScreenStack::rendering);
-            (zone, rendering)
+            let owner = zone
+                .display_target
+                .as_ref()
+                .and_then(|target| manager.screen_owner(target.device_id));
+            (zone, rendering, owner)
         })
         .collect();
     Some((scene_id, listed))

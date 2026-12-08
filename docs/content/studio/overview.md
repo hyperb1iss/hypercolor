@@ -18,7 +18,7 @@ That is the entire model. The rest of Studio is the surface that lets you edit i
 
 ## Scenes fill your zones
 
-A scene is a picture of what your lighting does, captured as one switchable unit. A scene made in Studio covers every zone, so switching to it changes the whole rig at once. A scene can also cover a single zone and leave the rest alone; see [scenes](@/studio/scenes.md#scenes-that-cover-some-of-your-zones). What is on is shared with the rest of the app. Change a zone from the dashboard, the command palette, or the CLI, and Studio reflects it immediately because all of them read the same live scene.
+A scene is a picture of what your lighting does, captured as one switchable unit. A scene that covers every zone changes the whole rig at once. A scene can also cover a single zone, or a few, and leave the rest alone; see [scenes](@/studio/scenes.md#scenes-that-cover-some-of-your-zones). What is on is shared with the rest of the app. Change a zone from the dashboard, the command palette, or the CLI, and Studio reflects it immediately because all of them read the same live scene.
 
 This is deliberately not smart-home language: zones are partitions of a rig, and scenes are what they show. The scene picker in the page header switches, creates, renames, and deletes scenes; see [scenes](@/studio/scenes.md) for the full lifecycle.
 

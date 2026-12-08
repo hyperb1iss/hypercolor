@@ -8,16 +8,17 @@
 
 use hypercolor_types::scene::ZoneRole;
 
-use crate::api::{ApiError, ZoneResource};
+use crate::api::{ApiError, SceneSummary, ZoneResource};
+use crate::zones::surface::zone_display_name;
 
 /// Why a zone cannot be deleted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeleteBlock {
     /// The primary zone is permanent.
     Primary,
-    /// A scene keeps at least one LED zone.
+    /// The rig keeps at least one LED zone.
     LastZone,
-    /// The zone is not an LED zone of this scene.
+    /// The zone is not an LED zone of the rig.
     Missing,
 }
 
@@ -27,8 +28,8 @@ impl DeleteBlock {
     pub const fn reason(self) -> &'static str {
         match self {
             Self::Primary => "The main zone can't be deleted",
-            Self::LastZone => "A scene keeps at least one zone",
-            Self::Missing => "This zone is no longer in the scene",
+            Self::LastZone => "The last zone can't be deleted",
+            Self::Missing => "This zone is no longer there",
         }
     }
 }
@@ -67,28 +68,70 @@ pub fn zone_device_count(zone: &ZoneResource) -> usize {
     seen.len()
 }
 
-/// The confirmation shown before deleting a zone that holds devices.
+/// The confirmation shown before deleting a zone that takes something with
+/// it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeletePrompt {
     /// The question: "Delete 'Keyboard'?"
     pub title: String,
-    /// The consequence: "1 device becomes unassigned."
+    /// The consequence: "1 device becomes unassigned. 2 saved scenes lose
+    /// what they show here."
     pub detail: String,
 }
 
-/// The confirmation for deleting a zone, or `None` when the zone is empty
-/// and deletes straight away (with undo).
+/// The confirmation for deleting a zone, or `None` when nothing goes with
+/// it and it deletes straight away (with undo). `scene_count` is how many
+/// saved scenes cover the zone: their layers for it go too, and an undo
+/// brings back only what the zone shows now.
 #[must_use]
-pub fn delete_prompt(zone_name: &str, device_count: usize) -> Option<DeletePrompt> {
-    let detail = match device_count {
-        0 => return None,
-        1 => "1 device becomes unassigned.".to_owned(),
-        count => format!("{count} devices become unassigned."),
+pub fn delete_prompt(
+    zone_name: &str,
+    device_count: usize,
+    scene_count: usize,
+) -> Option<DeletePrompt> {
+    let devices = match device_count {
+        0 => None,
+        1 => Some("1 device becomes unassigned.".to_owned()),
+        count => Some(format!("{count} devices become unassigned.")),
     };
-    Some(DeletePrompt {
+    let scenes = match scene_count {
+        0 => None,
+        1 => Some("1 saved scene loses what it shows here.".to_owned()),
+        count => Some(format!("{count} saved scenes lose what they show here.")),
+    };
+    let losses: Vec<String> = devices.into_iter().chain(scenes).collect();
+    (!losses.is_empty()).then(|| DeletePrompt {
         title: format!("Delete \u{2018}{zone_name}\u{2019}?"),
-        detail,
+        detail: losses.join(" "),
     })
+}
+
+/// [`delete_prompt`] for the zone `zone_id` of `zones`, against the saved
+/// scenes `scenes`. `None` as well for a zone that is gone.
+#[must_use]
+pub fn zone_delete_prompt(
+    zones: &[ZoneResource],
+    scenes: &[SceneSummary],
+    zone_id: &str,
+) -> Option<DeletePrompt> {
+    let zone = zones.iter().find(|zone| zone.id.to_string() == zone_id)?;
+    let covering = scenes
+        .iter()
+        .filter(|scene| scene.covers.contains(&zone.id))
+        .count();
+    delete_prompt(
+        &zone_display_name(&zone.name, zone.role),
+        zone_device_count(zone),
+        covering,
+    )
+}
+
+/// What to ask before deleting a zone after all: `now` is what goes with it
+/// as the rig and the library are at this moment, and `asked` what the person
+/// agreed to. `None` when there is nothing to ask that they were not asked.
+#[must_use]
+pub fn ask_again(asked: Option<&DeletePrompt>, now: Option<DeletePrompt>) -> Option<DeletePrompt> {
+    now.filter(|now| asked != Some(now))
 }
 
 /// Where a reordered zone lands among the other LED zones.

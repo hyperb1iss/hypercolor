@@ -1,6 +1,6 @@
 //! Scene API client for the live `/api/v1/scene` tree and saved scenes.
 
-pub use hypercolor_types::api::scene::{SceneDocument, ZoneResource};
+pub use hypercolor_types::api::scene::{DeactivateSceneRequest, SceneDocument, ZoneResource};
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::effect::EffectId;
 pub use hypercolor_types::layer::zone_effect_layer;
@@ -8,6 +8,7 @@ use hypercolor_types::layer::{LayerSource, SceneLayer, SceneLayerId};
 use hypercolor_types::library::PresetId;
 use hypercolor_types::scene::SceneMutationMode;
 use hypercolor_types::spatial::Output;
+use serde::Serialize;
 
 use super::http_transport::HttpMethod;
 use super::{ApiError, ApiResult, client};
@@ -37,10 +38,70 @@ pub async fn fetch_active_scene_promptly() -> ApiResult<SceneDocument> {
     client::fetch_json_within("/api/v1/scene", client::SCENE_READ_DEADLINE).await
 }
 
-/// Put the Default scene on, over every saved scene that is on. Taking off
-/// the active scene would instead show the one beneath it.
-pub async fn return_to_default_scene() -> ApiResult<()> {
-    activate_scene("default").await
+/// A change of which scenes are on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SceneSwitch {
+    /// Put a scene on, over the ones that are. `None` is the Default scene,
+    /// which is on beneath all others, so putting it on takes them off.
+    PutOn {
+        scene: Option<String>,
+        /// The zones it goes on in, by id, leaving every other zone as it
+        /// is; every zone it covers for `None`.
+        zones: Option<Vec<String>>,
+    },
+    /// Take a scene off zones that show it. Each goes back to the scene
+    /// beneath, which is the one it showed before. The request names the
+    /// scene, so a zone that shows another one by then keeps it.
+    TakeOff { scene: String, zones: Vec<String> },
+}
+
+/// The body of a [`SceneSwitch`]'s request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum SceneSwitchBody {
+    Activate(ActivateSceneRequest),
+    Deactivate(DeactivateSceneRequest),
+}
+
+impl SceneSwitch {
+    /// The scene the switch is about: its id, or nothing for Default.
+    #[must_use]
+    pub fn scene_token(&self) -> &str {
+        match self {
+            Self::PutOn { scene, .. } => scene.as_deref().unwrap_or_default(),
+            Self::TakeOff { scene, .. } => scene,
+        }
+    }
+
+    /// The route the switch posts to, and what it sends.
+    #[must_use]
+    pub fn request(&self) -> (String, SceneSwitchBody) {
+        match self {
+            Self::PutOn { scene, zones } => (
+                format!(
+                    "/api/v1/scenes/{}/activate",
+                    scene.as_deref().unwrap_or("default")
+                ),
+                SceneSwitchBody::Activate(ActivateSceneRequest {
+                    transition_ms: None,
+                    zones: zones.clone(),
+                }),
+            ),
+            Self::TakeOff { scene, zones } => (
+                "/api/v1/scene/deactivate".to_owned(),
+                SceneSwitchBody::Deactivate(DeactivateSceneRequest {
+                    scene: Some(scene.clone()),
+                    zones: Some(zones.clone()),
+                }),
+            ),
+        }
+    }
+}
+
+/// Change which scenes are on.
+pub async fn switch_scene(switch: &SceneSwitch) -> ApiResult<()> {
+    let (path, body) = switch.request();
+    client::post_json_discard(&path, &body).await
 }
 
 /// The effect a zone plays: the one its topmost whole-zone effect layer
@@ -127,26 +188,39 @@ pub async fn list_scenes() -> ApiResult<Vec<SceneSummary>> {
         .map(|response| response.items)
 }
 
-/// Create a scene. The daemon seeds it with a primary zone (§5.2).
-pub async fn create_scene(name: &str) -> ApiResult<SceneSummary> {
-    let request = CreateSceneRequest {
+/// The request that makes a scene with nothing in it, for the zones it is
+/// to cover: the whole rig for `None`.
+#[must_use]
+pub fn blank_scene_request(name: &str, zones: Option<Vec<String>>) -> CreateSceneRequest {
+    CreateSceneRequest {
         name: name.to_owned(),
+        zones,
         ..CreateSceneRequest::default()
-    };
-    client::post_json("/api/v1/scenes", &request).await
+    }
 }
 
-/// Save the running scene as a new scene through the snapshot route,
-/// which copies the live zones, layers, and layout. The daemon stores the
-/// copy snapshot-locked, and a locked scene refuses every runtime edit, so
-/// a duplicate meant for editing follows this with [`unlock_scene`].
-pub async fn snapshot_active_scene(name: &str) -> ApiResult<SceneSummary> {
-    let request = SnapshotSceneRequest {
+/// Create a scene with nothing in it. It adds no zone to the rig.
+pub async fn create_scene(request: &CreateSceneRequest) -> ApiResult<SceneSummary> {
+    client::post_json("/api/v1/scenes", request).await
+}
+
+/// The request that saves what these zones show now: the whole rig for
+/// `None`.
+#[must_use]
+pub fn save_scene_request(name: &str, zones: Option<Vec<String>>) -> SnapshotSceneRequest {
+    SnapshotSceneRequest {
         name: name.to_owned(),
         description: None,
-        zones: None,
-    };
-    client::post_json("/api/v1/scenes/snapshot", &request).await
+        zones,
+    }
+}
+
+/// Save what the rig shows as a new scene through the snapshot route. The
+/// daemon stores the copy locked, and a locked scene refuses layer and
+/// control edits, so a copy meant for editing follows this with
+/// [`unlock_scene`].
+pub async fn snapshot_active_scene(request: &SnapshotSceneRequest) -> ApiResult<SceneSummary> {
+    client::post_json("/api/v1/scenes/snapshot", request).await
 }
 
 /// Switch a stored scene to live so it accepts runtime edits.
@@ -210,13 +284,4 @@ async fn replace_stored_scene(
 /// Delete a scene.
 pub async fn delete_scene(scene_id: &str) -> ApiResult<()> {
     client::delete_empty(&format!("/api/v1/scenes/{scene_id}")).await
-}
-
-/// Activate a scene, making it the one the render loop composes.
-pub async fn activate_scene(scene_id: &str) -> ApiResult<()> {
-    client::post_json_discard(
-        &format!("/api/v1/scenes/{scene_id}/activate"),
-        &ActivateSceneRequest::default(),
-    )
-    .await
 }

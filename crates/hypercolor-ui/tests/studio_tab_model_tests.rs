@@ -4,11 +4,11 @@ use hypercolor_types::api::scene::{ZoneMember, ZoneMemberId};
 use hypercolor_types::device::DeviceId;
 use hypercolor_types::scene::{DisplayFaceTarget, ZoneId, ZoneRole};
 
-use hypercolor_ui::api::{ApiError, ZoneResource};
+use hypercolor_ui::api::{ApiError, SceneSummary, ZoneResource};
 use hypercolor_ui::pages::studio::tab_model::{
-    DeleteBlock, ReorderTarget, deletable, delete_prompt, describe_zone_failure, drag_target,
-    drop_slot, fit_tab_count, full_zone_index, next_zone_name, nudge_target, screen_labels,
-    split_overflow, zone_device_count, zone_move_index,
+    DeleteBlock, ReorderTarget, ask_again, deletable, delete_prompt, describe_zone_failure,
+    drag_target, drop_slot, fit_tab_count, full_zone_index, next_zone_name, nudge_target,
+    screen_labels, split_overflow, zone_delete_prompt, zone_device_count, zone_move_index,
 };
 
 fn zone(name: &str, role: ZoneRole, devices: &[&str]) -> ZoneResource {
@@ -75,15 +75,57 @@ fn the_primary_and_the_last_zone_cannot_be_deleted() {
 }
 
 #[test]
-fn deleting_asks_only_when_devices_would_become_unassigned() {
+fn deleting_asks_whenever_something_goes_with_the_zone() {
     let keyboard = zone("Keyboard", ZoneRole::Custom, &["k", "k", "m"]);
     assert_eq!(zone_device_count(&keyboard), 2);
-    assert_eq!(delete_prompt("Keyboard", 0), None);
-    let one = delete_prompt("Keyboard", 1).expect("a zone with devices asks first");
-    assert_eq!(one.title, "Delete \u{2018}Keyboard\u{2019}?");
-    assert_eq!(one.detail, "1 device becomes unassigned.");
-    let two = delete_prompt("Keyboard", 2).expect("a zone with devices asks first");
-    assert_eq!(two.detail, "2 devices become unassigned.");
+    assert_eq!(delete_prompt("Keyboard", 0, 0), None, "nothing is lost");
+    assert_eq!(
+        delete_prompt("Keyboard", 1, 0).map(|prompt| prompt.title),
+        Some("Delete \u{2018}Keyboard\u{2019}?".to_owned())
+    );
+    let detail = |devices, scenes| {
+        delete_prompt("Keyboard", devices, scenes)
+            .expect("asks first")
+            .detail
+    };
+    assert_eq!(detail(1, 0), "1 device becomes unassigned.");
+    assert_eq!(detail(2, 0), "2 devices become unassigned.");
+    // Undo brings back what the zone shows, not what saved scenes held.
+    assert_eq!(detail(0, 1), "1 saved scene loses what it shows here.");
+    assert_eq!(
+        detail(1, 3),
+        "1 device becomes unassigned. 3 saved scenes lose what they show here."
+    );
+}
+
+#[test]
+fn a_scene_saved_while_the_question_is_open_is_asked_about() {
+    let main = zone("Main", ZoneRole::Primary, &["a"]);
+    let shelf = zone("Shelf", ZoneRole::Custom, &[]);
+    let saved = |covers: &[&ZoneResource]| -> SceneSummary {
+        serde_json::from_value(serde_json::json!({
+            "id": "44444444-4444-4444-8444-444444444444", "name": "Evening",
+            "covers": covers.iter().map(|zone| zone.id).collect::<Vec<_>>(),
+        }))
+        .expect("valid scene summary")
+    };
+    let zones = [main.clone(), shelf.clone()];
+    let prompt =
+        |scenes: &[SceneSummary]| zone_delete_prompt(&zones, scenes, &shelf.id.to_string());
+
+    // Nothing was lost when Delete was pressed, so nothing was asked.
+    assert_eq!(prompt(&[saved(&[&main])]), None);
+    let one = prompt(&[saved(&[&main, &shelf])]);
+    assert!(one.is_some());
+    assert_eq!(ask_again(None, one.clone()), one, "one was saved since");
+    assert_eq!(ask_again(one.as_ref(), one.clone()), None, "as agreed");
+    let two = prompt(&[saved(&[&shelf]), saved(&[&main, &shelf])]);
+    assert_eq!(ask_again(one.as_ref(), two.clone()), two);
+    assert_eq!(
+        ask_again(one.as_ref(), None),
+        None,
+        "less is lost, not more"
+    );
 }
 
 #[test]

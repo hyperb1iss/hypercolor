@@ -710,7 +710,8 @@ impl DaemonState {
             )
         };
 
-        let (scene_id, scene_name, layout_id, activation_brightness, previous_scene_id) = target;
+        let (scene_id, scene_name, mut layout_id, mut activation_brightness, previous_scene_id) =
+            target;
         if previous_scene_id == Some(scene_id) {
             return;
         }
@@ -720,6 +721,11 @@ impl DaemonState {
             if let Err(error) = mutation.activate(scene_id, None, SceneChangeReason::DaemonStart) {
                 warn!(selector, scene_id = %scene_id, %error, "Failed to activate configured startup scene");
                 return;
+            }
+            // Both are about the whole rig, as in any other activation.
+            if !mutation.speaks_for_the_rig(scene_id) {
+                layout_id = None;
+                activation_brightness = None;
             }
             mutation.realign_primary_layout(self.spatial_engine.snapshot().layout().as_ref());
             if let Err(error) = self.scene_manager.commit_mutation(mutation).await {
