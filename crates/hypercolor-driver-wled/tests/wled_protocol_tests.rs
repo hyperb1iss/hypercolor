@@ -968,38 +968,36 @@ fn a_strip_is_streamed_to_as_fast_as_its_data_lines_go() {
     assert_eq!(fps("esp8266", false, &[300, 300]), 27, "one after another");
 }
 
-/// The backend works from what discovery described, so both arrive at one
-/// rate.
-#[test]
-fn a_connected_device_gets_the_rate_it_was_described_with() {
-    let backend = WledBackend::new();
-    let mut info = test_wled_info(900, false, 3, true);
+/// Discovery knows the physical outputs. What it hands over may describe them
+/// as one strip, when they leave a gap for one, and a rate worked out from
+/// that would be another.
+#[tokio::test]
+async fn a_connected_device_gets_the_rate_it_was_described_with() {
+    let mut backend = WledBackend::new();
+    backend.set_realtime_http_enabled(false);
+    let mut info = test_wled_info(1000, false, 3, true);
     info.outputs = Some(vec![
         WledLedOutput { start: 0, len: 450 },
         WledLedOutput {
-            start: 450,
+            start: 550,
             len: 450,
         },
     ]);
     let described = info.target_fps();
-    let id = DeviceId::new();
-    let mut discovered = test_discovery(id, "127.0.0.1".parse().expect("an address"), info);
-    let half = SegmentInfo {
-        led_count: 450,
-        ..discovered.info.segments[0].clone()
-    };
-    discovered.info.segments = vec![half.clone(), half];
-    backend
-        .adopt_device(&discovered)
-        .expect("the device is adopted");
-
     assert_eq!(described, 60);
-    assert_eq!(
+    assert_eq!(test_wled_info(1000, false, 3, true).target_fps(), 33);
+    let id = DeviceId::new();
+    let ip = "127.0.0.4".parse().expect("valid loopback IP");
+    adopt_test_device(&backend, id, ip, info);
+    let rate = |backend: &WledBackend| {
         backend
             .output_policy(&id)
-            .map(hypercolor_driver_api::OutputPolicy::display_fps),
-        Some(described)
-    );
+            .map(hypercolor_driver_api::OutputPolicy::display_fps)
+    };
+
+    assert_eq!(rate(&backend), Some(described), "before it connects");
+    backend.connect(&id).await.expect("connect");
+    assert_eq!(rate(&backend), Some(described), "and after");
 }
 
 // ── WledBackend Lifecycle Tests ────────────────────────────────────────
