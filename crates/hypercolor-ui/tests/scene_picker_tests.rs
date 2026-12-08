@@ -456,6 +456,37 @@ fn a_question_about_taking_a_scene_off_falls_once_it_is_off() {
     assert!(!can_take_off(&on, "a scene that was deleted"));
 }
 
+#[test]
+fn default_still_has_a_screen_to_take_back() {
+    // Every zone shows Default, and a saved scene shows a face on a screen.
+    let zones = [DESK, SHELF, THEATER].map(|zone| (zone, Shows::Live(DEFAULT)));
+    let scene = with_screen(live(MOVIE, &zones), LCD, Shows::Live(MOVIE));
+    let mut library = library();
+    let default = |library: &[SceneSummary]| row(&rows_of(library, Some(&scene), None), DEFAULT);
+    assert_eq!(
+        default(&library).choose(),
+        Some(SceneSwitch::PutOn {
+            scene: None,
+            zones: None,
+        })
+    );
+    assert_eq!(default(&library).checked(), "mixed");
+
+    // Unless that scene outranks it.
+    library[1].priority = ScenePriority::USER.0 + 1;
+    assert_eq!(default(&library).choose(), None);
+    assert_eq!(
+        default(&library).note(),
+        Some("Movie Night stays on over it")
+    );
+
+    // A screen that shows Default leaves nothing to do.
+    let scene = with_screen(live(DEFAULT, &zones), LCD, Shows::Live(DEFAULT));
+    let rows = rows_of(&library, Some(&scene), None);
+    assert_eq!(row(&rows, DEFAULT).choose(), None);
+    assert_eq!(row(&rows, DEFAULT).checked(), "true");
+}
+
 // ── The menu's stops ─────────────────────────────────────────────────────
 
 fn scene_item(id: &str) -> MenuItem {

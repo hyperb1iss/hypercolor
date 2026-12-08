@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use hypercolor_types::scene::{SceneKind, SceneMutationMode};
+use hypercolor_types::scene::{SceneKind, SceneMutationMode, ZoneRole};
 
 use crate::api;
 use crate::label_utils::join_names;
@@ -210,6 +210,13 @@ pub fn scene_rows(
     let zones = active.map_or_else(Vec::new, |live| surfaces_from_zones(&live.zones));
     let marks: Vec<ZoneMark> = zones.iter().map(ZoneMark::from).collect();
     let top_id = active_saved_scene_id(active);
+    let screen_taken = active.is_some_and(|live| {
+        live.zones
+            .iter()
+            .filter(|zone| zone.role == ZoneRole::Display)
+            .filter_map(|zone| zone.scene.as_ref())
+            .any(|scene| !scene.id.is_default())
+    });
 
     // `covers` is `None` for a scene that covers every zone there is.
     let row = |id: Option<&str>, label: &str, locked: bool, covers: Option<HashSet<String>>| {
@@ -218,7 +225,7 @@ pub fn scene_rows(
             Some(id) => empty
                 .contains(id)
                 .then(|| "Has nothing to show on this rig".to_owned()),
-            None => default_is_outranked(&zones, scenes),
+            None => default_is_outranked(active, scenes),
         };
         let plain = SceneRow {
             id: id.map(str::to_owned),
@@ -263,7 +270,8 @@ pub fn scene_rows(
         let settled = if covered.is_empty() {
             top
         } else {
-            covered.iter().all(|zone| in_list(&shown, &zone.id))
+            // Default has the screens to take back as well.
+            covered.iter().all(|zone| in_list(&shown, &zone.id)) && (id.is_some() || !screen_taken)
         };
         let on_words =
             on_words(&shown, marks.len()).filter(|_| id.is_some() || shown.len() < marks.len());
@@ -308,11 +316,14 @@ pub fn scene_rows(
     rows
 }
 
-/// Why putting Default on could change nothing: every scene that is on
-/// outranks what a person puts on, so each keeps its zones.
-fn default_is_outranked(zones: &[Surface], scenes: &[api::SceneSummary]) -> Option<String> {
+/// Why putting Default on could change nothing: every scene that is on, in a
+/// zone or on a screen, outranks what a person puts on and stays.
+fn default_is_outranked(
+    active: Option<&api::SceneDocument>,
+    scenes: &[api::SceneSummary],
+) -> Option<String> {
     let mut on: Vec<&str> = Vec::new();
-    for scene in zones.iter().filter_map(|zone| zone.scene.as_ref()) {
+    for scene in active?.zones.iter().filter_map(|zone| zone.scene.as_ref()) {
         if scene.id.is_default() {
             continue;
         }
