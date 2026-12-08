@@ -89,14 +89,14 @@ Every rename, recolor, power change, brightness change, and reorder made in Stud
 
 Choose **Delete zone** from the zone menu. The Main zone and the last LED zone cannot be deleted; for those the item is disabled and carries the reason, such as "The main zone can't be deleted".
 
-An empty zone deletes immediately. A zone that holds devices asks once first: the dialog names the zone, how many devices become unassigned, and how many saved scenes lose what they show there, and offers **Keep zone** and **Delete zone**. **Keep zone** has focus, and **Escape** or a click outside the dialog also keeps the zone.
+A zone with nothing to lose deletes immediately. One that holds devices, or that a saved scene has something for, asks first: the dialog names the zone, how many devices become unassigned, and how many saved scenes lose what they show there, and offers **Keep zone** and **Delete zone**. If that has grown by the time you choose **Delete zone**, because a scene was saved meanwhile, it asks again with the new count. **Keep zone** has focus, and **Escape** or a click outside the dialog also keeps the zone.
 
 Either way, a bar at the bottom of the Stage then reads **Deleted** and the zone's name, with an **Undo** button, for eight seconds. The delete is also one step in the undo history, so `Ctrl+Z` works the same way after the bar has gone. The two share one record: whichever you use restores the zone, and the zone never comes back twice.
 
 Undo rebuilds the zone: its name, color, layers, brightness, whether it was on, its position among the tabs, and the devices it held, back where they sat on its canvas. A device you moved somewhere else in the meantime stays where you put it. When the deleted zone was open, the tab to its left (or, for the first tab, its right) opens in its place.
 
 {% <callout type="warning"> %}
-Deleting a zone releases its devices to Unassigned and removes it from every scene, saved ones included, along with what each of them showed in it. Undo brings the zone, its devices, and what it showed on screen back; what other saved scenes showed in it is gone. Once you switch scenes or leave Studio the undo history is gone, so a delete is final from then on. The physical devices are never touched.
+Deleting a zone releases its devices to Unassigned and removes it from every scene, saved ones included, along with what each of them showed in it. Undo brings the zone, its devices, and what it showed on screen back; what other saved scenes showed in it is gone. A rebuilt zone shows the scene that is on in the Main zone. If the deleted one showed another, its devices come back and its layers do not, and Studio says so. Once you leave Studio the undo history is gone, so a delete is final from then on. The physical devices are never touched.
 {% </callout> %}
 
 ## The Unassigned section

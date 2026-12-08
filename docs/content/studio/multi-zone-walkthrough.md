@@ -128,7 +128,7 @@ Press `Ctrl+Z`, or use the **Undo** arrow button in the Stage header, to take ba
 
 Screen readers hear what each undo and redo did, such as "Undid: moved Razer Huntsman V2 back to Main" or "Redid: turned Main off".
 
-The undo history lasts while you stay in Studio on this scene. Switching scenes or leaving Studio starts it fresh.
+The undo history lasts while you stay in Studio, and leaving starts it fresh. It goes on when you switch scenes; a change to what a zone shows can be undone while the zone still shows the scene you made it in.
 
 ## 9. Decide what unassigned hardware does
 
