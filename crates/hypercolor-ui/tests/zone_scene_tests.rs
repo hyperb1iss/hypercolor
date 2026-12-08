@@ -217,19 +217,39 @@ fn controls_another_scene_replaced_have_no_last_word() {
 // ── A read that fails ────────────────────────────────────────────────────
 
 #[test]
-fn a_failed_read_is_no_news_about_the_rig() {
-    use hypercolor_ui::zones::held;
+fn a_good_read_is_kept_when_the_next_fails_before_anyone_looked() {
+    use hypercolor_ui::zones::Held;
     use leptos::prelude::*;
     let owner = Owner::new();
     owner.with(|| {
-        let read = RwSignal::new(None::<SceneDocument>);
-        let rig = held(Memo::new(move |_| read.get()));
-        assert_eq!(rig.get(), None, "nothing has been read yet");
-        read.set(Some(movie_over_evening()));
-        read.set(None);
+        let held = Held::new();
+        let rig = held.get();
+        let read = |document: Option<SceneDocument>| held.finish(held.begin(), document);
+        read(None);
+        assert_eq!(rig.get(), None, "unknown, and not an empty rig");
+
+        // Nothing on the page reads the rig between these two.
+        read(Some(movie_over_evening()));
+        read(None);
         assert_eq!(rig.get(), Some(movie_over_evening()));
-        read.set(Some(live_one_zone(Shows::Live(DEFAULT))));
+
+        read(Some(live_one_zone(Shows::Live(DEFAULT))));
         assert_eq!(rig.get().map(|rig| rig.zones.len()), Some(1));
+    });
+    owner.cleanup();
+}
+
+#[test]
+fn a_read_that_comes_in_late_does_not_replace_a_later_one() {
+    use hypercolor_ui::zones::Held;
+    use leptos::prelude::*;
+    let owner = Owner::new();
+    owner.with(|| {
+        let held = Held::new();
+        let (slow, quick) = (held.begin(), held.begin());
+        held.finish(quick, Some("as it is"));
+        held.finish(slow, Some("as it was"));
+        assert_eq!(held.get().get(), Some("as it is"));
     });
     owner.cleanup();
 }

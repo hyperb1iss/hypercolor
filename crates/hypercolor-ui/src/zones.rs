@@ -27,7 +27,7 @@ use surface::{Surface, surfaces_from_zones};
 #[derive(Clone, Copy)]
 pub struct ZonesContext {
     /// The active scene, shared by every consumer, as it was last read (see
-    /// [`held`]). `None` only until the first read that succeeds, when the
+    /// [`Held`]). `None` only until the first read that succeeds, when the
     /// rig is unknown and not empty.
     pub active_scene: Memo<Option<api::SceneDocument>>,
     /// All zones of the active scene in scene order (LED zones and
@@ -292,7 +292,7 @@ impl ZoneEffectState {
 #[derive(Clone, Copy)]
 pub struct ScenesContext {
     /// Every saved scene (the daemon omits the ephemeral default), as last
-    /// read (see [`held`]).
+    /// read (see [`Held`]).
     pub scenes: Memo<Vec<api::SceneSummary>>,
     /// The saved scenes that hold nothing for this rig, by id: the zones
     /// they were made for are gone, and they store no screen.
@@ -320,16 +320,75 @@ impl ScenesContext {
     }
 }
 
-/// `read`, or, while a read of it has failed, what was read before. A failed
-/// read is no news: the rig has the zones it had, the library its scenes, and
-/// a drag, a selection, or a form under way goes on as it was.
-#[must_use]
-pub fn held<T: Clone + PartialEq + Send + Sync + 'static>(
-    read: Memo<Option<T>>,
-) -> Memo<Option<T>> {
-    Memo::new(move |previous: Option<&Option<T>>| {
-        read.get().or_else(|| previous.cloned().flatten())
-    })
+/// What was last read of something the page reads again and again.
+///
+/// A read that failed is no news: the rig has the zones it had, the library
+/// its scenes, and a drag, a selection, or a form under way goes on as it
+/// was. A good read is kept as it comes in, whether or not anything on the
+/// page looks at it before the next one fails.
+pub struct Held<T: Send + Sync + 'static> {
+    value: RwSignal<Option<T>>,
+    /// How many reads have begun.
+    begun: StoredValue<u64>,
+    /// The place of the read that `value` is from.
+    taken: StoredValue<u64>,
+}
+
+// Handles alone, whatever `T` is.
+impl<T: Send + Sync + 'static> Clone for Held<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: Send + Sync + 'static> Copy for Held<T> {}
+
+impl<T: Clone + PartialEq + Send + Sync + 'static> Held<T> {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            value: RwSignal::new(None),
+            begun: StoredValue::new(0),
+            taken: StoredValue::new(0),
+        }
+    }
+
+    /// Begin a read. Returns its place among them.
+    #[must_use]
+    pub fn begin(self) -> u64 {
+        self.begun
+            .try_update_value(|begun| {
+                *begun += 1;
+                *begun
+            })
+            .unwrap_or_default()
+    }
+
+    /// The read at `place` came in with `read`, or failed. One that comes in
+    /// after a later read is old news.
+    pub fn finish(self, place: u64, read: Option<T>) {
+        if read.is_some()
+            && self
+                .taken
+                .try_get_value()
+                .is_some_and(|taken| taken < place)
+        {
+            self.taken.set_value(place);
+            self.value.set(read);
+        }
+    }
+
+    /// What it holds. `None` until the first read that succeeds.
+    #[must_use]
+    pub fn get(self) -> Memo<Option<T>> {
+        Memo::new(move |_| self.value.get())
+    }
+}
+
+impl<T: Clone + PartialEq + Send + Sync + 'static> Default for Held<T> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// A switch on its way. It ends when the page has read the scene it left,
@@ -446,25 +505,31 @@ pub fn provide_scene_contexts(
     // from before the socket opened is not taken for this connection's.
     let connection_generation = expect_context::<WsContext>().connection_generation;
     let requested = RwSignal::new(0_u64);
+    let held_scene = Held::new();
     let active_scene_resource = api::daemon_resource(move || {
         let connection = connection_generation.get_untracked();
         let generation = requested.get();
-        async move { (connection, generation, api::fetch_active_scene().await) }
+        let place = held_scene.begin();
+        async move {
+            let read = api::fetch_active_scene().await;
+            held_scene.finish(place, read.as_ref().ok().cloned());
+            (connection, generation, read)
+        }
     });
     let active_read = ActiveSceneRead {
         resource: active_scene_resource,
         requested,
     };
     provide_context(active_read);
-    let scenes_resource = api::daemon_resource(api::list_scenes);
+    let held_scenes = Held::new();
+    let scenes_resource = api::daemon_resource(move || {
+        let place = held_scenes.begin();
+        async move { held_scenes.finish(place, api::list_scenes().await.ok()) }
+    });
 
     // Memo (not derive) so refetches that return identical state don't
     // wake every zone-aware surface in the app.
-    let active_scene = held(Memo::new(move |_| {
-        active_scene_resource
-            .get()
-            .and_then(|(_, _, scene)| scene.ok())
-    }));
+    let active_scene = held_scene.get();
     let scene_resolved = Memo::new(move |_| {
         let generation = connection_generation.get();
         active_scene_resource.with(|read| {
@@ -473,18 +538,18 @@ pub fn provide_scene_contexts(
             })
         })
     });
-    let read_scenes = held(Memo::new(move |_| {
-        scenes_resource.get().and_then(Result::ok)
-    }));
-    let scenes = Memo::new(move |_| read_scenes.get().unwrap_or_default());
+    let library = held_scenes.get();
+    let scenes = Memo::new(move |_| library.get().unwrap_or_default());
     // The list says which zones a scene covers and not whether it stores a
     // screen, so one that covers none is read whole. One that can't be read
     // stays on offer, and the daemon has the last word.
     let empty_resource = api::daemon_resource(move || {
-        let bare: Vec<String> = scenes_resource.with(|read| {
-            read.iter()
-                .flatten()
-                .flatten()
+        // Every read of the list, since a scene can gain a screen and read
+        // the same there.
+        scenes_resource.track();
+        let bare: Vec<String> = scenes.with(|scenes| {
+            scenes
+                .iter()
                 .filter(|scene| scene.covers.is_empty())
                 .map(|scene| scene.id.clone())
                 .collect()
