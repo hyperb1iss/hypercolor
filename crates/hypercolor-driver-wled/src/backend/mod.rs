@@ -327,6 +327,20 @@ impl WledBackend {
     }
 }
 
+/// The outputs a discovered device was described with, one per segment.
+fn segment_outputs(info: &DeviceInfo) -> Vec<WledLedOutput> {
+    let mut start = 0_u16;
+    info.segments
+        .iter()
+        .map(|segment| {
+            let len = u16::try_from(segment.led_count).unwrap_or(u16::MAX);
+            let output = WledLedOutput { start, len };
+            start = start.saturating_add(len);
+            output
+        })
+        .collect()
+}
+
 impl Default for WledBackend {
     fn default() -> Self {
         Self::new()
@@ -371,7 +385,7 @@ impl DeviceBackend for WledBackend {
             led_count: u16::try_from(discovered.info.total_led_count()).unwrap_or(u16::MAX),
             rgbw,
             max_segments: 1,
-            fps: u8::try_from(discovered.info.capabilities.max_fps).unwrap_or(u8::MAX),
+            fps: 0,
             power_draw_ma: 0,
             max_power_ma: 0,
             free_heap: 0,
@@ -384,7 +398,7 @@ impl DeviceBackend for WledBackend {
             is_wifi: true,
             effect_count: 0,
             palette_count: 0,
-            outputs: None,
+            outputs: Some(segment_outputs(&discovered.info)),
         };
         let api_port = discovered
             .metadata
@@ -499,7 +513,7 @@ impl DeviceBackend for WledBackend {
 
                         let facts = WledFacts {
                             api_addr,
-                            target_fps: device.info.negotiated_target_fps(),
+                            target_fps: device.info.target_fps(),
                             e131_start_universe: device.e131_start_universe,
                             local_addr: device.socket.local_addr().ok(),
                         };
@@ -537,7 +551,7 @@ impl DeviceBackend for WledBackend {
                     .read()
                     .unwrap_or_else(PoisonError::into_inner)
                     .get(id)
-                    .map(WledDeviceInfo::negotiated_target_fps)
+                    .map(WledDeviceInfo::target_fps)
             })
             .map(|target_fps| {
                 OutputPolicy::from_fps(target_fps).with_replay_after(KEEPALIVE_INTERVAL)
