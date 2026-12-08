@@ -8,6 +8,7 @@ use leptos_router::hooks::use_navigate;
 use wasm_bindgen::JsCast;
 
 use crate::app::EffectsContext;
+use crate::components::highlight::{Press, highlighted_at, press};
 use crate::components::mobile_nav::MobileNav;
 use crate::components::now_playing::provide_now_playing;
 use crate::components::page_search_bar::PAGE_SEARCH_INPUT_ID;
@@ -15,6 +16,7 @@ use crate::components::phone_now_playing::PhoneNowPlaying;
 use crate::components::scene_picker::model::{SceneRow, scene_rows};
 use crate::components::scene_picker::parts::LockGlyph;
 use crate::components::sidebar::Sidebar;
+use crate::components::silk_select::next_highlight;
 use crate::components::zone_now_playing::provide_zone_brightness;
 use crate::components::zone_tabs::ZoneTabLabel;
 use crate::icons::*;
@@ -122,6 +124,22 @@ enum PaletteEntry {
     Scene(Box<SceneRow>),
 }
 
+/// What tells one palette result from every other, wherever it is listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PaletteKey {
+    Effect(String),
+    Scene(String),
+}
+
+impl PaletteEntry {
+    fn key(&self) -> PaletteKey {
+        match self {
+            Self::Effect(effect) => PaletteKey::Effect(effect.id.clone()),
+            Self::Scene(row) => PaletteKey::Scene(row.token().to_owned()),
+        }
+    }
+}
+
 /// Command palette — fuzzy search over effects and scenes with one-click
 /// apply/activate.
 #[component]
@@ -130,30 +148,12 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
     let scenes_ctx = expect_context::<ScenesContext>();
     let zones_ctx = expect_context::<ZonesContext>();
     let (query, set_query) = signal(String::new());
-    let (selected_idx, set_selected_idx) = signal(0_usize);
+    let selected = RwSignal::new(None::<PaletteKey>);
     let input_ref = NodeRef::<leptos::html::Input>::new();
 
     Effect::new(move |_| {
         if let Some(input) = input_ref.get() {
             let _ = input.focus();
-        }
-    });
-
-    // Reset selection when query changes
-    Effect::new(move |_| {
-        query.track();
-        set_selected_idx.set(0);
-    });
-
-    // Keep the keyboard-selected row visible while arrowing through a list
-    // longer than the panel. Nearest-edge alignment, so mouse-driven
-    // selection (already on-screen) never causes a scroll jump.
-    Effect::new(move |_| {
-        let idx = selected_idx.get();
-        if let Some(doc) = browser_document()
-            && let Some(el) = doc.get_element_by_id(&format!("palette-opt-{idx}"))
-        {
-            el.scroll_into_view_with_bool(false);
         }
     });
 
@@ -199,6 +199,39 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                 .map(PaletteEntry::Scene),
         );
         entries
+    });
+
+    let keys = Memo::new(move |_| {
+        filtered.with(|entries| entries.iter().map(PaletteEntry::key).collect::<Vec<_>>())
+    });
+    let first = move || keys.with_untracked(|keys| keys.first().cloned());
+    let lit = Memo::new(move |_| {
+        selected.with(|selected| {
+            keys.with(|keys| highlighted_at(selected.as_ref(), keys, |_| keys.first().cloned()))
+        })
+    });
+
+    // A new query starts on its first result, and so do results that come in
+    // after the query.
+    Effect::new(move |previous: Option<String>| {
+        let query = query.get();
+        keys.track();
+        if previous.as_ref() != Some(&query) || selected.with_untracked(Option::is_none) {
+            selected.set(first());
+        }
+        query
+    });
+
+    // Keep the keyboard-selected row visible while arrowing through a list
+    // longer than the panel. Nearest-edge alignment, so mouse-driven
+    // selection (already on-screen) never causes a scroll jump.
+    Effect::new(move |_| {
+        if let Some(index) = lit.get()
+            && let Some(doc) = browser_document()
+            && let Some(el) = doc.get_element_by_id(&format!("palette-opt-{index}"))
+        {
+            el.scroll_into_view_with_bool(false);
+        }
     });
 
     // Run one palette entry: apply the effect or activate the scene.
@@ -255,27 +288,31 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                             let key = ev.key();
                             match key.as_str() {
                                 "Escape" => on_close.run(()),
-                                "ArrowDown" => {
+                                "ArrowDown" | "ArrowUp" => {
                                     ev.prevent_default();
-                                    let count = filtered.get().len();
-                                    if count > 0 {
-                                        set_selected_idx.update(|i| *i = (*i + 1) % count);
-                                    }
-                                }
-                                "ArrowUp" => {
-                                    ev.prevent_default();
-                                    let count = filtered.get().len();
-                                    if count > 0 {
-                                        set_selected_idx.update(|i| {
-                                            *i = if *i == 0 { count - 1 } else { *i - 1 };
-                                        });
-                                    }
+                                    let next = keys.with_untracked(|keys| {
+                                        next_highlight(lit.get_untracked(), keys.len(), &key)
+                                            .and_then(|index| keys.get(index).cloned())
+                                    });
+                                    selected.set(next);
                                 }
                                 "Enter" => {
-                                    let items = filtered.get();
-                                    let idx = selected_idx.get();
-                                    if let Some(entry) = items.get(idx) {
-                                        run_entry(entry);
+                                    let pressed = selected.with_untracked(|selected| {
+                                        keys.with_untracked(|keys| {
+                                            press(selected.as_ref(), keys, |_| keys.first().cloned())
+                                        })
+                                    });
+                                    match pressed {
+                                        Press::Run(key) => {
+                                            let entry = filtered.with_untracked(|entries| {
+                                                entries.iter().find(|entry| entry.key() == key).cloned()
+                                            });
+                                            if let Some(entry) = entry {
+                                                run_entry(&entry);
+                                            }
+                                        }
+                                        Press::Moved(key) => selected.set(Some(key)),
+                                        Press::Nothing => {}
                                     }
                                 }
                                 _ => {}
@@ -323,7 +360,13 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                                 <div>
                                     {items.into_iter().enumerate().map(|(i, entry)| {
                                         let on_close = close_cb;
-                                        let is_selected = move || selected_idx.get() == i;
+                                        let is_selected = move || lit.get() == Some(i);
+                                        let key = entry.key();
+                                        let point = move |_| {
+                                            if selected.with_untracked(|selected| selected.as_ref() != Some(&key)) {
+                                                selected.set(Some(key.clone()));
+                                            }
+                                        };
                                         let row_style = move || if is_selected() {
                                             format!("animation-delay: {delay_ms}ms; background: rgba(225, 53, 255, 0.10)", delay_ms = i * 30)
                                         } else {
@@ -348,11 +391,7 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                                                         // `mousemove`, not `mouseenter`: arrow-key scrolling
                                                         // slides rows under a stationary cursor, and the
                                                         // resulting enter events would fight the keyboard.
-                                                        on:mousemove=move |_| {
-                                                            if selected_idx.get_untracked() != i {
-                                                                set_selected_idx.set(i);
-                                                            }
-                                                        }
+                                                        on:mousemove=point
                                                         on:click=move |_| {
                                                             fx.apply_effect(id.clone());
                                                             on_close.run(());
@@ -381,11 +420,7 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                                                         id=format!("palette-opt-{i}")
                                                         role="option"
                                                         aria-selected=move || is_selected().to_string()
-                                                        on:mousemove=move |_| {
-                                                            if selected_idx.get_untracked() != i {
-                                                                set_selected_idx.set(i);
-                                                            }
-                                                        }
+                                                        on:mousemove=point
                                                         on:click=move |_| {
                                                             if let Some(switch) = switch.clone() {
                                                                 scenes_ctx.switch.run(switch);

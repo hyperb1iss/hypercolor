@@ -10,6 +10,7 @@ use std::collections::{BTreeSet, HashSet};
 use hypercolor_types::scene::{SceneKind, SceneMutationMode, ZoneRole};
 
 use crate::api;
+use crate::components::highlight::{self, Press};
 use crate::label_utils::join_names;
 use crate::zones::shown::{outranks_default, scene_label, yields_to_default};
 use crate::zones::surface::{Surface, surfaces_from_zones};
@@ -431,34 +432,22 @@ pub fn menu_items(rows: &[SceneRow]) -> Vec<MenuItem> {
         .collect()
 }
 
-/// Where the highlight sits among `items`: on the action it was put on, or,
-/// once that is gone, on the row the action belonged to.
+/// The row an action belongs to, where the highlight goes once the action is
+/// gone.
+fn row_of(action: &MenuItem) -> Option<MenuItem> {
+    Some(MenuItem::Scene(action.scene()?.to_owned()))
+}
+
+/// Where the highlight sits among `items` (see [`highlight`]).
 #[must_use]
 pub fn highlighted_at(highlighted: Option<&MenuItem>, items: &[MenuItem]) -> Option<usize> {
-    let highlighted = highlighted?;
-    let at = |item: &MenuItem| items.iter().position(|other| other == item);
-    at(highlighted).or_else(|| at(&MenuItem::Scene(highlighted.scene()?.to_owned())))
+    highlight::highlighted_at(highlighted, items, row_of)
 }
 
-/// What Enter does with the highlight.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Press {
-    Run(MenuItem),
-    /// The action is gone. The highlight moves here and nothing runs:
-    /// nobody has asked for this one.
-    Moved(MenuItem),
-    /// Nothing is highlighted.
-    Nothing,
-}
-
-/// [`Press`] for the highlight among `items` as they are now.
+/// What Enter does with the highlight among `items` as they are now.
 #[must_use]
-pub fn press(highlighted: Option<&MenuItem>, items: &[MenuItem]) -> Press {
-    match highlighted_at(highlighted, items).map(|index| items[index].clone()) {
-        Some(item) if Some(&item) == highlighted => Press::Run(item),
-        Some(item) => Press::Moved(item),
-        None => Press::Nothing,
-    }
+pub fn press(highlighted: Option<&MenuItem>, items: &[MenuItem]) -> Press<MenuItem> {
+    highlight::press(highlighted, items, row_of)
 }
 
 /// The ticked zones of a checklist, in its order. A tick left on a zone

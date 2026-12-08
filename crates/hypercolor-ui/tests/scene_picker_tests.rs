@@ -9,10 +9,11 @@ use hypercolor_types::api::scene::SceneDocument;
 use hypercolor_types::api::scenes::SceneSummary;
 use hypercolor_types::scene::{SceneMutationMode, ScenePriority};
 use hypercolor_ui::api::{SceneSwitch, blank_scene_request, save_scene_request};
+use hypercolor_ui::components::highlight::Press;
 use hypercolor_ui::components::scene_picker::model::{
-    MenuItem, NewSceneStart, Press, SceneRow, SceneZones, ZoneMark, ZonesGap,
-    active_saved_scene_id, active_scene_label, can_take_off, highlighted_at, menu_items, press,
-    scene_rows, take_off_ticks, trigger_locked,
+    MenuItem, NewSceneStart, SceneRow, SceneZones, ZoneMark, ZonesGap, active_saved_scene_id,
+    active_scene_label, can_take_off, highlighted_at, menu_items, press, scene_rows,
+    take_off_ticks, trigger_locked,
 };
 use hypercolor_ui::zones::surface::{surfaces_from_zones, target_zone};
 use hypercolor_ui::zones::{Switching, stores_no_screen};

@@ -32,12 +32,13 @@ use web_sys::KeyboardEvent;
 
 use crate::api;
 use crate::components::control_panel::ControlDropdownDismissHandlers;
+use crate::components::highlight::Press;
 use crate::components::silk_select::next_highlight;
 use crate::icons::*;
 use crate::toasts;
 use crate::zones::{ScenesContext, ZonesContext};
 use model::{
-    MenuItem, NewSceneStart, Press, SceneRow, SceneZones, ZoneMark, ZonesGap, active_scene_label,
+    MenuItem, NewSceneStart, SceneRow, SceneZones, ZoneMark, ZonesGap, active_scene_label,
     can_take_off, highlighted_at, menu_items, press, scene_rows, take_off_ticks, ticked_zones,
     trigger_locked,
 };
