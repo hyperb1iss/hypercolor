@@ -1256,6 +1256,24 @@ async fn an_empty_body_is_absent_only_where_there_never_was_one() {
     assert_eq!(send("clear", None, "").await, StatusCode::OK);
 }
 
+/// The Default scene is beneath every other. What is saved from it is not.
+#[tokio::test]
+async fn a_scene_saved_from_default_goes_on_over_one_that_was_created() {
+    let (home, theater) = Home::with_theater().await;
+    home.effect("Aurora").await;
+    home.apply("Aurora", &theater).await;
+    home.post("/api/v1/scenes/snapshot", json!({ "name": "Saved" }))
+        .await;
+    home.post("/api/v1/scenes", json!({ "name": "Created" }))
+        .await;
+
+    for name in ["Created", "Saved", "Created"] {
+        home.post(&format!("/api/v1/scenes/{name}/activate"), json!({}))
+            .await;
+        assert_eq!(home.zone(&theater).await["scene"]["name"], name);
+    }
+}
+
 /// Two scenes may differ in nothing but the case of their names. Each answers
 /// to its own spelling, and neither to a third.
 #[tokio::test]

@@ -3262,6 +3262,9 @@ pub async fn snapshot_scene(
         },
         kind: SceneKind::Named,
         mutation_mode: SceneMutationMode::Snapshot,
+        // Not what is on now: the Default scene has the lowest there is, and a
+        // scene with that could not be put on over another.
+        priority: ScenePriority::USER,
         layout_id,
         activation_brightness: None,
         ..active
