@@ -12,8 +12,8 @@ use hypercolor_types::scene::{SceneId, ScenePriority, Zone, ZoneId};
 
 // ── StackEntry ──────────────────────────────────────────────────────────
 
-/// One active scene. It is plain data, so a session saves the stack by
-/// saving its entries.
+/// One scene in the zones one activation put it on in. It is plain data, so a
+/// session saves the stack by saving its entries.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StackEntry {
     /// The scene whose looks this entry shows.
@@ -26,9 +26,11 @@ pub struct StackEntry {
     /// holds a look for.
     pub coverage: BTreeSet<ZoneId>,
 
-    /// Whether the activation brought the display zones the scene stores. One
-    /// for some of a scene's zones does so only when it claims the primary
-    /// zone, since the screens no zone places go with that zone.
+    /// Whether this entry brings the display zones the scene stores, which at
+    /// most one entry of a scene does. An activation for some of a scene's
+    /// zones brings them only when it claims the primary zone, since the
+    /// screens no zone places go with that zone. Otherwise they stay with the
+    /// entry that has them.
     pub screens: bool,
 
     /// Power and brightness set since the activation, by zone. Only a locked
@@ -64,9 +66,12 @@ impl ZoneDials {
 /// Active scenes, highest priority first. Within one priority the most
 /// recently pushed comes first.
 ///
-/// A scene is in the stack at most once, so the stack is never longer than
-/// the scene library. The Default scene stays beneath every other entry: it
-/// covers the whole rig, and nothing under it could show.
+/// A scene can be over another in one zone and beneath it in the next, so it
+/// may have several entries. They cover different zones, and what is set in a
+/// zone is in the entry that covers it, so each zone has a stack of scenes of
+/// its own. The stack is never longer than those added up. The Default scene
+/// has one entry, which stays beneath every other: it covers the whole rig,
+/// and nothing under it could show.
 #[derive(Debug, Clone, Default)]
 pub struct PriorityStack {
     entries: Vec<StackEntry>,
@@ -79,10 +84,17 @@ impl PriorityStack {
         Self::default()
     }
 
-    /// Put an entry at the top of its priority, replacing the entry its
-    /// scene already had.
+    /// Put an entry at the top of its priority. What it covers leaves the
+    /// other entries of its scene, which keep their place and the rest.
     pub fn push(&mut self, entry: StackEntry) {
-        self.remove(&entry.scene_id);
+        self.entries.retain_mut(|held| {
+            if held.scene_id == entry.scene_id {
+                held.coverage.retain(|id| !entry.coverage.contains(id));
+                held.dials.retain(|id, _| !entry.coverage.contains(id));
+                held.screens &= !entry.screens;
+            }
+            held.scene_id != entry.scene_id || !held.coverage.is_empty() || held.screens
+        });
         let beneath = |held: &StackEntry| {
             !entry.scene_id.is_default()
                 && (held.scene_id.is_default() || held.priority <= entry.priority)
@@ -95,12 +107,7 @@ impl PriorityStack {
         self.entries.insert(index, entry);
     }
 
-    /// Remove the highest entry. The next one becomes the active scene.
-    pub fn pop(&mut self) -> Option<StackEntry> {
-        (!self.entries.is_empty()).then(|| self.entries.remove(0))
-    }
-
-    /// Remove a scene's entry. Returns whether it had one.
+    /// Remove every entry of a scene. Returns whether it had one.
     pub fn remove(&mut self, scene_id: &SceneId) -> bool {
         let before = self.entries.len();
         self.entries.retain(|entry| entry.scene_id != *scene_id);
@@ -113,18 +120,44 @@ impl PriorityStack {
         self.entries.first()
     }
 
-    /// A scene's entry, when it is active.
-    #[must_use]
-    pub fn get(&self, scene_id: &SceneId) -> Option<&StackEntry> {
+    /// The entries of one scene, highest first.
+    pub fn of(&self, scene_id: &SceneId) -> impl DoubleEndedIterator<Item = &StackEntry> {
         self.entries
             .iter()
-            .find(|entry| entry.scene_id == *scene_id)
+            .filter(move |entry| entry.scene_id == *scene_id)
     }
 
-    pub(super) fn get_mut(&mut self, scene_id: &SceneId) -> Option<&mut StackEntry> {
+    pub(super) fn of_mut(
+        &mut self,
+        scene_id: &SceneId,
+    ) -> impl DoubleEndedIterator<Item = &mut StackEntry> {
         self.entries
             .iter_mut()
-            .find(|entry| entry.scene_id == *scene_id)
+            .filter(move |entry| entry.scene_id == *scene_id)
+    }
+
+    pub(super) fn entry_mut(&mut self, index: usize) -> Option<&mut StackEntry> {
+        self.entries.get_mut(index)
+    }
+
+    /// Whether a scene is active, in any zone.
+    #[must_use]
+    pub fn contains(&self, scene_id: &SceneId) -> bool {
+        self.of(scene_id).next().is_some()
+    }
+
+    /// Follow an edit of the zones a scene covers, from `had` to `has`.
+    ///
+    /// A scene that was on in all it covered is on in what it gains. That
+    /// joins its lowest entry, so a scene that grows takes no zone from one
+    /// that was put on over it.
+    pub fn follow(&mut self, scene_id: &SceneId, had: &BTreeSet<ZoneId>, has: &BTreeSet<ZoneId>) {
+        let on_in = |id: &ZoneId| self.of(scene_id).any(|entry| entry.coverage.contains(id));
+        if had.iter().all(on_in)
+            && let Some(lowest) = self.of_mut(scene_id).next_back()
+        {
+            lowest.coverage.extend(has.difference(had));
+        }
     }
 
     /// Whether no scene is active.
@@ -133,7 +166,7 @@ impl PriorityStack {
         self.entries.is_empty()
     }
 
-    /// Number of active scenes.
+    /// Number of entries.
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -145,8 +178,19 @@ impl PriorityStack {
         &self.entries
     }
 
-    /// Edit each entry in place, dropping those `keep` refuses.
+    /// Edit each entry in place, dropping those `keep` refuses. Two entries
+    /// of one scene and one priority with nothing left between them are one:
+    /// no push can ever come between them.
     pub(super) fn retain_mut(&mut self, keep: impl FnMut(&mut StackEntry) -> bool) {
         self.entries.retain_mut(keep);
+        self.entries.dedup_by(|entry, above| {
+            let one = (above.scene_id, above.priority) == (entry.scene_id, entry.priority);
+            if one {
+                above.coverage.append(&mut entry.coverage);
+                above.dials.append(&mut entry.dials);
+                above.screens |= entry.screens;
+            }
+            one
+        });
     }
 }

@@ -1,6 +1,6 @@
 //! Which scene each zone shows, and the live scene those answers add up to.
 //!
-//! Every active scene has an entry in the [`PriorityStack`] that says which
+//! Every activation has an entry in the [`PriorityStack`] that says which
 //! zones it claims. A zone shows the look of the highest entry that covers
 //! it, and that entry's scene owns the zone. The live scene is the active
 //! scene's identity over every zone of the rig, each with the look of its
@@ -45,9 +45,9 @@ impl SceneManager {
 
     /// Activate a scene for every zone it holds a look for.
     ///
-    /// The scene goes to the top of its priority, replacing the entry it had
-    /// if it was already active. `transition_override` takes the place of
-    /// the scene's own transition.
+    /// The scene goes to the top of its priority in all of them, as it was
+    /// saved, wherever it was active before. `transition_override` takes the
+    /// place of the scene's own transition.
     ///
     /// Activating the Default scene takes off every scene a user put on.
     ///
@@ -64,9 +64,14 @@ impl SceneManager {
         self.claim(id, coverage, true, transition_override)
     }
 
-    /// Activate a scene for some of the zones it holds a look for. It leaves
-    /// every other zone to the scene that has it, and the screens no zone
-    /// places too, unless the primary zone is among those it claims.
+    /// Activate a scene for some of the zones it holds a look for. Every other
+    /// zone stays as it is: the scenes in it, their order, and its dials. That
+    /// goes for a zone this scene is already active in, over or beneath
+    /// another.
+    ///
+    /// The display zones the scene stores come along when the primary zone is
+    /// among `zones`, or when `zones` is all the scene covers. Otherwise they
+    /// stay where they are: with the activation that brought them, or off.
     ///
     /// # Errors
     ///
@@ -113,6 +118,21 @@ impl SceneManager {
             "scene '{}' covers no zone of this rig",
             scene.name
         );
+        // A stored screen starts over with the screens, or with the zone that
+        // places it.
+        let shown = scene
+            .zones
+            .iter()
+            .filter(|zone| {
+                zone.display_target.as_ref().is_some_and(|target| {
+                    entry.screens
+                        || self
+                            .speaking_zone(self.active_scene(), target.device_id)
+                            .is_some_and(|id| entry.coverage.contains(&id))
+                })
+            })
+            .map(|zone| zone.id)
+            .collect::<BTreeSet<_>>();
 
         let from = self.active_scene_id().copied();
         let change = self.restack(|stack| {
@@ -128,6 +148,9 @@ impl SceneManager {
                     true
                 });
             } else {
+                for held in stack.of_mut(&entry.scene_id) {
+                    held.dials.retain(|id, _| !shown.contains(id));
+                }
                 stack.push(entry);
             }
         });
@@ -166,24 +189,34 @@ impl SceneManager {
         self.transition_plan = Some(plan);
     }
 
-    /// Deactivate the active scene at once. Each zone it owned goes to the
-    /// next entry that covers it. The Default scene is never deactivated.
+    /// Deactivate the active scene. See [`Self::deactivate`].
     pub fn deactivate_current(&mut self) -> OwnerChange {
-        if self.active_scene_id().is_none_or(SceneId::is_default) {
+        match self.active_scene_id().copied() {
+            Some(id) => self.deactivate(&id),
+            None => OwnerChange::default(),
+        }
+    }
+
+    /// Take a scene off at once, in every zone and off its screens. Each zone
+    /// it owned goes to the next entry that covers it. The Default scene is
+    /// never deactivated.
+    pub fn deactivate(&mut self, id: &SceneId) -> OwnerChange {
+        if id.is_default() {
             return OwnerChange::default();
         }
         self.restack(|stack| {
-            stack.pop();
+            stack.remove(id);
         })
     }
 
-    /// Stop an active scene from covering some zones, each of which goes to
-    /// the next entry that covers it. The stored scene keeps its looks, and
-    /// its entry leaves the stack once it has nothing left to show. The
-    /// Default scene covers every zone always and releases none.
+    /// Stop an active scene from covering some zones, whether it owns them or
+    /// is beneath another scene there. Each goes to the next entry that
+    /// covers it. The stored scene keeps its looks, and an entry leaves the
+    /// stack once it has nothing left to show. The Default scene covers every
+    /// zone always and releases none.
     pub fn release_zones(&mut self, id: &SceneId, zones: &[ZoneId]) -> OwnerChange {
         self.restack(|stack| {
-            if let Some(entry) = stack.get_mut(id) {
+            for entry in stack.of_mut(id) {
                 entry.coverage.retain(|zone_id| !zones.contains(zone_id));
             }
         })
@@ -292,30 +325,40 @@ impl SceneManager {
     }
 
     /// The scene that says what a screen shows, which is where a live edit
-    /// to the screen lands: the highest active scene that stores a display
-    /// zone for it or owns the zone that speaks for it. That is the zone
-    /// that places the screen, or the primary zone when none does.
+    /// to the screen lands: the scene of the highest entry that brings a
+    /// display zone for it or covers the zone that speaks for it. That is the
+    /// zone that places the screen, or the primary zone when none does.
     #[must_use]
     pub fn screen_owner(&self, device_id: DeviceId) -> Option<SceneId> {
-        self.screen_owner_in(self.active_scene()?, device_id)
+        let index = self.screen_entry(self.active_scene()?, device_id)?;
+        Some(self.priority_stack.entries()[index].scene_id)
     }
 
-    fn screen_owner_in(&self, live: &Scene, device_id: DeviceId) -> Option<SceneId> {
-        let speaker = screens::screen_placement(live, &self.screen_surfaces, device_id)
-            .and_then(|(zone, _)| self.led_owner(zone.id))
-            .or_else(|| self.rig_owner());
-        self.priority_stack
-            .entries()
+    /// The place in the stack of the entry that says what a screen shows.
+    fn screen_entry(&self, live: &Scene, device_id: DeviceId) -> Option<usize> {
+        let speaker = self.speaking_zone(Some(live), device_id);
+        self.priority_stack.entries().iter().position(|entry| {
+            speaker.is_none_or(|zone_id| entry.coverage.contains(&zone_id))
+                || entry.screens
+                    && self
+                        .scenes
+                        .get(&entry.scene_id)
+                        .is_some_and(|scene| scene.display_zone_for(device_id).is_some())
+        })
+    }
+
+    /// The zone that places a screen, or the primary zone when none does.
+    fn speaking_zone(&self, live: Option<&Scene>, device_id: DeviceId) -> Option<ZoneId> {
+        live.and_then(|live| screens::screen_placement(live, &self.screen_surfaces, device_id))
+            .map(|(zone, _)| zone.id)
+            .or_else(|| self.primary_zone())
+    }
+
+    pub(super) fn primary_zone(&self) -> Option<ZoneId> {
+        self.zones
             .iter()
-            .find(|entry| {
-                speaker == Some(entry.scene_id)
-                    || entry.screens
-                        && self
-                            .scenes
-                            .get(&entry.scene_id)
-                            .is_some_and(|scene| scene.display_zone_for(device_id).is_some())
-            })
-            .map(|entry| entry.scene_id)
+            .find(|zone| zone.role == ZoneRole::Primary)
+            .map(|zone| zone.id)
     }
 
     fn led_owner(&self, zone_id: ZoneId) -> Option<SceneId> {
@@ -329,10 +372,8 @@ impl SceneManager {
     /// The scene that speaks for what belongs to no zone: the owner of the
     /// primary zone.
     pub(super) fn rig_owner(&self) -> Option<SceneId> {
-        self.zones
-            .iter()
-            .find(|zone| zone.role == ZoneRole::Primary)
-            .and_then(|zone| self.led_owner(zone.id))
+        self.primary_zone()
+            .and_then(|zone_id| self.led_owner(zone_id))
             .or_else(|| self.active_scene_id().copied())
     }
 
@@ -424,14 +465,15 @@ impl SceneManager {
             .priority_stack
             .entries()
             .iter()
-            .filter_map(|entry| self.scenes.get(&entry.scene_id))
-            .flat_map(|scene| scene.zones.iter().map(move |zone| (scene.id, zone)))
-            .filter(|(scene_id, zone)| {
+            .enumerate()
+            .filter_map(|(index, entry)| Some((index, self.scenes.get(&entry.scene_id)?)))
+            .flat_map(|(index, scene)| scene.zones.iter().map(move |zone| (index, scene.id, zone)))
+            .filter(|(index, _, zone)| {
                 zone.display_target.as_ref().is_some_and(|target| {
-                    self.screen_owner_in(&live, target.device_id) == Some(*scene_id)
+                    self.screen_entry(&live, target.device_id) == Some(*index)
                 })
             })
-            .map(|(scene_id, zone)| self.dialed(scene_id, zone))
+            .map(|(_, scene_id, zone)| self.dialed(scene_id, zone))
             .collect::<Vec<_>>();
         live.zones.extend(screens);
         Some(live)
@@ -442,12 +484,37 @@ impl SceneManager {
         let mut zone = look.clone();
         if let Some(dials) = self
             .priority_stack
-            .get(&scene_id)
-            .and_then(|entry| entry.dials.get(&look.id))
+            .of(&scene_id)
+            .find_map(|entry| entry.dials.get(&look.id))
         {
             dials.turn(&mut zone);
         }
         zone
+    }
+
+    /// Turn a zone of the live scene without writing to the scene that owns
+    /// it. The dials are kept in the entry that shows the zone.
+    pub(super) fn turn_dials(&mut self, zone_id: ZoneId, turned: ZoneDials) {
+        let Some(owner) = self.zone_owner(zone_id) else {
+            return;
+        };
+        let screen = self
+            .active_scene()
+            .and_then(|live| Some((live, zone_in(live, zone_id)?.display_target.as_ref()?)))
+            .and_then(|(live, target)| self.screen_entry(live, target.device_id));
+        let held = |entry: &StackEntry| {
+            entry.scene_id == owner
+                && (entry.coverage.contains(&zone_id) || entry.dials.contains_key(&zone_id))
+        };
+        let index = self.priority_stack.entries().iter().position(held);
+        if let Some(entry) = index
+            .or(screen)
+            .and_then(|index| self.priority_stack.entry_mut(index))
+        {
+            let dials = entry.dials.entry(zone_id).or_default();
+            dials.brightness = turned.brightness.or(dials.brightness);
+            dials.enabled = turned.enabled.or(dials.enabled);
+        }
     }
 
     /// Bring everything derived from the scenes, the rig, and the stack up

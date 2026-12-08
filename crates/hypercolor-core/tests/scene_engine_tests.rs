@@ -761,7 +761,7 @@ fn priority_stack_push_peek_returns_highest() {
 }
 
 #[test]
-fn priority_stack_pop_restores_next_highest() {
+fn priority_stack_remove_restores_next_highest() {
     let mut stack = PriorityStack::new();
 
     let base_id = SceneId::new();
@@ -770,9 +770,7 @@ fn priority_stack_pop_restores_next_highest() {
     stack.push(entry(base_id, ScenePriority::AMBIENT));
     stack.push(entry(overlay_id, ScenePriority::USER));
 
-    // Pop the overlay.
-    let popped = stack.pop().expect("pop should succeed");
-    assert_eq!(popped.scene_id, overlay_id);
+    assert!(stack.remove(&overlay_id));
 
     // Base should now be on top.
     let top = stack.peek().expect("base should remain");
@@ -821,6 +819,73 @@ fn priority_stack_holds_a_scene_once_and_moves_it_up_when_pushed_again() {
 }
 
 #[test]
+fn priority_stack_gives_a_scene_an_entry_for_each_place_it_has() {
+    let mut stack = PriorityStack::new();
+    let [whole, part] = [SceneId::new(), SceneId::new()];
+    let [desk, theater] = [ZoneId::new(), ZoneId::new()];
+    let covering = |scene_id, zones: &[ZoneId], screens| StackEntry {
+        coverage: zones.iter().copied().collect(),
+        screens,
+        ..entry(scene_id, ScenePriority::USER)
+    };
+    stack.push(covering(whole, &[desk, theater], true));
+    stack.push(covering(part, &[theater], true));
+    stack.push(covering(whole, &[theater], false));
+    assert_eq!(
+        stack.entries(),
+        [
+            covering(whole, &[theater], false),
+            covering(part, &[theater], true),
+            covering(whole, &[desk], true),
+        ],
+        "the desk and the screens stay where they were"
+    );
+
+    stack.push(covering(whole, &[desk, theater], true));
+    assert_eq!(stack.of(&whole).count(), 1, "all of it is one place");
+    assert!(stack.remove(&whole));
+    assert_eq!(stack.entries(), [covering(part, &[theater], true)]);
+}
+
+#[test]
+fn priority_stack_follows_a_scene_to_the_zones_it_gains() {
+    let [scene, other] = [SceneId::new(), SceneId::new()];
+    let [desk, theater, hallway] = [ZoneId::new(), ZoneId::new(), ZoneId::new()];
+    let set = |zones: &[ZoneId]| zones.iter().copied().collect::<BTreeSet<_>>();
+    let covering = |scene_id, zones: &[ZoneId]| StackEntry {
+        coverage: set(zones),
+        screens: false,
+        ..entry(scene_id, ScenePriority::USER)
+    };
+    let mut stack = PriorityStack::new();
+    for part in [
+        covering(scene, &[desk]),
+        covering(other, &[theater, hallway]),
+        covering(scene, &[theater]),
+    ] {
+        stack.push(part);
+    }
+
+    let had = set(&[desk, theater]);
+    stack.follow(&scene, &set(&[desk, theater, hallway]), &had);
+    assert_eq!(
+        stack.entries()[2],
+        covering(scene, &[desk]),
+        "it was partly on"
+    );
+    stack.follow(&scene, &had, &set(&[desk, theater, hallway]));
+    assert_eq!(
+        stack.entries(),
+        [
+            covering(scene, &[theater]),
+            covering(other, &[theater, hallway]),
+            covering(scene, &[desk, hallway]),
+        ],
+        "beneath the scene that has the hallway"
+    );
+}
+
+#[test]
 fn priority_stack_empty_returns_none() {
     let stack = PriorityStack::new();
     assert!(stack.peek().is_none());
@@ -850,9 +915,9 @@ fn priority_stack_remove_by_id() {
 }
 
 #[test]
-fn priority_stack_pop_empty_returns_none() {
+fn priority_stack_remove_of_a_scene_it_does_not_hold_does_nothing() {
     let mut stack = PriorityStack::new();
-    assert!(stack.pop().is_none());
+    assert!(!stack.remove(&SceneId::new()));
 }
 
 #[test]

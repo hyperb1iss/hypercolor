@@ -2962,7 +2962,7 @@ Request for `POST /api/v1/scenes/{id}/activate`.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `transition_ms` | integer (int64) or null | no | Override the scene's authored transition duration. |
-| `zones` | array of string or null | no | Activate the scene for these of the zones it covers, each an id or an exact name. Omitted claims every zone it covers. |
+| `zones` | array of string or null | no | Activate the scene for these of the zones it covers, each an id or an exact name. Every other zone stays as it is, the ones this scene is already on in included. Omitted claims every zone it covers. |
 
 Used by [`POST /api/v1/scenes/{id}/activate`](@/api/rest.md#activate_scene) request.
 
@@ -3085,11 +3085,13 @@ Used by [`POST /api/v1/scene/zones`](@/api/rest.md#create_live_zone) request.
 
 ### DeactivateSceneRequest
 
-`POST /scene/deactivate`: hand zones back to the scenes beneath.
+`POST /scene/deactivate`: take a scene off, everywhere or in some zones.
+Each zone goes back to the scene beneath.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `zones` | array of string or null | no | The zones to take from the scenes that own them, each an id or an exact name. Omitted deactivates the active scene for every zone it covers. |
+| `scene` | string or null | no | The scene to take off, an id or a name, whether it is on top or beneath another. A zone it is not on in stays as it is. Omitted means the active scene, or with `zones` the scene each of them shows. |
+| `zones` | array of string or null | no | The zones to take it off, each an id or an exact name. Omitted means everywhere it is on. |
 
 Unknown fields are rejected.
 

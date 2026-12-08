@@ -32,7 +32,7 @@ pub enum SceneCommand {
     Snapshot(SceneSnapshotArgs),
     /// Manually activate a scene.
     Activate(SceneActivateArgs),
-    /// Take the active scene off, back to the one beneath it.
+    /// Take the active scene, or a named one, off, back to what is beneath.
     Deactivate(SceneDeactivateArgs),
     /// Delete a scene.
     Delete(SceneDeleteArgs),
@@ -111,8 +111,11 @@ pub struct SceneActivateArgs {
 /// Arguments for `scenes deactivate`.
 #[derive(Debug, Args)]
 pub struct SceneDeactivateArgs {
-    /// Hand back only this zone (name or ID), from the scene it shows. Repeat
-    /// for more.
+    /// Take this scene (name or ID) off, on top or not. Without it, the
+    /// active scene, or with --zone whichever scene the zone shows.
+    pub name: Option<String>,
+
+    /// Take it off only this zone (name or ID). Repeat for more.
     #[arg(long)]
     pub zone: Vec<String>,
 }
@@ -299,7 +302,7 @@ async fn execute_deactivate(
     ctx: &OutputContext,
 ) -> Result<()> {
     let body = DeactivateSceneRequest {
-        scene: None,
+        scene: args.name.clone(),
         zones: named_zones(&args.zone),
     };
     let response: SceneDocument = client.post("/scene/deactivate", &body).await?;
@@ -307,10 +310,12 @@ async fn execute_deactivate(
     match ctx.format {
         OutputFormat::Json => ctx.print_json(&response)?,
         OutputFormat::Plain | OutputFormat::Table => {
-            let off = if args.zone.is_empty() {
-                "Scene off".to_owned()
-            } else {
-                format!("Handed back: {}", args.zone.join(", "))
+            let zones = args.zone.join(", ");
+            let off = match (args.name.as_deref(), args.zone.is_empty()) {
+                (None, true) => "Scene off".to_owned(),
+                (None, false) => format!("Handed back: {zones}"),
+                (Some(name), true) => format!("{name} off"),
+                (Some(name), false) => format!("{name} off in {zones}"),
             };
             ctx.success(&format!("{off}. Active scene: {}", response.name));
         }

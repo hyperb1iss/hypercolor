@@ -333,6 +333,7 @@ hypercolor scenes activate "Movie Night" --transition 250
 hypercolor scenes activate "Movie Night" --zone Theater    # Leave the rest alone
 hypercolor scenes deactivate                  # Back to the scene beneath it
 hypercolor scenes deactivate --zone Theater   # Hand one zone back
+hypercolor scenes deactivate "Movie Night"    # That scene, in front or not
 hypercolor scenes activate default            # Take every saved scene off
 hypercolor scenes info "Movie Night"
 hypercolor scenes delete "Movie Night" --yes
@@ -351,8 +352,12 @@ hypercolor scenes delete "Movie Night" --yes
 takes a name and optional `--description`.
 
 `--zone` also works on `snapshot`, `activate`, and `deactivate`, and can be
-repeated. `activate` refuses a zone the scene does not cover. `deactivate --zone`
-takes the zone from whichever scene it shows, even one that is not on top.
+repeated. `activate` refuses a zone the scene does not cover, and leaves every
+zone you do not name as it is, even one the scene is already on in. `deactivate
+--zone` takes the zone from whichever scene it shows, even one that is not on top.
+Give `deactivate` a scene to take only that one off, everywhere or with `--zone`
+in some zones. A script that shares the rig with other controllers should name
+the scene, so it never takes off one that was put on a moment ago.
 
 ## Devices
 

@@ -287,13 +287,18 @@ impl SceneManager {
     /// Add a zone to the rig, with the looks [`Self::create_zone`] describes.
     pub(super) fn add_zone(&mut self, record: ZoneRecord) {
         let owner = self.rig_owner().filter(|id| !id.is_default());
+        let primary = self.primary_zone();
         if let Some(scene) = owner.and_then(|id| self.scenes.get_mut(&id))
             && !scene.blocks_runtime_mutation()
         {
             scene.zones.push(record.with_look(ZoneLook::default()));
             bump_zones_revision(scene);
-            let id = scene.id;
-            if let Some(entry) = self.priority_stack.get_mut(&id) {
+            // The entry that speaks for the rig speaks for its new zone.
+            if let Some(entry) = self
+                .priority_stack
+                .of_mut(&scene.id)
+                .find(|entry| primary.is_none_or(|id| entry.coverage.contains(&id)))
+            {
                 entry.coverage.insert(record.id);
             }
         }
@@ -465,10 +470,8 @@ impl SceneManager {
             if let Some(look) = self.look_mut(*scene_id, zone_id) {
                 turned.turn(look);
             }
-        } else if turns_dials && let Some(entry) = self.priority_stack.get_mut(&holder) {
-            let dials = entry.dials.entry(zone_id).or_default();
-            dials.brightness = turned.brightness.or(dials.brightness);
-            dials.enabled = turned.enabled.or(dials.enabled);
+        } else if turns_dials {
+            self.turn_dials(zone_id, turned);
         }
         let (name, description, color) = if let Some(index) = record {
             if patch.make_primary == Some(true) {

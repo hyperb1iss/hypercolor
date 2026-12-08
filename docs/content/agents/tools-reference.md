@@ -252,7 +252,7 @@ Activate a scene by exact ID, exact case-insensitive name, or unique case-insens
 { "name": "activate_scene", "arguments": { "name": "Evening Calm", "zones": ["Theater"] } }
 ```
 
-Zones the scene does not cover, or that `zones` leaves out, stay as they are. Activate `Default` to take saved scenes off every zone, or off the ones in `zones`. A part of a zone's name is refused with a suggestion, as it is for `zone` on [`set_effect`](#set-effect).
+Zones the scene does not cover, or that `zones` leaves out, stay as they are, including zones the scene is already on in. Activate `Default` to take saved scenes off every zone, or off the ones in `zones`. A part of a zone's name is refused with a suggestion, as it is for `zone` on [`set_effect`](#set-effect).
 
 No match or an ambiguous substring returns the structured selector error described above. A scene that exceeds current media limits returns a structured conflict without changing the active scene.
 

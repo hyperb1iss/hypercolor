@@ -1233,6 +1233,11 @@ async fn an_empty_body_is_absent_only_where_there_never_was_one() {
             r#"{ "zones": ["Theater"] }"#,
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
         ),
+        (
+            None,
+            r#"{ "zones": ["Theater"] }"#,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ),
     ] {
         home.post("/api/v1/scenes/Work/activate", json!({})).await;
         assert_eq!(
@@ -1249,6 +1254,40 @@ async fn an_empty_body_is_absent_only_where_there_never_was_one() {
     }
 
     assert_eq!(send("clear", None, "").await, StatusCode::OK);
+}
+
+/// Two scenes may differ in nothing but the case of their names. Each answers
+/// to its own spelling, and neither to a third.
+#[tokio::test]
+async fn a_scene_is_meant_by_its_exact_spelling_first() {
+    let (home, theater) = Home::with_theater().await;
+    for name in ["Movie", "movie"] {
+        home.post("/api/v1/scenes", json!({ "name": name })).await;
+    }
+    let on = async || text(&home.zone(&theater).await["scene"]["name"]);
+
+    for (under, over) in [("Movie", "movie"), ("movie", "Movie")] {
+        for name in [under, over] {
+            home.post(&format!("/api/v1/scenes/{name}/activate"), json!({}))
+                .await;
+            assert_eq!(on().await, name);
+        }
+        home.post("/api/v1/scene/deactivate", json!({ "scene": under }))
+            .await;
+        assert_eq!(on().await, over, "the other one was named");
+        let (status, _) = home
+            .call(
+                Method::POST,
+                "/api/v1/scene/deactivate",
+                json!({ "scene": "MOVIE" }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(on().await, over);
+        home.post("/api/v1/scene/deactivate", json!({ "scene": over }))
+            .await;
+        assert_eq!(on().await, "Default");
+    }
 }
 
 /// A zone can be named by id and by name in one request, and it is still one
@@ -1434,4 +1473,185 @@ async fn deleting_a_zone_keeps_a_layout_edit_that_is_only_saved() {
         "the desk was moved, the couch taken out and the lamp put in, only \
          in the saved layout; the shelf follows the zone"
     );
+}
+
+/// A scene that is on in both zones is put on again in one, over a scene that
+/// took that zone. The other zone, its dials, and what is about the whole rig
+/// are nobody's business.
+#[tokio::test]
+async fn putting_a_scene_on_in_one_zone_leaves_it_on_in_the_others() {
+    let (home, theater) = Home::with_theater().await;
+    let primary = home.primary().await;
+    for effect in ["Aurora", "Ember"] {
+        home.effect(effect).await;
+    }
+    for zone in [&primary, &theater] {
+        home.apply("Aurora", zone).await;
+    }
+    let studio = home
+        .post("/api/v1/scenes/snapshot", json!({ "name": "Studio" }))
+        .await;
+    let uri = format!("/api/v1/scenes/{}", text(&studio["id"]));
+    let mut document = home.get(&uri).await;
+    assert!(document["layout_id"].is_string(), "it names a layout");
+    document["activation_brightness"] = json!(0.5);
+    home.ok(Method::PUT, &uri, document).await;
+    home.apply("Ember", &theater).await;
+    home.post(
+        "/api/v1/scenes/snapshot",
+        json!({ "name": "Movie", "zones": ["Theater"] }),
+    )
+    .await;
+    for name in ["Studio", "Movie"] {
+        home.post(&format!("/api/v1/scenes/{name}/activate"), json!({}))
+            .await;
+    }
+    home.ok(
+        Method::PATCH,
+        &format!("/api/v1/scene/zones/{primary}"),
+        json!({ "brightness": 0.25 }),
+    )
+    .await;
+    home.ok(
+        Method::PATCH,
+        "/api/v1/output",
+        json!({ "brightness": 0.75 }),
+    )
+    .await;
+    let desk = home.zone(&primary).await;
+    let mut events = home.state.event_bus.subscribe_all();
+
+    let activated = home
+        .post(
+            "/api/v1/scenes/Studio/activate",
+            json!({ "zones": ["Theater"] }),
+        )
+        .await;
+    assert_eq!(
+        home.shown().await,
+        [
+            row("Main", "Studio", Some("Aurora")),
+            row("Theater", "Studio", Some("Aurora")),
+        ]
+    );
+    assert_eq!(home.zone(&primary).await, desk);
+    assert_eq!(activated["layout"]["applied"], false);
+    assert_eq!(activated["brightness"]["applied"], false);
+    assert_eq!(home.get("/api/v1/output").await["brightness"], json!(0.75));
+    assert_eq!(
+        seen(&mut events),
+        [
+            Seen::Active("Studio".to_owned()),
+            Seen::Zone(theater.clone(), ZoneChangeKind::Updated),
+        ]
+    );
+    let listed = home.get("/api/v1/scenes").await;
+    let active = listed["items"]
+        .as_array()
+        .expect("scenes")
+        .iter()
+        .find(|scene| scene["name"] == "Studio")
+        .expect("the scene is stored")["active_zones"]
+        .clone();
+    assert_eq!(active, json!([primary, theater]));
+
+    // Deactivating takes it off whole, and Movie still has the theater.
+    home.post("/api/v1/scene/deactivate", Value::Null).await;
+    assert_eq!(
+        home.shown().await,
+        [
+            row("Main", "Default", Some("Aurora")),
+            row("Theater", "Movie", Some("Ember")),
+        ]
+    );
+}
+
+/// A controller takes off the scene it means. One that somebody put on since
+/// stays, in front of it or not.
+#[tokio::test]
+async fn a_scene_is_taken_off_by_name_and_no_other_is() {
+    let (home, theater) = Home::with_theater().await;
+    let whole = ["Studio", "Work"];
+    for name in whole {
+        home.post("/api/v1/scenes", json!({ "name": name })).await;
+    }
+    let movie = home
+        .post(
+            "/api/v1/scenes",
+            json!({ "name": "Movie", "zones": [theater] }),
+        )
+        .await;
+    let put_on = async |names: &[&str]| {
+        home.post("/api/v1/scenes/default/activate", json!({}))
+            .await;
+        for name in names {
+            home.post(&format!("/api/v1/scenes/{name}/activate"), json!({}))
+                .await;
+        }
+    };
+    let shows = async || {
+        let shown = home.shown().await;
+        shown.into_iter().map(|zone| zone.1).collect::<Vec<_>>()
+    };
+    let take_off = async |body: Value| {
+        home.post("/api/v1/scene/deactivate", body).await;
+        shows().await
+    };
+
+    // Work took the theater between the look and the touch.
+    put_on(&["Studio", "Movie", "Work"]).await;
+    let body = json!({ "scene": "movie", "zones": ["Theater"] });
+    assert_eq!(take_off(body.clone()).await, ["Work", "Work"]);
+    assert_eq!(
+        take_off(json!({ "scene": "Work", "zones": ["Theater"] })).await,
+        ["Work", "Studio"],
+        "Movie is gone from beneath"
+    );
+    assert_eq!(
+        take_off(body).await,
+        ["Work", "Studio"],
+        "it is off already"
+    );
+    assert_eq!(
+        take_off(json!({ "scene": movie["id"], "zones": ["Main"] })).await,
+        ["Work", "Studio"],
+        "and was never on there"
+    );
+
+    // Everywhere, from beneath another scene.
+    put_on(&["Studio", "Work", "Movie"]).await;
+    assert_eq!(
+        take_off(json!({ "scene": "Work" })).await,
+        ["Studio", "Movie"]
+    );
+
+    for (body, status, code) in [
+        (
+            json!({ "scene": "Nowhere" }),
+            StatusCode::NOT_FOUND,
+            "scene_not_found",
+        ),
+        (
+            json!({ "scene": uuid::Uuid::now_v7(), "zones": ["Theater"] }),
+            StatusCode::NOT_FOUND,
+            "scene_not_found",
+        ),
+        (
+            json!({ "scene": "default" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_error",
+        ),
+        (
+            json!({ "scene": "Movie", "zones": ["Hallway"] }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_error",
+        ),
+    ] {
+        let (answered, refused) = home
+            .call(Method::POST, "/api/v1/scene/deactivate", body)
+            .await;
+        assert_eq!(answered, status, "{refused}");
+        assert_eq!(refused["error"]["code"], code, "{refused}");
+    }
+    assert_eq!(shows().await, ["Studio", "Movie"]);
 }

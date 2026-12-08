@@ -33,7 +33,9 @@ use hypercolor_types::scene::{ZoneId, ZoneRole};
 
 use crate::api::envelope;
 use crate::api::extract::{ApiJson, ApiPath, buffer_request};
+use crate::api::scenes::resolve_scene_id;
 use crate::app_state::AppState;
+use crate::domain::scene::DeactivateScene;
 use crate::domain::scene_tree::{
     AssignMembers, ClearScene, LayerScopeEdit, PatchLayerControls, PatchScene, ReplaceLayer,
     TreeWritten, ZoneWritten,
@@ -82,18 +84,27 @@ pub async fn patch_scene(
     )
 }
 
-/// `POST /api/v1/scene/deactivate`: hand zones back to the scenes beneath.
+/// `POST /api/v1/scene/deactivate`: take a scene off, everywhere or in some
+/// zones.
 pub async fn deactivate_scene(State(state): State<Arc<AppState>>, request: Request) -> Response {
     let request = match deactivate_request(request).await {
         Ok(request) => request,
         Err(error) => return error.into_response(),
     };
+    let scene_id = match &request.scene {
+        Some(scene) => match resolve_scene_id(&state.scene_manager.snapshot().await, scene) {
+            Some(scene_id) => Some(scene_id),
+            None => return DomainError::not_found(ResourceKind::Scene, scene).into_response(),
+        },
+        None => None,
+    };
     let zones = match requested_zones(&state.domains.scene_tree, request.zones.as_deref()).await {
         Ok(zones) => zones,
         Err(error) => return error.into_response(),
     };
+    let command = DeactivateScene { scene_id, zones };
     if let Err(error) =
-        crate::domain::scene::deactivate_scene(&state.domains.scene_library, zones.as_deref()).await
+        crate::domain::scene::deactivate_scene(&state.domains.scene_library, command).await
     {
         return error.into_response();
     }
@@ -102,15 +113,18 @@ pub async fn deactivate_scene(State(state): State<Arc<AppState>>, request: Reque
 
 /// The optional body of a deactivation. The route answered requests before
 /// it read one, and many clients name a content type on every request, so an
-/// empty body is absent whatever its type.
+/// empty body is absent whatever its type. One that is not empty has to be
+/// JSON and say so: taken for absent, a request to take one scene off would
+/// take off whichever is on top.
 async fn deactivate_request(request: Request) -> Result<DeactivateSceneRequest, DomainError> {
     let (parts, body) = buffer_request(request).await?;
     if body.is_empty() {
         return Ok(DeactivateSceneRequest::default());
     }
     let request = Request::from_parts(parts, Body::from(body));
-    let body = Option::<ApiJson<DeactivateSceneRequest>>::from_request(request, &()).await?;
-    Ok(body.map(|ApiJson(body)| body).unwrap_or_default())
+    let ApiJson(body) =
+        <ApiJson<DeactivateSceneRequest> as FromRequest<()>>::from_request(request, &()).await?;
+    Ok(body)
 }
 
 /// `POST /api/v1/scene/clear` — empty one zone's stack, or every one.

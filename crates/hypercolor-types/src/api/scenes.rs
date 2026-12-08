@@ -87,7 +87,8 @@ pub struct ActivateSceneRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition_ms: Option<u64>,
     /// Activate the scene for these of the zones it covers, each an id or
-    /// an exact name. Omitted claims every zone it covers.
+    /// an exact name. Every other zone stays as it is, the ones this scene is
+    /// already on in included. Omitted claims every zone it covers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zones: Option<Vec<String>>,
 }

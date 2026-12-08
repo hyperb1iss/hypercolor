@@ -131,7 +131,8 @@ Facts that bite:
   and `layers`; `members` and `layout` are accepted and ignored. A zone left out is one the
   scene does not touch. Set `layout_id` so activating the scene applies the layout.
 - `POST /scenes/{id}/activate` (or the `activate_scene` MCP tool) puts the scene on in the
-  zones it covers; reversible by deactivating it or activating the previous scene.
+  zones it covers; reversible with `POST /scene/deactivate` `{"scene": "<id or name>"}`,
+  which takes off that scene and no other.
 
 ## Effects and colour surprises
 

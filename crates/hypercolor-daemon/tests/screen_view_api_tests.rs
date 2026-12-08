@@ -2194,6 +2194,55 @@ async fn a_view_changed_through_its_owning_zone_is_published_under_its_own_id() 
     assert_eq!(layer_ids(&rig.view(&other).await).len(), 0);
 }
 
+/// Two snapshots hold the same face for a screen. Taking off the one it shows
+/// changes no pixel, but its lock and its name are another scene's from then
+/// on.
+#[tokio::test]
+async fn a_screen_is_announced_when_only_its_scene_changes() {
+    let rig = rig();
+    let face = rig.face("clock").await;
+    let screen = rig.screen("Pump", false).await;
+    rig.put_face(&screen, face, "scene").await;
+    for name in ["Theater", "Hall"] {
+        let zone = json!({ "name": name });
+        rig.ok(Method::POST, "/api/v1/scene/zones", Some(zone))
+            .await;
+    }
+    for name in ["First", "Second"] {
+        let snapshot = json!({ "name": name });
+        rig.ok(Method::POST, "/api/v1/scenes/snapshot", Some(snapshot))
+            .await;
+    }
+    let cover = json!({ "name": "Cover", "zones": ["Theater"] });
+    rig.ok(Method::POST, "/api/v1/scenes", Some(cover)).await;
+    for name in ["First", "Second", "Cover"] {
+        rig.ok(
+            Method::POST,
+            &format!("/api/v1/scenes/{name}/activate"),
+            None,
+        )
+        .await;
+    }
+    let shows = async || {
+        let zone = format!("/api/v1/scene/zones/{}", screen.view);
+        rig.ok(Method::GET, &zone, None).await["scene"]["name"].clone()
+    };
+    assert_eq!(shows().await, "Second");
+
+    let mut events = rig.state.event_bus.subscribe_all();
+    rig.ok(
+        Method::POST,
+        "/api/v1/scene/deactivate",
+        Some(json!({ "scene": "Second" })),
+    )
+    .await;
+    assert_eq!(shows().await, "First");
+    assert_eq!(
+        changed_display_zones(&mut events),
+        vec![(screen.view.clone(), ZoneChangeKind::Updated)]
+    );
+}
+
 // ── The zone's own effect ────────────────────────────────────────────────
 
 #[tokio::test]

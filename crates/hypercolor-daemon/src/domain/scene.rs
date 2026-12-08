@@ -1668,6 +1668,21 @@ impl SceneMutation {
         });
     }
 
+    /// Take one scene off some zones, or off every zone and its screens,
+    /// whether it owns them or is beneath another scene. A zone it is not on
+    /// in stays as it is.
+    pub fn take_off(
+        &mut self,
+        scene_id: SceneId,
+        zones: Option<&[ZoneId]>,
+        reason: SceneChangeReason,
+    ) {
+        self.restack(reason, |scenes| match zones {
+            Some(zones) => scenes.release_zones(&scene_id, zones),
+            None => scenes.deactivate(&scene_id),
+        });
+    }
+
     /// Replace the scene stack with a saved one, highest entry first.
     pub fn restore_stack(&mut self, entries: Vec<StackEntry>, reason: SceneChangeReason) {
         self.restack(reason, |scenes| {
@@ -2811,7 +2826,8 @@ pub struct SceneActivated {
 /// then persist the converged runtime projection.
 ///
 /// Its named layout and activation brightness are about the whole rig, so
-/// they apply only when the scene owns the primary zone afterwards.
+/// they apply only when the activation takes the primary zone and the scene
+/// owns it afterwards.
 ///
 /// # Errors
 ///
@@ -2875,7 +2891,10 @@ pub async fn activate_scene(
         None => mutation.activate(command.scene_id, transition, reason)?,
     }
     let estimated_cost_us = media_admission.admit(mutation.live_scene()?)?;
-    if !mutation.speaks_for_the_rig(command.scene_id) {
+    let takes_the_rig = mutation
+        .primary_zone_id()
+        .is_none_or(|zone_id| names_zone(command.zones.as_deref(), zone_id));
+    if !takes_the_rig || !mutation.speaks_for_the_rig(command.scene_id) {
         layout_id = None;
         activation_brightness = None;
     }
@@ -3619,7 +3638,7 @@ pub async fn delete_scene(
 
     let mut mutation = ctx.scene.begin_mutation().await;
     let previous_scene_id = mutation.scenes().active_scene_id().copied();
-    let was_active = mutation.scenes().priority_stack().get(&scene_id).is_some();
+    let was_active = mutation.scenes().priority_stack().contains(&scene_id);
     let scene = mutation.delete_scene(&scene_id)?;
     let current_scene = mutation.scenes().active_scene().cloned();
 
@@ -3639,20 +3658,33 @@ pub async fn delete_scene(
     })
 }
 
-/// Deactivate the active scene, or take some zones from the scenes that own
-/// them.
+/// Take a scene off.
+#[derive(Debug, Clone, Default)]
+pub struct DeactivateScene {
+    /// The scene to take off, on top or not. `None` takes the active one, or
+    /// with `zones` whichever owns each of them.
+    pub scene_id: Option<SceneId>,
+    /// The zones to take it off. `None` takes it off everywhere.
+    pub zones: Option<Vec<ZoneId>>,
+}
+
+/// Take a scene off, everywhere or in some zones.
 ///
 /// Each zone goes to the next scene that covers it, down to the Default
-/// scene. With no scene active over the Default, nothing changes hands.
+/// scene. A scene that is not on where it is taken off changes nothing, and
+/// neither does this with no scene active over the Default.
 ///
 /// # Errors
 ///
-/// [`DomainError::Validation`] for a zone the rig does not have, and
-/// [`DomainError::Conflict`] when a concurrent scene mutation lands first.
+/// [`DomainError::NotFound`] for an unknown scene,
+/// [`DomainError::Validation`] for the Default scene and for a zone the rig
+/// does not have, and [`DomainError::Conflict`] when a concurrent scene
+/// mutation lands first.
 pub async fn deactivate_scene(
     ctx: &SceneLibraryContext,
-    zones: Option<&[ZoneId]>,
+    command: DeactivateScene,
 ) -> Result<SceneDeactivated, DomainError> {
+    let zones = command.zones.as_deref();
     let _activation_guard = ctx.layout.acquire_scene_activation_guard().await;
 
     let mut mutation = ctx.scene.begin_mutation().await;
@@ -3665,10 +3697,23 @@ pub async fn deactivate_scene(
         .await;
     let previous_scene = mutation.scenes().active_scene().cloned();
     mutation.set_screen_surfaces(screens);
+    if let Some(scene_id) = command.scene_id {
+        if scene_id.is_default() {
+            return Err(DomainError::validation_field(
+                "scene",
+                "the Default scene is beneath every other and cannot be taken off",
+            ));
+        }
+        if mutation.scenes().get(&scene_id).is_none() {
+            return Err(DomainError::not_found(ResourceKind::Scene, scene_id));
+        }
+    }
     ensure_rig_zones(mutation.scenes(), zones)?;
-    match zones {
-        Some(zones) => mutation.release_zones(zones, SceneChangeReason::UserDeactivate),
-        None => mutation.deactivate_current(SceneChangeReason::UserDeactivate),
+    let reason = SceneChangeReason::UserDeactivate;
+    match (command.scene_id, zones) {
+        (Some(scene_id), zones) => mutation.take_off(scene_id, zones, reason),
+        (None, Some(zones)) => mutation.release_zones(zones, reason),
+        (None, None) => mutation.deactivate_current(reason),
     }
     let current_scene = mutation.scenes().active_scene().cloned();
 
@@ -3761,11 +3806,12 @@ fn settled_layer_events(scene: &Scene, settled: &screens::ScreenSettle) -> Vec<H
 }
 
 /// The live scene and what it lists for its screens.
-type ListedDisplayZones = (SceneId, Vec<(Zone, bool)>);
+type ListedDisplayZones = (SceneId, Vec<(Zone, bool, Option<SceneId>)>);
 
-/// What a client sees of the live scene's screens: each one's zone, and
-/// whether the stack in it draws, which a paused owner changes with the
-/// zone left as it was. The zone carries its owner's version counters,
+/// What a client sees of the live scene's screens: each one's zone, whether
+/// the stack in it draws, which a paused owner changes with the zone left as
+/// it was, and the scene it shows, which can change between two that show the
+/// same. The zone carries its owner's version counters,
 /// which move on every write to the owner, so they are left out: a write
 /// about another screen or about the lighting is not a change to this one.
 fn listed_display_zones(manager: &SceneManager) -> Option<ListedDisplayZones> {
@@ -3790,7 +3836,11 @@ fn listed_display_zones(manager: &SceneManager) -> Option<ListedDisplayZones> {
                 .as_ref()
                 .and_then(|target| manager.active_screen_stack(target.device_id))
                 .is_some_and(screens::ScreenStack::rendering);
-            (zone, rendering)
+            let owner = zone
+                .display_target
+                .as_ref()
+                .and_then(|target| manager.screen_owner(target.device_id));
+            (zone, rendering, owner)
         })
         .collect();
     Some((scene_id, listed))

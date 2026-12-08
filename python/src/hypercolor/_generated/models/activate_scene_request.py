@@ -19,7 +19,8 @@ class ActivateSceneRequest:
     Attributes:
         transition_ms (int | None | Unset): Override the scene's authored transition duration.
         zones (list[str] | None | Unset): Activate the scene for these of the zones it covers, each an id or
-            an exact name. Omitted claims every zone it covers.
+            an exact name. Every other zone stays as it is, the ones this scene is
+            already on in included. Omitted claims every zone it covers.
     """
 
     transition_ms: int | None | Unset = UNSET

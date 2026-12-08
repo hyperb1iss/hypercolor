@@ -127,8 +127,9 @@ bindings, among others), blend mode, opacity, transform, and enabled flag.
 
 Activating a scene changes the zones it covers and nothing else, so several can be on at
 once. The live scene (`GET /api/v1/scene`) is every zone with what it shows, and each
-zone's `scene` names where that comes from. Deactivating gives zones back to the scene
-beneath. When a zone's `scene.mutation_mode` is `snapshot`, the saved scene is locked:
+zone's `scene` names where that comes from. Activating it for some zones leaves the rest
+alone, even where it is already on. Deactivating gives zones back to the scene beneath;
+name the scene to take off that one and not one somebody put on since. When a zone's `scene.mutation_mode` is `snapshot`, the saved scene is locked:
 `adjust_controls`, `add_layer`, and `clear_zone` are refused there, while power,
 brightness, `set_effect`, and `set_color` always work and never change the saved scene.
 
@@ -211,6 +212,7 @@ hypercolor scenes snapshot "Evening"
 hypercolor scenes activate "Movie Night"
 hypercolor scenes activate "Movie Night" --zone Theater
 hypercolor scenes deactivate --zone Theater
+hypercolor scenes deactivate "Movie Night" --zone Theater
 hypercolor scenes activate default
 hypercolor diagnose --system
 ```
@@ -401,15 +403,15 @@ hypercolor status
 
 ### Save one zone's look and bring it back later
 
-The CLI's `scenes` verbs cover the whole rig. Name zones over REST, or with `zones` on
-`activate_scene`; the rest of the rig stays as it is.
+Name the zone, and the rest of the rig stays as it is. Name the scene when taking it off,
+so it is that one that goes. MCP has no tool for that: use the CLI or REST.
 
 ```bash
-curl -s -X POST http://127.0.0.1:9420/api/v1/scenes/snapshot \
-  -H 'Content-Type: application/json' -d '{"name":"Movie Night","zones":["Theater"]}'
+hypercolor scenes snapshot "Movie Night" --zone Theater
 hypercolor scenes activate "Movie Night"
+hypercolor scenes deactivate "Movie Night"
 curl -s -X POST http://127.0.0.1:9420/api/v1/scene/deactivate \
-  -H 'Content-Type: application/json' -d '{"zones":["Theater"]}'
+  -H 'Content-Type: application/json' -d '{"scene":"Movie Night","zones":["Theater"]}'
 ```
 
 ### Tweak one layer in a multi-zone rig

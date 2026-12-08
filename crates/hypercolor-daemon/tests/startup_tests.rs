@@ -2884,6 +2884,66 @@ async fn daemon_start_activates_configured_scene_name_without_runtime_snapshot()
 }
 
 #[tokio::test]
+async fn starting_on_a_scene_for_one_zone_leaves_the_rig_settings_alone() {
+    let guard = TestDataDirGuard::new();
+    let layout = |id: &str, outputs: Vec<Output>| SpatialLayout {
+        id: id.into(),
+        name: id.into(),
+        description: None,
+        canvas_width: 512,
+        canvas_height: 256,
+        zones: outputs,
+        default_sampling_mode: SamplingMode::Bilinear,
+        default_edge_behavior: EdgeBehavior::Clamp,
+        version: 1,
+    };
+    let evening_layout = layout("startup_evening", Vec::new());
+    write_layout_store_fixture(
+        &guard.layouts_path(),
+        &std::collections::HashMap::from([(evening_layout.id.clone(), evening_layout.clone())]),
+    );
+    let strip = |id| vec![test_zone(id, &DeviceId::new().to_string())];
+    let desk = hypercolor_core::scene::default_primary_zone(layout("desk", strip("desk-strip")));
+    let mut theater =
+        hypercolor_core::scene::default_primary_zone(layout("theater", strip("couch-strip")));
+    theater.name = "Theater".to_owned();
+    theater.role = hypercolor_types::scene::ZoneRole::Custom;
+    let theater_id = theater.id;
+    let mut studio = hypercolor_core::scene::make_scene("Studio");
+    studio.zones = vec![desk, theater.clone()];
+    let mut evening = hypercolor_core::scene::make_scene("Evening");
+    evening.zones = vec![theater];
+    evening.layout_id = Some(LayoutId::new(&evening_layout.id).expect("valid layout id"));
+    evening.activation_brightness = Some(0.35);
+    let evening_id = evening.id;
+    write_scene_store(&guard.scenes_path(), [studio, evening]);
+
+    let mut config = default_config();
+    config.daemon.start_scene = "evening".into();
+    let temp = temp_config_file();
+    let mut state = DaemonState::initialize(
+        boot_config(&config),
+        config_manager_for(&config, temp.path()),
+        guard.host(),
+    )
+    .expect("initialization should succeed");
+    let brightness = state.output_power.global_brightness();
+    state.start().await.expect("start should succeed");
+
+    let scenes = state.scene_manager.snapshot().await;
+    assert_eq!(scenes.active_scene_id(), Some(&evening_id));
+    assert_eq!(scenes.zone_owner(theater_id), Some(evening_id));
+    assert_eq!(scenes.zone_records().len(), 2);
+    assert!((state.output_power.global_brightness() - brightness).abs() < f32::EPSILON);
+    assert_ne!(
+        state.spatial_engine.snapshot().layout().id,
+        evening_layout.id
+    );
+
+    state.shutdown().await.expect("shutdown should succeed");
+}
+
+#[tokio::test]
 async fn daemon_start_activates_configured_scene_id() {
     let guard = TestDataDirGuard::new();
     let named_scene = hypercolor_core::scene::make_scene("Focus");
@@ -4292,6 +4352,58 @@ async fn a_display_deleted_under_a_named_scene_stays_deleted_across_a_restart() 
 
     assert_panel_is_gone_everywhere(&restarted, &guard, &panel, &scene_id, "after the restart")
         .await;
+    restarted.shutdown().await.expect("final shutdown");
+}
+
+/// A scene that is in front in one zone and behind in another comes back that
+/// way.
+#[tokio::test]
+async fn a_restart_puts_a_scene_back_in_its_place_in_every_zone() {
+    let guard = TestDataDirGuard::new();
+    let config = last_session_config();
+    let temp = temp_config_file().into_temp_path();
+    let manager = config_manager_for(&config, &temp);
+    let mut first =
+        DaemonState::initialize(boot_config(&config), Arc::clone(&manager), guard.host())
+            .expect("first initialization");
+    first.start().await.expect("first startup");
+    let app_state = Arc::new(AppState::from_daemon_state(&first));
+    let app = hypercolor_daemon::api::build_router(Arc::clone(&app_state), None);
+    for (uri, body) in [
+        (
+            "/api/v1/scene/zones",
+            serde_json::json!({ "name": "Theater" }),
+        ),
+        ("/api/v1/scenes", serde_json::json!({ "name": "Studio" })),
+        (
+            "/api/v1/scenes",
+            serde_json::json!({ "name": "Movie", "zones": ["Theater"] }),
+        ),
+        ("/api/v1/scenes/Studio/activate", serde_json::json!({})),
+        ("/api/v1/scenes/Movie/activate", serde_json::json!({})),
+        (
+            "/api/v1/scenes/Studio/activate",
+            serde_json::json!({ "zones": ["Theater"] }),
+        ),
+    ] {
+        api_call(&app, "POST", uri, None, Some(body)).await;
+    }
+    let stack = async |state: &DaemonState| {
+        let scenes = state.scene_manager.snapshot().await;
+        scenes.priority_stack().entries().to_vec()
+    };
+    let before = stack(&first).await;
+    assert_eq!(before.len(), 4, "Studio, Movie, Studio, Default");
+    assert_eq!(before[0].scene_id, before[2].scene_id);
+
+    drop(app);
+    drop(app_state);
+    first.shutdown().await.expect("graceful shutdown");
+    drop(first);
+    let mut restarted = DaemonState::initialize(boot_config(&manager.get()), manager, guard.host())
+        .expect("restart initialization");
+    restarted.start().await.expect("restart");
+    assert_eq!(stack(&restarted).await, before);
     restarted.shutdown().await.expect("final shutdown");
 }
 
