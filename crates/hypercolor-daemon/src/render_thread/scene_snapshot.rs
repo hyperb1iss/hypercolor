@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use hypercolor_core::bus::{DisplayZoneOutputRoute, DisplayZoneViewport};
 use hypercolor_core::device::SceneFade;
-use hypercolor_core::scene::{ScenePlanSnapshot, TransitionIdentity};
+use hypercolor_core::scene::{ScenePlanSnapshot, TransitionIdentity, TransitionScope};
 use hypercolor_core::spatial::SpatialEngine;
 use hypercolor_types::device::{DeviceId, DeviceInfo};
 use hypercolor_types::display::{DisplayDescriptor, DisplayPixelFormat};
@@ -28,6 +28,8 @@ pub(crate) struct SceneTransitionSnapshot {
     /// Whether LEDs hold a zone's last colors while it loads.
     pub awaits_content: bool,
     pub color_interpolation: ColorInterpolation,
+    /// The part of the rig the transition moves.
+    pub scope: TransitionScope,
 }
 
 impl SceneTransitionSnapshot {
@@ -41,6 +43,7 @@ impl SceneTransitionSnapshot {
             },
             progress: self.eased_progress,
             color_interpolation: self.color_interpolation.clone(),
+            scope: self.scope.clone(),
         })
     }
 }
@@ -55,6 +58,7 @@ impl Default for SceneTransitionSnapshot {
             eased_progress: 0.0,
             awaits_content: true,
             color_interpolation: ColorInterpolation::Srgb,
+            scope: TransitionScope::WholeRig,
         }
     }
 }
@@ -68,6 +72,9 @@ pub(crate) struct SceneRuntimeSnapshot {
     pub active_scene_id: Option<SceneId>,
     pub active_scene_name: Option<String>,
     pub active_transition: Option<SceneTransitionSnapshot>,
+    /// The last transition once it is over, and the part of the rig that
+    /// arrived with it. What was cut out of it on the way did not.
+    pub arrived_transition: Option<(TransitionIdentity, TransitionScope)>,
     pub resolved_zones: Arc<[Zone]>,
     pub resolved_zones_revision: u64,
     pub zone_layout_preview_generation: u64,
@@ -273,10 +280,15 @@ async fn current_scene_runtime_snapshot(
     delta_secs: f32,
 ) -> SceneRuntimeSnapshot {
     let plan = state.scene_plan.load();
-    let transition_frame = render_scene_state
-        .frame_state_mut()
-        .reconcile(plan.transition.as_ref(), delta_secs);
-    snapshot_scene_runtime(state, scene_snapshot_cache, &plan, transition_frame).await
+    let clock = render_scene_state.frame_state_mut();
+    let transition_frame = clock.reconcile(plan.transition.as_ref(), delta_secs);
+    let arrived_transition = clock
+        .arrived()
+        .map(|(identity, scope)| (identity, scope.clone()));
+    let mut snapshot =
+        snapshot_scene_runtime(state, scene_snapshot_cache, &plan, transition_frame).await;
+    snapshot.arrived_transition = arrived_transition;
+    snapshot
 }
 
 async fn snapshot_scene_runtime(
@@ -286,18 +298,10 @@ async fn snapshot_scene_runtime(
     transition_frame: Option<TransitionFrame>,
 ) -> SceneRuntimeSnapshot {
     let active_scene_id = plan.active_scene_id;
-    let mut resolved_zones = Arc::clone(&plan.zones);
     let resolved_zones_revision = plan.zones_revision;
-    let zone_layout_preview_generation = if let Some(scene_id) = active_scene_id {
-        let (generation, overrides) = state
-            .zone_layout_previews
-            .scene_overrides_with_generation(scene_id)
-            .await;
-        resolved_zones = apply_zone_layout_previews(resolved_zones, &overrides);
-        generation
-    } else {
-        state.zone_layout_previews.generation()
-    };
+    let (zone_layout_preview_generation, overrides) =
+        state.zone_layout_previews.overrides_with_generation().await;
+    let resolved_zones = apply_zone_layout_previews(Arc::clone(&plan.zones), &overrides);
     let active_scene_name = plan.active_scene_name.clone();
     let unassigned_behavior = plan.unassigned_behavior.clone();
     let device_registry_generation = state.device_registry.generation();
@@ -333,8 +337,10 @@ async fn snapshot_scene_runtime(
                 eased_progress: frame.eased_progress,
                 awaits_content: frame.awaits_content,
                 color_interpolation: transition.spec.color_interpolation.clone(),
+                scope: whole_rig_if_complete(frame.scope, &resolved_zones),
             },
         ),
+        arrived_transition: None,
         resolved_zones,
         resolved_zones_revision,
         zone_layout_preview_generation,
@@ -344,6 +350,18 @@ async fn snapshot_scene_runtime(
         active_display_zone_descriptors,
         unassigned_behavior,
         device_registry_generation,
+    }
+}
+
+/// `scope`, as the whole rig when it holds every zone of it. Nothing has to
+/// tell the LEDs of such a transition apart, the only kind a rig with one zone
+/// has.
+pub(super) fn whole_rig_if_complete(scope: TransitionScope, zones: &[Zone]) -> TransitionScope {
+    let mut led_zones = zones.iter().filter(|zone| zone.display_target.is_none());
+    if scope.includes_rig() && led_zones.all(|zone| scope.includes(zone.id)) {
+        TransitionScope::WholeRig
+    } else {
+        scope
     }
 }
 
@@ -852,6 +870,7 @@ mod tests {
             active_scene_id: None,
             active_scene_name: None,
             active_transition: None,
+            arrived_transition: None,
             resolved_zones: vec![zone].into(),
             resolved_zones_revision: 7,
             zone_layout_preview_generation: 0,
@@ -1115,7 +1134,7 @@ mod tests {
         preview_layout.canvas_width = 640;
         preview_layout.canvas_height = 360;
 
-        let (scene_id, zone_id) = {
+        let zone_id = {
             let mut mutation = state.scene_manager.begin_mutation().await;
             let zone = mutation
                 .upsert_primary_zone(
@@ -1127,24 +1146,17 @@ mod tests {
                     None,
                 )
                 .expect("test scene should accept a primary zone");
-            let scene = mutation
-                .scenes()
-                .active_scene()
-                .expect("default scene should be active");
-            let scene_id = scene.id;
-            let zone_id = zone.id;
             state
                 .scene_manager
                 .commit_mutation(mutation)
                 .await
                 .expect("test scene should commit");
-            (scene_id, zone_id)
+            zone.id
         };
         state
             .zone_layout_previews
             .set(
                 ZoneLayoutPreviewOwner::new(),
-                scene_id,
                 zone_id,
                 preview_layout.clone(),
             )
@@ -1171,6 +1183,7 @@ mod tests {
             active_scene_id: None,
             active_scene_name: None,
             active_transition: None,
+            arrived_transition: None,
             resolved_zones: vec![sample_zone(effect_id)].into(),
             resolved_zones_revision: 7,
             zone_layout_preview_generation: 0,
@@ -1228,6 +1241,7 @@ mod tests {
             active_scene_id: None,
             active_scene_name: None,
             active_transition: None,
+            arrived_transition: None,
             resolved_zones: vec![zone].into(),
             resolved_zones_revision: 7,
             zone_layout_preview_generation: 0,
@@ -1262,6 +1276,7 @@ mod tests {
             active_scene_id: None,
             active_scene_name: None,
             active_transition: None,
+            arrived_transition: None,
             resolved_zones: vec![sample_zone(effect_id)].into(),
             resolved_zones_revision: 7,
             zone_layout_preview_generation: 0,
@@ -1342,6 +1357,7 @@ mod tests {
             active_scene_id: None,
             active_scene_name: None,
             active_transition: None,
+            arrived_transition: None,
             resolved_zones: vec![sample_zone(effect_id)].into(),
             resolved_zones_revision: 7,
             zone_layout_preview_generation: 0,

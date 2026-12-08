@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use hypercolor_types::portable_setup::PortableSetupV1;
+use hypercolor_types::scene::UnassignedBehavior;
 use uuid::Uuid;
 
 fn fixture() -> PortableSetupV1 {
@@ -167,5 +168,29 @@ fn refuses_dangling_input_references_instead_of_repairing_them_by_alias() {
         original
             .remap_devices_and_outputs(&BTreeMap::from([(missing, physical)]))
             .is_err()
+    );
+}
+
+#[test]
+fn a_display_zone_that_goes_by_its_device_follows_it() {
+    let mut original = fixture();
+    let device = *original.devices.keys().next().expect("physical device");
+    let scene = original.scenes.values_mut().next().expect("a scene");
+    let old = scene.zones[0].display_target.clone().expect("a screen");
+    scene.zones[0].id = old.zone_id();
+    scene.unassigned_behavior = UnassignedBehavior::Fallback(old.zone_id());
+
+    let remapped = original
+        .remap_devices_and_outputs(&BTreeMap::from([(device, Uuid::from_u128(21))]))
+        .expect("distinct device destinations");
+
+    let scene = remapped.scenes.values().next().expect("the scene");
+    let target = scene.zones[0].display_target.as_ref().expect("a screen");
+    assert_eq!(target.device, Uuid::from_u128(21));
+    assert_ne!(target.zone_id(), old.zone_id());
+    assert_eq!(scene.zones[0].id, target.zone_id());
+    assert_eq!(
+        scene.unassigned_behavior,
+        UnassignedBehavior::Fallback(target.zone_id())
     );
 }

@@ -233,19 +233,6 @@ pub(super) async fn handle_set_effect_with_state(
     parse_transition(params.get("transition"))?;
     let normalized_controls = admitted_controls(params, &effect)?;
 
-    // The service enforces this too, but its DomainError::Internal for a
-    // missing active scene would reach MCP as -32603 "internal error".
-    // These tools have always answered -32000 with the specific reason,
-    // so the reason is resolved here and rendered in the tool's own
-    // frozen shape.
-    {
-        let scene_manager = state.scene_manager.snapshot().await;
-        crate::domain::scene::active_scene_for_runtime_mutation(
-            &scene_manager,
-            "applying an effect",
-        )
-        .map_err(|error| ToolError::Conflict(error.to_string()))?;
-    }
     let target_zone = requested_zone(params, state).await?.map(|zone| zone.id);
 
     let applied = apply_effect(
@@ -258,6 +245,7 @@ pub(super) async fn handle_set_effect_with_state(
             fence: None,
             transition: RequestedTransition::cut(),
             wake_output: true,
+            unattended: false,
         },
         MutationContext::mcp(),
     )
@@ -285,17 +273,9 @@ pub(super) async fn handle_add_layer_with_state(
         None => 1.0,
     };
 
-    // As in `set_effect`: a scene that refuses runtime mutation answers
-    // -32000 with its reason rather than the service's internal error.
-    {
-        let scene_manager = state.scene_manager.snapshot().await;
-        crate::domain::scene::active_scene_for_runtime_mutation(&scene_manager, "adding a layer")
-            .map_err(|error| ToolError::Conflict(error.to_string()))?;
-    }
-
     let document = crate::domain::scene_tree::read_document(&state.domains.scene_tree).await?;
     let zone = match params.get("zone").and_then(Value::as_str) {
-        Some(query) => resolve_zone(query, &document, ZoneMatch::Selector)?,
+        Some(query) => resolve_zone(query, &document, ZoneMatch::Partial)?,
         None => document
             .zones
             .iter()
@@ -469,19 +449,6 @@ pub(super) async fn handle_set_color_with_state(
         );
     }
 
-    // The service enforces this too, but its DomainError::Internal for a
-    // missing active scene would reach MCP as -32603 "internal error".
-    // These tools have always answered -32000 with the specific reason,
-    // so the reason is resolved here and rendered in the tool's own
-    // frozen shape.
-    {
-        let scene_manager = state.scene_manager.snapshot().await;
-        crate::domain::scene::active_scene_for_runtime_mutation(
-            &scene_manager,
-            "applying an effect",
-        )
-        .map_err(|error| ToolError::Conflict(error.to_string()))?;
-    }
     let target_zone = requested_zone(params, state).await?.map(|zone| zone.id);
 
     let applied = apply_effect(
@@ -494,6 +461,7 @@ pub(super) async fn handle_set_color_with_state(
             fence: None,
             transition: RequestedTransition::cut(),
             wake_output: true,
+            unattended: false,
         },
         MutationContext::mcp(),
     )
@@ -700,7 +668,7 @@ fn serialize_apply_response(
     applied: crate::domain::effect::EffectApplied,
 ) -> Result<Value, ToolError> {
     serialize_result(ApplyEffectResponse {
-        zone: crate::domain::scene_tree::zone_resource(&applied.zone),
+        zone: crate::domain::scene_tree::zone_resource(&applied.zone, applied.scene),
         transition: TransitionType::Cut,
         output: applied.output,
     })

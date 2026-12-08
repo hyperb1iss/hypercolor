@@ -25,7 +25,7 @@ The active scene is shared app-wide and kept fresh over the WebSocket, so a scen
 
 ### The zone tab strip
 
-The second row holds one tab per LED zone, in the scene's zone order. Each tab shows the zone's identity dot (its color, or a neutral dot when it has none), its name, and at most one status glyph:
+The second row holds one tab per LED zone, in the zone order. Each tab shows the zone's identity dot (its color, or a neutral dot when it has none), its name, and at most one status glyph:
 
 - A **warning triangle** when a layer on the zone failed to render, or when the zone has no devices yet.
 - A **power-off glyph** when the zone is off.
@@ -34,7 +34,7 @@ Hover a tab with a glyph for the reason; screen readers hear it as the tab's des
 
 After the zone tabs comes the **+** button, which makes a new zone and opens its tab with the name ready to type over. It appears when the daemon supports zone creation. Screens have no tab of their own: each one lives in the zone that places it.
 
-The selected tab also carries a **⋯** button that opens the zone's menu: **Rename**, **Color**, **Power**, **Brightness** (once the scene has a second LED zone), **Move left**, **Move right**, and **Delete zone**. Right-clicking any tab opens the same menu, and double-clicking a tab renames it in place. Dragging a tab along the strip reorders the zones. See [Zones](@/studio/zones.md) for every zone action.
+The selected tab also carries a **⋯** button that opens the zone's menu: **Rename**, **Color**, **Power**, **Brightness** (once there is a second LED zone), **Move left**, **Move right**, and **Delete zone**. Right-clicking any tab opens the same menu, and double-clicking a tab renames it in place. Dragging a tab along the strip reorders the zones. See [Zones](@/studio/zones.md) for every zone action.
 
 When the strip runs out of room, tabs shrink to a minimum width and then the tail folds into a **N more** menu. The open tab always stays visible.
 
@@ -68,7 +68,7 @@ The **Unassigned** section lists hardware that no zone claims. Each card has an 
 
 The section header carries the scene's policy for unclaimed outputs as a compact select: **Off**, **Hold last colors**, or **Follow** one of your zones, each listed in full. The select is disabled while another Studio write runs. The policy is editable when the daemon advertises the `scene-unassigned-behavior-write` capability; otherwise it shows as a read-only label.
 
-In a multi-zone scene the section is always there, as a place to move devices out to. In a single-zone scene it appears only when something is actually unassigned.
+With more than one LED zone the section is always there, as a place to move devices out to. With one it appears only when something is actually unassigned.
 
 ### Resizing the pane
 
@@ -136,9 +136,9 @@ Tapping **Devices** slides the pane in from the left over a dark scrim. Opening 
 ## Where to go next
 
 - [Studio overview](@/studio/overview.md): the Scene to Zone to Layers plus Layout model.
-- [Scenes](@/studio/scenes.md): switch, create, rename, and delete whole-rig configs.
+- [Scenes](@/studio/scenes.md): switch, create, rename, and delete scenes.
 - [Zones](@/studio/zones.md): add, rename, color, turn on or off, dim, reorder, and delete zones.
 - [Device assignment](@/studio/device-assignment.md): the device card, moves, and Unassigned.
 - [Layers](@/studio/layers.md): the layer stack, blend modes, and health.
 - [Layouts](@/studio/layouts.md): the zone canvas, rig placement, Fit, and undo.
-- [Multi-zone walkthrough](@/studio/multi-zone-walkthrough.md): build a multi-zone scene step by step.
+- [Multi-zone walkthrough](@/studio/multi-zone-walkthrough.md): split a rig into zones step by step.

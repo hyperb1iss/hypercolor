@@ -19,6 +19,7 @@ use hypercolor_core::bus::HypercolorBus;
 use hypercolor_core::scene::screens::{self, ScreenStack, ScreenSurfaces, ScreenView};
 use hypercolor_core::scene::{LayerMutationError, SceneManager, ZoneMutationError};
 use hypercolor_types::api::displays::DisplayFaceRendering;
+use hypercolor_types::api::scene::ZoneSceneRef;
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::device::{DeviceId, DeviceInfo};
 use hypercolor_types::effect::{EffectCategory, EffectId, EffectMetadata, EffectSource};
@@ -107,13 +108,15 @@ pub struct PatchDisplayFaceControls {
 /// The outcome of a write to a screen's stack.
 #[derive(Debug)]
 pub struct DisplayZoneWritten {
-    /// The scene that owns the stack.
+    /// The live scene.
     pub scene_id: SceneId,
     /// The screen as it stands after the write: its view, or its stored
     /// display zone while one exists.
     pub zone: Zone,
     /// The zone that places the screen and the screen's output in it.
     pub owner: Option<(ZoneId, String)>,
+    /// The scene that says what the screen shows, which the write landed in.
+    pub scene: Option<ZoneSceneRef>,
     /// Whether the screen had a stack before.
     pub change: ZoneChangeKind,
     /// The commit receipt.
@@ -123,10 +126,12 @@ pub struct DisplayZoneWritten {
 /// The outcome of clearing a screen's stack.
 #[derive(Debug)]
 pub struct DisplayFaceCleared {
-    /// The scene the stack was cleared from.
+    /// The live scene.
     pub scene_id: SceneId,
     /// The screen's now empty view, when the screen is connected.
     pub view: Option<ScreenView>,
+    /// The scene that says what the screen shows.
+    pub scene: Option<ZoneSceneRef>,
     /// The commit receipt.
     pub commit: SceneCommit,
 }
@@ -222,18 +227,20 @@ fn face_layer(stack: ScreenStack<'_>) -> Option<&SceneLayer> {
         .find(|layer| matches!(layer.source, LayerSource::Effect { .. }))
 }
 
-/// Make a face the whole of a screen's stack in the active scene.
+/// Make a face the whole of a screen's stack in the scene that says what it
+/// shows.
 ///
-/// For a screen a zone places, the screen's own layers are removed, it
-/// leaves the scope of layers it shares, and a stored display zone for it
-/// is replaced. A screen no zone places has no output to scope a layer
-/// to, so its face is written to the scene's stored display zone for it.
+/// When that scene also shows the zone that places the screen, the screen's
+/// own layers are removed, it leaves the scope of layers it shares, and a
+/// stored display zone for it is replaced. Otherwise the scene has no layer
+/// of its own to scope to the screen's output, so the face is written to its
+/// stored display zone for the screen.
 /// Input bindings carry over when the face is the one already assigned.
 ///
 /// # Errors
 ///
-/// [`DomainError::Conflict`] when the active scene is snapshot-locked or
-/// a concurrent scene mutation lands first, and
+/// [`DomainError::Conflict`] when the scene that speaks for the screen is
+/// locked or a concurrent scene mutation lands first, and
 /// [`DomainError::NotFound`] for a device that is not a known screen.
 pub async fn set_display_face(
     ctx: &EffectContext,
@@ -245,13 +252,13 @@ pub async fn set_display_face(
     let (effect, controls, _admission) = admitted.into_parts();
     let scene = ctx.scene_context();
     let mut mutation = scene.begin_mutation().await;
-    let scene_id = mutation.active_scene_for_runtime_mutation("assigning a display face")?;
     // A face may be the first thing written for a display the surface
     // table has not seen yet, so the write reads the registry itself. It
     // reads after the mutation begins: the commit lands only if nothing
     // else committed since, so this table cannot take a newer one back.
     let surfaces = scene.known_screen_surfaces().await;
     mutation.set_screen_surfaces(surfaces);
+    let scene_id = mutation.editable_screen(device_id, "assigning a display face")?;
     let stack = mutation.scenes().active_screen_stack(device_id);
     let change = if stack.is_some_and(|stack| !stack.layers().is_empty()) {
         ZoneChangeKind::Updated
@@ -293,14 +300,15 @@ pub async fn set_display_face(
             )
             .map_err(|error| layer_error(error, owner, None))?;
     } else {
-        // No zone places the screen, so there is no output to scope a
-        // layer to: its face is stored as a display zone.
+        // No zone of the scene places the screen, so there is no output to
+        // scope a layer to: its face is stored as a display zone.
         mutation
             .write_display_zone_face(scene_id, device_id, &effect, controls, target)
             .map_err(|error| display_zone_error(&error, device_id))?;
     }
     let (zone, owner) = screen_zone(&mutation, device_id)
         .ok_or_else(|| DomainError::not_found(ResourceKind::Device, device_id))?;
+    let shown = mutation.zone_scene(&zone);
     let commit = scene.commit(mutation).await?;
     scene.save_runtime_session().await;
 
@@ -308,14 +316,16 @@ pub async fn set_display_face(
         scene_id,
         zone,
         owner,
+        scene: shown,
         change,
         commit,
     })
 }
 
-/// Remove a screen's stack from the active scene: its own layers are
-/// deleted, it leaves the scope of layers it shares, and a stored display
-/// zone for it is removed.
+/// Remove a screen's stack from the scene that says what it shows: its own
+/// layers are deleted, it leaves the scope of layers it shares, and a stored
+/// display zone for it is removed. The screen then shows what the scene
+/// beneath has for it, if one does.
 ///
 /// # Errors
 ///
@@ -325,18 +335,16 @@ pub async fn clear_display_face(
     device_id: DeviceId,
 ) -> Result<DisplayFaceCleared, DomainError> {
     let mut mutation = ctx.begin_mutation().await;
-    let scene_id = mutation.active_scene_for_runtime_mutation("removing a display face")?;
+    let scene_id = mutation.editable_screen(device_id, "removing a display face")?;
+    // Read before anything is removed: the removal can hand the screen to a
+    // scene beneath, and that one keeps its face.
+    let placed = mutation.screen_placement(device_id);
     mutation.remove_legacy_display_zone(scene_id, device_id);
-    let placed = mutation
+    let has_layers = mutation
         .scenes()
         .active_screen_stack(device_id)
-        .and_then(|stack| match stack {
-            ScreenStack::Placed { zone, output } if !stack.layers().is_empty() => {
-                Some((zone.id, output.id.clone()))
-            }
-            _ => None,
-        });
-    if let Some((owner, output_id)) = placed {
+        .is_some_and(|stack| !stack.layers().is_empty());
+    if let Some((owner, output_id)) = placed.filter(|_| has_layers) {
         mutation
             .edit_screen_layers(
                 scene_id,
@@ -351,12 +359,16 @@ pub async fn clear_display_face(
             .map_err(|error| layer_error(error, owner, None))?;
     }
     let view = mutation.screen_view(device_id);
+    let scene = view
+        .as_ref()
+        .and_then(|view| mutation.zone_scene(&view.zone));
     let commit = ctx.commit(mutation).await?;
     ctx.save_runtime_session().await;
 
     Ok(DisplayFaceCleared {
         scene_id,
         view,
+        scene,
         commit,
     })
 }
@@ -377,8 +389,7 @@ pub async fn patch_display_composition(
 ) -> Result<Option<DisplayZoneWritten>, DomainError> {
     let device_id = command.device_id;
     let mut mutation = ctx.begin_mutation().await;
-    let scene_id =
-        mutation.active_scene_for_runtime_mutation("updating display face composition")?;
+    let scene_id = mutation.editable_screen(device_id, "updating display face composition")?;
     let Some(stack) = mutation.scenes().active_screen_stack(device_id) else {
         return Ok(None);
     };
@@ -425,6 +436,7 @@ pub async fn patch_display_composition(
     let Some((zone, owner)) = screen_zone(&mutation, device_id) else {
         return Ok(None);
     };
+    let scene = mutation.zone_scene(&zone);
     let commit = ctx.commit(mutation).await?;
     ctx.save_runtime_session().await;
 
@@ -432,6 +444,7 @@ pub async fn patch_display_composition(
         scene_id,
         zone,
         owner,
+        scene,
         change: ZoneChangeKind::Updated,
         commit,
     }))
@@ -453,7 +466,7 @@ pub async fn patch_display_face_controls(
     let device_id = command.device_id;
     let scene = ctx.scene_context();
     let mut mutation = scene.begin_mutation().await;
-    let scene_id = mutation.active_scene_for_runtime_mutation("updating display face controls")?;
+    let scene_id = mutation.editable_screen(device_id, "updating display face controls")?;
     let Some(stack) = mutation.scenes().active_screen_stack(device_id) else {
         return Ok(None);
     };
@@ -504,6 +517,7 @@ pub async fn patch_display_face_controls(
     let Some((zone, owner)) = screen_zone(&mutation, device_id) else {
         return Ok(None);
     };
+    let shown = mutation.zone_scene(&zone);
     let commit = scene.commit(mutation).await?;
     scene.save_runtime_session().await;
 
@@ -513,6 +527,7 @@ pub async fn patch_display_face_controls(
             scene_id,
             zone,
             owner,
+            scene: shown,
             change: ZoneChangeKind::ControlsPatched,
             commit,
         },

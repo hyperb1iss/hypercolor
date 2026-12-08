@@ -10,6 +10,7 @@ use hypercolor_core::input::{
     BrowserConnectionIncarnation, BrowserInputAttachment, BrowserInputChildKey, BrowserInputEdge,
     BrowserInputHandle, BrowserPreviewId, InputManager, SourceKind,
 };
+use hypercolor_core::scene::screens::ScreenSurfaces;
 use hypercolor_core::scene::{SceneManager, make_scene};
 use hypercolor_types::config::InteractionRoutePolicy;
 use hypercolor_types::effect::{
@@ -80,10 +81,15 @@ impl PreviewTestRig {
         let input_manager = InputManager::new();
         let event_bus = Arc::new(HypercolorBus::new());
         let mut manager = scene_manager(zones);
-        let spare = make_scene("Spare");
+        let mut spare = make_scene("Spare");
+        spare.zones = crate::test_rig::blank_looks(manager.zone_records());
         let spare_scene = spare.id;
         manager.create(spare).expect("spare scene should be valid");
-        let scenes = crate::domain::scene::SceneService::in_memory(manager, Arc::clone(&event_bus));
+        let scenes = crate::domain::scene::SceneService::with_temporary_store(
+            manager,
+            Arc::clone(&event_bus),
+        )
+        .expect("a temporary scene store should open");
         let executor = InteractivePreviewExecutor::start(InteractivePreviewContext {
             scene_manager: scenes.clone(),
             effect_registry: Arc::new(RwLock::new(EffectRegistry::new(Vec::new()))),
@@ -203,6 +209,9 @@ fn scene_manager(zones: Vec<Zone>) -> SceneManager {
     scene.unassigned_behavior = UnassignedBehavior::Off;
     let scene_id = scene.id;
     let mut manager = SceneManager::new();
+    manager
+        .restore_partition(crate::test_rig::rig_of(&scene.zones))
+        .expect("test zones should be a rig");
     manager.create(scene).expect("test scene should be valid");
     manager
         .activate(&scene_id, None)
@@ -1230,7 +1239,7 @@ async fn retargeting_to_a_target_with_nothing_to_show_releases_the_old_frame() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_followed_zone_stops_with_its_scene_and_returns_with_it() {
+async fn a_lane_follows_its_zone_through_scenes_and_stops_when_it_is_deleted() {
     let side = side_zone([0.0, 0.0, 1.0, 1.0], 4, 2);
     let side_id = side.id;
     let rig = PreviewTestRig::with_zones(
@@ -1258,6 +1267,40 @@ async fn a_followed_zone_stops_with_its_scene_and_returns_with_it() {
 
     rig.activate(rig.spare_scene).await;
     timeout(Duration::from_secs(2), async {
+        while receiver
+            .borrow_and_update()
+            .as_ref()
+            .is_none_or(|frame| every_pixel_is(frame, BLUE))
+        {
+            receiver.changed().await.expect("the lane stays open");
+        }
+    })
+    .await
+    .expect("the lane shows its zone under a scene that puts nothing in it");
+    assert_eq!(lane.snapshot().last_error, None, "the zone never left");
+
+    rig.activate(home).await;
+    timeout(Duration::from_secs(2), async {
+        while !receiver
+            .borrow_and_update()
+            .as_ref()
+            .is_some_and(|frame| every_pixel_is(frame, BLUE))
+        {
+            receiver.changed().await.expect("the lane stays open");
+        }
+    })
+    .await
+    .expect("the lane shows the zone as its first scene has it again");
+
+    let mut mutation = rig.scenes.begin_mutation().await;
+    mutation
+        .delete_zone(home, side_id, &ScreenSurfaces::new())
+        .expect("the zone should be deleted");
+    rig.scenes
+        .commit_mutation(mutation)
+        .await
+        .expect("the deletion should commit");
+    timeout(Duration::from_secs(2), async {
         while receiver.borrow_and_update().is_some() {
             receiver
                 .changed()
@@ -1270,18 +1313,6 @@ async fn a_followed_zone_stops_with_its_scene_and_returns_with_it() {
     assert_eq!(
         lane.snapshot().last_error.as_deref(),
         Some("preview zone is not in the active scene")
-    );
-
-    rig.activate(home).await;
-    let back = next_frame(&mut receiver).await;
-    assert!(
-        every_pixel_is(&back, BLUE),
-        "the lane picks the zone back up when its scene returns"
-    );
-    assert_eq!(
-        lane.snapshot().last_error,
-        None,
-        "the frame that brings the zone back arrives with its absence cleared"
     );
 }
 

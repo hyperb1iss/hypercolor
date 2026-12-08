@@ -180,7 +180,7 @@ async fn imported_unavailable_display_survives_the_next_manual_backup() {
         archive::{read_archive, write_archive},
     };
     use hypercolor_types::portable_setup::{PortableDevice, PortableDisplayTarget};
-    use hypercolor_types::scene::{SceneKind, ZoneId, ZoneRole};
+    use hypercolor_types::scene::{SceneKind, ZoneRole};
     use std::io::{Seek, SeekFrom};
 
     let directory = tempfile::tempdir().expect("directory");
@@ -210,14 +210,15 @@ async fn imported_unavailable_display_survives_the_next_manual_backup() {
     scene.kind = SceneKind::Named;
     scene.name = "Panel scene".into();
     let mut zone = scene.zones[0].clone();
-    zone.id = ZoneId::new();
     zone.name = "Offline display".into();
     zone.role = ZoneRole::Display;
-    zone.display_target = Some(PortableDisplayTarget {
+    let target = PortableDisplayTarget {
         device: display,
         blend_mode: hypercolor_types::layer::BlendMode::Alpha,
         opacity: 1.0,
-    });
+    };
+    zone.id = target.zone_id();
+    zone.display_target = Some(target);
     scene.zones.push(zone.clone());
     backup.setup.scenes.insert(scene_id, scene);
     let mut archive = service.archive_upload_file().expect("spool");

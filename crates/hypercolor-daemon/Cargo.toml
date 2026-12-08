@@ -40,6 +40,10 @@ name = "domain_scene_service_tests"
 required-features = ["persistence-test-hooks"]
 
 [[test]]
+name = "durable_zones_api_tests"
+required-features = ["persistence-test-hooks"]
+
+[[test]]
 name = "render_thread_tests"
 required-features = ["persistence-test-hooks"]
 

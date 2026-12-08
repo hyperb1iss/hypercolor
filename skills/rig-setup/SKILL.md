@@ -198,10 +198,13 @@ python3 scripts/gen_layout.py apply --case … --rig … --out <dir>
 ```
 
 This writes the attachment profiles, creates or updates the layout and the scene (both
-keyed by the rig's `name`), and re-applies the layout if it is already live. Activation
-swaps the whole rig's lighting, so do it when the owner is ready to look: the
+keyed by the rig's `name`), and re-applies the layout if it is already live. Zones belong
+to the rig, not the scene: the layout fills the primary zone only while that is the one
+lighting zone, and `apply` warns when there are others. Activation changes the primary
+zone's lighting and placement, so do it when the owner is ready to look: the
 `activate_scene` MCP tool, `hypercolor scenes activate <name>`, or
-`POST /scenes/{id}/activate`. The previous scene stays available to switch back to.
+`POST /scenes/{id}/activate`. The previous scene stays on beneath it:
+`hypercolor scenes deactivate <name>` goes back to it.
 
 Expect the daemon to auto-place devices the layout does not mention (keyboards, desk
 strips) at default positions once the layout applies. Tell the owner; it is not a bug.

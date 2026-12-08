@@ -8,6 +8,7 @@ mod export;
 mod journal;
 pub(crate) use journal::pending_restore_exists;
 mod media;
+pub(crate) mod partition;
 mod plan;
 pub(crate) mod prepared;
 mod reconcile;

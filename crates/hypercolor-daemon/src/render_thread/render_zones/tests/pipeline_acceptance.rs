@@ -16,7 +16,7 @@ use hypercolor_core::scene::{SceneManager, make_scene};
 use hypercolor_driver_api::DeviceBackend;
 use hypercolor_types::config::RenderAccelerationMode;
 use hypercolor_types::device::DeviceId;
-use hypercolor_types::event::{FrameData, SceneChangeReason};
+use hypercolor_types::event::FrameData;
 use hypercolor_types::layer::LayerScope;
 use hypercolor_types::scene::{Scene, TransitionSpec, UnassignedBehavior};
 use tokio::sync::{Mutex, watch};
@@ -37,6 +37,8 @@ use crate::render_thread::pipeline_runtime::PipelineRuntime;
 use crate::render_thread::sparkleflinger::MediaTextureSourceKey;
 use crate::render_thread::{CanvasDims, RenderThreadState};
 
+mod scoped_transitions;
+
 const CANVAS: (u32, u32) = (320, 200);
 /// The render loop's pacing at 60 fps, so deferred GPU samples land the way
 /// they do live.
@@ -54,6 +56,8 @@ struct SteppedPipeline {
     state: RenderThreadState,
     /// Boxed so the futures that hold the pipeline stay small.
     runtime: Box<PipelineRuntime>,
+    /// The scenes a test moves between, each put on with the rig it brings.
+    scenes: HashMap<SceneId, Scene>,
     /// The harness reads each published frame off the frame lane without a
     /// receiver, so it holds output demand to keep the pipeline rendering
     /// whether or not a case attaches a device.
@@ -95,14 +99,11 @@ impl SteppedPipeline {
         );
         let state = render_state(backend_manager, mode);
         let mut mutation = state.scene_manager.begin_mutation().await;
-        for scene in scenes {
-            mutation
-                .create_scene(scene)
-                .expect("test scene should be created");
-        }
-        mutation
-            .activate(active_scene_id, None, SceneChangeReason::UserActivate)
-            .expect("test scene should activate");
+        let active = scenes
+            .iter()
+            .find(|scene| scene.id == active_scene_id)
+            .expect("the active scene is one of the test's");
+        crate::test_rig::show_scene(&mut mutation, active);
         state
             .scene_manager
             .commit_mutation(mutation)
@@ -113,15 +114,14 @@ impl SteppedPipeline {
         Some(Self {
             state,
             runtime,
+            scenes: scenes.into_iter().map(|scene| (scene.id, scene)).collect(),
             _output_demand: output_demand,
         })
     }
 
     async fn activate(&self, scene_id: SceneId) {
         let mut mutation = self.state.scene_manager.begin_mutation().await;
-        mutation
-            .activate(scene_id, None, SceneChangeReason::UserActivate)
-            .expect("test scene should activate");
+        crate::test_rig::show_scene(&mut mutation, &self.scenes[&scene_id]);
         self.state
             .scene_manager
             .commit_mutation(mutation)
@@ -129,12 +129,11 @@ impl SteppedPipeline {
             .expect("scene activation should commit");
     }
 
-    /// Replace a stored scene's definition, the live scene's included.
-    async fn update_scene(&self, scene: Scene) {
+    /// Replace the live scene's definition.
+    async fn update_scene(&mut self, scene: Scene) {
         let mut mutation = self.state.scene_manager.begin_mutation().await;
-        mutation
-            .update_scene(scene)
-            .expect("test scene should update");
+        crate::test_rig::write_scene(&mut mutation, &scene);
+        self.scenes.insert(scene.id, scene);
         self.state
             .scene_manager
             .commit_mutation(mutation)
@@ -897,6 +896,7 @@ fn furthest_green(transition: &TransitionSpec, since: Instant) -> u8 {
         },
         progress: transition.easing.apply(elapsed.min(1.0)),
         color_interpolation: transition.color_interpolation.clone(),
+        scope: hypercolor_core::scene::TransitionScope::WholeRig,
     }
     .blend(BLUE, GREEN)[1]
         .saturating_add(2)
@@ -983,8 +983,8 @@ impl FadeRig {
         Some(rig)
     }
 
-    /// Store another scene, red on `shared` alone.
-    async fn add_scene(&self, name: &str, duration_ms: u64) -> Scene {
+    /// Author another scene, red on `shared` alone.
+    fn add_scene(&mut self, name: &str, duration_ms: u64) -> Scene {
         let solid_id = builtin_effect_id(&builtin_registry(), "solid_color");
         let mut scene = make_scene(name);
         scene.unassigned_behavior = UnassignedBehavior::Off;
@@ -993,16 +993,7 @@ impl FadeRig {
             solid_zone(name, solid_id, RED, vec![led_output("shared", 1)]),
             solid_zone("Elsewhere", solid_id, RED, vec![led_output("elsewhere", 1)]),
         ];
-        let mut mutation = self.pipeline.state.scene_manager.begin_mutation().await;
-        mutation
-            .create_scene(scene.clone())
-            .expect("the scene should be created");
-        self.pipeline
-            .state
-            .scene_manager
-            .commit_mutation(mutation)
-            .await
-            .expect("the scene should commit");
+        self.pipeline.scenes.insert(scene.id, scene.clone());
         scene
     }
 
@@ -1474,7 +1465,7 @@ async fn a_cut_out_of_a_fade_never_shows_the_abandoned_scene() {
             let Some(mut rig) = FadeRig::start(mode, (3, 3), |_| {}).await else {
                 return;
             };
-            let cut = rig.add_scene("Cut", 0).await;
+            let cut = rig.add_scene("Cut", 0);
             rig.activate(&[]).await;
             rig.step_until("the fade under way", |rig| rig.shows("joining")[1] > 0)
                 .await;
@@ -1512,7 +1503,7 @@ async fn an_interrupting_fade_holds_what_the_leds_show() {
         else {
             return;
         };
-        let interrupting = rig.add_scene("Interrupting", 1600).await;
+        let interrupting = rig.add_scene("Interrupting", 1600);
         let incoming = rig.incoming.clone();
         rig.activate(if waiting { &incoming.zones } else { &[] })
             .await;

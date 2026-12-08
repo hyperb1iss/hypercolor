@@ -3,6 +3,9 @@
 //! Tests use `axum::Router` directly with tower's `ServiceExt` and
 //! `Request::builder()` — no TCP server needed.
 
+#[path = "support/rig.rs"]
+mod rig;
+
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::future::Future;
@@ -108,7 +111,7 @@ fn store_legacy_display_zone(
         .cloned()
         .expect("a scene is always active");
     let zone = hypercolor_types::scene::Zone {
-        id: hypercolor_types::scene::ZoneId::new(),
+        id: hypercolor_core::scene::screens::screen_zone_id(target.device_id),
         name: format!("{device_name} Face"),
         description: None,
         layers: vec![hypercolor_types::layer::SceneLayer::from_effect(
@@ -4046,16 +4049,7 @@ async fn activate_empty_test_scene_with_mode(
     };
 
     let mut mutation = state.scene_manager.begin_mutation().await;
-    mutation
-        .create_scene(scene.clone())
-        .expect("test scene should be created");
-    mutation
-        .activate(
-            scene.id,
-            None,
-            hypercolor_types::event::SceneChangeReason::UserActivate,
-        )
-        .expect("test scene should activate");
+    rig::show_scene(&mut mutation, &scene);
     hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
         .await
         .expect("test scene should commit");
@@ -4135,16 +4129,7 @@ async fn activate_display_face_test_scene_with_layers(
     };
 
     let mut mutation = state.scene_manager.begin_mutation().await;
-    mutation
-        .create_scene(scene.clone())
-        .expect("display face scene should be created");
-    mutation
-        .activate(
-            scene.id,
-            None,
-            hypercolor_types::event::SceneChangeReason::UserActivate,
-        )
-        .expect("display face scene should activate");
+    rig::show_scene(&mut mutation, &scene);
     hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
         .await
         .expect("display face scene should commit");
@@ -8121,9 +8106,11 @@ async fn stored_scene_replace_is_whole_document_versioned_and_identity_safe() {
         document.metadata.get("origin").map(String::as_str),
         Some("whole-document-test")
     );
-    assert_ne!(document.zones[0].id, old_zone_id);
+    assert_eq!(
+        document.zones[0].id, old_zone_id,
+        "a zone without an id is the rig's zone of that name"
+    );
     assert_eq!(document.zones[0].layers.len(), 1);
-    let minted_zone_id = document.zones[0].id;
 
     let stale = app
         .clone()
@@ -8179,7 +8166,6 @@ async fn stored_scene_replace_is_whole_document_versioned_and_identity_safe() {
     assert_eq!(foreign_zone.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
     let mut foreign_layer = ReplaceSceneRequest::from(&document);
-    foreign_layer.zones[0].id = Some(minted_zone_id);
     foreign_layer.zones[0].layers[0].id = Some(SceneLayerId::new());
     let foreign_layer = app
         .oneshot(
@@ -10871,11 +10857,15 @@ async fn activating_named_scene_then_applying_effect_mutates_named_scene() {
     );
 }
 
+/// An effect is new content, so a locked scene lets go of the zone it goes
+/// into and is not rewritten.
 #[tokio::test]
-async fn apply_effect_conflicts_when_snapshot_scene_is_active() {
+async fn apply_effect_opens_the_zone_a_snapshot_scene_owns() {
     let state = Arc::new(isolated_state());
     insert_test_effect(&state, "Aurora").await;
-    activate_empty_test_scene_with_mode(&state, "Focus", SceneMutationMode::Snapshot).await;
+    let locked =
+        activate_empty_test_scene_with_mode(&state, "Focus", SceneMutationMode::Snapshot).await;
+    let saved = state.scene_manager.snapshot().await.get(&locked).cloned();
     let app = test_app_with_state(Arc::clone(&state));
 
     let response = app
@@ -10889,24 +10879,15 @@ async fn apply_effect_conflicts_when_snapshot_scene_is_active() {
         .await
         .expect("failed to execute request");
 
-    assert_eq!(response.status(), StatusCode::CONFLICT);
-    let json = body_json(response).await;
-    assert_eq!(json["error"]["code"], "conflict");
-    assert!(
-        json["error"]["message"]
-            .as_str()
-            .expect("message should be a string")
-            .contains("snapshot mode"),
-    );
-
+    assert_eq!(response.status(), StatusCode::OK);
     let manager = state.scene_manager.snapshot().await;
-    assert!(
-        manager
-            .active_scene()
-            .and_then(Scene::primary_zone)
-            .is_none(),
-        "snapshot scene should not be rewritten by effect apply",
-    );
+    assert_eq!(manager.get(&locked), saved.as_ref());
+    let primary = manager
+        .active_scene()
+        .and_then(Scene::primary_zone)
+        .expect("the live scene has a primary zone");
+    assert_eq!(primary.layers.len(), 1);
+    assert_eq!(manager.zone_owner(primary.id), Some(SceneId::DEFAULT));
 }
 
 // ── Error Envelope Format ────────────────────────────────────────────────
@@ -13341,7 +13322,7 @@ async fn deleting_display_device_prunes_scene_display_zones_and_persists_cleanup
         runtime_state::load(&state.runtime_state_path).expect("runtime state should load");
     let persisted = persisted.expect("runtime state should exist");
     assert!(
-        persisted.default_scene_zones.iter().all(|zone| {
+        persisted.default_screens.iter().all(|zone| {
             zone.display_target
                 .as_ref()
                 .is_none_or(|target| target.device_id != display_id)

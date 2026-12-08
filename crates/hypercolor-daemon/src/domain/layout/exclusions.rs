@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
-use hypercolor_types::scene::{SceneId, Zone, ZoneId};
+use hypercolor_types::scene::{ZoneId, ZoneRecord, ZoneRole};
 use hypercolor_types::spatial::{Output, SpatialLayout};
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
 
@@ -109,9 +109,8 @@ impl LayoutExclusions {
 
     pub(super) async fn reconcile_zones(
         &self,
-        scene_id: SceneId,
-        previous_zones: &[Zone],
-        updated_zones: &[Zone],
+        previous_zones: &[ZoneRecord],
+        updated_zones: &[ZoneRecord],
     ) {
         let changed = {
             let mut entries = self.entries.write().await;
@@ -128,7 +127,7 @@ impl LayoutExclusions {
                 }
                 changed |= reconcile_entry(
                     &mut entries,
-                    LayoutAutoExclusionKey::zone(scene_id, previous_zone.id),
+                    LayoutAutoExclusionKey::zone(previous_zone.id),
                     &previous_zone.layout.zones,
                     &updated_zone.layout.zones,
                 );
@@ -140,12 +139,12 @@ impl LayoutExclusions {
         }
     }
 
-    pub(super) async fn remove_zone(&self, scene_id: SceneId, zone_id: ZoneId) {
+    pub(super) async fn remove_zone(&self, zone_id: ZoneId) {
         let removed = self
             .entries
             .write()
             .await
-            .remove(&LayoutAutoExclusionKey::zone(scene_id, zone_id))
+            .remove(&LayoutAutoExclusionKey::zone(zone_id))
             .is_some();
         if removed {
             self.persist().await;
@@ -155,11 +154,13 @@ impl LayoutExclusions {
     async fn active_keys(&self, layout: &SpatialLayout) -> Vec<LayoutAutoExclusionKey> {
         let mut keys = vec![LayoutAutoExclusionKey::layout(layout.id.as_str())];
         let manager = self.scenes.snapshot().await;
-        if let Some(scene) = manager.active_scene()
-            && let Some(zone) = scene.primary_zone()
-        {
-            keys.push(LayoutAutoExclusionKey::zone(scene.id, zone.id));
-        }
+        keys.extend(
+            manager
+                .zone_records()
+                .iter()
+                .filter(|zone| zone.role == ZoneRole::Primary)
+                .map(|zone| LayoutAutoExclusionKey::zone(zone.id)),
+        );
         keys
     }
 

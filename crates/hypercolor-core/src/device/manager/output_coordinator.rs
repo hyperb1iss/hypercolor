@@ -234,6 +234,7 @@ impl DeviceOutputCoordinator {
                 staging.required_len = 0;
                 staging.written_ranges.clear();
                 staging.led_scale.clear();
+                staging.led_fade.clear();
                 staging.has_segmented_write = false;
                 staging.frame_generation = generation;
                 became_active = true;
@@ -244,6 +245,7 @@ impl DeviceOutputCoordinator {
             staging.required_len = 0;
             staging.written_ranges.clear();
             staging.led_scale.clear();
+            staging.led_fade.clear();
             staging.has_segmented_write = false;
             staging.frame_generation = generation;
             became_active = true;

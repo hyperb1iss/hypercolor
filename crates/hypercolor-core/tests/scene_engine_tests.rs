@@ -1,13 +1,13 @@
 //! Tests for the scene engine: manager, transitions, priority stack, and automation.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
 use hypercolor_core::scene::automation::AutomationEngine;
 use hypercolor_core::scene::priority::PriorityStack;
-use hypercolor_core::scene::{LayerMutationError, SceneManager, make_scene};
+use hypercolor_core::scene::{LayerMutationError, SceneManager, StackEntry, make_scene};
 use hypercolor_types::canvas::LinearRgba;
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::effect::{EffectCategory, EffectId, EffectMetadata, EffectSource};
@@ -15,7 +15,7 @@ use hypercolor_types::layer::{
     BlendMode, LayerAdjust, LayerSource, LayerTransform, SceneLayer, SceneLayerId,
 };
 use hypercolor_types::scene::{
-    ActionKind, AutomationRule, ColorInterpolation, EasingFunction, SceneId, ScenePriority,
+    ActionKind, AutomationRule, ColorInterpolation, EasingFunction, Scene, SceneId, ScenePriority,
     TransitionSpec, TriggerSource, UnassignedBehavior, Zone, ZoneId, ZoneRole,
 };
 use hypercolor_types::spatial::{
@@ -90,28 +90,44 @@ fn sample_layout(zone_id: &str) -> SpatialLayout {
     }
 }
 
-fn scene_with_zone(
-    name: &str,
-    zone_id: &str,
-    effect_id: EffectId,
-) -> hypercolor_types::scene::Scene {
+/// The one zone of these tests' rig.
+const DESK: ZoneId = ZoneId(Uuid::from_u128(0xde5c));
+
+/// A scene whose look for the desk runs one effect.
+fn scene_with_zone(name: &str, output_id: &str, effect_id: EffectId) -> Scene {
     let mut scene = make_scene(name);
     scene.zones = vec![Zone {
-        id: ZoneId::new(),
-        name: format!("{name} Zone"),
+        id: DESK,
+        name: "Desk".into(),
         description: None,
         layers: vec![effect_layer(effect_id, 0.5)],
-        layout: sample_layout(zone_id),
+        layout: sample_layout(output_id),
         brightness: 0.8,
         enabled: true,
         color: None,
         display_target: None,
-        role: ZoneRole::Custom,
+        role: ZoneRole::Primary,
         controls_version: 0,
         layers_version: 0,
     }];
     scene.unassigned_behavior = UnassignedBehavior::Off;
     scene
+}
+
+/// A scene with an empty look for the desk.
+fn plain_scene(name: &str) -> Scene {
+    let mut scene = scene_with_zone(name, "desk:main", EffectId::from(Uuid::now_v7()));
+    scene.zones[0].layers.clear();
+    scene
+}
+
+/// A manager with no scene, for the rig a scene from [`scene_with_zone`]
+/// describes.
+fn manager_for(scene: &Scene) -> SceneManager {
+    let mut mgr = SceneManager::new();
+    mgr.restore_partition(scene.zones.iter().map(Zone::record).collect())
+        .expect("the scene's zones are a partition");
+    mgr
 }
 
 fn color_layer(rgba: [f32; 4]) -> SceneLayer {
@@ -202,42 +218,17 @@ fn scene_manager_create_duplicate_fails() {
 }
 
 #[test]
-fn scene_manager_create_rejects_overlapping_zones() {
+fn scene_manager_refuses_a_partition_with_overlapping_zones() {
     let mut mgr = SceneManager::new();
-    let mut scene = make_scene("Zoned");
-    scene.zones = vec![
-        Zone {
-            id: ZoneId::new(),
-            name: "Desk".into(),
-            description: None,
-            layers: Vec::new(),
-            layout: sample_layout("shared:zone"),
-            brightness: 1.0,
-            enabled: true,
-            color: None,
-            display_target: None,
-            role: ZoneRole::Custom,
-            controls_version: 0,
-            layers_version: 0,
-        },
-        Zone {
-            id: ZoneId::new(),
-            name: "Room".into(),
-            description: None,
-            layers: Vec::new(),
-            layout: sample_layout("shared:zone"),
-            brightness: 1.0,
-            enabled: true,
-            color: None,
-            display_target: None,
-            role: ZoneRole::Custom,
-            controls_version: 0,
-            layers_version: 0,
-        },
-    ];
+    let desk = plain_scene("Zoned").zones[0].record();
+    let mut room = desk.clone();
+    room.id = ZoneId::new();
+    room.name = "Room".into();
+    room.role = ZoneRole::Custom;
 
-    let result = mgr.create(scene);
+    let result = mgr.restore_partition(vec![desk, room]);
     assert!(result.is_err(), "overlapping zones should fail");
+    assert!(mgr.zone_records().is_empty());
 }
 
 #[test]
@@ -296,8 +287,8 @@ fn scene_manager_delete_nonexistent_fails() {
 
 #[test]
 fn scene_manager_activate_and_active_tracking() {
-    let mut mgr = SceneManager::new();
-    let scene = make_scene("Active One");
+    let scene = plain_scene("Active One");
+    let mut mgr = manager_for(&scene);
     let id = scene.id;
     mgr.create(scene).expect("create");
 
@@ -309,11 +300,11 @@ fn scene_manager_activate_and_active_tracking() {
 
 #[test]
 fn scene_manager_caches_resolved_zones() {
-    let mut mgr = SceneManager::new();
     let zoned_scene = scene_with_zone("Zoned", "desk:main", EffectId::from(Uuid::now_v7()));
     let zoned_scene_id = zoned_scene.id;
-    let plain = make_scene("Plain");
+    let plain = plain_scene("Plain");
     let plain_id = plain.id;
+    let mut mgr = manager_for(&zoned_scene);
 
     mgr.create(zoned_scene).expect("create zoned_scene");
     mgr.create(plain).expect("create plain");
@@ -328,34 +319,44 @@ fn scene_manager_caches_resolved_zones() {
     assert!(resolved_revision > 0);
 
     mgr.activate(&plain_id, None).expect("activate plain");
-    assert!(mgr.resolved_zones().is_empty());
+    assert_eq!(mgr.resolved_zones()[0].id, DESK);
+    assert!(mgr.resolved_zones()[0].layers.is_empty());
     assert!(mgr.resolved_zones_revision() > resolved_revision);
 }
 
 #[test]
 fn scene_manager_refreshes_resolved_zone_cache_on_update() {
-    let mut mgr = SceneManager::new();
     let mut scene = scene_with_zone("Zoned", "desk:main", EffectId::from(Uuid::now_v7()));
+    let mut mgr = manager_for(&scene);
     let id = scene.id;
 
     mgr.create(scene.clone()).expect("create zoned_scene");
     mgr.activate(&id, None).expect("activate zoned_scene");
     let initial_revision = mgr.resolved_zones_revision();
-    assert_eq!(mgr.resolved_zones()[0].layout.zones[0].id, "desk:main");
+    let updated_effect = EffectId::from(Uuid::now_v7());
 
+    scene.zones[0].layers = vec![effect_layer(updated_effect, 1.0)];
     scene.zones[0].layout = sample_layout("desk:updated");
     mgr.update(scene).expect("update zoned_scene");
 
-    assert_eq!(mgr.resolved_zones()[0].layout.zones[0].id, "desk:updated");
+    assert_eq!(
+        zone_effect_id(&mgr.resolved_zones()[0]),
+        Some(updated_effect)
+    );
+    assert_eq!(
+        mgr.resolved_zones()[0].layout.zones[0].id,
+        "desk:main",
+        "a scene document does not say which outputs a zone holds"
+    );
     assert!(mgr.resolved_zones_revision() > initial_revision);
 }
 
 #[test]
 fn scene_manager_upsert_primary_zone_replaces_authored_layer_stack() {
-    let mut mgr = SceneManager::new();
     let old_id = EffectId::from(Uuid::now_v7());
     let new_id = EffectId::from(Uuid::now_v7());
     let mut scene = scene_with_zone("Primary", "desk:main", old_id);
+    let mut mgr = manager_for(&scene);
     let scene_id = scene.id;
     scene.zones[0].role = ZoneRole::Primary;
     scene.zones[0].layers = vec![effect_layer(old_id, 0.25)];
@@ -408,9 +409,9 @@ fn scene_manager_upsert_primary_zone_replaces_authored_layer_stack() {
 
 #[test]
 fn scene_manager_reapplying_an_effect_mints_another_layer_id() {
-    let mut mgr = SceneManager::new();
     let effect_id = EffectId::from(Uuid::now_v7());
     let mut scene = scene_with_zone("Primary", "desk:main", effect_id);
+    let mut mgr = manager_for(&scene);
     let scene_id = scene.id;
     scene.zones[0].role = ZoneRole::Primary;
 
@@ -444,9 +445,9 @@ fn scene_manager_reapplying_an_effect_mints_another_layer_id() {
 
 #[test]
 fn scene_manager_clear_zone_effect_clears_effect_layers() {
-    let mut mgr = SceneManager::new();
     let effect_id = EffectId::from(Uuid::now_v7());
     let mut scene = scene_with_zone("Clearable", "desk:main", effect_id);
+    let mut mgr = manager_for(&scene);
     let scene_id = scene.id;
     let zone_id = scene.zones[0].id;
     scene.zones[0].layers = vec![effect_layer(effect_id, 0.5)];
@@ -470,9 +471,9 @@ fn scene_manager_clear_zone_effect_clears_effect_layers() {
 
 #[test]
 fn scene_manager_add_layer_preserves_authored_effect_and_refreshes_cache() {
-    let mut mgr = SceneManager::new();
     let effect_id = EffectId::from(Uuid::now_v7());
     let scene = scene_with_zone("Layered", "desk:main", effect_id);
+    let mut mgr = manager_for(&scene);
     let scene_id = scene.id;
     let zone_id = scene.zones[0].id;
 
@@ -507,9 +508,9 @@ fn scene_manager_add_layer_preserves_authored_effect_and_refreshes_cache() {
 
 #[test]
 fn scene_manager_remove_layer_bumps_versions() {
-    let mut mgr = SceneManager::new();
     let effect_id = EffectId::from(Uuid::now_v7());
     let mut scene = scene_with_zone("Mutable", "desk:main", effect_id);
+    let mut mgr = manager_for(&scene);
     let scene_id = scene.id;
     let zone_id = scene.zones[0].id;
     let base = effect_layer(effect_id, 0.5);
@@ -540,9 +541,9 @@ fn scene_manager_remove_layer_bumps_versions() {
 
 #[test]
 fn scene_manager_reorder_layers_requires_exact_permutation() {
-    let mut mgr = SceneManager::new();
     let effect_id = EffectId::from(Uuid::now_v7());
     let mut scene = scene_with_zone("Ordered", "desk:main", effect_id);
+    let mut mgr = manager_for(&scene);
     let scene_id = scene.id;
     let zone_id = scene.zones[0].id;
     let base = color_layer([0.0, 0.0, 0.0, 1.0]);
@@ -582,9 +583,9 @@ fn scene_manager_reorder_layers_requires_exact_permutation() {
 
 #[test]
 fn scene_manager_patch_layer_effect_controls_uses_layers_version() {
-    let mut mgr = SceneManager::new();
     let effect_id = EffectId::from(Uuid::now_v7());
     let mut scene = scene_with_zone("Controls", "desk:main", effect_id);
+    let mut mgr = manager_for(&scene);
     let scene_id = scene.id;
     let zone_id = scene.zones[0].id;
     let base = color_layer([0.0, 0.0, 0.0, 1.0]);
@@ -652,13 +653,12 @@ fn scene_manager_activate_nonexistent_fails() {
 
 #[test]
 fn scene_manager_deactivate_restores_previous() {
-    let mut mgr = SceneManager::new();
-
-    let scene_a = make_scene("Base");
+    let scene_a = plain_scene("Base");
+    let mut mgr = manager_for(&scene_a);
     let id_a = scene_a.id;
     mgr.create(scene_a).expect("create A");
 
-    let mut scene_b = make_scene("Overlay");
+    let mut scene_b = plain_scene("Overlay");
     scene_b.priority = ScenePriority::TRIGGER;
     let id_b = scene_b.id;
     mgr.create(scene_b).expect("create B");
@@ -685,12 +685,12 @@ fn scene_manager_deactivate_empty_is_noop() {
 
 #[test]
 fn scene_manager_transition_plan_keeps_authored_zones_without_flat_assignments() {
-    let mut mgr = SceneManager::new();
     let scene_a = scene_with_zone("Ambient", "desk:main", EffectId::from(Uuid::now_v7()));
     let scene_b = scene_with_zone("Focus", "desk:main", EffectId::from(Uuid::now_v7()));
     let id_a = scene_a.id;
     let id_b = scene_b.id;
     let zone_b = scene_b.zones[0].clone();
+    let mut mgr = manager_for(&scene_a);
 
     mgr.create(scene_a).expect("create scene A");
     mgr.create(scene_b).expect("create scene B");
@@ -735,6 +735,16 @@ fn transition_color_interpolation_oklab() {
 // PriorityStack Tests
 // ═══════════════════════════════════════════════════════════════════════
 
+fn entry(scene_id: SceneId, priority: ScenePriority) -> StackEntry {
+    StackEntry {
+        scene_id,
+        priority,
+        coverage: BTreeSet::new(),
+        screens: true,
+        dials: BTreeMap::new(),
+    }
+}
+
 #[test]
 fn priority_stack_push_peek_returns_highest() {
     let mut stack = PriorityStack::new();
@@ -742,8 +752,8 @@ fn priority_stack_push_peek_returns_highest() {
     let low_id = SceneId::new();
     let high_id = SceneId::new();
 
-    stack.push(low_id, ScenePriority::AMBIENT);
-    stack.push(high_id, ScenePriority::ALERT);
+    stack.push(entry(low_id, ScenePriority::AMBIENT));
+    stack.push(entry(high_id, ScenePriority::ALERT));
 
     let top = stack.peek().expect("stack should not be empty");
     assert_eq!(top.scene_id, high_id);
@@ -751,18 +761,16 @@ fn priority_stack_push_peek_returns_highest() {
 }
 
 #[test]
-fn priority_stack_pop_restores_next_highest() {
+fn priority_stack_remove_restores_next_highest() {
     let mut stack = PriorityStack::new();
 
     let base_id = SceneId::new();
     let overlay_id = SceneId::new();
 
-    stack.push(base_id, ScenePriority::AMBIENT);
-    stack.push(overlay_id, ScenePriority::USER);
+    stack.push(entry(base_id, ScenePriority::AMBIENT));
+    stack.push(entry(overlay_id, ScenePriority::USER));
 
-    // Pop the overlay.
-    let popped = stack.pop().expect("pop should succeed");
-    assert_eq!(popped.scene_id, overlay_id);
+    assert!(stack.remove(&overlay_id));
 
     // Base should now be on top.
     let top = stack.peek().expect("base should remain");
@@ -770,22 +778,110 @@ fn priority_stack_pop_restores_next_highest() {
 }
 
 #[test]
-fn priority_stack_equal_priority_fifo() {
+fn priority_stack_puts_the_latest_of_equal_priority_first() {
     let mut stack = PriorityStack::new();
 
     let first_id = SceneId::new();
     let second_id = SceneId::new();
 
-    stack.push(first_id, ScenePriority::USER);
-    // Small sleep to ensure distinct timestamps for FIFO ordering.
-    thread::sleep(Duration::from_millis(2));
-    stack.push(second_id, ScenePriority::USER);
+    stack.push(entry(first_id, ScenePriority::USER));
+    stack.push(entry(second_id, ScenePriority::USER));
 
-    // The most recently pushed entry should win (FIFO: last-in is active).
     let top = stack.peek().expect("stack should not be empty");
     assert_eq!(
         top.scene_id, second_id,
         "most recently pushed equal-priority entry should win"
+    );
+}
+
+#[test]
+fn priority_stack_holds_a_scene_once_and_moves_it_up_when_pushed_again() {
+    let mut stack = PriorityStack::new();
+    let first_id = SceneId::new();
+    let second_id = SceneId::new();
+    let alert_id = SceneId::new();
+    stack.push(entry(first_id, ScenePriority::USER));
+    stack.push(entry(second_id, ScenePriority::USER));
+    stack.push(entry(alert_id, ScenePriority::ALERT));
+
+    stack.push(entry(first_id, ScenePriority::USER));
+
+    let order = stack
+        .entries()
+        .iter()
+        .map(|entry| entry.scene_id)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        order,
+        vec![alert_id, first_id, second_id],
+        "it moves to the top of its own priority"
+    );
+}
+
+#[test]
+fn priority_stack_gives_a_scene_an_entry_for_each_place_it_has() {
+    let mut stack = PriorityStack::new();
+    let [whole, part] = [SceneId::new(), SceneId::new()];
+    let [desk, theater] = [ZoneId::new(), ZoneId::new()];
+    let covering = |scene_id, zones: &[ZoneId], screens| StackEntry {
+        coverage: zones.iter().copied().collect(),
+        screens,
+        ..entry(scene_id, ScenePriority::USER)
+    };
+    stack.push(covering(whole, &[desk, theater], true));
+    stack.push(covering(part, &[theater], true));
+    stack.push(covering(whole, &[theater], false));
+    assert_eq!(
+        stack.entries(),
+        [
+            covering(whole, &[theater], false),
+            covering(part, &[theater], true),
+            covering(whole, &[desk], true),
+        ],
+        "the desk and the screens stay where they were"
+    );
+
+    stack.push(covering(whole, &[desk, theater], true));
+    assert_eq!(stack.of(&whole).count(), 1, "all of it is one place");
+    assert!(stack.remove(&whole));
+    assert_eq!(stack.entries(), [covering(part, &[theater], true)]);
+}
+
+#[test]
+fn priority_stack_follows_a_scene_to_the_zones_it_gains() {
+    let [scene, other] = [SceneId::new(), SceneId::new()];
+    let [desk, theater, hallway] = [ZoneId::new(), ZoneId::new(), ZoneId::new()];
+    let set = |zones: &[ZoneId]| zones.iter().copied().collect::<BTreeSet<_>>();
+    let covering = |scene_id, zones: &[ZoneId]| StackEntry {
+        coverage: set(zones),
+        screens: false,
+        ..entry(scene_id, ScenePriority::USER)
+    };
+    let mut stack = PriorityStack::new();
+    for part in [
+        covering(scene, &[desk]),
+        covering(other, &[theater, hallway]),
+        covering(scene, &[theater]),
+    ] {
+        stack.push(part);
+    }
+
+    let had = set(&[desk, theater]);
+    stack.follow(&scene, &set(&[desk, theater, hallway]), &had);
+    assert_eq!(
+        stack.entries()[2],
+        covering(scene, &[desk]),
+        "it was partly on"
+    );
+    stack.follow(&scene, &had, &set(&[desk, theater, hallway]));
+    assert_eq!(
+        stack.entries(),
+        [
+            covering(scene, &[theater]),
+            covering(other, &[theater, hallway]),
+            covering(scene, &[desk, hallway]),
+        ],
+        "beneath the scene that has the hallway"
     );
 }
 
@@ -805,9 +901,9 @@ fn priority_stack_remove_by_id() {
     let b = SceneId::new();
     let c = SceneId::new();
 
-    stack.push(a, ScenePriority::AMBIENT);
-    stack.push(b, ScenePriority::USER);
-    stack.push(c, ScenePriority::TRIGGER);
+    stack.push(entry(a, ScenePriority::AMBIENT));
+    stack.push(entry(b, ScenePriority::USER));
+    stack.push(entry(c, ScenePriority::TRIGGER));
 
     // Remove the middle entry.
     assert!(stack.remove(&b));
@@ -819,9 +915,9 @@ fn priority_stack_remove_by_id() {
 }
 
 #[test]
-fn priority_stack_pop_empty_returns_none() {
+fn priority_stack_remove_of_a_scene_it_does_not_hold_does_nothing() {
     let mut stack = PriorityStack::new();
-    assert!(stack.pop().is_none());
+    assert!(!stack.remove(&SceneId::new()));
 }
 
 #[test]
@@ -834,10 +930,10 @@ fn priority_stack_multiple_priorities_order() {
     let alert_id = SceneId::new();
 
     // Push in arbitrary order.
-    stack.push(user_id, ScenePriority::USER);
-    stack.push(alert_id, ScenePriority::ALERT);
-    stack.push(ambient_id, ScenePriority::AMBIENT);
-    stack.push(trigger_id, ScenePriority::TRIGGER);
+    stack.push(entry(user_id, ScenePriority::USER));
+    stack.push(entry(alert_id, ScenePriority::ALERT));
+    stack.push(entry(ambient_id, ScenePriority::AMBIENT));
+    stack.push(entry(trigger_id, ScenePriority::TRIGGER));
 
     // Top should be alert (highest).
     let entries = stack.entries();
@@ -1128,13 +1224,12 @@ fn automation_reset_cooldown() {
 
 #[test]
 fn scene_manager_activate_starts_transition() {
-    let mut mgr = SceneManager::new();
-
-    let scene_a = make_scene("Scene A");
+    let scene_a = plain_scene("Scene A");
+    let mut mgr = manager_for(&scene_a);
     let id_a = scene_a.id;
     mgr.create(scene_a).expect("create A");
 
-    let scene_b = make_scene("Scene B");
+    let scene_b = plain_scene("Scene B");
     let id_b = scene_b.id;
     mgr.create(scene_b).expect("create B");
 

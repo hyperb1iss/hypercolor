@@ -5,6 +5,9 @@
 
 #![cfg(target_os = "windows")]
 
+#[path = "support/rig.rs"]
+mod rig;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -120,6 +123,9 @@ async fn install_effect_with_test_demand_activation(
         layers_version: 0,
     }];
     let mut scenes = state.scene_manager.snapshot().await;
+    scenes
+        .restore_partition(rig::rig_of(&scene.zones))
+        .expect("fixture zone becomes the rig's");
     scenes.create(scene.clone()).expect("fixture scene creates");
     scenes
         .activate(&scene.id, None)

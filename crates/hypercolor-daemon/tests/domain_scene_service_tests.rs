@@ -6,6 +6,9 @@
 //! guards the short lock scopes, the durability receipt, and the
 //! ordering the commit sequencer imposes on publication.
 
+#[path = "support/rig.rs"]
+mod rig;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -39,12 +42,13 @@ use hypercolor_types::spatial::{
 };
 use uuid::Uuid;
 
+use hypercolor_daemon::LayoutTransactionRejection;
 use hypercolor_daemon::app_state::AppState;
 use hypercolor_daemon::domain::commit::CommitDurability;
 use hypercolor_daemon::domain::effect::{ApplyEffect, RequestedTransition, apply_effect};
 use hypercolor_daemon::domain::scene::{
-    ActivateScene, CreateScene, SceneService, SnapshotScene, activate_scene, commit_scene,
-    create_scene, deactivate_scene, delete_scene, snapshot_scene,
+    ActivateScene, CreateScene, DeactivateScene, SceneService, SnapshotScene, activate_scene,
+    commit_scene, create_scene, deactivate_scene, delete_scene, snapshot_scene,
 };
 use hypercolor_daemon::domain::scene_tree::{
     ClearScene, PatchLayerControls, clear_scene, patch_layer_controls, read_document,
@@ -64,27 +68,15 @@ fn isolated_state() -> (Arc<AppState>, tempfile::TempDir) {
 
 async fn seed_scene(state: &Arc<AppState>, scene: Scene) {
     let mut mutation = state.scene_manager.begin_mutation().await;
-    mutation
-        .create_scene(scene)
-        .expect("test scene should be created");
+    rig::write_scene(&mut mutation, &scene);
     commit_scene(&state.domains.scene, mutation)
         .await
         .expect("test scene should commit");
 }
 
 async fn seed_active_scene(state: &Arc<AppState>, scene: Scene) {
-    let scene_id = scene.id;
     let mut mutation = state.scene_manager.begin_mutation().await;
-    mutation
-        .create_scene(scene)
-        .expect("test scene should be created");
-    mutation
-        .activate(
-            scene_id,
-            None,
-            hypercolor_types::event::SceneChangeReason::UserActivate,
-        )
-        .expect("test scene should activate");
+    rig::show_scene(&mut mutation, &scene);
     commit_scene(&state.domains.scene, mutation)
         .await
         .expect("test scene should commit");
@@ -164,46 +156,6 @@ fn test_effect_metadata(name: &str) -> EffectMetadata {
 }
 
 #[tokio::test]
-async fn clearing_a_zone_retires_its_transient_layout_preview() {
-    let (state, _tempdir) = isolated_state();
-    let (zone_id, layout) = {
-        let manager = state.scene_manager.snapshot().await;
-        let zone = manager
-            .active_scene()
-            .and_then(Scene::primary_zone)
-            .expect("default scene should have a primary zone");
-        (zone.id, zone.layout.clone())
-    };
-    state
-        .zone_layout_previews
-        .set(
-            ZoneLayoutPreviewOwner::new(),
-            SceneId::DEFAULT,
-            zone_id,
-            layout,
-        )
-        .await;
-
-    clear_scene(
-        &state.domains.scene_tree,
-        ClearScene {
-            zone: Some(zone_id),
-            fence: None,
-        },
-    )
-    .await
-    .expect("zone clear should commit");
-
-    assert!(
-        state
-            .zone_layout_previews
-            .scene_overrides(SceneId::DEFAULT)
-            .await
-            .is_empty()
-    );
-}
-
-#[tokio::test]
 async fn control_patch_refuses_a_revision_resolved_before_a_scene_switch() {
     let (state, _tempdir) = isolated_state();
     let stale = read_document(&state.domains.scene_tree)
@@ -215,6 +167,7 @@ async fn control_patch_refuses_a_revision_resolved_before_a_scene_switch() {
     activate_scene(
         &state.domains.scene_library,
         ActivateScene {
+            zones: None,
             scene_id: next_scene_id,
             transition_ms: None,
         },
@@ -466,6 +419,7 @@ async fn apply_command(state: &AppState, effect: &EffectMetadata) -> ApplyEffect
         fence: None,
         transition: RequestedTransition::cut(),
         wake_output: true,
+        unattended: false,
     }
 }
 
@@ -589,25 +543,33 @@ async fn apply_effect_refuses_an_unimplemented_transition_from_either_transport(
 }
 
 #[tokio::test]
-async fn apply_effect_conflicts_when_the_active_scene_is_snapshot_locked() {
+async fn apply_effect_opens_a_zone_the_locked_scene_owns() {
     let (state, _tempdir) = isolated_state();
     let metadata = test_effect_metadata("aurora");
     insert_effect(&state, &metadata).await;
 
     let mut scene = named_scene("frozen");
     scene.mutation_mode = SceneMutationMode::Snapshot;
+    let locked = scene.id;
     seed_active_scene(&state, scene).await;
+    let saved = state.scene_manager.snapshot().await.get(&locked).cloned();
+    let revision = state.scene_manager.revision();
 
-    let error = apply_effect(
+    let applied = apply_effect(
         &state.domains.effects,
         apply_command(&state, &metadata).await,
         MutationContext::mcp(),
     )
     .await
-    .expect_err("a snapshot scene refuses runtime rewriting");
-    assert!(
-        matches!(error, DomainError::Conflict { .. }),
-        "expected Conflict, got {error:?}"
+    .expect("an effect goes into a locked zone");
+
+    let manager = state.scene_manager.snapshot().await;
+    assert_eq!(manager.zone_owner(applied.zone.id), Some(SceneId::DEFAULT));
+    assert_eq!(manager.get(&locked), saved.as_ref());
+    assert_eq!(
+        state.scene_manager.revision(),
+        revision + 1,
+        "letting the zone go and filling it is one commit"
     );
 }
 
@@ -624,6 +586,7 @@ async fn activate_scene_switches_the_current_scene_and_publishes_once() {
     let activated = activate_scene(
         &state.domains.scene_library,
         ActivateScene {
+            zones: None,
             scene_id,
             transition_ms: None,
         },
@@ -701,6 +664,7 @@ async fn activation_persists_zones_after_auto_layout_convergence() {
         activate_scene(
             &state.domains.scene_library,
             ActivateScene {
+                zones: None,
                 scene_id,
                 transition_ms: None,
             },
@@ -736,10 +700,7 @@ async fn activation_persists_zones_after_auto_layout_convergence() {
     let runtime = hypercolor_daemon::runtime_state::load(&state.runtime_state_path)
         .expect("runtime state should load")
         .expect("activation should write runtime state");
-    assert_eq!(
-        runtime.active_scene_id.as_deref(),
-        Some(scene_id.to_string().as_str())
-    );
+    assert_eq!(runtime.active_scene_id(), Some(scene_id));
 }
 
 #[tokio::test]
@@ -795,6 +756,7 @@ async fn activation_sizes_a_stored_display_zone_without_rewriting_a_snapshot() {
             activate_scene(
                 &state.domains.scene_library,
                 ActivateScene {
+                    zones: None,
                     scene_id,
                     transition_ms: None,
                 },
@@ -913,6 +875,7 @@ async fn activation_converts_a_live_scenes_display_zones_and_saves_the_result() 
         activate_scene(
             &state.domains.scene_library,
             ActivateScene {
+                zones: None,
                 scene_id,
                 transition_ms: None,
             },
@@ -1079,6 +1042,7 @@ async fn connected_screens_are_listed_as_views_across_scene_switches() {
     activate_scene(
         &state.domains.scene_library,
         ActivateScene {
+            zones: None,
             scene_id,
             transition_ms: None,
         },
@@ -1096,8 +1060,8 @@ async fn connected_screens_are_listed_as_views_across_scene_switches() {
     let screen = &views[0].zone;
     assert_eq!(
         screen.id,
-        hypercolor_core::scene::screens::screen_zone_id(scene_id, connected_device),
-        "each scene has its own view of the screen"
+        hypercolor_core::scene::screens::screen_zone_id(connected_device),
+        "the screen's view has one id in every scene"
     );
     assert_eq!(screen.role, ZoneRole::Display);
     assert_eq!(
@@ -1134,6 +1098,7 @@ async fn activation_commits_before_layout_failure_and_still_applies_brightness()
     let activated = activate_scene(
         &state.domains.scene_library,
         ActivateScene {
+            zones: None,
             scene_id,
             transition_ms: None,
         },
@@ -1204,6 +1169,7 @@ async fn activation_applies_a_named_layout_without_reentering_its_guard() {
     let activation = activate_scene(
         &state.domains.scene_library,
         ActivateScene {
+            zones: None,
             scene_id,
             transition_ms: None,
         },
@@ -1235,6 +1201,59 @@ async fn activation_applies_a_named_layout_without_reentering_its_guard() {
     );
 }
 
+/// A scene is on whether or not its layout could be published, and the rig
+/// has the outputs of the layout that is.
+#[tokio::test]
+async fn a_layout_that_is_not_published_leaves_the_rig_on_the_active_one() {
+    let (state, _tempdir) = isolated_state();
+    let created = state
+        .domains
+        .layout
+        .create(hypercolor_types::api::layouts::CreateLayoutRequest {
+            name: "Refused Layout".to_owned(),
+            ..Default::default()
+        })
+        .await
+        .expect("the layout should create");
+    let mut scene = named_scene("layout scene");
+    scene.layout_id = Some(LayoutId::new(created.id).expect("valid layout id"));
+    let scene_id = scene.id;
+    seed_scene(&state, scene).await;
+    let active = state.spatial_engine.snapshot().layout().as_ref().clone();
+
+    let activation = activate_scene(
+        &state.domains.scene_library,
+        ActivateScene {
+            zones: None,
+            scene_id,
+            transition_ms: None,
+        },
+    );
+    tokio::pin!(activation);
+    let activated = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            tokio::select! {
+                result = &mut activation => break result,
+                () = tokio::time::sleep(Duration::from_millis(1)) => {
+                    state
+                        .layout_publication_test_executor()
+                        .reject_next_layout_publication(LayoutTransactionRejection::RendererStopped);
+                }
+            }
+        }
+    })
+    .await
+    .expect("the activation should finish")
+    .expect("the activation should commit");
+
+    assert!(!activated.layout.applied);
+    let manager = state.scene_manager.snapshot().await;
+    assert_eq!(manager.active_scene_id(), Some(&scene_id));
+    assert_eq!(state.spatial_engine.snapshot().layout().as_ref(), &active);
+    assert_eq!(manager.zone_records()[0].layout.id, active.id);
+    assert_eq!(manager.zone_records()[0].layout.zones, active.zones);
+}
+
 #[tokio::test]
 async fn activate_scene_honors_a_transition_override() {
     let (state, _tempdir) = isolated_state();
@@ -1247,6 +1266,7 @@ async fn activate_scene_honors_a_transition_override() {
     activate_scene(
         &state.domains.scene_library,
         ActivateScene {
+            zones: None,
             scene_id: first_id,
             transition_ms: None,
         },
@@ -1260,6 +1280,7 @@ async fn activate_scene_honors_a_transition_override() {
     activate_scene(
         &state.domains.scene_library,
         ActivateScene {
+            zones: None,
             scene_id: second_id,
             transition_ms: Some(2_500),
         },
@@ -1274,62 +1295,82 @@ async fn activate_scene_honors_a_transition_override() {
     assert_eq!(transition.spec.duration_ms, 2_500);
 }
 
+/// A layout someone is trying out is of the zone, whatever is on in it. It
+/// ends when the zone's layout is saved or changes beneath it.
 #[tokio::test]
-async fn activating_another_scene_retires_transient_layout_previews() {
+async fn a_layout_preview_lasts_until_the_zones_layout_changes() {
     let (state, _tempdir) = isolated_state();
-    let first = named_scene("evening");
-    let second = named_scene("night");
-    let (first_id, second_id) = (first.id, second.id);
-    seed_scene(&state, first).await;
-    seed_scene(&state, second).await;
-
-    activate_scene(
-        &state.domains.scene_library,
-        ActivateScene {
-            scene_id: first_id,
-            transition_ms: None,
-        },
-    )
-    .await
-    .expect("first activation should succeed");
-
-    let zone_id = ZoneId::new();
-    state
-        .zone_layout_previews
-        .set(
-            ZoneLayoutPreviewOwner::new(),
-            first_id,
-            zone_id,
-            preview_layout(),
-        )
-        .await;
-
-    activate_scene(
-        &state.domains.scene_library,
-        ActivateScene {
-            scene_id: second_id,
-            transition_ms: None,
-        },
-    )
-    .await
-    .expect("second activation should succeed");
-    activate_scene(
-        &state.domains.scene_library,
-        ActivateScene {
-            scene_id: first_id,
-            transition_ms: None,
-        },
-    )
-    .await
-    .expect("first scene should reactivate");
-
-    assert!(
+    seed_scene(&state, named_scene("evening")).await;
+    let evening = state
+        .scene_manager
+        .snapshot()
+        .await
+        .list()
+        .into_iter()
+        .find(|scene| scene.name == "evening")
+        .map(|scene| scene.id)
+        .expect("the scene is stored");
+    let (zone_id, layout) = {
+        let manager = state.scene_manager.snapshot().await;
+        let zone = &manager.zone_records()[0];
+        (zone.id, zone.layout.clone())
+    };
+    let preview = async || {
         state
             .zone_layout_previews
-            .scene_overrides(first_id)
-            .await
-            .is_empty(),
-        "reactivating a scene must not revive transient previews from its previous activation"
+            .set(ZoneLayoutPreviewOwner::new(), zone_id, preview_layout())
+            .await;
+    };
+    let previewed = async || state.zone_layout_previews.overrides().await.len() == 1;
+    preview().await;
+
+    activate_scene(
+        &state.domains.scene_library,
+        ActivateScene {
+            zones: None,
+            scene_id: evening,
+            transition_ms: None,
+        },
+    )
+    .await
+    .expect("activation should succeed");
+    assert!(previewed().await, "a scene switch moves no output");
+    clear_scene(
+        &state.domains.scene_tree,
+        ClearScene {
+            zone: Some(zone_id),
+            fence: None,
+        },
+    )
+    .await
+    .expect("zone clear should commit");
+    assert!(previewed().await, "and neither does clearing the zone");
+    delete_scene(&state.domains.scene_library, evening)
+        .await
+        .expect("scene should be deleted");
+    assert!(previewed().await, "nor deleting the scene that was on");
+
+    let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation
+        .set_zone_layout(SceneId::DEFAULT, zone_id, layout.clone())
+        .expect("the layout should save");
+    commit_scene(&state.domains.scene, mutation)
+        .await
+        .expect("the save should commit");
+    assert!(!previewed().await, "a save ends it, changed or not");
+
+    preview().await;
+    let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&SpatialLayout {
+        canvas_width: layout.canvas_width * 2,
+        ..layout
+    });
+    commit_scene(&state.domains.scene, mutation)
+        .await
+        .expect("the realign should commit");
+    assert!(
+        !previewed().await,
+        "a layout that moved on ends the preview made for the old one"
     );
 }
 
@@ -1339,6 +1380,7 @@ async fn activate_scene_refuses_an_unknown_scene() {
     let error = activate_scene(
         &state.domains.scene_library,
         ActivateScene {
+            zones: None,
             scene_id: SceneId::new(),
             transition_ms: None,
         },
@@ -1633,6 +1675,7 @@ async fn commit_generations_advance_the_scene_revision_in_order() {
 
 fn create_command(name: &str) -> CreateScene {
     CreateScene {
+        zones: None,
         name: name.to_owned(),
         description: Some(format!("{name} scene")),
         enabled: None,
@@ -1695,6 +1738,7 @@ async fn snapshot_scene_preserves_the_live_tree_and_captures_the_active_layout()
     let snapshot = snapshot_scene(
         &state.domains.scene_library,
         SnapshotScene {
+            zones: None,
             name: "Captured desk".to_owned(),
             description: Some("Runtime state".to_owned()),
         },
@@ -1777,21 +1821,13 @@ async fn delete_scene_deactivates_it_and_announces_both_changes() {
     activate_scene(
         &state.domains.scene_library,
         ActivateScene {
+            zones: None,
             scene_id: created.scene.id,
             transition_ms: None,
         },
     )
     .await
     .expect("scene should activate");
-    state
-        .zone_layout_previews
-        .set(
-            ZoneLayoutPreviewOwner::new(),
-            created.scene.id,
-            ZoneId::new(),
-            preview_layout(),
-        )
-        .await;
     let mut events = state.event_bus.subscribe_all();
 
     let deleted = delete_scene(&state.domains.scene_library, created.scene.id)
@@ -1809,14 +1845,6 @@ async fn delete_scene_deactivates_it_and_announces_both_changes() {
     let manager = state.scene_manager.snapshot().await;
     assert!(manager.get(&created.scene.id).is_none());
     drop(manager);
-    assert!(
-        state
-            .zone_layout_previews
-            .scene_overrides(created.scene.id)
-            .await
-            .is_empty(),
-        "deleting a scene must retire its transient layout previews"
-    );
 
     let seen = drain_events(&mut events);
     assert!(
@@ -1857,6 +1885,7 @@ async fn deactivate_scene_returns_to_default_and_reports_both_ends() {
     activate_scene(
         &state.domains.scene_library,
         ActivateScene {
+            zones: None,
             scene_id: created.scene.id,
             transition_ms: None,
         },
@@ -1864,7 +1893,7 @@ async fn deactivate_scene_returns_to_default_and_reports_both_ends() {
     .await
     .expect("scene should activate");
 
-    let deactivated = deactivate_scene(&state.domains.scene_library)
+    let deactivated = deactivate_scene(&state.domains.scene_library, DeactivateScene::default())
         .await
         .expect("deactivation should succeed");
 
@@ -2091,6 +2120,7 @@ async fn a_restored_scene_is_what_the_restoring_write_is_settled_against() {
         .cloned()
         .expect("default scene");
     default_scene.zones = vec![primary];
+    rig::install_rig(&mut mutation, &default_scene.zones);
     mutation
         .restore_scene(default_scene)
         .expect("the scene should restore");

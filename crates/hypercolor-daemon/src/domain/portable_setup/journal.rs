@@ -1,6 +1,8 @@
 //! Durable restore authority, separate from any transport acknowledgment.
 
-use hypercolor_types::portable_setup::SetupBindings;
+use std::collections::BTreeMap;
+
+use hypercolor_types::portable_setup::{PortableScene, SetupBindings};
 use uuid::Uuid;
 
 use super::{PortableSetupService, internal};
@@ -15,6 +17,8 @@ pub(super) use crate::portable_setup_state::{
 pub(super) struct RestoreRecovery {
     pub runtime: RuntimeRestoreProof,
     pub bindings: SetupBindings,
+    /// See [`RestoreJournal::Pending`].
+    pub zoned_scenes: Option<BTreeMap<Uuid, PortableScene>>,
 }
 
 /// Detect recovery authority before startup loaders or background writers run.

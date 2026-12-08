@@ -1,19 +1,27 @@
 +++
 title = "Scenes & snapshots"
-description = "Save, activate, and automate whole-rig lighting with scenes, snapshot mode, and start_scene boot restore."
+description = "Save, activate, and automate lighting for the whole rig or a single zone with scenes, snapshot mode, and start_scene boot restore."
 weight = 60
 +++
 
-Scenes are Hypercolor's reusable whole-rig lighting resource. A scene contains
-zones, layer stacks, effect controls, device assignments, display faces, an
-optional named layout, and an optional activation brightness. Activating one
-switches the entire rig in a single operation.
+Scenes are Hypercolor's reusable lighting. Your zones, and the devices in them,
+belong to the rig and stay the same whatever is on. A scene says what to show in
+them: a layer stack, effect controls, brightness, and power for each zone it
+covers, plus display faces, an optional named layout, and an optional activation
+brightness.
 
-The scene's mutation mode decides whether normal runtime actions may rewrite it:
+A scene may cover the whole rig or a single zone. Activating it changes the
+zones it covers in one operation and leaves every other zone as it is, so a
+"Movie Night" that covers only the Theater zone never touches your desk. When
+you deactivate it, each of its zones goes back to the scene beneath.
 
-- `live` scenes accept effect, control, and display-face changes while active.
-- `snapshot` scenes preserve a captured configuration and reject runtime
-  actions that would rewrite it.
+The scene's mutation mode decides whether what you change is saved into it:
+
+- `live` scenes take effect, control, and display-face changes while active.
+- `snapshot` scenes keep what they captured. Layer and control edits in a zone
+  one owns are refused. Power and brightness still turn, and are forgotten the
+  next time the scene is activated. A new effect or color always lands: the
+  scene lets go of that zone, and the effect goes into the scene beneath it.
 
 ## Create or capture a scene
 
@@ -23,8 +31,10 @@ Create a live scene when you want an editable workspace:
 hypercolor scenes create "Gaming Night" --description "Desk and displays"
 ```
 
-Create seeds a primary zone named "Main". You can then activate the scene and build its
-zones and layers through Studio, the REST API, or the normal effect commands.
+The new scene covers every zone and shows nothing in them yet. Activate it and
+build it up through Studio, the REST API, or the normal effect commands. To
+cover only some zones, name them in `zones` when you create the scene over
+[REST](@/api/rest.md) or with the MCP `create_scene` tool.
 
 Two more flags shape what you get. `--mutation-mode <live|snapshot>` sets the
 mode described above, defaulting to `live`, so `--mutation-mode snapshot`
@@ -39,11 +49,18 @@ hypercolor scenes snapshot "Ambient Work" \
   --description "Low, cool desk lighting"
 ```
 
-A snapshot copies the complete live scene into a new snapshot-mode scene. It
-includes zones, members, layers, controls, display faces, and the current named
-layout reference. Global output brightness is not captured. Brightness remains
-global state, although a scene may explicitly carry `activation_brightness` for
-use when it is activated.
+A snapshot saves what the rig shows as a new snapshot-mode scene: every zone's
+layers, controls, brightness, and power, the display faces, and the current
+named layout reference. Global output brightness is not captured. Brightness
+remains global state, although a scene may explicitly carry
+`activation_brightness` for use when it is activated.
+
+`POST /api/v1/scenes/snapshot` also takes `zones`, to save one zone's look and
+nothing else:
+
+```json
+{ "name": "Movie Night", "zones": ["Theater"] }
+```
 
 ## List, inspect, and activate scenes
 
@@ -53,13 +70,21 @@ hypercolor scenes info "Ambient Work"
 hypercolor scenes activate "Ambient Work"
 hypercolor scenes active
 hypercolor scenes deactivate
+hypercolor scenes deactivate "Ambient Work"
 ```
 
-Names are fuzzy matched when activating or inspecting a scene. Deactivate
-returns to the auto-managed Default scene.
+Names are fuzzy matched when activating or inspecting a scene. Deactivate takes
+the active scene off and shows the one beneath it. Name a scene to take that one
+off, whether or not it is in front. To take every saved scene off at once, run
+`hypercolor scenes activate default`.
 
-Scene activation commits the scene switch first. It then applies the scene's
-optional named layout and activation brightness. The REST response reports the
+Add `--zone` to `activate` or `deactivate` to do it in one zone. The other zones
+stay as they are, so a scene that covers the whole rig can be in front in the
+Theater and behind another scene at the desk.
+
+Scene activation commits the scene switch first. A scene that covers the primary
+zone then applies its optional named layout and activation brightness; one that
+does not leaves both alone, because they are about the whole rig. The REST response reports the
 layout and brightness outcomes separately, so a missing layout or output error
 is visible without pretending the committed scene switch rolled back.
 
@@ -119,6 +144,29 @@ POST   /api/v1/scenes/{id}/activate
 
 `PUT` replaces a complete stored scene document. Fine-grained edits target the
 live tree under `/api/v1/scene`.
+
+## Upgrading from 0.10 or earlier
+
+Scenes used to carry their own copies of your zones, and the copies could
+differ. On the first start after the upgrade, Hypercolor gives the rig one set
+of zones and fits every scene to it. What was on stays on, with the same
+lights, effects, and brightness.
+
+The zones come from the scene that was on. If that scene kept every light in one
+zone and another scene divides them, the divided zones are used instead, so you
+don't lose them. A zone of another scene that matches none of these is dropped
+from that scene, and the daemon log names it.
+
+The files from before the upgrade are kept beside the new ones:
+
+| File | Copy |
+| --- | --- |
+| `scenes.json` in the data directory | `scenes.json.pre-durable-zones.bak` |
+| `runtime-state.json` in the state directory | `runtime-state.json.pre-durable-zones.bak` |
+
+Release 0.10 cannot read the new files and refuses to start with them. To go
+back to it, stop the daemon and put **both** copies back under their original
+names. Scene and zone changes made since the upgrade are not in them.
 
 ## Legacy profile import
 

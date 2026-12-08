@@ -1,6 +1,11 @@
-use hypercolor_types::scene::SceneId;
+use std::sync::Arc;
+
+use hypercolor_core::scene::TransitionScope;
+use hypercolor_core::spatial::{LayerFrame, LayerPlacement, is_led_sampled_zone};
+use hypercolor_types::scene::{SceneId, Zone, ZoneId};
 
 use super::producer_queue::ProducerFrame;
+use super::render_zones::zone_is_active;
 use super::scene_snapshot::SceneRuntimeSnapshot;
 use super::sparkleflinger::{CompositionLayer, CompositionMode, CompositionPlan};
 
@@ -10,6 +15,8 @@ pub(crate) struct PlannedSceneLayer {
     mode: CompositionMode,
     opacity: f32,
     opaque_hint: bool,
+    /// The part of the canvas the layer is drawn in, or all of it.
+    window: Option<LayerPlacement>,
 }
 
 impl PlannedSceneLayer {
@@ -19,6 +26,7 @@ impl PlannedSceneLayer {
             mode: CompositionMode::Replace,
             opacity: 1.0,
             opaque_hint,
+            window: None,
         }
     }
 
@@ -28,6 +36,14 @@ impl PlannedSceneLayer {
             mode: CompositionMode::Alpha,
             opacity,
             opaque_hint,
+            window: None,
+        }
+    }
+
+    fn in_window(self, window: LayerPlacement) -> Self {
+        Self {
+            window: Some(window),
+            ..self
         }
     }
 }
@@ -62,10 +78,16 @@ pub(crate) struct CompositionPlanner {
     active_transition: Option<SceneTransitionKey>,
     transition_base_frame: Option<ProducerFrame>,
     transition_base_opaque: bool,
+    /// The zones with a picture in the base frame.
+    transition_base_zones: Vec<ZoneId>,
     last_stable_frame: Option<ProducerFrame>,
     last_stable_opaque: bool,
     last_composed_frame: Option<ProducerFrame>,
     last_composed_opaque: bool,
+    /// The zones of the last frame compiled here.
+    last_zones: Option<Arc<[Zone]>>,
+    /// What the last transition frame compiled here was moving.
+    last_scope: TransitionScope,
 }
 
 impl CompositionPlanner {
@@ -74,10 +96,13 @@ impl CompositionPlanner {
             active_transition: None,
             transition_base_frame: None,
             transition_base_opaque: false,
+            transition_base_zones: Vec::new(),
             last_stable_frame: None,
             last_stable_opaque: false,
             last_composed_frame: None,
             last_composed_opaque: false,
+            last_zones: None,
+            last_scope: TransitionScope::WholeRig,
         }
     }
 
@@ -135,12 +160,16 @@ impl CompositionPlanner {
         let composition_layers = layers
             .into_iter()
             .map(|layer| {
-                CompositionLayer::from_parts(
+                let composed = CompositionLayer::from_parts(
                     layer.frame,
                     layer.mode,
                     layer.opacity,
                     layer.opaque_hint,
-                )
+                );
+                match layer.window {
+                    Some(window) => composed.with_placement(window),
+                    None => composed,
+                }
             })
             .collect::<Vec<_>>();
         let plan = if composition_layers.len() == 1 {
@@ -173,6 +202,7 @@ impl CompositionPlanner {
             self.last_composed_opaque = false;
             self.last_stable_frame = Some(current_frame.clone());
             self.last_stable_opaque = current_frame_opaque;
+            self.last_zones = Some(Arc::clone(&scene_runtime.resolved_zones));
             return CompiledCompositionPlan {
                 plan: CompositionPlan::single(
                     width,
@@ -194,6 +224,10 @@ impl CompositionPlanner {
             current_frame_opaque,
             interrupted_frame,
         );
+        self.last_zones = Some(Arc::clone(&scene_runtime.resolved_zones));
+        if let Some(transition) = &scene_runtime.active_transition {
+            self.last_scope.clone_from(&transition.scope);
+        }
         Self::compile(width, height, scene_runtime, layers)
     }
 
@@ -210,6 +244,7 @@ impl CompositionPlanner {
         if let Some(key) = transition_key {
             if self.active_transition != Some(key) {
                 self.active_transition = Some(key);
+                self.begin_base_zones(scene_runtime, interrupted_frame.is_some());
                 let (interrupted_frame, interrupted_opaque) = interrupted_frame.unzip();
                 self.transition_base_opaque = interrupted_opaque.unwrap_or_else(|| {
                     if self.last_stable_frame.is_some() {
@@ -225,6 +260,15 @@ impl CompositionPlanner {
 
             let opacity =
                 transition.map_or(1.0, |transition| transition.eased_progress.clamp(0.0, 1.0));
+            if let Some(windows) = self.partial_windows(scene_runtime) {
+                self.last_composed_opaque = current_frame_opaque;
+                return self.partial_transition_layers(
+                    &windows,
+                    current_frame,
+                    current_frame_opaque,
+                    opacity,
+                );
+            }
             self.last_composed_opaque =
                 self.transition_base_opaque || opacity >= 1.0 && current_frame_opaque;
             let mut layers = Vec::with_capacity(2);
@@ -257,6 +301,134 @@ impl CompositionPlanner {
             )]
         }
     }
+
+    /// Note whose pictures the base of a transition holds. One taken from an
+    /// interrupted transition also holds what that one was fading out, and
+    /// nothing of a zone that had gone dark outside it.
+    fn begin_base_zones(&mut self, scene_runtime: &SceneRuntimeSnapshot, interrupted: bool) {
+        self.transition_base_zones
+            .retain(|zone| interrupted && self.last_scope.includes(*zone));
+        let zones = self
+            .last_zones
+            .as_ref()
+            .filter(|_| interrupted || self.last_stable_frame.is_some())
+            .unwrap_or(&scene_runtime.resolved_zones);
+        for zone in zones.iter().filter(|zone| draws(zone)) {
+            if !self.transition_base_zones.contains(&zone.id) {
+                self.transition_base_zones.push(zone.id);
+            }
+        }
+    }
+
+    /// The boxes of the canvas, in the order they are drawn, and whether each
+    /// fades, for a transition that leaves another part of the picture alone.
+    /// Where boxes overlap, the last one listed decides. `None` when the
+    /// transition moves every zone in either picture, and the whole canvas
+    /// fades.
+    ///
+    /// A pixel fades when the old picture shows a zone that takes part, or
+    /// nothing under one that does now. Old pixels of a zone that goes on
+    /// without the transition are never shown.
+    fn partial_windows(&self, scene_runtime: &SceneRuntimeSnapshot) -> Option<Vec<PartialWindow>> {
+        let scope = &scene_runtime.active_transition.as_ref()?.scope;
+        let drew = |zone: &Zone| self.transition_base_zones.contains(&zone.id);
+        let zones = || {
+            let zones = scene_runtime.resolved_zones.iter();
+            zones.filter(|zone| zone.display_target.is_none() && (draws(zone) || drew(zone)))
+        };
+        if zones().all(|zone| scope.includes(zone.id)) {
+            return None;
+        }
+        let appearing = zones().filter(|zone| scope.includes(zone.id) && !drew(zone));
+        let standing = [true, false].into_iter().flat_map(|led_sampled| {
+            zones()
+                .filter(|zone| !scope.includes(zone.id) || drew(zone))
+                .flat_map(|zone| zone.layout.zones.iter().map(move |output| (zone, output)))
+                .filter(move |(_, output)| is_led_sampled_zone(output) == led_sampled)
+        });
+        Some(
+            appearing
+                .flat_map(|zone| zone.layout.zones.iter().map(move |output| (zone, output)))
+                .chain(standing)
+                .filter_map(|(zone, output)| {
+                    Some(PartialWindow {
+                        shown: LayerFrame::of_output(output)?,
+                        fades: scope.includes(zone.id),
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    /// The live picture, with the old one fading out over it in the windows
+    /// that fade. A window that overlaps one that already fades shows the
+    /// live picture again first, so no pixel is faded twice.
+    fn partial_transition_layers(
+        &self,
+        windows: &[PartialWindow],
+        current_frame: &ProducerFrame,
+        current_frame_opaque: bool,
+        opacity: f32,
+    ) -> Vec<PlannedSceneLayer> {
+        let live = || PlannedSceneLayer::replace(current_frame.clone(), current_frame_opaque);
+        let mut layers = vec![live()];
+        let Some(base) = self
+            .transition_base_frame
+            .as_ref()
+            .filter(|_| opacity < 1.0)
+        else {
+            return layers;
+        };
+        let size = |frame: &ProducerFrame| (frame.width(), frame.height());
+        for (index, window) in windows.iter().enumerate() {
+            let placed =
+                |frame| LayerPlacement::window(&window.shown, size(frame), size(current_frame));
+            let covers_a_fade = windows[..index]
+                .iter()
+                .any(|under| under.fades && boxes_meet(&under.shown, &window.shown));
+            if covers_a_fade && let Some(placement) = placed(current_frame) {
+                layers.push(live().in_window(placement));
+            }
+            if window.fades
+                && let Some(placement) = placed(base)
+            {
+                let fading = PlannedSceneLayer::alpha(
+                    base.clone(),
+                    1.0 - opacity,
+                    self.transition_base_opaque,
+                );
+                layers.push(fading.in_window(placement));
+            }
+        }
+        layers
+    }
+}
+
+/// One output's box on the canvas during a partial transition.
+struct PartialWindow {
+    shown: LayerFrame,
+    /// Whether the old picture fades out in it. The live one shows alone
+    /// otherwise.
+    fades: bool,
+}
+
+/// Whether a zone has a picture on the scene canvas.
+fn draws(zone: &Zone) -> bool {
+    zone.display_target.is_none() && zone_is_active(zone)
+}
+
+/// Whether the upright boxes around two placed ones touch.
+fn boxes_meet(a: &LayerFrame, b: &LayerFrame) -> bool {
+    let reach = |shown: &LayerFrame| {
+        let (sin, cos) = shown.rotation.sin_cos();
+        let (x, y) = (shown.extent.x * 0.5, shown.extent.y * 0.5);
+        (
+            (x * cos).abs() + (y * sin).abs(),
+            (x * sin).abs() + (y * cos).abs(),
+        )
+    };
+    let ((a_x, a_y), (b_x, b_y)) = (reach(a), reach(b));
+    (a.center.x - b.center.x).abs() <= a_x + b_x && (a.center.y - b.center.y).abs() <= a_y + b_y
 }
 
 fn composition_metadata(
@@ -295,6 +467,7 @@ fn transition_key(scene_runtime: &SceneRuntimeSnapshot) -> Option<SceneTransitio
 mod tests {
     use std::collections::HashMap;
 
+    use hypercolor_core::scene::TransitionScope;
     use hypercolor_types::canvas::{Canvas, Rgba};
     #[cfg(feature = "wgpu")]
     use hypercolor_types::config::RenderAccelerationMode;
@@ -393,7 +566,9 @@ mod tests {
                     eased_progress: 0.5,
                     awaits_content: true,
                     color_interpolation: hypercolor_types::scene::ColorInterpolation::Srgb,
+                    scope: hypercolor_core::scene::TransitionScope::WholeRig,
                 }),
+                arrived_transition: None,
                 resolved_zones: vec![sample_zone()].into(),
                 resolved_zones_revision: 1,
                 zone_layout_preview_generation: 0,
@@ -467,7 +642,9 @@ mod tests {
                 eased_progress: 0.5,
                 awaits_content: true,
                 color_interpolation: hypercolor_types::scene::ColorInterpolation::Srgb,
+                scope: hypercolor_core::scene::TransitionScope::WholeRig,
             }),
+            arrived_transition: None,
             resolved_zones: Vec::new().into(),
             resolved_zones_revision: 0,
             zone_layout_preview_generation: 0,
@@ -495,6 +672,195 @@ mod tests {
         assert_ne!(pixel, [0, 0, 255, 255].as_slice());
     }
 
+    /// A canvas of eight pixels in one row and the color of each.
+    fn row(color: Rgba) -> ProducerFrame {
+        let mut canvas = Canvas::new(8, 1);
+        canvas.fill(color);
+        ProducerFrame::Canvas(canvas)
+    }
+
+    /// A zone whose outputs cover `spans` of that row, lit or dark.
+    fn row_zone(lit: bool, spans: &[(u8, u8)]) -> Zone {
+        let mut zone = sample_zone();
+        let output = zone.layout.zones.remove(0);
+        zone.layout.zones = spans
+            .iter()
+            .enumerate()
+            .map(|(index, (start, end))| {
+                let (start, end) = (f32::from(*start) / 8.0, f32::from(*end) / 8.0);
+                let mut output = output.clone();
+                output.id = format!("{}:{index}", zone.id);
+                output.position = NormalizedPosition::new(f32::midpoint(start, end), 0.5);
+                output.size = NormalizedPosition::new(end - start, 1.0);
+                output
+            })
+            .collect();
+        if !lit {
+            zone.layers.clear();
+        }
+        zone
+    }
+
+    /// A planner whose pictures are rows of one color.
+    struct Rows {
+        planner: CompositionPlanner,
+        sparkleflinger: SparkleFlinger,
+    }
+
+    impl Rows {
+        fn new() -> Self {
+            Self {
+                planner: CompositionPlanner::new(),
+                sparkleflinger: SparkleFlinger::cpu(),
+            }
+        }
+
+        /// The row shown when `zones` draw `color`, in the transition with
+        /// this epoch, progress, and moving zone if there is one.
+        fn show(
+            &mut self,
+            color: [u8; 3],
+            zones: &[&Zone],
+            transition: Option<(u64, f32, &Zone)>,
+        ) -> Vec<[u8; 3]> {
+            let zones = zones.iter().copied().cloned().collect::<Vec<_>>();
+            let runtime = SceneRuntimeSnapshot {
+                resolved_zones: zones.into(),
+                active_transition: transition.map(|(epoch, progress, moving)| {
+                    SceneTransitionSnapshot {
+                        epoch,
+                        from_scene: Some(hypercolor_types::scene::SceneId::DEFAULT),
+                        to_scene: Some(hypercolor_types::scene::SceneId::DEFAULT),
+                        progress,
+                        eased_progress: progress,
+                        scope: TransitionScope::zones([moving.id], false),
+                        ..SceneTransitionSnapshot::default()
+                    }
+                }),
+                ..SceneRuntimeSnapshot::default()
+            };
+            let interrupted = self
+                .planner
+                .take_interruption_handoff(&runtime)
+                .and_then(|handoff| Some((handoff.frame?, handoff.opaque)));
+            let live = row(Rgba::new(color[0], color[1], color[2], 255));
+            let compiled =
+                self.planner
+                    .compile_primary_frame(8, 1, &runtime, live, true, interrupted);
+            let composed = self.sparkleflinger.compose(compiled.plan);
+            let canvas = composed.sampling_canvas.expect("a CPU canvas");
+            let shown = canvas
+                .as_rgba_bytes()
+                .chunks(4)
+                .map(|pixel| [pixel[0], pixel[1], pixel[2]])
+                .collect();
+            self.planner
+                .observe_composed_frame(&runtime, Some(ProducerFrame::Canvas(canvas)));
+            shown
+        }
+    }
+
+    /// A partial transition halfway, from a blue picture to a green one, over
+    /// zones as they were and as they are. `M` is a pixel halfway between the
+    /// two, `g` one of the live picture, `?` any other mix.
+    fn halfway(before: &[&Zone], now: &[&Zone], moving: &Zone) -> String {
+        let mut rows = Rows::new();
+        rows.show([0, 0, 255], before, None);
+        rows.show([0, 255, 0], now, Some((1, 0.5, moving)))
+            .into_iter()
+            .map(|pixel| match pixel {
+                [0, 255, 0] => 'g',
+                // Half of each color's light.
+                [0, green @ 180..=195, blue @ 180..=195] if green.abs_diff(blue) < 4 => 'M',
+                _ => '?',
+            })
+            .collect()
+    }
+
+    /// Where boxes overlap, the canvas shows the zone drawn last, and only
+    /// what that zone shows decides whether the pixel fades.
+    #[test]
+    fn a_partial_canvas_fade_follows_the_zone_on_top() {
+        let theater = row_zone(true, &[(0, 4)]);
+        let desk = row_zone(true, &[(2, 6)]);
+        let zones = [&theater, &desk];
+        assert_eq!(halfway(&zones, &zones, &theater), "MMgggggg", "desk on top");
+        assert_eq!(halfway(&zones, &zones, &desk), "ggMMMMgg", "desk on top");
+    }
+
+    #[test]
+    fn a_partial_canvas_fade_blends_overlapping_outputs_once() {
+        let shared = row_zone(true, &[(0, 4), (2, 6)]);
+        let shelf = row_zone(true, &[(7, 8)]);
+        let zones = [&shared, &shelf];
+        assert_eq!(halfway(&zones, &zones, &shared), "MMMMMMgg");
+    }
+
+    /// Old pixels of a zone that goes on are never shown, where a zone that
+    /// was dark lights up over it or one that was lit goes dark.
+    #[test]
+    fn a_partial_canvas_fade_shows_no_old_pixels_of_a_zone_left_out() {
+        // Under the theater's first output was the desk, which is still
+        // moving. Under the second was nothing.
+        let theater = row_zone(true, &[(2, 4), (6, 8)]);
+        let mut dark = theater.clone();
+        dark.layers.clear();
+        let desk = row_zone(true, &[(0, 4)]);
+        assert_eq!(
+            halfway(&[&desk, &dark], &[&desk, &theater], &theater),
+            "ggggggMM",
+            "a zone that was dark"
+        );
+        assert_eq!(
+            halfway(&[&desk, &theater], &[&desk, &dark], &theater),
+            "ggMMggMM",
+            "a zone that goes dark"
+        );
+    }
+
+    /// The desk goes dark while the theater under it fades. From then on its
+    /// box shows the theater, and an interruption fades the theater there as
+    /// it does beside it.
+    #[test]
+    fn a_zone_dark_before_an_interruption_is_no_window_of_the_next_fade() {
+        let theater = row_zone(true, &[(0, 4)]);
+        let desk = row_zone(true, &[(2, 4)]);
+        let shelf = row_zone(true, &[(6, 8)]);
+        let mut dark = desk.clone();
+        dark.enabled = false;
+        let mut rows = Rows::new();
+        rows.show([255, 0, 0], &[&theater, &desk, &shelf], None);
+        let lit = [&theater, &desk, &shelf];
+        rows.show([0, 0, 255], &lit, Some((1, 0.5, &theater)));
+        let now = [&theater, &dark, &shelf];
+        let last = rows.show([0, 0, 255], &now, Some((1, 0.5, &theater)));
+        let next = rows.show([0, 255, 0], &now, Some((2, 0.0, &theater)));
+        assert_eq!(
+            next[..4],
+            last[..4],
+            "the theater starts from what it showed"
+        );
+        assert_eq!(next[6..], [[0, 255, 0]; 2], "the shelf is live");
+    }
+
+    #[test]
+    fn interruptions_note_each_zone_of_the_base_once() {
+        let theater = row_zone(true, &[(0, 4)]);
+        let desk = row_zone(true, &[(4, 8)]);
+        let zones = [&theater, &desk];
+        let mut rows = Rows::new();
+        rows.show([255, 0, 0], &zones, None);
+        for epoch in 1..6 {
+            let moving = zones[usize::from(epoch % 2 == 0)];
+            rows.show([0, 0, 255], &zones, Some((epoch, 0.5, moving)));
+            let noted = &rows.planner.transition_base_zones;
+            assert!(
+                noted.len() == 2 && zones.iter().all(|zone| noted.contains(&zone.id)),
+                "transition {epoch}: {noted:?}"
+            );
+        }
+    }
+
     #[test]
     fn interrupted_transition_starts_from_latest_composed_frame() {
         let mut planner = CompositionPlanner::new();
@@ -515,6 +881,7 @@ mod tests {
                 eased_progress: 0.5,
                 awaits_content: true,
                 color_interpolation: hypercolor_types::scene::ColorInterpolation::Srgb,
+                scope: hypercolor_core::scene::TransitionScope::WholeRig,
             }),
             ..SceneRuntimeSnapshot::default()
         };
@@ -541,6 +908,7 @@ mod tests {
                 eased_progress: 0.0,
                 awaits_content: true,
                 color_interpolation: hypercolor_types::scene::ColorInterpolation::Srgb,
+                scope: hypercolor_core::scene::TransitionScope::WholeRig,
             }),
             ..SceneRuntimeSnapshot::default()
         };
@@ -671,6 +1039,7 @@ mod tests {
                 eased_progress: 0.0,
                 awaits_content: true,
                 color_interpolation: hypercolor_types::scene::ColorInterpolation::Srgb,
+                scope: hypercolor_core::scene::TransitionScope::WholeRig,
             }),
             ..SceneRuntimeSnapshot::default()
         };

@@ -50,7 +50,7 @@ impl fmt::Display for SceneId {
 // ── Render Zones ─────────────────────────────────────────────────────────
 
 /// Opaque zone identifier. UUID v7 for time-sortable ordering.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ZoneId(pub Uuid);
 
 impl ZoneId {
@@ -58,6 +58,19 @@ impl ZoneId {
     #[must_use]
     pub fn new() -> Self {
         Self(Uuid::now_v7())
+    }
+
+    /// The id of the display zone that stands for a screen.
+    ///
+    /// It depends only on the device, so it is the same in every scene. The
+    /// namespace is the Default scene's id, which leaves the ids that scene
+    /// always had.
+    #[must_use]
+    pub fn of_screen(device_id: DeviceId) -> Self {
+        Self(Uuid::new_v5(
+            &SceneId::DEFAULT.0,
+            device_id.as_uuid().as_bytes(),
+        ))
     }
 }
 
@@ -73,7 +86,98 @@ impl fmt::Display for ZoneId {
     }
 }
 
-/// An independently laid out layer stack within a scene.
+/// What a zone is, in every scene: a durable partition of the rig's LED
+/// outputs with its own placement.
+///
+/// The rig holds one record per LED zone. A scene says what a zone shows with
+/// a [`ZoneLook`], and [`ZoneRecord::with_look`] joins the two into the
+/// [`Zone`] everything downstream reads. Display zones have no record: they
+/// are scene content that belongs to a device.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneRecord {
+    /// Identity, the same in every scene and across restarts.
+    pub id: ZoneId,
+
+    /// Display name, unique among the rig's LED zones.
+    pub name: String,
+
+    /// Optional long-form description.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+
+    /// Optional UI accent color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+
+    /// [`ZoneRole::Primary`] or [`ZoneRole::Custom`].
+    pub role: ZoneRole,
+
+    /// The zone's members and where each sits.
+    pub layout: SpatialLayout,
+}
+
+impl ZoneRecord {
+    /// The zone as a scene with this look shows it.
+    #[must_use]
+    pub fn with_look(&self, look: ZoneLook) -> Zone {
+        Zone {
+            id: self.id,
+            name: self.name.clone(),
+            description: self.description.clone(),
+            layers: look.layers,
+            layout: self.layout.clone(),
+            brightness: look.brightness,
+            enabled: look.enabled,
+            color: self.color.clone(),
+            display_target: None,
+            role: self.role,
+            controls_version: look.controls_version,
+            layers_version: look.layers_version,
+        }
+    }
+}
+
+/// What one scene shows in one zone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneLook {
+    /// Authored bottom-to-top layer stack.
+    #[serde(default)]
+    pub layers: Vec<SceneLayer>,
+
+    /// Zone brightness multiplier.
+    #[serde(default = "default_zone_brightness")]
+    pub brightness: f32,
+
+    /// Whether the zone is on.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+
+    /// See [`Zone::controls_version`].
+    #[serde(default)]
+    pub controls_version: u64,
+
+    /// See [`Zone::layers_version`].
+    #[serde(default)]
+    pub layers_version: u64,
+}
+
+impl Default for ZoneLook {
+    /// An empty zone that is on at full brightness.
+    fn default() -> Self {
+        Self {
+            layers: Vec::new(),
+            brightness: default_zone_brightness(),
+            enabled: default_true(),
+            controls_version: 0,
+            layers_version: 0,
+        }
+    }
+}
+
+/// An independently laid out layer stack within a scene: a [`ZoneRecord`]
+/// joined with the scene's [`ZoneLook`], or a screen's stored display zone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Zone {
@@ -123,6 +227,38 @@ pub struct Zone {
 }
 
 impl Zone {
+    /// Whether this is an LED zone, which the rig keeps a record for, and not
+    /// a screen's stored display zone.
+    #[must_use]
+    pub fn is_led_zone(&self) -> bool {
+        self.role != ZoneRole::Display && self.display_target.is_none()
+    }
+
+    /// What this zone is, without what it shows.
+    #[must_use]
+    pub fn record(&self) -> ZoneRecord {
+        ZoneRecord {
+            id: self.id,
+            name: self.name.clone(),
+            description: self.description.clone(),
+            color: self.color.clone(),
+            role: self.role,
+            layout: self.layout.clone(),
+        }
+    }
+
+    /// What this zone shows, without what it is.
+    #[must_use]
+    pub fn look(&self) -> ZoneLook {
+        ZoneLook {
+            layers: self.layers.clone(),
+            brightness: self.brightness,
+            enabled: self.enabled,
+            controls_version: self.controls_version,
+            layers_version: self.layers_version,
+        }
+    }
+
     /// Effect identities authored into this zone's layer stack.
     pub fn effect_ids(&self) -> impl Iterator<Item = crate::effect::EffectId> + '_ {
         self.layers.iter().filter_map(|layer| match layer.source {
@@ -548,57 +684,6 @@ impl Scene {
             Err(errors)
         }
     }
-}
-
-// ── Scene Scope ──────────────────────────────────────────────────────────
-
-/// Determines which devices/zones a scene touches.
-///
-/// Applying a scene with a non-`Full` scope leaves all out-of-scope zones
-/// in their current state. This enables independent PC vs. room control.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum SceneScope {
-    /// Every device the daemon manages.
-    Full,
-
-    /// PC-attached devices only: USB HID and other internal controllers.
-    PcOnly,
-
-    /// Network/room devices only: WLED strips, Hue bulbs, smart home endpoints.
-    RoomOnly,
-
-    /// Explicit device list by ID.
-    Devices(Vec<String>),
-
-    /// Explicit zone list. Most granular targeting.
-    Zones(Vec<String>),
-}
-
-// ── Zone Assignment ──────────────────────────────────────────────────────
-
-/// What a single zone should do within a scene.
-///
-/// The zone is identified by name (a composite of device + zone from the
-/// spatial layout). The effect is referenced by string ID matching the
-/// effect registry. Parameters are effect-specific key-value pairs.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ZoneAssignment {
-    /// Target zone identifier.
-    pub zone_name: String,
-
-    /// Effect to run on this zone.
-    /// Special value `"static"` means a solid color with no animation.
-    pub effect_name: String,
-
-    /// Effect-specific parameters. Keys and value types are defined by
-    /// each effect's parameter schema.
-    pub parameters: HashMap<String, String>,
-
-    /// Zone-level brightness override.
-    /// Multiplied with the scene's global brightness.
-    /// `None` means the zone inherits global brightness unmodified.
-    /// Range: `0.0` to `1.0`.
-    pub brightness: Option<f32>,
 }
 
 // ── Transition Spec ──────────────────────────────────────────────────────

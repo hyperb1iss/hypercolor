@@ -26,7 +26,7 @@ use hypercolor_types::effect::{
 };
 use hypercolor_types::event::ChangeTrigger;
 use hypercolor_types::library::PresetId;
-use hypercolor_types::scene::{SceneId, ZoneRole};
+use hypercolor_types::scene::SceneId;
 use hypercolor_types::spatial::{
     EdgeBehavior, LedTopology, NormalizedPosition, Output, SamplingMode, SpatialLayout,
     StripDirection,
@@ -88,7 +88,7 @@ async fn rig_with_running_effect() -> Rig {
 }
 
 /// Store `layout`, persist the store the way a running daemon keeps it,
-/// and publish it as the active layout.
+/// and publish it as the active layout, which the rig's only zone follows.
 async fn install_active_layout(state: &AppState, layouts_path: &Path, layout: SpatialLayout) {
     let fixture = state.domains.layout.test_fixture();
     let stored = {
@@ -104,6 +104,11 @@ async fn install_active_layout(state: &AppState, layouts_path: &Path, layout: Sp
     )
     .expect("layout store should be written");
     fixture.replace_current(layout);
+    let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&state.domains.layout.current());
+    hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
+        .await
+        .expect("the zone should follow the layout");
 }
 
 /// Run `work` to completion, retiring every layout publication it queues
@@ -659,18 +664,13 @@ async fn saved_primary_zone_placement_is_restored_after_a_restart() {
     let snapshot = runtime_state::load(&rig.state.runtime_state_path)
         .expect("runtime state should load")
         .expect("runtime state should exist after Save");
-    assert_eq!(snapshot.active_scene_id, Some(SceneId::DEFAULT.to_string()));
+    assert_eq!(snapshot.active_scene_id(), Some(SceneId::DEFAULT));
     assert_eq!(snapshot.active_layout_id.as_deref(), Some(ACTIVE_LAYOUT_ID));
-    let persisted_primary = snapshot
-        .default_scene_zones
-        .iter()
-        .find(|zone| zone.role == ZoneRole::Primary)
-        .expect("persisted primary zone");
-    assert_eq!(strip_a_in_layout(&persisted_primary.layout), SAVED_POSITION);
     let mut stored = layout_store::load(&rig.layouts_path())
         .expect("layout store should load")
         .remove(ACTIVE_LAYOUT_ID)
         .expect("the runtime session's active layout is stored");
+    assert_eq!(strip_a_in_layout(&stored), SAVED_POSITION);
 
     let restarted = rig_with_running_effect().await;
     // Startup binds normalized stored geometry to the configured canvas.
@@ -977,6 +977,7 @@ async fn a_save_adopts_members_neither_layout_holds_yet() {
     let glow = effect("Glow");
     register(&rig.state, &glow).await;
     let mut mutation = rig.state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&zone_layout);
     mutation
         .upsert_primary_zone(
             &glow,

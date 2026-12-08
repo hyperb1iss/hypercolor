@@ -4,8 +4,8 @@ description = "The live scene tree, real zone and layer identity, one revision t
 weight = 120
 +++
 
-Studio edits one live resource tree. `GET /api/v1/scene` returns the active
-scene, its zones, each zone's member device segments, and every authored layer.
+Studio edits one live resource tree. `GET /api/v1/scene` returns what the rig
+shows: every zone, its member device segments, and every authored layer.
 Fine-grained writes stay under that same root. Stored scenes remain a collection
 under `/api/v1/scenes`, but they do not expose a second nested zone API.
 
@@ -22,10 +22,39 @@ model, see [Zones](@/studio/zones.md), [Layers](@/studio/layers.md), and
 the [REST API](@/api/rest.md) reference.
 
 {% <callout type="info"> %}
-**Vocabulary.** A scene is a whole-rig configuration. A zone is a flexible
-partition of its canvas. A member is one device segment assignment inside a
-zone. A layer is one authored source in that zone's stack.
+**Vocabulary.** A zone is a flexible partition of the rig. A member is one
+device segment assignment inside a zone. A layer is one authored source in a
+zone's stack. A scene is what the zones it covers show: a layer stack, a
+brightness, and a power state for each.
 {% </callout> %}
+
+## Who a zone belongs to
+
+A zone is the rig's. Its id, name, color, members, and layout are the same under
+every scene, so a client can keep a zone id across scene switches.
+
+What the zone shows belongs to the scene that owns it, the last one activated
+that covers it. Scenes stack: one that covers only the Theater zone goes on over
+the one that covers the whole rig, and taking it off gives the zone back. Every
+zone in the live document names its owner:
+
+```json
+"scene": {
+  "id": "01a24f2e-05b4-7449-819b-822b9d2393e4",
+  "name": "Movie Night",
+  "mutation_mode": "snapshot"
+}
+```
+
+Read a lock from there, not from the document's own `mutation_mode`. What each
+request does under a `snapshot` owner:
+
+| Request | Under a locked scene |
+| --- | --- |
+| Name, color, order, members, layout, create, delete | Lands: it is about the rig |
+| `enabled`, `brightness` | Lands, kept beside the saved scene until it is activated again |
+| Apply an effect | Lands: the scene lets go of the zone and the effect goes in the scene beneath |
+| Layer writes, control patches, clear | `409 conflict` |
 
 ## Route map 🎯
 
@@ -45,14 +74,17 @@ DELETE /scenes/{id}
 POST   /scenes/{id}/activate
 ```
 
-`POST /scenes` seeds a primary zone named "Main" server-side. `POST /scenes/snapshot` is the
-other creation path: it captures the live scene as a new stored scene instead of
-starting from a fresh default. The copy is stored snapshot-locked, so the scene
+`POST /scenes` creates a scene with nothing in the zones it covers, every zone
+unless `zones` names some. `POST /scenes/snapshot` is the other creation path: it
+saves what the rig, or the zones it names, shows now. The copy is stored
+snapshot-locked, so the scene
 picker's **Duplicate current** follows it with a guarded `PUT /scenes/{id}` that
 sets `mutation_mode` to `live` before activating it. Activating a stored scene
-makes it the resource returned by `GET /scene`. To edit stored scene structure,
-activate it and edit the live tree, or replace the stored scene document with
-`PUT /scenes/{id}`.
+puts it on in the zones it covers, or in those of them the request names, and
+leaves every other zone as it is. To edit
+what a stored scene shows, activate it and edit the live tree, or replace its
+document with `PUT /scenes/{id}`, which reads each zone's layers, brightness, and
+power and ignores the rest of the zone.
 
 ### Live scene
 
@@ -68,7 +100,9 @@ This structural write optionally accepts `If-Match`.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="POST" path="/api/v1/scene/deactivate"> %}
-Return to the Default scene and receive the new live document.
+Take the active scene off, or hand back only the zones in `zones`, and receive
+the new live document. Each zone goes to the scene beneath, down to Default. Add
+`scene` to take off that scene and no other, whatever else was put on since.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="POST" path="/api/v1/scene/clear"> %}
@@ -82,36 +116,38 @@ the canonical stop gesture and optionally accepts `If-Match`.
 ### Zones and members
 
 {% <api_endpoint method="GET" path="/api/v1/scene/zones"> %}
-List every zone of the live scene as a summary: id, name, color, role,
-enabled state, brightness, member count, and the zone's effect.
+List every zone as a summary: id, name, color, role, enabled state, brightness,
+member count, the zone's effect, and the scene it shows.
 Display zones are listed too, with `role` saying so.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="POST" path="/api/v1/scene/zones"> %}
 Create a custom zone. The primary zone and display zones are created by their
-owning engine flows, not through this route. A name another LED zone of the
-scene already has, compared without case or surrounding spaces, answers `409`.
+owning engine flows, not through this route. A name another LED zone already
+has, compared without case or surrounding spaces, answers `409`.
 Display zones are named after their device and are exempt.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="GET" path="/api/v1/scene/zones/{zone}"> %}
-Read one live zone resource.
+Read one live zone resource. Here and in every route below, `{zone}` is the
+zone's id, or the exact name of an LED zone, URL-encoded.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="PATCH" path="/api/v1/scene/zones/{zone}"> %}
 Patch the zone's name, enabled state, brightness, or color, or move it with
-`index`: its new position in the scene's `zones` order, which counts LED and
-display zones together. An index past the end clamps to the last slot. Every
+`index`: its new position in the zone order. LED zones come first in the
+document and display zones follow them, so an index past the last LED zone
+clamps to it. Every
 field in one request lands in one commit. A patch that changes nothing, such as
 a move to the slot the zone already holds, keeps the revision and publishes no
-event. Studio's tab strip reorders zones with `index`, computed against the full
-zone order so Screens keep their place. Renaming an LED zone to another LED
+event. Studio's tab strip reorders zones with `index`. Renaming an LED zone to another LED
 zone's name answers `409` and lands nothing, unless the rename only changes the
 case or surrounding spaces of the zone's own name.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="DELETE" path="/api/v1/scene/zones/{zone}"> %}
-Delete a custom zone.
+Delete a custom zone from the rig, and its look from every scene. Its devices end
+up in no zone.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="POST" path="/api/v1/scene/zones/{zone}/members"> %}
@@ -161,7 +197,7 @@ zone's current members, each once. Studio sends each finished canvas edit
 here, fenced at the revision it last confirmed for the zone. Only the fields
 you changed carry new values; every other field goes out as the daemon stored
 it, so under the fence it changes nothing.
-In a scene with no custom LED zones, a write to the primary zone also updates
+While the rig has no custom LED zone, a write to the primary zone also updates
 the active named layout.
 {% </api_endpoint> %}
 
@@ -294,9 +330,10 @@ Clients never derive a layer id from the zone id. They read the id from
 id. Whole-layer `PUT` replaces that identity with a new one. Control patches
 and reorder operations keep existing ids.
 
-Persisted scene layer and zone ids survive activation, deactivation, restart,
-and snapshot. Ids in the auto-managed Default scene are stable only for the
-current daemon run, so a client must not persist them.
+LED zone ids are the rig's. They survive activation, deactivation, restart, and
+snapshot, and are safe to store. Layer ids of a saved scene survive the same
+way. Layer ids in the auto-managed Default scene are stable only for the current
+daemon run, so a client must not persist them.
 
 ## Optimistic concurrency
 
@@ -494,7 +531,7 @@ binary channel streams rendered preview pixels back to subscribers.
 ### Pushing and clearing a preview
 
 The editor throttles pushes to one every `75ms` (`PREVIEW_PUSH_INTERVAL_MS`).
-The inbound command is active-scene-only and keyed by zone id:
+The inbound command is keyed by zone id:
 
 ```json
 {
@@ -508,9 +545,8 @@ The inbound command is active-scene-only and keyed by zone id:
 }
 ```
 
-There is no caller-selected `scene_id`. The daemon rejects that stale field
-instead of silently applying it to another scene. The daemon resolves the live
-scene and applies the preview to its named zone. Clear it with:
+There is no `scene_id`, and the daemon rejects one: a layout is the zone's,
+whatever scene is on, so a preview stays through a scene switch. Clear it with:
 
 ```json
 {
@@ -519,9 +555,9 @@ scene and applies the preview to its named zone. Clear it with:
 }
 ```
 
-The daemon clears a connection's previews when that socket closes. A committed
-layout write retires only the preview version it replaced, so it cannot erase a
-newer drag. Studio also sends the explicit clear command when a commit lands,
+The daemon clears a connection's previews when that socket closes, and a zone's
+preview when the layout beneath it is saved or changes: a member moves, the zone
+is deleted, another named layout is applied. Studio also sends the explicit clear command when a commit lands,
 when you switch to another zone tab, and when the editor unmounts.
 
 ### The binary preview frame

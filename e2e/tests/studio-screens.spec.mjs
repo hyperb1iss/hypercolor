@@ -40,61 +40,76 @@ async function limitedLayers() {
     .map((layer) => [layer.name, layer.scope.outputs]);
 }
 
-// Put the scene back to one whole-zone layer and one face on the first panel.
-async function resetScene() {
+// Replace what the scene shows: these layers in each zone named, and nothing
+// anywhere else.
+async function showInScene(looks) {
   const read = await api.get(`/api/v1/scenes/${sceneId}`);
-  const stored = await readEnvelope(read);
-  const zone = stored.zones.find((candidate) => candidate.role === "primary");
-  const replacement = { ...stored };
+  const replacement = { ...(await readEnvelope(read)), unassigned_behavior: "off" };
   delete replacement.is_default;
   delete replacement.revision;
-  const screen = (id, device, name, x) => ({
-    member: { id, device_id: device, segment: "Display", name },
-    placement: {
-      member: id,
-      position: { x, y: 0.5 },
-      size: { x: 0.2, y: 0.2667 },
-      rotation: 0,
-      scale: 1,
-      topology: { type: "matrix", width: 1, height: 1, serpentine: false, start_corner: "top_left" },
-    },
-  });
-  const screens = [
-    screen(LCD_1, simulators[0].layout, NAME_1, 0.3),
-    screen(LCD_2, simulators[1].layout, NAME_2, 0.7),
-  ];
-  replacement.unassigned_behavior = "off";
-  // The primary zone follows the rig's layout, which knows nothing of
-  // these panels, so they go in a zone of their own.
-  const blank = (id, name, role) => ({
-    ...(id ? { id } : {}),
-    name,
-    description: null,
-    role,
+  replacement.zones = looks.map(([zone, layers]) => ({
+    id: zone.id,
+    name: zone.name,
     enabled: true,
     brightness: 1,
-    color: null,
-    display_target: null,
-    members: [],
-    layout: { placements: [] },
-    layers: [],
-  });
-  const kept = stored.zones.find((candidate) => candidate.name === "Case");
-  replacement.zones = [
-    blank(zone.id, "Main", "primary"),
-    {
-      ...blank(kept?.id, "Case", "custom"),
-      members: screens.map((entry) => entry.member),
-      layout: { placements: screens.map((entry) => entry.placement) },
-      layers: [face("Glow", null), face("Clock", [LCD_1])],
-    },
-  ];
+    layers,
+  }));
   await readEnvelope(await api.put(`/api/v1/scenes/${sceneId}`, {
     headers: { "If-Match": read.headers().etag },
     data: replacement,
   }));
   await readEnvelope(await api.post(`/api/v1/scenes/${sceneId}/activate`));
-  zoneId = (await liveScene()).zones.find((candidate) => candidate.name === "Case").id;
+}
+
+const primaryZone = async () => (await liveScene()).zones.find((zone) => zone.role === "primary");
+
+// Zones are the rig's, so every spec after this one would find this one.
+async function removeCase() {
+  const zone = (await liveScene()).zones.find((candidate) => candidate.name === "Case");
+  if (zone) await readEnvelope(await api.delete(`/api/v1/scene/zones/${zone.id}`));
+}
+
+// Put both panels in a zone of their own, since the primary zone follows the
+// rig's layout, which knows nothing of them. Then put the scene back to one
+// whole-zone layer and one face on the first panel.
+async function resetScene() {
+  await readEnvelope(await api.post(`/api/v1/scenes/${sceneId}/activate`));
+  await removeCase();
+  const zone = await readEnvelope(await api.post("/api/v1/scene/zones", { data: { name: "Case" } }));
+  zoneId = zone.id;
+  const screen = (id, device, name, x, index) => ({
+    before: null,
+    after: {
+      zone_id: zoneId,
+      index,
+      output: {
+        id,
+        name,
+        device_id: device,
+        zone_name: "Display",
+        position: { x, y: 0.5 },
+        size: { x: 0.2, y: 0.2667 },
+        rotation: 0,
+        scale: 1,
+        topology: { type: "matrix", width: 1, height: 1, serpentine: false, start_corner: "top_left" },
+      },
+    },
+  });
+  const live = await api.get("/api/v1/scene");
+  await readEnvelope(await api.post("/api/v1/scene/members/edit", {
+    headers: { "If-Match": live.headers().etag },
+    data: {
+      scene_id: sceneId,
+      changes: [
+        screen(LCD_1, simulators[0].layout, NAME_1, 0.3, 0),
+        screen(LCD_2, simulators[1].layout, NAME_2, 0.7, 1),
+      ],
+    },
+  }));
+  await showInScene([
+    [await primaryZone(), []],
+    [zone, [face("Glow", null), face("Clock", [LCD_1])]],
+  ]);
 }
 
 test.beforeAll(async ({ playwright }) => {
@@ -126,6 +141,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test.afterAll(async () => {
+  await removeCase();
   await api.post("/api/v1/scene/deactivate");
   if (sceneId) await api.delete(`/api/v1/scenes/${sceneId}`);
   for (const simulator of simulators) {
@@ -324,16 +340,8 @@ test("A daemon from before screen layers still takes a face, through the screen'
 // showing the face the scene stores for it. Answers the id of the zone the
 // scene keeps that face in.
 async function unplaceThePanels() {
-  const read = await api.get(`/api/v1/scenes/${sceneId}`);
-  const stored = await readEnvelope(read);
-  const replacement = { ...stored, zones: stored.zones.filter((zone) => zone.role === "primary") };
-  delete replacement.is_default;
-  delete replacement.revision;
-  await readEnvelope(await api.put(`/api/v1/scenes/${sceneId}`, {
-    headers: { "If-Match": read.headers().etag },
-    data: replacement,
-  }));
-  await readEnvelope(await api.post(`/api/v1/scenes/${sceneId}/activate`));
+  await removeCase();
+  await showInScene([[await primaryZone(), []]]);
   const own = (await liveScene()).zones.find(
     (candidate) => candidate.role === "display" && candidate.display_target?.device_id === simulators[0].id,
   );
@@ -438,8 +446,19 @@ test("a screen no zone places opens from its card, and keeps its settings when p
     // the scene keeps the face in, with the screen still unplaced.
     await panelSettled(page);
     // The first slider may already sit at its top, so it is turned down.
+    // Studio reads the scene again after the write, and an edit sent before
+    // that is refused as stale.
+    let written = false;
+    const caughtUp = page.waitForResponse((response) => {
+      const request = response.request();
+      const path = new URL(response.url()).pathname;
+      written ||= request.method() === "PATCH" && path.endsWith("/controls");
+      return written && request.method() === "GET" && path === "/api/v1/scene";
+    });
     await side.locator("[data-layer-row] input[type=range]").first().press("ArrowLeft");
     await expect.poll(storedControls).not.toBe(before);
+    await caughtUp;
+    await settle(page);
     const changed = await storedControls();
     expect(changed).not.toBeNull();
     await expect(add).toBeVisible();

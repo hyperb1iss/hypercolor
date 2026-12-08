@@ -241,6 +241,7 @@ from .daemon_startup_phase import DaemonStartupPhase
 from .daemon_startup_progress import DaemonStartupProgress
 from .deactivate_playlist_response import DeactivatePlaylistResponse
 from .deactivate_playlist_response_200 import DeactivatePlaylistResponse200
+from .deactivate_scene_request import DeactivateSceneRequest
 from .deactivate_scene_response_200 import DeactivateSceneResponse200
 from .delete_asset_response import DeleteAssetResponse
 from .delete_asset_response_200 import DeleteAssetResponse200
@@ -666,6 +667,7 @@ from .zone_layout_resource import ZoneLayoutResource
 from .zone_member import ZoneMember
 from .zone_resource import ZoneResource
 from .zone_resource_display_target_type_0 import ZoneResourceDisplayTargetType0
+from .zone_scene_ref import ZoneSceneRef
 from .zone_shape_type_0 import ZoneShapeType0
 from .zone_shape_type_0_shape_type import ZoneShapeType0ShapeType
 from .zone_shape_type_1 import ZoneShapeType1
@@ -872,6 +874,7 @@ __all__ = (
     "DaemonStartupProgress",
     "DeactivatePlaylistResponse",
     "DeactivatePlaylistResponse200",
+    "DeactivateSceneRequest",
     "DeactivateSceneResponse200",
     "DeleteAssetResponse",
     "DeleteAssetResponse200",
@@ -1283,6 +1286,7 @@ __all__ = (
     "ZoneMember",
     "ZoneResource",
     "ZoneResourceDisplayTargetType0",
+    "ZoneSceneRef",
     "ZoneShapeType0",
     "ZoneShapeType0ShapeType",
     "ZoneShapeType1",

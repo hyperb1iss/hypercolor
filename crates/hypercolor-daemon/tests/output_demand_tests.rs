@@ -6,6 +6,9 @@
 //! capture after a park returns a freshly rendered frame, and that effect
 //! time carries across the park without a jump.
 
+#[path = "support/rig.rs"]
+mod rig;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -179,6 +182,7 @@ fn make_render_state(effect: &str, controls: HashMap<String, ControlValue>) -> R
     let layout = test_layout(vec![point_zone("zone_main", "mock:main", 0.5, 0.5)]);
     let spatial_engine = SpatialEngine::new(layout.clone());
     let mut scene_manager = SceneManager::with_default();
+    scene_manager.sync_primary_zone_layout(&layout);
     scene_manager
         .upsert_primary_zone(&builtin_effect_metadata(effect), controls, None, layout)
         .expect("test render state should seed a default primary zone");
@@ -813,7 +817,9 @@ async fn scene_transition_finishes_before_the_loop_parks() {
         solid_color_controls(0, 0, 255),
         layout,
     )];
+    scene_b.zones[0].id = scene_a.zones[0].id;
     let mut mutation = state.scene_manager.begin_mutation().await;
+    rig::install_rig(&mut mutation, &scene_a.zones);
     mutation
         .create_scene(scene_a.clone())
         .expect("scene should stage");

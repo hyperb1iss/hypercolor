@@ -10,6 +10,7 @@ use super::output_color::{
 };
 use super::routing::{PlannedZoneRoute, attachment_segment_for_zone};
 use super::{BackendManager, FrameWriteStats, UNMAPPED_LAYOUT_WARN_INTERVAL};
+use crate::device::output_queue::LedFade;
 
 impl BackendManager {
     /// Push frame color data to all mapped devices.
@@ -179,7 +180,7 @@ impl BackendManager {
                     staging.output.resize(staging.required_len, [0, 0, 0]);
                 }
                 if scene_frame {
-                    staging.apply_scene(&self.scene_leds);
+                    staging.apply_scene(&self.scene_leds, key);
                 }
                 staging.shown.colors.clone_from(&staging.output);
                 staging.shown.scale.clone_from(&staging.led_scale);
@@ -248,9 +249,12 @@ impl BackendManager {
             route.attachment.as_ref(),
             colors.len(),
         );
-        let follows_at_once = scene_frame
-            && self.scene_zone_brightness.is_unassigned(zone_id)
-            && self.scene_leds.follows_at_once(colors);
+        let led_fade = if scene_frame {
+            let unassigned = self.scene_zone_brightness.is_unassigned(zone_id);
+            self.scene_leds.led_fade(zone_id, unassigned, colors)
+        } else {
+            LedFade::Unclaimed
+        };
         let mismatch = {
             let staging = self.output.staging_buffer(&route.target_key);
             staging.required_len = staging
@@ -284,9 +288,7 @@ impl BackendManager {
                     if scene_frame {
                         staging.scale_written_range(start, end, route.scene_zone_brightness);
                     }
-                    if follows_at_once {
-                        staging.skip_fade(start, end);
-                    }
+                    staging.fade_written_range(start, end, led_fade);
                 }
 
                 (!wrote_segment && segment.length > 0).then_some((
@@ -309,9 +311,7 @@ impl BackendManager {
                 if scene_frame {
                     staging.scale_written_range(start, end, route.scene_zone_brightness);
                 }
-                if follows_at_once {
-                    staging.skip_fade(start, end);
-                }
+                staging.fade_written_range(start, end, led_fade);
                 None
             }
         };

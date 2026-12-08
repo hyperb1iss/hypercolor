@@ -732,7 +732,7 @@ pub fn EffectsPage() -> impl IntoView {
                         <button
                             class="shrink-0 rounded-lg border border-status-warning/28 px-3 py-1.5 text-[11px] font-medium text-status-warning/92 transition-all duration-200 hover:bg-status-warning/8 disabled:cursor-wait disabled:opacity-60"
                             disabled=move || returning_to_default.get()
-                            on:click=move |_| scenes_ctx.deactivate.run(())
+                            on:click=move |_| scenes_ctx.return_to_default.run(())
                         >
                             {move || if returning_to_default.get() {
                                 "Returning..."

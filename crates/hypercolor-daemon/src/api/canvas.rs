@@ -66,7 +66,7 @@ pub async fn get_zone_frame(
     ApiQuery(query): ApiQuery<CanvasFrameQuery>,
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
-    let zone = super::scene::parse_zone_id(&raw_zone)?;
+    let zone = super::scene::resolve_zone_id(&state, &raw_zone).await?;
     let (scene, native_extent) = state
         .scene_manager
         .read_with(|manager| {

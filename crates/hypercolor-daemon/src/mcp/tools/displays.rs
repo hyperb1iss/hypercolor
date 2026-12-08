@@ -99,7 +99,7 @@ pub(super) async fn handle_set_display_face_with_state(
             zone: cleared
                 .view
                 .as_ref()
-                .map(|view| screen_zone_resource(&view.zone, view.owner.as_ref())),
+                .map(|view| screen_zone_resource(&view.zone, view.owner.as_ref(), cleared.scene)),
             rendering: Some(rendering_payload(state, device_id).await),
         });
     }
@@ -137,7 +137,11 @@ pub(super) async fn handle_set_display_face_with_state(
         effect: Some(crate::resource_summary::effect_summary_with_details(
             &effect,
         )),
-        zone: Some(screen_zone_resource(&written.zone, written.owner.as_ref())),
+        zone: Some(screen_zone_resource(
+            &written.zone,
+            written.owner.as_ref(),
+            written.scene,
+        )),
         rendering: Some(rendering_payload(state, device_id).await),
     })
 }
@@ -227,7 +231,10 @@ async fn handle_default_scope(
         effect: Some(crate::resource_summary::effect_summary_with_details(
             &written.effect,
         )),
-        zone: Some(crate::domain::scene_tree::zone_resource(&written.zone)),
+        zone: Some(crate::domain::scene_tree::zone_resource(
+            &written.zone,
+            None,
+        )),
         rendering: Some(rendering_payload(state, device_id).await),
     })
 }

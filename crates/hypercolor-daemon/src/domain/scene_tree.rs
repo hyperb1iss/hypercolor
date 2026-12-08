@@ -21,24 +21,26 @@ use std::collections::HashMap;
 
 use hypercolor_types::api::scene::{
     AssignMembersRequest, MemberPlacement, SceneDocument, SceneFence, ZoneEffectSummary,
-    ZoneLayoutResource, ZoneMember, ZoneMemberId, ZoneResource, ZoneSummary, ZoneViewOf,
+    ZoneLayoutResource, ZoneMember, ZoneMemberId, ZoneResource, ZoneSceneRef, ZoneSummary,
+    ZoneViewOf,
 };
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::layer::{LayerScope, LayerSource, SceneLayer, SceneLayerId};
-use hypercolor_types::scene::{Scene, SceneId, UnassignedBehavior, Zone, ZoneId, ZoneRole};
+use hypercolor_types::scene::{
+    Scene, SceneId, UnassignedBehavior, Zone, ZoneId, ZoneRecord, ZoneRole,
+};
 use hypercolor_types::spatial::{Output, SpatialLayout};
 
+use hypercolor_core::scene::SceneManager;
 use hypercolor_core::scene::screens::ScreenView;
-use hypercolor_core::scene::{
-    LayerMutationError, OutputPlacement, first_lighting_effect, primary_zone_follows_active_layout,
-};
+use hypercolor_core::scene::{LayerMutationError, OutputPlacement, first_lighting_effect};
 
 use crate::domain::commit::SceneCommit;
 use crate::domain::context::SceneContext;
 use crate::domain::effect::EffectContext;
 use crate::domain::layout::LayoutContext;
 use crate::domain::output::OutputContext;
-use crate::domain::scene::{LayoutSceneReceipt, SceneMutation};
+use crate::domain::scene::{LayoutSceneReceipt, SceneMutation, scene_locked};
 use crate::domain::screen;
 use crate::domain::{DomainError, DomainErrorDetails, MutationContext, ResourceKind};
 use crate::scene_transactions::LayoutUpdateGuard;
@@ -89,17 +91,7 @@ pub async fn read_document(ctx: &SceneTreeContext) -> Result<SceneDocument, Doma
     let run_epoch = ctx.scene.run_epoch();
     ctx.scene
         .read_with_revision(|manager, revision| {
-            manager
-                .active_scene()
-                .map(|scene| {
-                    live_scene_document(
-                        scene,
-                        &manager.screen_views(&scene.id),
-                        revision,
-                        run_epoch,
-                    )
-                })
-                .ok_or_else(|| DomainError::not_found(ResourceKind::Scene, "active"))
+            LiveTree::of(manager).map(|tree| tree.document(revision, run_epoch))
         })
         .await
 }
@@ -124,11 +116,11 @@ pub async fn read_zone(
                 .zones
                 .iter()
                 .find(|zone| zone.id == zone_id)
-                .map(zone_resource)
+                .map(|zone| zone_resource(zone, zone_scene(manager, zone)))
                 .or_else(|| {
                     let device_id = manager.screen_of_view(&scene.id, zone_id)?;
                     let view = manager.screen_view(&scene.id, device_id)?;
-                    Some(screen_zone_resource(&view.zone, view.owner.as_ref()))
+                    Some(view_resource(manager, &view))
                 })
                 .map(|zone| (zone, revision))
                 .ok_or_else(|| DomainError::not_found(ResourceKind::Zone, zone_id))
@@ -163,7 +155,7 @@ pub async fn list_zones(ctx: &SceneTreeContext) -> Result<(Vec<ZoneSummary>, u64
                 .chain(views.iter().map(|view| &view.zone))
                 .map(|zone| {
                     (
-                        zone_summary(zone),
+                        zone_summary(zone, zone_scene(manager, zone)),
                         zone.effect_layer().and_then(SceneLayer::effect_id),
                     )
                 })
@@ -190,7 +182,7 @@ pub async fn list_zones(ctx: &SceneTreeContext) -> Result<(Vec<ZoneSummary>, u64
 }
 
 /// One zone's summary row, before its effect is named.
-fn zone_summary(zone: &Zone) -> ZoneSummary {
+fn zone_summary(zone: &Zone, scene: Option<ZoneSceneRef>) -> ZoneSummary {
     ZoneSummary {
         id: zone.id,
         name: zone.name.clone(),
@@ -200,52 +192,72 @@ fn zone_summary(zone: &Zone) -> ZoneSummary {
         brightness: zone.brightness,
         member_count: zone.layout.zones.len(),
         effect: None,
+        scene,
     }
 }
 
-/// Project the live scene onto the wire document: the scene's own zones,
-/// then one `Display` view per connected screen the scene stores no
-/// display zone for, so a screen stays listed whether or not it has
-/// layers.
-#[must_use]
-pub fn live_scene_document(
-    scene: &Scene,
-    views: &[ScreenView],
-    revision: u64,
-    run_epoch: &str,
-) -> SceneDocument {
-    let mut document = scene_document(scene, revision, run_epoch);
-    document.zones.extend(
-        views
-            .iter()
-            .map(|view| screen_zone_resource(&view.zone, view.owner.as_ref())),
-    );
-    document
-}
-
-/// The active scene of a candidate with its screens' views: what a tree
-/// mutation answers with.
-struct LiveTree {
+/// The live scene as a manager holds it, ready for the revision its commit
+/// gets: what a read of the tree and every tree mutation answer with.
+#[derive(Debug)]
+pub struct LiveTree {
     scene: Scene,
-    views: Vec<ScreenView>,
+    zones: Vec<ZoneResource>,
 }
 
 impl LiveTree {
-    fn of(mutation: &SceneMutation) -> Result<Self, DomainError> {
-        let scene = active_scene(mutation)?;
-        let views = mutation.scenes().screen_views(&scene.id);
-        Ok(Self { scene, views })
+    /// Read the live scene: its own zones, each naming the scene that owns
+    /// it, then one `Display` view per connected screen it stores no display
+    /// zone for, so a screen stays listed whether or not it has layers.
+    ///
+    /// # Errors
+    ///
+    /// [`DomainError::NotFound`] when no scene is active.
+    pub fn of(manager: &SceneManager) -> Result<Self, DomainError> {
+        let scene = manager
+            .active_scene()
+            .ok_or_else(|| DomainError::not_found(ResourceKind::Scene, "active"))?;
+        let mut zones = scene
+            .zones
+            .iter()
+            .map(|zone| zone_resource(zone, zone_scene(manager, zone)))
+            .collect::<Vec<_>>();
+        zones.extend(
+            manager
+                .screen_views(&scene.id)
+                .iter()
+                .map(|view| view_resource(manager, view)),
+        );
+        Ok(Self {
+            scene: scene.clone(),
+            zones,
+        })
     }
 
-    fn document(&self, revision: u64, run_epoch: &str) -> SceneDocument {
-        live_scene_document(&self.scene, &self.views, revision, run_epoch)
+    /// The wire document, at the revision of the commit that installed it.
+    #[must_use]
+    pub fn document(self, revision: u64, run_epoch: &str) -> SceneDocument {
+        document_of(&self.scene, self.zones, revision, run_epoch)
     }
 }
 
-/// Project a scene plus the commit generation it stands at, and the run
-/// that generation belongs to, onto the wire document.
+/// Project a stored scene plus the commit generation it stands at, and the
+/// run that generation belongs to, onto the wire document.
 #[must_use]
 pub fn scene_document(scene: &Scene, revision: u64, run_epoch: &str) -> SceneDocument {
+    let zones = scene
+        .zones
+        .iter()
+        .map(|zone| zone_resource(zone, Some(scene_ref(scene))))
+        .collect();
+    document_of(scene, zones, revision, run_epoch)
+}
+
+fn document_of(
+    scene: &Scene,
+    zones: Vec<ZoneResource>,
+    revision: u64,
+    run_epoch: &str,
+) -> SceneDocument {
     SceneDocument {
         id: scene.id,
         name: scene.name.clone(),
@@ -262,16 +274,35 @@ pub fn scene_document(scene: &Scene, revision: u64, run_epoch: &str) -> SceneDoc
         mutation_mode: scene.mutation_mode,
         revision,
         run_epoch: run_epoch.to_owned(),
-        zones: scene.zones.iter().map(zone_resource).collect(),
+        zones,
     }
 }
 
-/// Project one zone onto the wire resource.
+/// A scene as the zones that show it name it.
+fn scene_ref(scene: &Scene) -> ZoneSceneRef {
+    ZoneSceneRef {
+        id: scene.id,
+        name: scene.name.clone(),
+        mutation_mode: scene.mutation_mode,
+    }
+}
+
+/// The scene a zone of the live scene shows: the one that owns the zone, or
+/// for a screen the one that says what it shows.
+pub(crate) fn zone_scene(manager: &SceneManager, zone: &Zone) -> Option<ZoneSceneRef> {
+    let owner = match &zone.display_target {
+        Some(target) => manager.screen_owner(target.device_id),
+        None => manager.zone_owner(zone.id),
+    };
+    owner.and_then(|id| manager.get(&id)).map(scene_ref)
+}
+
+/// Project one zone, and the scene it shows, onto the wire resource.
 ///
 /// The layer stack is the authored stack read by the renderer, so a
 /// client patches the id the daemon actually addresses.
 #[must_use]
-pub fn zone_resource(zone: &Zone) -> ZoneResource {
+pub fn zone_resource(zone: &Zone, scene: Option<ZoneSceneRef>) -> ZoneResource {
     ZoneResource {
         id: zone.id,
         name: zone.name.clone(),
@@ -285,6 +316,7 @@ pub fn zone_resource(zone: &Zone) -> ZoneResource {
         layout: zone_layout_resource(zone),
         layers: zone.layers.clone(),
         view_of: None,
+        scene,
     }
 }
 
@@ -292,14 +324,23 @@ pub fn zone_resource(zone: &Zone) -> ZoneResource {
 /// resource. `owner` is the zone that places the screen and the screen's
 /// output in it, which a view names in `view_of`.
 #[must_use]
-pub fn screen_zone_resource(zone: &Zone, owner: Option<&(ZoneId, String)>) -> ZoneResource {
+pub fn screen_zone_resource(
+    zone: &Zone,
+    owner: Option<&(ZoneId, String)>,
+    scene: Option<ZoneSceneRef>,
+) -> ZoneResource {
     ZoneResource {
         view_of: owner.map(|(zone, member)| ZoneViewOf {
             zone: *zone,
             member: ZoneMemberId(member.clone()),
         }),
-        ..zone_resource(zone)
+        ..zone_resource(zone, scene)
     }
+}
+
+fn view_resource(manager: &SceneManager, view: &ScreenView) -> ZoneResource {
+    let scene = zone_scene(manager, &view.zone);
+    screen_zone_resource(&view.zone, view.owner.as_ref(), scene)
 }
 
 fn zone_member(output: &Output) -> ZoneMember {
@@ -489,8 +530,11 @@ pub struct ZoneWritten {
 ///
 /// # Errors
 ///
-/// [`DomainError::Validation`] for a blank name or a rename of the
-/// default scene, [`DomainError::PreconditionFailed`] for a stale
+/// [`DomainError::Validation`] for a blank name, a rename of the default
+/// scene, or a fallback the rig has no zone for,
+/// [`DomainError::Conflict`] when the active scene is locked against a
+/// rename, or the scene that owns the primary zone against a new policy,
+/// [`DomainError::PreconditionFailed`] for a stale
 /// revision, and the commit path's own refusals.
 pub async fn patch_scene(
     ctx: &SceneTreeContext,
@@ -507,7 +551,7 @@ pub async fn patch_scene(
 
     let mut mutation = ctx.scene.begin_mutation().await;
     check_scene_fence(&mutation, command.fence.as_ref())?;
-    let scene_id = mutation.active_scene_for_runtime_mutation("patching the scene")?;
+    let scene_id = mutation.live_scene_id()?;
 
     if let Some(name) = command.name {
         if scene_id.is_default() {
@@ -516,21 +560,36 @@ pub async fn patch_scene(
                 "the default scene cannot be renamed",
             ));
         }
-        let mut scene = active_scene(&mutation)?;
+        // The name is the active scene's own, so this edits the stored scene
+        // and not the live one, which other scenes have zones in.
+        let mut scene = mutation
+            .scenes()
+            .get(&scene_id)
+            .cloned()
+            .ok_or_else(|| DomainError::not_found(ResourceKind::Scene, scene_id))?;
+        if scene.blocks_runtime_mutation() {
+            return Err(scene_locked(&scene, "renaming it"));
+        }
         scene.name = name;
-        mutation.update_scene(scene.clone())?;
+        mutation.update_scene(scene)?;
     }
 
     if let Some(behavior) = command.unassigned_behavior {
+        mutation.editable_rig("changing what unassigned outputs do")?;
         mutation
             .set_unassigned_behavior(scene_id, behavior)
-            .map_err(|_| DomainError::not_found(ResourceKind::Scene, scene_id))?;
+            .map_err(|_| {
+                DomainError::validation_field(
+                    "unassigned_behavior",
+                    "the fallback must be a lighting zone of this rig",
+                )
+            })?;
     }
 
     // The commit installs exactly this candidate, so the reply is the
     // state this write produced at the revision it produced, whatever
     // commits after it.
-    let committed = LiveTree::of(&mutation)?;
+    let committed = LiveTree::of(mutation.scenes())?;
     let commit = ctx.scene.commit(mutation).await?;
     ctx.scene.save_runtime_session().await;
     Ok(TreeWritten {
@@ -565,7 +624,6 @@ pub async fn clear_scene(
     };
     let mut mutation = ctx.scene.begin_mutation().await;
     check_scene_fence(&mutation, command.fence.as_ref())?;
-    let scene_id = mutation.active_scene_for_runtime_mutation("clearing the scene")?;
 
     let targets: Vec<ZoneId> = match command.zone {
         Some(zone_id) => {
@@ -608,8 +666,10 @@ pub async fn clear_scene(
         HashMap::new()
     };
 
+    for zone_id in &targets {
+        mutation.editable_zone(*zone_id, "clearing its zone")?;
+    }
     for zone_id in targets {
-        mutation.retire_zone_preview(scene_id, zone_id);
         mutation.clear_zone_effect(
             zone_id,
             stopped_effects.get(&zone_id).cloned(),
@@ -617,7 +677,7 @@ pub async fn clear_scene(
         );
     }
 
-    let committed = LiveTree::of(&mutation)?;
+    let committed = LiveTree::of(mutation.scenes())?;
     let commit = ctx.scene.commit(mutation).await?;
     if command.zone.is_none() {
         ctx.output.quiesce_after_effect_stop().await;
@@ -653,13 +713,13 @@ pub async fn replace_layer(
     let media_admission = ctx.scene.media_admission_for_layer(&command.layer).await;
     let mut mutation = ctx.scene.begin_mutation().await;
     check_scene_fence(&mutation, command.fence.as_ref())?;
-    let scene_id = mutation.active_scene_for_runtime_mutation("replacing a layer")?;
+    let scene_id = mutation.editable_zone(command.zone_id, "replacing a layer")?;
     if let Some(view) = screen::view_target(&mutation, command.zone_id) {
         // A view's target is fixed: the replacement stays on this screen
         // whatever the request says about scope.
         view.replace_layer(&mut mutation, command.layer_id, command.layer)?;
         if let Some(media_admission) = media_admission {
-            media_admission.validate(&active_scene(&mutation)?)?;
+            media_admission.admit(mutation.live_scene()?)?;
         }
         return finish_view_mutation(ctx, mutation, view).await;
     }
@@ -686,7 +746,7 @@ pub async fn replace_layer(
         .replace_layer(scene_id, command.zone_id, command.layer_id, command.layer)
         .map_err(|error| layer_error(error, command.zone_id, Some(command.layer_id)))?;
     if let Some(media_admission) = media_admission {
-        media_admission.validate(&active_scene(&mutation)?)?;
+        media_admission.admit(mutation.live_scene()?)?;
     }
 
     finish_layer_mutation(ctx, mutation, zone).await
@@ -718,7 +778,7 @@ pub async fn patch_layer_controls(
     loop {
         let mut mutation = ctx.scene.begin_mutation().await;
         check_scene_fence(&mutation, command.fence.as_ref())?;
-        let scene_id = mutation.active_scene_for_runtime_mutation("patching layer controls")?;
+        let scene_id = mutation.editable_zone(command.zone_id, "patching layer controls")?;
         // A patch through a screen's view lands on that screen's own copy
         // of the layer, in the zone that places the screen.
         let view = screen::view_target(&mutation, command.zone_id);
@@ -792,19 +852,20 @@ async fn assign_members_workflow(
     let layout_guard = ctx.layout.acquire_update_guard().await;
     let mut mutation = ctx.scene.begin_mutation().await;
     check_scene_fence(&mutation, command.fence.as_ref())?;
-    let scene_id = mutation.active_scene_for_runtime_mutation("assigning zone members")?;
+    let scene_id = mutation.live_scene_id()?;
     ensure_live_zone_mutable(&mutation, command.zone_id)?;
 
     let scene = active_scene(&mutation)?;
     if !scene.zones.iter().any(|zone| zone.id == command.zone_id) {
         return Err(DomainError::not_found(ResourceKind::Zone, command.zone_id));
     }
-    let follows_active_layout = followed_primary_zone(&scene) == Some(command.zone_id);
+    let follows_active_layout = followed_primary_zone(&mutation) == Some(command.zone_id);
     let minted = if follows_active_layout {
         rig_outputs(&ctx.layout.current(), &command.request.device_id, minted)
     } else {
         minted
     };
+    let previous = mutation.scenes().zone_records().to_vec();
     let outputs = resolve_members(&scene, &command.request, minted)?;
     // The outputs this write brings into the zone. One the zone already
     // holds stays where it is, which is no change.
@@ -842,7 +903,7 @@ async fn assign_members_workflow(
         ctx,
         layout_guard,
         mutation,
-        &scene,
+        &previous,
         zone,
         Vec::new(),
         placed,
@@ -881,7 +942,7 @@ async fn unassign_member_workflow(
     let layout_guard = ctx.layout.acquire_update_guard().await;
     let mut mutation = ctx.scene.begin_mutation().await;
     check_scene_fence(&mutation, fence.as_ref())?;
-    let scene_id = mutation.active_scene_for_runtime_mutation("unassigning a zone member")?;
+    let scene_id = mutation.live_scene_id()?;
     ensure_live_zone_mutable(&mutation, zone_id)?;
 
     let scene = active_scene(&mutation)?;
@@ -893,13 +954,23 @@ async fn unassign_member_workflow(
     if !zone.layout.zones.iter().any(|output| output.id == member.0) {
         return Err(DomainError::not_found(ResourceKind::Device, &member.0));
     }
+    let previous = mutation.scenes().zone_records().to_vec();
     mutation
         .unassign_output(scene_id, &member.0)
         .map_err(|_| DomainError::not_found(ResourceKind::Device, &member.0))?;
 
     let zone = zone_in_candidate(&mutation, zone_id)?;
     let left = vec![member.0.clone()];
-    commit_membership(ctx, layout_guard, mutation, &scene, zone, left, Vec::new()).await
+    commit_membership(
+        ctx,
+        layout_guard,
+        mutation,
+        &previous,
+        zone,
+        left,
+        Vec::new(),
+    )
+    .await
 }
 
 /// Run a membership write to completion even when its caller goes away:
@@ -918,13 +989,13 @@ async fn membership_workflow(
 /// Commit a write that changed which outputs `zone` holds, and answer with
 /// the zone.
 ///
-/// When `zone` is the primary zone of a scene that follows the active
-/// layout, the outputs `placed` in it, each at its index, are written to
-/// that layout in the same commit, and a screen that `left` it leaves the
-/// layout (see [`LayoutContext::commit_member_edit_under_guard`], which
-/// keeps a light that left in the rig). Any other zone keeps its members
-/// itself. `previous` is the scene as the write found it, and the guard
-/// was taken before that read.
+/// When `zone` is the primary zone and follows the active layout, the
+/// outputs `placed` in it, each at its index, are written to that layout in
+/// the same commit, and a screen that `left` it leaves the layout (see
+/// [`LayoutContext::commit_member_edit_under_guard`], which keeps a light
+/// that left in the rig). Any other zone keeps its members itself.
+/// `previous` is the rig's zones as the write found them, and the guard was
+/// taken before that read.
 ///
 /// # Errors
 ///
@@ -935,14 +1006,13 @@ async fn commit_membership(
     ctx: &SceneTreeContext,
     layout_guard: LayoutUpdateGuard,
     mut mutation: SceneMutation,
-    previous: &Scene,
+    previous: &[ZoneRecord],
     zone: Zone,
     left: Vec<String>,
     placed: Vec<(usize, Output)>,
 ) -> Result<ZoneWritten, DomainError> {
-    let scene_id = previous.id;
-    let follows_active_layout = followed_primary_zone(previous) == Some(zone.id);
-    let (zone, owner) = mutation.settled_zone(zone);
+    let follows_active_layout = followed_primary_zone(&mutation) == Some(zone.id);
+    let zone = mutation.settled_resource(zone);
     let commit = if follows_active_layout {
         ctx.layout
             .commit_member_edit_under_guard(&layout_guard, mutation, &left, &placed)
@@ -956,9 +1026,9 @@ async fn commit_membership(
     ctx.layout
         .sync_runtime_connectivity(ctx.scene.layout_runtime())
         .await;
-    reconcile_member_exclusions(ctx, scene_id, &previous.zones).await;
+    reconcile_member_exclusions(ctx, previous).await;
     Ok(ZoneWritten {
-        zone: screen_zone_resource(&zone, owner.as_ref()),
+        zone,
         revision: commit.revision(),
         commit,
     })
@@ -1008,7 +1078,7 @@ async fn set_zone_layout_workflow(
     let layout_guard = ctx.layout.acquire_update_guard().await;
     let mut mutation = ctx.scene.begin_mutation().await;
     check_scene_fence(&mutation, fence.as_ref())?;
-    let scene_id = mutation.active_scene_for_runtime_mutation("laying out a zone")?;
+    let scene_id = mutation.live_scene_id()?;
     ensure_live_zone_mutable(&mutation, zone_id)?;
 
     let scene = active_scene(&mutation)?;
@@ -1017,13 +1087,12 @@ async fn set_zone_layout_workflow(
         .iter()
         .find(|zone| zone.id == zone_id)
         .ok_or_else(|| DomainError::not_found(ResourceKind::Zone, zone_id))?;
-    let follows_active_layout = followed_primary_zone(&scene) == Some(zone_id);
+    let follows_active_layout = followed_primary_zone(&mutation) == Some(zone_id);
     let previous_layout = stored_zone.layout.clone();
     let layout = layout_from_placements(&previous_layout, placements)?;
     let zone = mutation
         .set_zone_layout(scene_id, zone_id, layout)
         .map_err(|error| zone_layout_error(error, zone_id))?;
-    mutation.retire_zone_preview(scene_id, zone_id);
     let saved_layout = follows_active_layout.then(|| zone.layout.clone());
 
     let mut written = finish_zone_mutation(ctx, mutation, scene_id, zone).await?;
@@ -1059,7 +1128,7 @@ async fn set_zone_layout_workflow(
     if let Some((zone, revision)) = mirrored
         .scene_commit
         .as_ref()
-        .and_then(|receipt| synced_zone(receipt, scene_id, zone_id))
+        .and_then(|receipt| synced_zone(receipt, scene_id, &written.zone))
     {
         written.zone = zone;
         written.revision = revision;
@@ -1082,7 +1151,7 @@ async fn set_zone_layout_workflow(
 fn synced_zone(
     receipt: &LayoutSceneReceipt,
     scene_id: SceneId,
-    zone_id: ZoneId,
+    saved: &ZoneResource,
 ) -> Option<(ZoneResource, u64)> {
     if receipt.scene_id != Some(scene_id) {
         return None;
@@ -1090,8 +1159,8 @@ fn synced_zone(
     receipt
         .followed_zones
         .iter()
-        .find(|zone| zone.id == zone_id)
-        .map(|zone| (zone_resource(zone), receipt.revision))
+        .find(|zone| zone.id == saved.id)
+        .map(|zone| (zone_resource(zone, saved.scene.clone()), receipt.revision))
 }
 
 /// Put back a zone's pre-save layout after the active layout refused the
@@ -1111,9 +1180,9 @@ async fn undo_zone_layout_save(
         .commit_retrying(|mutation| {
             let still_saved = mutation
                 .scenes()
-                .get(&scene_id)
-                .and_then(|scene| scene.zones.iter().find(|zone| zone.id == zone_id))
-                .is_some_and(|zone| zone.layout == *saved);
+                .zone_records()
+                .iter()
+                .any(|zone| zone.id == zone_id && zone.layout == *saved);
             if !still_saved {
                 return Ok(None);
             }
@@ -1144,11 +1213,11 @@ async fn finish_zone_mutation(
     _scene_id: SceneId,
     zone: Zone,
 ) -> Result<ZoneWritten, DomainError> {
-    let (zone, owner) = mutation.settled_zone(zone);
+    let zone = mutation.settled_resource(zone);
     let commit = ctx.scene.commit(mutation).await?;
     ctx.scene.save_runtime_session().await;
     Ok(ZoneWritten {
-        zone: screen_zone_resource(&zone, owner.as_ref()),
+        zone,
         revision: commit.revision(),
         commit,
     })
@@ -1159,11 +1228,11 @@ async fn finish_layer_mutation(
     mut mutation: SceneMutation,
     zone: Zone,
 ) -> Result<ZoneWritten, DomainError> {
-    let (zone, owner) = mutation.settled_zone(zone);
+    let zone = mutation.settled_resource(zone);
     let commit = ctx.scene.commit(mutation).await?;
     ctx.scene.save_runtime_session().await;
     Ok(ZoneWritten {
-        zone: screen_zone_resource(&zone, owner.as_ref()),
+        zone,
         revision: commit.revision(),
         commit,
     })
@@ -1175,25 +1244,23 @@ async fn finish_view_mutation(
     mutation: SceneMutation,
     view: screen::ViewTarget,
 ) -> Result<ZoneWritten, DomainError> {
-    let written = view.view(&mutation)?;
+    let zone = view_resource(mutation.scenes(), &view.view(&mutation)?);
     let commit = ctx.scene.commit(mutation).await?;
     ctx.scene.save_runtime_session().await;
     Ok(ZoneWritten {
-        zone: screen_zone_resource(&written.zone, written.owner.as_ref()),
+        zone,
         revision: commit.revision(),
         commit,
     })
 }
 
-/// The scene's primary zone, when it follows the active layout: the zone
+/// The rig's primary zone, when it follows the active layout: the zone
 /// every realign rebuilds from that layout, so a write that should last
 /// there has to reach the layout too.
-fn followed_primary_zone(scene: &Scene) -> Option<ZoneId> {
-    scene
-        .zones
-        .iter()
-        .find(|zone| zone.role == ZoneRole::Primary && zone.display_target.is_none())
-        .filter(|_| primary_zone_follows_active_layout(scene))
+fn followed_primary_zone(mutation: &SceneMutation) -> Option<ZoneId> {
+    mutation
+        .scenes()
+        .followed_primary_zone()
         .map(|zone| zone.id)
 }
 
@@ -1320,6 +1387,10 @@ pub(crate) fn layer_error(
         LayerMutationError::LayerMoveStale { layer_id } => DomainError::conflict(format!(
             "layer {layer_id} is no longer where the membership receipt left it"
         )),
+        LayerMutationError::LayerMoveUnrelated { layer_id } => DomainError::validation_details(
+            "a layer move may only follow the outputs its edit moves between zones",
+            DomainErrorDetails::Layer { layer_id },
+        ),
     }
 }
 
@@ -1390,7 +1461,7 @@ async fn normalize_against_layer(
     })
 }
 
-fn scene_commit_was_superseded(error: &DomainError) -> bool {
+pub(super) fn scene_commit_was_superseded(error: &DomainError) -> bool {
     matches!(
         error,
         DomainError::Conflict {
@@ -1571,15 +1642,9 @@ fn layout_from_placements(
 
 /// Carry the discovery auto-sync exclusions across a membership edit,
 /// the same way the structural zone services do.
-async fn reconcile_member_exclusions(ctx: &SceneTreeContext, scene_id: SceneId, previous: &[Zone]) {
-    let updated = {
-        let manager = ctx.scene.snapshot().await;
-        manager
-            .get(&scene_id)
-            .map(|scene| scene.zones.clone())
-            .unwrap_or_default()
-    };
+async fn reconcile_member_exclusions(ctx: &SceneTreeContext, previous: &[ZoneRecord]) {
+    let updated = ctx.scene.snapshot().await.zone_records().to_vec();
     ctx.layout
-        .reconcile_zone_auto_exclusions(scene_id, previous, &updated)
+        .reconcile_zone_auto_exclusions(previous, &updated)
         .await;
 }

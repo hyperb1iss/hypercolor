@@ -28,7 +28,9 @@ pub struct RuntimeZoneTarget {
 pub struct RuntimeZoneColorOutcome {
     /// Exact identity and observed revision used for admission.
     pub target: RuntimeZoneTarget,
-    /// Original scene kind, which determines whether the scene store owns it.
+    /// Kind of the scene the color landed in, which determines whether the
+    /// scene store owns it. That is the scene that owns the zone, and need
+    /// not be the active one.
     pub scene_kind: SceneKind,
     /// The admitted zone, not a subsequent read of a potentially newer tree.
     pub zone: Zone,
@@ -46,17 +48,16 @@ impl RuntimeZoneColorOutcome {
     /// projection. This proves persistence, not current output or device apply.
     #[must_use]
     pub fn has_written_layers(&self) -> bool {
-        if !self.target.scene_id.is_default() {
-            return self.scene_kind == SceneKind::Named
-                && self.commit.durability() == CommitDurability::Written;
+        if self.scene_kind == SceneKind::Named {
+            return self.commit.durability() == CommitDurability::Written;
         }
         matches!(&self.runtime_session,
             RuntimeSessionSaveOutcome::Attempted {
                 projection,
                 snapshot: Ok(AtomicWriteOutcome::Written),
                 ..
-            } if projection.default_scene_zones.iter().any(|zone|
-                zone.id == self.zone.id && zone.layers == self.zone.layers)
+            } if projection.default_looks.get(&self.zone.id)
+                .is_some_and(|look| look.layers == self.zone.layers)
         )
     }
 }
@@ -80,8 +81,9 @@ pub async fn set_color(
     let zone = mutation.set_runtime_zone_color(target, color)?;
     let scene_kind = mutation
         .scenes()
-        .get(&target.scene_id)
-        .ok_or_else(|| DomainError::not_found(super::ResourceKind::Scene, target.scene_id))?
+        .zone_owner(target.zone_id)
+        .and_then(|owner| mutation.scenes().get(&owner))
+        .ok_or_else(|| DomainError::not_found(super::ResourceKind::Zone, target.zone_id))?
         .kind;
     let commit = ctx.commit(mutation).await?;
     let runtime_session = ctx.save_runtime_session_with_outcome().await;

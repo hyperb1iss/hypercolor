@@ -119,7 +119,6 @@ fn an_emptied_runtime_session_restores_and_the_restore_is_undoable() {
 
     // The owner's session, saved by an earlier daemon run.
     let good = RuntimeSessionSnapshot {
-        active_scene_id: Some("default".to_owned()),
         active_layout_id: Some("desk".to_owned()),
         ..RuntimeSessionSnapshot::default()
     };
@@ -145,7 +144,6 @@ fn an_emptied_runtime_session_restores_and_the_restore_is_undoable() {
     let restored = runtime_state::load(&path)
         .expect("restored session loads")
         .expect("restored session exists");
-    assert_eq!(restored.active_scene_id.as_deref(), Some("default"));
     assert_eq!(restored.active_layout_id.as_deref(), Some("desk"));
 
     // The emptied session was kept by the restore, so it can be undone.

@@ -2962,6 +2962,7 @@ Request for `POST /api/v1/scenes/{id}/activate`.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `transition_ms` | integer (int64) or null | no | Override the scene's authored transition duration. |
+| `zones` | array of string or null | no | Activate the scene for these of the zones it covers, each an id or an exact name. Every other zone stays as it is, the ones this scene is already on in included. Omitted claims every zone it covers. |
 
 Used by [`POST /api/v1/scenes/{id}/activate`](@/api/rest.md#activate_scene) request.
 
@@ -3054,12 +3055,13 @@ Used by [`POST /api/v1/scene/zones/{zone}/layers`](@/api/rest.md#create_live_zon
 
 Request body for `POST /api/v1/scenes`.
 
-| Field | Type | Required |
-| --- | --- | --- |
-| `description` | string or null | no |
-| `enabled` | boolean or null | no |
-| `mutation_mode` | string or null | no |
-| `name` | string | yes |
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `description` | string or null | no |  |
+| `enabled` | boolean or null | no |  |
+| `mutation_mode` | string or null | no |  |
+| `name` | string | yes |  |
+| `zones` | array of string or null | no | The zones the scene covers, each an id or an exact name. Omitted covers every zone of the rig. The scene starts with nothing in them. |
 
 Used by [`POST /api/v1/scenes`](@/api/rest.md#create_scene) request.
 
@@ -3078,6 +3080,22 @@ Used by [`POST /api/v1/scenes`](@/api/rest.md#create_scene) request.
 Unknown fields are rejected.
 
 Used by [`POST /api/v1/scene/zones`](@/api/rest.md#create_live_zone) request.
+
+<div class="schema-anchor" id="DeactivateSceneRequest"></div>
+
+### DeactivateSceneRequest
+
+`POST /scene/deactivate`: take a scene off, everywhere or in some zones.
+Each zone goes back to the scene beneath.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `scene` | string or null | no | The scene to take off, an id or a name, whether it is on top or beneath another. A zone it is not on in stays as it is. Omitted means the active scene, or with `zones` the scene each of them shows. |
+| `zones` | array of string or null | no | The zones to take it off, each an id or an exact name. Omitted means everywhere it is on. |
+
+Unknown fields are rejected.
+
+Used by [`POST /api/v1/scene/deactivate`](@/api/rest.md#deactivate_scene) request.
 
 <div class="schema-anchor" id="DeleteSceneResponse"></div>
 
@@ -3105,7 +3123,7 @@ Used by [`DELETE /api/v1/scenes/{id}`](@/api/rest.md#delete_scene) response.
 | --- | --- | --- | --- |
 | `assignment` | [`MemberAssignmentTarget`](@/api/rest-schemas.md#MemberAssignmentTarget) or null | no |  |
 | `changes` | array of [`MemberEdit`](@/api/rest-schemas.md#MemberEdit) | no |  |
-| `layer_moves` | array of [`LayerMove`](@/api/rest-schemas.md#LayerMove) or null | no | The scoped layers to move with the outputs, replayed from a receipt's `layer_moves` beside its `changes`. Omitted, the daemon decides which scoped layers follow the moved outputs. Present, exactly these moves are applied and nothing else is carried, so replaying a receipt's reversed moves restores each layer's zone, stack position, and scope. Only valid with explicit `changes`. |
+| `layer_moves` | array of [`LayerMove`](@/api/rest-schemas.md#LayerMove) or null | no | The scoped layers to move with the outputs, replayed from a receipt's `layer_moves` beside its `changes`. Omitted, the daemon decides which scoped layers follow the moved outputs. Present, exactly these moves are applied and nothing else is carried, so replaying a receipt's reversed moves restores each layer's zone, stack position, and scope. A move that does not follow an output these `changes` move between zones is refused. Only valid with explicit `changes`. |
 | `scene_id` | string | yes |  |
 
 Unknown fields are rejected.
@@ -3328,7 +3346,8 @@ Unknown fields are rejected.
 
 Whole-document replacement body for `PUT /api/v1/scenes/{id}`.
 
-Accepts the [`SceneDocument`](@/api/rest-schemas.md#SceneDocument) a `GET` returned, edited in place. The
+Accepts the [`SceneDocument`](@/api/rest-schemas.md#SceneDocument) a `GET` returned, edited in place. A zone
+left out of `zones` is one the scene stops covering. The
 server-owned fields it echoes are checked rather than written: `id`,
 `kind`, and `is_default` must match the stored scene, and `revision`
 is an optimistic-concurrency precondition with the same meaning as
@@ -3361,6 +3380,14 @@ Used by [`PUT /api/v1/scenes/{id}`](@/api/rest.md#update_scene) request.
 
 ### ReplaceZoneRequest
 
+What a scene shows in one zone, in a whole-scene replacement.
+
+`layers`, `brightness`, and `enabled` are written. The zone itself is the
+rig's, so `name`, `description`, `role`, `color`, `members`, and `layout`
+are accepted as a read-back document carries them and ignored; the zone
+routes change them. `id` says which zone, and without one the rig's zone
+of that `name` is meant. A zone the rig does not have is refused.
+
 | Field | Type | Required |
 | --- | --- | --- |
 | `brightness` | number (float) | yes |
@@ -3374,6 +3401,7 @@ Used by [`PUT /api/v1/scenes/{id}`](@/api/rest.md#update_scene) request.
 | `members` | array of [`ZoneMember`](@/api/rest-schemas.md#ZoneMember) | no |
 | `name` | string | yes |
 | `role` | string | no |
+| `scene` | [`ZoneSceneRef`](@/api/rest-schemas.md#ZoneSceneRef) or null | no |
 | `view_of` | [`ZoneViewOf`](@/api/rest-schemas.md#ZoneViewOf) or null | no |
 
 Unknown fields are rejected.
@@ -3462,6 +3490,8 @@ One saved scene as listed by `GET /api/v1/scenes`.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `activation_brightness` | number (float) or null | no | Brightness applied on activation, when the scene sets one. |
+| `active_zones` | array of string | no | The lighting zones that show this scene now. Empty when it is not active, or when scenes above it own every zone it covers. |
+| `covers` | array of string | no | The lighting zones the scene has a look for. Activating it changes these and leaves every other zone alone. |
 | `description` | string or null | no |  |
 | `enabled` | boolean | no | Whether the scene participates in activation. Defaults true for daemons that predate the field. |
 | `id` | string | yes |  |
@@ -3496,10 +3526,11 @@ Used by [`GET /api/v1/scenes`](@/api/rest.md#list_scenes) response.
 
 Request body for `POST /api/v1/scenes/snapshot`.
 
-| Field | Type | Required |
-| --- | --- | --- |
-| `description` | string or null | no |
-| `name` | string | yes |
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `description` | string or null | no |  |
+| `name` | string | yes |  |
+| `zones` | array of string or null | no | Save what these zones show, each an id or an exact name. Omitted saves the whole rig. The screens no zone places, the active layout, and the unassigned-output policy are saved with the primary zone. |
 
 Unknown fields are rejected.
 
@@ -3550,6 +3581,7 @@ same order, display zones included.
 | `member_count` | integer | yes | How many device segments the zone holds. |
 | `name` | string | yes |  |
 | `role` | string | no |  |
+| `scene` | [`ZoneSceneRef`](@/api/rest-schemas.md#ZoneSceneRef) or null | no |  |
 
 <div class="schema-anchor" id="ZoneSummaryListResponse"></div>
 
@@ -5691,7 +5723,11 @@ Type: string.
 
 ### ZoneResource
 
-One authored zone inside the live document (Spec 78 §1.3).
+One zone inside a scene document.
+
+The zone itself is the rig's: its id, name, description, role, color,
+members, and layout are the same under every scene. Its layers,
+brightness, and power are what `scene` shows in it.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -5706,9 +5742,27 @@ One authored zone inside the live document (Spec 78 §1.3).
 | `members` | array of [`ZoneMember`](@/api/rest-schemas.md#ZoneMember) | yes | Device segments assigned to this zone, addressed by membership id (Spec 78 §1.2) — never by device-scoped segment name. |
 | `name` | string | yes |  |
 | `role` | string | no |  |
+| `scene` | [`ZoneSceneRef`](@/api/rest-schemas.md#ZoneSceneRef) or null | no |  |
 | `view_of` | [`ZoneViewOf`](@/api/rest-schemas.md#ZoneViewOf) or null | no |  |
 
 Used by [`POST /api/v1/scene/zones`](@/api/rest.md#create_live_zone) response, [`GET /api/v1/scene/zones/{zone}`](@/api/rest.md#get_live_zone) response, [`PATCH /api/v1/scene/zones/{zone}`](@/api/rest.md#patch_live_zone) response, [`POST /api/v1/scene/zones/{zone}/layers`](@/api/rest.md#create_live_zone_layer) response, [`PATCH /api/v1/scene/zones/{zone}/layers/order`](@/api/rest.md#reorder_live_zone_layers) response, [`PUT /api/v1/scene/zones/{zone}/layers/{layer}`](@/api/rest.md#replace_live_zone_layer) response, [`DELETE /api/v1/scene/zones/{zone}/layers/{layer}`](@/api/rest.md#delete_live_zone_layer) response, [`PATCH /api/v1/scene/zones/{zone}/layers/{layer}/controls`](@/api/rest.md#patch_live_layer_controls) response, [`PUT /api/v1/scene/zones/{zone}/layout`](@/api/rest.md#put_live_zone_layout) response, [`POST /api/v1/scene/zones/{zone}/members`](@/api/rest.md#assign_live_zone_members) response, [`DELETE /api/v1/scene/zones/{zone}/members/{member}`](@/api/rest.md#unassign_live_zone_member) response.
+
+<div class="schema-anchor" id="ZoneSceneRef"></div>
+
+### ZoneSceneRef
+
+The scene a zone shows, with what a client needs to know whether the
+zone is locked.
+
+Under `snapshot`, edits of the zone's layers and controls are refused,
+and its power and brightness still turn without rewriting the scene. An
+effect or color always lands: the scene lets go of the zone.
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `id` | string | yes |
+| `mutation_mode` | string | no |
+| `name` | string | yes |
 
 <div class="schema-anchor" id="ZoneShape"></div>
 

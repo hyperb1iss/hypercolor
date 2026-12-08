@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, NoReturn, Self
 
 import httpx
@@ -338,10 +338,15 @@ class SyncHypercolorClient:
         description: str | None = None,
         enabled: bool | None = None,
         mutation_mode: str | None = None,
+        zones: Sequence[str] | None = None,
     ) -> SceneSummary:
         return self._run(
             self._client.create_scene(
-                name, description=description, enabled=enabled, mutation_mode=mutation_mode
+                name,
+                description=description,
+                enabled=enabled,
+                mutation_mode=mutation_mode,
+                zones=zones,
             )
         )
 
@@ -350,8 +355,9 @@ class SyncHypercolorClient:
         name: str,
         *,
         description: str | None = None,
+        zones: Sequence[str] | None = None,
     ) -> SceneSummary:
-        return self._run(self._client.snapshot_scene(name, description=description))
+        return self._run(self._client.snapshot_scene(name, description=description, zones=zones))
 
     def update_scene(
         self,
@@ -371,11 +377,18 @@ class SyncHypercolorClient:
     def delete_scene(self, scene_id: str) -> DeleteSceneResponse:
         return self._run(self._client.delete_scene(scene_id))
 
-    def activate_scene(self, scene_id: str) -> ActivateSceneResponse:
-        return self._run(self._client.activate_scene(scene_id))
+    def activate_scene(
+        self, scene_id: str, *, zones: Sequence[str] | None = None
+    ) -> ActivateSceneResponse:
+        return self._run(self._client.activate_scene(scene_id, zones=zones))
 
-    def deactivate_scene(self) -> SceneDocument:
-        return self._run(self._client.deactivate_scene())
+    def deactivate_scene(
+        self,
+        *,
+        scene: str | None = None,
+        zones: Sequence[str] | None = None,
+    ) -> SceneDocument:
+        return self._run(self._client.deactivate_scene(scene=scene, zones=zones))
 
     def get_zone(self, zone: str) -> ZoneResource:
         return self._run(self._client.get_zone(zone))

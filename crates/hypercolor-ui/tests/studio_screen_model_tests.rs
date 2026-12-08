@@ -45,6 +45,7 @@ fn zone(name: &str, role: ZoneRole, members: Vec<ZoneMember>) -> ZoneResource {
         layout: None,
         layers: Vec::new(),
         view_of: None,
+        scene: None,
     }
 }
 

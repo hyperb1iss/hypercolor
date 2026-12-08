@@ -166,6 +166,7 @@ fn zone_resource(id: ZoneId, devices: &[&str]) -> ZoneResource {
         layout: None,
         layers: Vec::new(),
         view_of: None,
+        scene: None,
     }
 }
 

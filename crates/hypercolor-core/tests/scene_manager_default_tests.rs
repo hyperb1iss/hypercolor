@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use hypercolor_core::scene::screens::screen_zone_id;
 use hypercolor_core::scene::{SceneManager, make_scene};
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::device::DeviceId;
@@ -150,7 +151,7 @@ fn store_display_zone(
 ) -> Option<Zone> {
     let mut scene = manager.active_scene().cloned()?;
     let zone = Zone {
-        id: ZoneId::new(),
+        id: screen_zone_id(device_id),
         name: format!("{device_name} Face"),
         description: None,
         layers: vec![SceneLayer::from_effect(
@@ -226,6 +227,9 @@ fn deactivate_below_default_is_noop() {
 #[test]
 fn upsert_primary_zone_creates_when_absent() {
     let mut manager = SceneManager::with_default();
+    manager
+        .restore_partition(Vec::new())
+        .expect("a rig may have no zones");
     let effect = sample_effect("Aurora");
     let controls = HashMap::from([("speed".to_owned(), ControlValue::Float(0.5))]);
 
@@ -259,7 +263,7 @@ fn upsert_primary_zone_creates_when_absent() {
 
 #[test]
 fn upsert_primary_zone_updates_effect_id_when_present() {
-    let mut manager = SceneManager::with_default();
+    let mut manager = SceneManager::with_default_layout(sample_layout("zone_a"));
     let first_effect = sample_effect("Aurora");
     let second_effect = sample_effect("Sunset");
     let first_zone_id = manager
@@ -308,7 +312,10 @@ fn upsert_primary_zone_updates_effect_id_when_present() {
     assert_eq!(updated_zone.id, first_zone_id);
     assert_eq!(zone_effect_id(&updated_zone), Some(second_effect.id));
     assert!(zone_bindings(&updated_zone).is_some_and(HashMap::is_empty));
-    assert_eq!(updated_zone.layout.id, "layout-zone_b");
+    assert_eq!(
+        updated_zone.layout.id, "layout-zone_a",
+        "an effect does not say which outputs its zone has"
+    );
     assert_eq!(
         manager
             .active_scene()
@@ -374,7 +381,7 @@ fn inserting_layer_preserves_authored_display_face_before_media() {
     let effect = sample_effect("Clock");
     let mut scene = make_scene("Desk");
     let scene_id = scene.id;
-    let zone_id = ZoneId::new();
+    let zone_id = screen_zone_id(device_id);
     scene.zones = vec![Zone {
         id: zone_id,
         name: "Pump LCD".to_owned(),
@@ -557,6 +564,7 @@ fn control_patches_preserve_selected_preset_provenance() {
     let mut manager = SceneManager::with_default();
     let effect = sample_effect("Aurora");
     let preset_id = PresetId::new();
+    manager.sync_primary_zone_layout(&sample_layout("zone_a"));
     let zone_id = manager
         .upsert_primary_zone(
             &effect,
@@ -580,6 +588,7 @@ fn control_patches_preserve_selected_preset_provenance() {
 fn sync_primary_zone_layout_refreshes_primary_but_leaves_display_untouched() {
     let mut manager = SceneManager::with_default();
     let effect = sample_effect("Aurora");
+    manager.sync_primary_zone_layout(&sample_layout("zone_stale"));
     manager
         .upsert_primary_zone(&effect, HashMap::new(), None, sample_layout("zone_stale"))
         .expect("primary upsert should succeed");
@@ -632,6 +641,7 @@ fn sync_primary_zone_layout_is_noop_when_layout_already_matches() {
     let mut manager = SceneManager::with_default();
     let effect = sample_effect("Aurora");
     let layout = sample_layout("zone_steady");
+    manager.sync_primary_zone_layout(&layout);
     manager
         .upsert_primary_zone(&effect, HashMap::new(), None, layout.clone())
         .expect("primary upsert should succeed");

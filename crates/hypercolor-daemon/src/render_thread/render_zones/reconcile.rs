@@ -10,6 +10,7 @@ use hypercolor_types::scene::{SceneId, Zone, ZoneId};
 
 use super::super::layer_runtime::PreparedLayerRuntimeRegistry;
 use super::ZoneRuntime;
+use super::effect_starts::EffectStarts;
 use super::projection::build_zone_projection;
 use super::scope_classes::{ZoneClassKey, ZoneScopeClasses, multi_class, zone_class_keys};
 use super::zone_state::{
@@ -53,6 +54,7 @@ enum PreparedSceneBacking {
 pub(crate) struct PreparedZoneReconcile {
     effect_pool: PreparedEffectPoolReconcile,
     layer_runtime: PreparedLayerRuntimeRegistry,
+    effect_starts: super::effect_starts::Running,
     spatial: PreparedSpatialState,
     target_canvases: HashMap<ZoneClassKey, Canvas>,
     scene_canvas_requirements: Vec<ProjectedZoneTextureRequirement>,
@@ -223,6 +225,7 @@ impl ZoneRuntime {
         self.reconciled_dependency_key = None;
         self.retained_frame = None;
         self.layer_runtime.clear();
+        self.effect_starts.clear();
         self.combined_led_layout = self.empty_led_spatial_engine.layout();
         self.combined_led_spatial_engine = self.empty_led_spatial_engine.clone();
     }
@@ -439,6 +442,7 @@ impl ZoneRuntime {
         Ok(PreparedZoneReconcile {
             effect_pool,
             layer_runtime,
+            effect_starts: EffectStarts::prepare(zones),
             spatial,
             target_canvases,
             scene_canvas_requirements,
@@ -464,6 +468,7 @@ impl ZoneRuntime {
         let PreparedZoneReconcile {
             effect_pool,
             layer_runtime,
+            effect_starts,
             spatial,
             mut target_canvases,
             scene_canvas_requirements: _,
@@ -485,6 +490,7 @@ impl ZoneRuntime {
         } = prepared;
         self.effect_pool.commit_reconcile(effect_pool)?;
         self.layer_runtime.commit_reconcile(layer_runtime);
+        self.effect_starts.commit(effect_starts);
         for (asset_id, producer) in std::mem::take(&mut self.media_producers) {
             if desired_media_ids.contains(&asset_id) {
                 media_producers.insert(asset_id, producer);

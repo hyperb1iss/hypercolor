@@ -350,7 +350,7 @@ pub fn ScenePicker() -> impl IntoView {
         }
         match row.id {
             Some(id) => scenes_ctx.activate.run(id),
-            None => scenes_ctx.deactivate.run(()),
+            None => scenes_ctx.return_to_default.run(()),
         }
     };
 
@@ -716,7 +716,7 @@ fn SceneList(
                     .into_iter()
                     .enumerate()
                     .map(|(index, row)| {
-                        // The deactivate path reports `switching == Some("")`,
+                        // Returning to Default reports `switching == Some("")`,
                         // so the Default row's empty token matches it.
                         let token = row.id.clone().unwrap_or_default();
                         let is_switching =
