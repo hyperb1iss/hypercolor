@@ -826,8 +826,9 @@ to take every saved scene off at once, or off the zones in `zones`.
 Send `{}` to use the scene's authored transition for all of its zones. The
 response reports the post-commit layout and brightness outcomes separately,
 because either side effect may fail after the scene switch has committed. A
-scene applies its named layout and its activation brightness only when it takes
-the primary zone, since both are about the whole rig.
+scene applies its named layout and its activation brightness only when it is put
+on in all the zones it covers and the primary zone is one of them, since both
+are about the whole rig.
 
 The media producer caps count what the rig would show afterwards, so scenes
 that are on in different zones count together.

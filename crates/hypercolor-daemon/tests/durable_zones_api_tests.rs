@@ -1545,6 +1545,20 @@ async fn putting_a_scene_on_in_one_zone_leaves_it_on_in_the_others() {
             Seen::Zone(theater.clone(), ZoneChangeKind::Updated),
         ]
     );
+    // The output's brightness dims every zone, so not even the primary one
+    // brings the scene's along.
+    home.post(
+        "/api/v1/scenes/Studio/activate",
+        json!({ "zones": [primary] }),
+    )
+    .await;
+    assert_eq!(home.get("/api/v1/output").await["brightness"], json!(0.75));
+    home.post(
+        "/api/v1/scenes/Studio/activate",
+        json!({ "zones": [primary, theater] }),
+    )
+    .await;
+    assert_eq!(home.get("/api/v1/output").await["brightness"], json!(0.5));
     let listed = home.get("/api/v1/scenes").await;
     let active = listed["items"]
         .as_array()
