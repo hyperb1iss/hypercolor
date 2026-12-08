@@ -184,7 +184,7 @@ pub fn use_control_patch_session(config: ControlPatchConfig) -> ControlPatchSess
         let now = terms.get();
         // Until a scene was read there was nothing to edit.
         if before.is_some_and(|before| before.scene.is_some() && !before.stand(&now)) {
-            optimistic.fail_flush();
+            optimistic.let_go();
             recover.run(());
         }
         now
@@ -248,7 +248,12 @@ pub fn use_control_patch_session(config: ControlPatchConfig) -> ControlPatchSess
                             optimistic.fail_flush();
                             return Ok(());
                         }
-                        if target.get_untracked().as_deref() != Some(batch.target.as_str()) {
+                        // A write let go of has no say in what comes after
+                        // it, however it came out. What waited for it to
+                        // settle goes next.
+                        if optimistic.is_let_go()
+                            || target.get_untracked().as_deref() != Some(batch.target.as_str())
+                        {
                             let Some(next) = next_batch_after_target_change(
                                 optimistic,
                                 target.get_untracked(),
