@@ -2826,8 +2826,8 @@ pub struct SceneActivated {
 /// then persist the converged runtime projection.
 ///
 /// Its named layout and activation brightness are about the whole rig, so
-/// they apply only when the activation takes the primary zone and the scene
-/// owns it afterwards.
+/// they apply only when the activation takes all the scene covers and the
+/// scene owns the primary zone afterwards.
 ///
 /// # Errors
 ///
@@ -2883,6 +2883,13 @@ pub async fn activate_scene(
             ),
         ));
     }
+    // Asked for some of its zones, a scene leaves the others alone, and its
+    // layout and brightness would reach them.
+    let whole_scene = scene
+        .zones
+        .iter()
+        .filter(|look| look.is_led_zone())
+        .all(|look| names_zone(command.zones.as_deref(), look.id));
     mutation.set_screen_surfaces(screens);
 
     let reason = SceneChangeReason::UserActivate;
@@ -2891,10 +2898,7 @@ pub async fn activate_scene(
         None => mutation.activate(command.scene_id, transition, reason)?,
     }
     let estimated_cost_us = media_admission.admit(mutation.live_scene()?)?;
-    let takes_the_rig = mutation
-        .primary_zone_id()
-        .is_none_or(|zone_id| names_zone(command.zones.as_deref(), zone_id));
-    if !takes_the_rig || !mutation.speaks_for_the_rig(command.scene_id) {
+    if !whole_scene || !mutation.speaks_for_the_rig(command.scene_id) {
         layout_id = None;
         activation_brightness = None;
     }
@@ -3258,6 +3262,9 @@ pub async fn snapshot_scene(
         },
         kind: SceneKind::Named,
         mutation_mode: SceneMutationMode::Snapshot,
+        // Not what is on now: the Default scene has the lowest there is, and a
+        // scene with that could not be put on over another.
+        priority: ScenePriority::USER,
         layout_id,
         activation_brightness: None,
         ..active

@@ -89,8 +89,9 @@ where each scene is on. **This zone only** puts one on in a single zone, and
 **Take off** takes it off the zones you choose.
 
 Scene activation commits the scene switch first. A scene that covers the primary
-zone then applies its optional named layout and activation brightness; one that
-does not leaves both alone, because they are about the whole rig. The REST response reports the
+zone then applies its optional named layout and activation brightness. One that
+does not leaves both alone, because they are about the whole rig, and so does
+putting a scene on in only some of its zones. The REST response reports the
 layout and brightness outcomes separately, so a missing layout or output error
 is visible without pretending the committed scene switch rolled back.
 

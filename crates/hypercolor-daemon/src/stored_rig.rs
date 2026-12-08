@@ -25,7 +25,9 @@ use hypercolor_core::scene::partition::{
     AdoptionReport, adopt_old_scene, adopt_partition, adopt_session,
 };
 use hypercolor_core::scene::{SceneManager, StackEntry};
-use hypercolor_types::scene::{Scene, SceneId, Zone, ZoneId, ZoneLook, ZoneRecord, ZoneRole};
+use hypercolor_types::scene::{
+    Scene, SceneId, ScenePriority, Zone, ZoneId, ZoneLook, ZoneRecord, ZoneRole,
+};
 use hypercolor_types::spatial::SpatialLayout;
 use tracing::{info, warn};
 
@@ -318,6 +320,13 @@ fn join(
             Some(StoredSession::Zoned(session)) => zoned_default_scene(blank, session),
             Some(StoredSession::Current(_)) | None => default_scene(blank),
         };
+        // A scene saved from the Default one took its priority, the lowest
+        // there is, and could not be put on over any other.
+        for scene in scenes.values_mut() {
+            if scene.priority == ScenePriority::AMBIENT {
+                scene.priority = ScenePriority::USER;
+            }
+        }
         scenes.extend(profiles.into_iter().map(|scene| (scene.id, scene)));
         let adopted = adopt_partition(default_scene, active, scenes.into_values().collect());
         let session = session.map(|session| match session {

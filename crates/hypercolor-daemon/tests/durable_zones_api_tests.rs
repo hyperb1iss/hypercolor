@@ -1256,6 +1256,24 @@ async fn an_empty_body_is_absent_only_where_there_never_was_one() {
     assert_eq!(send("clear", None, "").await, StatusCode::OK);
 }
 
+/// The Default scene is beneath every other. What is saved from it is not.
+#[tokio::test]
+async fn a_scene_saved_from_default_goes_on_over_one_that_was_created() {
+    let (home, theater) = Home::with_theater().await;
+    home.effect("Aurora").await;
+    home.apply("Aurora", &theater).await;
+    home.post("/api/v1/scenes/snapshot", json!({ "name": "Saved" }))
+        .await;
+    home.post("/api/v1/scenes", json!({ "name": "Created" }))
+        .await;
+
+    for name in ["Created", "Saved", "Created"] {
+        home.post(&format!("/api/v1/scenes/{name}/activate"), json!({}))
+            .await;
+        assert_eq!(home.zone(&theater).await["scene"]["name"], name);
+    }
+}
+
 /// Two scenes may differ in nothing but the case of their names. Each answers
 /// to its own spelling, and neither to a third.
 #[tokio::test]
@@ -1545,6 +1563,20 @@ async fn putting_a_scene_on_in_one_zone_leaves_it_on_in_the_others() {
             Seen::Zone(theater.clone(), ZoneChangeKind::Updated),
         ]
     );
+    // The output's brightness dims every zone, so not even the primary one
+    // brings the scene's along.
+    home.post(
+        "/api/v1/scenes/Studio/activate",
+        json!({ "zones": [primary] }),
+    )
+    .await;
+    assert_eq!(home.get("/api/v1/output").await["brightness"], json!(0.75));
+    home.post(
+        "/api/v1/scenes/Studio/activate",
+        json!({ "zones": [primary, theater] }),
+    )
+    .await;
+    assert_eq!(home.get("/api/v1/output").await["brightness"], json!(0.5));
     let listed = home.get("/api/v1/scenes").await;
     let active = listed["items"]
         .as_array()
