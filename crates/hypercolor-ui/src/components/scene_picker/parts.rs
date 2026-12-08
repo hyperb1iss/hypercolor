@@ -100,6 +100,9 @@ pub fn TakeOffButton(
     row: SceneRow,
     #[prop(into)] disabled: Signal<bool>,
     #[prop(optional_no_strip)] item: Option<MenuItemProps>,
+    /// The button's id outside a menu, for whoever hands focus back to it.
+    #[prop(optional, into)]
+    id: Option<String>,
     on_choose: Callback<()>,
 ) -> impl IntoView {
     let (words, label) = match row.removable() {
@@ -111,7 +114,7 @@ pub fn TakeOffButton(
         ),
     };
     Some(view! {
-        <OfferButton words=words disabled=disabled item=item on_choose=on_choose>
+        <OfferButton words=words disabled=disabled item=item id=id on_choose=on_choose>
             {label}
         </OfferButton>
     })
@@ -158,6 +161,7 @@ fn OfferButton(
     words: String,
     disabled: Signal<bool>,
     item: Option<MenuItemProps>,
+    #[prop(optional_no_strip)] id: Option<String>,
     on_choose: Callback<()>,
     children: Children,
 ) -> impl IntoView {
@@ -167,7 +171,7 @@ fn OfferButton(
     view! {
         <button
             type="button"
-            id=item.map(|item| item.id)
+            id=item.map(|item| item.id).or(id)
             role=in_menu.then_some("menuitem")
             tabindex=in_menu.then_some("-1")
             class=OFFER_BUTTON

@@ -32,7 +32,7 @@ use crate::components::section_label::{LabelSize, LabelTone, label_class};
 use crate::components::sidebar::SidebarAudioToggle;
 use crate::components::silk_select::next_highlight;
 use crate::components::zone_now_playing::{SceneSuffix, set_zone_enabled};
-use crate::components::zone_tabs::{OFF_DIM, ZoneDot, power_icon};
+use crate::components::zone_tabs::{OFF_DIM, ZoneDot, focus_first_soon, focus_soon, power_icon};
 use crate::icons::*;
 use crate::route_ui::NowPlayingCanvasMode;
 use crate::zones::{ScenesContext, ZoneEffectState, ZonesContext};
@@ -482,6 +482,23 @@ fn scene_radio_id(token: &str) -> String {
     }
 }
 
+/// The element id of the button that takes a scene off.
+fn take_off_id(token: &str) -> String {
+    format!("sheet-take-off-{token}")
+}
+
+/// Whether focus is in the "Take off" checklist, or went with it.
+fn focus_was_in_checklist() -> bool {
+    browser_document()
+        .and_then(|doc| doc.active_element())
+        .is_none_or(|element| {
+            element.tag_name() == "BODY"
+                || element
+                    .closest("[data-take-off]")
+                    .is_ok_and(|checklist| checklist.is_some())
+        })
+}
+
 /// Default and every saved scene; a tap puts one on. Creating, renaming,
 /// and deleting scenes stay in the page header's scene picker.
 ///
@@ -513,7 +530,12 @@ fn SheetScenes() -> impl IntoView {
             taking_off.with(|token| token.as_ref().is_none_or(|token| can_take_off(rows, token)))
         });
         if !stands {
+            let token = taking_off.get_untracked();
+            let focused = focus_was_in_checklist();
             taking_off.set(None);
+            if let Some(token) = token.filter(|_| focused) {
+                focus_soon(scene_radio_id(&token));
+            }
         }
     });
     let form_open =
@@ -575,7 +597,7 @@ fn SheetScenes() -> impl IntoView {
         <section aria-label="Scenes">
             <h3 class=format!("{} mb-2", label_class(LabelSize::Small, LabelTone::Default))>"Scene"</h3>
             {move || form_open.get().map(|name| view! {
-                <div class="rounded-lg border border-edge-subtle/60 bg-surface-sunken/40">
+                <div class="rounded-lg border border-edge-subtle/60 bg-surface-sunken/40" data-take-off="">
                     <TakeOffForm
                         scene=name
                         zones=Signal::derive(move || {
@@ -589,10 +611,19 @@ fn SheetScenes() -> impl IntoView {
                             let off = taking_off_row.with_untracked(|row| {
                                 ticked.with_untracked(|ticked| row.as_ref()?.take_off(ticked))
                             });
+                            // The button goes with the zones it was for.
+                            if let Some(token) = taking_off.get_untracked() {
+                                focus_soon(scene_radio_id(&token));
+                            }
                             taking_off.set(None);
                             switch(off);
                         })
-                        on_cancel=Callback::new(move |()| taking_off.set(None))
+                        on_cancel=Callback::new(move |()| {
+                            if let Some(token) = taking_off.get_untracked() {
+                                focus_first_soon([take_off_id(&token), scene_radio_id(&token)]);
+                            }
+                            taking_off.set(None);
+                        })
                     />
                 </div>
             })}
@@ -687,6 +718,7 @@ fn SheetScenes() -> impl IntoView {
                                         <TakeOffButton
                                             row=row.get()
                                             disabled=busy
+                                            id=take_off_id(&token.get_value())
                                             on_choose=Callback::new(move |()| row.with_untracked(take_off))
                                         />
                                     }}
