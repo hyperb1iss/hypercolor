@@ -163,13 +163,13 @@ pub fn EffectsPage() -> impl IntoView {
             }
         })
     });
-    // Why the controls of the primary panel can't be changed, when they
-    // can't: they belong to the scene the zone they edit shows.
-    let controls_refusal = Memo::new(move |_| {
-        let zone_id = fx
-            .active_effect_target
-            .with(|target| target.as_ref().map(|target| target.zone_id.clone()))?;
-        zones_ctx.refusal(SceneEdit::Controls, &zone_id)
+    // The controls of the primary panel belong to the scene that the zone
+    // they edit shows.
+    let controls_terms = Memo::new(move |_| {
+        fx.active_effect_target
+            .with(|target| target.as_ref().map(|target| target.zone_id.clone()))
+            .map(|zone_id| zones_ctx.terms(SceneEdit::Controls, &zone_id))
+            .unwrap_or_default()
     });
     let control_session = use_control_patch_session(ControlPatchConfig {
         target: Signal::derive(move || {
@@ -188,7 +188,7 @@ pub fn EffectsPage() -> impl IntoView {
         recover: Callback::new(move |()| fx.refresh_active_effect()),
         on_committed,
         flush_guard: None,
-        locked: Signal::derive(move || controls_refusal.with(Option::is_some)),
+        terms: controls_terms.into(),
     });
 
     // Persist filter changes to localStorage
@@ -970,7 +970,7 @@ pub fn EffectsPage() -> impl IntoView {
                                                         control_values=control_values
                                                         accent_rgb=accent_rgb
                                                         on_control_change=on_control_change
-                                                        refusal=controls_refusal
+                                                        terms=controls_terms
                                                         schema_cache=zone_schema_cache
                                                     />
                                                     <CaptureSharedControls
@@ -1049,7 +1049,7 @@ pub fn EffectsPage() -> impl IntoView {
                                                             control_values=control_values
                                                             accent_rgb=accent_rgb
                                                             on_control_change=on_control_change
-                                                            refusal=controls_refusal
+                                                            terms=controls_terms
                                                             schema_cache=zone_schema_cache
                                                         />
                                                         <CaptureSharedControls

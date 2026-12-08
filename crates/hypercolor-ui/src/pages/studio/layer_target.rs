@@ -32,9 +32,10 @@ use crate::components::layer_panel::scope::{
     outputs_label, zone_target_outputs,
 };
 use crate::components::layer_panel::target_checklist::{TargetChecklist, hang_popover};
-use crate::components::layer_panel::{LayerTargetHost, TargetSubject, layers_refusal};
+use crate::components::layer_panel::{LayerTargetHost, TargetSubject, layer_terms, layers_refusal};
 use crate::icons::*;
 use crate::layout_utils;
+use crate::zones::shown::EditTerms;
 
 use super::StudioContext;
 use super::screen_model::{PlacedScreen, StackHome};
@@ -553,17 +554,21 @@ pub(super) fn TargetEditorHost() -> impl IntoView {
         targets.light(if pointed.is_empty() { named } else { pointed });
     });
 
-    // A zone whose scene locks refuses what the editor, or a pick on the
-    // canvas, would write. Both let go.
-    Effect::new(move |_| {
-        let locked = studio
-            .selected_surface_id
-            .get()
-            .is_some_and(|zone_id| layers_refusal(studio.active_scene, &zone_id).is_some());
-        if locked {
+    // The editor, and a pick on the canvas, choose for a layer of the scene
+    // the zone shows. Both let go when it locks or another takes its place.
+    Effect::new(move |before: Option<(Option<String>, EditTerms)>| {
+        let zone_id = studio.selected_surface_id.get();
+        let terms = zone_id
+            .as_deref()
+            .map(|zone_id| layer_terms(studio.active_scene, zone_id))
+            .unwrap_or_default();
+        let overtaken =
+            before.is_some_and(|(zone, before)| zone == zone_id && !before.stand(&terms));
+        if overtaken || terms.refusal.is_some() {
             targets.close_editor(studio, false);
             targets.end_pick(studio, false);
         }
+        (zone_id, terms)
     });
 
     Effect::new(move |_| {

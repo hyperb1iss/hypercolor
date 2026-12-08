@@ -24,7 +24,7 @@ use hypercolor_types::scene::{SceneMutationMode, ZoneRole};
 use crate::components::layer_panel::scope::is_screen_member;
 pub use crate::components::layer_panel::scope::{is_screen_layer, reorder_within};
 use crate::label_utils::join_names;
-use crate::zones::shown::{SceneEdit, refusal, screen_scene, zone_scene};
+use crate::zones::shown::{SceneEdit, look_scene, refusal, screen_scene, zone_scene};
 use crate::zones::surface::zone_display_name;
 
 use super::tab_model::screen_labels;
@@ -1079,9 +1079,7 @@ pub fn screens_refusal(zones: &[ZoneResource], screens: &[PlacedScreen]) -> Opti
 /// shows, which need not be the scene put on last.
 #[must_use]
 pub fn layer_scene_id(live: &SceneDocument, zone_id: &str) -> String {
-    zone_scene(&live.zones, zone_id)
-        .map_or(live.id, |scene| scene.id)
-        .to_string()
+    look_scene(live, zone_id).to_string()
 }
 
 /// Whether "Copy to every scene" writes to a saved scene: every scene but

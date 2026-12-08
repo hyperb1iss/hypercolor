@@ -47,7 +47,7 @@ use crate::effect_search::IndexedEffect;
 use crate::icons::*;
 use crate::style_utils::category_accent_rgb;
 use crate::toasts;
-use crate::zones::shown::SceneEdit;
+use crate::zones::shown::{EditTerms, SceneEdit};
 use crate::zones::surface::{Surface, apply_zone_id, layer_label};
 use crate::zones::{ZoneEffectState, ZonesContext};
 use hypercolor_leptos_ext::events::Input;
@@ -710,12 +710,16 @@ fn LayerTargetSheet(layer: EditedLayer, on_close: Callback<()>) -> impl IntoView
     }));
     let (saving, set_saving) = signal(false);
     let title = layer.with_value(|layer| format!("{} applies to", layer.name));
-    // A zone whose scene locks refuses what the sheet would write.
-    Effect::new(move |_| {
+    // The sheet chooses for a layer of the scene the zone shows. It closes
+    // when that locks or another takes its place.
+    Effect::new(move |opened: Option<EditTerms>| {
         let zone_id = layer.with_value(|layer| layer.zone_id.clone());
-        if zones_ctx.refusal(SceneEdit::Layers, &zone_id).is_some() {
+        let now = zones_ctx.terms(SceneEdit::Layers, &zone_id);
+        let opened = opened.unwrap_or_else(|| now.clone());
+        if !opened.stand(&now) {
             on_close.run(());
         }
+        opened
     });
 
     let done = move |_| {

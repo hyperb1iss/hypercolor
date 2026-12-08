@@ -13,7 +13,7 @@
 
 use hypercolor_types::api::scene::{SceneDocument, ZoneResource, ZoneSceneRef};
 use hypercolor_types::api::scenes::SceneSummary;
-use hypercolor_types::scene::{SceneMutationMode, ScenePriority, ZoneRole};
+use hypercolor_types::scene::{SceneId, SceneMutationMode, ScenePriority, ZoneRole};
 
 use super::surface::{Surface, multi_led_zone};
 
@@ -126,6 +126,45 @@ pub fn refusal(edit: SceneEdit, shown: Option<&ZoneSceneRef>) -> Option<String> 
         | SceneEdit::Brightness
         | SceneEdit::Zone => None,
     }
+}
+
+/// What an edit of a zone is made under: the scene it goes to, and why that
+/// scene refuses it, when it does.
+///
+/// An edit under way (a drag, a name being typed, a value not sent yet)
+/// belongs to the terms it was begun under. A zone can go to another scene
+/// meanwhile, and that scene can hold a copy of the same layer under the same
+/// id, so nothing but the scene tells the two apart.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EditTerms {
+    pub scene: Option<SceneId>,
+    pub refusal: Option<String>,
+}
+
+impl EditTerms {
+    /// The terms for `edit` in a zone or on a screen that shows `shown`.
+    #[must_use]
+    pub fn of(edit: SceneEdit, shown: Option<&ZoneSceneRef>) -> Self {
+        Self {
+            scene: shown.map(|scene| scene.id),
+            refusal: refusal(edit, shown),
+        }
+    }
+
+    /// Whether an edit begun under these terms can still be made under `now`:
+    /// it goes to the same scene, and the scene takes it.
+    #[must_use]
+    pub fn stand(&self, now: &Self) -> bool {
+        self.scene == now.scene && now.refusal.is_none()
+    }
+}
+
+/// The scene whose look the zone `zone_id` shows, which is where an edit to
+/// it lands. Not the scene put on last, which can be on in other zones. A
+/// daemon that names no scene by zone has one scene for all of them.
+#[must_use]
+pub fn look_scene(live: &SceneDocument, zone_id: &str) -> SceneId {
+    zone_scene(&live.zones, zone_id).map_or(live.id, |scene| scene.id)
 }
 
 /// The scene the zone `zone_id` shows. A display zone names the scene that

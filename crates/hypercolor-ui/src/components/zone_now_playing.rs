@@ -158,13 +158,10 @@ impl ZoneBrightness {
     /// Send every write that is due. Each one is heard out, and given the
     /// pace's time, before the next for its drag goes.
     fn send(self) {
-        let active = self
-            .zones
-            .active_scene
-            .with_untracked(|scene| scene.as_ref().map(|scene| scene.id));
+        let live = self.zones.active_scene.get_untracked();
         while let Some(write) = self
             .drags
-            .try_update(|drags| drags.next_write(active))
+            .try_update(|drags| drags.next_write(live.as_ref()))
             .flatten()
         {
             spawn_local(async move {

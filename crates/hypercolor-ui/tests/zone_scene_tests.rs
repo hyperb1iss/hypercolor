@@ -5,14 +5,14 @@
 mod rig;
 
 use hypercolor_types::api::scenes::SceneSummary;
-use hypercolor_types::scene::{SceneMutationMode, ScenePriority};
+use hypercolor_types::scene::{SceneId, SceneMutationMode, ScenePriority};
 use hypercolor_ui::api::zones::PatchZoneRequest;
 use hypercolor_ui::api::{SceneDocument, SceneSwitch};
 use hypercolor_ui::components::zone_now_playing::with_scene;
 use hypercolor_ui::pages::studio::history::{rename_is_noop, zone_patch_before};
 use hypercolor_ui::pages::studio::tab_model::{ReorderTarget, deletable, zone_move_index};
 use hypercolor_ui::zones::shown::{
-    SceneEdit, SceneNote, lock_notice, primary_scene, refusal, scene_note, screen_scene,
+    EditTerms, SceneEdit, SceneNote, lock_notice, primary_scene, refusal, scene_note, screen_scene,
     screens_note, screens_scene, zone_scene,
 };
 use hypercolor_ui::zones::surface::{Surface, apply_zone_id, surfaces_from_zones, target_zone};
@@ -162,6 +162,56 @@ fn the_way_back_to_default_is_offered_only_where_it_works() {
     assert_eq!(action(&alarm), None);
     // Nor is it offered before the list says which kind this is.
     assert_eq!(action(&[]), None);
+}
+
+// ── What an edit under way belongs to ────────────────────────────────────
+
+#[test]
+fn an_edit_stands_while_its_scene_is_on_and_takes_it() {
+    let terms = |shows: Shows| {
+        let scene = live(MOVIE, &[(DESK, shows), (THEATER, Shows::Live(MOVIE))]);
+        EditTerms::of(SceneEdit::Controls, zone_scene(&scene.zones, DESK))
+    };
+    let evening = terms(Shows::Live(EVENING));
+    assert!(evening.stand(&evening));
+    assert!(!evening.stand(&terms(Shows::Locked(EVENING))), "it locked");
+    assert!(
+        !evening.stand(&terms(Shows::Live(MOVIE))),
+        "another scene, as open as the first, has the desk now"
+    );
+}
+
+#[test]
+fn controls_another_scene_replaced_have_no_last_word() {
+    use hypercolor_ui::components::locked_edits::{EditMount, while_mounted};
+    use leptos::prelude::*;
+    let owner = Owner::new();
+    owner.with(|| {
+        let terms = |id: &str| EditTerms {
+            scene: Some(SceneId(id.parse().expect("a uuid"))),
+            refusal: None,
+        };
+        let now = RwSignal::new(terms(EVENING));
+        let heard = RwSignal::new(Vec::new());
+        let on_change = Callback::new(move |value: &'static str| {
+            heard.update(|heard| heard.push(value));
+        });
+        EditMount::provide(now.into());
+        let old = while_mounted(on_change);
+        old.run("typed under Evening");
+
+        // Another scene takes the desk. The controls are mounted anew, and
+        // the old field says what it held as it loses focus.
+        now.set(terms(MOVIE));
+        old.run("still typing");
+        EditMount::provide(now.into());
+        while_mounted(on_change).run("typed under Movie Night");
+        assert_eq!(
+            heard.get_untracked(),
+            ["typed under Evening", "typed under Movie Night"]
+        );
+    });
+    owner.cleanup();
 }
 
 // ── A read that fails ────────────────────────────────────────────────────

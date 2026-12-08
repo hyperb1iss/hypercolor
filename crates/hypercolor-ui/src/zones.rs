@@ -95,6 +95,16 @@ impl ZonesContext {
             .with(|live| zone.other_scene(live.as_ref()).map(str::to_owned))
     }
 
+    /// What `edit` is made under in the zone `id`. See [`shown::EditTerms`].
+    pub fn terms(&self, edit: shown::SceneEdit, id: &str) -> shown::EditTerms {
+        self.active_scene.with(|live| {
+            let shown = live
+                .as_ref()
+                .and_then(|live| shown::zone_scene(&live.zones, id));
+            shown::EditTerms::of(edit, shown)
+        })
+    }
+
     /// Why `edit` is refused in the zone `id`. See [`shown::refusal`].
     pub fn refusal(&self, edit: shown::SceneEdit, id: &str) -> Option<String> {
         self.active_scene

@@ -28,7 +28,7 @@ use crate::control_session::{
 };
 use crate::style_utils::category_accent_rgb;
 use crate::toasts;
-use crate::zones::shown::SceneEdit;
+use crate::zones::shown::{EditTerms, SceneEdit};
 use crate::zones::{ZoneEffectState, ZonesContext};
 
 /// Flush debounce for zone-scoped control edits — the effects page's
@@ -59,9 +59,9 @@ pub fn ZoneScopedControls(
     /// Primary-zone change handler — the current-controls PATCH session.
     #[prop(into)]
     on_control_change: Callback<(String, serde_json::Value)>,
-    /// Why the primary zone's controls can't be changed, when they can't.
+    /// The terms the primary zone's controls are edited under.
     #[prop(into)]
-    refusal: Signal<Option<String>>,
+    terms: Signal<EditTerms>,
     /// Shared per-effect control-schema cache, owned by the page so it
     /// survives docking/undocking the controls column.
     schema_cache: ZoneControlSchemaCache,
@@ -110,7 +110,7 @@ pub fn ZoneScopedControls(
                 let Some(_) = selected_zone_id.get() else {
                     // Primary tab — today's exact panel.
                     return view! {
-                        <LockedEdits refusal=refusal>
+                        <LockedEdits terms=terms>
                             <ControlPanel
                                 controls=controls
                                 control_values=control_values
@@ -251,9 +251,9 @@ fn ZoneControlsPanel(
             })
         }
     });
-    let refusal = Memo::new({
+    let terms = Memo::new({
         let zone_id = zone_id.clone();
-        move |_| zones_ctx.refusal(SceneEdit::Controls, &zone_id)
+        move |_| zones_ctx.terms(SceneEdit::Controls, &zone_id)
     });
     let session = use_control_patch_session(ControlPatchConfig {
         target: session_target,
@@ -273,7 +273,7 @@ fn ZoneControlsPanel(
         }),
         on_committed: None,
         flush_guard: None,
-        locked: Signal::derive(move || refusal.with(Option::is_some)),
+        terms: terms.into(),
     });
 
     Effect::new(move |_| {
@@ -288,7 +288,7 @@ fn ZoneControlsPanel(
             when=move || schema_value.get().is_some()
             fallback=move || view! { <ZoneQuietNotice message="Loading controls…" /> }
         >
-            <LockedEdits refusal=refusal>
+            <LockedEdits terms=terms>
                 <ControlPanel
                     controls=defs
                     control_values=values

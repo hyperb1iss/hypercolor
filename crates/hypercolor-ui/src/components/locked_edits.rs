@@ -1,46 +1,83 @@
-//! Edits that a locked scene refuses, shown as unavailable.
+//! Edits that belong to the scene a zone shows.
 //!
-//! A block of controls goes inert with a lock's words on it, as the
-//! settings rows do for settings a browser may not write, so nobody is
-//! offered a change the daemon would turn down. A single button is
-//! `disabled` with the same words for its title instead. What is refused,
-//! and why, comes from [`crate::zones::shown::refusal`].
+//! A locked scene refuses them. A block of controls then goes inert with the
+//! lock's words on it, as the settings rows do for settings a browser may not
+//! write, so nobody is offered a change the daemon would turn down. A single
+//! button is `disabled` with the same words for its title instead. What is
+//! refused, and why, comes from [`crate::zones::shown::refusal`].
+//!
+//! Another scene that goes on in the zone takes the controls over. Whatever
+//! was being dragged or typed was meant for the scene before it, and goes.
 
-use leptos::either::Either;
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
 use crate::icons::LuLock;
+use crate::zones::shown::EditTerms;
 
-/// Controls that go inert while `refusal` says why they can't be used.
+/// The terms a block of controls was mounted under, for the controls in it.
+#[derive(Clone)]
+pub struct EditMount {
+    under: EditTerms,
+    now: Signal<EditTerms>,
+}
+
+impl EditMount {
+    /// Mount whatever is made from here on under `terms` as they are.
+    pub fn provide(terms: Signal<EditTerms>) {
+        provide_context(Self {
+            under: terms.get_untracked(),
+            now: terms,
+        });
+    }
+}
+
+/// `on_edit`, for as long as the [`LockedEdits`] it is called in stands. A
+/// text field says what it held as it loses focus and a slider as it leaves,
+/// and either can be the last word of controls that another scene replaced.
+#[must_use]
+pub fn while_mounted<T: 'static>(on_edit: Callback<T>) -> Callback<T> {
+    let Some(EditMount { under, now }) = use_context::<EditMount>() else {
+        return on_edit;
+    };
+    Callback::new(move |value: T| {
+        if now
+            .try_with_untracked(|now| under.stand(now))
+            .unwrap_or(false)
+        {
+            let _ = on_edit.try_run(value);
+        }
+    })
+}
+
+/// Controls that edit what a zone shows, under `terms`. They go inert while
+/// the terms say why they can't be used.
 ///
 /// An inert element takes no pointer and is hidden from screen readers, so
 /// the words sit on the wrapper around it, as its hover title and as a note.
 ///
-/// The controls are built anew each time the lock comes or goes. One that
-/// was being dragged is gone with its drag, an open picker closes, and what
-/// comes back shows the value the daemon has.
+/// The controls are built anew when the scene changes or its lock comes or
+/// goes. One that was being dragged is gone with its drag, an open picker
+/// closes, and what comes back shows the value the daemon has.
 #[component]
-pub fn LockedEdits(
-    #[prop(into)] refusal: Signal<Option<String>>,
-    children: ChildrenFn,
-) -> impl IntoView {
-    let locked = Memo::new(move |_| refusal.with(Option::is_some));
+pub fn LockedEdits(#[prop(into)] terms: Signal<EditTerms>, children: ChildrenFn) -> impl IntoView {
+    let refusal = Memo::new(move |_| terms.with(|terms| terms.refusal.clone()));
+    // Keyed, so that new terms mount new elements. The old ones would keep
+    // what they were dragged to or had typed in them.
+    let key = Memo::new(move |_| terms.with(|terms| (terms.scene, terms.refusal.is_some())));
     view! {
-        <div title=move || refusal.get() data-locked=move || locked.get().then_some("")>
+        <div title=move || refusal.get() data-locked=move || refusal.with(Option::is_some).then_some("")>
             {move || refusal.get().map(|words| view! {
                 <span class="sr-only" role="note">{words}</span>
             })}
-            {move || {
-                // Two branches, so that a switch between them mounts new
-                // elements. One branch would keep the old ones, and a slider
-                // keeps the value it was dragged to.
-                if locked.get() {
-                    Either::Left(view! { <div class="opacity-60" inert=true>{children()}</div> })
-                } else {
-                    Either::Right(view! { <div>{children()}</div> })
+            <For
+                each=move || [key.get()]
+                key=|key| *key
+                children=move |(_, locked)| {
+                    EditMount::provide(terms);
+                    view! { <div class:opacity-60=locked inert=locked>{children()}</div> }
                 }
-            }}
+            />
         </div>
     }
 }

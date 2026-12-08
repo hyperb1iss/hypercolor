@@ -64,7 +64,7 @@ use crate::components::silk_select::SilkSelect;
 use crate::icons::*;
 use crate::toasts;
 use crate::ws::messages::layer_health_key;
-use crate::zones::shown::{SceneEdit, refusal, zone_scene};
+use crate::zones::shown::{EditTerms, SceneEdit, zone_scene};
 use crate::zones::surface::zone_display_name;
 
 use mount::{MountedRow, RowKey, RowSlot, inherit_mounts};
@@ -161,17 +161,14 @@ pub struct LayerWrites {
 }
 
 impl LayerWrites {
-    /// Why the layers of the zone `zone_id` can't be written, when they
-    /// can't.
-    fn refusal(&self, zone_id: &str) -> Option<String> {
-        layers_refusal(self.scene, zone_id)
+    /// The terms the layers of the zone `zone_id` are edited under.
+    fn terms(&self, zone_id: &str) -> EditTerms {
+        layer_terms(self.scene, zone_id)
     }
 
-    /// Whether a write to the zone `zone_id` would be refused now. Nothing
-    /// on screen offers one then, but a slider that leaves as the lock
-    /// comes still writes the value it held.
+    /// Whether a write to the zone `zone_id` would be refused now.
     fn refuses(&self, zone_id: &str) -> bool {
-        untrack(|| self.refusal(zone_id)).is_some()
+        untrack(|| self.terms(zone_id)).refusal.is_some()
     }
 
     /// Whether a replace sent now names the layer's scope.
@@ -181,21 +178,28 @@ impl LayerWrites {
     }
 }
 
+/// The terms the layers of the zone `zone_id` of `scene` are edited under. A
+/// screen's own stored zone is asked like any other.
+#[must_use]
+pub(crate) fn layer_terms(scene: Signal<Option<api::SceneDocument>>, zone_id: &str) -> EditTerms {
+    scene
+        .try_with(|scene| {
+            let shown = scene
+                .as_ref()
+                .and_then(|scene| zone_scene(&scene.zones, zone_id));
+            EditTerms::of(SceneEdit::Layers, shown)
+        })
+        .unwrap_or_default()
+}
+
 /// Why the layers of the zone `zone_id` of `scene` can't be changed, when
-/// they can't. A screen's own stored zone is asked like any other.
+/// they can't.
 #[must_use]
 pub(crate) fn layers_refusal(
     scene: Signal<Option<api::SceneDocument>>,
     zone_id: &str,
 ) -> Option<String> {
-    scene
-        .try_with(|scene| {
-            refusal(
-                SceneEdit::Layers,
-                zone_scene(&scene.as_ref()?.zones, zone_id),
-            )
-        })
-        .flatten()
+    layer_terms(scene, zone_id).refusal
 }
 
 /// One layer of a screen's own stack, as the panel lists it.

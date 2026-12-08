@@ -189,10 +189,11 @@ pub fn LayerRow(
     let on_layers_mutated = writes.mutated;
     // Why the layer can't be changed, when it can't. What only reads it
     // stays: its values, its disclosures, and copying it elsewhere.
-    let refusal = Memo::new({
+    let terms = Memo::new({
         let zone_id = zone_id.clone();
-        move |_| writes.refusal(&zone_id)
+        move |_| writes.terms(&zone_id)
     });
+    let refusal = Memo::new(move |_| terms.with(|terms| terms.refusal.clone()));
     let locked = move || refusal.with(Option::is_some);
     let remove_words = move || {
         remove_title
@@ -372,7 +373,7 @@ pub fn LayerRow(
                                     layer=layer
                                     effect_cache=effect_cache
                                     on_layers_mutated=on_layers_mutated
-                                    refusal=refusal
+                                    terms=terms
                                     face=is_face
                                 />
                             </div>
@@ -385,7 +386,7 @@ pub fn LayerRow(
                                 {
                                     let zone_id = zone_id.clone();
                                     view! {
-                                        <LockedEdits refusal=refusal>
+                                        <LockedEdits terms=terms>
                                             <MediaPlaybackSection
                                                 zone_id=zone_id.clone()
                                                 layer=layer
@@ -809,7 +810,7 @@ pub fn LayerRow(
                                 </span>
                             </summary>
                             <div class="border-t border-edge-subtle/45 px-3 py-3">
-                                <LockedEdits refusal=refusal>
+                                <LockedEdits terms=terms>
                                     <div class="space-y-3">{blend_controls()}</div>
                                 </LockedEdits>
                             </div>
@@ -818,7 +819,7 @@ pub fn LayerRow(
                     .into_any()
                 } else {
                     view! {
-                        <LockedEdits refusal=refusal>
+                        <LockedEdits terms=terms>
                             <div class="space-y-3">{blend_controls()}</div>
                         </LockedEdits>
                     }
@@ -872,7 +873,7 @@ pub fn LayerRow(
                         </Show>
                     </summary>
                     <div class="border-t border-edge-subtle/45 px-3 py-3">
-                        <LockedEdits refusal=refusal>
+                        <LockedEdits terms=terms>
                             <div class="space-y-3">
                                 <SilkSelect
                                     aria_label="Fit"

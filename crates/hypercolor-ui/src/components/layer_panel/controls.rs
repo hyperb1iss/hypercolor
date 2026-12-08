@@ -22,6 +22,7 @@ use crate::control_session::{
     ControlPatchConfig, ControlPatchFn, ControlPatchFuture, use_control_patch_session,
 };
 use crate::toasts;
+use crate::zones::shown::EditTerms;
 
 use super::row::SLIDER_LABEL;
 use super::update_layer;
@@ -42,9 +43,9 @@ pub fn EffectControlsSection(
     layer: Signal<SceneLayer>,
     effect_cache: super::LayerEffectCache,
     on_layers_mutated: Callback<()>,
-    /// Why the controls can't be changed, when they can't.
+    /// The terms the controls are edited under.
     #[prop(into)]
-    refusal: Signal<Option<String>>,
+    terms: Signal<EditTerms>,
     /// The layer is a screen's face, whose controls are its settings and
     /// are called that wherever they are named.
     #[prop(optional)]
@@ -161,7 +162,7 @@ pub fn EffectControlsSection(
         }),
         on_committed: None,
         flush_guard: None,
-        locked: Signal::derive(move || refusal.with(Option::is_some)),
+        terms,
     });
     Effect::new(move |_| {
         if let LayerSource::Effect { controls, .. } = layer.get().source {
@@ -179,7 +180,7 @@ pub fn EffectControlsSection(
                     <div class="rounded-lg border border-edge-subtle/50 bg-surface-sunken/40 px-3 py-4 text-center text-[11px] text-fg-tertiary/55">{loading}</div>
                 }
             >
-                <LockedEdits refusal=refusal>
+                <LockedEdits terms=terms>
                     <ControlPanel
                         controls=defs
                         control_values=values
