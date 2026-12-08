@@ -19,12 +19,11 @@
 //! it can.
 
 use hypercolor_types::api::scene::{EditMembersRequest, LayerMove, MemberEdit, PatchZoneRequest};
-use hypercolor_types::scene::SceneId;
 use leptos::prelude::*;
 
 use super::super::placement::Footprint;
 use super::zones::{DeletedZone, Fill, live_scene, zone_patch_before};
-use super::{EntryId, Fence, Settled, StudioEdit, StudioHistory, flip, retire_placed};
+use super::{EntryId, Fence, MadeIn, Settled, StudioEdit, StudioHistory, flip, retire_placed};
 use crate::api;
 use crate::components::layout_builder::keyed::{self, Answer};
 use crate::toasts;
@@ -150,7 +149,6 @@ pub(super) enum Then {
 /// A held write and its place in the journal.
 #[derive(Clone, Debug)]
 pub(super) struct Unresolved {
-    pub scene_id: SceneId,
     /// Its place in the journal.
     pub entry: EntryId,
     /// What it was, as the user hears of it.
@@ -160,8 +158,6 @@ pub(super) struct Unresolved {
     /// What it did, once known, for an undo or redo whose rest has to wait
     /// for the next settling: it is not asked again.
     pub learned: Option<StudioEdit>,
-    /// The journal it belongs to (see [`StudioHistory::lives`]).
-    pub lifetime: u64,
 }
 
 /// The step an undo's landed write leaves on the redo side: a membership
@@ -300,88 +296,58 @@ pub fn members_landed(scene: &api::SceneDocument, changes: &[MemberEdit]) -> boo
 impl StudioHistory {
     /// Hold `pending`, whose outcome is unknown, at the journal place
     /// `entry`, which already shows as unresolved, until it settles into
-    /// what `then` says. Places are unique to the page, so a journal that
-    /// does not hold `entry` is another scene's, and nothing is held.
-    pub(super) fn hold(
-        self,
-        scene_id: SceneId,
-        entry: EntryId,
-        name: String,
-        pending: Pending,
-        then: Then,
-    ) {
+    /// what `then` says. A place the journal does not hold is never held.
+    pub(super) fn hold(self, entry: EntryId, name: String, pending: Pending, then: Then) {
         let ours = self
             .journal
             .try_with_untracked(|journal| journal.edit(entry).is_some())
             .unwrap_or(false);
-        let Some(lifetime) = self.lifetime.try_get_value() else {
-            return;
-        };
         if !ours {
             return;
         }
         self.unresolved.try_update_value(|unresolved| {
             unresolved.push(Unresolved {
-                scene_id,
                 entry,
                 name,
                 pending,
                 then,
                 learned: None,
-                lifetime,
             });
         });
     }
 
-    /// Record a new journal place for `pending`, which `what` names, hold
-    /// it there, and tell the user.
-    pub(super) fn record_held(self, scene_id: SceneId, what: String, pending: Pending) {
+    /// Record a new journal place for `pending`, which `what` names and
+    /// which went out in the scenes `made_in`, hold it there, and tell the
+    /// user.
+    pub(super) fn record_held(self, made_in: MadeIn, what: String, pending: Pending) {
         tell_held(&what);
         let name = what.clone();
         let entry = self
             .journal
-            .try_update(|journal| journal.record(StudioEdit::Unresolved { name }));
+            .try_update(|journal| journal.record(StudioEdit::Unresolved { name }, made_in));
         if let Some(entry) = entry {
-            self.hold(scene_id, entry, what, pending, Then::Record);
+            self.hold(entry, what, pending, Then::Record);
         }
     }
 
     /// Hold the undo or redo replaying the journal place `entry`, which
     /// `what` names, until `pending` settles into what `then` says, and
     /// tell the user.
-    pub(super) fn hold_replay(
-        self,
-        scene_id: SceneId,
-        entry: EntryId,
-        what: String,
-        pending: Pending,
-        then: Then,
-    ) {
+    pub(super) fn hold_replay(self, entry: EntryId, what: String, pending: Pending, then: Then) {
         tell_held(&what);
-        self.hold_place(scene_id, entry, what, pending, then);
+        self.hold_place(entry, what, pending, then);
     }
 
     /// [`Self::hold_replay`] for a write the user already heard of.
-    pub(super) fn hold_place(
-        self,
-        scene_id: SceneId,
-        entry: EntryId,
-        what: String,
-        pending: Pending,
-        then: Then,
-    ) {
+    pub(super) fn hold_place(self, entry: EntryId, what: String, pending: Pending, then: Then) {
         let name = what.clone();
         self.journal.update(|journal| journal.hold(entry, name));
-        self.hold(scene_id, entry, what, pending, then);
+        self.hold(entry, what, pending, then);
     }
 
     /// Hold `item` again, its place still waiting, for the next settling
-    /// to go on from what it already learned it `did`, unless its journal
-    /// is gone.
+    /// to go on from what it already learned it `did`.
     pub(super) fn hold_again(self, item: Unresolved, did: StudioEdit) {
-        if !self.lives(item.lifetime) {
-            return;
-        }
         self.unresolved.try_update_value(|unresolved| {
             unresolved.push(Unresolved {
                 learned: Some(did),
@@ -400,7 +366,7 @@ impl StudioHistory {
     /// Settle the held writes, now the connection may be back (see
     /// [`settles_by_key`]). Each one's place in the journal becomes the
     /// entry that undoes what it really did; one that still cannot be
-    /// told, or whose scene is not active, stays held for the next try.
+    /// told stays held for the next try.
     /// One settling runs at a time: a call while it runs has it go round
     /// once more instead.
     pub(super) async fn resolve_unresolved(self) {
@@ -447,13 +413,9 @@ impl StudioHistory {
     }
 
     /// Settle `item` with `did`, the entry that undoes what its write did
-    /// (`None` for nothing), while it is still held: a scene switch
-    /// meanwhile dropped every held write of the old scene, along with the
-    /// journal that held their places. Reports whether it settled.
+    /// (`None` for nothing), while it is still held. Reports whether it
+    /// settled.
     pub(super) fn settle_if_held(self, item: &Unresolved, did: Option<StudioEdit>) -> bool {
-        if !self.lives(item.lifetime) {
-            return false;
-        }
         let held = self
             .unresolved
             .try_update_value(|unresolved| {
@@ -467,16 +429,9 @@ impl StudioHistory {
         held
     }
 
-    /// Whether the journal `lifetime` names is still the one Studio holds:
-    /// a scene switch replaces it, and with it every held write. A
-    /// settlement checks this after every wait before it touches anything.
-    pub(super) fn lives(self, lifetime: u64) -> bool {
-        self.lifetime.try_get_value() == Some(lifetime)
-    }
-
     /// Ask what became of `item`'s write, with the scene `live` as read
     /// just now: in the write's own run, `attempt` sends it again under its
-    /// key. `None` while nothing can tell yet, or once its journal is gone.
+    /// key. `None` while nothing can tell yet, or once Studio is gone.
     async fn told<T, F, Fut>(
         self,
         item: &Unresolved,
@@ -492,7 +447,7 @@ impl StudioHistory {
             return Some(Told::Read(live));
         }
         let answer = keyed::resend(&fence.run, attempt).await;
-        if !self.lives(item.lifetime) {
+        if !self.alive() {
             return None;
         }
         match answer {
@@ -500,8 +455,8 @@ impl StudioHistory {
             // The first request may have committed after `live` was read and
             // before its answer went, so a read from now tells.
             Answer::Forgotten => {
-                let read = live_scene(item.scene_id).await.ok();
-                if !self.lives(item.lifetime) {
+                let read = live_scene().await.ok();
+                if !self.alive() {
                     return None;
                 }
                 read.map(Told::Read)
@@ -513,8 +468,8 @@ impl StudioHistory {
     /// The entry that undoes what a held write did (`None` for nothing),
     /// or `None` while that cannot be told yet.
     async fn what_it_did(self, item: &Unresolved) -> Option<Option<StudioEdit>> {
-        let live = live_scene(item.scene_id).await.ok()?;
-        if !self.lives(item.lifetime) {
+        let live = live_scene().await.ok()?;
+        if !self.alive() {
             return None;
         }
         let Pending { fence, key, write } = &item.pending;
@@ -551,7 +506,7 @@ impl StudioHistory {
                     Told::Answer(Ok(api::zones::ZoneOutcome::Applied(response))) => {
                         let changes = response.changes;
                         let layer_moves = response.layer_moves;
-                        retire_placed(item.scene_id, &changes, *through);
+                        retire_placed(response.document.id, &changes, *through);
                         self.adopt(response.document);
                         Some((!changes.is_empty()).then_some(StudioEdit::Members {
                             changes,
@@ -569,7 +524,7 @@ impl StudioHistory {
                     // zone since can stop it, as with any undo.
                     Told::Read(scene) => {
                         if members_landed(&scene, &request.changes) {
-                            retire_placed(item.scene_id, &request.changes, *through);
+                            retire_placed(scene.id, &request.changes, *through);
                             // Which layers went with the outputs is the daemon's
                             // to say and it did not: a replay that named its
                             // moves made exactly those, and any other is undone

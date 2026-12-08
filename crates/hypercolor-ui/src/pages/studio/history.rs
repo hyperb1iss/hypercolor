@@ -7,6 +7,9 @@
 //! flight, and locks the canvas; `committing` marks the layout commit queue
 //! draining, which leaves editing alone. An operation asked for while
 //! either runs waits its turn in order instead of being dropped.
+//!
+//! The journal is the rig's, not a scene's: it goes on when scenes change,
+//! and each step knows the scenes it was made in ([`looks`]).
 
 use std::collections::VecDeque;
 
@@ -14,11 +17,10 @@ use super::placement::{self, Footprint};
 pub(crate) use crate::api::Fence;
 use crate::components::layout_builder::{keyed, writer};
 use crate::zones::brightness::BrightnessStep;
-use crate::zones::shown::{SceneEdit, refusal, zone_scene};
 use crate::{api, layout_history::LayoutEditorSnapshot, toasts};
 use hypercolor_types::api::scene::{
     EditMembersRequest, EditMembersResponse, LayerMove, MemberEdit, MemberPlacementHint,
-    PatchZoneRequest, ZoneResource,
+    PatchZoneRequest,
 };
 use hypercolor_types::layer::{LayerScope, SceneLayerId};
 use hypercolor_types::scene::{SceneId, UnassignedBehavior};
@@ -36,6 +38,7 @@ pub(crate) type EditDone = Box<dyn FnOnce(Option<u64>)>;
 mod announce;
 mod held;
 mod layers;
+pub mod looks;
 mod zones;
 
 pub use announce::{DeviceLookup, ZoneLookup, carried_announcement, replay_announcement};
@@ -45,28 +48,11 @@ pub use layers::{
     AddDone, AddOutcome, AddedLayer, LayerAdd, RemovedLayer, recreate_request, reorder_step,
     replayable_order, restored_order,
 };
+pub use looks::{MadeIn, Replay, made_in, replay_in};
 pub use zones::{
     DeletedZone, light_neighbor, rename_is_noop, restore_layer_requests, zone_patch_before,
 };
 pub(crate) use zones::{Moved, NewZone};
-
-/// The scene Studio's history belongs to: the scene read now, or, while a
-/// read has failed and none is known, the one it already belonged to.
-#[must_use]
-pub fn held_scene(read: Option<SceneId>, held: Option<SceneId>) -> Option<SceneId> {
-    read.or(held)
-}
-
-/// The active scene as Studio holds it: the shared document, or, while a
-/// read of it has failed, the last one read. A failed read is no news
-/// about the scene, so a drag under way, the selection, and the history
-/// all go on as they were.
-#[must_use]
-pub fn held_document(scene: Memo<Option<api::SceneDocument>>) -> Memo<Option<api::SceneDocument>> {
-    Memo::new(move |previous: Option<&Option<api::SceneDocument>>| {
-        scene.get().or_else(|| previous.cloned().flatten())
-    })
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum StudioEdit {
@@ -169,34 +155,9 @@ fn carried_layers(edit: &StudioEdit) -> &[LayerMove] {
     }
 }
 
-/// Why a step that writes layers can't be undone or redone among `zones`,
-/// when it can't: a zone it wrote shows a locked scene now.
-#[must_use]
-pub fn locked_step(zones: &[ZoneResource], edit: &StudioEdit) -> Option<String> {
-    let wrote: Vec<&str> = match edit {
-        StudioEdit::LayerScope { zone_id, .. } | StudioEdit::LayersReordered { zone_id, .. } => {
-            vec![zone_id]
-        }
-        StudioEdit::LayersAdded { layers, .. } => {
-            layers.iter().map(|added| added.zone_id.as_str()).collect()
-        }
-        StudioEdit::LayerRemoved(removed) => vec![&removed.zone_id],
-        // Zones, their places, and who is in them are the rig's.
-        StudioEdit::Layout { .. }
-        | StudioEdit::Members { .. }
-        | StudioEdit::ZoneCreated { .. }
-        | StudioEdit::ZonePatched { .. }
-        | StudioEdit::ZoneDeleted(_)
-        | StudioEdit::Unresolved { .. } => Vec::new(),
-    };
-    wrote
-        .into_iter()
-        .find_map(|zone_id| refusal(SceneEdit::Layers, zone_scene(zones, zone_id)))
-}
-
 /// A journal entry's identity, unique to the page: it never changes while
-/// the entry lives, however settling other entries moves it, and no other
-/// journal (another scene's, or this scene's after a switch) ever reuses it.
+/// the entry lives, however settling other entries moves it, and no journal
+/// of a later Studio ever reuses it.
 pub type EntryId = u64;
 
 /// The last entry identity handed out, for the life of the page.
@@ -206,6 +167,8 @@ static LAST_ENTRY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 struct Entry {
     id: EntryId,
     edit: StudioEdit,
+    /// The scene each zone showed as the step was made, or last replayed.
+    made_in: MadeIn,
     /// An undo or redo of it waits to settle, which may move the cursor.
     replaying: bool,
 }
@@ -232,15 +195,16 @@ pub struct StudioJournal {
 }
 
 impl StudioJournal {
-    /// Record `edit` as the newest step, dropping the redo branch. Returns
-    /// the identity of its place.
-    pub fn record(&mut self, edit: StudioEdit) -> EntryId {
+    /// Record `edit`, made in the scenes `made_in`, as the newest step,
+    /// dropping the redo branch. Returns the identity of its place.
+    pub fn record(&mut self, edit: StudioEdit, made_in: MadeIn) -> EntryId {
         self.recorded = self.recorded.wrapping_add(1);
         let id = LAST_ENTRY.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         self.entries.truncate(self.cursor);
         self.entries.push(Entry {
             id,
             edit,
+            made_in,
             replaying: false,
         });
         if self.entries.len() > crate::layout_history::MAX_HISTORY_DEPTH {
@@ -274,6 +238,20 @@ impl StudioJournal {
             .iter()
             .find(|entry| entry.id == id)
             .map(|entry| &entry.edit)
+    }
+    /// The scenes the step at the place `id` was made in.
+    pub fn made_in(&self, id: EntryId) -> Option<&MadeIn> {
+        self.entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| &entry.made_in)
+    }
+    /// The step at the place `id` was replayed in the scenes `made_in`, so
+    /// the zones it names now, which can be others than before, show those.
+    pub fn replayed_in(&mut self, id: EntryId, made_in: MadeIn) {
+        if let Some(index) = self.position(id) {
+            self.entries[index].made_in = made_in;
+        }
     }
     /// Whether the place `id` is the newest step applied, the one an undo
     /// would replay.
@@ -325,6 +303,9 @@ impl StudioJournal {
         };
         let new_key = new.to_string();
         for entry in &mut self.entries {
+            if let Some(scene) = entry.made_in.remove(old) {
+                entry.made_in.insert(new_key.clone(), scene);
+            }
             match &mut entry.edit {
                 StudioEdit::Layout { zone_id, .. }
                 | StudioEdit::ZonePatched { zone_id, .. }
@@ -534,7 +515,7 @@ impl StudioJournal {
     /// Settle the place `id` as `settled` (see [`Settled`]), wherever
     /// settling others moved it meanwhile: a step replayed from it just
     /// finished, or one held there settled. A journal that no longer holds
-    /// it (a scene switch cleared it) is left alone.
+    /// it is left alone.
     pub fn settle(&mut self, id: EntryId, settled: Settled) {
         let Some(index) = self.position(id) else {
             return;
@@ -542,11 +523,8 @@ impl StudioJournal {
         match settled {
             Settled::Gone => self.remove(index),
             Settled::Applied(edit) => {
-                self.entries[index] = Entry {
-                    id,
-                    edit,
-                    replaying: false,
-                };
+                self.entries[index].edit = edit;
+                self.entries[index].replaying = false;
                 if index == self.cursor {
                     self.cursor += 1;
                 }
@@ -555,11 +533,8 @@ impl StudioJournal {
                 if index + 1 < self.cursor {
                     self.remove(index);
                 } else {
-                    self.entries[index] = Entry {
-                        id,
-                        edit,
-                        replaying: false,
-                    };
+                    self.entries[index].edit = edit;
+                    self.entries[index].replaying = false;
                     self.cursor = self.cursor.min(index);
                 }
             }
@@ -696,6 +671,33 @@ impl Waiting {
         )
     }
 
+    /// The zones whose look this operation writes to: their layers, power,
+    /// or brightness, which belong to the scene each zone shows.
+    fn writes_looks_in(&self) -> Vec<&str> {
+        match self {
+            Self::LayerScope { zone_id, .. }
+            | Self::RemoveLayer { zone_id, .. }
+            | Self::ReorderLayer { zone_id, .. } => vec![zone_id],
+            Self::PatchZone { zone_id, after, .. }
+                if after.enabled.is_some() || after.brightness.is_some() =>
+            {
+                vec![zone_id]
+            }
+            Self::AddLayers { adds, .. } => adds.iter().map(|add| add.zone_id.as_str()).collect(),
+            // A drag names its own scene, and a replay reads its step's.
+            Self::PatchZone { .. }
+            | Self::RecordZoneDrag(_)
+            | Self::Replay { .. }
+            | Self::Assign { .. }
+            | Self::Edit { .. }
+            | Self::CreateZone { .. }
+            | Self::DeleteZone { .. }
+            | Self::UndoDeletion(_)
+            | Self::UnassignedBehavior(_)
+            | Self::Resume { .. } => Vec::new(),
+        }
+    }
+
     /// Tell whoever waits on this operation that it will not run.
     fn stand_down(self) {
         match self {
@@ -716,6 +718,13 @@ impl Waiting {
     }
 }
 
+/// An operation that waits, and the scene each zone showed when it was
+/// asked for.
+struct Queued {
+    operation: Waiting,
+    asked_in: MadeIn,
+}
+
 /// How a membership write came out.
 enum Sent {
     /// It landed: the receipt to journal and the revision it reached.
@@ -733,7 +742,7 @@ enum Sent {
     /// No answer came back, even under its key: what went out, to hold
     /// until it settles.
     Unknown(Box<held::Pending>),
-    /// A scene switch overtook it; nothing may consume the reply.
+    /// Studio closed under it; nothing may consume the reply.
     Superseded,
 }
 
@@ -793,7 +802,7 @@ pub(crate) struct StudioHistory {
     pub pending_layout: RwSignal<Option<LayoutReplay>>,
     pub can_undo: Signal<bool>,
     pub can_redo: Signal<bool>,
-    waiting: StoredValue<VecDeque<Waiting>, LocalStorage>,
+    waiting: StoredValue<VecDeque<Queued>, LocalStorage>,
     /// Hands out deletion tokens.
     tokens: StoredValue<u64>,
     editor: StoredValue<Option<EditorHooks>>,
@@ -802,9 +811,6 @@ pub(crate) struct StudioHistory {
     replay_words: StoredValue<Option<String>>,
     /// Writes whose outcome a lost connection hid, until they settle.
     unresolved: StoredValue<Vec<held::Unresolved>>,
-    /// Moves each time a scene switch replaces the journal, so a settlement
-    /// started for one journal never touches another's held writes.
-    lifetime: StoredValue<u64>,
     /// Whether the held writes are being settled.
     settling: StoredValue<held::Settling>,
     scene: Signal<Option<api::SceneDocument>>,
@@ -828,19 +834,11 @@ impl StudioHistory {
         let journal = RwSignal::new(StudioJournal::default());
         let busy = RwSignal::new(false);
         let committing = RwSignal::new(false);
-        let waiting = StoredValue::new_local(VecDeque::<Waiting>::new());
+        let waiting = StoredValue::new_local(VecDeque::<Queued>::new());
         let pending_layout = RwSignal::new(None);
         let latest = RwSignal::new(None);
         let generation = RwSignal::new(0_u64);
         let unresolved = StoredValue::new(Vec::new());
-        // A failed read leaves no scene for a moment; that is not a switch to
-        // another scene, so the journal and the unresolved deletes stay.
-        let scene_id = Memo::new(move |previous: Option<&Option<SceneId>>| {
-            held_scene(
-                scene.with(|s| s.as_ref().map(|s| s.id)),
-                previous.copied().flatten(),
-            )
-        });
         let mut history = Self {
             journal,
             carried: RwSignal::new(None),
@@ -852,7 +850,6 @@ impl StudioHistory {
             announcer: StoredValue::new(None),
             replay_words: StoredValue::new(None),
             unresolved,
-            lifetime: StoredValue::new(0),
             settling: StoredValue::new(held::Settling::Idle),
             pending_layout,
             scene,
@@ -872,11 +869,6 @@ impl StudioHistory {
         let socket = use_context::<crate::app::WsContext>()
             .map(|ws| (ws.connection_generation, ws.run_epoch));
         history.run = socket.map(|(_, run)| run);
-        // Another active scene starts a fresh journal.
-        Effect::new(move |_| {
-            scene_id.get();
-            history.start_journal();
-        });
         // A write no answer came back for settles once the connection is
         // back: sent again under its own key in its own daemon run, or read
         // from the scene once that run has ended.
@@ -891,27 +883,6 @@ impl StudioHistory {
             }
         });
         history
-    }
-
-    /// Start a fresh journal for a newly active scene: the old one's
-    /// steps, held writes, and waiting operations go with it.
-    fn start_journal(self) {
-        self.journal.set(StudioJournal::default());
-        self.carried.set(None);
-        self.unresolved.try_set_value(Vec::new());
-        self.lifetime.try_update_value(|lifetime| *lifetime += 1);
-        self.pending_layout.set(None);
-        self.latest.set(None);
-        self.generation.update(|g| *g = g.wrapping_add(1));
-        self.busy.set(false);
-        self.committing.set(false);
-        let dropped = self
-            .waiting
-            .try_update_value(std::mem::take)
-            .unwrap_or_default();
-        for operation in dropped {
-            operation.stand_down();
-        }
     }
 
     /// The daemon run the socket last named.
@@ -962,11 +933,7 @@ impl StudioHistory {
         zone: api::ZoneResource,
         revision: u64,
     ) {
-        if revision <= base.revision
-            || self
-                .current_scene()
-                .is_none_or(|current| current.id != base.id)
-        {
+        if revision <= base.revision {
             return;
         }
         let mut scene = base.clone();
@@ -1098,8 +1065,13 @@ impl StudioHistory {
         if self.is_free() && !queued && !self.gesture_running() && !self.commits_pending() {
             self.run(operation);
         } else {
-            self.waiting
-                .try_update_value(|waiting| waiting.push_back(operation));
+            let asked_in = self.scenes_now();
+            self.waiting.try_update_value(|waiting| {
+                waiting.push_back(Queued {
+                    operation,
+                    asked_in,
+                });
+            });
             self.next_waiting();
         }
     }
@@ -1133,12 +1105,29 @@ impl StudioHistory {
             if self.gesture_running() {
                 return;
             }
-            let Some(operation) = self.waiting.try_update_value(VecDeque::pop_front).flatten()
-            else {
+            let Some(queued) = self.waiting.try_update_value(VecDeque::pop_front).flatten() else {
                 return;
             };
-            self.run(operation);
+            if let Some(why) = self.overtaken_by_a_scene(&queued) {
+                toasts::toast_info(&format!("A change that was waiting was left out: {why}"));
+                queued.operation.stand_down();
+            } else {
+                self.run(queued.operation);
+            }
         }
+    }
+
+    /// Why a change of what a zone shows no longer goes ahead, when it does
+    /// not: the zone shows another scene than when it was asked for.
+    fn overtaken_by_a_scene(self, queued: &Queued) -> Option<String> {
+        let scene = self.current_scene()?;
+        queued
+            .operation
+            .writes_looks_in()
+            .into_iter()
+            .find_map(|zone_id| {
+                looks::scene_left(&scene.zones, queued.asked_in.get(zone_id), zone_id)
+            })
     }
 
     fn run(self, operation: Waiting) {
@@ -1221,6 +1210,13 @@ impl StudioHistory {
         None
     }
 
+    /// The scenes the zones show now, for a step about to be recorded.
+    fn scenes_now(self) -> MadeIn {
+        self.current_scene()
+            .map(|scene| made_in(&scene.zones))
+            .unwrap_or_default()
+    }
+
     pub fn record_layout(
         self,
         zone_id: String,
@@ -1228,12 +1224,16 @@ impl StudioHistory {
         after: LayoutEditorSnapshot,
     ) {
         if before != after {
+            let made_in = self.scenes_now();
             self.journal.update(|j| {
-                j.record(StudioEdit::Layout {
-                    zone_id,
-                    before: Box::new(before),
-                    after: Box::new(after),
-                });
+                j.record(
+                    StudioEdit::Layout {
+                        zone_id,
+                        before: Box::new(before),
+                        after: Box::new(after),
+                    },
+                    made_in,
+                );
             });
         }
     }
@@ -1242,9 +1242,7 @@ impl StudioHistory {
     /// one, so an edit can follow a zone created a moment ago.
     pub fn adopt(self, scene: api::SceneDocument) {
         let take = self.current_scene().is_none_or(|current| {
-            current.id != scene.id
-                || current.run_epoch != scene.run_epoch
-                || scene.revision > current.revision
+            current.run_epoch != scene.run_epoch || scene.revision > current.revision
         });
         if take {
             self.latest.set(Some(scene));
@@ -1445,13 +1443,16 @@ impl StudioHistory {
                     if let Some(new_id) = replaced_layer_id(&zone.layers, &stack.items, layer_id) {
                         self.journal.update(|journal| {
                             journal.remap_layer(&zone_id, layer_id, new_id);
-                            journal.record(StudioEdit::LayerScope {
-                                zone_id: zone_id.clone(),
-                                layer_id: new_id,
-                                name,
-                                before,
-                                after,
-                            });
+                            journal.record(
+                                StudioEdit::LayerScope {
+                                    zone_id: zone_id.clone(),
+                                    layer_id: new_id,
+                                    name,
+                                    before,
+                                    after,
+                                },
+                                made_in(&scene.zones),
+                            );
                         });
                     }
                     self.adopt_stack(&scene, &zone, stack);
@@ -1659,7 +1660,7 @@ impl StudioHistory {
             settle(done, None);
             return;
         };
-        let scene_id = request.scene_id;
+        let made_in = self.scenes_now();
         leptos::task::spawn_local(async move {
             let applied = match self.send_members(generation, request, fence, point).await {
                 Sent::Superseded => {
@@ -1672,7 +1673,7 @@ impl StudioHistory {
                     None
                 }
                 Sent::Unknown(pending) => {
-                    self.record_held(scene_id, "the assignment".to_owned(), *pending);
+                    self.record_held(made_in, "the assignment".to_owned(), *pending);
                     None
                 }
                 Sent::Landed {
@@ -1686,10 +1687,13 @@ impl StudioHistory {
                     let entry = (!changes.is_empty())
                         .then(|| {
                             self.journal.try_update(|j| {
-                                j.record(StudioEdit::Members {
-                                    changes,
-                                    layer_moves,
-                                })
+                                j.record(
+                                    StudioEdit::Members {
+                                        changes,
+                                        layer_moves,
+                                    },
+                                    made_in,
+                                )
                             })
                         })
                         .flatten();
@@ -1808,7 +1812,7 @@ impl StudioHistory {
         self.generation.try_get_untracked().is_some()
     }
 
-    /// Settle a write a scene switch overtook, while Studio is still
+    /// Settle a write another operation overtook, while Studio is still
     /// there to hear it.
     fn settle_superseded(self, done: Option<EditDone>) {
         if self.alive() {
@@ -1836,10 +1840,11 @@ impl StudioHistory {
     /// before it out of reach behind it.
     ///
     /// Every replay ends here when its step is refused for good: a zone,
-    /// layer, or output it names is gone, its scene is locked (see
-    /// [`locked_step`]), or the daemon read the write and refused it (see
-    /// [`refuses_step`]). A stale fence, a lost
-    /// connection, or a daemon in trouble never does; those keep the step.
+    /// layer, or output it names is gone, the scene it was made in is no
+    /// longer on there or is locked (see [`looks::replay_in`]), or the daemon
+    /// read the write and refused it (see [`refuses_step`]). A stale fence, a
+    /// lost connection, or a daemon in trouble never does; those keep the
+    /// step.
     pub(super) fn drop_step(self, id: EntryId, redo: bool, why: &str) {
         self.replay_words.try_set_value(None);
         self.journal
@@ -1855,7 +1860,7 @@ impl StudioHistory {
             .try_with_value(|waiting| {
                 waiting
                     .iter()
-                    .filter(|operation| operation.records())
+                    .filter(|queued| queued.operation.records())
                     .count()
             })
             .unwrap_or(0);
@@ -1893,13 +1898,19 @@ impl StudioHistory {
         let Some((id, edit)) = replayed else {
             return;
         };
-        let locked = self
-            .current_scene()
-            .and_then(|scene| locked_step(&scene.zones, &edit));
-        if let Some(why) = locked {
-            self.drop_step(id, redo, &why);
-            return;
-        }
+        let then = self
+            .journal
+            .with_untracked(|j| j.made_in(id).cloned().unwrap_or_default());
+        let (edit, skipped) = match self.current_scene() {
+            Some(scene) => match replay_in(&scene, &then, edit, redo) {
+                Replay::Go { edit, skipped } => (edit, skipped),
+                Replay::Drop(why) => {
+                    self.drop_step(id, redo, &why);
+                    return;
+                }
+            },
+            None => (edit, None),
+        };
         self.prepare_words(&edit, redo);
         match edit {
             StudioEdit::Layout {
@@ -1940,7 +1951,7 @@ impl StudioHistory {
                 after,
             } => self.replay_layer_scope(id, redo, zone_id, layer_id, name, before, after),
             StudioEdit::LayersAdded { name, layers } => {
-                self.replay_layers_added(id, redo, name, layers);
+                self.replay_layers_added(id, redo, name, layers, skipped);
             }
             StudioEdit::LayerRemoved(removed) => self.replay_layer_removed(id, redo, *removed),
             StudioEdit::LayersReordered {
@@ -2015,32 +2026,30 @@ impl StudioHistory {
             }
             match result {
                 Written::Answered(Ok(api::zones::ZoneOutcome::Applied(response))) => {
-                    if self
-                        .scene
-                        .with_untracked(|s| s.as_ref().is_some_and(|s| s.id == scene.id))
-                    {
-                        let receipt = response.changes.clone();
-                        let carried = &response.layer_moves;
-                        let settled = if redo {
-                            Settled::Applied(StudioEdit::Members {
-                                changes: receipt,
-                                layer_moves: carried.clone(),
-                            })
-                        } else {
-                            Settled::Unapplied(StudioEdit::Members {
-                                changes: receipt.into_iter().map(flip).collect(),
-                                layer_moves: carried.iter().map(LayerMove::reversed).collect(),
-                            })
-                        };
-                        self.journal.update(|j| j.settle(id, settled));
-                        self.announce_replay();
-                        self.accept(response, through);
-                        toasts::toast_success(if redo {
-                            "Assignment redone and saved"
-                        } else {
-                            "Assignment undone and saved"
-                        });
-                    }
+                    let receipt = response.changes.clone();
+                    let carried = &response.layer_moves;
+                    let settled = if redo {
+                        Settled::Applied(StudioEdit::Members {
+                            changes: receipt,
+                            layer_moves: carried.clone(),
+                        })
+                    } else {
+                        Settled::Unapplied(StudioEdit::Members {
+                            changes: receipt.into_iter().map(flip).collect(),
+                            layer_moves: carried.iter().map(LayerMove::reversed).collect(),
+                        })
+                    };
+                    self.journal.update(|j| {
+                        j.settle(id, settled);
+                        j.replayed_in(id, made_in(&scene.zones));
+                    });
+                    self.announce_replay();
+                    self.accept(response, through);
+                    toasts::toast_success(if redo {
+                        "Assignment redone and saved"
+                    } else {
+                        "Assignment undone and saved"
+                    });
                 }
                 Written::Answered(Ok(api::zones::ZoneOutcome::Stale { .. })) => {
                     toasts::toast_error(
@@ -2063,7 +2072,6 @@ impl StudioHistory {
                         "undoing the assignment"
                     };
                     self.hold_replay(
-                        scene.id,
                         id,
                         what.to_owned(),
                         held::Pending {
@@ -2380,9 +2388,6 @@ fn settle(done: Option<EditDone>, applied: Option<u64>) {
 /// `scene`. Revisions only compare within one daemon run, so across runs
 /// the newer is the one of `live_run`, the run the socket names.
 fn newer(latest: &api::SceneDocument, scene: &api::SceneDocument, live_run: Option<&str>) -> bool {
-    if latest.id != scene.id {
-        return false;
-    }
     if latest.run_epoch == scene.run_epoch {
         return latest.revision > scene.revision;
     }
@@ -2602,7 +2607,6 @@ mod replay_tests {
             announcer: StoredValue::new(None),
             replay_words: StoredValue::new(None),
             unresolved: StoredValue::new(Vec::new()),
-            lifetime: StoredValue::new(1),
             settling: StoredValue::new(held::Settling::Idle),
             pending_layout: RwSignal::new(pending_layout),
             can_undo: Signal::stored(true),
@@ -2619,11 +2623,14 @@ mod replay_tests {
 
     fn record_layout_edit(history: StudioHistory, zone_id: &str) {
         history.journal.update(|journal| {
-            journal.record(StudioEdit::Layout {
-                zone_id: zone_id.into(),
-                before: Box::new(snapshot()),
-                after: Box::new(snapshot()),
-            });
+            journal.record(
+                StudioEdit::Layout {
+                    zone_id: zone_id.into(),
+                    before: Box::new(snapshot()),
+                    after: Box::new(snapshot()),
+                },
+                MadeIn::new(),
+            );
         });
     }
 
@@ -2669,6 +2676,108 @@ mod replay_tests {
                     })
                 );
             });
+        });
+        owner.cleanup();
+    }
+
+    /// Two zones, Desk showing the first scene named and Shelf the second,
+    /// which went on last.
+    fn desk_and_shelf(desk: &str, shelf: &str, revision: u64) -> api::SceneDocument {
+        let zone = |id: &str, name: &str, role: &str, shows: &str| {
+            serde_json::json!({ "id": id, "name": name, "role": role, "enabled": true,
+                "brightness": 1, "members": [], "layers": [],
+                "scene": { "id": shows, "name": "Scene", "mutation_mode": "live" } })
+        };
+        serde_json::from_value(serde_json::json!({
+            "id": shelf, "name": "Scene", "kind": "named", "is_default": false,
+            "revision": revision,
+            "zones": [zone(DESK, "Desk", "primary", desk), zone(SHELF, "Shelf", "custom", shelf)],
+        }))
+        .expect("valid scene fixture")
+    }
+
+    const DESK: &str = "11111111-1111-4111-8111-111111111111";
+    const SHELF: &str = "22222222-2222-4222-8222-222222222222";
+    const EVENING: &str = "33333333-3333-4333-8333-333333333333";
+    const MOVIE: &str = "44444444-4444-4444-8444-444444444444";
+
+    #[test]
+    fn an_undo_never_lands_in_the_scene_that_took_the_zone() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let live = RwSignal::new(Some(desk_and_shelf(EVENING, MOVIE, 4)));
+            let history = StudioHistory {
+                scene: live.into(),
+                ..history(None, false, None, DESK)
+            };
+            let patch = |enabled| PatchZoneRequest {
+                enabled: Some(enabled),
+                ..Default::default()
+            };
+            let made_in = history.scenes_now();
+            history.journal.update(|journal| {
+                journal.record(
+                    StudioEdit::ZonePatched {
+                        zone_id: DESK.to_owned(),
+                        before: patch(true),
+                        after: patch(false),
+                    },
+                    made_in,
+                );
+            });
+            let steps = || {
+                history
+                    .journal
+                    .with_untracked(|journal| journal.entries.len())
+            };
+
+            // Another scene goes on in Shelf, over everything. Desk shows what
+            // it showed, and its step stays.
+            live.set(Some(desk_and_shelf(EVENING, DESK, 5)));
+            assert_eq!(steps(), 1);
+
+            // Evening comes off Desk, with the same scene on top.
+            live.set(Some(desk_and_shelf(MOVIE, DESK, 6)));
+            history.replay(false);
+            assert_eq!(steps(), 0, "dropped, with nothing sent");
+            assert!(!history.busy.get_untracked());
+        });
+        owner.cleanup();
+    }
+
+    #[test]
+    fn a_change_that_waited_is_left_out_once_its_zone_shows_another_scene() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let live = RwSignal::new(Some(desk_and_shelf(EVENING, MOVIE, 4)));
+            let history = StudioHistory {
+                scene: live.into(),
+                ..history(None, false, None, DESK)
+            };
+            let generation = history.begin().expect("the scene is free");
+            for zone_id in [DESK, SHELF] {
+                history.remove_layer(
+                    zone_id.to_owned(),
+                    SceneLayerId::new(),
+                    "Ripples".to_owned(),
+                );
+            }
+            assert_eq!(history.waiting.with_value(VecDeque::len), 2);
+
+            live.set(Some(desk_and_shelf(MOVIE, MOVIE, 5)));
+            let overtaken = history.waiting.with_value(|waiting| {
+                waiting
+                    .iter()
+                    .map(|queued| history.overtaken_by_a_scene(queued).is_some())
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(
+                overtaken,
+                [true, false],
+                "Desk changed hands, Shelf did not"
+            );
+            history.finish(generation);
+            assert_eq!(history.waiting.with_value(VecDeque::len), 0);
         });
         owner.cleanup();
     }
@@ -2795,15 +2904,20 @@ mod replay_tests {
             let history = history(None, true, None, zone);
             record_layout_edit(history, zone);
             history.waiting.update_value(|waiting| {
-                waiting.push_back(Waiting::Edit {
-                    changes: Vec::new(),
-                    done: None,
+                waiting.push_back(Queued {
+                    operation: Waiting::Edit {
+                        changes: Vec::new(),
+                        done: None,
+                    },
+                    asked_in: MadeIn::new(),
                 });
             });
             history.replay(false);
-            let expected = history.waiting.with_value(|waiting| match waiting.back() {
-                Some(Waiting::Replay { recorded, .. }) => Some(*recorded),
-                _ => None,
+            let expected = history.waiting.with_value(|waiting| {
+                match waiting.back().map(|queued| &queued.operation) {
+                    Some(Waiting::Replay { recorded, .. }) => Some(*recorded),
+                    _ => None,
+                }
             });
             assert_eq!(
                 expected,
@@ -2823,9 +2937,11 @@ mod replay_tests {
             history.delete_zone(zone.to_owned(), Callback::new(|_| {}));
             history.undo_deletion(1);
             history.replay(false);
-            let expected = history.waiting.with_value(|waiting| match waiting.back() {
-                Some(Waiting::Replay { recorded, .. }) => Some(*recorded),
-                _ => None,
+            let expected = history.waiting.with_value(|waiting| {
+                match waiting.back().map(|queued| &queued.operation) {
+                    Some(Waiting::Replay { recorded, .. }) => Some(*recorded),
+                    _ => None,
+                }
             });
             assert_eq!(
                 expected,
@@ -2857,7 +2973,7 @@ mod replay_tests {
                 .try_update_value(std::mem::take)
                 .unwrap_or_default();
             for operation in dropped {
-                operation.stand_down();
+                operation.operation.stand_down();
             }
             assert_eq!(heard.get_value(), vec![false]);
         });
@@ -2919,6 +3035,7 @@ mod replay_tests {
                 .try_update_value(VecDeque::pop_front)
                 .flatten()
                 .expect("the position edit waits for the commit")
+                .operation
             else {
                 panic!("expected the queued position edit");
             };
@@ -3056,9 +3173,11 @@ mod replay_tests {
                 "the policy write queues instead of racing the write in flight"
             );
             history.replay(false);
-            let expected = history.waiting.with_value(|waiting| match waiting.back() {
-                Some(Waiting::Replay { recorded, .. }) => Some(*recorded),
-                _ => None,
+            let expected = history.waiting.with_value(|waiting| {
+                match waiting.back().map(|queued| &queued.operation) {
+                    Some(Waiting::Replay { recorded, .. }) => Some(*recorded),
+                    _ => None,
+                }
             });
             assert_eq!(
                 expected,
@@ -3084,13 +3203,13 @@ mod replay_tests {
             let entry = history
                 .journal
                 .try_update(|journal| {
-                    let entry = journal.record(StudioEdit::Unresolved { name: name.clone() });
-                    journal.record(StudioEdit::members(Vec::new()));
+                    let entry = journal
+                        .record(StudioEdit::Unresolved { name: name.clone() }, MadeIn::new());
+                    journal.record(StudioEdit::members(Vec::new()), MadeIn::new());
                     entry
                 })
                 .expect("a journal");
             history.hold(
-                scene.id,
                 entry,
                 name.clone(),
                 held::Pending {
@@ -3131,69 +3250,14 @@ mod replay_tests {
                     StudioEdit::Members { .. }
                 ));
             });
-            // A scene switch while a held write is out replaces the journal.
-            // The old write's late answer settles nothing of the new scene's,
-            // not even a write held where the old one was.
-            let made = || StudioEdit::ZoneCreated {
-                zone_id: gone.zone_id.clone(),
-                name: gone.name.clone(),
-                color: None,
-                filled: Vec::new(),
-                layer_moves: Vec::new(),
-            };
-            let held_create = |name: &str| {
-                let name = name.to_owned();
-                let entry = history
-                    .journal
-                    .try_update(|journal| {
-                        journal.record(StudioEdit::Unresolved { name: name.clone() })
-                    })
-                    .expect("a journal");
-                history.hold(
-                    scene.id,
-                    entry,
-                    name,
-                    item.pending.clone(),
-                    held::Then::Record,
-                );
-                entry
-            };
-            let old = held_create("creating Old");
-            let stale = history
-                .unresolved
-                .with_value(|held| held.last().cloned())
-                .expect("held");
-            history.start_journal();
-            let new = held_create("creating New");
-            assert_ne!(new, old, "a new journal never reuses a place");
-            let reused = held::Unresolved {
-                entry: new,
-                ..stale.clone()
-            };
-            assert!(!history.settle_if_held(&stale, Some(made())));
-            assert!(!history.settle_if_held(&reused, Some(made())));
-            assert_eq!(
-                history.unresolved.with_value(Vec::len),
-                1,
-                "the new scene's write stays held"
-            );
-            history.journal.with_untracked(|journal| {
-                assert_eq!(
-                    journal.undo_edit(),
-                    Some(&StudioEdit::Unresolved {
-                        name: "creating New".to_owned()
-                    })
-                );
-            });
             // A place the journal does not hold is never held.
             history.hold(
-                scene.id,
-                old,
+                EntryId::MAX,
                 "creating Old".to_owned(),
                 item.pending.clone(),
                 held::Then::Record,
             );
-            assert_eq!(history.unresolved.with_value(Vec::len), 1);
+            assert!(!history.has_unresolved());
         });
         owner.cleanup();
     }
@@ -3207,7 +3271,6 @@ mod replay_tests {
         then: held::Then,
     ) -> held::Unresolved {
         held::Unresolved {
-            scene_id: scene.id,
             entry,
             name: name.to_owned(),
             pending: held::Pending {
@@ -3225,7 +3288,6 @@ mod replay_tests {
             },
             then,
             learned: None,
-            lifetime: 1,
         }
     }
 
@@ -3259,7 +3321,7 @@ mod replay_tests {
                 };
                 let fence = Fence::of(&scene);
                 history.record_created_zone(
-                    scene.id,
+                    MadeIn::new(),
                     zone,
                     zones::Fill::default(),
                     Some(Box::new(held::Pending {
@@ -3370,7 +3432,7 @@ mod replay_tests {
             // place keeps the move, ready to redo.
             let id = history
                 .journal
-                .try_update(|journal| journal.record(entry.clone()))
+                .try_update(|journal| journal.record(entry.clone(), MadeIn::new()))
                 .expect("a journal");
             history
                 .journal
@@ -3418,7 +3480,9 @@ mod replay_tests {
             let made = scene.zones[1].id.to_string();
             let id = history
                 .journal
-                .try_update(|journal| journal.record(StudioEdit::Unresolved { name: "m".into() }))
+                .try_update(|journal| {
+                    journal.record(StudioEdit::Unresolved { name: "m".into() }, MadeIn::new())
+                })
                 .expect("a journal");
             let fill = held_item(
                 &scene,
@@ -3457,7 +3521,10 @@ mod replay_tests {
                 let id = history
                     .journal
                     .try_update(|journal| {
-                        journal.record(StudioEdit::ZoneDeleted(Box::new(record.clone())))
+                        journal.record(
+                            StudioEdit::ZoneDeleted(Box::new(record.clone())),
+                            MadeIn::new(),
+                        )
                     })
                     .expect("a journal");
                 history
@@ -3477,7 +3544,7 @@ mod replay_tests {
                 let waiting = history.waiting.with_value(|waiting| {
                     waiting
                         .iter()
-                        .filter(|operation| matches!(operation, Waiting::Resume { .. }))
+                        .filter(|queued| matches!(queued.operation, Waiting::Resume { .. }))
                         .count()
                 });
                 history.journal.with_untracked(|journal| {

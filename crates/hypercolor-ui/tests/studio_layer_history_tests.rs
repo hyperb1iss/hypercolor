@@ -13,8 +13,9 @@ use hypercolor_types::layer::{
 };
 use hypercolor_types::scene::{SceneId, SceneMutationMode, ZoneId, ZoneRole};
 use hypercolor_ui::pages::studio::history::{
-    AddedLayer, RemovedLayer, Settled, StudioEdit, StudioJournal, locked_step, recreate_request,
-    reorder_step, replay_announcement, replayable_order, restored_order,
+    AddedLayer, DeletedZone, MadeIn, RemovedLayer, Replay, Settled, StudioEdit, StudioJournal,
+    made_in, recreate_request, reorder_step, replay_announcement, replay_in, replayable_order,
+    restored_order,
 };
 
 const CASE: &str = "11111111-1111-4111-8111-111111111111";
@@ -207,7 +208,7 @@ fn a_restored_layer_goes_back_to_the_place_it_held() {
 fn a_removal_is_one_step_that_undoes_and_redoes() {
     let [old, minted] = ids();
     let mut journal = StudioJournal::default();
-    let place = journal.record(removed(CASE, old, 1));
+    let place = journal.record(removed(CASE, old, 1), MadeIn::new());
 
     let (id, edit) = journal.replayed(false).expect("one step to undo");
     assert_eq!(id, place);
@@ -234,10 +235,13 @@ fn a_removal_is_one_step_that_undoes_and_redoes() {
 fn an_undone_removal_takes_every_step_that_names_its_layer_to_the_new_id() {
     let [ripples_id, glow, minted] = ids();
     let mut journal = StudioJournal::default();
-    let add = journal.record(added(CASE, ripples_id));
-    let target = journal.record(retargeted(CASE, ripples_id));
-    let order = journal.record(reordered(CASE, &[ripples_id, glow], &[glow, ripples_id]));
-    let removal = journal.record(removed(CASE, ripples_id, 1));
+    let add = journal.record(added(CASE, ripples_id), MadeIn::new());
+    let target = journal.record(retargeted(CASE, ripples_id), MadeIn::new());
+    let order = journal.record(
+        reordered(CASE, &[ripples_id, glow], &[glow, ripples_id]),
+        MadeIn::new(),
+    );
+    let removal = journal.record(removed(CASE, ripples_id, 1), MadeIn::new());
 
     // Undoing the removal makes the layer again, and the daemon gives it
     // a new id. Every step before it named the old one.
@@ -260,8 +264,8 @@ fn an_undone_removal_takes_every_step_that_names_its_layer_to_the_new_id() {
 fn a_removal_waiting_to_be_redone_follows_its_layer() {
     let [made, remade, other] = ids();
     let mut journal = StudioJournal::default();
-    journal.record(added(CASE, made));
-    let removal = journal.record(removed(CASE, made, 0));
+    journal.record(added(CASE, made), MadeIn::new());
+    let removal = journal.record(removed(CASE, made, 0), MadeIn::new());
     journal.complete(false);
     journal.complete(false);
 
@@ -343,7 +347,10 @@ fn a_reorder_moves_a_layer_one_place_from_where_it_sits_now() {
 fn a_reorder_follows_its_layers_through_a_replace() {
     let [ripples_id, glow, minted] = ids();
     let mut journal = StudioJournal::default();
-    let order = journal.record(reordered(CASE, &[ripples_id, glow], &[glow, ripples_id]));
+    let order = journal.record(
+        reordered(CASE, &[ripples_id, glow], &[glow, ripples_id]),
+        MadeIn::new(),
+    );
 
     // A layer of the same id in another zone is another layer.
     journal.remap_layer(KEYBOARD, ripples_id, minted);
@@ -364,8 +371,11 @@ fn a_reorder_follows_its_layers_through_a_replace() {
 fn a_reorder_follows_a_layer_replaced_in_the_zone_it_was_carried_to() {
     let [ripples_id, glow, minted] = ids();
     let mut journal = StudioJournal::default();
-    let order = journal.record(reordered(CASE, &[ripples_id, glow], &[glow, ripples_id]));
-    journal.record(carried(ripples_id));
+    let order = journal.record(
+        reordered(CASE, &[ripples_id, glow], &[glow, ripples_id]),
+        MadeIn::new(),
+    );
+    journal.record(carried(ripples_id), MadeIn::new());
 
     // The layer sits in Keyboard now, and was replaced there. Undoing the
     // move brings that layer back to Case, where the reorder must know it.
@@ -383,13 +393,12 @@ fn a_reorder_follows_a_layer_replaced_in_the_zone_it_was_carried_to() {
 fn a_recreated_zone_takes_its_layer_steps_along() {
     let [ripples_id, glow] = ids();
     let mut journal = StudioJournal::default();
-    let order = journal.record(reordered(
-        KEYBOARD,
-        &[ripples_id, glow],
-        &[glow, ripples_id],
-    ));
-    let removal = journal.record(removed(KEYBOARD, ripples_id, 1));
-    let elsewhere = journal.record(removed(CASE, glow, 0));
+    let order = journal.record(
+        reordered(KEYBOARD, &[ripples_id, glow], &[glow, ripples_id]),
+        MadeIn::new(),
+    );
+    let removal = journal.record(removed(KEYBOARD, ripples_id, 1), MadeIn::new());
+    let elsewhere = journal.record(removed(CASE, glow, 0), MadeIn::new());
     let remade = ZoneId::new();
 
     journal.remap_zone(KEYBOARD, remade);
@@ -445,41 +454,255 @@ fn layer_steps_are_announced_in_plain_words() {
     );
 }
 
-#[test]
-fn a_locked_scene_stops_only_the_steps_that_write_its_layers() {
-    let mut scene = scene();
-    let [layer] = ids();
-    let rename = StudioEdit::ZonePatched {
+// ── The scene a step was made in ─────────────────────────────────────────
+
+const EVENING: &str = "44444444-4444-4444-8444-444444444444";
+const MOVIE: &str = "55555555-5555-4555-8555-555555555555";
+
+fn shows(id: &str, mutation_mode: SceneMutationMode) -> Option<ZoneSceneRef> {
+    Some(ZoneSceneRef {
+        id: SceneId(id.parse().expect("scene id")),
+        name: if id == EVENING {
+            "Evening"
+        } else {
+            "Movie Night"
+        }
+        .to_owned(),
+        mutation_mode,
+    })
+}
+
+/// [`scene`] with Case and Keyboard showing the scenes named.
+fn scenes_on(case: Option<ZoneSceneRef>, keyboard: Option<ZoneSceneRef>) -> SceneDocument {
+    let mut live = scene();
+    live.zones[0].scene = case;
+    live.zones[1].scene = keyboard;
+    live
+}
+
+fn evening() -> Option<ZoneSceneRef> {
+    shows(EVENING, SceneMutationMode::Live)
+}
+
+fn movie() -> Option<ZoneSceneRef> {
+    shows(MOVIE, SceneMutationMode::Live)
+}
+
+fn patched(after: PatchZoneRequest) -> StudioEdit {
+    StudioEdit::ZonePatched {
         zone_id: CASE.to_owned(),
-        before: PatchZoneRequest::default(),
-        after: PatchZoneRequest::default(),
-    };
-    let writes = [
+        before: after.clone(),
+        after,
+    }
+}
+
+fn go(edit: StudioEdit) -> Replay {
+    Replay::Go {
+        edit,
+        skipped: None,
+    }
+}
+
+#[test]
+fn a_layer_step_replays_only_while_its_zone_shows_the_scene_it_was_made_in() {
+    let [layer] = ids();
+    let then = made_in(&scenes_on(evening(), evening()).zones);
+    let steps = [
         removed(CASE, layer, 0),
         added(CASE, layer),
         retargeted(CASE, layer),
         reordered(CASE, &[layer], &[layer]),
+        patched(PatchZoneRequest {
+            brightness: Some(0.4),
+            ..PatchZoneRequest::default()
+        }),
+        patched(PatchZoneRequest {
+            enabled: Some(false),
+            ..PatchZoneRequest::default()
+        }),
     ];
-    for step in &writes {
-        assert_eq!(locked_step(&scene.zones, step), None, "nothing is locked");
+    // Movie Night went on over Keyboard, so another scene is on top. Case
+    // shows Evening still, and everything done to it can be taken back.
+    let elsewhere = scenes_on(evening(), movie());
+    // Movie Night took Case too. It is as open to edits as Evening was.
+    let here = scenes_on(movie(), movie());
+    for step in &steps {
+        for redo in [false, true] {
+            assert_eq!(
+                replay_in(&elsewhere, &then, step.clone(), redo),
+                go(step.clone())
+            );
+            assert_eq!(
+                replay_in(&here, &then, step.clone(), redo),
+                Replay::Drop("Evening is no longer on in Case.".to_owned()),
+                "{step:?}"
+            );
+        }
     }
-
-    scene.zones[0].scene = Some(ZoneSceneRef {
-        id: SceneId::new(),
-        name: "Movie Night".to_owned(),
-        mutation_mode: SceneMutationMode::Snapshot,
-    });
-    for step in &writes {
-        assert_eq!(
-            locked_step(&scene.zones, step).as_deref(),
-            Some("Movie Night is locked. Its layers and controls can't be changed."),
-            "{step:?}"
-        );
-    }
-    assert_eq!(locked_step(&scene.zones, &rename), None);
+    // With one zone there is no zone to tell apart.
+    let mut one = here;
+    one.zones.truncate(1);
     assert_eq!(
-        locked_step(&scene.zones, &removed(KEYBOARD, layer, 0)),
-        None,
-        "another zone's scene is not locked"
+        replay_in(&one, &then, removed(CASE, layer, 0), false),
+        Replay::Drop("Evening is no longer on.".to_owned())
     );
+}
+
+#[test]
+fn what_belongs_to_the_rig_replays_whatever_is_on() {
+    let [layer] = ids();
+    let then = made_in(&scenes_on(evening(), evening()).zones);
+    let now = scenes_on(movie(), shows(MOVIE, SceneMutationMode::Snapshot));
+    let rename = PatchZoneRequest {
+        name: Some("Tower".to_owned()),
+        ..PatchZoneRequest::default()
+    };
+    assert_eq!(
+        replay_in(&now, &then, patched(rename.clone()), false),
+        go(patched(rename.clone()))
+    );
+    // A patch of both keeps the half that is the rig's.
+    let both = PatchZoneRequest {
+        enabled: Some(false),
+        ..rename.clone()
+    };
+    assert_eq!(
+        replay_in(&now, &then, patched(both), false),
+        go(patched(rename))
+    );
+    // The keys go back. The layer that went with them was Evening's, and
+    // Movie Night may hold a copy of it under the same id.
+    let StudioEdit::Members { changes, .. } = carried(layer) else {
+        panic!("a move");
+    };
+    assert_eq!(
+        replay_in(&now, &then, carried(layer), false),
+        go(StudioEdit::members(changes))
+    );
+    let still = scenes_on(evening(), evening());
+    assert_eq!(
+        replay_in(&still, &then, carried(layer), false),
+        go(carried(layer))
+    );
+}
+
+#[test]
+fn a_locked_scene_takes_no_layer_step_and_still_takes_power() {
+    let [layer] = ids();
+    let then = made_in(&scenes_on(evening(), evening()).zones);
+    let locked = scenes_on(shows(EVENING, SceneMutationMode::Snapshot), evening());
+    assert_eq!(
+        replay_in(&locked, &then, removed(CASE, layer, 0), false),
+        Replay::Drop("Evening is locked. Its layers and controls can't be changed.".to_owned())
+    );
+    let off = patched(PatchZoneRequest {
+        enabled: Some(false),
+        ..PatchZoneRequest::default()
+    });
+    assert_eq!(replay_in(&locked, &then, off.clone(), false), go(off));
+    let other = removed(KEYBOARD, layer, 0);
+    assert_eq!(
+        replay_in(&locked, &then, other.clone(), false),
+        go(other),
+        "Keyboard's scene is open"
+    );
+}
+
+/// One face on both zones, as one step.
+fn added_to_both(case: SceneLayerId, keyboard: SceneLayerId) -> StudioEdit {
+    let (
+        StudioEdit::LayersAdded { name, mut layers },
+        StudioEdit::LayersAdded { layers: more, .. },
+    ) = (added(CASE, case), added(KEYBOARD, keyboard))
+    else {
+        panic!("two adds");
+    };
+    layers.extend(more);
+    StudioEdit::LayersAdded { name, layers }
+}
+
+#[test]
+fn a_step_over_several_zones_replays_where_it_can_and_says_where_not() {
+    let [case, keyboard] = ids();
+    let then = made_in(&scenes_on(evening(), evening()).zones);
+    let step = added_to_both(case, keyboard);
+    let replay = |live: &SceneDocument| replay_in(live, &then, step.clone(), false);
+    let only_keyboard = |why: &str| Replay::Go {
+        edit: added(KEYBOARD, keyboard),
+        skipped: Some(why.to_owned()),
+    };
+
+    assert_eq!(replay(&scenes_on(evening(), evening())), go(step.clone()));
+    assert_eq!(
+        replay(&scenes_on(
+            shows(MOVIE, SceneMutationMode::Snapshot),
+            evening()
+        )),
+        only_keyboard("Case was left as it is: Evening is no longer on in Case.")
+    );
+    assert_eq!(
+        replay(&scenes_on(
+            shows(EVENING, SceneMutationMode::Snapshot),
+            evening()
+        )),
+        only_keyboard(
+            "Case was left as it is: Evening is locked. Its layers and controls can't be changed."
+        )
+    );
+    assert_eq!(
+        replay(&scenes_on(movie(), movie())),
+        Replay::Drop("Evening is no longer on in Case.".to_owned()),
+        "nothing is left to do"
+    );
+}
+
+#[test]
+fn a_layer_is_undone_where_a_move_carried_it_only_in_its_own_scene() {
+    let [layer] = ids();
+    let then = made_in(&scenes_on(evening(), movie()).zones);
+    // It was added to Case in Evening and its outputs have moved since.
+    let mut live = scenes_on(evening(), evening());
+    live.zones[1].layers = vec![ripples(layer, None)];
+    assert_eq!(
+        replay_in(&live, &then, added(CASE, layer), false),
+        go(added(CASE, layer))
+    );
+    // In Movie Night the same id is a copy.
+    live.zones[1].scene = movie();
+    assert_eq!(
+        replay_in(&live, &then, added(CASE, layer), false),
+        Replay::Drop("Evening is no longer on in Keyboard.".to_owned())
+    );
+}
+
+#[test]
+fn a_step_follows_its_zone_to_the_id_a_restore_gave_it() {
+    let [layer] = ids();
+    let mut journal = StudioJournal::default();
+    let then = made_in(&scenes_on(evening(), movie()).zones);
+    let id = journal.record(removed(CASE, layer, 0), then);
+    let restored = ZoneId::new();
+    journal.remap_zone(CASE, restored);
+    let scenes = journal.made_in(id).expect("recorded");
+    assert_eq!(scenes.get(&restored.to_string()), evening().as_ref());
+    assert!(!scenes.contains_key(CASE));
+}
+
+#[test]
+fn a_rebuilt_zone_gets_its_look_only_in_the_scene_it_was_in() {
+    let mut gone = scenes_on(evening(), evening()).zones.remove(1);
+    let [layer] = ids();
+    gone.layers = vec![ripples(layer, None)];
+    let record = DeletedZone::of(&gone, 1, 1);
+    let mut rebuilt = gone.clone();
+    rebuilt.layers.clear();
+    assert_eq!(record.look_left_out(&rebuilt), None);
+    rebuilt.scene = movie();
+    assert_eq!(
+        record.look_left_out(&rebuilt).as_deref(),
+        Some("what it showed was part of Evening, which is not on in it")
+    );
+    // A zone with nothing on it had nothing to leave out.
+    gone.layers.clear();
+    assert_eq!(DeletedZone::of(&gone, 1, 1).look_left_out(&rebuilt), None);
 }

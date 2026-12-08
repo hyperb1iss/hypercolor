@@ -20,7 +20,7 @@ use hypercolor_types::api::scene::CreateLayerRequest;
 use hypercolor_types::layer::{LayerScope, SceneLayer, SceneLayerId};
 use leptos::prelude::*;
 
-use super::{EntryId, Fence, Settled, StudioEdit, StudioHistory, Waiting, refuses_step};
+use super::{EntryId, Fence, Settled, StudioEdit, StudioHistory, Waiting, made_in, refuses_step};
 use crate::components::layer_panel::scope::reorder_within;
 use crate::{api, toasts};
 
@@ -171,7 +171,7 @@ fn order_of(stack: &[SceneLayer]) -> Vec<SceneLayerId> {
 
 /// Where the layer `layer_id` sits in `scene`: the zone it was created
 /// in, or wherever a move has carried it since.
-fn locate(
+pub(super) fn locate(
     scene: &api::SceneDocument,
     zone_id: &str,
     layer_id: SceneLayerId,
@@ -241,7 +241,10 @@ impl StudioHistory {
             }
             if !made.is_empty() {
                 self.journal.update(|journal| {
-                    journal.record(StudioEdit::LayersAdded { name, layers: made });
+                    journal.record(
+                        StudioEdit::LayersAdded { name, layers: made },
+                        made_in(&scene.zones),
+                    );
                 });
             }
             if !outcome.failed.is_empty() {
@@ -267,13 +270,16 @@ impl StudioHistory {
         }
     }
 
-    /// Undo or redo the add at the journal place `id`.
+    /// Undo or redo the add at the journal place `id`, for the `layers` of it
+    /// that can be. `skipped` says what became of the rest, which leave the
+    /// step.
     pub(super) fn replay_layers_added(
         self,
         id: EntryId,
         redo: bool,
         name: String,
         layers: Vec<AddedLayer>,
+        skipped: Option<String>,
     ) {
         let Some(scene) = self.current_scene() else {
             return;
@@ -403,7 +409,13 @@ impl StudioHistory {
             let finished = trouble.is_none();
             if let Some(settled) = settled {
                 let gone = settled == Settled::Gone;
-                self.journal.update(|journal| journal.settle(id, settled));
+                self.journal.update(|journal| {
+                    journal.settle(id, settled);
+                    journal.replayed_in(id, made_in(&scene.zones));
+                });
+                if let Some(skipped) = &skipped {
+                    toasts::toast_info(skipped);
+                }
                 if gone {
                     self.replay_words.try_set_value(None);
                     toasts::toast_info(&super::dropped_step_notice(
@@ -454,12 +466,15 @@ impl StudioHistory {
             match result {
                 Ok(api::LayerStackOutcome::Applied(stack)) => {
                     self.journal.update(|journal| {
-                        journal.record(StudioEdit::LayerRemoved(Box::new(RemovedLayer {
-                            zone_id: zone_id.clone(),
-                            name,
-                            index,
-                            layer,
-                        })));
+                        journal.record(
+                            StudioEdit::LayerRemoved(Box::new(RemovedLayer {
+                                zone_id: zone_id.clone(),
+                                name,
+                                index,
+                                layer,
+                            })),
+                            made_in(&scene.zones),
+                        );
                     });
                     self.adopt_written(&zone_id, stack);
                     toasts::toast_success("Layer removed");
@@ -531,12 +546,15 @@ impl StudioHistory {
                 Ok(api::LayerStackOutcome::Applied(stack)) => {
                     let after = order_of(&stack.items);
                     self.journal.update(|journal| {
-                        journal.record(StudioEdit::LayersReordered {
-                            zone_id: zone_id.clone(),
-                            name,
-                            before,
-                            after,
-                        });
+                        journal.record(
+                            StudioEdit::LayersReordered {
+                                zone_id: zone_id.clone(),
+                                name,
+                                before,
+                                after,
+                            },
+                            made_in(&scene.zones),
+                        );
                     });
                     self.adopt_written(&zone_id, stack);
                 }
@@ -707,6 +725,7 @@ impl StudioHistory {
                             layer,
                         }))),
                     );
+                    journal.replayed_in(id, made_in(&scene.zones));
                 });
                 self.announce_replay();
                 self.adopt_written(&zone_id, stack);

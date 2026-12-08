@@ -6,6 +6,7 @@ use std::collections::HashSet;
 
 use hypercolor_types::api::scene::{
     CreateLayerRequest, EditMembersRequest, LayerMove, MemberEdit, MemberState, PatchZoneRequest,
+    ZoneSceneRef,
 };
 use hypercolor_types::layer::{LayerScope, SceneLayer};
 use hypercolor_types::scene::{SceneId, ZoneId, ZoneRole};
@@ -15,15 +16,17 @@ use leptos::task::spawn_local;
 
 use super::super::tab_model::describe_zone_failure;
 use super::held::{HeldWrite, Pending, Resume, Then, Unresolved};
+use super::looks::scene_left;
 use super::{
-    Carried, EntryId, Fence, MOVED_ON, MovePlan, Sent, Settled, StudioEdit, StudioHistory, Written,
-    assignment_failed, carried_announcement, edit_members, flip, members_replay_request,
-    refuses_step, written,
+    Carried, EntryId, Fence, MOVED_ON, MadeIn, MovePlan, Sent, Settled, StudioEdit, StudioHistory,
+    Written, assignment_failed, carried_announcement, edit_members, flip, made_in,
+    members_replay_request, refuses_step, written,
 };
 use crate::components::layer_panel::scope::is_screen_output;
 use crate::components::layout_builder::keyed::{self, Answer};
 use crate::components::layout_builder::writer;
 use crate::zones::brightness::BrightnessStep;
+use crate::zones::shown::{look_scene, scene_label};
 use crate::{api, toasts};
 
 /// The move that filled a zone Studio made, as its receipt recorded it:
@@ -105,6 +108,9 @@ pub struct DeletedZone {
     pub outputs: Vec<Output>,
     /// The zone's layer stack, bottom to top, as the scene had it.
     pub layers: Vec<SceneLayer>,
+    /// The scene the zone showed, whose layers, power, and brightness these
+    /// are.
+    pub scene: Option<ZoneSceneRef>,
 }
 
 impl DeletedZone {
@@ -122,7 +128,28 @@ impl DeletedZone {
             index,
             outputs: Vec::new(),
             layers: zone.layers.clone(),
+            scene: zone.scene.clone(),
         }
+    }
+
+    /// Why the zone `rebuilt`, made again for this one, gets its devices back
+    /// and not its look: a new zone shows whatever scene the rig gives it,
+    /// and this look is another scene's.
+    #[must_use]
+    pub fn look_left_out(&self, rebuilt: &api::ZoneResource) -> Option<String> {
+        let shown = self.scene.as_ref()?;
+        if rebuilt.scene.as_ref().is_some_and(|now| now.id == shown.id) {
+            return None;
+        }
+        let bare = self.layers.is_empty()
+            && self.enabled
+            && (self.brightness - rebuilt.brightness).abs() <= f32::EPSILON;
+        (!bare).then(|| {
+            format!(
+                "what it showed was part of {}, which is not on in it",
+                scene_label(shown)
+            )
+        })
     }
 }
 
@@ -273,8 +300,8 @@ pub fn light_neighbor(scene: &api::SceneDocument, zone_id: &str) -> Option<Strin
 
 /// How creating a zone, and the move into it, came out.
 pub(crate) enum NewZone {
-    /// The zone was not made, or a scene switch overtook it: there is
-    /// nothing in this scene to show.
+    /// The zone was not made, or Studio closed under it: there is nothing
+    /// to show.
     NotCreated,
     /// The zone exists. The move landed, failed, or had nothing to change.
     Created {
@@ -303,14 +330,11 @@ enum Settle {
 }
 
 /// The live scene, read fresh between the steps of a multi-request zone
-/// operation. A scene activated elsewhere since the operation began is
-/// refused, so no step lands outside the scene it started in.
-pub(super) async fn live_scene(scene_id: SceneId) -> Result<api::SceneDocument, &'static str> {
-    match api::fetch_active_scene_promptly().await {
-        Ok(scene) if scene.id == scene_id => Ok(scene),
-        Ok(_) => Err("another scene is active now"),
-        Err(_) => Err("the scene could not be read"),
-    }
+/// operation. Zones are the rig's, so it goes on whatever is on by then.
+pub(super) async fn live_scene() -> Result<api::SceneDocument, &'static str> {
+    api::fetch_active_scene_promptly()
+        .await
+        .map_err(|_| "the scene could not be read")
 }
 
 /// Create a zone fenced at `fence`, under an idempotency key of its own.
@@ -390,12 +414,23 @@ async fn restore_outputs(
     }
 }
 
-/// Patch one zone of the scene `scene_id` against its live revision.
-async fn patch_live_zone(scene_id: SceneId, zone_id: &str, request: &PatchZoneRequest) -> Wrote {
-    let live = match live_scene(scene_id).await {
+/// Patch one zone against its live revision. Power and brightness are part
+/// of what the scene `then` shows, and are refused once the zone shows
+/// another.
+async fn patch_live_zone(
+    zone_id: &str,
+    request: &PatchZoneRequest,
+    then: Option<&ZoneSceneRef>,
+) -> Wrote {
+    let live = match live_scene().await {
         Ok(live) => live,
         Err(reason) => return Wrote::Unread(reason),
     };
+    if (request.enabled.is_some() || request.brightness.is_some())
+        && let Some(why) = scene_left(&live.zones, then, zone_id)
+    {
+        return Wrote::Denied(why);
+    }
     match update_zone(zone_id, request, &Fence::of(&live)).await {
         Written::Answered(Ok(api::zones::ZoneOutcome::Applied(_))) => Wrote::Landed,
         Written::Answered(Ok(api::zones::ZoneOutcome::Stale { .. })) => {
@@ -407,13 +442,10 @@ async fn patch_live_zone(scene_id: SceneId, zone_id: &str, request: &PatchZoneRe
     }
 }
 
-/// The zone `zone_id` names in the live scene `scene_id`: `Err` when the
-/// scene cannot be read, `Ok(None)` when the zone is not in it.
-async fn live_zone(
-    scene_id: SceneId,
-    zone_id: Option<&str>,
-) -> Result<Option<api::ZoneResource>, &'static str> {
-    let live = live_scene(scene_id).await?;
+/// The zone `zone_id` names in the live scene: `Err` when the scene cannot
+/// be read, `Ok(None)` when the zone is not in it.
+async fn live_zone(zone_id: Option<&str>) -> Result<Option<api::ZoneResource>, &'static str> {
+    let live = live_scene().await?;
     Ok(zone_id.and_then(|zone_id| {
         live.zones
             .into_iter()
@@ -473,8 +505,8 @@ impl StudioHistory {
         self.finish(generation);
     }
 
-    /// Tell a zone create a scene switch overtook, while Studio is still
-    /// there to hear it.
+    /// Tell a zone create that another operation overtook, while Studio is
+    /// still there to hear it.
     fn overtaken(self, outcome: Box<dyn FnOnce(NewZone)>) {
         if self.alive() {
             outcome(NewZone::NotCreated);
@@ -591,7 +623,7 @@ impl StudioHistory {
                 }
                 Written::Unknown(fence, key) => {
                     self.record_held(
-                        scene.id,
+                        made_in(&scene.zones),
                         format!("creating {name}"),
                         Pending {
                             fence,
@@ -611,7 +643,7 @@ impl StudioHistory {
             let mut fill = Fill::default();
             let mut pending = None;
             if let Some(plan) = plan {
-                let live = live_scene(scene.id).await;
+                let live = live_scene().await;
                 if !self.is_current(generation) {
                     self.overtaken(outcome);
                     return;
@@ -661,7 +693,7 @@ impl StudioHistory {
                     }
                 }
             }
-            self.record_created_zone(scene.id, &zone, fill, pending);
+            self.record_created_zone(made_in(&scene.zones), &zone, fill, pending);
             outcome(NewZone::Created {
                 zone: Box::new(zone),
                 moved,
@@ -674,7 +706,7 @@ impl StudioHistory {
     /// until its receipt says what the operation must undo.
     pub(super) fn record_created_zone(
         self,
-        scene_id: SceneId,
+        made_in: MadeIn,
         zone: &api::ZoneResource,
         fill: Fill,
         pending: Option<Box<Pending>>,
@@ -695,7 +727,10 @@ impl StudioHistory {
             carried_announcement(&fill.changes, &fill.layer_moves, &new_zone, device)
         });
         let id = self.journal.try_update(|journal| {
-            journal.record(fill.created(&zone.id.to_string(), &zone.name, zone.color.as_ref()))
+            journal.record(
+                fill.created(&zone.id.to_string(), &zone.name, zone.color.as_ref()),
+                made_in,
+            )
         });
         if let (Some(entry), Some(message)) = (id, carried) {
             self.carried.try_set(Some(Carried { entry, message }));
@@ -703,7 +738,6 @@ impl StudioHistory {
         if let (Some(id), Some(pending)) = (id, pending) {
             let name = &zone.name;
             self.hold_place(
-                scene_id,
                 id,
                 format!("creating {name}"),
                 *pending,
@@ -805,11 +839,14 @@ impl StudioHistory {
             match result {
                 Written::Answered(Ok(api::zones::ZoneOutcome::Applied(_))) => {
                     self.journal.update(|journal| {
-                        journal.record(StudioEdit::ZonePatched {
-                            zone_id,
-                            before,
-                            after,
-                        });
+                        journal.record(
+                            StudioEdit::ZonePatched {
+                                zone_id,
+                                before,
+                                after,
+                            },
+                            made_in(&scene.zones),
+                        );
                     });
                 }
                 Written::Answered(Ok(api::zones::ZoneOutcome::Stale { .. })) => {
@@ -819,7 +856,7 @@ impl StudioHistory {
                     toasts::toast_error(&describe_zone_failure(failure, &error));
                 }
                 Written::Unknown(fence, key) => self.record_held(
-                    scene.id,
+                    made_in(&scene.zones),
                     what,
                     Pending {
                         fence,
@@ -840,29 +877,32 @@ impl StudioHistory {
     /// put its value in place, so the step only records: a write here could
     /// pull the lights back from a newer drag. It waits its turn behind
     /// whatever history is writing, so the journal stays in order, and a
-    /// drag made in another scene is left out, since scenes copied from one
-    /// another share zone ids and an undo here would change this one.
+    /// drag made in a scene the zone no longer shows is left out: an undo of
+    /// it would dim the one it shows now.
     pub fn record_zone_drag(self, step: BrightnessStep) {
         self.when_free(super::Waiting::RecordZoneDrag(step));
     }
 
     pub(super) fn record_zone_drag_now(self, step: BrightnessStep) {
-        if self
+        let Some(scene) = self
             .current_scene()
-            .is_none_or(|scene| scene.id != step.scene_id)
-        {
+            .filter(|scene| look_scene(scene, &step.zone_id) == step.scene_id)
+        else {
             return;
-        }
+        };
         let brightness = |value| PatchZoneRequest {
             brightness: Some(value),
             ..Default::default()
         };
         self.journal.update(|journal| {
-            journal.record(StudioEdit::ZonePatched {
-                zone_id: step.zone_id,
-                before: brightness(step.from),
-                after: brightness(step.to),
-            });
+            journal.record(
+                StudioEdit::ZonePatched {
+                    zone_id: step.zone_id,
+                    before: brightness(step.from),
+                    after: brightness(step.to),
+                },
+                made_in(&scene.zones),
+            );
         });
     }
 
@@ -896,28 +936,34 @@ impl StudioHistory {
             return;
         };
         spawn_local(async move {
-            let outcome = self.take_down_zone(scene.id, &mut record).await;
+            let outcome = self.take_down_zone(&mut record).await;
             if self.is_current(generation) {
                 match outcome {
                     TakeDown::Deleted => {
                         self.select_away(&zone_id, neighbor);
                         self.journal.update(|journal| {
-                            journal.record(StudioEdit::ZoneDeleted(Box::new(record.clone())));
+                            journal.record(
+                                StudioEdit::ZoneDeleted(Box::new(record.clone())),
+                                made_in(&scene.zones),
+                            );
                         });
                         let _ = deleted.try_run(record);
                     }
                     // Undo is how those devices get back.
                     TakeDown::Stranded(released) => self.journal.update(|journal| {
-                        journal.record(StudioEdit::members(released));
+                        journal.record(StudioEdit::members(released), made_in(&scene.zones));
                     }),
                     TakeDown::Unknown(pending) => {
                         let name = format!("deleting {}", record.name);
                         let held = name.clone();
                         let entry = self.journal.try_update(|journal| {
-                            journal.record(StudioEdit::Unresolved { name: held })
+                            journal.record(
+                                StudioEdit::Unresolved { name: held },
+                                made_in(&scene.zones),
+                            )
                         });
                         if let Some(entry) = entry {
-                            self.hold(scene.id, entry, name, *pending, Then::Record);
+                            self.hold(entry, name, *pending, Then::Record);
                         }
                     }
                     TakeDown::Kept => {}
@@ -935,8 +981,8 @@ impl StudioHistory {
     /// failed delete puts the outputs back; when even that fails, the
     /// release comes back as [`TakeDown::Stranded`], so the devices always
     /// have a way home.
-    async fn take_down_zone(self, scene_id: SceneId, record: &mut DeletedZone) -> TakeDown {
-        let scene = match live_scene(scene_id).await {
+    async fn take_down_zone(self, record: &mut DeletedZone) -> TakeDown {
+        let scene = match live_scene().await {
             Ok(scene) => scene,
             Err(reason) => {
                 toasts::toast_error(&format!("Zone delete failed: {reason}"));
@@ -1042,7 +1088,7 @@ impl StudioHistory {
                 }));
             }
         };
-        let live = live_scene(scene_id).await;
+        let live = live_scene().await;
         // A zone gone from the live scene was deleted, by this delete or
         // another, and its record can rebuild it. When the daemon restarted
         // while the delete was out, the run that ended commits nothing more,
@@ -1093,7 +1139,7 @@ impl StudioHistory {
 
     /// Undo a zone's deletion: make the zone again from `record`, then put
     /// the rest back ([`Self::finish_rebuild`]). Returns the zone it made,
-    /// or `None` when it made none, when a scene switch overtook it
+    /// or `None` when it made none, when Studio closed under it
     /// partway, or when no answer said whether the zone was made: the
     /// create then holds the journal place `id` until it settles, and the
     /// rest follows once it is known to have landed (`remove` says the
@@ -1101,12 +1147,11 @@ impl StudioHistory {
     async fn rebuild_zone(
         self,
         generation: u64,
-        scene_id: SceneId,
         record: &DeletedZone,
         id: EntryId,
         remove: bool,
     ) -> Option<api::ZoneResource> {
-        let live = match live_scene(scene_id).await {
+        let live = match live_scene().await {
             Ok(live) => live,
             Err(reason) => {
                 toasts::toast_error(&format!("Zone restore failed: {reason}"));
@@ -1139,7 +1184,6 @@ impl StudioHistory {
             Written::Unknown(fence, key) => {
                 self.replay_words.try_set_value(None);
                 self.hold_replay(
-                    scene_id,
                     id,
                     format!("restoring {}", record.name),
                     Pending {
@@ -1158,27 +1202,26 @@ impl StudioHistory {
                 return None;
             }
         };
-        self.finish_rebuild(generation, scene_id, record, zone)
-            .await
+        self.finish_rebuild(generation, record, zone).await
     }
 
     /// Put the rest of a deleted zone back into `zone`, the zone made again
-    /// for it: its outputs (those still unclaimed), layers, power,
-    /// brightness, and, best effort, its position. Returns the zone, or
-    /// `None` when a scene switch overtook it partway.
+    /// for it: its outputs (those still unclaimed), its layers, power, and
+    /// brightness (while it shows the scene they were in; see
+    /// [`DeletedZone::look_left_out`]), and, best effort, its position. Returns the zone, or
+    /// `None` when Studio closed under it partway.
     async fn finish_rebuild(
         self,
         generation: u64,
-        scene_id: SceneId,
         record: &DeletedZone,
         zone: api::ZoneResource,
     ) -> Option<api::ZoneResource> {
         let zone_id = zone.id;
         let zone_key = zone_id.to_string();
-        let mut problems = Vec::new();
+        let mut problems: Vec<String> = Vec::new();
 
         if !record.outputs.is_empty() {
-            let live = live_scene(scene_id).await;
+            let live = live_scene().await;
             if !self.is_current(generation) {
                 return None;
             }
@@ -1206,21 +1249,32 @@ impl StudioHistory {
                 }
                 match put_back {
                     Wrote::Landed if moved_on > 0 => {
-                        problems.push("devices you moved since stayed where they are");
+                        problems.push("devices you moved since stayed where they are".to_owned());
                     }
                     Wrote::Landed => {}
-                    Wrote::Unknown(..) => problems.push("its devices may not be back"),
+                    Wrote::Unknown(..) => problems.push("its devices may not be back".to_owned()),
                     Wrote::Unread(_) | Wrote::Refused(_) | Wrote::Denied(_) => {
-                        problems.push("its devices could not be put back");
+                        problems.push("its devices could not be put back".to_owned());
                     }
                 }
             } else {
-                problems.push("its devices could not be put back");
+                problems.push("its devices could not be put back".to_owned());
             }
         }
 
-        if !record.layers.is_empty() {
-            let live = live_scene(scene_id).await;
+        let left_out = live_zone(Some(&zone_key))
+            .await
+            .ok()
+            .flatten()
+            .and_then(|zone| record.look_left_out(&zone));
+        if !self.is_current(generation) {
+            return None;
+        }
+        let looks_back = left_out.is_none();
+        problems.extend(left_out);
+
+        if looks_back && !record.layers.is_empty() {
+            let live = live_scene().await;
             if !self.is_current(generation) {
                 return None;
             }
@@ -1278,8 +1332,8 @@ impl StudioHistory {
             }
             match layers_back {
                 Some(true) => {}
-                Some(false) => problems.push("its layers could not all be put back"),
-                None => problems.push("its layers may not all be back"),
+                Some(false) => problems.push("its layers could not all be put back".to_owned()),
+                None => problems.push("its layers may not all be back".to_owned()),
             }
         }
 
@@ -1289,25 +1343,28 @@ impl StudioHistory {
                 .then_some(record.brightness),
             ..Default::default()
         };
-        if restyle.enabled.is_some() || restyle.brightness.is_some() {
-            let patched = patch_live_zone(scene_id, &zone_key, &restyle).await;
+        if looks_back && (restyle.enabled.is_some() || restyle.brightness.is_some()) {
+            let patched = patch_live_zone(&zone_key, &restyle, record.scene.as_ref()).await;
             if !self.is_current(generation) {
                 return None;
             }
             let unknown = matches!(patched, Wrote::Unknown(..));
             if !matches!(patched, Wrote::Landed) {
-                problems.push(match (restyle.enabled, restyle.brightness, unknown) {
-                    (Some(_), Some(_), false) => "it could not be turned off or dimmed again",
-                    (Some(_), Some(_), true) => "it may not be turned off or dimmed again",
-                    (Some(_), None, false) => "it could not be turned off again",
-                    (Some(_), None, true) => "it may not be turned off again",
-                    (None, _, false) => "its brightness could not be put back",
-                    (None, _, true) => "its brightness may not be back",
-                });
+                problems.push(
+                    match (restyle.enabled, restyle.brightness, unknown) {
+                        (Some(_), Some(_), false) => "it could not be turned off or dimmed again",
+                        (Some(_), Some(_), true) => "it may not be turned off or dimmed again",
+                        (Some(_), None, false) => "it could not be turned off again",
+                        (Some(_), None, true) => "it may not be turned off again",
+                        (None, _, false) => "its brightness could not be put back",
+                        (None, _, true) => "its brightness may not be back",
+                    }
+                    .to_owned(),
+                );
             }
         }
 
-        let live = live_scene(scene_id).await;
+        let live = live_scene().await;
         if !self.is_current(generation) {
             return None;
         }
@@ -1320,17 +1377,18 @@ impl StudioHistory {
                 index: Some(index),
                 ..Default::default()
             };
-            let placed = patch_live_zone(scene_id, &zone_key, &request).await;
+            let placed = patch_live_zone(&zone_key, &request, None).await;
             if !self.is_current(generation) {
                 return None;
             }
             match placed {
                 Wrote::Landed => {}
                 Wrote::Unknown(..) => {
-                    problems.push("it may have kept its new place at the end of the tabs")
+                    problems
+                        .push("it may have kept its new place at the end of the tabs".to_owned());
                 }
                 Wrote::Unread(_) | Wrote::Refused(_) | Wrote::Denied(_) => {
-                    problems.push("it kept its new place at the end of the tabs");
+                    problems.push("it kept its new place at the end of the tabs".to_owned());
                 }
             }
         }
@@ -1403,7 +1461,6 @@ impl StudioHistory {
         let Some(scene) = self.current_scene() else {
             return;
         };
-        let scene_id = scene.id;
         let neighbor = light_neighbor(&scene, &record.zone_id);
         let Some(generation) = self.begin() else {
             return;
@@ -1412,7 +1469,7 @@ impl StudioHistory {
         spawn_local(async move {
             if redo {
                 let entry = StudioEdit::ZoneDeleted(Box::new(record.clone()));
-                let outcome = self.take_down_zone(scene_id, &mut record).await;
+                let outcome = self.take_down_zone(&mut record).await;
                 if self.is_current(generation) {
                     match outcome {
                         TakeDown::Deleted => {
@@ -1435,7 +1492,6 @@ impl StudioHistory {
                         TakeDown::Unknown(pending) => {
                             self.replay_words.try_set_value(None);
                             self.hold_place(
-                                scene_id,
                                 id,
                                 format!("deleting {}", record.name),
                                 *pending,
@@ -1446,9 +1502,7 @@ impl StudioHistory {
                         TakeDown::Refused(reason) => self.drop_step(id, redo, &reason),
                     }
                 }
-            } else if let Some(zone) = self
-                .rebuild_zone(generation, scene_id, &record, id, remove)
-                .await
+            } else if let Some(zone) = self.rebuild_zone(generation, &record, id, remove).await
                 && self.is_current(generation)
             {
                 self.settle_rebuilt(id, record, zone.id, remove);
@@ -1468,12 +1522,12 @@ impl StudioHistory {
         before: PatchZoneRequest,
         after: PatchZoneRequest,
     ) {
-        let Some(scene_id) = self.current_scene().map(|scene| scene.id) else {
-            return;
-        };
         let Some(generation) = self.begin() else {
             return;
         };
+        let then = self
+            .journal
+            .with_untracked(|journal| journal.made_in(id)?.get(&zone_id).cloned());
         let entry = StudioEdit::ZonePatched {
             zone_id: zone_id.clone(),
             before: before.clone(),
@@ -1485,7 +1539,7 @@ impl StudioHistory {
             (after, before)
         };
         spawn_local(async move {
-            let patched = patch_live_zone(scene_id, &zone_id, &to).await;
+            let patched = patch_live_zone(&zone_id, &to, then.as_ref()).await;
             if self.is_current(generation) {
                 match patched {
                     Wrote::Landed => self.settle_zone_entry(id, redo, entry, Settle::Step),
@@ -1505,7 +1559,6 @@ impl StudioHistory {
                             "undoing the zone change"
                         };
                         self.hold_replay(
-                            scene_id,
                             id,
                             what.to_owned(),
                             Pending {
@@ -1544,20 +1597,17 @@ impl StudioHistory {
         let Some(scene) = self.current_scene() else {
             return;
         };
-        let scene_id = scene.id;
         let neighbor = light_neighbor(&scene, &zone_id);
         let Some(generation) = self.begin() else {
             return;
         };
         spawn_local(async move {
             let settled = if redo {
-                self.recreate_zone(generation, scene_id, id, zone_id, name, color, fill)
+                self.recreate_zone(generation, id, zone_id, name, color, fill)
                     .await
             } else {
-                self.uncreate_zone(
-                    generation, scene_id, id, zone_id, neighbor, name, color, fill,
-                )
-                .await
+                self.uncreate_zone(generation, id, zone_id, neighbor, name, color, fill)
+                    .await
             };
             if let Some(entry) = settled
                 && self.is_current(generation)
@@ -1578,7 +1628,6 @@ impl StudioHistory {
     async fn uncreate_zone(
         self,
         generation: u64,
-        scene_id: SceneId,
         id: EntryId,
         zone_id: String,
         neighbor: Option<String>,
@@ -1590,7 +1639,6 @@ impl StudioHistory {
             return self
                 .finish_uncreate(
                     generation,
-                    scene_id,
                     id,
                     Uncreating {
                         zone_id,
@@ -1604,7 +1652,7 @@ impl StudioHistory {
                 )
                 .await;
         }
-        let scene = match live_scene(scene_id).await {
+        let scene = match live_scene().await {
             Ok(scene) => scene,
             Err(reason) => {
                 toasts::toast_error(&format!("History could not be applied: {reason}"));
@@ -1636,7 +1684,6 @@ impl StudioHistory {
                 let fill_now = Fill::turned_back(changes, &layer_moves);
                 self.finish_uncreate(
                     generation,
-                    scene_id,
                     id,
                     Uncreating {
                         zone_id,
@@ -1655,7 +1702,6 @@ impl StudioHistory {
             Sent::Unknown(pending) => {
                 self.replay_words.try_set_value(None);
                 self.hold_replay(
-                    scene_id,
                     id,
                     format!("undoing {name}"),
                     *pending,
@@ -1682,7 +1728,6 @@ impl StudioHistory {
     async fn finish_uncreate(
         self,
         generation: u64,
-        scene_id: SceneId,
         id: EntryId,
         step: Uncreating,
     ) -> Option<StudioEdit> {
@@ -1695,7 +1740,7 @@ impl StudioHistory {
             home,
             moved_out,
         } = step;
-        let live = live_scene(scene_id).await;
+        let live = live_scene().await;
         if !self.is_current(generation) {
             return None;
         }
@@ -1740,8 +1785,8 @@ impl StudioHistory {
                 }
             },
         };
-        // Everything below reads Studio state, which a scene switch or an
-        // unmount during the delete has replaced or disposed.
+        // Everything below reads Studio state, which an unmount during the
+        // delete has disposed.
         if !self.is_current(generation) {
             return None;
         }
@@ -1777,7 +1822,6 @@ impl StudioHistory {
                 };
                 if let Some(record) = doomed {
                     self.hold_replay(
-                        scene_id,
                         id,
                         format!("removing {name}"),
                         Pending {
@@ -1826,14 +1870,13 @@ impl StudioHistory {
     async fn recreate_zone(
         self,
         generation: u64,
-        scene_id: SceneId,
         id: EntryId,
         old: String,
         name: String,
         color: Option<String>,
         fill: Fill,
     ) -> Option<StudioEdit> {
-        let live = match live_scene(scene_id).await {
+        let live = match live_scene().await {
             Ok(live) => live,
             Err(reason) => {
                 toasts::toast_error(&format!("History could not be applied: {reason}"));
@@ -1866,7 +1909,6 @@ impl StudioHistory {
             Written::Unknown(fence, key) => {
                 self.replay_words.try_set_value(None);
                 self.hold_replay(
-                    scene_id,
                     id,
                     format!("making {name} again"),
                     Pending {
@@ -1890,8 +1932,7 @@ impl StudioHistory {
         self.journal
             .update(|journal| journal.remap_zone(&old, zone.id));
         let fill = fill.into_zone(&old, zone.id);
-        self.finish_recreate(generation, scene_id, id, zone, fill)
-            .await
+        self.finish_recreate(generation, id, zone, fill).await
     }
 
     /// The rest of a zone creation's redo, once the zone is made again as
@@ -1900,7 +1941,6 @@ impl StudioHistory {
     async fn finish_recreate(
         self,
         generation: u64,
-        scene_id: SceneId,
         id: EntryId,
         zone: api::ZoneResource,
         fill: Fill,
@@ -1908,7 +1948,7 @@ impl StudioHistory {
         let mut fill_now = Fill::default();
         let moves_in = !fill.changes.is_empty();
         if moves_in {
-            let scene = live_scene(scene_id).await.ok();
+            let scene = live_scene().await.ok();
             if !self.is_current(generation) {
                 return None;
             }
@@ -1942,7 +1982,6 @@ impl StudioHistory {
                             self.selected.set(Some(zone.id.to_string()));
                             self.replay_words.try_set_value(None);
                             self.hold_replay(
-                                scene_id,
                                 id,
                                 format!("moving the devices back into {}", zone.name),
                                 *pending,
@@ -1980,10 +2019,7 @@ impl StudioHistory {
     /// undoes what that write did. A scene that cannot be read right now
     /// leaves it held for the next try.
     pub(super) fn resume_now(self, item: Unresolved, did: StudioEdit) {
-        if self
-            .current_scene()
-            .is_none_or(|scene| scene.id != item.scene_id)
-        {
+        if self.current_scene().is_none() {
             return;
         }
         let Then::Resume(resume) = item.then.clone() else {
@@ -1992,7 +2028,7 @@ impl StudioHistory {
         let Some(generation) = self.begin() else {
             return;
         };
-        let (scene_id, id) = (item.scene_id, item.entry);
+        let id = item.entry;
         spawn_local(async move {
             let made = match &did {
                 StudioEdit::ZoneCreated { zone_id, .. } => Some(zone_id.clone()),
@@ -2000,9 +2036,8 @@ impl StudioHistory {
             };
             match *resume {
                 Resume::Rebuild { record, remove } => {
-                    match live_zone(scene_id, made.as_deref()).await {
-                        // The journal this resumes in is gone: a scene switch came
-                        // while the scene was read.
+                    match live_zone(made.as_deref()).await {
+                        // Studio closed while the scene was read.
                         _ if !self.is_current(generation) => {}
                         Err(_) => self.hold_again(item, did),
                         Ok(None) => {
@@ -2018,9 +2053,7 @@ impl StudioHistory {
                             });
                         }
                         Ok(Some(zone)) => {
-                            if let Some(zone) = self
-                                .finish_rebuild(generation, scene_id, &record, zone)
-                                .await
+                            if let Some(zone) = self.finish_rebuild(generation, &record, zone).await
                                 && self.is_current(generation)
                             {
                                 self.settle_rebuilt(id, record, zone.id, remove);
@@ -2055,7 +2088,7 @@ impl StudioHistory {
                         home,
                         moved_out: true,
                     };
-                    if let Some(entry) = self.finish_uncreate(generation, scene_id, id, step).await
+                    if let Some(entry) = self.finish_uncreate(generation, id, step).await
                         && self.is_current(generation)
                     {
                         self.settle_created(id, false, entry);
@@ -2066,9 +2099,8 @@ impl StudioHistory {
                     name,
                     color,
                     fill,
-                } => match live_zone(scene_id, made.as_deref()).await {
-                    // The journal this resumes in is gone: a scene switch came
-                    // while the scene was read.
+                } => match live_zone(made.as_deref()).await {
+                    // Studio closed while the scene was read.
                     _ if !self.is_current(generation) => {}
                     Err(_) => self.hold_again(item, did),
                     Ok(None) => {
@@ -2084,9 +2116,7 @@ impl StudioHistory {
                         self.journal
                             .update(|journal| journal.remap_zone(&old, zone.id));
                         let fill = fill.into_zone(&old, zone.id);
-                        if let Some(entry) = self
-                            .finish_recreate(generation, scene_id, id, zone, fill)
-                            .await
+                        if let Some(entry) = self.finish_recreate(generation, id, zone, fill).await
                             && self.is_current(generation)
                         {
                             self.settle_created(id, true, entry);
