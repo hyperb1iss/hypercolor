@@ -2,13 +2,15 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hypercolor_core::device::{DiscoveryOrchestrator, DiscoveryProgress, LifecycleAction};
+use hypercolor_core::device::{
+    DiscoveryMiss, DiscoveryOrchestrator, DiscoveryProgress, LifecycleAction,
+};
 use hypercolor_driver_api::{
     DiscoveryBatch, DiscoveryObservation, DiscoveryRequest, DriverConfigView, DriverError,
 };
 use hypercolor_network::DriverModuleRegistry;
 use hypercolor_types::config::HypercolorConfig;
-use hypercolor_types::device::{DeviceId, DeviceInfo, DeviceState, DriverTransportKind};
+use hypercolor_types::device::{DeviceId, DeviceInfo, DriverTransportKind};
 use hypercolor_types::event::{DeviceRef, DisconnectReason, HypercolorEvent};
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
@@ -805,20 +807,33 @@ async fn retire_target_departures(
             vanished_ids.insert(id);
         }
     }
-    if target.preserves_renderable_on_discovery_miss() {
-        retain_transient_target_devices(runtime, std::slice::from_ref(target), &mut vanished_ids)
-            .await;
-    }
-
-    let mut vanished_ids: Vec<DeviceId> = vanished_ids.into_iter().collect();
-    vanished_ids.sort_by_key(DeviceId::as_uuid);
+    let mut missed_ids: Vec<DeviceId> = vanished_ids.into_iter().collect();
+    missed_ids.sort_by_key(DeviceId::as_uuid);
 
     let mut vanished_devices = Vec::new();
-    for id in vanished_ids {
+    for id in missed_ids {
         let device_label = device_log_label(&runtime, id).await;
-        let actions = {
+        let info = runtime
+            .device_registry
+            .get(&id)
+            .await
+            .map(|tracked| tracked.info);
+        let tolerated = misses_tolerated(target, info.as_ref());
+        let miss = {
             let mut lifecycle = runtime.lifecycle_manager.lock().await;
-            lifecycle.on_device_vanished(id)
+            lifecycle.on_discovery_miss(id, tolerated)
+        };
+        let actions = match miss {
+            DiscoveryMiss::Tolerated => {
+                debug!(
+                    device = %device_label,
+                    device_id = %id,
+                    target = target.as_str(),
+                    "keeping a live device through a scan that missed it"
+                );
+                continue;
+            }
+            DiscoveryMiss::Retired(actions) => actions,
         };
         execute_lifecycle_actions(runtime.clone(), actions).await;
         sync_registry_state(&runtime, id).await;
@@ -855,49 +870,24 @@ fn complete_target_set(requested: &[DiscoveryTarget], expected: &[DiscoveryTarge
     requested.len() == expected.len() && requested.iter().all(|target| expected.contains(target))
 }
 
-async fn retain_transient_target_devices(
-    runtime: &DiscoveryRuntime,
-    transient_miss_targets: &[DiscoveryTarget],
-    vanished_ids: &mut HashSet<DeviceId>,
-) {
-    if vanished_ids.is_empty() || transient_miss_targets.is_empty() {
-        return;
+/// Misses in a row a live network device rides out; the next one retires it.
+const NETWORK_MISSES_TOLERATED: u32 = 1;
+
+/// Complete scans in a row a live device may miss before a scan retires it.
+///
+/// A network device is probed over a lossy link, and Wi-Fi loses a probe now
+/// and then while the stream itself is fine. Retiring on that one miss leaves
+/// the device dark until a later scan finds it again, so it takes a second
+/// miss in a row. A target that preserves live devices on a miss (SMBus)
+/// never retires one by scan.
+fn misses_tolerated(target: &DiscoveryTarget, info: Option<&DeviceInfo>) -> u32 {
+    if target.preserves_renderable_on_discovery_miss() {
+        u32::MAX
+    } else if info.is_some_and(|info| info.origin.transport == DriverTransportKind::Network) {
+        NETWORK_MISSES_TOLERATED
+    } else {
+        0
     }
-
-    let mut preserved_ids = Vec::new();
-    let mut preserved_labels = Vec::new();
-    for id in vanished_ids.iter().copied() {
-        let Some(tracked) = runtime.device_registry.get(&id).await else {
-            continue;
-        };
-        if !(tracked.state.is_renderable() || tracked.state == DeviceState::Reconnecting) {
-            continue;
-        }
-
-        if !transient_miss_targets
-            .iter()
-            .any(|target| target.matches_device(&tracked.info))
-        {
-            continue;
-        }
-
-        preserved_ids.push(id);
-        preserved_labels.push(format!("{} ({id})", tracked.info.name));
-    }
-
-    if preserved_ids.is_empty() {
-        return;
-    }
-
-    for id in preserved_ids {
-        vanished_ids.remove(&id);
-    }
-
-    debug!(
-        preserved_count = preserved_labels.len(),
-        devices = ?preserved_labels,
-        "preserving connected devices across transient discovery miss"
-    );
 }
 
 #[derive(Debug, Clone, Default)]
@@ -986,12 +976,14 @@ async fn process_discovered_device(
     }
     let mut actions = {
         let mut lifecycle = runtime.lifecycle_manager.lock().await;
-        lifecycle.on_discovered_with_behavior(
+        let actions = lifecycle.on_discovered_with_behavior(
             device_id,
             &tracked_before.info,
             fingerprint.as_ref(),
             connect_behavior,
-        )
+        );
+        lifecycle.on_discovery_seen(device_id);
+        actions
     };
     if !persisted_settings.enabled {
         let mut lifecycle = runtime.lifecycle_manager.lock().await;
