@@ -32,7 +32,7 @@ pub use conflicts::{
 pub use discovery::{DiscoveryOrchestrator, DiscoveryProgress, DiscoveryReport, ScannerScanReport};
 pub use discovery_server::discover_servers;
 pub use hid_usage::HidUsageIndex;
-pub use lifecycle::{DeviceLifecycleManager, LifecycleAction};
+pub use lifecycle::{DeviceLifecycleManager, DiscoveryMiss, LifecycleAction};
 pub use manager::{
     AsyncWriteFailure, BackendIo, BackendManager, DeviceOutputStatistics, DirectControlGuard,
     DisplayOutputLane, DisplayOutputStatistics, SceneFade, SceneZoneBrightness, SegmentRange,

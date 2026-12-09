@@ -2312,6 +2312,14 @@ static LANE_FAILING_DRIVER: DriverDescriptor = DriverDescriptor::new(
     false,
 );
 
+static LANE_NETWORK_DRIVER: DriverDescriptor = DriverDescriptor::new(
+    "lane_network",
+    "Lane Network Discovery",
+    DriverTransportKind::Network,
+    true,
+    false,
+);
+
 /// Discovery driver for lane tests: reports `devices`, optionally waits
 /// for a release first, or fails outright.
 #[derive(Clone)]
@@ -2664,6 +2672,45 @@ async fn a_complete_empty_scan_retires_what_it_did_not_see() {
     assert_eq!(result.vanished_devices, vec![departed.to_string()]);
     assert_eq!(result.scanners[0].status, "ok");
     assert!(result.scanners[0].gaps.is_empty());
+}
+
+#[tokio::test]
+async fn a_live_network_device_rides_out_one_missed_scan() {
+    let temp_dir = tempfile::tempdir().expect("tempdir should be created");
+    let driver = LaneDiscoveryDriver::new(&LANE_NETWORK_DRIVER);
+    let runtime = lane_runtime(&temp_dir, &[&driver]);
+    let strip = track_connected(&runtime, &lane_device(&LANE_NETWORK_DRIVER, "strip")).await;
+
+    let first = scan_lane_target(&runtime, &LANE_NETWORK_DRIVER).await;
+
+    assert!(
+        first.vanished_devices.is_empty(),
+        "one lost probe must not retire a device that is streaming"
+    );
+    assert_eq!(
+        runtime.lifecycle_manager.lock().await.state(strip),
+        Some(DeviceState::Connected)
+    );
+    assert_eq!(
+        runtime
+            .device_registry
+            .get(&strip)
+            .await
+            .map(|tracked| tracked.state),
+        Some(DeviceState::Connected)
+    );
+
+    let second = scan_lane_target(&runtime, &LANE_NETWORK_DRIVER).await;
+
+    assert_eq!(
+        second.vanished_devices,
+        vec![strip.to_string()],
+        "a second miss in a row retires it"
+    );
+    assert_ne!(
+        runtime.lifecycle_manager.lock().await.state(strip),
+        Some(DeviceState::Connected)
+    );
 }
 
 #[tokio::test]

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use hypercolor_core::device::{
-    BackendManager, DeviceLifecycleManager, FLAP_ESCALATION_THRESHOLD, LifecycleAction,
-    RECONNECT_STABLE_AFTER, ReconnectPolicy,
+    BackendManager, DeviceLifecycleManager, DiscoveryMiss, FLAP_ESCALATION_THRESHOLD,
+    LifecycleAction, RECONNECT_STABLE_AFTER, ReconnectPolicy,
 };
 use hypercolor_core::input::{
     InputData, InputManager, InteractionSource, InteractionSourceRole, ManagedSource,
@@ -1349,4 +1349,123 @@ fn connect_in_flight_since_tracks_the_connect_the_manager_waits_on() {
         .on_connected(device_id)
         .expect("connected transition");
     assert_eq!(lifecycle.connect_in_flight_since(device_id), None);
+}
+
+// ── Discovery misses ────────────────────────────────────────────────────────
+
+fn connected_strip(lifecycle: &mut DeviceLifecycleManager) -> DeviceId {
+    let device_id = DeviceId::new();
+    let info = device_info(device_id, "Theater Strip");
+    let _ = lifecycle.on_discovered(device_id, &info, None);
+    lifecycle
+        .on_connected(device_id)
+        .expect("a discovered device should accept the connected transition");
+    device_id
+}
+
+#[test]
+fn a_live_device_rides_out_its_tolerated_misses_then_retires() {
+    let mut lifecycle = DeviceLifecycleManager::new();
+    let strip = connected_strip(&mut lifecycle);
+
+    assert_eq!(
+        lifecycle.on_discovery_miss(strip, 1),
+        DiscoveryMiss::Tolerated
+    );
+    assert_eq!(
+        lifecycle.state(strip),
+        Some(DeviceState::Connected),
+        "one missed scan leaves a streaming device streaming"
+    );
+
+    let DiscoveryMiss::Retired(actions) = lifecycle.on_discovery_miss(strip, 1) else {
+        panic!("the second miss in a row should retire the device");
+    };
+    assert!(
+        actions
+            .iter()
+            .any(|action| matches!(action, LifecycleAction::Disconnect { .. }))
+    );
+    assert!(
+        actions
+            .iter()
+            .any(|action| matches!(action, LifecycleAction::Unmap { .. }))
+    );
+    assert_eq!(lifecycle.state(strip), Some(DeviceState::Known));
+}
+
+#[test]
+fn a_scan_that_sees_a_device_starts_its_misses_over() {
+    let mut lifecycle = DeviceLifecycleManager::new();
+    let strip = connected_strip(&mut lifecycle);
+
+    assert_eq!(
+        lifecycle.on_discovery_miss(strip, 1),
+        DiscoveryMiss::Tolerated
+    );
+    lifecycle.on_discovery_seen(strip);
+    assert_eq!(
+        lifecycle.on_discovery_miss(strip, 1),
+        DiscoveryMiss::Tolerated,
+        "misses only count in a row"
+    );
+    assert_eq!(lifecycle.state(strip), Some(DeviceState::Connected));
+}
+
+#[test]
+fn reconciling_a_tracked_device_keeps_its_misses() {
+    let mut lifecycle = DeviceLifecycleManager::new();
+    let strip = connected_strip(&mut lifecycle);
+    let info = device_info(strip, "Theater Strip");
+
+    assert_eq!(
+        lifecycle.on_discovery_miss(strip, 1),
+        DiscoveryMiss::Tolerated
+    );
+    let _ = lifecycle.on_discovered_with_behavior(
+        strip,
+        &info,
+        None,
+        DiscoveryConnectBehavior::AutoConnect,
+    );
+    assert!(
+        matches!(
+            lifecycle.on_discovery_miss(strip, 1),
+            DiscoveryMiss::Retired(_)
+        ),
+        "a layout edit is not a sighting, so the second miss still retires"
+    );
+}
+
+#[test]
+fn a_device_that_is_not_live_retires_on_its_first_miss() {
+    let mut lifecycle = DeviceLifecycleManager::new();
+    let device_id = DeviceId::new();
+    let info = device_info(device_id, "Parked Strip");
+    let _ = lifecycle.on_discovered(device_id, &info, None);
+    assert_eq!(lifecycle.state(device_id), Some(DeviceState::Known));
+
+    assert!(matches!(
+        lifecycle.on_discovery_miss(device_id, 1),
+        DiscoveryMiss::Retired(_)
+    ));
+    assert_eq!(lifecycle.state(device_id), Some(DeviceState::Known));
+}
+
+#[test]
+fn a_reconnecting_device_counts_as_live_for_a_miss() {
+    let mut lifecycle = DeviceLifecycleManager::new();
+    let device_id = DeviceId::new();
+    let info = device_info(device_id, "Flaky Strip");
+    let _ = lifecycle.on_discovered(device_id, &info, None);
+    lifecycle
+        .on_connect_failed(device_id)
+        .expect("a failed connect should move the device to reconnecting");
+    assert_eq!(lifecycle.state(device_id), Some(DeviceState::Reconnecting));
+
+    assert_eq!(
+        lifecycle.on_discovery_miss(device_id, 1),
+        DiscoveryMiss::Tolerated
+    );
+    assert_eq!(lifecycle.state(device_id), Some(DeviceState::Reconnecting));
 }
