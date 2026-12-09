@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use hypercolor_driver_api::CoverageGap;
 use hypercolor_driver_support::discovery::CandidateAdmission;
+use hypercolor_driver_support::testing::ClosedPort;
 use hypercolor_driver_twinkly::scanner::{
     canonical_mac, collect_discovery_replies, discovered_device, endpoint_from_metadata,
     fingerprint_for_mac,
@@ -111,9 +112,8 @@ async fn unicast_endpoints_are_probed_and_deduplicated_by_mac() -> TestResult {
 
 #[tokio::test]
 async fn unreachable_endpoints_are_skipped() -> TestResult {
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = closed.local_addr()?.port();
-    drop(closed);
+    let closed = ClosedPort::new()?;
+    let port = closed.port();
     let outcome = TwinklyScanner::new(unicast(vec![TwinklyEndpoint {
         ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
         http_port: port,
@@ -133,9 +133,8 @@ async fn unreachable_endpoints_are_skipped() -> TestResult {
 #[tokio::test]
 async fn a_tracked_device_that_answers_but_fails_its_probe_holds_only_itself() -> TestResult {
     let fake = FakeTwinkly::spawn(FakeSpec::gen2_rgb(10)).await?;
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = closed.local_addr()?.port();
-    drop(closed);
+    let closed = ClosedPort::new()?;
+    let port = closed.port();
     let fingerprint = DeviceFingerprint::from_persisted("net:twinkly:lamp".to_owned());
     let outcome = TwinklyScanner::new(TwinklyScanOptions {
         http_port: port,
@@ -159,9 +158,8 @@ async fn a_tracked_device_that_answers_but_fails_its_probe_holds_only_itself() -
 #[tokio::test]
 async fn a_device_that_answers_discovery_but_fails_its_probe_leaves_a_gap() -> TestResult {
     let fake = FakeTwinkly::spawn(FakeSpec::gen2_rgb(10)).await?;
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = closed.local_addr()?.port();
-    drop(closed);
+    let closed = ClosedPort::new()?;
+    let port = closed.port();
     let outcome = TwinklyScanner::new(TwinklyScanOptions {
         http_port: port,
         ..TwinklyScanOptions::new(

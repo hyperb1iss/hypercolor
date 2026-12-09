@@ -1,6 +1,7 @@
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
+use hypercolor_driver_support::testing::ClosedPort;
 use hypercolor_openrgb_host::{DEFAULT_SERVER_PORT, PROBE_CLIENT_NAME, ServerProbe, probe_server};
 use hypercolor_openrgb_sdk::{
     CLIENT_MAX_PROTOCOL_VERSION, Packet, PacketDecoder, PacketHeader, PacketId,
@@ -34,11 +35,8 @@ async fn probe_reports_version_and_controller_count_from_fake_server() {
 
 #[tokio::test]
 async fn probe_reports_unreachable_with_error_text() {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .expect("bind to reserve a port");
-    let addr = listener.local_addr().expect("local addr");
-    drop(listener);
+    let closed = ClosedPort::new().expect("reserve a closed port");
+    let addr = closed.addr();
 
     let probe = probe_server(addr, TIMEOUT).await;
     assert!(!probe.reachable);

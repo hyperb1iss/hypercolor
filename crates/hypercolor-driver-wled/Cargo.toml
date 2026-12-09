@@ -25,6 +25,7 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+hypercolor-driver-support = { workspace = true, features = ["testing"] }
 hypercolor-driver-conformance = { workspace = true }
 mdns-sd = { workspace = true }
 log = "0.4"

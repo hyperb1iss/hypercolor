@@ -4858,6 +4858,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "hypercolor-driver-api",
+ "hypercolor-driver-support",
  "hypercolor-persistence",
  "hypercolor-platform-fs",
  "hypercolor-types",
@@ -4866,6 +4867,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "socket2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -5224,6 +5226,7 @@ dependencies = [
 name = "hypercolor-openrgb-host"
 version = "0.10.0"
 dependencies = [
+ "hypercolor-driver-support",
  "hypercolor-linux-session",
  "hypercolor-openrgb-sdk",
  "hypercolor-persistence",
