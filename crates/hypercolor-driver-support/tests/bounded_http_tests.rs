@@ -7,6 +7,7 @@ use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
 use hypercolor_driver_support::http::{BoundedHttpClient, HttpError, ReadBudget, StatusCode};
+use hypercolor_driver_support::testing::ClosedPort;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -171,9 +172,8 @@ async fn the_clock_runs_from_the_budget_not_from_the_response() -> TestResult {
 
 #[tokio::test]
 async fn transport_errors_never_carry_the_url() -> TestResult {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let port = listener.local_addr()?.port();
-    drop(listener);
+    let closed = ClosedPort::new()?;
+    let port = closed.port();
     let url = format!("http://127.0.0.1:{port}/api/v1/secret-token");
     let error = read(&url, ReadBudget::new(1024, LONG))
         .await

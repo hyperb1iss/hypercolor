@@ -1,5 +1,3 @@
-#[cfg(feature = "media-video")]
-use std::net::TcpListener;
 use std::path::Path;
 #[cfg(feature = "media-video")]
 use std::process::Command;
@@ -14,6 +12,8 @@ use hypercolor_core::asset::StreamUrlPolicy;
 use hypercolor_core::effect::EffectRegistry;
 use hypercolor_core::effect::builtin::register_builtin_effects;
 use hypercolor_core::effect::media::MediaProducer;
+#[cfg(feature = "media-video")]
+use hypercolor_driver_support::testing::ClosedPort;
 use hypercolor_types::canvas::Rgba;
 use hypercolor_types::effect::ControlType;
 use hypercolor_types::layer::{LoopMode, MediaPlayback};
@@ -471,11 +471,8 @@ fn stream_url_producer_returns_before_first_live_frame() {
 #[cfg(feature = "media-video")]
 #[test]
 fn stream_url_producer_surfaces_worker_errors() {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("test listener should bind");
-    let addr = listener
-        .local_addr()
-        .expect("test listener address should resolve");
-    drop(listener);
+    let closed = ClosedPort::new().expect("a closed port should reserve");
+    let addr = closed.addr();
     let policy = StreamUrlPolicy::from_private_network_allowlist(["127.0.0.1/32"]);
     let producer = MediaProducer::from_bytes_with_stream_policy(
         format!("http://{addr}/missing-live.m3u8\n").as_bytes(),

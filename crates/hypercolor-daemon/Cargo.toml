@@ -200,6 +200,7 @@ hypercolor-core = { path = "../hypercolor-core", default-features = false, featu
 hypercolor-windows-input = { path = "../hypercolor-windows-input" }
 
 [dev-dependencies]
+hypercolor-driver-support = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
 http = "1.5"
 criterion = { workspace = true }

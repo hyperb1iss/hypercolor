@@ -6,6 +6,7 @@ use std::time::Duration;
 use hypercolor_driver_api::{CoverageGap, DiscoveryConnectBehavior};
 use hypercolor_driver_hue::{HueKnownBridge, HueScanner};
 use hypercolor_driver_support::CredentialStore;
+use hypercolor_driver_support::testing::ClosedPort;
 use hypercolor_types::device::DeviceFingerprint;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -325,9 +326,8 @@ async fn a_configured_bridge_nobody_tracks_that_never_answers_holds_nothing() ->
 
 #[tokio::test]
 async fn a_failed_nupnp_lookup_leaves_a_gap() -> TestResult {
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = closed.local_addr()?.port();
-    drop(closed);
+    let closed = ClosedPort::new()?;
+    let port = closed.port();
     let tempdir = tempfile::tempdir()?;
     let store = Arc::new(CredentialStore::open(tempdir.path()).await?);
 
