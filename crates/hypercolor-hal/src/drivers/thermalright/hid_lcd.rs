@@ -15,8 +15,11 @@
 //! The panel falls back to its own logo once frames stop, so the frame pump
 //! resends the last frame after a second without one.
 //!
-//! Units on firmware 4.07 are never claimed (see the descriptor): some of
-//! them reboot on the handshake and wedge when reopened.
+//! Firmware 4.07 ships on several different panels, and one of them, the
+//! streaming Frozen Warframe SE, reboots on the handshake. That panel
+//! volunteers a short reply of its own, so a unit on 4.07 is listened to
+//! before anything is written: the short reply refuses the panel for good,
+//! and silence gets the ordinary handshake.
 
 use std::sync::{Mutex, PoisonError, RwLock};
 use std::time::Duration;
@@ -80,6 +83,13 @@ const PIXEL_BYTES_FIELD: u32 = 153_600;
 const HANDSHAKE_SETTLE: Duration = Duration::from_millis(200);
 /// How long the handshake reply may take; the panel can still be booting.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a firmware 4.07 unit is left alone after it is opened, before
+/// the read for a reply it volunteers.
+const LISTEN_SETTLE: Duration = Duration::from_secs(3);
+/// How long that read waits. A streaming unit answers inside it.
+const LISTEN_TIMEOUT: Duration = Duration::from_secs(5);
+/// Slack on top of the init sequence's own waits in the connect budget.
+const CONNECT_MARGIN: Duration = Duration::from_secs(2);
 /// Settle after the last report of a frame.
 const FRAME_SETTLE: Duration = Duration::from_millis(1);
 /// Shortest reply the panel identifies itself with.
@@ -215,13 +225,10 @@ pub fn parse_handshake_reply(data: &[u8]) -> Result<HandshakeReply, ProtocolErro
 
     let echoed = data.len() >= MIN_REPLY_LEN && data[12] == HidLcdCommand::DeviceInfo.code();
     if !echoed {
-        let short =
-            data.len() >= SHORT_REPLY_LEN && data[SHORT_REPLY_LEN..].iter().all(|byte| *byte == 0);
-        let detail = if short {
+        let detail = if let Some((pm, sub)) = streaming_short_reply(data) {
             format!(
                 "Thermalright LCD answered with the short handshake of the firmware 4.07 \
-                 streaming variant (panel model {}, sub {}), which this driver does not drive",
-                data[5], data[4]
+                 streaming variant (panel model {pm}, sub {sub}), which this driver does not drive"
             )
         } else {
             format!(
@@ -243,6 +250,17 @@ pub fn parse_handshake_reply(data: &[u8]) -> Result<HandshakeReply, ProtocolErro
         sub: data[4],
         serial,
     })
+}
+
+/// The panel model and sub-model in the short reply a firmware 4.07
+/// streaming unit volunteers: the magic, SUB, PM, and nothing else. Linux
+/// hands over the eight bytes as they arrive; Windows returns a whole
+/// report that is zero past byte 6.
+fn streaming_short_reply(data: &[u8]) -> Option<(u8, u8)> {
+    let short = data.len() >= SHORT_REPLY_LEN
+        && data[..HID_LCD_MAGIC.len()] == HID_LCD_MAGIC
+        && data[SHORT_REPLY_LEN..].iter().all(|byte| *byte == 0);
+    short.then(|| (data[5], data[4]))
 }
 
 /// Pixel byte order for a panel model, or `None` for a model this driver
@@ -306,6 +324,9 @@ impl DisplayChunkLayout for HidReportLayout {
 
 /// The Thermalright HID LCD protocol.
 pub struct HidLcdProtocol {
+    /// Whether the session opens by listening for a reply the panel
+    /// volunteers before the handshake is written.
+    listen_first: bool,
     /// The reply the session was accepted with.
     panel: RwLock<Option<HandshakeReply>>,
     /// The last frame's report stream: header, then pixels. Empty until a
@@ -324,7 +345,19 @@ impl HidLcdProtocol {
     /// A protocol for a panel that has not been identified yet.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_listen_first(false)
+    }
+
+    /// A protocol for a unit on firmware 4.07: it listens for the streaming
+    /// variant's volunteered reply before it writes the handshake.
+    #[must_use]
+    pub fn listen_first() -> Self {
+        Self::with_listen_first(true)
+    }
+
+    fn with_listen_first(listen_first: bool) -> Self {
         Self {
+            listen_first,
             panel: RwLock::new(None),
             stream: Mutex::new(Vec::new()),
             keepalive: WireKeepalive::new(HID_LCD_KEEPALIVE_SILENCE),
@@ -383,14 +416,38 @@ impl Protocol for HidLcdProtocol {
     }
 
     /// One handshake report; its reply identifies the panel (spec 96
-    /// section 5.1).
+    /// section 5.1). A unit on firmware 4.07 is listened to first (section
+    /// 7): a reply it volunteers ends the sequence before the handshake.
     fn init_sequence(&self) -> Vec<ProtocolCommand> {
         *self.panel.write().unwrap_or_else(PoisonError::into_inner) = None;
         self.stream
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
-        vec![Self::handshake_command()]
+        if !self.listen_first {
+            return vec![Self::handshake_command()];
+        }
+        info!(
+            settle_secs = LISTEN_SETTLE.as_secs(),
+            listen_secs = LISTEN_TIMEOUT.as_secs(),
+            "Thermalright LCD is on firmware 4.07; listening for the streaming variant's \
+             own reply before sending the handshake"
+        );
+        vec![
+            ProtocolCommand::listen(LISTEN_SETTLE, LISTEN_TIMEOUT),
+            Self::handshake_command(),
+        ]
+    }
+
+    /// The init sequence's own waits and some slack: the lifecycle's
+    /// default budget is shorter than a booting panel's reply may take.
+    fn connect_timeout(&self) -> Option<Duration> {
+        let listen = if self.listen_first {
+            LISTEN_SETTLE + LISTEN_TIMEOUT
+        } else {
+            Duration::ZERO
+        };
+        Some(listen + HANDSHAKE_SETTLE + HANDSHAKE_TIMEOUT + CONNECT_MARGIN)
     }
 
     /// Nothing: the panel returns to its own logo once frames stop.
@@ -436,14 +493,27 @@ impl Protocol for HidLcdProtocol {
         }
     }
 
-    /// The only reply is the handshake's. It identifies the panel model,
-    /// and a model outside the supported table fails the session.
+    /// A reply identifies the panel, whether it answers the handshake or
+    /// arrives on its own. The streaming variant's short reply and a model
+    /// outside the supported table both refuse the panel for good.
     fn parse_response(&self, data: &[u8]) -> Result<ProtocolResponse, ProtocolError> {
         debug!(
             reply_len = data.len(),
             reply = %format_hex_preview(data, REPLY_LOG_BYTES),
             "Thermalright LCD handshake reply"
         );
+        if let Some((pm, sub)) = streaming_short_reply(data) {
+            warn!(
+                pm,
+                sub,
+                "Thermalright LCD sent the short reply of the firmware 4.07 streaming \
+                 variant, which reboots on the handshake and is not driven yet; the panel \
+                 is left alone"
+            );
+            return Err(ProtocolError::DeviceError {
+                status: ResponseStatus::Unsupported,
+            });
+        }
         let reply = parse_handshake_reply(data)?;
         let Some(format) = model_pixel_format(reply.pm) else {
             warn!(

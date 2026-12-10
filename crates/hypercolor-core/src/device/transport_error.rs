@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use anyhow::Error;
+use hypercolor_hal::protocol::{ProtocolError, ResponseStatus};
 use hypercolor_hal::transport::TransportError;
 use hypercolor_types::device::{DeviceError, DeviceId};
 
@@ -17,6 +18,23 @@ pub(super) fn map_hal_transport_error(
     operation: DeviceTransportOperation,
     error: &Error,
 ) -> DeviceError {
+    // A protocol that looked at the device's reply and refused the device
+    // gets the same answer from every reconnect, so the failure is permanent.
+    let refused = error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<ProtocolError>(),
+            Some(ProtocolError::DeviceError {
+                status: ResponseStatus::Unsupported
+            })
+        )
+    });
+    if refused && matches!(operation, DeviceTransportOperation::Connect) {
+        return DeviceError::Unsupported {
+            backend: backend_id.to_owned(),
+            operation: "this device model",
+        };
+    }
+
     let transport_error = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<TransportError>());

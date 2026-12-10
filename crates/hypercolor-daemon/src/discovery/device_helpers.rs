@@ -119,6 +119,19 @@ pub(super) async fn lifecycle_policy_for_device_info(
         return DeviceLifecyclePolicy::default();
     };
 
+    // The policy is wanted before connect, and a backend may only know it
+    // from the discovery metadata it adopts: the USB backend finds a
+    // device's descriptor that way. Adoption is a store, so the connect
+    // that follows repeats it harmlessly and reports any refusal itself.
+    if let Err(error) = adopt_discovered_device(runtime, info.id, &io).await {
+        debug!(
+            device_id = %info.id,
+            backend_id,
+            %error,
+            "device was not adopted ahead of its lifecycle policy"
+        );
+    }
+
     io.lifecycle_policy(info)
 }
 
