@@ -272,8 +272,7 @@ impl AudioAnalyzer {
         let raw_rms = compute_rms(&self.time_buf);
         let peak = compute_peak(&self.time_buf);
 
-        // Noise gate: if below threshold, decay smoothers and beat state
-        // but return silence. This ensures beat pulses decay rather than freeze.
+        // Gate the spectrum immediately, but let an accepted transient finish.
         let rms_db = if raw_rms > 0.0 {
             20.0 * raw_rms.log10()
         } else {
@@ -285,8 +284,7 @@ impl AudioAnalyzer {
             self.flux_smoother.update(0.0);
             self.harmony.clear();
             self.chroma_smoother.reset();
-            // Feed silence to beat detector so pulses decay properly.
-            self.beat.update(&BeatFrame {
+            let tail = self.beat.update(&BeatFrame {
                 bass: 0.0,
                 mid: 0.0,
                 treble: 0.0,
@@ -294,7 +292,22 @@ impl AudioAnalyzer {
                 dt,
                 current_time: self.elapsed,
             });
-            return Ok(AudioData::silence());
+            // The offbeat of a short drum hit often falls in a rest. The
+            // tracker coasts and expires independently of the pulse envelope.
+            let mut quiet = AudioData {
+                beat_phase: self.beat.phase(),
+                beat_confidence: tail.beat_confidence,
+                bpm: tail.bpm,
+                ..AudioData::silence()
+            };
+            if tail.beat_pulse > 0.0 || tail.onset_pulse > 0.0 {
+                // LightScript scales pulses by the smoothed level. Dropping it
+                // here erases short attacks before a renderer can sample them.
+                quiet.rms_level = self.rms_smoother.value();
+                quiet.beat_pulse = tail.beat_pulse;
+                quiet.onset_pulse = tail.onset_pulse;
+            }
+            return Ok(quiet);
         }
 
         // FFT.
