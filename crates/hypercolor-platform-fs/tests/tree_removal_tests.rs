@@ -17,7 +17,7 @@ impl Fixture {
     fn new() -> Self {
         let temporary = tempfile::Builder::new()
             .prefix("platform-fs-tree-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .tempdir_in(".")
             .expect("temporary directory");
         let root = fs::canonicalize(temporary.path()).expect("canonical root");
         let public = root.join("public");

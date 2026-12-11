@@ -7,7 +7,7 @@ use hypercolor_platform_fs::{open_no_follow, write_secret};
 fn secret_write_creates_new_file_with_complete_contents() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let path = directory.path().join("credential");
 
@@ -20,7 +20,7 @@ fn secret_write_creates_new_file_with_complete_contents() {
 fn secret_write_refuses_to_replace_and_preserves_prior_content() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let path = directory.path().join("credential");
     fs::write(&path, b"original").expect("write original secret");
@@ -34,7 +34,7 @@ fn secret_write_refuses_to_replace_and_preserves_prior_content() {
 fn no_follow_open_reads_regular_files() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let path = directory.path().join("credential");
     fs::write(&path, b"private material").expect("write secret fixture");
@@ -55,7 +55,7 @@ fn secret_write_enforces_private_mode_and_current_owner() {
 
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let path = directory.path().join("credential");
 
@@ -74,7 +74,7 @@ fn no_follow_open_refuses_symlink_without_reading_its_target() {
 
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let target = directory.path().join("target");
     let link = directory.path().join("credential");
@@ -91,7 +91,7 @@ fn secret_write_refuses_symlink_and_preserves_its_target() {
 
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let target = directory.path().join("target");
     let link = directory.path().join("credential");
@@ -110,7 +110,7 @@ fn no_follow_open_refuses_windows_file_symlink() {
 
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let target = directory.path().join("target");
     let link = directory.path().join("credential");
@@ -124,7 +124,7 @@ fn no_follow_open_refuses_windows_file_symlink() {
 fn secret_write_refuses_an_existing_directory_and_leaves_it_intact() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let path = directory.path().join("credential");
     fs::create_dir(&path).expect("create directory at secret path");
@@ -140,7 +140,7 @@ fn secret_write_refuses_an_existing_directory_and_leaves_it_intact() {
 fn secret_write_into_a_missing_parent_creates_nothing() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let path = directory.path().join("missing").join("credential");
 
@@ -157,7 +157,7 @@ fn no_follow_open_refuses_a_dangling_symlink() {
 
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let link = directory.path().join("credential");
     symlink(directory.path().join("absent"), &link).expect("create dangling symlink");

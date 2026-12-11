@@ -23,7 +23,7 @@ impl Fixture {
     fn new() -> Self {
         let temporary = tempfile::Builder::new()
             .prefix("platform-fs-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .tempdir_in(".")
             .expect("temporary directory");
         let canonical = fs::canonicalize(temporary.path()).expect("canonical temporary directory");
         let lock_root = canonical.join("lock-root");
@@ -58,7 +58,8 @@ fn create_socket_entry(path: &std::path::Path) {
     if UnixListener::bind(path).is_ok() {
         return;
     }
-    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let crate_dir = std::env::current_dir().expect("test working directory");
+    let workspace_root = crate_dir
         .parent()
         .and_then(Path::parent)
         .expect("crate should live under the workspace root");
