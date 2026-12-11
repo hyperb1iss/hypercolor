@@ -315,7 +315,6 @@ async fn a_zone_left_out_keeps_its_frames_through_a_transition() {
     const CHANGED: usize = 20;
     use RenderAccelerationMode::{Cpu, Gpu};
     for (mode, withheld_polls) in [(Cpu, 0), (Gpu, 0), (Gpu, 1)] {
-        let _late = WithheldReadbackPolls::hold(withheld_polls);
         for look in [
             TheaterLook::Ready,
             TheaterLook::Loading,
@@ -341,6 +340,7 @@ async fn a_zone_left_out_keeps_its_frames_through_a_transition() {
                 let Some(mut rig) = rig else {
                     return;
                 };
+                rig.pipeline.withhold_readback_polls(withheld_polls);
                 rig.settle_samples();
                 let mut frames = Vec::new();
                 for _ in 1..SETTLE {
@@ -533,6 +533,33 @@ async fn a_zone_left_out_does_not_hold_the_transition() {
     }
 }
 
+/// Interleave two rigs on one thread. Changing one rig's delay must leave the
+/// other rig's new samples and its own pending samples alone.
+#[tokio::test]
+async fn a_slow_gpu_only_delays_its_own_rig() {
+    let step = Duration::from_millis(40);
+    let start = || SplitRig::start(RenderAccelerationMode::Gpu, step, "solid_color", |_| {});
+    let (Some(mut slow), Some(mut fast)) = (start().await, start().await) else {
+        return;
+    };
+    for rig in [&mut slow, &mut fast] {
+        rig.settle_samples();
+        rig.desk_shade = Some(40);
+        rig.step_until("the initial shade", |frame| shade(frame) == 40)
+            .await;
+        rig.desk_shade = Some(80);
+    }
+    slow.pipeline.withhold_readback_polls(60);
+    fast.pipeline.withhold_readback_polls(1);
+    assert_eq!(shade(&fast.frame().await), 40);
+    fast.pipeline.withhold_readback_polls(0);
+    for _ in 0..3 {
+        assert_eq!(shade(&slow.frame().await), 40);
+        fast.frame().await;
+    }
+    assert_eq!(shade(&fast.frame().await), 80);
+}
+
 /// A sample of the desk taken before the switch and read back after it is
 /// still the desk's. It reaches the desk's LEDs, and says nothing about the
 /// theater, whose transition goes on waiting for a sample of its own.
@@ -549,15 +576,15 @@ async fn a_readback_from_before_the_switch_still_reaches_a_zone_left_out() {
         shade(frame) == 40 && frame.theater[0] == [BLUE; HALF]
     })
     .await;
-    let late = WithheldReadbackPolls::hold(1);
+    rig.pipeline.withhold_readback_polls(1);
     rig.desk_shade = Some(80);
     let frame = rig.frame().await;
     assert_eq!(shade(&frame), 40, "the sample of the new shade is late");
-    drop(late);
+    rig.pipeline.withhold_readback_polls(0);
 
     rig.switch().await;
     // Nothing sampled from here on is read back for a while.
-    let later = WithheldReadbackPolls::hold(60);
+    rig.pipeline.withhold_readback_polls(60);
     rig.desk_shade = Some(120);
     let frame = rig
         .step_until("the desk's late sample", |frame| shade(frame) != 40)
@@ -568,7 +595,7 @@ async fn a_readback_from_before_the_switch_still_reaches_a_zone_left_out() {
         assert_eq!(shade(&frame), 80, "nothing newer has landed");
         assert_eq!(frame.theater[0], [BLUE; HALF], "the theater has no sample");
     }
-    drop(later);
+    rig.pipeline.withhold_readback_polls(0);
     rig.pipeline.runtime.frame_loop.clock.step_for_test = Some(Duration::from_millis(40));
     rig.step_until("both zones after the switch", |frame| {
         shade(frame) == 120 && frame.theater[0] == [GREEN; HALF]
@@ -700,7 +727,6 @@ enum Cut {
 async fn a_cut_takes_its_zone_out_of_a_fade_and_leaves_the_other_fading() {
     use RenderAccelerationMode::{Cpu, Gpu};
     for (mode, withheld_polls) in [(Cpu, 0), (Gpu, 0), (Gpu, 1)] {
-        let _late = WithheldReadbackPolls::hold(withheld_polls);
         for cut in [Cut::Release, Cut::Replace, Cut::TakeOff] {
             for cuts_desk in [false, true] {
                 let case = format!(
@@ -710,6 +736,7 @@ async fn a_cut_takes_its_zone_out_of_a_fade_and_leaves_the_other_fading() {
                 let Some(mut rig) = SplitRig::start(mode, step, "solid_color", |_| {}).await else {
                     return;
                 };
+                rig.pipeline.withhold_readback_polls(withheld_polls);
                 rig.settle_samples();
                 rig.step_until("both zones", |frame| {
                     frame.theater[0] == [BLUE; HALF] && frame.desk[0] == [RED; HALF]

@@ -9,8 +9,6 @@ mod gpu_buffer_init;
 #[cfg(feature = "wgpu")]
 mod gpu_sampling;
 mod transform;
-#[cfg(all(test, feature = "wgpu"))]
-pub(crate) use gpu_sampling::SAMPLE_READBACK_WITHHELD_POLLS;
 mod zone_preview;
 
 #[cfg(all(feature = "wgpu", feature = "allocation-contract-tests"))]
@@ -2005,6 +2003,13 @@ impl SparkleFlinger {
             SparkleFlingerBackend::Cpu(_) => false,
             #[cfg(feature = "wgpu")]
             SparkleFlingerBackend::Gpu { gpu, .. } => gpu.can_sample_zone_plan(prepared_zones),
+        }
+    }
+
+    #[cfg(all(test, feature = "wgpu"))]
+    pub(crate) fn withhold_readback_polls_for_test(&mut self, polls: u32) {
+        if let SparkleFlingerBackend::Gpu { gpu, .. } = &mut self.backend {
+            gpu.withhold_readback_polls(polls);
         }
     }
 
