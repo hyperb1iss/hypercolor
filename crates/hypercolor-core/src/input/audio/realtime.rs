@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// Result of one non-blocking audio callback publication.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -19,9 +19,11 @@ pub struct AudioFrameRing {
     slots: Box<[AtomicU32]>,
     channels: usize,
     channel_divisor: f32,
-    slot_count: usize,
-    read: AtomicUsize,
-    write: AtomicUsize,
+    slot_count: u64,
+    // Absolute positions let the consumer see the exact frame after an
+    // overrun, even if the producer wrapped several times between drains.
+    read: AtomicU64,
+    write: AtomicU64,
     accepting: AtomicBool,
     accepted: AtomicU64,
     dropped: AtomicU64,
@@ -52,9 +54,9 @@ impl AudioFrameRing {
                 .collect(),
             channels,
             channel_divisor: f32::from(channel_count),
-            slot_count,
-            read: AtomicUsize::new(0),
-            write: AtomicUsize::new(0),
+            slot_count: to_u64(slot_count),
+            read: AtomicU64::new(0),
+            write: AtomicU64::new(0),
             accepting: AtomicBool::new(true),
             accepted: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
@@ -63,12 +65,22 @@ impl AudioFrameRing {
 
     /// Pop the oldest retained mono frame without blocking.
     pub fn pop_frame(&self) -> Option<f32> {
+        self.pop_indexed().map(|(_, sample)| sample)
+    }
+
+    fn frame_start(&self, position: u64) -> usize {
+        let slot =
+            usize::try_from(position % self.slot_count).expect("slot is bounded by ring size");
+        slot * self.channels
+    }
+
+    pub(super) fn pop_indexed(&self) -> Option<(u64, f32)> {
         loop {
-            let read = self.read.load(Ordering::Relaxed);
+            let read = self.read.load(Ordering::Acquire);
             if read == self.write.load(Ordering::Acquire) {
                 return None;
             }
-            let frame_start = read * self.channels;
+            let frame_start = self.frame_start(read);
             let sample = sanitize_sample(
                 self.slots[frame_start..frame_start + self.channels]
                     .iter()
@@ -80,13 +92,13 @@ impl AudioFrameRing {
                 .read
                 .compare_exchange_weak(
                     read,
-                    increment(read, self.slot_count),
+                    read.wrapping_add(1),
                     Ordering::Release,
                     Ordering::Relaxed,
                 )
                 .is_ok()
             {
-                return Some(sample);
+                return Some((read, sample));
             }
         }
     }
@@ -126,18 +138,18 @@ impl AudioFrameRing {
             };
         }
         let write = self.write.load(Ordering::Relaxed);
-        let next = increment(write, self.slot_count);
+        let next = write.wrapping_add(1);
         let mut dropped = 0;
         loop {
             let read = self.read.load(Ordering::Acquire);
-            if next != read {
+            if next.wrapping_sub(read) < self.slot_count {
                 break;
             }
             if self
                 .read
                 .compare_exchange_weak(
                     read,
-                    increment(read, self.slot_count),
+                    read.wrapping_add(1),
                     Ordering::AcqRel,
                     Ordering::Acquire,
                 )
@@ -147,7 +159,7 @@ impl AudioFrameRing {
                 break;
             }
         }
-        let frame_start = write * self.channels;
+        let frame_start = self.frame_start(write);
         for (channel, slot) in self.slots[frame_start..frame_start + self.channels]
             .iter()
             .enumerate()
@@ -163,10 +175,6 @@ impl AudioFrameRing {
             dropped,
         }
     }
-}
-
-fn increment(index: usize, capacity: usize) -> usize {
-    if index + 1 == capacity { 0 } else { index + 1 }
 }
 
 /// Publish converted interleaved frames without allocating, locking, or blocking.
