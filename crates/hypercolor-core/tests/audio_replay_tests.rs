@@ -158,3 +158,66 @@ fn tempo_between_hops_survives_quantization_and_a_missed_attack() {
     }
     assert!((tracker.bpm() - 138.0).abs() < 0.5, "{} BPM", tracker.bpm());
 }
+
+#[test]
+fn a_short_kick_survives_the_noise_gate_until_its_pulse_expires() {
+    use hypercolor_core::input::audio::AudioInput;
+    use hypercolor_core::input::{InputData, ManagedSource};
+    use hypercolor_types::audio::{AudioData, AudioSourceType};
+
+    let mut source = AudioInput::new(&AudioPipelineConfig {
+        source: AudioSourceType::None,
+        ..AudioPipelineConfig::from(&AudioConfig::default())
+    });
+    source.start().expect("manual source");
+    source.set_capture_active(true).expect("activate");
+    let mut packet = [0.0; 4096];
+    for (i, value) in (0u16..960).zip(&mut packet) {
+        *value = 0.5 * (std::f32::consts::TAU * f32::from(i) / 480.0).sin();
+    }
+    source.push_samples(&packet);
+    let InputData::Audio(hit) = source.sample().expect("snapshot") else {
+        panic!("missing hit")
+    };
+    assert!(hit.beat_detected && hit.onset_detected);
+    assert!(hit.beat_pulse > 0.5 && hit.rms_level > 0.0);
+    assert_eq!(hit.spectrum, AudioData::silence().spectrum);
+    source.push_samples(&[0.0; 480]);
+    let InputData::Audio(tail) = source.sample().expect("tail") else {
+        panic!("missing tail")
+    };
+    assert!(!tail.beat_detected && !tail.onset_detected);
+    assert!(tail.beat_pulse > 0.0 && tail.beat_pulse < hit.beat_pulse);
+    source.push_samples(&vec![0.0; 9600]);
+    let InputData::Audio(rest) = source.sample().expect("rest") else {
+        panic!("missing rest")
+    };
+    assert_eq!(rest, AudioData::silence());
+}
+
+#[test]
+fn silent_offbeats_keep_the_grid_until_tempo_expires() {
+    use hypercolor_types::audio::AudioData;
+
+    let mut analyzer = AudioAnalyzer::with_sample_rate(&AudioPipelineConfig::default(), 48_000);
+    let mut drum = vec![0.0; 24_000];
+    for (i, value) in (0u16..960).zip(&mut drum) {
+        *value = 0.5 * (std::f32::consts::TAU * f32::from(i) / 480.0).sin();
+    }
+    let mut snapshot = AudioData::silence();
+    for _ in 0..5 {
+        analyzer.process_samples(&drum, |_, _| {}).expect("kick");
+    }
+    analyzer
+        .process_samples(&drum[..12_480], |_, data| snapshot = data)
+        .expect("sixth offbeat");
+    assert!((snapshot.beat_phase - 0.5).abs() < 0.03);
+    assert!(snapshot.beat_confidence > 0.9);
+    assert!((snapshot.bpm - 120.0).abs() < 1.0);
+    assert!(!snapshot.beat_detected && !snapshot.onset_detected);
+    assert!(snapshot.beat_pulse == 0.0 && snapshot.rms_level == 0.0);
+    analyzer
+        .process_samples(&vec![0.0; 192_000], |_, data| snapshot = data)
+        .expect("long rest");
+    assert_eq!(snapshot, AudioData::silence());
+}
