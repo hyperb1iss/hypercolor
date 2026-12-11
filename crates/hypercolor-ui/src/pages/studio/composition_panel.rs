@@ -1,10 +1,4 @@
-//! The composition slide-over — Studio's on-demand layer editor.
-//!
-//! The two-column workspace keeps the Stage uncluttered: the layer stack
-//! is not a permanent rail. This panel slides in over the Stage when the
-//! now-playing chip is clicked, hosts the shared [`LayerPanel`], and
-//! dismisses on a scrim click, the close button in its header, or
-//! `Escape`.
+//! Studio docks the layer editor beside or below the live Stage.
 
 use hypercolor_leptos_ext::events::target_is_text_entry;
 use leptos::ev;
@@ -25,12 +19,10 @@ use super::layer_target::ShowingStrip;
 pub(super) const COMPOSITION_PANEL_ID: &str = "studio-composition-panel";
 pub(super) const COMPOSITION_TRIGGER_ID: &str = "studio-composition-trigger";
 
-/// The right-edge composition slide-over. Stays mounted and animates via
-/// a transform; `inert` while closed keeps its controls out of the tab
-/// order. Positioned `absolute` inside the Stage pane so it overlays the
-/// Stage only, never the device pane.
+/// Keep controls mounted across layout changes and inert when closed.
 #[component]
 pub fn CompositionPanel(
+    stage_height: RwSignal<f64>,
     #[prop(into)] active_scene: Signal<Option<api::SceneDocument>>,
     selected_zone_id: ReadSignal<Option<String>>,
     set_selected_zone_id: WriteSignal<Option<String>>,
@@ -170,26 +162,18 @@ pub fn CompositionPanel(
     on_cleanup(move || keydown.remove());
 
     view! {
-        <div
-            // Wide layouts dock the panel beside the Stage, which stays
-            // live and clickable; narrower ones overlay it, and the scrim
-            // is the way out without dimming what is being tuned much.
-            class="studio-composition-scrim absolute inset-0 z-30 bg-black/25 xl:hidden"
-            class=("opacity-0", move || !open.get())
-            class=("pointer-events-none", move || !open.get())
-            on:click=move |_| close()
-            aria-hidden="true"
-        />
         <aside
             node_ref=panel_ref
             id=COMPOSITION_PANEL_ID
             aria-label="Composition"
             aria-hidden=move || (!open.get()).to_string()
-            class="studio-composition-panel absolute inset-y-0 right-0 z-40 flex w-[420px] max-w-[88%] flex-col
-                   border-l border-edge-subtle bg-surface-base"
-            class=("translate-x-full", move || !open.get())
+            class="studio-composition-panel absolute right-0 bottom-0 z-40 flex h-[calc(100%-var(--stage-h))] w-full flex-col
+                   border-t border-edge-subtle bg-surface-base @min-[916px]:h-full @min-[916px]:w-[420px] @min-[916px]:border-t-0 @min-[916px]:border-l"
+            class=("@max-[916px]:translate-y-full", move || !open.get())
+            class=("@min-[916px]:translate-x-full", move || !open.get())
             inert=move || (!open.get()).then_some("")
         >
+            <StageDivider stage_height=stage_height />
             // The header names the panel in the words of the chip that
             // opened it, then the zone or screen whose stack it holds, and
             // takes the Stage header's padding and line box so the two
@@ -261,5 +245,81 @@ pub fn CompositionPanel(
                 />
             </div>
         </aside>
+    }
+}
+
+/// Resize the two rows without changing the layout's saved coordinates.
+#[component]
+fn StageDivider(stage_height: RwSignal<f64>) -> impl IntoView {
+    use crate::pointer_gesture::{
+        GestureEnd, PointerEnd, PointerGesture, Press, capture_pointer, holds_capture,
+        suppress_press_defaults,
+    };
+
+    const MIN: f64 = 40.0;
+    const MAX: f64 = 70.0;
+    let handle = NodeRef::<leptos::html::Div>::new();
+    let drag = StoredValue::new(PointerGesture::<(f64, i32, f64)>::new());
+    let finish = move |ev: web_sys::PointerEvent, how| {
+        if let Some((GestureEnd::Cancel, (height, _, _))) = drag
+            .try_update_value(|g| g.end(ev.pointer_id(), how))
+            .flatten()
+        {
+            stage_height.set(height);
+        }
+    };
+    view! {
+        <div
+            node_ref=handle
+            role="separator"
+            aria-label="Stage height"
+            aria-orientation="horizontal"
+            aria-valuemin=MIN
+            aria-valuemax=MAX
+            aria-valuenow=move || stage_height.get().round()
+            tabindex="0"
+            class="flex h-5 shrink-0 cursor-row-resize touch-none items-center justify-center text-fg-tertiary hover:text-accent @min-[916px]:hidden"
+            on:keydown=move |ev: web_sys::KeyboardEvent| {
+                let next = match ev.key().as_str() {
+                    "ArrowUp" => stage_height.get_untracked() - 5.0,
+                    "ArrowDown" => stage_height.get_untracked() + 5.0,
+                    "Home" => MIN,
+                    "End" => MAX,
+                    _ => return,
+                };
+                ev.prevent_default();
+                stage_height.set(next.clamp(MIN, MAX));
+            }
+            on:pointerdown=move |ev: web_sys::PointerEvent| {
+                if ev.button() != 0 { return; }
+                let Some(divider) = handle.get_untracked() else { return };
+                let divider: web_sys::Element = divider.into();
+                let Some(slot) = divider.parent_element().and_then(|p| p.parent_element()) else { return };
+                let id = ev.pointer_id();
+                suppress_press_defaults(&ev);
+                drag.update_value(|g| {
+                    match g.press(id, |owner, _| holds_capture(Some(&divider), owner)) {
+                        Press::Busy => return,
+                        Press::Stale((height, _, _)) => stage_height.set(height),
+                        Press::Ready => {}
+                    }
+                    capture_pointer(&divider, &ev);
+                    g.start(id, ev.button(), (stage_height.get_untracked(), ev.client_y(), f64::from(slot.client_height())));
+                });
+            }
+            on:pointermove=move |ev: web_sys::PointerEvent| {
+                if drag.with_value(|g| g.press_released(ev.pointer_id(), ev.buttons())) {
+                    finish(ev, PointerEnd::Up);
+                } else if let Some((start, y, height)) = drag.with_value(|g| g.state(ev.pointer_id()).copied()) {
+                    let delta = 100.0 * f64::from(ev.client_y() - y) / height;
+                    stage_height.set((start + delta).clamp(MIN, MAX));
+                }
+            }
+            on:pointerup=move |ev| finish(ev, PointerEnd::Up)
+            on:pointercancel=move |ev| finish(ev, PointerEnd::Cancel)
+            on:lostpointercapture=move |ev| finish(ev, PointerEnd::LostCapture)
+        >
+            <span class="pointer-events-none h-1 w-12 rounded-full bg-current" />
+        </div>
     }
 }

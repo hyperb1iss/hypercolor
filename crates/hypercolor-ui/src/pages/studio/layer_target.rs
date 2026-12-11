@@ -41,10 +41,6 @@ use super::StudioContext;
 use super::screen_model::{PlacedScreen, StackHome};
 use super::screens::Screens;
 
-/// The viewport width from which the composition panel docks beside the
-/// Stage instead of covering it: Tailwind's `xl`.
-const PANEL_DOCKS_QUERY: &str = "(min-width: 80rem)";
-
 /// An open target editor.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TargetEditor {
@@ -64,9 +60,6 @@ pub(crate) struct TargetPick {
     /// Outputs the target names that have left the zone. No box stands
     /// for them, so the pick cannot toggle them, and it keeps them.
     pub kept: Vec<String>,
-    /// The composition panel covered the canvas and stepped aside for the
-    /// pick; it comes back when the pick ends.
-    pub reopen_panel: bool,
 }
 
 /// Everything Studio shares about layer targets.
@@ -143,15 +136,6 @@ pub(crate) fn target_outputs_for(
         });
     }
     outputs
-}
-
-/// Whether the composition panel sits beside the Stage at this width.
-fn panel_docks() -> bool {
-    window()
-        .match_media(PANEL_DOCKS_QUERY)
-        .ok()
-        .flatten()
-        .is_some_and(|query| query.matches())
 }
 
 impl LayerTargets {
@@ -436,19 +420,14 @@ impl LayerTargets {
         }
     }
 
-    /// Carry the editor's draft onto the canvas, where boxes toggle it. A
-    /// panel that covers the canvas steps aside until the pick ends.
-    pub fn begin_pick(self, studio: StudioContext) {
+    /// Carry the editor's draft onto the canvas, where boxes toggle it.
+    pub fn begin_pick(self) {
         let Some(editor) = self.editor.get_untracked() else {
             return;
         };
         self.editor.set(None);
         self.asker.set_value(None);
         self.light(HashSet::new());
-        let reopen_panel = studio.composition_open.get_untracked() && !panel_docks();
-        if reopen_panel {
-            studio.composition_open.set(false);
-        }
         // Boxes toggle outputs, so the pick starts from the outputs the
         // draft names that have a box; the whole zone starts it empty.
         let mut draft = editor.draft;
@@ -465,7 +444,6 @@ impl LayerTargets {
             subject: editor.subject,
             draft,
             kept,
-            reopen_panel,
         }));
     }
 
@@ -475,9 +453,6 @@ impl LayerTargets {
             return;
         };
         self.pick.set(None);
-        if pick.reopen_panel {
-            studio.composition_open.set(true);
-        }
         if apply {
             let mut draft = pick.draft;
             // A layer keeps the outputs it was waiting on; a new one may
@@ -612,7 +587,7 @@ pub(super) fn TargetEditorHost() -> impl IntoView {
                     type="button"
                     class="inline-flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-medium text-fg-secondary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary pointer-coarse:min-h-11"
                     title="Click boxes on the canvas to choose outputs"
-                    on:click=move |_| targets.begin_pick(studio)
+                    on:click=move |_| targets.begin_pick()
                 >
                     <Icon icon=LuMousePointerClick width="12px" height="12px" />
                     <span class="truncate">"Pick on canvas"</span>
