@@ -147,6 +147,50 @@ pub fn precompute_hann(size: usize) -> Vec<f32> {
 
 // ── FFT Pipeline ─────────────────────────────────────────────────────────
 
+/// One real FFT plan and all buffers needed to measure linear amplitudes.
+pub(super) struct WindowedFft {
+    fft: Arc<dyn realfft::RealToComplex<f32>>,
+    window: Vec<f32>,
+    reference: f32,
+    time: Vec<f32>,
+    spectrum: Vec<Complex<f32>>,
+    scratch: Vec<Complex<f32>>,
+    amplitudes: Vec<f32>,
+}
+
+impl WindowedFft {
+    pub(super) fn new(size: usize) -> Self {
+        let fft = RealFftPlanner::<f32>::new().plan_fft_forward(size);
+        let window = precompute_hann(size);
+        Self {
+            reference: full_scale_sine_reference(&window),
+            time: fft.make_input_vec(),
+            spectrum: fft.make_output_vec(),
+            scratch: fft.make_scratch_vec(),
+            amplitudes: vec![0.0; size / 2 + 1],
+            window,
+            fft,
+        }
+    }
+
+    pub(super) fn process(&mut self, samples: &[f32]) -> anyhow::Result<&[f32]> {
+        let n = samples.len().min(self.time.len());
+        self.time[..n].copy_from_slice(&samples[..n]);
+        self.time[n..].fill(0.0);
+        remove_dc_offset(&mut self.time);
+        for (sample, &coeff) in self.time.iter_mut().zip(&self.window) {
+            *sample *= coeff;
+        }
+        self.fft
+            .process_with_scratch(&mut self.time, &mut self.spectrum, &mut self.scratch)
+            .map_err(|e| anyhow::anyhow!("FFT processing failed: {e}"))?;
+        for (slot, bin) in self.amplitudes.iter_mut().zip(&self.spectrum) {
+            *slot = bin.norm() / self.reference;
+        }
+        Ok(&self.amplitudes)
+    }
+}
+
 /// Complete FFT analysis pipeline.
 ///
 /// Owns the FFT planner, pre-computed window, scratch buffers, and
@@ -155,18 +199,10 @@ pub fn precompute_hann(size: usize) -> Vec<f32> {
 pub struct FftPipeline {
     fft_size: usize,
     sample_rate: u32,
-    hann_window: Vec<f32>,
-    /// Windowed time-domain buffer (reused each frame).
-    time_buf: Vec<f32>,
-    /// Complex spectrum output from the r2c FFT.
-    spectrum_buf: Vec<Complex<f32>>,
-    /// The forward FFT plan.
-    fft: Arc<dyn realfft::RealToComplex<f32>>,
+    transform: WindowedFft,
     /// Pre-computed log-frequency bin mapping: for each of the 200 output bins,
     /// stores `(fft_bin_lo, fft_bin_hi)`.
     bin_map: Vec<(usize, usize)>,
-    /// Full-scale reference magnitude for a bin-centered sine after windowing.
-    magnitude_reference: f32,
     /// Raw dB-normalized magnitudes for all FFT bins (reused each frame).
     raw_magnitudes_buf: Vec<f32>,
     /// Log-frequency resample buffer (reused each frame).
@@ -183,23 +219,13 @@ impl FftPipeline {
     /// Panics if `fft_size` is zero (the `realfft` crate requires a non-zero length).
     #[must_use]
     pub fn new(fft_size: usize, sample_rate: u32) -> Self {
-        let mut planner = RealFftPlanner::<f32>::new();
-        let fft = planner.plan_fft_forward(fft_size);
-
-        let spectrum_buf = fft.make_output_vec();
-        let hann_window = precompute_hann(fft_size);
-
         let half = fft_size / 2;
         let bin_map = build_log_bin_map(half, sample_rate);
 
         Self {
             fft_size,
             sample_rate,
-            magnitude_reference: full_scale_sine_reference(&hann_window),
-            hann_window,
-            time_buf: vec![0.0; fft_size],
-            spectrum_buf,
-            fft,
+            transform: WindowedFft::new(fft_size),
             bin_map,
             raw_magnitudes_buf: vec![0.0; half + 1],
             spectrum_bins_buf: vec![0.0; SPECTRUM_BINS],
@@ -221,40 +247,16 @@ impl FftPipeline {
 
     /// Process a time-domain buffer and return the 200-bin normalized spectrum.
     ///
-    /// `samples` must contain exactly `fft_size` elements. If the caller
-    /// provides fewer, the behaviour is defined by [`RingBuffer::read_last`]
-    /// which zero-fills the prefix.
-    ///
-    /// Returns `(spectrum_200, raw_magnitudes, spectral_flux)`.
+    /// Short buffers are padded with trailing silence. Long buffers are truncated.
     ///
     /// # Errors
     ///
     /// Returns an error if the FFT computation fails (buffer size mismatch).
     pub fn process(&mut self, samples: &[f32]) -> anyhow::Result<FftResult<'_>> {
-        // Copy into work buffer.
-        let n = samples.len().min(self.fft_size);
-        self.time_buf[..n].copy_from_slice(&samples[..n]);
-        self.time_buf[n..].fill(0.0);
-
-        // DC offset removal.
-        remove_dc_offset(&mut self.time_buf);
-
-        // Apply Hann window.
-        for (sample, &coeff) in self.time_buf.iter_mut().zip(&self.hann_window) {
-            *sample *= coeff;
+        let amplitudes = self.transform.process(samples)?;
+        for (slot, &amplitude) in self.raw_magnitudes_buf.iter_mut().zip(amplitudes) {
+            *slot = db_to_normalized(20.0 * amplitude.max(DB_EPSILON).log10());
         }
-
-        // Forward FFT (r2c). The scratch buffer for realfft is Vec<Complex<f32>>,
-        // but we stored Vec<f32>. We need to reinterpret or use `process` directly.
-        // `realfft` process_with_scratch expects &mut [Complex<f32>] for scratch.
-        // Let's just use `process` which allocates scratch internally.
-        self.fft
-            .process(&mut self.time_buf, &mut self.spectrum_buf)
-            .map_err(|e| anyhow::anyhow!("FFT processing failed: {e}"))?;
-
-        // Compute magnitudes in dB, normalized to [0, 1].
-        let half = self.fft_size / 2;
-        self.compute_raw_magnitudes(half);
 
         // Log-frequency resample to 200 bins.
         self.resample_log();
@@ -267,22 +269,9 @@ impl FftPipeline {
         Ok(FftResult {
             spectrum: &self.spectrum_bins_buf,
             raw_magnitudes: &self.raw_magnitudes_buf,
+            linear_magnitudes: &self.transform.amplitudes,
             spectral_flux: flux,
         })
-    }
-
-    /// Compute dB-normalized magnitudes from the complex spectrum.
-    fn compute_raw_magnitudes(&mut self, half: usize) {
-        for (slot, complex) in self
-            .raw_magnitudes_buf
-            .iter_mut()
-            .zip(self.spectrum_buf[..=half].iter())
-        {
-            let mag = (complex.re * complex.re + complex.im * complex.im).sqrt();
-            let normalized_mag = mag / self.magnitude_reference.max(DB_EPSILON);
-            let db = 20.0 * normalized_mag.max(DB_EPSILON).log10();
-            *slot = db_to_normalized(db);
-        }
     }
 
     /// Resample linearly-spaced FFT magnitudes into 200 log-spaced bins.
@@ -312,6 +301,8 @@ pub struct FftResult<'a> {
     pub spectrum: &'a [f32],
     /// Raw dB-normalized magnitudes for all FFT bins (`fft_size/2 + 1` entries).
     pub raw_magnitudes: &'a [f32],
+    /// Linear amplitudes before dB compression. A full-scale bin-centered sine measures 1.
+    pub linear_magnitudes: &'a [f32],
     /// Spectral flux (half-wave rectified sum of positive changes).
     pub spectral_flux: f32,
 }
