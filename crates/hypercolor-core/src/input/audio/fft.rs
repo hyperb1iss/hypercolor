@@ -72,6 +72,11 @@ impl RingBuffer {
         }
     }
 
+    pub(super) fn clear(&mut self) {
+        self.len = 0;
+        self.write_pos = 0;
+    }
+
     /// Number of samples currently stored (up to capacity).
     #[must_use]
     pub fn len(&self) -> usize {
@@ -231,6 +236,10 @@ impl FftPipeline {
             spectrum_bins_buf: vec![0.0; SPECTRUM_BINS],
             prev_magnitudes: vec![0.0; SPECTRUM_BINS],
         }
+    }
+
+    pub(super) fn clear_flux_history(&mut self) {
+        self.prev_magnitudes.fill(0.0);
     }
 
     /// FFT size (number of time-domain samples per window).

@@ -3,9 +3,9 @@
 //! Pure computation on per-frame energy and spectrum data. No OS dependencies.
 //! Three complementary methods fuse into a single beat signal:
 //!
-//! 1. **Energy onset** — instantaneous band energy vs. running average
-//! 2. **Spectral flux** — rate of spectral change with adaptive threshold
-//! 3. **Tempo tracker** — inter-onset interval histogram for BPM estimation
+//! 1. **Energy onset** compares instantaneous band energy with a decaying peak
+//! 2. **Spectral flux** lowers the attack threshold during sudden changes
+//! 3. **Tempo tracker** estimates BPM from consistent inter-onset intervals
 
 use std::collections::VecDeque;
 
@@ -31,11 +31,14 @@ const PULSE_DECAY_RATE: f32 = 5.0;
 /// Default minimum inter-onset interval (seconds). Caps at ~400 BPM.
 const DEFAULT_MIN_INTERVAL: f32 = 0.15;
 
-/// Fast EMA alpha for short-term energy tracking.
-const ENERGY_SHORT_ALPHA: f32 = 0.4;
+/// Time for a held peak to fall to 1/e of its original level.
+const PEAK_RELEASE_SECS: f32 = 0.25;
 
-/// Slow EMA alpha for long-term energy baseline.
-const ENERGY_LONG_ALPHA: f32 = 0.02;
+/// Merge adjacent band attacks from the same transient.
+const ONSET_MERGE_SECS: f32 = 0.05;
+
+/// Stop carrying tempo into a new passage after four missing seconds.
+const TEMPO_EXPIRY_SECS: f64 = 4.0;
 
 /// Minimum number of onset intervals needed for a BPM estimate.
 const MIN_INTERVALS_FOR_BPM: usize = 4;
@@ -44,12 +47,10 @@ const MIN_INTERVALS_FOR_BPM: usize = 4;
 
 /// Detects energy-based onsets in a single frequency band.
 ///
-/// Compares a fast EMA (short-term energy) against a slow EMA (long-term
-/// baseline) with a dynamic threshold. Enforces a minimum cooldown between
-/// consecutive onsets to prevent retriggering.
+/// An attack must exceed the recent peak by both an absolute floor and a
+/// fraction of that peak. Sustained notes cannot retrigger on cooldown.
 pub struct EnergyOnsetDetector {
-    energy_short: f32,
-    energy_long: f32,
+    peak: f32,
     cooldown: f32,
     min_interval: f32,
     threshold: f32,
@@ -60,8 +61,7 @@ impl EnergyOnsetDetector {
     #[must_use]
     pub fn new(threshold: f32) -> Self {
         Self {
-            energy_short: 0.0,
-            energy_long: 0.0,
+            peak: 0.0,
             cooldown: 0.0,
             min_interval: DEFAULT_MIN_INTERVAL,
             threshold,
@@ -70,13 +70,17 @@ impl EnergyOnsetDetector {
 
     /// Feed a new energy value and time delta. Returns `true` if an onset is detected.
     pub fn update(&mut self, energy: f32, dt: f32) -> bool {
-        self.energy_short = lerp(self.energy_short, energy, ENERGY_SHORT_ALPHA);
-        self.energy_long = lerp(self.energy_long, energy, ENERGY_LONG_ALPHA);
+        self.update_with_flux(energy, dt, false)
+    }
+
+    fn update_with_flux(&mut self, energy: f32, dt: f32, flux_hit: bool) -> bool {
+        // Spectral novelty makes a smaller attack convincing. A change in
+        // another band alone must never promote a held bass note to a beat.
+        let threshold = self.threshold * if flux_hit { 0.8 } else { 1.0 };
+        let attack = energy - self.peak > threshold * (0.015 + 0.35 * self.peak);
+        self.peak = energy.max(self.peak * (-dt / PEAK_RELEASE_SECS).exp());
         self.cooldown -= dt;
-
-        let dynamic_thresh = self.energy_long * self.threshold + 0.02;
-
-        if self.energy_short > dynamic_thresh && self.cooldown <= 0.0 {
+        if attack && self.cooldown <= 0.0 {
             self.cooldown = self.min_interval;
             true
         } else {
@@ -86,8 +90,7 @@ impl EnergyOnsetDetector {
 
     /// Reset detector state (e.g. on source change).
     pub fn reset(&mut self) {
-        self.energy_short = 0.0;
-        self.energy_long = 0.0;
+        self.peak = 0.0;
         self.cooldown = 0.0;
     }
 }
@@ -168,6 +171,7 @@ impl SpectralFluxDetector {
 /// (0.0 = on beat, 1.0 = just before next beat).
 pub struct TempoTracker {
     onset_times: VecDeque<f64>,
+    intervals: Vec<f64>,
     bpm: f32,
     phase: f32,
     confidence: f32,
@@ -181,6 +185,7 @@ impl TempoTracker {
     pub fn new() -> Self {
         Self {
             onset_times: VecDeque::with_capacity(128),
+            intervals: Vec::with_capacity(128),
             bpm: 0.0,
             phase: 0.0,
             confidence: 0.0,
@@ -191,6 +196,9 @@ impl TempoTracker {
 
     /// Record an onset at the given timestamp (seconds since start).
     pub fn record_onset(&mut self, time: f64) {
+        if time - self.last_beat_time >= TEMPO_EXPIRY_SECS {
+            self.reset();
+        }
         self.onset_times.push_back(time);
 
         // Prune old onsets.
@@ -208,12 +216,21 @@ impl TempoTracker {
 
     /// Update phase tracking for the current timestamp (call every frame).
     pub fn update_phase(&mut self, current_time: f64) {
+        let elapsed = current_time - self.last_beat_time;
+        if elapsed >= TEMPO_EXPIRY_SECS {
+            self.reset();
+            return;
+        }
         if self.beat_interval <= 0.0 {
             self.phase = 0.0;
             return;
         }
 
-        let elapsed = current_time - self.last_beat_time;
+        // Coast through a missing beat, then fade with elapsed sample time.
+        let coast = 2.0 * self.beat_interval;
+        #[expect(clippy::cast_possible_truncation, clippy::as_conversions)]
+        let remaining = ((TEMPO_EXPIRY_SECS - elapsed) / (TEMPO_EXPIRY_SECS - coast)) as f32;
+        self.confidence = self.confidence.min(remaining);
         #[expect(clippy::cast_possible_truncation, clippy::as_conversions)]
         let phase = ((elapsed / self.beat_interval) % 1.0).clamp(0.0, 1.0) as f32;
         self.phase = phase;
@@ -253,39 +270,35 @@ impl TempoTracker {
         self.beat_interval = 0.0;
     }
 
-    /// Estimate BPM from inter-onset intervals using a simple median approach.
+    /// Average nearby intervals so a tempo between two hops does not snap
+    /// to the more frequent hop count. A missed beat is outside that cluster.
     fn estimate_bpm(&mut self) {
-        if self.onset_times.len() < 2 {
-            self.confidence = 0.0;
-            return;
-        }
-
-        // Collect inter-onset intervals.
-        let intervals: Vec<f64> = self
-            .onset_times
-            .iter()
-            .zip(self.onset_times.iter().skip(1))
-            .map(|(&a, &b)| b - a)
-            .filter(|&interval| interval > 0.05 && interval < 2.0) // 30–1200 BPM range
-            .collect();
-
+        let intervals = &mut self.intervals;
+        intervals.clear();
+        intervals.extend(
+            self.onset_times
+                .iter()
+                .zip(self.onset_times.iter().skip(1))
+                .map(|(&a, &b)| b - a)
+                .filter(|&interval| interval > 0.05 && interval < 2.0),
+        );
         if intervals.len() < MIN_INTERVALS_FOR_BPM {
             self.confidence = 0.0;
             return;
         }
-
-        // Use median interval for robustness against outliers.
-        let mut sorted = intervals.clone();
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let median = sorted[sorted.len() / 2];
-
-        if median < f64::EPSILON {
-            self.confidence = 0.0;
-            return;
+        intervals.sort_unstable_by(f64::total_cmp);
+        let median = intervals[intervals.len() / 2];
+        let mut total = 0.0;
+        let mut count = 0_u32;
+        for &interval in intervals.iter() {
+            if (interval - median).abs() <= 0.05 * median {
+                total += interval;
+                count += 1;
+            }
         }
 
         #[expect(clippy::cast_possible_truncation, clippy::as_conversions)]
-        let raw_bpm = (60.0 / median) as f32;
+        let raw_bpm = (60.0 * f64::from(count) / total) as f32;
         self.bpm = normalize_bpm(raw_bpm);
         self.beat_interval = if self.bpm > 0.0 {
             60.0 / f64::from(self.bpm)
@@ -293,8 +306,7 @@ impl TempoTracker {
             0.0
         };
 
-        // Confidence: how consistent are the intervals?
-        // Low variance relative to median = high confidence.
+        // Account for every interval when judging confidence, including outliers.
         #[expect(clippy::cast_precision_loss, clippy::as_conversions)]
         let interval_count = intervals.len() as f64;
         let mean_interval: f64 = intervals.iter().sum::<f64>() / interval_count;
@@ -374,6 +386,8 @@ pub struct BeatDetector {
     tempo: TempoTracker,
     beat_pulse: BeatPulse,
     onset_pulse: BeatPulse,
+    onset_cooldown: f32,
+    prime: bool,
 }
 
 impl BeatDetector {
@@ -388,7 +402,14 @@ impl BeatDetector {
             tempo: TempoTracker::new(),
             beat_pulse: BeatPulse::new(),
             onset_pulse: BeatPulse::new(),
+            onset_cooldown: 0.0,
+            prime: false,
         }
+    }
+
+    /// Seed the energy envelopes from the first full window after a gap.
+    pub(super) fn prime_next_window(&mut self) {
+        self.prime = true;
     }
 
     /// Process one frame of audio analysis.
@@ -397,21 +418,28 @@ impl BeatDetector {
     /// half-wave rectified spectral change. `dt` is the time delta in seconds.
     /// `current_time` is the absolute timestamp for tempo tracking.
     pub fn update(&mut self, frame: &BeatFrame) -> BeatState {
-        // Energy onset detection per band.
-        let bass_hit = self.bass_onset.update(frame.bass, frame.dt);
-        let mid_hit = self.mid_onset.update(frame.mid, frame.dt);
-        let treble_hit = self.treble_onset.update(frame.treble, frame.dt);
-
-        // Spectral flux onset.
+        if std::mem::take(&mut self.prime) {
+            self.bass_onset.peak = frame.bass;
+            self.mid_onset.peak = frame.mid;
+            self.treble_onset.peak = frame.treble;
+        }
         self.flux_detector.push(frame.spectral_flux);
         let flux_hit = self.flux_detector.is_onset();
+        let beat_detected = self
+            .bass_onset
+            .update_with_flux(frame.bass, frame.dt, flux_hit);
+        let mid_hit = self
+            .mid_onset
+            .update_with_flux(frame.mid, frame.dt, flux_hit);
+        let treble_hit = self
+            .treble_onset
+            .update_with_flux(frame.treble, frame.dt, flux_hit);
 
-        // Any onset is a transient.
-        let onset_detected = bass_hit || mid_hit || treble_hit || flux_hit;
-
-        // Beat = bass onset or strong spectral flux onset.
-        // Bass is the primary beat carrier in most music.
-        let beat_detected = bass_hit || (flux_hit && frame.bass > 0.1);
+        self.onset_cooldown -= frame.dt;
+        let onset_detected = (beat_detected || mid_hit || treble_hit) && self.onset_cooldown <= 0.0;
+        if onset_detected {
+            self.onset_cooldown = ONSET_MERGE_SECS;
+        }
 
         // Update tempo tracker on beat.
         if beat_detected {
@@ -448,6 +476,8 @@ impl BeatDetector {
         self.tempo.reset();
         self.beat_pulse.reset();
         self.onset_pulse.reset();
+        self.onset_cooldown = 0.0;
+        self.prime = false;
     }
 }
 
@@ -491,11 +521,6 @@ pub struct BeatState {
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────
-
-/// Linear interpolation.
-fn lerp(current: f32, target: f32, alpha: f32) -> f32 {
-    current + alpha * (target - current)
-}
 
 /// Normalize a raw BPM to the 60–180 range by halving or doubling.
 ///
@@ -667,12 +692,5 @@ mod tests {
         tracker.reset();
         assert!(tracker.bpm().abs() < f32::EPSILON);
         assert!(tracker.confidence().abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn lerp_basic() {
-        assert!((lerp(0.0, 1.0, 0.5) - 0.5).abs() < f32::EPSILON);
-        assert!((lerp(0.0, 1.0, 0.0) - 0.0).abs() < f32::EPSILON);
-        assert!((lerp(0.0, 1.0, 1.0) - 1.0).abs() < f32::EPSILON);
     }
 }

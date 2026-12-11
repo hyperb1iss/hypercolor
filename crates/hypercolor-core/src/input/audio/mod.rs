@@ -19,6 +19,7 @@
 pub mod beat;
 pub mod features;
 pub mod fft;
+mod harmony;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod realtime;
@@ -50,10 +51,11 @@ use hypercolor_worker_retention::{retain_worker, spawn_worker};
 
 use beat::{BeatDetector, BeatFrame};
 use features::{
-    ArraySmoother, MelFilterbank, Smoother, band_energies, compute_chromagram, compute_peak,
-    compute_rms, spectral_centroid,
+    ArraySmoother, MelFilterbank, Smoother, compute_peak, compute_rms, rhythm_energies,
+    spectral_centroid,
 };
 use fft::{FftPipeline, RingBuffer};
+use harmony::Harmony;
 use realtime::{AudioFrameRing, push_interleaved_frames};
 
 #[cfg(target_os = "linux")]
@@ -121,14 +123,14 @@ pub fn enumerate_platform_named_audio_sources() -> anyhow::Result<Vec<NamedAudio
 
 /// Pure audio analysis pipeline — no hardware, no threads, no OS calls.
 ///
-/// Feed it `f32` samples via [`push_samples`](AudioAnalyzer::push_samples),
-/// then call [`analyze`](AudioAnalyzer::analyze) to get a complete
-/// [`AudioData`] snapshot. This is the core of the audio input module,
-/// usable in tests with synthetic data.
+/// Use [`process_samples`](Self::process_samples) for streaming audio or
+/// [`push_samples`](Self::push_samples) and [`analyze`](Self::analyze) to
+/// inspect individual windows on an external clock.
 pub struct AudioAnalyzer {
     config: AudioPipelineConfig,
     ring: RingBuffer,
     fft: FftPipeline,
+    harmony: Harmony,
     mel: MelFilterbank,
     beat: BeatDetector,
 
@@ -140,7 +142,9 @@ pub struct AudioAnalyzer {
     centroid_smoother: Smoother,
     flux_smoother: Smoother,
 
-    /// Accumulated time in seconds (for beat detection timestamps).
+    /// Count of mono frames ingested on the streaming sample clock.
+    sample_index: u64,
+    until_window: usize,
     elapsed: f64,
 
     /// Time-domain buffer for RMS/peak computation (reused each frame).
@@ -158,13 +162,14 @@ impl AudioAnalyzer {
     #[must_use]
     pub fn with_sample_rate(config: &AudioPipelineConfig, sample_rate_hz: u32) -> Self {
         let fft_size = config.fft_size;
-        // Ring buffer holds 4x the FFT size for comfortable overlap.
-        let ring_capacity = fft_size * 4;
+        let harmony = Harmony::new(sample_rate_hz);
+        let ring_capacity = (fft_size * 4).max(harmony.window_size());
 
         Self {
             config: config.clone(),
             ring: RingBuffer::new(ring_capacity),
             fft: FftPipeline::new(fft_size, sample_rate_hz),
+            harmony,
             mel: MelFilterbank::new(fft_size, sample_rate_hz, MEL_BANDS),
             beat: BeatDetector::new(config.beat_sensitivity),
 
@@ -175,15 +180,61 @@ impl AudioAnalyzer {
             centroid_smoother: Smoother::new(0.3, 0.08),
             flux_smoother: Smoother::new(0.8, 0.3),
 
+            sample_index: 0,
+            until_window: fft_size,
             elapsed: 0.0,
             time_buf: vec![0.0; fft_size],
         }
+    }
+
+    /// Analyze every complete window of a mono stream in sample order.
+    ///
+    /// The callback receives the exclusive end frame since the last reset and
+    /// the analysis for that window. The first window fills the FFT. Subsequent
+    /// windows advance by 10 ms, or one window if the FFT is shorter. Partial
+    /// hops carry over to the next call, regardless of capture packet size.
+    /// Reset before switching to or from manual window analysis.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if FFT processing fails.
+    pub fn process_samples(
+        &mut self,
+        mut samples: &[f32],
+        mut publish: impl FnMut(u64, AudioData),
+    ) -> anyhow::Result<()> {
+        let rate = self.sample_rate_hz();
+        let hop = usize::try_from(rate.div_ceil(100))
+            .unwrap_or(usize::MAX)
+            .clamp(1, self.fft.fft_size());
+        while !samples.is_empty() {
+            let take = self.until_window.min(samples.len());
+            self.push_samples(&samples[..take]);
+            samples = &samples[take..];
+            self.until_window -= take;
+            self.sample_index += u64::try_from(take)?;
+            if self.until_window == 0 {
+                self.until_window = hop;
+                #[expect(
+                    clippy::as_conversions,
+                    clippy::cast_precision_loss,
+                    reason = "f64 represents every sample index for centuries at audio rates"
+                )]
+                let elapsed = self.sample_index as f64 / f64::from(rate.max(1));
+                #[expect(clippy::as_conversions, clippy::cast_possible_truncation)]
+                let dt = (elapsed - self.elapsed) as f32;
+                self.elapsed = elapsed;
+                publish(self.sample_index, self.analyze_window(dt)?);
+            }
+        }
+        Ok(())
     }
 
     /// Push raw audio samples into the ring buffer.
     ///
     /// Samples should be mono, f32, in [-1.0, 1.0]. Gain is applied here.
     pub fn push_samples(&mut self, samples: &[f32]) {
+        self.harmony.advance(samples.len());
         let gain = self.config.gain;
         if (gain - 1.0).abs() < f32::EPSILON {
             self.ring.push_slice(samples);
@@ -203,14 +254,16 @@ impl AudioAnalyzer {
     ///
     /// Returns an error if FFT processing fails.
     pub fn analyze(&mut self, dt: f32) -> anyhow::Result<Option<AudioData>> {
-        let fft_size = self.fft.fft_size();
-
-        if self.ring.len() < fft_size {
+        if self.ring.len() < self.fft.fft_size() {
             return Ok(None);
         }
-
         self.elapsed += f64::from(dt);
-        let sample_rate = self.fft.sample_rate();
+        self.analyze_window(dt).map(Some)
+    }
+
+    fn analyze_window(&mut self, dt: f32) -> anyhow::Result<AudioData> {
+        let fft_size = self.fft.fft_size();
+        let sample_rate = self.sample_rate_hz();
 
         // Read the latest window from the ring buffer.
         self.ring.read_last(&mut self.time_buf);
@@ -230,6 +283,8 @@ impl AudioAnalyzer {
             self.rms_smoother.update(0.0);
             self.centroid_smoother.update(0.0);
             self.flux_smoother.update(0.0);
+            self.harmony.clear();
+            self.chroma_smoother.reset();
             // Feed silence to beat detector so pulses decay properly.
             self.beat.update(&BeatFrame {
                 bass: 0.0,
@@ -239,20 +294,21 @@ impl AudioAnalyzer {
                 dt,
                 current_time: self.elapsed,
             });
-            return Ok(Some(AudioData::silence()));
+            return Ok(AudioData::silence());
         }
 
         // FFT.
         let fft_result = self.fft.process(&self.time_buf)?;
 
-        // Mel bands from raw linear magnitudes.
+        // Preserve the display scale for the existing mel filters.
         let raw_mel = self.mel.apply(fft_result.raw_magnitudes);
 
-        // Chromagram from raw linear magnitudes.
-        let raw_chroma = compute_chromagram(fft_result.raw_magnitudes, sample_rate, fft_size);
+        let raw_chroma = self
+            .harmony
+            .analyze(&self.ring, fft_result.linear_magnitudes)?;
 
-        // Band energies from the 200-bin log spectrum.
-        let (bass, mid, treble) = band_energies(fft_result.spectrum);
+        let (bass, mid, treble) =
+            rhythm_energies(fft_result.linear_magnitudes, sample_rate, fft_size);
 
         // Spectral centroid.
         let raw_centroid = spectral_centroid(fft_result.spectrum);
@@ -260,7 +316,7 @@ impl AudioAnalyzer {
         // Smoothing.
         self.spectrum_smoother.update(fft_result.spectrum);
         self.mel_smoother.update(&raw_mel);
-        self.chroma_smoother.update(&raw_chroma);
+        self.chroma_smoother.update(raw_chroma);
         self.rms_smoother.update(raw_rms);
         self.centroid_smoother.update(raw_centroid);
         self.flux_smoother.update(fft_result.spectral_flux);
@@ -275,7 +331,7 @@ impl AudioAnalyzer {
             current_time: self.elapsed,
         });
 
-        Ok(Some(AudioData {
+        Ok(AudioData {
             spectrum: self.spectrum_smoother.values().to_vec(),
             mel_bands: self.mel_smoother.values().to_vec(),
             chromagram: self.chroma_smoother.values().to_vec(),
@@ -290,14 +346,24 @@ impl AudioAnalyzer {
             spectral_flux: self.flux_smoother.value(),
             onset_detected: beat_state.onset_detected,
             onset_pulse: beat_state.onset_pulse,
-        }))
+        })
     }
 
     /// Reset all internal state (e.g. on source change).
     pub fn reset(&mut self) {
-        let config = self.config.clone();
-        let sample_rate = self.fft.sample_rate();
-        *self = Self::with_sample_rate(&config, sample_rate);
+        self.ring.clear();
+        self.fft.clear_flux_history();
+        self.harmony.clear();
+        self.beat.reset();
+        self.spectrum_smoother.reset();
+        self.mel_smoother.reset();
+        self.chroma_smoother.reset();
+        self.rms_smoother.reset(0.0);
+        self.centroid_smoother.reset(0.0);
+        self.flux_smoother.reset(0.0);
+        self.sample_index = 0;
+        self.until_window = self.fft.fft_size();
+        self.elapsed = 0.0;
     }
 
     /// Current hardware sample rate used by the analyzer.
@@ -682,20 +748,58 @@ fn run_analysis_worker(
         stop,
         terminal_failure,
     };
+    let mut cursor = CaptureCursor::default();
     while !stop.load(Ordering::Acquire) {
+        cursor.drain(ring, &mut samples, &mut analyzer, latest_snapshot);
+        if samples.is_empty() {
+            thread::park_timeout(AUDIO_ANALYSIS_IDLE);
+        }
+    }
+}
+
+#[derive(Default)]
+struct CaptureCursor {
+    next_frame: u64,
+    last_capture: Option<Instant>,
+}
+
+impl CaptureCursor {
+    fn drain(
+        &mut self,
+        ring: &AudioFrameRing,
+        samples: &mut Vec<f32>,
+        analyzer: &mut AudioAnalyzer,
+        latest_snapshot: &Arc<ArcSwapOption<CapturedAudioSnapshot>>,
+    ) {
         samples.clear();
-        while samples.len() < samples.capacity() {
-            let Some(sample) = ring.pop_frame() else {
+        let mut gap = false;
+        for _ in 0..samples.capacity() {
+            let Some((index, sample)) = ring.pop_indexed() else {
                 break;
             };
+            if index != self.next_frame {
+                // Never join samples across a hole, including a ring overrun
+                // in the middle of this drain.
+                samples.clear();
+                gap = true;
+            }
+            self.next_frame = index.wrapping_add(1);
             samples.push(sample);
         }
         if samples.is_empty() {
-            thread::park_timeout(AUDIO_ANALYSIS_IDLE);
-            continue;
+            return;
         }
-        analyzer.push_samples(&samples);
-        publish_latest_snapshot(&mut analyzer, samples.len(), latest_snapshot);
+        let now = Instant::now();
+        let stale = self
+            .last_capture
+            .replace(now)
+            .is_some_and(|prev| now.duration_since(prev) > AUDIO_SNAPSHOT_FRESHNESS);
+        if gap || stale {
+            latest_snapshot.store(None);
+            analyzer.reset();
+            analyzer.beat.prime_next_window();
+        }
+        publish_latest_snapshot(analyzer, samples, latest_snapshot);
     }
 }
 
@@ -958,8 +1062,7 @@ impl AudioInput {
             return;
         }
         if let Ok(mut analyzer) = self.analyzer.lock() {
-            analyzer.push_samples(samples);
-            publish_latest_snapshot(&mut analyzer, samples.len(), &self.latest_snapshot);
+            publish_latest_snapshot(&mut analyzer, samples, &self.latest_snapshot);
         }
     }
 
@@ -2483,37 +2586,143 @@ where
 
 fn publish_latest_snapshot(
     analyzer: &mut AudioAnalyzer,
-    sample_count: usize,
+    samples: &[f32],
     latest_snapshot: &Arc<ArcSwapOption<CapturedAudioSnapshot>>,
 ) {
-    match analyzer.analyze(analysis_dt_seconds(sample_count, analyzer.sample_rate_hz())) {
-        Ok(Some(snapshot)) => latest_snapshot.store(Some(Arc::new(CapturedAudioSnapshot {
+    let mut latest = None;
+    let mut beat = false;
+    let mut onset = false;
+    if let Err(error) = analyzer.process_samples(samples, |_, mut snapshot| {
+        // A single capture packet can span the rise and fall of a transient.
+        // Carry its edge into the latest snapshot while its pulse is live.
+        beat |= snapshot.beat_detected;
+        onset |= snapshot.onset_detected;
+        snapshot.beat_detected = beat && snapshot.beat_pulse > 0.0;
+        snapshot.onset_detected = onset && snapshot.onset_pulse > 0.0;
+        latest = Some(snapshot);
+    }) {
+        tracing::warn!(%error, "Audio snapshot analysis failed");
+    }
+    if let Some(snapshot) = latest {
+        latest_snapshot.store(Some(Arc::new(CapturedAudioSnapshot {
             data: Arc::new(InputData::Audio(snapshot)),
             captured_at: Instant::now(),
-        }))),
-        Ok(None) => {}
-        Err(error) => tracing::warn!(%error, "Audio snapshot analysis failed"),
+        })));
     }
 }
 
-fn analysis_dt_seconds(sample_count: usize, sample_rate_hz: u32) -> f32 {
-    if sample_rate_hz == 0 {
-        return DEFAULT_AUDIO_FRAME_DT;
-    }
-
-    let safe_sample_count = u32::try_from(sample_count.max(1)).unwrap_or(u32::MAX);
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        reason = "audio callback chunk durations only need frame-scale precision"
-    )]
-    let dt = (f64::from(safe_sample_count) / f64::from(sample_rate_hz)) as f32;
-    dt
-}
+#[cfg(test)]
+#[path = "../../../tests/support/kick_track.rs"]
+mod kick_track;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_retains_the_right_attacks_for_each_ring_drain() {
+        use hypercolor_types::config::AudioConfig;
+
+        let config = AudioPipelineConfig::from(&AudioConfig::default());
+        for rate in [44_100, 48_000] {
+            let track = kick_track::kick_track(rate, 20);
+            let mut windows = Vec::new();
+            AudioAnalyzer::with_sample_rate(&config, rate)
+                .process_samples(&track, |end, audio| windows.push((end, audio)))
+                .expect("reference windows");
+            for sizes in [
+                &[128][..],
+                &[240],
+                &[480],
+                &[1024],
+                &[1, 4095, 777, 53, 2401],
+            ] {
+                let mut analyzer = AudioAnalyzer::with_sample_rate(&config, rate);
+                let mut cursor = CaptureCursor::default();
+                let ring = AudioFrameRing::new(4096);
+                let mut samples = Vec::with_capacity(4096);
+                let latest = Arc::new(ArcSwapOption::empty());
+                let mut start = 0;
+                let mut window = 0;
+                let mut beats = 0;
+                for &size in sizes.iter().cycle() {
+                    if start >= track.len() {
+                        break;
+                    }
+                    let end = (start + size).min(track.len());
+                    assert_eq!(realtime::push_frames(&track[start..end], &ring).dropped, 0);
+                    cursor.drain(&ring, &mut samples, &mut analyzer, &latest);
+                    start = end;
+
+                    let cutoff = windows.partition_point(|(index, _)| *index <= end as u64);
+                    let ready = &windows[window..cutoff];
+                    window = cutoff;
+                    let snapshot = latest.swap(None);
+                    let Some((_, last)) = ready.last() else {
+                        assert!(snapshot.is_none(), "no new hop");
+                        continue;
+                    };
+                    let mut expected = last.clone();
+                    expected.beat_detected = ready.iter().any(|(_, data)| data.beat_detected);
+                    expected.onset_detected = ready.iter().any(|(_, data)| data.onset_detected);
+                    let snapshot = snapshot.expect("worker published");
+                    let InputData::Audio(audio) = snapshot.data.as_ref() else {
+                        panic!("missing audio")
+                    };
+                    assert_eq!(
+                        audio, &expected,
+                        "drained through sample {end} at {rate} Hz"
+                    );
+                    beats += usize::from(audio.beat_detected);
+                }
+                assert_eq!(beats, 20);
+            }
+        }
+    }
+
+    #[test]
+    fn overrun_discards_partial_window_and_does_not_invent_an_attack() {
+        let mut analyzer = AudioAnalyzer::new(&AudioPipelineConfig::default());
+        let mut cursor = CaptureCursor::default();
+        let ring = AudioFrameRing::new(768);
+        let latest = Arc::new(ArcSwapOption::empty());
+        let mut samples = Vec::with_capacity(768);
+        let tone: Vec<_> = (0..3_072_u16)
+            .map(|index| (std::f32::consts::TAU * f32::from(index) / 512.0).sin())
+            .collect();
+        assert_eq!(realtime::push_frames(&tone[..640], &ring).dropped, 0);
+        cursor.drain(&ring, &mut samples, &mut analyzer, &latest);
+        assert_eq!(
+            realtime::push_frames(&tone[640..2816], &ring).dropped,
+            1_408
+        );
+        cursor.drain(&ring, &mut samples, &mut analyzer, &latest);
+        assert!(latest.load().is_none(), "pre-gap audio cannot fill the FFT");
+        assert_eq!(realtime::push_frames(&tone[2816..], &ring).dropped, 0);
+        cursor.drain(&ring, &mut samples, &mut analyzer, &latest);
+        let snapshot = latest.load_full().expect("post-gap window");
+        let InputData::Audio(audio) = snapshot.data.as_ref() else {
+            panic!("audio")
+        };
+        assert!(audio.rms_level > 0.0);
+        assert!(!audio.onset_detected && !audio.beat_detected);
+    }
+
+    #[test]
+    fn stale_capture_invalidates_the_snapshot_before_a_new_window_is_ready() {
+        let mut analyzer = AudioAnalyzer::new(&AudioPipelineConfig::default());
+        let mut cursor = CaptureCursor::default();
+        let ring = AudioFrameRing::new(1024);
+        let latest = Arc::new(ArcSwapOption::empty());
+        let mut samples = Vec::with_capacity(1024);
+        assert_eq!(realtime::push_frames(&[0.1; 1024], &ring).dropped, 0);
+        cursor.drain(&ring, &mut samples, &mut analyzer, &latest);
+        assert!(latest.load().is_some());
+        cursor.last_capture = Instant::now().checked_sub(AUDIO_SNAPSHOT_FRESHNESS * 2);
+        assert_eq!(realtime::push_frames(&[0.1; 512], &ring).dropped, 0);
+        cursor.drain(&ring, &mut samples, &mut analyzer, &latest);
+        assert!(latest.load().is_none());
+    }
 
     #[test]
     fn refused_fallback_waits_for_a_source_choice_until_access_is_answered() {

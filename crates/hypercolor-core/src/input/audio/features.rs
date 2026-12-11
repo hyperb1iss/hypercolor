@@ -191,6 +191,30 @@ pub fn band_energies(spectrum_200: &[f32]) -> (f32, f32, f32) {
     (bass, mid, treble)
 }
 
+/// Attack energy needs linear amplitudes. Averaging dB display bins
+/// overweights the lowest FFT bin and flattens the leading edge of a kick.
+pub(super) fn rhythm_energies(
+    amplitudes: &[f32],
+    sample_rate: u32,
+    fft_size: usize,
+) -> (f32, f32, f32) {
+    let rate = usize::try_from(sample_rate).unwrap_or(usize::MAX).max(1);
+    let bin_after = |hz: usize| (hz * fft_size / rate + 1).min(amplitudes.len());
+    let bass_end = bin_after(250).max(2).min(amplitudes.len());
+    let mid_end = bin_after(4_000).max(bass_end);
+    // The periodic Hann window spreads a sinusoid's power over 1.5 bins.
+    let level = |bins: &[f32]| {
+        (bins.iter().map(|m| m * m).sum::<f32>() / 1.5)
+            .sqrt()
+            .min(1.0)
+    };
+    (
+        level(&amplitudes[1..bass_end]),
+        level(&amplitudes[bass_end..mid_end]),
+        level(&amplitudes[mid_end..]),
+    )
+}
+
 /// RMS of a spectrum slice.
 fn band_rms(spectrum: &[f32], start: usize, end: usize) -> f32 {
     let end = end.min(spectrum.len());
