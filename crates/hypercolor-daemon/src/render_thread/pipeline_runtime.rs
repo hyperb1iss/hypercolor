@@ -210,6 +210,8 @@ impl InputReuseState {
         if matches!(skip_decision, SkipDecision::None) {
             self.routes.read_into(state, &mut self.cached_inputs);
         } else {
+            self.cached_inputs.audio.beat_detected = false;
+            self.cached_inputs.audio.onset_detected = false;
             self.cached_inputs.clear_transient_interaction();
             self.cached_inputs.input_availability = self.routes.refresh_interaction_availability();
         }
@@ -453,13 +455,18 @@ impl InputRouteCache {
     }
 
     fn route_latest_into(&mut self, graph: &InputGraphSnapshot, inputs: &mut FrameInputs) {
-        for &route_index in &self.audio_routes {
+        // Last published audio route wins. Only that route may advance
+        // the pulse history, even if another source is publishing silence.
+        for &route_index in self.audio_routes.iter().rev() {
             if let Some(sample) = self.routes[route_index].slot.latest()
                 && let InputData::Audio(snapshot) = sample.as_ref()
             {
-                inputs.audio.clone_from(snapshot);
-                inputs.audio_was_published = true;
+                inputs.latch_audio(snapshot);
+                break;
             }
+        }
+        if !inputs.audio_was_published {
+            inputs.clear_audio();
         }
         for &route_index in &self.media_routes {
             if let Some(sample) = self.routes[route_index].slot.latest()
@@ -516,7 +523,23 @@ fn reset_audio_vector(values: &mut Vec<f32>, len: usize) {
 }
 
 impl FrameInputs {
-    fn prepare_for_sample(&mut self, sensors: Option<Arc<SystemSnapshot>>) {
+    fn latch_audio(&mut self, snapshot: &AudioData) {
+        // A 10 ms analysis window can fall between two render frames.
+        // The pulse only rises on a hit, so its first visible rise retains
+        // that edge even when the latest snapshot already shows the decay.
+        let beat = snapshot.beat_pulse > self.audio.beat_pulse;
+        let onset = snapshot.onset_pulse > self.audio.onset_pulse;
+        self.audio.clone_from(snapshot);
+        if snapshot.beat_pulse > 0.0 {
+            self.audio.beat_detected = beat;
+        }
+        if snapshot.onset_pulse > 0.0 {
+            self.audio.onset_detected = onset;
+        }
+        self.audio_was_published = true;
+    }
+
+    fn clear_audio(&mut self) {
         reset_audio_vector(&mut self.audio.spectrum, SPECTRUM_BINS);
         reset_audio_vector(&mut self.audio.mel_bands, MEL_BANDS);
         reset_audio_vector(&mut self.audio.chromagram, CHROMA_BINS);
@@ -531,6 +554,9 @@ impl FrameInputs {
         self.audio.spectral_flux = 0.0;
         self.audio.onset_detected = false;
         self.audio.onset_pulse = 0.0;
+    }
+
+    fn prepare_for_sample(&mut self, sensors: Option<Arc<SystemSnapshot>>) {
         self.audio_was_published = false;
         self.interaction.keyboard.pressed_keys.clear();
         self.interaction.keyboard.recent_keys.clear();
@@ -3010,6 +3036,67 @@ mod tests {
         inputs.prepare_for_sample(None);
         routes.route_latest_into(graph, inputs);
         routes.route_interaction_into(event_bus, inputs);
+    }
+
+    #[test]
+    fn a_silent_route_does_not_retrigger_a_held_kick_from_the_winning_route() {
+        use hypercolor_core::input::audio::AudioInput;
+        use hypercolor_types::audio::{AudioPipelineConfig, AudioSourceType};
+
+        let manager = InputManager::new();
+        for amplitude in [0.0, 0.5] {
+            let mut source = AudioInput::new(&AudioPipelineConfig {
+                source: AudioSourceType::None,
+                ..AudioPipelineConfig::default()
+            });
+            source.start().expect("manual source");
+            source.set_capture_active(true).expect("activate");
+            let samples: Vec<_> = (0..1024_u16)
+                .map(|i| amplitude * (std::f32::consts::TAU * f32::from(i) / 480.0).sin())
+                .collect();
+            source.push_samples(&samples);
+            manager
+                .add_source(ManagedSourceRole::audio(Box::new(source)))
+                .expect("register audio");
+        }
+        manager.sample_sources(1.0 / 60.0);
+        let graph = manager.input_graph_handle().snapshot();
+        let mut routes = InputRouteCache::default();
+        routes.rebuild_routes(&graph);
+        let mut inputs = FrameInputs::silence();
+        for expected in [true, false] {
+            inputs.prepare_for_sample(None);
+            routes.route_latest_into(&graph, &mut inputs);
+            assert!(inputs.audio.beat_pulse > 0.0);
+            assert_eq!(inputs.audio.beat_detected, expected);
+        }
+    }
+
+    #[test]
+    fn render_observes_short_attacks_once_across_skipped_audio_windows() {
+        let mut inputs = FrameInputs::silence();
+        let mut audio = hypercolor_types::audio::AudioData::silence();
+        for (beat, onset, direct, expected) in [
+            (0.95, 0.95, false, (true, true)),
+            (0.95, 0.95, false, (false, false)),
+            (0.45, 0.45, false, (false, false)),
+            (0.25, 0.90, false, (false, true)),
+            (1.00, 1.00, true, (true, true)),
+            (1.00, 1.00, true, (false, false)),
+            (0.00, 0.00, false, (false, false)),
+            (0.00, 0.00, true, (true, true)),
+        ] {
+            inputs.prepare_for_sample(None);
+            audio.beat_pulse = beat;
+            audio.onset_pulse = onset;
+            audio.beat_detected = direct;
+            audio.onset_detected = direct;
+            inputs.latch_audio(&audio);
+            assert_eq!(
+                (inputs.audio.beat_detected, inputs.audio.onset_detected),
+                expected
+            );
+        }
     }
 
     #[test]
