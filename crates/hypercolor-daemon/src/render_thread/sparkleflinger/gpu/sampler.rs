@@ -129,6 +129,11 @@ impl GpuSparkleFlinger {
     }
 
     #[cfg(test)]
+    pub(in crate::render_thread::sparkleflinger) fn withhold_readback_polls(&mut self, polls: u32) {
+        self.spatial_sampler.withheld_readback_polls = polls;
+    }
+
+    #[cfg(test)]
     pub(in crate::render_thread::sparkleflinger) fn fail_next_sampling_preparation(&mut self) {
         self.spatial_sampler.fail_next_plan_preparation();
     }
