@@ -16,7 +16,7 @@ use hypercolor_platform_fs::{
 fn read_only_child_names_are_sorted_and_bound_to_the_retained_directory() {
     let temporary = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let root = temporary.path().join("root");
     let detached = temporary.path().join("detached");
@@ -55,7 +55,7 @@ fn read_only_child_names_are_sorted_and_bound_to_the_retained_directory() {
 fn read_only_child_names_enforce_count_and_aggregate_byte_bounds() {
     let temporary = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let count_root = temporary.path().join("count");
     fs::create_dir(&count_root).expect("create count root");
@@ -91,7 +91,7 @@ fn read_only_child_names_enforce_count_and_aggregate_byte_bounds() {
 fn read_only_child_names_preserve_non_utf8_names() {
     let temporary = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let raw_name = OsString::from_vec(vec![b'r', b'a', b'w', 0x80]);
     fs::write(temporary.path().join(&raw_name), b"raw").expect("write raw-name entry");
@@ -119,7 +119,7 @@ fn read_only_child_names_preserve_non_utf8_names() {
 fn read_only_symlink_targets_come_from_the_retained_directory_without_following() {
     let temporary = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let root = temporary.path().join("root");
     let detached = temporary.path().join("detached");

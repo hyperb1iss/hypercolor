@@ -340,7 +340,7 @@ mod tests {
     fn publish_or_remove_cleans_staging_after_previsibility_failure() {
         let directory = tempfile::Builder::new()
             .prefix("platform-fs-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .tempdir_in(".")
             .expect("temporary directory");
         let root =
             super::ExclusiveDirectory::try_acquire(directory.path(), Path::new("install.lock"))
@@ -375,7 +375,7 @@ mod tests {
     fn publish_or_remove_cleans_rolled_back_staging_after_sync_failure() {
         let directory = tempfile::Builder::new()
             .prefix("platform-fs-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .tempdir_in(".")
             .expect("temporary directory");
         let root =
             super::ExclusiveDirectory::try_acquire(directory.path(), Path::new("install.lock"))
@@ -432,7 +432,7 @@ mod tests {
     fn recovery_reservation_cleans_owned_slot_after_post_create_failure() {
         let root = tempfile::Builder::new()
             .prefix("platform-fs-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .tempdir_in(".")
             .expect("temporary directory");
         let parent = File::open(root.path()).expect("open parent directory");
 
@@ -455,7 +455,7 @@ mod tests {
     fn recovery_reservation_cleans_owned_slot_after_injected_fstat_failure() {
         let root = tempfile::Builder::new()
             .prefix("platform-fs-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .tempdir_in(".")
             .expect("temporary directory");
         let parent = File::open(root.path()).expect("open parent directory");
 
@@ -484,7 +484,7 @@ mod tests {
         if std::env::var_os(CHILD_ENV).is_some() {
             let root = tempfile::Builder::new()
                 .prefix("platform-fs-")
-                .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+                .tempdir_in(".")
                 .expect("temporary directory");
             fs::create_dir(root.path().join("staged")).expect("create staged directory");
             let parent = File::open(root.path()).expect("open parent directory");
@@ -529,7 +529,7 @@ mod tests {
     fn recovery_reservation_cleans_owned_slot_after_injected_fchmod_failure() {
         let root = tempfile::Builder::new()
             .prefix("platform-fs-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .tempdir_in(".")
             .expect("temporary directory");
         let parent = File::open(root.path()).expect("open parent directory");
 
@@ -553,7 +553,7 @@ mod tests {
     fn recovery_reservation_leaves_renamed_create_time_entry_untouched() {
         let root = tempfile::Builder::new()
             .prefix("platform-fs-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .tempdir_in(".")
             .expect("temporary directory");
         let parent = File::open(root.path()).expect("open parent directory");
         let displaced = root.path().join("attacker-displaced");
@@ -589,7 +589,7 @@ mod tests {
         ] {
             let root = tempfile::Builder::new()
                 .prefix("platform-fs-")
-                .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+                .tempdir_in(".")
                 .expect("temporary directory");
             let parent = File::open(root.path()).expect("open parent directory");
             let placeholder = RefCell::new(None);
@@ -621,7 +621,7 @@ mod tests {
         ] {
             let root = tempfile::Builder::new()
                 .prefix("platform-fs-")
-                .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+                .tempdir_in(".")
                 .expect("temporary directory");
             fs::create_dir(root.path().join("staged")).expect("create staged directory");
             let parent = File::open(root.path()).expect("open parent directory");
@@ -657,7 +657,7 @@ mod tests {
     fn directory_publication_sync_runs_after_no_replace_rename() {
         let root = tempfile::Builder::new()
             .prefix("platform-fs-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .tempdir_in(".")
             .expect("temporary directory");
         fs::create_dir(root.path().join("staged")).expect("create staged directory");
         let parent = File::open(root.path()).expect("open parent directory");
@@ -691,7 +691,7 @@ mod tests {
     fn directory_publication_rolls_back_a_post_rename_inode_swap() {
         let root = tempfile::Builder::new()
             .prefix("platform-fs-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .tempdir_in(".")
             .expect("temporary directory");
         fs::create_dir(root.path().join("staged")).expect("create staged directory");
         let parent = File::open(root.path()).expect("open parent directory");
@@ -729,7 +729,7 @@ mod tests {
     fn directory_publication_uses_reserved_slot_when_fresh_names_are_occupied() {
         let root = tempfile::Builder::new()
             .prefix("platform-fs-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .tempdir_in(".")
             .expect("temporary directory");
         fs::create_dir(root.path().join("staged")).expect("create staged directory");
         let parent = File::open(root.path()).expect("open parent directory");
@@ -810,7 +810,7 @@ mod tests {
     fn directory_publication_sync_failure_rolls_back_visibility() {
         let root = tempfile::Builder::new()
             .prefix("platform-fs-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .tempdir_in(".")
             .expect("temporary directory");
         fs::create_dir(root.path().join("staged")).expect("create staged directory");
         let parent = File::open(root.path()).expect("open parent directory");
@@ -847,7 +847,7 @@ mod tests {
     fn directory_publication_rolls_back_a_pre_rename_source_swap() {
         let root = tempfile::Builder::new()
             .prefix("platform-fs-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .tempdir_in(".")
             .expect("temporary directory");
         fs::create_dir(root.path().join("staged")).expect("create staged directory");
         let parent = File::open(root.path()).expect("open parent directory");

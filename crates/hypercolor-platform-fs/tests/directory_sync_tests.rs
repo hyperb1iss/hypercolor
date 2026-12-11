@@ -5,7 +5,7 @@ use hypercolor_platform_fs::sync_directory;
 fn temporary_directory() -> tempfile::TempDir {
     tempfile::Builder::new()
         .prefix("platform-fs-sync-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory")
 }
 

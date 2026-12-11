@@ -7,7 +7,7 @@ use hypercolor_platform_fs::ExclusiveDirectory;
 
 #[test]
 fn retained_relationship_distinguishes_equal_nested_and_sibling_directories() {
-    let fixture = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("fixture");
+    let fixture = tempfile::tempdir_in(".").expect("fixture");
     fs::create_dir_all(fixture.path().join("data/releases")).expect("release");
     fs::create_dir(fixture.path().join("state")).expect("state");
     let gate = ExclusiveDirectory::try_acquire(fixture.path(), Path::new("lock"))
@@ -34,7 +34,7 @@ fn retained_relationship_distinguishes_equal_nested_and_sibling_directories() {
 
 #[test]
 fn moved_ancestor_is_an_error_even_when_leaf_inode_survives() {
-    let fixture = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("fixture");
+    let fixture = tempfile::tempdir_in(".").expect("fixture");
     let data_path = fixture.path().join("data");
     fs::create_dir_all(data_path.join("releases")).expect("release");
     let gate = ExclusiveDirectory::try_acquire(fixture.path(), Path::new("lock"))
@@ -57,7 +57,7 @@ fn moved_ancestor_is_an_error_even_when_leaf_inode_survives() {
 
 #[test]
 fn separate_operation_gates_cannot_be_combined_into_one_authority() {
-    let fixture = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("fixture");
+    let fixture = tempfile::tempdir_in(".").expect("fixture");
     fs::create_dir(fixture.path().join("data")).expect("data");
     let left = ExclusiveDirectory::try_acquire(fixture.path(), Path::new("left.lock"))
         .expect("left")
