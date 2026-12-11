@@ -124,10 +124,7 @@ pub fn UndoNoticeHost() -> impl IntoView {
 
     view! {
         <div
-            // Centered on the Stage: a docked composition panel takes its
-            // width from the Stage, so the notice steps aside with it.
-            class="pointer-events-none absolute inset-x-0 bottom-4 z-50 flex justify-center px-4 transition-[padding] duration-200 motion-reduce:transition-none"
-            class=("xl:pr-[436px]", move || studio.composition_open.get())
+            class="pointer-events-none absolute inset-x-0 bottom-4 z-50 flex justify-center px-4"
             role="status"
             aria-live="polite"
         >

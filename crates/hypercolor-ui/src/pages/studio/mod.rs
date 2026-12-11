@@ -4,8 +4,8 @@
 //! Below it, two columns: the device pane on the left and the center
 //! Stage, both about the active tab. A screen is one of its zone's
 //! outputs: a box on the Stage and a card in the pane, and its face opens
-//! from either. The composition panel (effect and layer editing) slides
-//! in over the Stage on demand rather than occupying a permanent rail.
+//! from either. The composition panel (effect and layer editing) docks
+//! beside the Stage or below it as space permits.
 
 mod composition_panel;
 pub mod device_assignment;
@@ -108,8 +108,7 @@ pub struct StudioContext {
     /// Re-fetch the active scene. Zone mutations call this so the device
     /// pane and Stage pick up the new zone set and scene revision.
     pub refresh_scene: Callback<()>,
-    /// Whether the composition slide-over is open. The now-playing chip
-    /// toggles it; the panel and its scrim read it.
+    /// Whether the composition panel is open.
     pub composition_open: RwSignal<bool>,
     /// Per-(scene, zone) sets of `Output` ids the user has hidden from
     /// the zone's device card. Keys are built by
@@ -374,6 +373,7 @@ fn StudioWorkspace() -> impl IntoView {
     });
 
     let composition_open = RwSignal::new(false);
+    let stage_height = RwSignal::new(55.0_f64);
 
     // Which outputs are hidden, kept per zone and persisted across
     // sessions so a deliberately hidden output stays hidden between
@@ -684,13 +684,16 @@ fn StudioWorkspace() -> impl IntoView {
                         on_drag_end=Callback::new(|()| {})
                     />
                 </div>
-                <div class="relative min-w-0 flex-1 overflow-hidden">
-                    // On wide layouts the open composition panel takes its
-                    // width from the Stage instead of covering it, so the
-                    // canvas or face being tuned stays whole and in view.
+                // Query the space left after navigation and the resizable device pane.
+                // The side rail needs 420px, the canvas 480px plus its two 8px gutters.
+                <div
+                    class="@container relative min-w-0 flex-1 overflow-clip"
+                    style:--stage-h=move || format!("{}%", stage_height.get())
+                >
                     <div
-                        class="h-full transition-[padding] duration-200 motion-reduce:transition-none"
-                        class=("xl:pr-[420px]", move || composition_open.get())
+                        class="relative h-full"
+                        class=("@min-[916px]:mr-[420px]", move || composition_open.get())
+                        class=("@max-[916px]:h-[var(--stage-h)]", move || composition_open.get())
                     >
                         <ZoneLayoutProvider
                             selected_zone_id=selected_surface_id
@@ -698,8 +701,10 @@ fn StudioWorkspace() -> impl IntoView {
                         >
                             <Stage />
                         </ZoneLayoutProvider>
+                        <UndoNoticeHost />
                     </div>
                     <CompositionPanel
+                        stage_height=stage_height
                         active_scene=active_scene
                         selected_zone_id=selected_surface_id.read_only()
                         set_selected_zone_id=selected_surface_id.write_only()
@@ -707,7 +712,6 @@ fn StudioWorkspace() -> impl IntoView {
                         layers_resource=layers_resource
                         on_layers_mutated=on_layers_mutated
                     />
-                    <UndoNoticeHost />
                     <layer_target::TargetEditorHost />
                     <screens::CopyEverywhereHost />
                 </div>

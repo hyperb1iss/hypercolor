@@ -845,7 +845,7 @@ fn TabRenameField(zone_id: String, dom_id: String) -> impl IntoView {
     }
 }
 
-/// The per-tab menu, portaled so the Stage's slide-over cannot cover it.
+/// The per-tab menu, portaled above the workspace panels.
 #[component]
 fn ZoneTabMenu(handles: StripHandles) -> impl IntoView {
     let studio = expect_context::<StudioContext>();

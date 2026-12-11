@@ -522,7 +522,7 @@ fn ZoneCanvasBar() -> impl IntoView {
 /// The Stage header's now-playing chip. Names the open zone's layer and
 /// opens its layers; with screens alone selected it names their face and
 /// opens its settings, or offers a face when they show none. Toggles the
-/// composition slide-over.
+/// composition panel.
 #[component]
 fn NowPlayingChip(#[prop(into)] surface: Signal<Option<Surface>>) -> impl IntoView {
     let studio = expect_context::<StudioContext>();
