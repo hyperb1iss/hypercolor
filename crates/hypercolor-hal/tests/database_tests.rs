@@ -710,13 +710,13 @@ fn lookup_returns_nollie_nos2_and_cdc_descriptors() {
         expected_report_id_payload_hid_transport(0, GEN2_COLOR_REPORT_SIZE)
     );
 
-    let cdc = ProtocolDatabase::lookup(PRISM_VENDOR_ID, PID_NOLLIE_CDC_8)
-        .expect("Nollie 8 CDC descriptor should exist");
-    assert_eq!(cdc.name, "Nollie 8 CDC");
-    assert_eq!(cdc.protocol.id, "nollie/nollie-8-cdc");
+    let nollie8_os2_1 = ProtocolDatabase::lookup(PRISM_VENDOR_ID, PID_NOLLIE_CDC_8)
+        .expect("Nollie 8 OS2_1 descriptor should exist");
+    assert_eq!(nollie8_os2_1.name, "Nollie 8");
+    assert_eq!(nollie8_os2_1.protocol.id, "nollie/nollie-8-os2-1");
     assert_eq!(
-        cdc.transport,
-        TransportType::UsbSerial { baud_rate: 115_200 }
+        nollie8_os2_1.transport,
+        expected_report_id_payload_hid_transport(2, GEN1_HID_REPORT_SIZE)
     );
 }
 

@@ -78,12 +78,12 @@ notes = "VID 0x16D5, 115200 8N1 CDC transport"
 
 [[devices]]
 pid = 0x2A08
-name = "Nollie 8 CDC"
+name = "Nollie 8"
 type = "argb_controller"
 status = "supported"
 driver = "nollie"
-transport = "usb_serial"
-notes = "VID 0x16D5, 115200 8N1 CDC transport"
+transport = "usb_hid"
+notes = "VID 0x16D5 OS2_1 composite device, interface 2 HID, 8 channels x 126 LEDs, GRB byte order"
 
 [[devices]]
 pid = 0x2A16
