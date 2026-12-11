@@ -93,7 +93,6 @@ jobs:
       - name: Warm daemon Servo test artifacts
         run: |
           ./scripts/cargo-cache-build.sh cargo test --locked --no-run -p hypercolor-daemon --lib
-          ./scripts/cargo-cache-build.sh cargo test --locked --no-run -p hypercolor-daemon --bin hypercolor-daemon
 
       - name: Warm daemon Servo clippy artifacts
         run: >-
