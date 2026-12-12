@@ -3221,6 +3221,7 @@ Unknown fields are rejected.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `audio` | [`ZoneAudio`](@/api/rest-schemas.md#ZoneAudio) | no |  |
 | `brightness` | number (float) | yes |  |
 | `color` | string or null | no |  |
 | `description` | string or null | no |  |
@@ -3252,6 +3253,7 @@ Unknown fields are rejected.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `audio` | [`ZoneAudio`](@/api/rest-schemas.md#ZoneAudio) | no |  |
 | `brightness` | number (float) | yes |  |
 | `color` | string or null | no |  |
 | `description` | string or null | no |  |
@@ -3294,6 +3296,7 @@ zone already has is `409 conflict`, as on create, and lands none of the patch.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `audio` | [`ZoneAudio`](@/api/rest-schemas.md#ZoneAudio) or null | no |  |
 | `brightness` | number (float) or null | no |  |
 | `color` | string or null | no | Tri-state: missing leaves the color, `null` clears it, a value sets it. |
 | `enabled` | boolean or null | no |  |
@@ -3318,6 +3321,7 @@ Unknown fields are rejected.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `audio` | [`ZoneAudio`](@/api/rest-schemas.md#ZoneAudio) | no |  |
 | `brightness` | number (float) | yes |  |
 | `color` | string or null | no |  |
 | `description` | string or null | no |  |
@@ -3444,6 +3448,7 @@ Unknown fields are rejected.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `audio` | [`ZoneAudio`](@/api/rest-schemas.md#ZoneAudio) | no |  |
 | `brightness` | number (float) | yes |  |
 | `color` | string or null | no |  |
 | `description` | string or null | no |  |
@@ -3511,6 +3516,7 @@ Unknown fields are rejected.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `audio` | [`ZoneAudio`](@/api/rest-schemas.md#ZoneAudio) | no |  |
 | `brightness` | number (float) | yes |  |
 | `color` | string or null | no |  |
 | `description` | string or null | no |  |
@@ -3569,6 +3575,7 @@ zone follows depends on the output:
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `audio` | [`ZoneAudio`](@/api/rest-schemas.md#ZoneAudio) | no |  |
 | `brightness` | number (float) | yes |  |
 | `color` | string or null | no |  |
 | `description` | string or null | no |  |
@@ -3688,6 +3695,7 @@ Unknown fields are rejected.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `audio` | [`ZoneAudio`](@/api/rest-schemas.md#ZoneAudio) | no |  |
 | `brightness` | number (float) | yes |  |
 | `color` | string or null | no |  |
 | `description` | string or null | no |  |
@@ -3740,6 +3748,7 @@ Unknown fields are rejected.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `audio` | [`ZoneAudio`](@/api/rest-schemas.md#ZoneAudio) | no |  |
 | `brightness` | number (float) | yes |  |
 | `color` | string or null | no |  |
 | `description` | string or null | no |  |
@@ -3818,6 +3827,7 @@ Unknown fields are rejected.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `audio` | [`ZoneAudio`](@/api/rest-schemas.md#ZoneAudio) | no |  |
 | `brightness` | number (float) | yes |  |
 | `color` | string or null | no |  |
 | `description` | string or null | no |  |
@@ -3861,6 +3871,7 @@ Unknown fields are rejected.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `audio` | [`ZoneAudio`](@/api/rest-schemas.md#ZoneAudio) | no |  |
 | `brightness` | number (float) | yes |  |
 | `color` | string or null | no |  |
 | `description` | string or null | no |  |
@@ -3904,6 +3915,7 @@ Unknown fields are rejected.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `audio` | [`ZoneAudio`](@/api/rest-schemas.md#ZoneAudio) | no |  |
 | `brightness` | number (float) | yes |  |
 | `color` | string or null | no |  |
 | `description` | string or null | no |  |
