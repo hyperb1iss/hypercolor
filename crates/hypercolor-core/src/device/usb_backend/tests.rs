@@ -5021,6 +5021,27 @@ fn adoption_rebuilds_the_release_match_the_scan_made() {
     );
 }
 
+#[test]
+fn thermalright_connect_rejects_a_replacement_with_a_different_handshake() {
+    for (discovered, accepted, replaced) in [("0x0100", 0x0100, 0x0407), ("0x0407", 0x0407, 0x0100)]
+    {
+        let pending = pending_from_discovered(&thermalright_lcd_discovered(Some(discovered)))
+            .expect("a known panel is adopted");
+        assert!(pending.matches_usb_model(0x0416, 0x5302, accepted));
+        assert!(!pending.matches_usb_model(0x0416, 0x5302, replaced));
+    }
+}
+
+#[test]
+fn thermalright_connect_requires_an_unambiguous_hid_path_on_both_releases() {
+    for release in ["0x0100", "0x0407"] {
+        let pending = pending_from_discovered(&thermalright_lcd_discovered(Some(release)))
+            .expect("a known panel is adopted");
+        assert!(pending.requires_unique_hid_match());
+    }
+    assert!(!pending_for(driver_usb_descriptor(false)).requires_unique_hid_match());
+}
+
 /// A listen outlasts the default connect budget, so the lifecycle has to
 /// be told how long the protocol's own init sequence waits.
 #[test]

@@ -18,8 +18,8 @@ pub(super) fn map_hal_transport_error(
     operation: DeviceTransportOperation,
     error: &Error,
 ) -> DeviceError {
-    // A protocol that looked at the device's reply and refused the device
-    // gets the same answer from every reconnect, so the failure is permanent.
+    // Stop retries for this connect. A fresh scan may still rediscover the
+    // device, so the USB backend remembers panels that cannot reopen.
     let refused = error.chain().any(|cause| {
         matches!(
             cause.downcast_ref::<ProtocolError>(),

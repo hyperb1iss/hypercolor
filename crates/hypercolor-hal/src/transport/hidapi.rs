@@ -121,9 +121,7 @@ impl UsbHidApiTransport {
                 let reason = match failure {
                     HidSelectionFailure::NoMatch => "no candidate matched".to_owned(),
                     HidSelectionFailure::Ambiguous { matched } => format!(
-                        "{matched} candidates matched and this device family reports the \
-                         same serial for every unit, so picking one would risk driving \
-                         a different unit than the one discovered"
+                        "{matched} HID paths matched, so choosing one could open a different device"
                     ),
                 };
 
@@ -877,9 +875,8 @@ struct HidCandidateFilter<'a> {
     usage: Option<u16>,
     /// Refuse to choose when several candidates survive the filters.
     ///
-    /// Set for device families whose firmware reports one shared serial, where
-    /// the surviving candidates are different physical units rather than
-    /// different collections of one unit.
+    /// Two HID paths can lead to devices with a shared serial, no serial,
+    /// or different firmware that requires a different handshake.
     require_unique_match: bool,
 }
 
@@ -1045,8 +1042,32 @@ mod tests {
         assert_eq!(failure, HidSelectionFailure::Ambiguous { matched: 2 });
     }
 
-    /// Families that do not declare a placeholder serial keep the old
-    /// first-match behavior, so this stays scoped to the devices that need it.
+    #[test]
+    fn panels_without_serials_require_one_path_when_usb_paths_are_unavailable() {
+        let mut candidates = panel_pair(None);
+        for candidate in &mut candidates {
+            candidate.serial = None;
+        }
+        let filter = filter_for(Some("1-1.3"), true);
+        assert_eq!(
+            select_hid_candidate(candidates.clone(), &filter).expect_err("two paths remain"),
+            HidSelectionFailure::Ambiguous { matched: 2 }
+        );
+
+        let single = select_hid_candidate(vec![candidates[0].clone()], &filter)
+            .expect("one panel does not need a serial");
+        assert_eq!(single.path, "hid-node-a");
+
+        candidates[1].serial = Some("unit-b".to_owned());
+        let by_serial = HidCandidateFilter {
+            serial: Some("unit-b"),
+            ..filter
+        };
+        let chosen = select_hid_candidate(candidates, &by_serial)
+            .expect("a unique serial identifies the requested panel");
+        assert_eq!(chosen.path, "hid-node-b");
+    }
+
     #[test]
     fn ambiguity_is_only_refused_when_the_caller_asks_for_it() {
         let chosen = select_hid_candidate(panel_pair(None), &filter_for(Some("1-1.3"), false))

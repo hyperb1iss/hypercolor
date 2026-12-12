@@ -2,12 +2,11 @@
 //!
 //! Thermalright ships one USB identity, `0x0416:0x5302` (product string
 //! `USBDISPLAY`), across several coolers whose screens differ in size and
-//! pixel format. The panel says which one it is in its handshake reply, so
-//! one descriptor binds the ID and the protocol checks the model after
-//! init. This module drives the 320x240 RGB565 panels: the Frozen Warframe
-//! 240, 360, and SE, and their siblings. A unit on firmware 4.07 is
-//! listened to first, and the streaming variant of that firmware is
-//! refused.
+//! pixel format. Two descriptors select the opening sequence by release.
+//! On firmware 4.07 the driver listens first and refuses the streaming
+//! variant. The handshake reply identifies the panel model. This module
+//! drives the 320x240 RGB565 panels in the Frozen Warframe 240, 360, SE,
+//! and related coolers.
 
 pub mod devices;
 pub mod hid_lcd;

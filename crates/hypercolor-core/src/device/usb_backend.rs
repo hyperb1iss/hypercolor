@@ -120,6 +120,20 @@ struct PendingUsbDevice {
     info_template: DeviceInfo,
 }
 
+impl PendingUsbDevice {
+    fn matches_usb_model(&self, vendor_id: u16, product_id: u16, release: u16) -> bool {
+        self.vendor_id == vendor_id
+            && self.product_id == product_id
+            && self.descriptor.accepts_release(Some(release))
+    }
+
+    // Outside Linux, hidapi cannot filter by USB port. Taking the first
+    // match can reopen a refused panel or send it another unit's handshake.
+    fn requires_unique_hid_match(&self) -> bool {
+        self.descriptor.serial_quirk.is_some() || self.descriptor.release_predicate.is_some()
+    }
+}
+
 struct UsbDisplayPayload {
     payload: Arc<OwnedDisplayFramePayload>,
     delivery_id: Option<DeviceDeliveryId>,
@@ -1160,11 +1174,7 @@ impl UsbBackend {
             pending.usb_path.as_deref(),
             usage_page,
             usage,
-            // A family whose firmware reports one shared serial for every unit
-            // cannot be told apart by serial, and HID enumeration exposes a USB
-            // path only on Linux. Opening "the first match" there would bind two
-            // discovered devices to one panel and leave another one dark.
-            pending.descriptor.serial_quirk.is_some(),
+            pending.requires_unique_hid_match(),
         )
         .with_context(|| {
             format!(
@@ -1695,7 +1705,11 @@ fn parse_u16_hex(raw: &str) -> Option<u16> {
 }
 
 fn matches_usb_device(device: &nusb::DeviceInfo, pending: &PendingUsbDevice) -> bool {
-    if device.vendor_id() != pending.vendor_id || device.product_id() != pending.product_id {
+    if !pending.matches_usb_model(
+        device.vendor_id(),
+        device.product_id(),
+        device.device_version(),
+    ) {
         return false;
     }
 

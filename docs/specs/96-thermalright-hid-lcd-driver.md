@@ -104,7 +104,8 @@ Hub (`0x7372`), wireless TX and RX (`0x8040`, `0x8041`), and the Universal
 Screen's LED ring (`0x8050`, not registered). `0x5302` collides with none of
 them. The udev rule names the product and interface, like the Lian Li ones.
 
-There is one descriptor and no firmware predicate.
+Two descriptors share the product ID. The USB release selects the opening
+sequence (section 7).
 
 ## 3. Wire Format
 
@@ -372,11 +373,12 @@ metadata it adopts, so the daemon adopts a device before it asks for its
 lifecycle policy; asked any earlier, the first connect would run under the
 default budget and be timed out partway through the listen.
 
-The release reaches the lookup from nusb's `device_version`: the scanner and
-the hotplug watcher pass it, and the scanner stores it as `bcd_device`
-metadata so the backend's adoption makes the same match. A descriptor with
-a release predicate never matches a device whose release is unknown, so
-such a unit stays unclaimed.
+The scanner and hotplug watcher read the release from nusb's
+`device_version`. The scanner stores it as `bcd_device` so the backend
+selects the same descriptor at adoption. The backend checks the release
+again before opening the transport. If someone swaps in a 4.07 panel on
+the same port, it cannot inherit a different panel's immediate handshake.
+A panel with an unknown release stays unclaimed.
 
 What is left for the streaming variant, which is still not driven:
 
@@ -403,7 +405,7 @@ Neither is worth building before an owner of that variant can test it.
 | `registry.rs` | `DeviceDescriptor::release_predicate` and `accepts_release` |
 | `crates/hypercolor-core/src/device/{usb_scanner,usb_hotplug,usb_backend}.rs` | Pass `bcdDevice` to the lookup; the scanner records it as `bcd_device` metadata for adoption; the backend runs a listen, takes an empty read as silence for an optional reply, and takes the protocol's connect budget |
 | `crates/hypercolor-daemon/src/discovery/device_helpers.rs` | Adopts a device before asking its backend for the lifecycle policy |
-| `crates/hypercolor-core/src/device/transport_error.rs` | A protocol's refusal of the device on connect is `DeviceError::Unsupported`, which is permanent |
+| `crates/hypercolor-core/src/device/transport_error.rs` | Maps a refusal to `DeviceError::Unsupported` to stop retries on that connect |
 | `udev/99-hypercolor.rules` | `hidraw` grant on `0416:5302` interface 0 |
 | `data/drivers/vendors/thermalright.toml` | One `supported` row (unverified) and two `researched` rows for the other panels on the ID |
 | `crates/hypercolor-core/src/device/conflicts/catalog.toml` | TRCC (`TRCC.exe`, the TRCC Linux entry points) and linux-thermalright-lcd-control |
@@ -480,9 +482,10 @@ on the device, and code 4 has no representation at all.
    descriptor's output report length. trcc on Windows reports 513 bytes
    written per 512-byte chunk (`hid_lcd.py` lines 360 to 365), which
    supports 512-byte reports, but the report descriptor itself is unseen.
-4. **HID collection selection.** The descriptor matches interface 0 with no
-   usage page. If interface 0 exposes more than one top-level collection,
-   hidapi may open the wrong one.
+4. **HID path selection.** On Windows and macOS, hidapi cannot match a USB
+   port. If multiple HID paths still match interface 0 and the available
+   serial number, Hypercolor refuses to choose. Two panels without serials
+   can trigger this refusal. Multiple collections on one path count as one match.
 5. **Throughput.** A frame is 301 writes, each a separate call through the
    transport. The link speed and the endpoint interval are unknown, so 30
    fps is a ceiling to check, not a measurement; `fps_sent` and

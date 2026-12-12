@@ -17,9 +17,9 @@
 //!
 //! Firmware 4.07 ships on several different panels, and one of them, the
 //! streaming Frozen Warframe SE, reboots on the handshake. That panel
-//! volunteers a short reply of its own, so a unit on 4.07 is listened to
-//! before anything is written: the short reply refuses the panel for good,
-//! and silence gets the ordinary handshake.
+//! volunteers a short reply, so the driver listens before writing to a
+//! 4.07 panel. The daemon remembers the reply and refuses to reopen that
+//! panel until it exits. A quiet panel gets the ordinary handshake.
 
 use std::sync::{Mutex, PoisonError, RwLock};
 use std::time::Duration;
