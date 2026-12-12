@@ -44,7 +44,18 @@ impl CaptureDemand {
 pub(super) enum CaptureDemandReconcile {
     Busy,
     Stale,
-    Applied,
+    Applied(u64),
+}
+
+impl CaptureDemandReconcile {
+    /// A rollback also advances the graph. Consume our own notification so
+    /// it cannot wake its own retry, but reconcile a racing swap immediately.
+    pub(super) fn acknowledge_graph(self, changes: &mut tokio::sync::watch::Receiver<u64>) -> Self {
+        match self {
+            Self::Applied(generation) if *changes.borrow_and_update() != generation => Self::Stale,
+            outcome => outcome,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -129,9 +140,11 @@ impl CaptureDemandState {
             };
         };
         let (resulting_generation, audio, screen, interaction) = application.into_parts();
+        // Each rollback can advance the graph inside this single transaction.
+        let observed_generation = audio.0;
         let results = [audio, screen, interaction];
 
-        for (domain, (observed_generation, result)) in domains.into_iter().zip(results) {
+        for (domain, (_, result)) in domains.into_iter().zip(results) {
             let desired_active = demand.is_active(domain);
             let desired_key = Self::key(resulting_generation, demand, domain);
             match result {
@@ -140,34 +153,32 @@ impl CaptureDemandState {
                     self.set_failed_attempt(domain, None);
                 }
                 Err(error) => {
-                    if self.failure_warn_due(
-                        domain,
-                        Self::key(observed_generation, demand, domain),
-                        now,
-                    ) {
+                    let observed_key = Self::key(observed_generation, demand, domain);
+                    let warn_again_at = if let Some(attempt) = self.failed_attempt(domain)
+                        && attempt.key == observed_key
+                        && now < attempt.warn_again_at
+                    {
+                        attempt.warn_again_at
+                    } else {
                         warn!(
                             domain = domain.name(),
                             desired_active,
                             %error,
                             "Failed to update capture demand"
                         );
-                        self.set_failed_attempt(
-                            domain,
-                            Some(FailedCaptureDemand {
-                                key: desired_key,
-                                warn_again_at: now + FAILED_DEMAND_WARN_INTERVAL,
-                            }),
-                        );
-                    }
+                        now + FAILED_DEMAND_WARN_INTERVAL
+                    };
+                    self.set_failed_attempt(
+                        domain,
+                        Some(FailedCaptureDemand {
+                            key: desired_key,
+                            warn_again_at,
+                        }),
+                    );
                 }
             }
         }
-        CaptureDemandReconcile::Applied
-    }
-
-    fn failure_warn_due(&self, domain: CaptureDomain, key: CaptureDemandKey, now: Instant) -> bool {
-        self.failed_attempt(domain)
-            .is_none_or(|attempt| attempt.key != key || now >= attempt.warn_again_at)
+        CaptureDemandReconcile::Applied(resulting_generation)
     }
 
     fn key(
@@ -333,11 +344,15 @@ mod tests {
 
         let demand = CaptureDemand::new(false, ScreenCaptureDemand::active(), false);
         let mut state = CaptureDemandState::default();
+        let mut changes = manager.input_graph_handle().subscribe_generation();
 
         assert!(matches!(
-            state.reconcile(&manager, demand, || true),
-            CaptureDemandReconcile::Applied
+            state
+                .reconcile(&manager, demand, || true)
+                .acknowledge_graph(&mut changes),
+            CaptureDemandReconcile::Applied(_)
         ));
+        assert!(!changes.has_changed().expect("graph remains open"));
         assert_eq!(attempts.load(Ordering::Acquire), 1);
         assert!(!state.is_current(manager.source_graph_generation(), demand));
         let first_warn_window = state
@@ -347,26 +362,35 @@ mod tests {
 
         // The application retries on the very next tick; only the warn is
         // suppressed inside the pacing window.
-        assert!(matches!(
-            state.reconcile(&manager, demand, || true),
-            CaptureDemandReconcile::Applied
-        ));
-        assert_eq!(attempts.load(Ordering::Acquire), 2);
-        assert_eq!(
-            state
-                .failed_screen
-                .expect("suppressed failure keeps the original warn window")
-                .warn_again_at,
-            first_warn_window
-        );
+        for count in 2..=4 {
+            let outcome = state.reconcile(&manager, demand, || true);
+            assert!(
+                changes
+                    .has_changed()
+                    .expect("rollback publishes a generation")
+            );
+            assert!(matches!(
+                outcome.acknowledge_graph(&mut changes),
+                CaptureDemandReconcile::Applied(_)
+            ));
+            assert!(!changes.has_changed().expect("graph remains open"));
+            assert_eq!(attempts.load(Ordering::Acquire), count);
+            assert_eq!(
+                state
+                    .failed_screen
+                    .expect("failed attempt is recorded")
+                    .warn_again_at,
+                first_warn_window
+            );
+        }
 
         // Recovery is immediate once the failure clears.
         fail.store(false, Ordering::Release);
         assert!(matches!(
             state.reconcile(&manager, demand, || true),
-            CaptureDemandReconcile::Applied
+            CaptureDemandReconcile::Applied(_)
         ));
-        assert_eq!(attempts.load(Ordering::Acquire), 3);
+        assert_eq!(attempts.load(Ordering::Acquire), 5);
         assert!(state.is_current(manager.source_graph_generation(), demand));
         assert!(state.failed_screen.is_none());
     }
@@ -393,6 +417,7 @@ mod tests {
             .expect("screen source should register");
         manager.start_all().expect("capture sources should start");
         let demand = CaptureDemand::new(true, ScreenCaptureDemand::active(), true);
+        let mut changes = manager.input_graph_handle().subscribe_generation();
         let reconcile_manager = manager.clone();
         let reconciler = std::thread::spawn(move || {
             let mut state = CaptureDemandState::default();
@@ -423,7 +448,11 @@ mod tests {
             .expect("capture reconciliation thread should finish");
         swapper.join().expect("graph swap thread should finish");
 
-        assert!(matches!(outcome, CaptureDemandReconcile::Applied));
+        assert!(matches!(outcome, CaptureDemandReconcile::Applied(_)));
+        assert!(matches!(
+            outcome.acknowledge_graph(&mut changes),
+            CaptureDemandReconcile::Stale
+        ));
         assert!(
             !state.is_current(manager.source_graph_generation(), demand),
             "the later graph swap must invalidate every domain cache"
