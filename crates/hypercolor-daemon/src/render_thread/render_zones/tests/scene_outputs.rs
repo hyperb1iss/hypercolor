@@ -59,6 +59,7 @@ fn single_full_scene_zone_renders_directly_into_surface() {
         ControlValue::linear_color([1.0, 0.0, 0.0, 1.0]),
     )]);
     let zone = Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Direct".into(),
         description: None,
@@ -298,6 +299,7 @@ fn multiple_custom_zones_render_distinct_zone_colors() {
     )]);
     let zones = vec![
         Zone {
+            audio: hypercolor_types::scene::ZoneAudio::Rig,
             id: ZoneId::new(),
             name: "Left".into(),
             description: None,
@@ -322,6 +324,7 @@ fn multiple_custom_zones_render_distinct_zone_colors() {
             layers_version: 0,
         },
         Zone {
+            audio: hypercolor_types::scene::ZoneAudio::Rig,
             id: ZoneId::new(),
             name: "Right".into(),
             description: None,

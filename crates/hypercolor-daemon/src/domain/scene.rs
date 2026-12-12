@@ -3529,6 +3529,7 @@ fn replacement_target(
         |stored| stored.layout.clone(),
     );
     Ok(Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: screens::screen_zone_id(target.device_id),
         name: request.name.clone(),
         description: request.description.clone(),

@@ -23,6 +23,12 @@ The scene's mutation mode decides whether what you change is saved into it:
   next time the scene is activated. A new effect or color always lands: the
   scene lets go of that zone, and the effect goes into the scene beneath it.
 
+## Turn audio reactions off for one zone
+
+In Studio, open **Zone options** on the zone tab and turn off **React to audio**. The lights stay on. Audio effects in that zone receive silence, including layers scoped to one screen. Other zones keep their own settings. Undo restores the previous choice.
+
+The choice stays with the zone when you switch scenes. New zones and setups saved before 0.11 use the rig's audio. To change the setting through the API, send `{"audio":"none"}` or `{"audio":"rig"}` to `PATCH /api/v1/scene/zones/{zone}`.
+
 ## Create or capture a scene
 
 Create a live scene when you want an editable workspace:

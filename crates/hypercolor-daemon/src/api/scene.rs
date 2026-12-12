@@ -259,6 +259,7 @@ pub async fn patch_zone(
         crate::domain::zone::UpdateZone {
             zone_id,
             patch: hypercolor_core::scene::ZoneMetaPatch {
+                audio: body.audio,
                 name: body.name,
                 description: None,
                 color: body.color,

@@ -30,6 +30,7 @@ fn member(id: &str, device: &str, segment: Option<&str>, name: &str) -> ZoneMemb
 /// A zone with a keyboard, a mouse, a two-channel strimer, and a screen.
 fn zone() -> ZoneResource {
     ZoneResource {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Main".to_owned(),
         description: None,

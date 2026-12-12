@@ -58,6 +58,7 @@ fn named_scene(name: &str) -> Scene {
 
 fn blank_patch() -> ZoneMetaPatch {
     ZoneMetaPatch {
+        audio: None,
         name: None,
         description: None,
         color: None,

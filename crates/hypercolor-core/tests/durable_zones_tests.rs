@@ -93,6 +93,7 @@ fn layout(outputs: &[&str]) -> SpatialLayout {
 
 fn record(name: &str, role: ZoneRole, outputs: &[&str]) -> ZoneRecord {
     ZoneRecord {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: name.to_owned(),
         description: None,
@@ -3360,4 +3361,36 @@ fn the_stack_is_a_stack_of_scenes_for_every_zone() {
     }
     assert_eq!(ran.len(), 9, "every operation ran: {ran:?}");
     assert!(split > 1_000, "scenes were in several places: {split}");
+}
+
+#[test]
+fn zone_audio_survives_scene_switches_and_partition_restore() {
+    use hypercolor_types::scene::ZoneAudio;
+    let mut rig = rig();
+    rig.activate(rig.studio);
+    let before = rig.manager.resolved_zones_revision();
+    rig.manager
+        .update_zone_meta(
+            &rig.studio,
+            rig.theater,
+            hypercolor_core::scene::ZoneMetaPatch {
+                audio: Some(ZoneAudio::None),
+                ..Default::default()
+            },
+        )
+        .expect("mute theater");
+    assert!(rig.manager.resolved_zones_revision() > before);
+    for scene in [rig.movie, SceneId::DEFAULT, rig.studio] {
+        rig.activate(scene);
+        assert_eq!(rig.resolved(rig.theater).audio, ZoneAudio::None);
+        assert!(rig.resolved(rig.desk).audio.is_rig());
+    }
+    let json = serde_json::to_string(rig.manager.zone_records()).expect("save");
+    assert_eq!(json.matches("\"audio\"").count(), 1);
+    let records = serde_json::from_str(&json).expect("restore missing audio as rig");
+    let mut restored = SceneManager::with_default();
+    restored
+        .restore_partition(records)
+        .expect("restore partition");
+    assert_eq!(restored.zone_records(), rig.manager.zone_records());
 }

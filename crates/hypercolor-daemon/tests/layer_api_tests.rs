@@ -161,6 +161,7 @@ async fn install_media_scene(state: &Arc<AppState>, layers: Vec<SceneLayer>) -> 
     let mut scene = make_scene("Media Admission Scene");
     let scene_id = scene.id;
     scene.zones = vec![Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Media".to_owned(),
         description: None,
@@ -194,6 +195,7 @@ async fn activation_counts_the_media_the_rig_will_show() {
         assets.push(insert_mp4_asset(&state, &format!("{seed}.mp4"), seed).await);
     }
     let zone = |name: &str, layers: Vec<SceneLayer>| Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: name.to_owned(),
         description: None,

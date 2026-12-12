@@ -35,6 +35,7 @@ fn output(id: &str) -> Output {
 
 fn zone(brightness: f32, outputs: &[&str]) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: outputs.join("+"),
         description: None,

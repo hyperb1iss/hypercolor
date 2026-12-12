@@ -146,6 +146,7 @@ fn each_status_names_itself_for_titles_and_screen_readers() {
 
 fn zone_resource(id: ZoneId, devices: &[&str]) -> ZoneResource {
     ZoneResource {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id,
         name: "Keyboard".to_owned(),
         description: None,

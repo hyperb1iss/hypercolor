@@ -104,6 +104,7 @@ fn solid_layer(effect_id: EffectId, color: [f32; 4], blend: BlendMode, opacity: 
 
 fn render_zone(name: &str, _effect_id: EffectId, layers: Vec<SceneLayer>) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: name.into(),
         description: None,

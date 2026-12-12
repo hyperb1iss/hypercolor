@@ -104,6 +104,7 @@ fn run(id: &str, led_start: u32, led_count: u32) -> Output {
 
 fn zone(id: ZoneId, name: &str, role: ZoneRole, outputs: Vec<Output>) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id,
         name: name.to_owned(),
         description: None,

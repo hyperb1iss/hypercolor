@@ -337,6 +337,7 @@ mod tests {
 
     fn render_zone(id: ZoneId, layout: SpatialLayout) -> Zone {
         Zone {
+            audio: hypercolor_types::scene::ZoneAudio::Rig,
             id,
             name: "fallback".to_owned(),
             description: None,

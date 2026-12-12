@@ -328,6 +328,7 @@ fn strip_output(id: &str, position: (f32, f32), size: (f32, f32)) -> Output {
 
 fn scene_zone(name: &str, role: ZoneRole, layers: Vec<SceneLayer>, outputs: Vec<Output>) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: name.into(),
         description: None,

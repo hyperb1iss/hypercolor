@@ -150,6 +150,7 @@ fn custom(name: &str, outputs: Vec<Output>, layers: Vec<SceneLayer>) -> Zone {
 /// A display zone in the spelling builds before screen layers stored.
 fn legacy_zone(layers: Vec<SceneLayer>, target: DisplayFaceTarget) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Face".to_owned(),
         description: None,

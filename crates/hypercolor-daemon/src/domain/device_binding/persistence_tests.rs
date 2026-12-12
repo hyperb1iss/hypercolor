@@ -595,6 +595,7 @@ async fn transaction_preserves_layout_evidence_until_dependents_are_durable() {
 
 fn display_zone(name: &str, device_id: DeviceId, layers: Vec<SceneLayer>) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: name.to_owned(),
         description: None,

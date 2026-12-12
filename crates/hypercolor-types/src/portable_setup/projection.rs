@@ -257,6 +257,7 @@ impl PortableZone {
             id: display_target
                 .as_ref()
                 .map_or(zone.id, PortableDisplayTarget::zone_id),
+            audio: zone.audio,
             name: zone.name.clone(),
             description: zone.description.clone(),
             layers: zone.layers.clone(),
@@ -280,6 +281,7 @@ impl PortableZone {
                 })
         });
         Zone {
+            audio: self.audio,
             id: display_target
                 .as_ref()
                 .map_or(self.id, |target| ZoneId::of_screen(target.device_id)),

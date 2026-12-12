@@ -1425,6 +1425,7 @@ fn display_surface_zone(name: &str, device_id: DeviceId, layers: Vec<SceneLayer>
     let mut layout = empty_layout();
     layout.id = format!("zone-{name}");
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: screen_zone_id(device_id),
         name: name.to_owned(),
         description: Some(format!("Screen surface for {name}")),

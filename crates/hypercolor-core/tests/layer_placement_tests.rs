@@ -77,6 +77,7 @@ fn scope(ids: &[&str]) -> LayerScope {
 
 fn zone(layout: SpatialLayout) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Zone".into(),
         description: None,

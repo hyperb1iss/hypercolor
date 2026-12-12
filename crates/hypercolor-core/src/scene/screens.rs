@@ -335,12 +335,13 @@ pub fn screen_view(
             owner: None,
         });
     }
-    let (owner, versions) = match stack {
+    let (owner, versions, audio) = match stack {
         ScreenStack::Placed { zone, output } => (
             Some((zone.id, output.id.clone())),
             (zone.controls_version, zone.layers_version),
+            zone.audio,
         ),
-        _ => (None, (0, 0)),
+        _ => (None, (0, 0), hypercolor_types::scene::ZoneAudio::Rig),
     };
     let layers = stack
         .layers()
@@ -354,6 +355,7 @@ pub fn screen_view(
     Some(ScreenView {
         device_id,
         zone: Zone {
+            audio,
             id: screen_zone_id(device_id),
             name: surface.name.clone(),
             description: None,
@@ -480,6 +482,7 @@ fn derived_zone(owner: &Zone, surface: &ScreenSurface, stack: &[&SceneLayer]) ->
         })
         .collect();
     Some(Zone {
+        audio: owner.audio,
         id: screen_zone_id(surface.device_id),
         name: surface.name.clone(),
         description: None,
@@ -744,6 +747,7 @@ pub fn screen_placements(rig: &[ZoneRecord]) -> ScreenPlacements {
 #[must_use]
 pub fn stored_display_zone(surface: &ScreenSurface) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: screen_zone_id(surface.device_id),
         name: format!("{} Face", surface.name),
         description: Some(format!("Display face for {}", surface.name)),
