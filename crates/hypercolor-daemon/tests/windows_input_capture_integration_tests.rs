@@ -109,6 +109,7 @@ async fn install_effect_with_test_demand_activation(
     scene.transition.duration_ms = 0;
     scene.unassigned_behavior = UnassignedBehavior::Off;
     scene.zones = vec![Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Fixture".to_owned(),
         description: None,

@@ -61,6 +61,7 @@ fn strip(id: &str, device_id: &str, led_count: u32) -> Output {
 
 fn zone(name: &str, brightness: f32, outputs: Vec<Output>) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: name.into(),
         description: None,

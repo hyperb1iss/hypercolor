@@ -4,7 +4,7 @@
 //! active tab is Studio's selected zone. A screen has no tab: it is an
 //! output of the zone that places it. A tab renames in
 //! place on double-click; right-click (or the kebab on the active tab, or
-//! Shift+F10) opens its menu: Rename, Color, Power, Brightness (once the
+//! Shift+F10) opens its menu: Rename, Color, Power, Audio, Brightness (once the
 //! scene has a second zone), Move left, Move right, Delete. Tabs reorder
 //! by dragging along the strip. When the strip runs out of room, tabs
 //! shrink to a minimum width and then the tail folds into a "N more" menu.
@@ -896,6 +896,15 @@ fn ZoneTabMenu(handles: StripHandles) -> impl IntoView {
     let menu_zone_id = Signal::derive(move || {
         menu.with(|anchor| anchor.as_ref().map(|anchor| anchor.zone_id.clone()))
     });
+    let listens = Memo::new(move |_| {
+        let id = menu_zone_id.get();
+        studio.active_scene.with(|scene| {
+            scene
+                .as_ref()
+                .and_then(|s| s.zones.iter().find(|z| Some(z.id.to_string()) == id))
+                .is_some_and(|zone| zone.audio.is_rig())
+        })
+    });
     let brightness = ZoneBrightness::steering(menu_zone_id);
     let shown_brightness = Signal::derive(move || {
         menu_zone_id
@@ -1031,6 +1040,23 @@ fn ZoneTabMenu(handles: StripHandles) -> impl IntoView {
                         <span class="flex-1">"Power"</span>
                         <span class=MENU_VALUE_CLASS aria-hidden="true">
                             {move || if enabled.get() { "On" } else { "Off" }}
+                        </span>
+                    </button>
+                    <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        class=item
+                        aria-checked=move || listens.get().to_string()
+                        title="Let effects in this zone react to the rig's audio"
+                        on:click=move |_| {
+                            let listen = !listens.get_untracked();
+                            act(Box::new(move |zone_id| super::zone_controls::commit_zone_audio(studio, &zone_id, listen)));
+                        }
+                    >
+                        <Icon icon=LuAudioLines width="13px" height="13px" />
+                        <span class="flex-1">"React to audio"</span>
+                        <span class=MENU_VALUE_CLASS aria-hidden="true">
+                            {move || if listens.get() { "On" } else { "Off" }}
                         </span>
                     </button>
                     <Show when=move || multi_zone.get()>
@@ -1228,6 +1254,11 @@ fn DeleteZoneConfirm(
     };
     let delete = move || {
         if let Some((zone_id, asked)) = confirm.get_untracked() {
+            // Disabling the focused button sends keyboard input to the page.
+            // Keep Escape inside the dialog while the scene check runs.
+            if let Some(keep) = keep_ref.get_untracked() {
+                let _ = keep.focus();
+            }
             on_delete.run((zone_id, Some(asked)));
         }
     };
@@ -1243,7 +1274,7 @@ fn DeleteZoneConfirm(
                 let keep: &web_sys::Element = &keep;
                 document().active_element().as_ref() == Some(keep)
             });
-            let target = if on_keep {
+            let target = if on_keep && checking.get_untracked().is_none() {
                 delete_ref.get_untracked()
             } else {
                 keep_ref.get_untracked()

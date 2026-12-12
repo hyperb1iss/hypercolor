@@ -44,6 +44,7 @@ fn store_legacy_display_zone(
         .cloned()
         .expect("a scene is always active");
     let zone = hypercolor_types::scene::Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: hypercolor_core::scene::screens::screen_zone_id(target.device_id),
         name: format!("{device_name} Face"),
         description: None,

@@ -84,6 +84,7 @@ fn sample_layout(zone_id: &str) -> SpatialLayout {
 
 fn sample_zone(name: &str, zone_id: &str, effect_id: EffectId) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: name.into(),
         description: None,
@@ -338,6 +339,28 @@ fn zone_scoped_outputs_yields_only_current_outputs_in_zone_order() {
         .collect::<Vec<_>>();
 
     assert_eq!(live, vec!["pads", "keyboard"]);
+}
+
+#[test]
+fn only_active_audio_bindings_request_capture() {
+    use hypercolor_types::layer::{
+        BindingMap, BindingSource, LayerBinding, LayerParameter, LayerSource,
+    };
+    let mut zone = sample_zone("Desk", "keyboard", EffectId::from(Uuid::now_v7()));
+    zone.layers[0].source = LayerSource::ColorFill { rgba: [1.0; 4] };
+    zone.layers[0].bindings.push(LayerBinding {
+        target: LayerParameter::Opacity,
+        source: BindingSource::AudioBand {
+            band: hypercolor_types::layer::AudioBand::Bass,
+        },
+        map: BindingMap::linear(0.0..=1.0, 0.0..=1.0),
+    });
+    assert!(zone.uses_audio_bindings());
+    zone.layers[0].enabled = false;
+    assert!(!zone.uses_audio_bindings());
+    zone.layers[0].enabled = true;
+    scoped(&mut zone, &["gone"]);
+    assert!(!zone.uses_audio_bindings());
 }
 
 #[test]

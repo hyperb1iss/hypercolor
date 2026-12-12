@@ -57,6 +57,7 @@ fn scene_template(
     let mut primary = default_primary_zone(layout.clone());
     primary.name = format!("{name} primary");
     let zone = Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: zone_id,
         name: format!("{name} shared zone"),
         description: None,
@@ -94,6 +95,7 @@ fn scene_template(
 
 fn rename_patch(name: &str) -> ZoneMetaPatch {
     ZoneMetaPatch {
+        audio: None,
         name: Some(name.to_owned()),
         description: None,
         color: None,

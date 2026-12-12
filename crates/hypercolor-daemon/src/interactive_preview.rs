@@ -1658,6 +1658,9 @@ fn preview_input_demand(scene: &ResolvedPreviewScene, requested_hz: u32) -> Inpu
     let mut network = false;
     let mut sensors = false;
     for zone in scene.rendered_zones().iter().filter(|zone| zone.enabled) {
+        if zone.uses_audio_bindings() {
+            demand = demand.with_source(SourceKind::Audio, requested_hz);
+        }
         for layer in zone.layers.iter().filter(|layer| layer.enabled) {
             sensors |= layer
                 .bindings
@@ -1671,7 +1674,10 @@ fn preview_input_demand(scene: &ResolvedPreviewScene, requested_hz: u32) -> Inpu
                 } => {
                     sensors |= !control_bindings.is_empty();
                     if let Some(entry) = scene.registry.get(effect_id) {
-                        if entry.metadata.audio_reactive {
+                        if zone.audio.is_rig()
+                            && entry.metadata.audio_reactive
+                            && !zone.layer_is_dormant(layer)
+                        {
                             demand = demand.with_source(SourceKind::Audio, requested_hz);
                         }
                         if entry.metadata.screen_reactive {

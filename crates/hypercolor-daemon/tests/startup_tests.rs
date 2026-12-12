@@ -2607,6 +2607,7 @@ async fn daemon_start_restores_named_active_scene_and_default_zones() {
     write_scene_store(&guard.scenes_path(), [named_scene]);
 
     let default_zone = Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Saved Default Zone".to_owned(),
         description: None,
@@ -3024,6 +3025,7 @@ async fn default_scene_contents_restore_on_restart() {
         &runtime_state::ZonedSession {
             active_scene_id: Some(SceneId::DEFAULT.to_string()),
             default_scene_zones: vec![Zone {
+                audio: hypercolor_types::scene::ZoneAudio::Rig,
                 id: zone_id,
                 name: "Saved Default Zone".to_owned(),
                 description: Some("Restored from runtime snapshot".to_owned()),

@@ -70,6 +70,7 @@ fn output(id: &str, device_id: &str) -> Output {
 
 fn display_zone(name: &str, device_id: DeviceId, layers: Vec<SceneLayer>) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: name.to_owned(),
         description: Some(format!("Screen surface for {name}")),

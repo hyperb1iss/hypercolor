@@ -1019,6 +1019,7 @@ mod tests {
         let mut held = layout();
         let _ = append_auto_layout_zones_for_device(&mut held, "usb:radio", &radio);
         let zone = |role: ZoneRole, layout: SpatialLayout| Zone {
+            audio: hypercolor_types::scene::ZoneAudio::Rig,
             id: hypercolor_types::scene::ZoneId::new(),
             name: "Zone".to_owned(),
             description: None,

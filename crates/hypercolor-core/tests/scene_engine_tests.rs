@@ -97,6 +97,7 @@ const DESK: ZoneId = ZoneId(Uuid::from_u128(0xde5c));
 fn scene_with_zone(name: &str, output_id: &str, effect_id: EffectId) -> Scene {
     let mut scene = make_scene(name);
     scene.zones = vec![Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: DESK,
         name: "Desk".into(),
         description: None,

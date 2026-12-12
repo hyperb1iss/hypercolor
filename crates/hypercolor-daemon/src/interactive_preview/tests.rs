@@ -221,6 +221,7 @@ fn scene_manager(zones: Vec<Zone>) -> SceneManager {
 
 fn color_zone(color: [f32; 4]) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Preview".to_owned(),
         description: None,
@@ -465,6 +466,27 @@ fn screen_preview_demands_the_resolved_scene_extent() {
     };
     assert_eq!(bounds.max_width().map(NonZeroU32::get), Some(5_120));
     assert_eq!(bounds.max_height().map(NonZeroU32::get), Some(720));
+}
+
+#[test]
+fn preview_audio_demand_follows_the_binding_and_zone_route() {
+    let id = EffectId::new(uuid::Uuid::now_v7());
+    let mut zone = preview_effect_group(id);
+    zone.layers[0].source = LayerSource::ColorFill { rgba: [1.0; 4] };
+    zone.layers[0].bindings.push(LayerBinding {
+        target: LayerParameter::Opacity,
+        source: BindingSource::AudioBand {
+            band: hypercolor_types::layer::AudioBand::Bass,
+        },
+        map: BindingMap::linear(0.0..=1.0, 0.0..=1.0),
+    });
+    let hz = |zone| {
+        preview_input_demand(&resolved_preview_scene(zone, preview_effect_entry(id)), 45)
+            .requested_hz(hypercolor_core::input::SourceKind::Audio)
+    };
+    assert_eq!(hz(zone.clone()), 45);
+    zone.audio = hypercolor_types::scene::ZoneAudio::None;
+    assert_eq!(hz(zone), 0);
 }
 
 #[test]

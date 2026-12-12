@@ -304,6 +304,7 @@ pub(crate) fn zone_scene(manager: &SceneManager, zone: &Zone) -> Option<ZoneScen
 #[must_use]
 pub fn zone_resource(zone: &Zone, scene: Option<ZoneSceneRef>) -> ZoneResource {
     ZoneResource {
+        audio: zone.audio,
         id: zone.id,
         name: zone.name.clone(),
         description: zone.description.clone(),

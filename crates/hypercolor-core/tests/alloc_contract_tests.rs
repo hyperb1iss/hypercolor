@@ -107,6 +107,7 @@ fn prepared_effect_pool_commit_round(change_controls: bool) -> Stats {
         ControlValue::linear_color([1.0, 0.0, 0.0, 1.0]),
     )]);
     let mut group = Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Allocation Group".to_owned(),
         description: None,

@@ -7,6 +7,7 @@ from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 from typing_extensions import Self
 
+from ..models.zone_audio import ZoneAudio
 from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
@@ -40,6 +41,7 @@ class ZoneResource:
             members (list[ZoneMember]): Device segments assigned to this zone, addressed by membership
                 id (Spec 78 §1.2) — never by device-scoped segment name.
             name (str):
+            audio (ZoneAudio | Unset): The audio feed shared by all layers in a zone.
             color (None | str | Unset):
             description (None | str | Unset):
             display_target (None | Unset | ZoneResourceDisplayTargetType0): Present on Display-role zones only.
@@ -55,6 +57,7 @@ class ZoneResource:
     layers: list[SceneLayer]
     members: list[ZoneMember]
     name: str
+    audio: ZoneAudio | Unset = UNSET
     color: None | str | Unset = UNSET
     description: None | str | Unset = UNSET
     display_target: None | Unset | ZoneResourceDisplayTargetType0 = UNSET
@@ -89,6 +92,10 @@ class ZoneResource:
             members.append(members_item)
 
         name = self.name
+
+        audio: str | Unset = UNSET
+        if not isinstance(self.audio, Unset):
+            audio = self.audio.value
 
         color: None | str | Unset
         if isinstance(self.color, Unset):
@@ -148,6 +155,8 @@ class ZoneResource:
                 "name": name,
             }
         )
+        if audio is not UNSET:
+            field_dict["audio"] = audio
         if color is not UNSET:
             field_dict["color"] = color
         if description is not UNSET:
@@ -198,6 +207,13 @@ class ZoneResource:
             members.append(members_item)
 
         name = d.pop("name")
+
+        _audio = d.pop("audio", UNSET)
+        audio: ZoneAudio | Unset
+        if isinstance(_audio, Unset):
+            audio = UNSET
+        else:
+            audio = ZoneAudio(_audio)
 
         def _parse_color(data: object) -> None | str | Unset:
             if data is None:
@@ -296,6 +312,7 @@ class ZoneResource:
             layers=layers,
             members=members,
             name=name,
+            audio=audio,
             color=color,
             description=description,
             display_target=display_target,

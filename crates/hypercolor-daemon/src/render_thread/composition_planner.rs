@@ -496,6 +496,7 @@ mod tests {
     fn sample_zone() -> Zone {
         let effect_id = EffectId::from(Uuid::now_v7());
         Zone {
+            audio: hypercolor_types::scene::ZoneAudio::Rig,
             id: ZoneId::new(),
             name: "Desk".into(),
             description: None,

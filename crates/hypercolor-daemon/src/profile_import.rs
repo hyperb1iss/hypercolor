@@ -202,6 +202,7 @@ fn primary_zone(scene_id: SceneId, primary: LegacyProfilePrimary, layout: Spatia
         primary.active_preset_id,
     );
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: zone_id,
         name: DEFAULT_ZONE_NAME.to_owned(),
         description: Some(DEFAULT_ZONE_DESCRIPTION.to_owned()),
@@ -230,6 +231,7 @@ fn display_zone(scene_id: SceneId, display: LegacyProfileDisplay) -> Zone {
         None,
     );
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: derived_zone_id(scene_id, &zone_key),
         name: format!("{device_id} Face"),
         description: Some(format!("Display face for {device_id}")),

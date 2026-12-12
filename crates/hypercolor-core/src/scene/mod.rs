@@ -132,6 +132,7 @@ pub enum ZoneMutationError {
 /// layers, or device assignment.
 #[derive(Debug, Clone, Default)]
 pub struct ZoneMetaPatch {
+    pub audio: Option<hypercolor_types::scene::ZoneAudio>,
     pub name: Option<String>,
     pub description: Option<Option<String>>,
     pub color: Option<Option<String>>,
@@ -1335,6 +1336,7 @@ impl SceneManager {
 #[must_use]
 pub fn default_primary_zone(layout: SpatialLayout) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: DEFAULT_ZONE_NAME.to_owned(),
         description: Some(DEFAULT_ZONE_DESCRIPTION.to_owned()),

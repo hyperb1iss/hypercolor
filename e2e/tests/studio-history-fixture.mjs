@@ -245,6 +245,15 @@ export async function openHistory(page, {
       return;
     }
     const zoneMatch = path.match(/^\/api\/v1\/scene\/zones\/([^/]+)$/);
+    if (zoneMatch && request.method() === "PATCH" && body.audio) {
+      expect(refuseFence(scene, ifMatch)).toBeNull();
+      const stored = scene.zones.find((zone) => zone.id === zoneMatch[1]);
+      stored.audio = body.audio;
+      scene.revision += 1;
+      await route.fulfill({ json: envelope(stored), headers: daemonHeaders(scene, { fence: true }) });
+      notify();
+      return;
+    }
     if (zoneMatch && request.method() === "DELETE") {
       expect(refuseFence(scene, ifMatch), `zone delete fenced at ${ifMatch}`).toBeNull();
       scene.zones = scene.zones.filter((stored) => stored.id !== zoneMatch[1]);

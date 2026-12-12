@@ -588,6 +588,7 @@ async fn current_effect_scene_snapshot(
             continue;
         }
 
+        audio_capture_active |= zone.uses_audio_bindings();
         for layer in &zone.layers {
             if !layer.enabled {
                 continue;
@@ -606,7 +607,9 @@ async fn current_effect_scene_snapshot(
                 } => {
                     sensor_input_active |= !control_bindings.is_empty();
                     if let Some(entry) = registry.get(effect_id) {
-                        audio_capture_active |= entry.metadata.audio_reactive;
+                        audio_capture_active |= zone.audio.is_rig()
+                            && entry.metadata.audio_reactive
+                            && !zone.layer_is_dormant(layer);
                         screen_capture_active |= entry.metadata.screen_reactive;
                         interaction_capture_active |= entry.metadata.requires_interaction();
                         media_input_active |= effect_has_tag(&entry.metadata.tags, "media");
@@ -829,6 +832,7 @@ mod tests {
 
     fn sample_zone(effect_id: EffectId) -> Zone {
         Zone {
+            audio: hypercolor_types::scene::ZoneAudio::Rig,
             id: ZoneId::new(),
             name: "Test Zone".into(),
             description: None,
@@ -1212,6 +1216,38 @@ mod tests {
                 .await;
         assert!(second.demand.audio_capture_active);
         assert!(second.demand.screen_capture_active);
+
+        let mut muted = sample_zone(effect_id);
+        muted.audio = hypercolor_types::scene::ZoneAudio::None;
+        let mut scene_runtime = scene_runtime;
+        scene_runtime.resolved_zones = vec![muted.clone(), sample_zone(effect_id)].into();
+        scene_runtime.resolved_zones_revision += 1;
+        let mixed =
+            current_effect_scene_snapshot(&state, &mut scene_snapshot_cache, &scene_runtime, false)
+                .await;
+        assert!(mixed.demand.audio_capture_active);
+        let mut zone = sample_zone(effect_id);
+        zone.layers[0].source = LayerSource::ColorFill { rgba: [1.0; 4] };
+        zone.layers[0].bindings.push(LayerBinding {
+            target: LayerParameter::Opacity,
+            source: BindingSource::AudioBand {
+                band: hypercolor_types::layer::AudioBand::Bass,
+            },
+            map: BindingMap::linear(0.0..=1.0, 0.0..=1.0),
+        });
+        scene_runtime.resolved_zones = vec![muted.clone(), zone].into();
+        scene_runtime.resolved_zones_revision += 1;
+        let bound =
+            current_effect_scene_snapshot(&state, &mut scene_snapshot_cache, &scene_runtime, false)
+                .await;
+        assert!(bound.demand.audio_capture_active);
+        scene_runtime.resolved_zones = vec![muted].into();
+        scene_runtime.resolved_zones_revision += 1;
+        let quiet =
+            current_effect_scene_snapshot(&state, &mut scene_snapshot_cache, &scene_runtime, false)
+                .await;
+        assert!(!quiet.demand.audio_capture_active);
+        assert!(quiet.demand.screen_capture_active);
         assert!(
             second.dependency_key.dependency_generation
                 > first.dependency_key.dependency_generation

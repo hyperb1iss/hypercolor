@@ -91,6 +91,7 @@ fn zone_resource_with_outputs(outputs: Vec<Output>) -> ZoneResource {
         })
         .unzip();
     ZoneResource {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Zone".to_owned(),
         description: None,

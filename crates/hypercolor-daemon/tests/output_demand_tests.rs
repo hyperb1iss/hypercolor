@@ -133,6 +133,7 @@ fn primary_zone(
     layout: SpatialLayout,
 ) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Primary".into(),
         description: None,

@@ -43,6 +43,7 @@ for (const [how, keep] of [
     library.hold();
     await dialog.getByRole("button", { name: "Delete zone" }).click();
     await expect.poll(library.waiting).toBe(1);
+    await expect(dialog.getByRole("button", { name: "Keep zone" })).toBeFocused();
     await keep(page);
     await expect(dialog).toBeHidden();
     library.release();
@@ -148,4 +149,24 @@ test("a rebuilt zone gets no layers while nobody can say which scene it shows", 
   await undo.click();
   await expect(page.getByText(/^Restored Accent lights, but/)).toBeVisible();
   expect(writes.filter((write) => write.path.endsWith("/layers"))).toEqual([]);
+});
+
+test("zone audio can be turned off and undone without muting another zone", async ({ page }) => {
+  const { writes, scene, undo } = await openHistory(page);
+  await page.getByRole("tab", { name: /Accent lights/ }).click();
+  const audio = page.getByRole("menuitemcheckbox", { name: "React to audio" });
+  await page.getByTitle("Zone options").click();
+  await expect(audio).toBeChecked();
+  await audio.click();
+  await expect.poll(() => scene.zones[1].audio).toBe("none");
+  await expect(undo).toBeEnabled();
+  await page.getByTitle("Zone options").click();
+  await expect(audio).not.toBeChecked();
+  await expect(page.getByRole("menuitem", { name: "Rename", exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(audio).toBeHidden();
+  await undo.click();
+  await expect.poll(() => scene.zones[1].audio).toBe("rig");
+  expect(writes.map((w) => w.body)).toEqual([{ audio: "none" }, { audio: "rig" }]);
+  expect(writes.every((w) => w.path.endsWith(SECOND))).toBe(true);
 });

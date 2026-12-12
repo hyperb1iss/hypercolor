@@ -592,6 +592,7 @@ fn primary_zone(
         None,
     )];
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Primary".into(),
         description: None,
@@ -621,6 +622,7 @@ fn custom_zone(
         None,
     )];
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: name.into(),
         description: None,
@@ -650,6 +652,7 @@ fn display_zone(
         None,
     )];
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: screen_zone_id(device_id),
         name: "Display".into(),
         description: None,

@@ -214,6 +214,7 @@ fn render_zone(
 ) -> Zone {
     let controls = HashMap::from([("color".to_owned(), ControlValue::linear_color(color))]);
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: zone_id.to_owned(),
         description: None,

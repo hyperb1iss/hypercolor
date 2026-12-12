@@ -40,6 +40,7 @@ fn member(id: &str, device: &str, segment: Option<&str>, name: &str) -> ZoneMemb
 
 fn zone(name: &str, role: ZoneRole, members: Vec<ZoneMember>) -> ZoneResource {
     ZoneResource {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: name.to_owned(),
         description: None,

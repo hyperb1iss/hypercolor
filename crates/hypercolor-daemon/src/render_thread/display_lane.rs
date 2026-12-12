@@ -1192,6 +1192,7 @@ mod tests {
             layer
         };
         let zone = Zone {
+            audio: hypercolor_types::scene::ZoneAudio::Rig,
             id: ZoneId::new(),
             name: "Main".into(),
             description: None,

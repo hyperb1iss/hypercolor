@@ -1278,6 +1278,7 @@ fn build_default_display_zone(
     layout: SpatialLayout,
 ) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: format!("{device_name} Face"),
         description: Some(format!("Default face for {device_name}")),
