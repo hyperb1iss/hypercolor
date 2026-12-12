@@ -59,6 +59,8 @@ use self::linux as linux_audio;
 use hypercolor_types::audio::{CHROMA_BINS, MEL_BANDS, SPECTRUM_BINS};
 
 const DEFAULT_AUDIO_FRAME_DT: f32 = 1.0 / 60.0;
+/// Nominal update cadence of the sample-clocked analyzer.
+pub const AUDIO_ANALYSIS_HZ: u32 = 100;
 const AUDIO_RING_DURATION_MS: usize = 500;
 const AUDIO_ANALYSIS_IDLE: Duration = Duration::from_millis(2);
 const AUDIO_SNAPSHOT_FRESHNESS: Duration = Duration::from_millis(250);
@@ -200,7 +202,7 @@ impl AudioAnalyzer {
         mut publish: impl FnMut(u64, AudioData),
     ) -> anyhow::Result<()> {
         let rate = self.sample_rate_hz();
-        let hop = usize::try_from(rate.div_ceil(100))
+        let hop = usize::try_from(rate.div_ceil(AUDIO_ANALYSIS_HZ))
             .unwrap_or(usize::MAX)
             .clamp(1, self.fft.fft_size());
         while !samples.is_empty() {

@@ -1897,7 +1897,14 @@ impl InputPublicationSchedule {
     fn synchronize(&mut self, demand: &InputPublicationCadence, now: Instant) {
         for source in SOURCE_KINDS {
             let cadence = &mut self.sources[source_kind_index(source)];
-            let requested_hz = demand.requested_hz(source);
+            // A separate frame-rate sampler can hold an already analyzed
+            // kick for a whole frame. Follow the analyzer while demanded.
+            let requested_hz = match (source, demand.requested_hz(source)) {
+                (SourceKind::Audio, hz) if hz > 0 => {
+                    hz.max(hypercolor_core::input::audio::AUDIO_ANALYSIS_HZ)
+                }
+                (_, hz) => hz,
+            };
             if requested_hz == 0 {
                 *cadence = SourceCadence::default();
             } else if cadence.requested_hz != requested_hz {
