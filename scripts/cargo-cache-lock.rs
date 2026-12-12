@@ -329,13 +329,17 @@ fn run_locked(mut args: env::ArgsOs) -> io::Result<i32> {
     };
     let child_pid = child.id();
     let child_group = child_pid;
-    fs::write(&lease_path, format!("{child_group}\n"))?;
-    let (code, _forwarded_signal) = wait_for_child(child_pid, child_group, &process_group)?;
+    // Even if updating the lease fails, the launched job owns the terminal
+    // and needs the lock until its work is done.
+    let lease_update = fs::write(&lease_path, format!("{child_group}\n"));
+    let outcome = wait_for_child(child_pid, child_group, &process_group);
     foreground(process_group.tty_fd, process_group.caller);
     if !process_group_active(child_group) {
         remove_lease(&lease_path)?;
     }
     drop(lock);
+    let (code, _forwarded_signal) = outcome?;
+    lease_update?;
     Ok(code)
 }
 
