@@ -445,6 +445,7 @@ SUBSYSTEM=="hidraw", ATTRS{modalias}=="usb:v0B05p1939d*ic03isc*ip*in02", MODE="0
 SUBSYSTEM=="hidraw", ATTRS{modalias}=="usb:v0B05p19AFd*ic03isc*ip*in02", MODE="0660", GROUP="users", TAG+="uaccess"
 SUBSYSTEM=="hidraw", ATTRS{modalias}=="usb:v0B05p1AA6d*ic03isc*ip*in02", MODE="0660", GROUP="users", TAG+="uaccess"
 SUBSYSTEM=="hidraw", ATTRS{modalias}=="usb:v0B05p1BEDd*ic03isc*ip*in02", MODE="0660", GROUP="users", TAG+="uaccess"
+SUBSYSTEM=="hidraw", ATTRS{modalias}=="usb:v0B05p1CD2d0100dc*ic03isc*ip*in01", MODE="0660", GROUP="users", TAG+="uaccess"
 
 # ─── Lian Li ──────────────────────────────────────────────────────────────────
 # TL Fan Hub (7372) and the L-Wireless controller's TX (8040) and RX (8041),

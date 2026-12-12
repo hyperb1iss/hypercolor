@@ -5,12 +5,13 @@ use criterion::{
     BenchmarkGroup, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main,
     measurement::WallTime,
 };
+use hypercolor_hal::database::ProtocolDatabase;
 use hypercolor_hal::drivers::nollie::{NollieModel, NollieProtocol, ProtocolVersion};
 use hypercolor_hal::drivers::nzxt::{Gen2Profile, NzxtGen2Protocol, NzxtKrakenEliteV2Protocol};
 use hypercolor_hal::drivers::qmk::{ProtocolRevision, QmkKeyboardConfig, QmkProtocol};
 use hypercolor_hal::drivers::razer::{KrakenModel, KrakenProtocol};
 use hypercolor_hal::drivers::wooting::{WootingInterface, WootingModel, WootingProtocol};
-use hypercolor_hal::protocol::Protocol;
+use hypercolor_hal::protocol::{FrameBatch, Protocol};
 
 fn benchmark_config() -> Criterion {
     Criterion::default()
@@ -73,6 +74,26 @@ fn bench_protocol_case<P>(
 
 fn bench_protocol_encoding(c: &mut Criterion) {
     let mut group = c.benchmark_group("hal_protocol_encoding");
+    if let Some(descriptor) =
+        ProtocolDatabase::lookup_with_firmware(0x0b05, 0x1cd2, None, Some(0x0100))
+    {
+        let logo = (descriptor.protocol.build)();
+        let mut commands = Vec::new();
+        group.throughput(Throughput::Elements(1));
+        group.bench_function("asus_neo_logo", |b| {
+            b.iter(|| {
+                let FrameBatch::Write {
+                    completion: Some(token),
+                    ..
+                } = logo.encode_frame_into(black_box(&[[4, 8, 16]]), &mut commands)
+                else {
+                    panic!("expected a logo update")
+                };
+                black_box(&commands);
+                logo.frame_write_finished(token, true);
+            });
+        });
+    }
     let qmk_revd_87 = QmkProtocol::new(QmkKeyboardConfig::new(87, ProtocolRevision::RevD));
     let qmk_revd_104 = QmkProtocol::new(QmkKeyboardConfig::new(104, ProtocolRevision::RevD));
     let prism8 = NollieProtocol::new(NollieModel::Prism8);

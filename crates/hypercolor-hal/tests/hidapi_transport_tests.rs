@@ -58,8 +58,11 @@ fn hidapi_output_write_accepts_windows_padded_length() {
 }
 
 #[test]
-fn hidapi_output_write_accepts_synchronous_completion() {
-    assert!(check_output_write_for_testing(0, 1024).is_ok());
+fn only_windows_reports_zero_for_a_successful_synchronous_completion() {
+    assert_eq!(
+        check_output_write_for_testing(0, 1024).is_ok(),
+        cfg!(windows)
+    );
 }
 
 #[test]
