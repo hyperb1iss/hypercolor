@@ -1,16 +1,84 @@
+//! Audio controls and a signal check using the current effect's demand.
+
 use leptos::prelude::*;
 
 use hypercolor_types::config::HypercolorConfig;
 
+use crate::api::InputSourceStatus;
 use crate::app::WsContext;
 use crate::components::settings_controls::*;
 use crate::icons::*;
+use crate::ws::messages::ConnectionState;
 
-use super::read_config;
+use super::{SettingsStatus, read_config};
 
-// ── Audio VU Meter ────────────────────────────────────────────────────────
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Capture {
+    Off,
+    Disabled,
+    Offline,
+    Checking,
+    Idle,
+    Denied,
+    Missing,
+    NoMonitor,
+    Stale,
+    Unavailable,
+    Listening,
+}
 
-/// Compact level meter bar.
+impl Capture {
+    fn from_source(source: &InputSourceStatus) -> Self {
+        match source
+            .lifecycle_issue
+            .as_ref()
+            .or(source.issue.as_ref())
+            .map(|issue| issue.code.as_str())
+        {
+            Some("audio_permission_denied") => return Self::Denied,
+            Some("audio_device_lost") => return Self::Missing,
+            Some("audio_loopback_unavailable") => return Self::NoMonitor,
+            _ => {}
+        }
+        if source.denied_resource_count > 0 {
+            Self::Denied
+        } else if matches!(source.state.as_str(), "failed" | "unavailable") {
+            Self::Unavailable
+        } else if !source.demanded {
+            Self::Idle
+        } else if source.freshness == "stale" {
+            Self::Stale
+        } else if source.freshness == "awaiting_sample" || source.state == "starting" {
+            Self::Checking
+        } else if matches!(source.state.as_str(), "live" | "degraded") {
+            Self::Listening
+        } else {
+            Self::Unavailable
+        }
+    }
+
+    fn hint(self, signal: bool) -> &'static str {
+        match self {
+            Self::Off => "Audio capture is off.",
+            Self::Disabled => "Choose an audio device to receive a signal.",
+            Self::Offline => "Disconnected. Waiting for Hypercolor to reconnect.",
+            Self::Checking => "Checking audio...",
+            Self::Idle => {
+                "Idle. Apply an audio effect like Iris, then play music to check the levels."
+            }
+            Self::Denied => {
+                "Audio access denied. Allow Hypercolor to record audio in system settings."
+            }
+            Self::Missing => "Device unavailable. Reconnect it or choose another source.",
+            Self::NoMonitor => "Playback unavailable. Choose another source to use audio effects.",
+            Self::Stale => "Signal stopped. Check the device connection or change the source.",
+            Self::Unavailable => "Audio unavailable. Check the source and try again.",
+            Self::Listening if signal => "Signal detected",
+            Self::Listening => "Quiet. Play music to check the levels.",
+        }
+    }
+}
+
 #[component]
 fn LevelBar(
     label: &'static str,
@@ -19,134 +87,75 @@ fn LevelBar(
 ) -> impl IntoView {
     view! {
         <div class="flex items-center gap-2 min-w-0">
-            <span class="text-[10px] font-mono text-fg-tertiary/60 w-7 shrink-0 text-right uppercase">{label}</span>
-            <div class="flex-1 h-1.5 rounded-full overflow-hidden" style="background: rgba(139, 133, 160, 0.1)">
-                <div
-                    class="h-full rounded-full transition-all duration-100"
-                    style=move || format!(
-                        "width: {pct}%; background: {color}; box-shadow: 0 0 6px {color}40",
-                        pct = (value.get() * 100.0).clamp(0.0, 100.0),
-                        color = color,
-                    )
-                />
+            <span class="text-[11px] font-mono text-fg-secondary w-10 shrink-0 uppercase">{label}</span>
+            <div role="meter" aria-label=label aria-valuemin="0" aria-valuemax="100"
+                aria-valuenow=move || format!("{:.0}", (value.get() * 100.0).clamp(0.0,100.0))
+                class="flex-1 h-1.5 rounded-full overflow-hidden bg-edge-subtle">
+                <div class=format!("h-full rounded-full motion-safe:transition-[width] duration-100 {color}")
+                    style:width=move || format!("{}%", (value.get() * 100.0).clamp(0.0,100.0)) />
             </div>
         </div>
     }
 }
 
-/// Live VU meter shown when audio capture is enabled.
 #[component]
-fn AudioVuMeter(#[prop(into)] enabled: Signal<bool>) -> impl IntoView {
+fn AudioVuMeter(enabled: Signal<bool>, device: Signal<String>) -> impl IntoView {
     let ws = expect_context::<WsContext>();
-
+    let status = expect_context::<SettingsStatus>();
+    let capture = Memo::new(move |_| {
+        if !enabled.get() {
+            Capture::Off
+        } else if device.get() == "none" {
+            Capture::Disabled
+        } else if ws.connection_state.get() != ConnectionState::Connected {
+            Capture::Offline
+        } else {
+            status.with(|status| match status {
+                None => Capture::Checking,
+                Some(Err(_)) => Capture::Unavailable,
+                Some(Ok(status)) => status
+                    .input
+                    .sources
+                    .iter()
+                    .find(|s| s.kind == "audio" && !s.retired)
+                    .map_or(Capture::Missing, Capture::from_source),
+            })
+        }
+    });
+    let sample = Signal::derive(move || {
+        if capture.get() == Capture::Listening {
+            ws.audio_level.get()
+        } else {
+            Default::default()
+        }
+    });
+    let hint = Memo::new(move |_| capture.get().hint(sample.get().level > 0.01));
     view! {
-        <Show when=move || enabled.get()>
-            <div class="mb-4 px-3 py-3 rounded-lg animate-enter-fade" style="background: rgba(139, 133, 160, 0.04); border: 1px solid rgba(139, 133, 160, 0.06)">
-                <div class="flex items-center gap-4">
-                    // Beat indicator + status
-                    <div class="shrink-0 flex items-center gap-2 pl-1">
-                        <div
-                            class="w-2.5 h-2.5 rounded-full transition-all"
-                            style=move || {
-                                let al = ws.audio_level.get();
-                                if al.beat {
-                                    "background: rgb(225, 53, 255); box-shadow: 0 0 8px rgba(225, 53, 255, 0.6); transform: scale(1.3)"
-                                } else if al.level > 0.01 {
-                                    "background: rgba(128, 255, 234, 0.5); box-shadow: 0 0 4px rgba(128, 255, 234, 0.3); transform: scale(1)"
-                                } else {
-                                    "background: rgba(139, 133, 160, 0.25); box-shadow: none; transform: scale(1)"
-                                }
-                            }
-                        />
-                    </div>
-
-                    // Level bars
-                    <div class="flex-1 space-y-1.5 min-w-0">
-                        <LevelBar
-                            label="vol"
-                            value=Signal::derive(move || ws.audio_level.get().level)
-                            color="rgba(128, 255, 234, 0.8)"
-                        />
-                        <div class="flex gap-3">
-                            <div class="flex-1">
-                                <LevelBar
-                                    label="bass"
-                                    value=Signal::derive(move || ws.audio_level.get().bass)
-                                    color="rgba(225, 53, 255, 0.7)"
-                                />
-                            </div>
-                            <div class="flex-1">
-                                <LevelBar
-                                    label="mid"
-                                    value=Signal::derive(move || ws.audio_level.get().mid)
-                                    color="rgba(255, 106, 193, 0.7)"
-                                />
-                            </div>
-                            <div class="flex-1">
-                                <LevelBar
-                                    label="hi"
-                                    value=Signal::derive(move || ws.audio_level.get().treble)
-                                    color="rgba(241, 250, 140, 0.7)"
-                                />
-                            </div>
-                        </div>
-                    </div>
-
-                    // Numeric readout
-                    <div class="shrink-0 pr-1 text-right">
-                        <span
-                            class="text-xs font-mono tabular-nums"
-                            style=move || {
-                                let level = ws.audio_level.get().level;
-                                if level > 0.8 {
-                                    "color: rgba(255, 99, 99, 0.8)"
-                                } else if level > 0.01 {
-                                    "color: rgba(128, 255, 234, 0.6)"
-                                } else {
-                                    "color: rgba(139, 133, 160, 0.3)"
-                                }
-                            }
-                        >
-                            {move || {
-                                let level = ws.audio_level.get().level;
-                                if level > 0.01 {
-                                    let db = (20.0 * level.log10()).max(-60.0);
-                                    format!("{db:.0} dB")
-                                } else {
-                                    "-\u{221e} dB".to_string()
-                                }
-                            }}
-                        </span>
-                    </div>
-                </div>
-                // Live status hint
-                <div class="flex items-center justify-between mt-2 px-1">
-                    <span
-                        class="text-[10px] font-mono uppercase tracking-wider"
-                        style=move || {
-                            let level = ws.audio_level.get().level;
-                            if level > 0.01 {
-                                "color: rgba(128, 255, 234, 0.5)"
-                            } else {
-                                "color: rgba(139, 133, 160, 0.3)"
-                            }
-                        }
-                    >
+        <div class="rounded-lg bg-surface-overlay/40 border border-edge-subtle p-3 my-2 space-y-3">
+            <div class="flex gap-3 items-center justify-between text-xs text-fg-secondary">
+                <span data-testid="audio-hint">{move || hint.get()}</span>
+                <Show when=move || capture.get() == Capture::Listening>
+                    <span class="font-mono tabular-nums shrink-0 flex items-center gap-2">
+                        <span class="rounded-full w-2 h-2 bg-edge-subtle"
+                            class=("bg-accent!", move || sample.get().beat) />
                         {move || {
-                            let al = ws.audio_level.get();
-                            if al.beat {
-                                "Beat detected"
-                            } else if al.level > 0.01 {
-                                "Listening..."
-                            } else {
-                                "Waiting for signal"
-                            }
+                            let level = sample.get().level;
+                            if level > 0.001 { format!("{:.0} dB", 20.0 * level.log10()) } else { "< -60 dB".to_owned() }
                         }}
                     </span>
-                    <span class="text-[10px] text-fg-tertiary/30 font-mono">"Play audio to test"</span>
-                </div>
+                </Show>
             </div>
-        </Show>
+            <Show when=move || enabled.get() && device.get() != "none">
+                <div class="grid grid-cols-1 lg:grid-cols-3 gap-x-4 gap-y-2">
+                    <div class="lg:col-span-3">
+                        <LevelBar label="Level" value=Signal::derive(move || sample.get().level) color="bg-status-info" />
+                    </div>
+                    <LevelBar label="Bass" value=Signal::derive(move || sample.get().bass) color="bg-accent" />
+                    <LevelBar label="Mid" value=Signal::derive(move || sample.get().mid) color="bg-status-success" />
+                    <LevelBar label="High" value=Signal::derive(move || sample.get().treble) color="bg-status-warning" />
+                </div>
+            </Show>
+        </div>
     }
 }
 
@@ -184,17 +193,16 @@ pub fn AudioSection(
         <section id="section-audio" class="pt-5 pb-3 space-y-0">
             <SectionHeader title="Audio" icon=LuAudioLines />
             <CaptureLockNotice subject="The audio capture switch and device" />
-            <AudioVuMeter enabled=enabled />
             <SettingToggle
-                label="Enabled"
-                description="Enable audio capture and spectrum analysis for reactive effects"
+                label="Audio capture"
+                description="Listen when an audio effect needs sound."
                 key="audio.enabled"
                 value=enabled
                 on_change=on_change
             />
             <SettingDropdown
-                label="Device"
-                description="Audio source for reactive effects; applies live when Hypercolor can switch safely"
+                label="Audio source"
+                description="System Monitor follows the default playback device. To use a microphone, select it explicitly."
                 key="audio.device"
                 value=device
                 options=audio_devices
@@ -202,10 +210,11 @@ pub fn AudioSection(
                 disabled=audio_device_disabled
                 on_change=on_change
             />
+            <AudioVuMeter enabled=enabled device=device />
             <AdvancedDisclosure>
                 <SettingDropdown
                     label="FFT Size"
-                    description="Frequency resolution — higher values give finer detail but more latency"
+                    description="Higher values give finer frequency detail and add latency."
                     key="audio.fft_size"
                     value=fft_size
                     options=Signal::stored(fft_options)
@@ -239,5 +248,39 @@ pub fn AudioSection(
             </AdvancedDisclosure>
             <SectionReset section_label="Audio" on_reset=Callback::new(move |()| on_reset.run("audio".to_string())) />
         </section>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::InputSourceIssueStatus;
+
+    #[test]
+    fn stale_and_inactive_sources_do_not_reuse_a_previous_level() {
+        let mut source = InputSourceStatus {
+            kind: "audio".into(),
+            state: "live".into(),
+            freshness: "fresh".into(),
+            ..InputSourceStatus::default()
+        };
+        assert_eq!(Capture::from_source(&source), Capture::Idle);
+        source.demanded = true;
+        let listening = Capture::from_source(&source);
+        assert_eq!(listening, Capture::Listening);
+        assert_ne!(listening.hint(false), listening.hint(true));
+        source.freshness = "stale".into();
+        assert_eq!(Capture::from_source(&source), Capture::Stale);
+        source.lifecycle_issue = Some(InputSourceIssueStatus {
+            code: "audio_permission_denied".into(),
+            ..InputSourceIssueStatus::default()
+        });
+        assert_eq!(Capture::from_source(&source), Capture::Denied);
+        source
+            .lifecycle_issue
+            .as_mut()
+            .expect("lifecycle issue")
+            .code = "audio_device_lost".into();
+        assert_eq!(Capture::from_source(&source), Capture::Missing);
     }
 }
