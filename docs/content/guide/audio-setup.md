@@ -42,11 +42,15 @@ This returns the sources the daemon has enumerated along with which one is curre
 
 ---
 
-## Windows playback {#windows-enable-a-loopback-device}
+<a id="windows-enable-a-loopback-device"></a>
+
+## Windows playback
 
 System Monitor captures the default playback endpoint through WASAPI loopback. Leave it selected for speakers or headphones. If you already route audio through Stereo Mix or a virtual cable, you can pick that input by name.
 
-## macOS playback and virtual inputs {#macos-install-a-loopback-driver}
+<a id="macos-install-a-loopback-driver"></a>
+
+## macOS playback and virtual inputs
 
 For an output-only device, System Monitor uses a Core Audio tap. Allow system audio recording when macOS asks. If you declined, check **System Settings > Privacy & Security > Screen & System Audio Recording**.
 
