@@ -113,19 +113,22 @@ Provided methods worth overriding:
 
 ## ProtocolError and ProtocolResponse
 
-`ProtocolError` has exactly four variants and every one of them is a struct
-variant. There is no unit variant and no `InternalError`:
+Each `ProtocolError` variant has named fields.
 
 ```rust
 ProtocolError::CrcMismatch { expected: u8, actual: u8 }
 ProtocolError::MalformedResponse { detail: String }
 ProtocolError::DeviceError { status: ResponseStatus }
+ProtocolError::UnsafeToReopen { model: &'static str }
 ProtocolError::EncodingError { detail: String }
 ```
 
-`ResponseStatus` is `Ok | Busy | Failed | Timeout | Unsupported`. Return
-`Unsupported` for a response marker the protocol does not recognize; there is no
-`Unknown` variant.
+Use `ProtocolError::UnsafeToReopen` only when the device positively
+identifies a model that can stop working if opened again. The USB backend
+remembers that fingerprint until the daemon exits. An unsupported model
+that is safe to probe again gets `DeviceError { status: ResponseStatus::Unsupported }`.
+
+`ResponseStatus` is `Ok | Busy | Failed | Timeout | Unsupported | Unsolicited`.
 
 `ProtocolResponse` has no impl block, so there are no constructors. Build it as a
 struct literal:
@@ -152,7 +155,12 @@ ProtocolCommand {
 }
 ```
 
-`ProtocolCommand::listen(settle, timeout)` builds a command that writes nothing: it waits, reads one report, and treats silence as success. Use it when what the device volunteers decides whether anything is safe to send. An error from `parse_response` on that report ends the init sequence before the commands behind it are written (Thermalright firmware 4.07 is the worked example).
+Use `ProtocolCommand::listen(settle, timeout)` to wait for a report before
+writing anything. Silence lets the next command run. The actor can retry
+`Busy` and `Timeout` responses, including errors with those statuses.
+A silent retry can therefore let the next command run. Every other
+`parse_response` error stops the batch. Thermalright firmware 4.07 uses
+`UnsafeToReopen` when a streaming panel announces itself.
 
 `transfer_type` tells the transport _how_ to send — some devices mix HID feature reports for commands with bulk transfers for color data (Corsair LINK), or feature reports for commands with output reports for colors (Lian Li).
 

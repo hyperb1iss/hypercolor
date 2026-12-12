@@ -4280,46 +4280,65 @@ async fn an_empty_read_is_not_forgiven_for_a_required_reply() {
     );
 }
 
-/// The streaming Thermalright panel announces itself during the listen. It
-/// must never be sent the handshake that reboots it, and the connect must
-/// not be retried into another open.
+/// Rebuilding the backend or getting a new registry id on rediscovery must
+/// not reopen a streaming panel. Other units on the same firmware still
+/// need to reconnect after sleep.
 #[tokio::test(start_paused = true)]
-async fn a_streaming_thermalright_panel_is_refused_before_anything_is_written() {
+async fn only_the_streaming_thermalright_panel_is_refused_across_scans() {
     use hypercolor_hal::drivers::thermalright::HidLcdProtocol;
 
-    let protocol = HidLcdProtocol::listen_first();
+    let original = UsbBackend::new();
+    let mut panel = thermalright_lcd_discovered(Some("0x0407"));
+    let pending = pending_from_discovered(&panel).expect("streaming panel");
+    let protocol = (pending.descriptor.protocol.build)();
     let transport = ScriptedReadTransport::new(vec![Ok(vec![
         0xDA, 0xDB, 0xDC, 0xDD, 0x00, 0x3A, 0x00, 0x00,
     ])]);
 
-    let error = UsbBackend::run_commands(&protocol, &transport, &protocol.init_sequence())
+    let init = protocol.init_sequence();
+    let error = original
+        .protocol_configs
+        .open_unless_refused(
+            pending.fingerprint,
+            UsbBackend::run_commands(protocol.as_ref(), &transport, &init),
+        )
         .await
         .expect_err("the short reply refuses the panel");
-
     assert!(
         transport.sends().is_empty(),
-        "the handshake was never written"
+        "no handshake on the first open"
     );
 
-    let device_id = DeviceId::new();
     let connect = map_hal_transport_error(
-        device_id,
+        panel.info.id,
         USB_OUTPUT_BACKEND_ID,
         DeviceTransportOperation::Connect,
         &error,
     );
     assert!(matches!(connect, DeviceError::Unsupported { .. }));
-    assert!(
-        !DeviceLifecyclePolicy::default().should_retry_connect_failure(&connect),
-        "a refused panel is not opened again"
-    );
-}
+    assert!(!DeviceLifecyclePolicy::default().should_retry_connect_failure(&connect));
 
-/// A quiet 4.07 panel gets the ordinary handshake and is identified by it.
-#[tokio::test(start_paused = true)]
-async fn a_quiet_thermalright_panel_on_4_07_gets_the_ordinary_handshake() {
-    use hypercolor_hal::drivers::thermalright::HidLcdProtocol;
+    original.protocol_configs.remove_device(panel.info.id).await;
+    panel.info.id = DeviceId::new();
+    let backend = UsbBackend::with_protocol_config_store(original.protocol_configs.clone());
+    backend.adopt_device(&panel).expect("rediscovery");
+    let pending = backend
+        .pending_for_connect(&panel.info.id)
+        .expect("adopted");
+    let refused = backend
+        .protocol_configs
+        .open_unless_refused::<()>(pending.fingerprint, async {
+            panic!("a discovery sweep reopened the streaming panel")
+        })
+        .await
+        .expect_err("refused before transport open");
+    assert!(matches!(
+        refused.downcast_ref::<ProtocolError>(),
+        Some(ProtocolError::UnsafeToReopen { .. })
+    ));
 
+    panel.fingerprint = DeviceFingerprint::from_persisted("usb:0416:5302:other");
+    panel.info.id = DeviceId::new();
     let mut reply = vec![0_u8; 512];
     reply[..4].copy_from_slice(&[0xDA, 0xDB, 0xDC, 0xDD]);
     reply[5] = 58;
@@ -4330,14 +4349,22 @@ async fn a_quiet_thermalright_panel_on_4_07_gets_the_ordinary_handshake() {
         Err(TransportError::Timeout { timeout_ms: 5000 }),
         Ok(Vec::new()),
     ] {
+        backend.adopt_device(&panel).expect("ordinary panel");
+        let pending = backend
+            .pending_for_connect(&panel.info.id)
+            .expect("adopted");
         let protocol = HidLcdProtocol::listen_first();
         let transport = ScriptedReadTransport::new(vec![silence, Ok(reply.clone())]);
-
-        UsbBackend::run_commands(&protocol, &transport, &protocol.init_sequence())
+        let init = protocol.init_sequence();
+        backend
+            .protocol_configs
+            .open_unless_refused(
+                pending.fingerprint,
+                UsbBackend::run_commands(&protocol, &transport, &init),
+            )
             .await
-            .expect("silence, then a standard reply, connects the panel");
-
-        assert_eq!(transport.sends().len(), 1, "one handshake report");
+            .expect("the other panel connects and reconnects");
+        assert_eq!(transport.sends().len(), 1, "one handshake per open");
         assert_eq!(protocol.handshake().map(|reply| reply.pm), Some(58));
     }
 }
@@ -4698,6 +4725,7 @@ fn driver_usb_descriptor(publishes_input: bool) -> &'static DeviceDescriptor {
 
 fn pending_for(descriptor: &'static DeviceDescriptor) -> PendingUsbDevice {
     PendingUsbDevice {
+        fingerprint: DeviceFingerprint::from_persisted("usb:test:input"),
         vendor_id: descriptor.vendor_id,
         product_id: descriptor.product_id,
         serial: None,

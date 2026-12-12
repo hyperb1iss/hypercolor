@@ -18,7 +18,7 @@ use hypercolor_driver_api::{
 };
 use hypercolor_driver_support::{DeviceSession, Session, SessionTable};
 use hypercolor_hal::database::{DeviceDescriptor, TransportType};
-use hypercolor_hal::protocol::Protocol;
+use hypercolor_hal::protocol::{Protocol, ProtocolError};
 use hypercolor_hal::protocol_config::{
     ProtocolRuntimeConfig, runtime_config_for_attachment_profile,
 };
@@ -35,7 +35,8 @@ use hypercolor_hal::transport::vendor::UsbVendorTransport;
 use hypercolor_hal::transport::{HidRawOpenRequest, Transport, TransportError};
 use hypercolor_types::attachment::DeviceComponentProfile;
 use hypercolor_types::device::{
-    DeviceError, DeviceId, DeviceInfo, OwnedDisplayFramePayload, USB_OUTPUT_BACKEND_ID,
+    DeviceError, DeviceFingerprint, DeviceId, DeviceInfo, OwnedDisplayFramePayload,
+    USB_OUTPUT_BACKEND_ID,
 };
 use tokio::sync::{RwLock, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -110,6 +111,7 @@ fn duration_micros(duration: Duration) -> u64 {
 
 #[derive(Clone)]
 struct PendingUsbDevice {
+    fingerprint: DeviceFingerprint,
     vendor_id: u16,
     product_id: u16,
     serial: Option<String>,
@@ -687,12 +689,35 @@ impl UsbDisplaySink {
 #[derive(Clone, Default)]
 pub struct UsbProtocolConfigStore {
     configs: Arc<RwLock<HashMap<DeviceId, ProtocolRuntimeConfig>>>,
+    // A scan can adopt a new id for the same panel. Keep this separate
+    // from removable configuration for the lifetime of the daemon.
+    unsafe_to_reopen: Arc<StdMutex<HashMap<DeviceFingerprint, &'static str>>>,
 }
 
 impl UsbProtocolConfigStore {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    async fn open_unless_refused<T>(
+        &self,
+        fingerprint: DeviceFingerprint,
+        open: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let refused = || {
+            self.unsafe_to_reopen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        if let Some(&model) = refused().get(&fingerprint) {
+            return Err(ProtocolError::UnsafeToReopen { model }.into());
+        }
+        open.await.inspect_err(|error| {
+            if let Some(ProtocolError::UnsafeToReopen { model }) = error.downcast_ref() {
+                refused().insert(fingerprint, model);
+            }
+        })
     }
 
     pub async fn set_config(&self, device_id: DeviceId, config: ProtocolRuntimeConfig) {
@@ -1184,7 +1209,7 @@ impl UsbBackend {
         id: DeviceId,
         pending: PendingUsbDevice,
         input: Option<Arc<UsbDeviceInput>>,
-        protocol_configs: UsbProtocolConfigStore,
+        protocol_configs: &UsbProtocolConfigStore,
     ) -> Result<Session<UsbSession>> {
         debug!(
             device_id = %id,
@@ -1212,7 +1237,7 @@ impl UsbBackend {
             })?;
 
         let protocol: Arc<dyn Protocol> =
-            Arc::from(Self::build_protocol(&protocol_configs, &pending, id).await);
+            Arc::from(Self::build_protocol(protocol_configs, &pending, id).await);
         let transport_input = input
             .clone()
             .map(|input| input as Arc<dyn TransportInputSink>);
@@ -1472,7 +1497,11 @@ impl DeviceBackend for UsbBackend {
                     .and_then(|pending| self.device_input_for(pending, id));
                 let protocol_configs = self.protocol_configs.clone();
                 async move {
-                    Self::open_session(id, pending?, input, protocol_configs)
+                    let pending = pending?;
+                    let fingerprint = pending.fingerprint.clone();
+                    let open = Self::open_session(id, pending, input, &protocol_configs);
+                    protocol_configs
+                        .open_unless_refused(fingerprint, open)
                         .await
                         .map_err(|error| {
                             map_hal_transport_error(
@@ -1650,6 +1679,7 @@ fn pending_from_discovered(discovered: &DiscoveredDevice) -> Option<PendingUsbDe
     )?;
 
     Some(PendingUsbDevice {
+        fingerprint: discovered.fingerprint.clone(),
         vendor_id,
         product_id,
         serial: discovered.metadata.get("serial").cloned(),

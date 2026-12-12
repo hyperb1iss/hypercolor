@@ -197,20 +197,26 @@ fn short_replies_are_refused_as_the_streaming_variant() {
             detail.contains("firmware 4.07 streaming variant") && detail.contains("model 58"),
             "the log line names the variant and the model: {detail}"
         );
-    }
 
-    // The protocol refuses the panel outright, however the session opened:
-    // that is the error a connect does not retry.
-    for protocol in [HidLcdProtocol::new(), HidLcdProtocol::listen_first()] {
-        protocol.init_sequence();
-        assert!(matches!(
-            protocol.parse_response(&short_reply()),
-            Err(ProtocolError::DeviceError {
-                status: ResponseStatus::Unsupported
-            })
-        ));
-        assert_eq!(protocol.handshake(), None);
+        for protocol in [HidLcdProtocol::new(), HidLcdProtocol::listen_first()] {
+            protocol.init_sequence();
+            assert!(matches!(
+                protocol.parse_response(&reply),
+                Err(ProtocolError::UnsafeToReopen { .. })
+            ));
+            assert_eq!(protocol.handshake(), None);
+        }
     }
+}
+
+#[test]
+fn a_short_reply_without_a_model_cannot_identify_a_streaming_panel() {
+    let mut reply = short_reply();
+    reply[5] = 0;
+    assert!(matches!(
+        HidLcdProtocol::listen_first().parse_response(&reply),
+        Err(ProtocolError::MalformedResponse { .. })
+    ));
 }
 
 #[test]

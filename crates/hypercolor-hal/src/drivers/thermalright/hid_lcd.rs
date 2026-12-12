@@ -259,6 +259,7 @@ pub fn parse_handshake_reply(data: &[u8]) -> Result<HandshakeReply, ProtocolErro
 fn streaming_short_reply(data: &[u8]) -> Option<(u8, u8)> {
     let short = data.len() >= SHORT_REPLY_LEN
         && data[..HID_LCD_MAGIC.len()] == HID_LCD_MAGIC
+        && data[5] != 0
         && data[SHORT_REPLY_LEN..].iter().all(|byte| *byte == 0);
     short.then(|| (data[5], data[4]))
 }
@@ -417,7 +418,7 @@ impl Protocol for HidLcdProtocol {
 
     /// One handshake report; its reply identifies the panel (spec 96
     /// section 5.1). A unit on firmware 4.07 is listened to first (section
-    /// 7): a reply it volunteers ends the sequence before the handshake.
+    /// 7): a short reply ends the sequence before the handshake.
     fn init_sequence(&self) -> Vec<ProtocolCommand> {
         *self.panel.write().unwrap_or_else(PoisonError::into_inner) = None;
         self.stream
@@ -494,8 +495,8 @@ impl Protocol for HidLcdProtocol {
     }
 
     /// A reply identifies the panel, whether it answers the handshake or
-    /// arrives on its own. The streaming variant's short reply and a model
-    /// outside the supported table both refuse the panel for good.
+    /// arrives on its own. Only the streaming variant's short reply rules
+    /// out ever reopening the panel during this daemon run.
     fn parse_response(&self, data: &[u8]) -> Result<ProtocolResponse, ProtocolError> {
         debug!(
             reply_len = data.len(),
@@ -510,8 +511,8 @@ impl Protocol for HidLcdProtocol {
                  variant, which reboots on the handshake and is not driven yet; the panel \
                  is left alone"
             );
-            return Err(ProtocolError::DeviceError {
-                status: ResponseStatus::Unsupported,
+            return Err(ProtocolError::UnsafeToReopen {
+                model: "Thermalright streaming LCD",
             });
         }
         let reply = parse_handshake_reply(data)?;

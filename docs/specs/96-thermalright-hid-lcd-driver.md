@@ -143,11 +143,10 @@ the **short shape**, the eight bytes `DA DB DC DD 00 3A 00 00` (SUB 0, PM
 to 402). Linux hidraw hands the eight bytes over as they arrive; Windows
 `HidUsb` returns every input report whole, so there it arrives as a
 512-byte report that is zero past byte 6. The driver recognizes either
-form, logs that it met the 4.07 streaming variant, and refuses the panel as
-unsupported, the same permanent failure an unknown panel model gets. A unit
-on release 4.07 sends it during the listen (section 7); a streaming panel
-whose descriptor reports some other release sends it in answer to the
-handshake.
+form and reports `ProtocolError::UnsafeToReopen`. A short report with
+PM zero lacks a model and fails as malformed. The USB backend remembers
+the panel even if its identifying reply arrives after the handshake
+(section 7).
 
 ### 3.3 Frame header (20 bytes)
 
@@ -353,16 +352,15 @@ protocol opens the session with a command that writes nothing
 (`ProtocolCommand::listen`): it leaves the panel alone for 3 seconds, then
 reads for up to 5, the two waits trcc uses.
 
-- **The short reply arrives.** The panel is the streaming variant. The
-  protocol refuses it as unsupported before the handshake is written, so it
-  is never rebooted. The backend maps that refusal on connect to
-  `DeviceError::Unsupported`, which the lifecycle does not retry. The
-  device goes back to known-but-unconnected, and a later discovery sweep
-  that reports it opens it and listens again (section 9).
-- **Nothing arrives.** The panel is some other 4.07 unit. It gets the
-  ordinary handshake and is driven by its panel model like any other.
-  Silence is a read timeout on Linux hidraw and a read of zero bytes on
-  hidapi; the backend takes either as silence for a reply that is optional.
+- **The short reply arrives.** The streaming panel can stop responding
+  after a second open, as [one owner reported](https://github.com/Lexonight1/thermalright-trcc-linux/issues/228#issuecomment-5014047341).
+  The driver stops before sending the handshake. The USB backend returns
+  `DeviceError::Unsupported` and remembers the panel's USB fingerprint
+  until the daemon exits. Later scans can still discover the panel, but
+  the backend refuses it before opening the transport.
+- **Nothing arrives.** The driver tries the ordinary handshake. A timeout
+  on Linux hidraw and a zero-byte read on hidapi both count as silence.
+  Other panels on the same firmware can still [reconnect after sleep](https://github.com/Lexonight1/thermalright-trcc-linux/issues/228#issuecomment-6450832407).
 
 The listen and a booting panel's reply both outlast the lifecycle's default
 5-second connect budget, so the protocol declares its own
@@ -474,15 +472,10 @@ on the device, and code 4 has no representation at all.
    reply later, or before the device was opened, gets the handshake and
    reboots; the handshake then times out and the connect is retried under
    the lifecycle's ordinary policy. trcc carries the same exposure.
-3. **Reopening a streaming unit.** trcc guesses that a close and reopen
-   wedges that panel until a replug. The refusal skips the reconnect loop,
-   but every discovery sweep that reports the panel opens it and listens
-   again. Nothing is written as long as the panel volunteers its reply on
-   each open; one that stays quiet on a later open gets the handshake
-   (risk 2). If the guess holds, an owner of that variant has to disable
-   the `thermalright` driver to keep using the vendor software. Remembering
-   a refused panel for the life of the daemon closes both, once such an
-   owner exists to confirm the behaviour.
+   Restarting the daemon clears its memory of streaming panels. If the
+   panel uses its USB path for identity, moving it to another port also
+   triggers a fresh probe. Disable the `thermalright` driver before using
+   vendor software with a streaming panel.
 3. **Output report length on Windows.** `HidUsb` takes writes of exactly the
    descriptor's output report length. trcc on Windows reports 513 bytes
    written per 512-byte chunk (`hid_lcd.py` lines 360 to 365), which
@@ -522,7 +515,7 @@ hardware:
 - Reply parsing: the standard shape with and without a serial, bad magic,
   too short, a full report without the echo, and the 4.07 short reply, bare
   and zero-padded, refused with the message naming the variant and model
-  and, through the protocol, as an unsupported device.
+  and, through the protocol, as unsafe to reopen.
 - The listen: a 4.07 session opens with a command that carries no bytes,
   settles 3 seconds, reads for 5, forgives silence, and is followed by the
   ordinary handshake. The connect budget outlasts every wait in either
@@ -557,9 +550,9 @@ same vendor ID resolves at every release, and a predicate matches only a
 known release it accepts. `usb_backend/tests.rs` checks that adoption
 rebuilds the same match from the scanner's `bcd_device` metadata, that a
 listen reads without writing and forgives silence, that a streaming panel's
-short reply fails the connect as unsupported with nothing written, that a
-quiet 4.07 panel is identified by the ordinary handshake whether silence
-is a timeout or an empty read, and that an adopted panel reports the
+short reply prevents both the handshake and a second open on rediscovery,
+that another 4.07 panel can connect and reconnect after a timeout or an
+empty read, and that an adopted panel reports the
 protocol's connect budget and the background lane. `discovery_tests.rs` in
 the daemon holds the order: a first connect longer than the default budget
 succeeds only under the budget the backend gives after adoption.

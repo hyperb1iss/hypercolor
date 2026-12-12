@@ -23,9 +23,11 @@ pub(super) fn map_hal_transport_error(
     let refused = error.chain().any(|cause| {
         matches!(
             cause.downcast_ref::<ProtocolError>(),
-            Some(ProtocolError::DeviceError {
-                status: ResponseStatus::Unsupported
-            })
+            Some(
+                ProtocolError::DeviceError {
+                    status: ResponseStatus::Unsupported
+                } | ProtocolError::UnsafeToReopen { .. }
+            )
         )
     });
     if refused && matches!(operation, DeviceTransportOperation::Connect) {

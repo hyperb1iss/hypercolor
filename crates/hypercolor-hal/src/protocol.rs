@@ -308,10 +308,10 @@ impl ProtocolCommand {
     /// A command that sends nothing: wait `settle`, then read one report for
     /// up to `timeout`. A device that stays quiet completes it.
     ///
-    /// For a device that may speak first, where what it volunteers decides
-    /// whether anything is safe to send. A report that does arrive goes to
-    /// `parse_response` like any reply, and an error there ends the batch
-    /// before the commands behind this one are written.
+    /// A report goes to [`Protocol::parse_response`]. The actor may retry
+    /// `Busy` and `Timeout`, including errors with those statuses. Silence on
+    /// a retry lets the next command run. Every other parse error ends the
+    /// batch before any subsequent command is written.
     #[must_use]
     pub fn listen(settle: Duration, timeout: Duration) -> Self {
         Self {
@@ -575,6 +575,14 @@ pub enum ProtocolError {
     DeviceError {
         /// Device status.
         status: ResponseStatus,
+    },
+
+    /// The device identified a model that can stop working on a second
+    /// open. The USB backend must remember its fingerprint across scans.
+    #[error("{model} cannot be safely reopened")]
+    UnsafeToReopen {
+        /// Model identified by the device's reply.
+        model: &'static str,
     },
 
     /// Input frame cannot be encoded under protocol limits.
