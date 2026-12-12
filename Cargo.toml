@@ -124,7 +124,7 @@ strum = { version = "0.28", features = ["derive"] }
 # Config
 dirs = "7.0"
 tar = "0.4.46"
-notify = "9.0"
+notify = "8.2"
 sysinfo = "0.40.1"
 nvml-wrapper = "0.13.0"
 # Pinned exactly: wmi 0.18.2+ declares open ranges (windows/windows-core
@@ -259,8 +259,8 @@ gstreamer-app = "0.25.2"
 gstreamer-video = "0.25.4"
 turbojpeg = { version = "1.5.1", default-features = false, features = ["cmake", "require-simd"] }
 fast_image_resize = "6.1.0"
-wgpu = { version = "31.0.1", default-features = false, features = ["std", "vulkan", "metal", "dx12", "gles", "wgsl"] }
-wgpu-hal = { version = "31.0.1", default-features = false, features = ["vulkan"] }
+wgpu = { version = "30.0.1", default-features = false, features = ["std", "vulkan", "metal", "dx12", "gles", "wgsl"] }
+wgpu-hal = { version = "30.0.1", default-features = false, features = ["vulkan"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false }
 objc2-core-graphics = { version = "0.3.2", default-features = false }
 objc2-app-kit = { version = "0.3.2", default-features = false }
