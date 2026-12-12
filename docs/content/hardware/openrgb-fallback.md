@@ -459,6 +459,22 @@ qualifies for realtime output when its flags intersect `mode_per_led_mask` (defa
 the per-LED color bit), its flags avoid every bit in `mode_persistent_mask` (default `0`,
 which rejects nothing), and the mode reports per-LED color mode.
 
+### Key positions on a bridged keyboard
+
+When OpenRGB reports one position for each LED, Hypercolor uses those
+positions for automatic layouts. A horizontal stripe follows the row of
+keys even when the keyboard numbers them out of order. Empty cells stay
+empty. A missing or ambiguous map gives you one row in LED order.
+
+The [wired Logitech G515 TKL](https://gitlab.com/CalcProgrammer1/OpenRGB/-/issues/5553)
+(`046d:c358`) remains unverified. A [device report](https://github.com/mevdschee/logirgb/blob/210216ec4097dd56aa88ed3858d6c562789af846/research/hardware-log.md#0x8081-perkeylighting-v2-read-only)
+shows the per-key lighting feature. We still need confirmation that OpenRGB
+exposes it. If you test the wired model, include the OpenRGB version and
+keyboard layout in your [device report](@/hardware/unsupported-devices.md).
+Check that the keyboard appears once, a moving stripe reaches the expected
+keys and the previous lighting mode returns on disconnect. The Lightspeed
+receiver and Rapid model need separate tests.
+
 ---
 
 ## Frame rate
