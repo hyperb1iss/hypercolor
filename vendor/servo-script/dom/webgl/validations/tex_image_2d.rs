@@ -5,7 +5,7 @@
 use std::{self, fmt};
 
 use servo_canvas_traits::webgl::WebGLError::*;
-use servo_canvas_traits::webgl::{TexDataType, TexFormat};
+use servo_canvas_traits::webgl::{TexDataType, TexFormat, WebGLVersion};
 
 use super::WebGLValidator;
 use super::types::TexImageTarget;
@@ -130,10 +130,13 @@ pub(crate) struct CommonTexImage2DValidator<'a> {
     context: &'a WebGLRenderingContext,
     target: u32,
     level: i32,
-    internal_format: u32,
+    /// The new image's internal format; `None` takes the existing image's at `level`.
+    internal_format: Option<u32>,
     width: i32,
     height: i32,
     border: i32,
+    /// Whether `width` and `height` describe a region of an existing image.
+    is_sub_image: bool,
 }
 
 pub(crate) struct CommonTexImage2DValidatorResult {
@@ -171,11 +174,14 @@ impl WebGLValidator for CommonTexImage2DValidator<'_> {
         };
 
         let texture = bound_texture(self.context, target)?;
-        let internal_format = validate_internal_format(self.context, self.internal_format)?;
+        let internal_format = self
+            .internal_format
+            .map(|internal_format| validate_internal_format(self.context, internal_format))
+            .transpose()?;
 
         // GL_INVALID_VALUE is generated if target is one of the six cube map 2D
         // image targets and the width and height parameters are not equal.
-        if target.is_cubic() && self.width != self.height {
+        if !self.is_sub_image && target.is_cubic() && self.width != self.height {
             self.context.webgl_error(InvalidValue);
             return Err(TexImageValidationError::InvalidCubicTextureDimensions);
         }
@@ -206,7 +212,12 @@ impl WebGLValidator for CommonTexImage2DValidator<'_> {
 
         // GL_INVALID_VALUE is generated if level is greater than zero and the
         // texture is not power of two.
-        if level > 0 && (!width.is_power_of_two() || !height.is_power_of_two()) {
+        // Only WebGL 1 restricts mipmaps to power-of-two sizes.
+        if !self.is_sub_image &&
+            self.context.webgl_version() == WebGLVersion::WebGL1 &&
+            level > 0 &&
+            (!width.is_power_of_two() || !height.is_power_of_two())
+        {
             self.context.webgl_error(InvalidValue);
             return Err(TexImageValidationError::NonPotTexture);
         }
@@ -225,6 +236,15 @@ impl WebGLValidator for CommonTexImage2DValidator<'_> {
             self.context.webgl_error(InvalidValue);
             return Err(TexImageValidationError::InvalidBorder);
         }
+
+        let Some(internal_format) = internal_format.or_else(|| {
+            texture
+                .image_info_for_target(&target, level)
+                .map(|image_info| image_info.internal_format())
+        }) else {
+            self.context.webgl_error(InvalidOperation);
+            return Err(TexImageValidationError::MissingBaseTexture);
+        };
 
         Ok(CommonTexImage2DValidatorResult {
             texture,
@@ -252,11 +272,18 @@ impl<'a> CommonTexImage2DValidator<'a> {
             context,
             target,
             level,
-            internal_format,
+            internal_format: Some(internal_format),
             width,
             height,
             border,
+            is_sub_image: false,
         }
+    }
+
+    /// Marks `width` and `height` as a region of an existing image.
+    pub(crate) fn for_sub_image(mut self) -> Self {
+        self.is_sub_image = true;
+        self
     }
 }
 
@@ -290,6 +317,33 @@ impl<'a> TexImage2DValidator<'a> {
                 height,
                 border,
             ),
+            format,
+            data_type,
+        }
+    }
+
+    /// Creates a validator for an upload of `format` and `data_type` pixels into a region of the
+    /// existing image at `level`.
+    pub(crate) fn new_sub_image(
+        context: &'a WebGLRenderingContext,
+        target: u32,
+        level: i32,
+        width: i32,
+        height: i32,
+        format: u32,
+        data_type: u32,
+    ) -> Self {
+        TexImage2DValidator {
+            common_validator: CommonTexImage2DValidator {
+                context,
+                target,
+                level,
+                internal_format: None,
+                width,
+                height,
+                border: 0,
+                is_sub_image: true,
+            },
             format,
             data_type,
         }
@@ -356,8 +410,8 @@ impl WebGLValidator for TexImage2DValidator<'_> {
 
         // NOTE: In WebGL2 data type check should be done based on the internal
         // format, but in some functions this validator is called with the
-        // regular unsized format as parameter (eg. TexSubImage2D). For now
-        // it's left here to avoid duplication.
+        // regular unsized format as parameter. For now it's left here to avoid
+        // duplication.
         //
         // GL_INVALID_OPERATION is generated if type is
         // GL_UNSIGNED_SHORT_4_4_4_4 or GL_UNSIGNED_SHORT_5_5_5_1 and format is
@@ -422,6 +476,12 @@ impl<'a> CommonCompressedTexImage2DValidator<'a> {
             ),
             data_len,
         }
+    }
+
+    /// Marks `width` and `height` as a region of an existing image.
+    pub(crate) fn for_sub_image(mut self) -> Self {
+        self.common_validator = self.common_validator.for_sub_image();
+        self
     }
 }
 
@@ -622,7 +682,8 @@ impl<'a> CompressedTexSubImage2DValidator<'a> {
                 0,
                 compression_format,
                 data_len,
-            ),
+            )
+            .for_sub_image(),
             xoffset,
             yoffset,
         }
@@ -783,8 +844,26 @@ impl WebGLValidator for TexStorageValidator<'_> {
             context.webgl_error(InvalidEnum);
             return Err(TexImageValidationError::InvalidTextureFormat);
         }
+        if internal_format.is_compressed() &&
+            context
+                .extension_manager()
+                .get_tex_compression_format(internal_format.as_gl_constant())
+                .is_none()
+        {
+            context.webgl_error(InvalidEnum);
+            return Err(TexImageValidationError::InvalidCompressionFormat);
+        }
         // Compressed formats have no 3D layout, only 2D arrays of compressed images.
         if target == TexImageTarget::Texture3D && internal_format.is_compressed() {
+            context.webgl_error(InvalidOperation);
+            return Err(TexImageValidationError::InvalidTextureFormat);
+        }
+        if target == TexImageTarget::Texture3D &&
+            matches!(
+                internal_format.to_unsized(),
+                TexFormat::DepthComponent | TexFormat::DepthStencil
+            )
+        {
             context.webgl_error(InvalidOperation);
             return Err(TexImageValidationError::InvalidTextureFormat);
         }

@@ -1,10 +1,10 @@
 # Hypercolor patches to servo-script
 
-This directory vendors `servo-script` 0.8.0, Servo's `components/script`
+This directory vendors `servo-script` 0.9.0, Servo's `components/script`
 crate, from crates.io. The files are the published package exactly as
-`servo-script-0.8.0.crate` unpacks (checksum
-`b6c3e52be4165b3f98b992f384156b049d30b769004a96cf52903ea27cd32f9b`, upstream
-commit `4e136d8ef31b7c4748fbfac606ca463f3efd7537` per
+`servo-script-0.9.0.crate` unpacks (checksum
+`3fc8f877264cb7ff9371003223bbca36fee826d06a0c5937c930af57f3c95208`, upstream
+commit `d3c09dcb1e33f1106af961a2bb2e9db953b1edf8` per
 `.cargo_vcs_info.json`), plus this file. The root `Cargo.toml` swaps it in
 through `[patch.crates-io]`, so every other Servo crate still comes from
 crates.io. The crate is excluded from the workspace and keeps upstream's
@@ -59,8 +59,10 @@ on the stack, and none of them keeps the pointer. The one place that
 stores it, `ReferringScript` (`scripting/import_map.rs`), holds a
 `&BaseScript` bound to the rooted handle's lifetime.
 
-Upstream status: servo-script 0.8.0 and Servo `main` at `c32ccc1a4edc`
-(2026-11-14) still use `Rc::into_raw` in both places.
+Servo 0.9.0 still uses `Rc::into_raw` in both places. In `mozjs_sys`
+153.8.0-0, both `JS::SetScriptPrivate` (`js/src/jsapi.cpp`) and
+`JS::SetModulePrivate` (`js/src/vm/Modules.cpp`) still call
+`ScriptSourceObject::setPrivate` synchronously.
 
 ### 2. Collect after sustained embedder script evaluation
 
@@ -77,7 +79,7 @@ toward any GC trigger. What it does count is small: the `JSScript` and
 `ScriptSourceObject` cells toward the zone's GC heap trigger, which starts
 at 27 MB times the heap growth factor, and the script's `PrivateScriptData`
 toward the malloc trigger. Gecko covers this kind of garbage with its own
-idle and timer-driven GC scheduling; Servo 0.8 has none, and its one
+idle and timer-driven GC scheduling. Servo 0.9 has none, and its one
 `JS_MaybeGC` call runs on window suspension, which an actively evaluated
 page never reaches. A page driven by one evaluation per frame and little
 other allocation therefore runs for a long time without a major GC while
@@ -97,7 +99,7 @@ from page script. A script thread whose pages receive no embedder
 evaluations behaves exactly as upstream; on one that does, `JS_GC` collects
 the whole runtime, including any same-origin page that shares the thread.
 
-Upstream status: servo-script 0.8.0 has no idle, periodic, or
+Servo 0.9.0 has no idle, periodic, or
 evaluation-driven collection. Its explicit `JS_GC` calls are
 `ScriptThreadMessage::TriggerGarbageCollection` (which page script reaches
 through `servointernals` when an embedder exposes it), the `TestBinding`
@@ -109,9 +111,7 @@ SpiderMonkey's eager allocation thresholds (85 or 90 percent of the normal
 trigger) but still only counts memory the engine tracks. Suspension happens
 only when a document stops being fully active, on navigation for instance;
 hiding or throttling a webview, which is how Hypercolor parks one, does not
-suspend it. Servo `main` at `c32ccc1a4edc` (2026-11-14) has the same gap.
-servo/servo#48283, still open, proposes an idle collection after page load,
-which would not cover a page that keeps receiving evaluations.
+suspend it.
 
 A forced collection discards the page's JIT code. Outside its testing
 hooks, SpiderMonkey keeps JIT code across a GC only when its compartment
@@ -127,7 +127,7 @@ Drop this directory and the `[patch.crates-io]` entry once a Servo release
 carries equivalent fixes. Until then, bumping Servo means re-vendoring
 `servo-script` at the new version and reapplying each patch above (or
 confirming upstream made it unnecessary) in the same change. A patch entry
-for 0.8.0 does nothing for any other `servo-script` version: Cargo only
+for 0.9.0 does nothing for any other `servo-script` version: Cargo only
 warns that the patch went unused and builds the unpatched crate from
 crates.io. `servo` pins its script crate exactly, so even a patch release
 of `servo` would bypass the vendored copy. Dependabot ignores `servo-script`

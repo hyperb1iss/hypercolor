@@ -12,6 +12,7 @@ use rustc_hash::FxHashMap;
 use script_bindings::callback::{OwnerWindow, RootedCallback, TracedCallback};
 use script_bindings::cell::DomRefCell;
 use script_bindings::reflector::{Reflector, reflect_dom_object_with_proto};
+use style::attr::AttrValue;
 
 use crate::dom::bindings::codegen::Bindings::MutationObserverBinding::MutationObserver_Binding::MutationObserverMethods;
 use crate::dom::bindings::codegen::Bindings::MutationObserverBinding::{
@@ -39,10 +40,10 @@ pub(crate) enum Mutation<'a> {
     Attribute {
         name: LocalName,
         namespace: Namespace,
-        old_value: Option<DOMString>,
+        old_value: Option<&'a AttrValue>,
     },
     CharacterData {
-        old_value: String,
+        old_value: atomic_refcell::AtomicRef<'a, String>,
     },
     ChildList {
         added: Option<&'a [&'a Node]>,
@@ -67,7 +68,8 @@ pub(crate) struct ObserverOptions {
     character_data_old_value: bool,
     child_list: bool,
     subtree: bool,
-    attribute_filter: Vec<DOMString>,
+    #[no_trace]
+    attribute_filter: Vec<LocalName>,
 }
 
 impl MutationObserver {
@@ -149,7 +151,7 @@ impl MutationObserver {
                                 .options
                                 .attribute_filter
                                 .iter()
-                                .any(|s| *s == **name)
+                                .any(|s| s == name)
                             {
                                 continue;
                             }
@@ -159,7 +161,10 @@ impl MutationObserver {
                         // 3.2.2 If interestedObservers[mo] does not exist, then set interestedObservers[mo] to null.
                         if registered.options.attribute_old_value {
                             // 3.2.3 ... type is "attributes" and options["attributeOldValue"] is true ...
-                            interested_observers.insert(mo, old_value.clone());
+                            interested_observers.insert(
+                                mo,
+                                old_value.map(|attr_value| DOMString::from(&**attr_value)),
+                            );
                         } else {
                             // 3.2.2 If interestedObservers[mo] does not exist, then set interestedObservers[mo] to null.
                             interested_observers.entry(mo).or_insert(None);
@@ -176,7 +181,7 @@ impl MutationObserver {
                         if registered.options.character_data_old_value {
                             // 3.2.3 ... type is "characterData" and options["characterDataOldValue"] is true
                             interested_observers
-                                .insert(mo, Some(DOMString::from(old_value.clone())));
+                                .insert(mo, Some(DOMString::from(old_value.as_str())));
                         } else {
                             // 3.2.2 If interestedObservers[mo] does not exist, then set interestedObservers[mo] to null.
                             interested_observers.entry(mo).or_insert(None);
@@ -254,7 +259,12 @@ impl MutationObserverMethods<crate::DomTypeHolder> for MutationObserver {
 
     /// <https://dom.spec.whatwg.org/#dom-mutationobserver-observe>
     fn Observe(&self, target: &Node, options: &MutationObserverInit) -> Fallible<()> {
-        let attribute_filter = options.attributeFilter.clone().unwrap_or_default();
+        let attribute_filter: Vec<LocalName> = options
+            .attributeFilter
+            .iter()
+            .flatten()
+            .map(LocalName::from)
+            .collect();
         let attribute_old_value = options.attributeOldValue.unwrap_or(false);
         let mut attributes = options.attributes.unwrap_or(false);
         let mut character_data = options.characterData.unwrap_or(false);

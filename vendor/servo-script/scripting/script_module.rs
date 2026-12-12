@@ -37,7 +37,6 @@ use js::rust::wrappers2::{
 use js::rust::{Handle, HandleValue, ToString, transform_str_to_source_text};
 use mime::Mime;
 use net_traits::blob_url_store::UrlWithBlobClaim;
-use net_traits::http_status::HttpStatus;
 use net_traits::mime_classifier::MimeClassifier;
 use net_traits::policy_container::PolicyContainer;
 use net_traits::request::{
@@ -249,9 +248,10 @@ impl ModuleTree {
             // Step 5. Set script's fetch options to options.
             let module_script_data = Rc::new(BaseScript::new(url.clone(), options));
 
-            set_script_source_private(module_script_data, |private| {
-                SetModulePrivate(module_script.get(), private)
-            });
+            SetModulePrivate(
+                module_script.get(),
+                &PrivateValue(Rc::into_raw(module_script_data) as *const _),
+            );
 
             // Step 9. Set script's record to result.
             module.set_record(module_script.handle());
@@ -428,26 +428,7 @@ impl FetchResponseListener for ModuleContext {
     ) {
         self.metadata = metadata.ok().map(Into::into);
 
-        let status = self
-            .metadata
-            .as_ref()
-            .map(|m| m.status.clone())
-            .unwrap_or_else(HttpStatus::new_error);
-
-        self.status = {
-            if status.is_error() {
-                Err(NetworkError::ResourceLoadError(
-                    "No http status code received".to_owned(),
-                ))
-            } else if status.is_success() {
-                Ok(())
-            } else {
-                Err(NetworkError::ResourceLoadError(format!(
-                    "HTTP error code {}",
-                    status.code()
-                )))
-            }
-        };
+        self.status = network_listener::check_response_status(self.metadata.as_ref());
     }
 
     fn process_response_chunk(
@@ -684,30 +665,6 @@ unsafe extern "C" fn host_release_top_level_script(value: *const Value) {
     let _val = unsafe { Rc::from_raw((*value).to_private() as *const BaseScript) };
 }
 
-/// Stores `script` as the private value of a script source. `store` must
-/// hand the value to `SetScriptPrivate` or `SetModulePrivate`.
-///
-/// Both reach `ScriptSourceObject::setPrivate`, which takes the engine's own
-/// reference through `host_add_ref_top_level_script` and gives it back
-/// through `host_release_top_level_script` when the private is replaced or
-/// the script source is finalized. The caller's reference is released
-/// before this returns, so the engine's is the only one left and the
-/// `BaseScript` lives exactly as long as its script source.
-#[expect(unsafe_code)]
-pub(crate) fn set_script_source_private(script: Rc<BaseScript>, store: impl FnOnce(&JSVal)) {
-    let raw = Rc::into_raw(script);
-    store(&PrivateValue(raw as *const _));
-    // SAFETY: `raw` came from `Rc::into_raw` above and is reclaimed only here.
-    let ours = unsafe { Rc::from_raw(raw) };
-    if Rc::strong_count(&ours) > 1 {
-        drop(ours);
-    } else {
-        // No add-ref hook ran, so the script source holds this reference
-        // itself. Leak it rather than leave the private dangling.
-        std::mem::forget(ours);
-    }
-}
-
 #[expect(unsafe_code)]
 pub(crate) unsafe fn module_script_from_reference_private<'a>(
     reference_private: Handle<'a, JSVal>,
@@ -904,6 +861,7 @@ pub(crate) fn fetch_a_module_script_graph(
         cryptographic_nonce: String::new(),
         parser_metadata: ParserMetadata::NotParserInserted,
         referrer_policy: ReferrerPolicy::EmptyString,
+        fetch_priority: Default::default(),
         render_blocking: false,
     };
 

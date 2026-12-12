@@ -17,6 +17,7 @@ use net_traits::ReferrerPolicy;
 use net_traits::request::Destination;
 use profile_traits::generic_channel::channel;
 use script_bindings::cell::DomRefCell;
+use script_bindings::domstring::TracedDOMString;
 use script_traits::{NewPipelineInfo, UpdatePipelineIdReason};
 use servo_base::id::{BrowsingContextId, PipelineId, WebViewId};
 use servo_constellation_traits::{
@@ -110,10 +111,44 @@ pub(crate) struct HTMLIFrameElement {
     /// iframe. This is frozen in time, since it is only processed once
     /// on the initial creation of the iframe contents. If the iframe
     /// itself changes the `window.name`, that takes precedence.
-    frozen_name: DomRefCell<Option<String>>,
+    frozen_name: DomRefCell<Option<TracedDOMString>>,
+    /// <https://fullscreen.spec.whatwg.org/#iframe-fullscreen-flag>
+    iframe_fullscreen_flag: Cell<bool>,
 }
 
 impl HTMLIFrameElement {
+    /// <https://fullscreen.spec.whatwg.org/#iframe-fullscreen-flag>
+    pub(crate) fn iframe_fullscreen_flag(&self) -> bool {
+        self.iframe_fullscreen_flag.get()
+    }
+
+    /// <https://fullscreen.spec.whatwg.org/#iframe-fullscreen-flag>
+    pub(crate) fn set_iframe_fullscreen_flag(&self, value: bool) {
+        self.iframe_fullscreen_flag.set(value);
+    }
+
+    /// <https://html.spec.whatwg.org/multipage/#lazy-load-resumption-steps>
+    pub(crate) fn has_lazy_load_resumption_steps(&self) -> bool {
+        !matches!(
+            self.lazy_load_resumption_steps.get(),
+            LazyLoadResumptionSteps::None
+        )
+    }
+
+    /// Run and clear this iframe's lazy load resumption steps, if it has any.
+    /// <https://html.spec.whatwg.org/multipage/#lazy-load-resumption-steps>
+    pub(crate) fn resume_lazy_load(&self, cx: &mut JSContext) {
+        let previous_resumption_steps = self
+            .lazy_load_resumption_steps
+            .replace(LazyLoadResumptionSteps::None);
+        match previous_resumption_steps {
+            LazyLoadResumptionSteps::None => (),
+            LazyLoadResumptionSteps::SrcDoc => {
+                self.navigate_to_the_srcdoc_resource(cx, ProcessingMode::NotFirstTime);
+            },
+        }
+    }
+
     /// <https://html.spec.whatwg.org/multipage/#shared-attribute-processing-steps-for-iframe-and-frame-elements>,
     fn shared_attribute_processing_steps_for_iframe_and_frame_elements(
         &self,
@@ -155,6 +190,20 @@ impl HTMLIFrameElement {
         mode: ProcessingMode,
         target_snapshot_params: TargetSnapshotParams,
     ) {
+        // <https://html.spec.whatwg.org/multipage/#navigate>
+        // Step 11. If container is an iframe element and will lazy load element steps
+        // given container returns true, then stop intersection-observing a lazy loading
+        // element container and set container's lazy load resumption steps to null.
+        if self.will_lazy_load_element_steps() {
+            self.owner_document()
+                .stop_intersection_observing_a_lazy_loading_element(
+                    cx.no_gc(),
+                    self.upcast::<Element>(),
+                );
+            self.lazy_load_resumption_steps
+                .set(LazyLoadResumptionSteps::None);
+        }
+
         self.start_new_pipeline(
             cx,
             load_data,
@@ -182,7 +231,7 @@ impl HTMLIFrameElement {
             // document; the new navigation will continue blocking it.
             LoadBlocker::terminate(cx, load_blocker);
 
-            *load_blocker.borrow_mut() = Some(LoadBlocker::new(
+            *load_blocker.safe_borrow_mut(cx.no_gc()) = Some(LoadBlocker::new(
                 &document,
                 LoadType::Subframe(load_data.url.clone()),
             ));
@@ -231,6 +280,15 @@ impl HTMLIFrameElement {
             }));
     }
 
+    fn frame_name(&self) -> Option<String> {
+        self.frozen_name
+            .borrow()
+            .as_ref()
+            .map(TracedDOMString::str)
+            .as_deref()
+            .map(ToString::to_string)
+    }
+
     fn continue_navigation(
         &self,
         cx: &mut JSContext,
@@ -263,7 +321,7 @@ impl HTMLIFrameElement {
             inherited_secure_context: load_data.inherited_secure_context,
             history_handling,
             target_snapshot_params,
-            name: self.frozen_name.borrow().clone(),
+            name: self.frame_name(),
         };
 
         let viewport_details = window
@@ -299,7 +357,7 @@ impl HTMLIFrameElement {
                     viewport_details,
                     user_content_manager_id: None,
                     target_snapshot_params,
-                    frame_name: self.frozen_name.borrow().clone(),
+                    frame_name: self.frame_name(),
                 };
 
                 self.pipeline_id.set(Some(new_pipeline_id));
@@ -397,6 +455,10 @@ impl HTMLIFrameElement {
             document.get_referrer_policy(),
             Some(window.as_global_scope().is_secure_context()),
             Some(document.insecure_requests_policy()),
+            window
+                .as_global_scope()
+                .upgrade_insecure_navigations_set()
+                .clone(),
             document.has_trustworthy_ancestor_or_current_origin(),
             self.sandboxing_flag_set(),
         );
@@ -437,7 +499,11 @@ impl HTMLIFrameElement {
                 // Step 1.2.2. Set element's current navigation was lazy loaded boolean to true.
                 self.mark_navigation_as_lazy_loaded(cx);
                 // Step 1.2.3. Start intersection-observing a lazy loading element for element.
-                // TODO
+                self.owner_document()
+                    .start_intersection_observing_a_lazy_loading_element(
+                        cx,
+                        self.upcast::<Element>(),
+                    );
                 // Step 1.2.4. Return.
                 return;
             }
@@ -518,6 +584,10 @@ impl HTMLIFrameElement {
             referrer_policy,
             Some(window.as_global_scope().is_secure_context()),
             Some(document.insecure_requests_policy()),
+            window
+                .as_global_scope()
+                .upgrade_insecure_navigations_set()
+                .clone(),
             document.has_trustworthy_ancestor_or_current_origin(),
             self.sandboxing_flag_set(),
         );
@@ -559,10 +629,10 @@ impl HTMLIFrameElement {
         // Step 4. Let targetName be null.
         // Step 5. If element has a name content attribute,
         // then set targetName to the value of that attribute.
-        *self.frozen_name.borrow_mut() = self
+        *self.frozen_name.safe_borrow_mut(cx.no_gc()) = self
             .upcast::<Element>()
             .get_name()
-            .map(|name| name.to_string());
+            .map(TracedDOMString::from);
         // Step 6. Let documentState be a new document state, with
         let mut load_data = LoadData::new(
             // > initiator origin
@@ -577,6 +647,10 @@ impl HTMLIFrameElement {
             document.get_referrer_policy(),
             Some(window.as_global_scope().is_secure_context()),
             Some(document.insecure_requests_policy()),
+            window
+                .as_global_scope()
+                .upgrade_insecure_navigations_set()
+                .clone(),
             document.has_trustworthy_ancestor_or_current_origin(),
             self.sandboxing_flag_set(),
         );
@@ -605,7 +679,7 @@ impl HTMLIFrameElement {
         if let Some(window) = self.GetContentWindow() &&
             let Some(window_name) = &*self.frozen_name.borrow()
         {
-            window.set_name(window_name.as_str().into());
+            window.set_name(window_name);
         }
     }
 
@@ -673,6 +747,7 @@ impl HTMLIFrameElement {
             current_navigation_was_lazy_loaded: Default::default(),
             lazy_load_resumption_steps: Default::default(),
             pending_navigation: Default::default(),
+            iframe_fullscreen_flag: Default::default(),
             frozen_name: Default::default(),
         }
     }
@@ -684,9 +759,9 @@ impl HTMLIFrameElement {
         document: &Document,
         proto: Option<HandleObject>,
     ) -> DomRoot<HTMLIFrameElement> {
-        Node::reflect_node_with_proto(
+        Node::reflect_weak_referenceable_node_with_proto(
             cx,
-            Box::new(HTMLIFrameElement::new_inherited(
+            Rc::new(HTMLIFrameElement::new_inherited(
                 local_name, prefix, document,
             )),
             document,
@@ -731,6 +806,7 @@ impl HTMLIFrameElement {
         cx: &mut JSContext,
         loaded_pipeline: PipelineId,
         aborted: bool,
+        initial_about_blank: bool,
     ) {
         // TODO(#9592): assert that the load blocker is present at all times when we
         //              can guarantee that it's created for the case of iframe.reload().
@@ -746,45 +822,9 @@ impl HTMLIFrameElement {
             return;
         }
 
-        // TODO 1. Assert: element's content navigable is not null.
-
-        // TODO 2-4 Mark resource timing.
-
-        // TODO 5 Set childDocument's iframe load in progress flag.
-
-        // Note: in the spec, these steps are either run synchronously as part of
-        // "If url matches about:blank and initialInsertion is true, then:"
-        // in `process the iframe attributes`,
-        // or asynchronously when navigation completes.
-        //
-        // In our current implementation,
-        // we arrive here always asynchronously in the following two cases:
-        // 1. as part of loading the initial blank document
-        //    created in `create_nested_browsing_context`
-        // 2. optionally, as part of loading a second document created as
-        //    as part of the first processing of the iframe attributes.
-        //
-        // To preserve the logic of the spec--firing the load event once--in the context of
-        // our current implementation, we must not fire the load event
-        // for the initial blank document if we know that a navigation is ongoing,
-        // which can be deducted from `pending_navigation` or the presence of an src.
-        //
-        // Additionally, to prevent a race condition with navigations,
-        // in all cases, skip the load event if there is a pending navigation.
-        // See #40348
-        //
-        // TODO: run these step synchronously as part of processing the iframe attributes.
-        let should_fire_event = if self.is_initial_blank_document() {
-            // If this is the initial blank doc:
-            // do not fire if there is a pending navigation,
-            // or if the iframe has an src.
-            !self.pending_navigation.get() &&
-                !self.upcast::<Element>().has_attribute(&local_name!("src"))
-        } else {
-            // If this is not the initial blank doc:
-            // do not fire if there is a pending navigation.
-            !self.pending_navigation.get()
-        };
+        // In the event that there's a navigation ongoing, we don't want to
+        // fire any load event related to the document that will be replaced.
+        let should_fire_event = !initial_about_blank && !self.pending_navigation.get();
 
         if should_fire_event {
             self.run_iframe_load_event_steps(cx);
@@ -1169,19 +1209,9 @@ impl VirtualMethods for HTMLIFrameElement {
                     return;
                 }
 
-                // Step 1. Let resumptionSteps be the iframe element's lazy load resumption steps.
-                // Step 3. Set the iframe's lazy load resumption steps to null.
-                let previous_resumption_steps = self
-                    .lazy_load_resumption_steps
-                    .replace(LazyLoadResumptionSteps::None);
-                match previous_resumption_steps {
-                    // Step 2. If resumptionSteps is null, then return.
-                    LazyLoadResumptionSteps::None => (),
-                    LazyLoadResumptionSteps::SrcDoc => {
-                        // Step 4. Invoke resumptionSteps.
-                        self.navigate_to_the_srcdoc_resource(cx, ProcessingMode::NotFirstTime);
-                    },
-                }
+                // Steps 1-4. Take the lazy load resumption steps, return if there
+                // are none, otherwise set them to null and invoke them.
+                self.resume_lazy_load(cx);
             },
             _ => {},
         }
