@@ -24,7 +24,6 @@ mod harmony;
 pub mod linux;
 pub mod realtime;
 
-use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -42,10 +41,7 @@ use crate::input::traits::{
     AudioSource, AudioSourceRole, InputData, ManagedSource, SourceRoleBinding,
 };
 use crate::input::{SourceIssue, SourceKind, SourceStatusHandle, SourceStatusReporter};
-use hypercolor_macos_capture::microphone_record_permission;
-use hypercolor_types::audio::{
-    AudioData, AudioInputPermission, AudioPipelineConfig, AudioSourceType,
-};
+use hypercolor_types::audio::{AudioData, AudioPipelineConfig, AudioSourceType};
 use hypercolor_types::event::TimedInputEvent;
 use hypercolor_worker_retention::{retain_worker, spawn_worker};
 
@@ -467,68 +463,20 @@ impl AudioFailureKind {
     }
 }
 
-/// Whether system-monitor capture may fall back to the default input device.
-///
-/// With no loopback device to open, the fallback is whatever the platform
-/// calls its default input, usually a microphone. Opening it is acceptable
-/// only when that cannot surprise the user with a permission prompt they
-/// never asked for: the platform has no such prompt, or the user already
-/// granted access. An explicit microphone or named-device choice is the
-/// user's own request and never passes through this rule.
-#[must_use]
-pub const fn default_input_fallback_allowed(permission: AudioInputPermission) -> bool {
-    matches!(
-        permission,
-        AudioInputPermission::Granted | AudioInputPermission::NotRequired
-    )
-}
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "no system audio loopback device found, choose Default Microphone or a loopback input device"
+)]
+struct MonitorUnavailable;
 
-/// System-monitor capture declined to open the default input in place of a
-/// missing loopback device.
-#[derive(Debug)]
-struct DefaultInputFallbackRefused {
-    permission: AudioInputPermission,
-}
-
-impl DefaultInputFallbackRefused {
-    const fn failure(&self) -> AudioFailureKind {
-        match self.permission {
-            AudioInputPermission::Denied => AudioFailureKind::PermissionDenied,
-            AudioInputPermission::Granted
-            | AudioInputPermission::Undetermined
-            | AudioInputPermission::NotRequired => AudioFailureKind::LoopbackUnavailable,
-        }
-    }
-}
-
-impl fmt::Display for DefaultInputFallbackRefused {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.permission == AudioInputPermission::Denied {
-            formatter.write_str(
-                "no system audio loopback device found and audio input permission was denied; \
-                 allow Hypercolor to use the microphone in the system privacy settings to \
-                 capture audio",
-            )
-        } else {
-            formatter.write_str(
-                "no system audio loopback device found; choose Default Microphone or a \
-                 loopback input device to capture audio",
-            )
-        }
-    }
-}
-
-impl std::error::Error for DefaultInputFallbackRefused {}
-
-/// The failure a refused default-input fallback stands for, if `error` is one.
-fn refused_fallback_failure(error: &anyhow::Error) -> Option<AudioFailureKind> {
+fn missing_monitor(error: &anyhow::Error) -> Option<AudioFailureKind> {
     error
-        .downcast_ref::<DefaultInputFallbackRefused>()
-        .map(DefaultInputFallbackRefused::failure)
+        .is::<MonitorUnavailable>()
+        .then_some(AudioFailureKind::LoopbackUnavailable)
 }
 
 fn classify_audio_start_failure(error: &anyhow::Error) -> AudioFailureKind {
-    if let Some(failure) = refused_fallback_failure(error) {
+    if let Some(failure) = missing_monitor(error) {
         return failure;
     }
     let message = format!("{error:#}").to_ascii_lowercase();
@@ -885,11 +833,11 @@ impl PreparedAudioReconfiguration {
         let capture = if should_start_capture {
             match build_capture(&request.config, Arc::clone(&terminal_failure)) {
                 Ok(capture) => Some(capture),
-                // A refused fallback is a source waiting for the user's
+                // A missing monitor is a source waiting for the user's
                 // choice, not a failed reconfiguration. The committed source
                 // stays silent and retries like a running one would.
                 Err(error) => {
-                    staged_failure = Some(refused_fallback_failure(&error).ok_or(error)?);
+                    staged_failure = Some(missing_monitor(&error).ok_or(error)?);
                     None
                 }
             }
@@ -1585,9 +1533,14 @@ fn build_capture_stream_with_failure(
             device,
             display_name,
         } => {
-            let supported_config = device.default_input_config().with_context(|| {
-                format!("failed to get default input config for '{display_name}'")
-            })?;
+            // A render endpoint supplies the playback mix format even though
+            // CPAL opens an input stream to capture it.
+            let supported_config = if config.source == AudioSourceType::SystemMonitor {
+                device.default_output_config()
+            } else {
+                device.default_input_config()
+            }
+            .with_context(|| format!("failed to get audio format for '{display_name}'"))?;
             let stream_config: cpal::StreamConfig = supported_config.config();
             let channels = usize::from(stream_config.channels.max(1));
             let sample_format = supported_config.sample_format();
@@ -1823,20 +1776,15 @@ fn select_input_device(
                 return Ok(selected);
             }
 
-            if let Some(device) = find_monitor_input_device(host)? {
+            if cfg!(any(target_os = "windows", target_os = "macos")) {
+                let device = host.default_output_device().ok_or(MonitorUnavailable)?;
+                let description = device
+                    .description()
+                    .context("failed to identify playback device")?;
+                check_playback_endpoint(description.direction())?;
                 return Ok(SelectedInputDevice::new(device));
             }
-            // Only macOS gates audio input behind a prompt; the capture crate
-            // reports `NotRequired` everywhere else, so Linux and Windows keep
-            // falling back to the default input unconditionally.
-            let permission = microphone_record_permission();
-            if !default_input_fallback_allowed(permission) {
-                return Err(DefaultInputFallbackRefused { permission }.into());
-            }
-            let device = host
-                .default_input_device()
-                .ok_or_else(|| anyhow!("no input device available for system monitor capture"))?;
-            Ok(SelectedInputDevice::new(device))
+            Err(MonitorUnavailable.into())
         }
         AudioSourceType::Microphone => {
             let device = find_microphone_input_device(host)?
@@ -1887,8 +1835,14 @@ fn find_named_input_device(host: &cpal::Host, name: &str) -> anyhow::Result<Opti
     Ok(partial_match)
 }
 
-fn find_monitor_input_device(host: &cpal::Host) -> anyhow::Result<Option<cpal::Device>> {
-    find_input_device_matching(host, is_monitorish_device_name)
+// CPAL opens the input side of a duplex Core Audio device instead of
+// creating a playback tap. Never let a headset mic stand in for its output.
+fn check_playback_endpoint(direction: cpal::DeviceDirection) -> Result<(), MonitorUnavailable> {
+    if direction == cpal::DeviceDirection::Output {
+        Ok(())
+    } else {
+        Err(MonitorUnavailable)
+    }
 }
 
 fn find_microphone_input_device(host: &cpal::Host) -> anyhow::Result<Option<cpal::Device>> {
@@ -2738,10 +2692,8 @@ mod tests {
     }
 
     #[test]
-    fn refused_fallback_waits_for_a_source_choice_until_access_is_answered() {
-        let error = anyhow::Error::from(DefaultInputFallbackRefused {
-            permission: AudioInputPermission::Undetermined,
-        });
+    fn missing_monitor_offers_an_explicit_source_choice() {
+        let error = anyhow::Error::from(MonitorUnavailable);
 
         let failure = classify_audio_start_failure(&error);
         let issue = failure.issue();
@@ -2759,16 +2711,16 @@ mod tests {
     }
 
     #[test]
-    fn refused_fallback_reports_denied_access_as_a_permission_failure() {
-        let error = anyhow::Error::from(DefaultInputFallbackRefused {
-            permission: AudioInputPermission::Denied,
-        });
-
-        assert_eq!(
-            classify_audio_start_failure(&error),
-            AudioFailureKind::PermissionDenied
-        );
-        assert!(error.to_string().contains("privacy settings"));
+    fn monitor_accepts_only_an_output_endpoint() {
+        use cpal::DeviceDirection::{Duplex, Input, Output, Unknown};
+        assert!(check_playback_endpoint(Output).is_ok());
+        for direction in [Duplex, Input, Unknown] {
+            let error = check_playback_endpoint(direction).expect_err("not a playback endpoint");
+            assert_eq!(
+                classify_audio_start_failure(&error.into()),
+                AudioFailureKind::LoopbackUnavailable
+            );
+        }
     }
 
     fn staged_refusal_request() -> AudioPreparationRequest {
@@ -2788,15 +2740,12 @@ mod tests {
     }
 
     #[test]
-    fn live_reconfiguration_commits_a_refused_fallback_as_a_waiting_source() {
+    fn live_reconfiguration_commits_a_missing_monitor_as_a_waiting_source() {
         let mut prepared =
             PreparedAudioReconfiguration::prepare_with_capture(staged_refusal_request(), |_, _| {
-                Err(DefaultInputFallbackRefused {
-                    permission: AudioInputPermission::Undetermined,
-                }
-                .into())
+                Err(MonitorUnavailable.into())
             })
-            .expect("a refused fallback stages a waiting source instead of failing");
+            .expect("a missing monitor stages a waiting source instead of failing");
 
         let mut input = AudioInput::from_prepared(&mut prepared)
             .expect("the staged source commits without a capture runtime");
