@@ -145,6 +145,11 @@ const CASES: &[Case] = &[
         ignored: None,
     },
     Case {
+        name: "servo_renders_module_face_after_resize",
+        run: renders_module_face_after_resize,
+        ignored: None,
+    },
+    Case {
         name: "servo_renders_webgl2_clear_color",
         run: renders_webgl2_clear_color,
         ignored: None,
@@ -776,6 +781,44 @@ fn renders_canvas2d_page_pixels() -> Outcome {
     let dir = tempdir().expect("tempdir should create");
     let mut run = ServoRun::start(&fill_page(&dir, "canvas2d-red", RED));
     run.render_until("a solid red canvas", |tick| is_solid(&tick.frame, RED));
+    run.finish();
+    Outcome::Passed
+}
+
+/// Read the module's private URL from a later callback, then check both
+/// shaped text and the color under it without depending on exact glyphs.
+fn renders_module_face_after_resize() -> Outcome {
+    let dir = tempdir().expect("tempdir should create");
+    let path = dir.path().join("module-face.html");
+    fs::write(
+        &path,
+        format!(
+            r#"<!doctype html>
+<body style="margin:0;background:blue;overflow:hidden">
+<canvas width="{CANVAS_WIDTH}" height="{CANVAS_HEIGHT}"></canvas>
+<script type="module">
+const canvas = document.querySelector('canvas');
+const observer = new ResizeObserver(([entry]) => {{
+  if (entry.contentRect.width !== canvas.width || import.meta.url !== document.baseURI) return;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = 'rgba(255,0,0,0.5)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.font = 'bold 36px sans-serif';
+  ctx.fillStyle = 'white';
+  ctx.fillText('42', 16, 64);
+  observer.disconnect();
+}});
+observer.observe(canvas);
+</script>"#
+        ),
+    )
+    .expect("module face should be written");
+    let mut run = ServoRun::start(&page_metadata(path));
+    run.render_until("white text on a translucent red layer over blue", |tick| {
+        is_solid(&tick.frame, [128, 0, 127])
+            && coverage(&tick.frame, |pixel| pixel_matches(pixel, [255; 3])) > 0.001
+    });
+    run.assert_no_console_errors();
     run.finish();
     Outcome::Passed
 }

@@ -394,6 +394,10 @@ impl RenderingContext for WindowsAngleRenderingContext {
     fn connection(&self) -> Option<Connection> {
         Some(self.device.borrow().connection())
     }
+
+    fn adapter(&self) -> Option<Adapter> {
+        Some(self.device.borrow().adapter())
+    }
 }
 
 /// One publish target in the D3D11 shared-texture ring.
