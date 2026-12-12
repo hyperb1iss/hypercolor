@@ -590,6 +590,7 @@ fn NativeStartupToggle(
                 </div>
                 <button
                     role="switch"
+                    aria-label="Start at Sign In"
                     aria-checked=enabled.to_string()
                     disabled=move || updating.get()
                     class="relative w-11 h-6 rounded-full transition-all duration-200 shrink-0 mt-0.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"

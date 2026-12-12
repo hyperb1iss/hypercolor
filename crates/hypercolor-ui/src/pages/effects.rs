@@ -264,23 +264,7 @@ pub fn EffectsPage() -> impl IntoView {
         })
     });
 
-    // Per-zone active state: a card lights up when its effect runs in ANY
-    // LED zone of the active scene. The singular `active_effect_id`
-    // (the primary-zone mirror) stays in the set so single-zone scenes —
-    // including the ephemeral default before the scene resource resolves —
-    // keep exactly their old behavior.
-    let active_effect_ids = Memo::new(move |_| {
-        let mut ids = fx.zone_effects.with(|zones| {
-            zones
-                .iter()
-                .filter_map(|state| state.effect_id.clone())
-                .collect::<std::collections::HashSet<_>>()
-        });
-        if let Some(primary) = fx.active_effect_id.get() {
-            ids.insert(primary);
-        }
-        ids
-    });
+    let assignments = crate::components::zone_now_playing::effect_assignments();
 
     // The detail/preview pane serves whichever zones are rendering: in a
     // multi-zone scene it opens when ANY zone is active, not just the
@@ -788,6 +772,12 @@ pub fn EffectsPage() -> impl IntoView {
                     style="min-width: 120px"
                 >
 
+                <Show when=move || zones_ctx.multi_zone.get() || ws.output_paused.get()
+                    || zones_ctx.target_zone().is_some_and(|zone| !zone.enabled)>
+                    <div class="pb-3 shrink-0">
+                        <crate::components::zone_now_playing::ApplyTarget />
+                    </div>
+                </Show>
                 // Effect grid — independently scrollable, below the locked header
                 <div class="ambient-scroll flex-1 min-h-0 overflow-y-auto max-md:flex-none max-md:overflow-visible" style:--ambient-hue=crate::ambient::hue_style()>
                     <Suspense fallback=move || view! { <LoadingSkeleton /> }>
@@ -818,28 +808,19 @@ pub fn EffectsPage() -> impl IntoView {
                                             children=move |(index, effect)| {
                                                 let effect_id = effect.id.clone();
                                                 let fav_effect_id = effect.id.clone();
-                                                let badge_effect_id = effect.id.clone();
+                                                let assignment = Memo::new(move |_| {
+                                                    assignments.with(|by_id| by_id.get(&effect_id).cloned())
+                                                });
                                                 let is_active = Signal::derive(move || {
-                                                    active_effect_ids.with(|ids| ids.contains(effect_id.as_str()))
+                                                    assignment.with(|item| item.as_ref().is_some_and(|item| item.enabled))
                                                 });
                                                 let is_favorite = Signal::derive(move || {
-                                                    fx.favorite_ids.get().contains(&fav_effect_id)
+                                                    fx.favorite_ids.with(|ids| ids.contains(&fav_effect_id))
                                                 });
-                                                // Zone badge data only in multi-zone scenes;
-                                                // single-zone cards render exactly as before.
                                                 let active_zone_names = Signal::derive(move || {
-                                                    if !zones_ctx.multi_zone.get() {
-                                                        return Vec::new();
-                                                    }
-                                                    fx.zone_effects.with(|zones| {
-                                                        zones
-                                                            .iter()
-                                                            .filter(|state| {
-                                                                state.effect_id.as_deref()
-                                                                    == Some(badge_effect_id.as_str())
-                                                            })
-                                                            .map(|state| state.zone.name.clone())
-                                                            .collect()
+                                                    assignment.with(|item| match item {
+                                                        Some(item) if zones_ctx.multi_zone.get() || !item.enabled => item.labels.clone(),
+                                                        _ => Vec::new(),
                                                     })
                                                 });
                                                 view! {

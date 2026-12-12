@@ -7,19 +7,19 @@ use hypercolor_types::session::{OffOutputBehavior, SleepBehavior};
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
+use crate::api::{
+    DaemonRunMode, InputStatus, ServiceIdentity, ServiceManager, SystemStatus,
+    SystemStatusServiceExt,
+};
 use crate::components::settings_controls::*;
 use crate::icons::*;
-use crate::input_access::{input_status_epoch, screen_status_line};
+use crate::input_access::screen_status_line;
 use crate::render_presets::{
     CANVAS_PRESETS, MAX_CUSTOM_CANVAS_HEIGHT, MAX_CUSTOM_CANVAS_WIDTH, canvas_preset_key,
 };
-use crate::{
-    api::{
-        DaemonRunMode, InputStatus, ServiceIdentity, ServiceManager, SystemStatus,
-        SystemStatusServiceExt,
-    },
-    app::WsContext,
-};
+
+/// One lifecycle snapshot serves all three capture sections.
+pub(crate) type SettingsStatus = LocalResource<crate::api::ApiResult<SystemStatus>>;
 
 mod about;
 mod audio;
@@ -127,7 +127,6 @@ pub fn CaptureSection(
     on_change: Callback<(String, serde_json::Value)>,
     on_reset: Callback<String>,
 ) -> impl IntoView {
-    let ws = expect_context::<WsContext>();
     let enabled = Signal::derive(move || read_config(config, |cfg| cfg.capture.enabled));
     let source = Signal::derive(move || read_config(config, |cfg| cfg.capture.source.clone()));
     let capture_fps =
@@ -169,18 +168,7 @@ pub fn CaptureSection(
     let reset_calibration = Callback::new(move |()| {
         on_reset.run("capture.calibration".to_owned());
     });
-    let capture_status = LocalResource::new(move || {
-        let connection_generation = ws.connection_generation.get();
-        let source_event = ws.last_input_source_status_event.get();
-        let owner_event = ws.last_service_identity_event.get();
-        let epoch = config.with(|current| {
-            input_status_epoch(connection_generation, source_event, current.as_ref())
-        });
-        async move {
-            let _ = (epoch, owner_event);
-            crate::api::fetch_status().await
-        }
-    });
+    let capture_status = expect_context::<crate::components::settings_sections::SettingsStatus>();
 
     // Monitor picker data. Empty means the platform's backend owns source
     // selection (the XDG portal on Linux), so the portal button renders
