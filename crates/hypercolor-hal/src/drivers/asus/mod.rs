@@ -1,6 +1,7 @@
 //! ASUS Aura protocol driver family.
 
 pub mod devices;
+mod neo;
 pub mod protocol;
 pub mod smbus;
 pub mod smbus_probe;

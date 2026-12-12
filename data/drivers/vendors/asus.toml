@@ -47,6 +47,16 @@ driver = "asus"
 transport = "usb_hid_raw"
 
 [[devices]]
+pid = 0x1CD2
+name = "ROG Strix B850-F Gaming WiFi7 NEO Logo"
+type = "motherboard"
+status = "supported"
+verification = "unverified"
+driver = "asus"
+transport = "usb_hid_raw"
+notes = "Experimental on Linux and Windows for USB revision 0x0100. The onboard logo takes one color. Allow 3.2 seconds for the first update. Hypercolor sends no ARGB header commands."
+
+[[devices]]
 pid = 0x1867
 name = "Aura Addressable (Gen 1)"
 type = "argb_controller"
