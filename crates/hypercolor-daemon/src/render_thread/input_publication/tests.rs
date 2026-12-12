@@ -82,6 +82,22 @@ fn observation_target(id: u64) -> ScreenNativeExecutionTarget {
 }
 
 #[test]
+fn failed_capture_retries_at_consumer_cadence_without_an_active_sampler() {
+    assert_eq!(
+        super::lifecycle_probe_interval(false, 60),
+        cadence_interval(60)
+    );
+    assert_eq!(
+        super::lifecycle_probe_interval(false, 0),
+        LIFECYCLE_PROBE_INTERVAL
+    );
+    assert_eq!(
+        super::lifecycle_probe_interval(true, 60),
+        LIFECYCLE_PROBE_INTERVAL
+    );
+}
+
+#[test]
 fn renderer_observation_matches_resolved_executor_contract() {
     let selected = observation_target(1);
     let current = observation_target(2);
@@ -2308,4 +2324,21 @@ fn test_screen_branch(
         request,
         NonZeroU32::new(requested_hz).expect("test cadence is non-zero"),
     ))
+}
+
+#[test]
+fn active_audio_follows_analysis_even_when_the_scene_renders_slowly() {
+    let now = Instant::now();
+    for (requested, interval) in [(0, None), (10, Some(10)), (60, Some(10)), (200, Some(5))] {
+        let mut schedule = InputPublicationSchedule::default();
+        let mut due = Vec::new();
+        let demand = InputPublicationCadence::default().with_source(SourceKind::Audio, requested);
+        schedule.synchronize(&demand, now);
+        schedule.collect_due(now, &mut due);
+        assert_eq!(due.len(), usize::from(requested != 0));
+        assert_eq!(
+            schedule.next_deadline(),
+            interval.map(|ms| now + Duration::from_millis(ms))
+        );
+    }
 }

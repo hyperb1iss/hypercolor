@@ -1,11 +1,12 @@
 #![cfg(unix)]
 
+mod socket;
+
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::os::unix::ffi::OsStringExt as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
-use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 
 use hypercolor_platform_fs::{
@@ -23,7 +24,7 @@ impl Fixture {
     fn new() -> Self {
         let temporary = tempfile::Builder::new()
             .prefix("platform-fs-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .tempdir_in(".")
             .expect("temporary directory");
         let canonical = fs::canonicalize(temporary.path()).expect("canonical temporary directory");
         let lock_root = canonical.join("lock-root");
@@ -47,28 +48,6 @@ impl Fixture {
 fn write_mode(path: &Path, bytes: &[u8], mode: u32) {
     fs::write(path, bytes).expect("write fixture file");
     fs::set_permissions(path, fs::Permissions::from_mode(mode)).expect("set fixture mode");
-}
-
-/// Create a socket filesystem entry at `path`.
-///
-/// A deep fixture path can exceed the `sockaddr_un` limit, so the socket is
-/// bound at the shorter workspace root on the same filesystem and its inode
-/// renamed into the fixture when the direct bind cannot address the path.
-fn create_socket_entry(path: &std::path::Path) {
-    if UnixListener::bind(path).is_ok() {
-        return;
-    }
-    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("crate should live under the workspace root");
-    let staging = tempfile::Builder::new()
-        .prefix(".socket-")
-        .tempdir_in(workspace_root)
-        .expect("short socket staging directory");
-    let staged = staging.path().join("s");
-    let _listener = UnixListener::bind(&staged).expect("bind staged socket entry");
-    fs::rename(&staged, path).expect("move socket entry into the fixture");
 }
 
 #[test]
@@ -348,7 +327,7 @@ fn exact_observation_rejects_unsupported_entry_states() {
         .open_public_directory(&fixture.public)
         .expect("open public authority");
     fs::create_dir(fixture.public.join("directory")).expect("create directory entry");
-    create_socket_entry(&fixture.public.join("socket"));
+    socket::create_socket_entry(&fixture.public.join("socket"));
     write_mode(&fixture.public.join("original"), b"linked", 0o644);
     write_mode(&fixture.public.join("set-id"), b"unsafe mode", 0o4644);
     fs::hard_link(
@@ -417,7 +396,7 @@ fn anchored_regular_open_rejects_unsupported_entry_states() {
         .open_public_directory(&fixture.public)
         .expect("open public authority");
     fs::create_dir(fixture.public.join("directory")).expect("create directory entry");
-    create_socket_entry(&fixture.public.join("socket"));
+    socket::create_socket_entry(&fixture.public.join("socket"));
     write_mode(&fixture.public.join("original"), b"linked", 0o644);
     write_mode(&fixture.public.join("set-id"), b"unsafe mode", 0o4644);
     fs::hard_link(

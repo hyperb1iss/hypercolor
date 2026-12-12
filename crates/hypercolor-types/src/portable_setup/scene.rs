@@ -35,6 +35,8 @@ pub struct PortableScene {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortableZone {
+    #[serde(default, skip_serializing_if = "crate::scene::ZoneAudio::is_rig")]
+    pub audio: crate::scene::ZoneAudio,
     pub id: ZoneId,
     pub name: String,
     pub description: Option<String>,

@@ -630,6 +630,83 @@ async fn parallel_actor_survives_transient_timeout_frame_failure() {
     assert_transient_frame_failure_survival(true, InjectedPrimaryFailure::Timeout).await;
 }
 
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test(start_paused = true)]
+async fn neo_shutdown_interrupts_either_setup_wait_and_only_clears_an_active_logo() {
+    let descriptor = hypercolor_hal::database::ProtocolDatabase::lookup_with_firmware(
+        0x0b05,
+        0x1cd2,
+        None,
+        Some(0x0100),
+    )
+    .expect("NEO logo");
+    for (elapsed_ms, before, after) in [(0, 0, 0), (100, 2, 2), (2300, 3, 3), (3300, 7, 9)] {
+        let (frame_tx, frame_rx) = watch::channel(None);
+        let (_display_tx, display_rx) = watch::channel(None);
+        let (command_tx, command_rx) = mpsc::unbounded_channel();
+        let transport = Arc::new(RecordingTransport::default());
+        let actor = tokio::spawn(UsbBackend::test_run_device_actor(
+            DeviceId::new(),
+            descriptor.name,
+            Arc::from((descriptor.protocol.build)()),
+            transport.clone(),
+            frame_rx,
+            display_rx,
+            command_rx,
+        ));
+        let (frame, receipt) = tracked_frame(
+            DeviceDeliveryId {
+                queue_generation: 1,
+                sequence: 1,
+            },
+            Arc::new(vec![[10, 20, 30]]),
+        );
+        if elapsed_ms > 0 {
+            frame_tx.send_replace(Some(Arc::new(frame)));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            // A newer frame must survive the setup wait's mailbox observer.
+            let next = untracked_frame(Arc::new(vec![[40, 50, 60]]));
+            frame_tx.send_replace(Some(Arc::new(next)));
+            tokio::time::sleep(Duration::from_millis(elapsed_ms - 100)).await;
+        }
+        assert_eq!(transport.writes().len(), before);
+        frame_tx.send_replace(None);
+        let (response_tx, response_rx) = oneshot::channel();
+        command_tx
+            .send(UsbDeviceCommand::Shutdown {
+                led_count: 1,
+                response_tx,
+            })
+            .expect("queue shutdown");
+        timeout(Duration::from_millis(50), response_rx)
+            .await
+            .expect("shutdown should skip remaining waits")
+            .expect("shutdown response")
+            .expect("shutdown");
+        actor.await.expect("actor task").expect("actor");
+        let writes = transport.writes();
+        assert_eq!(writes.len(), after);
+        if elapsed_ms > 0 {
+            let receipt = receipt.await.expect("frame delivery");
+            if after > before {
+                assert_eq!(written_bytes(&receipt), 3);
+                assert_eq!(&writes[5][17..20], &[50, 40, 60]);
+                for report in &writes[before..] {
+                    assert_eq!(&report[17..20], &[0; 3]);
+                }
+            } else {
+                assert!(matches!(
+                    receipt.result(),
+                    DeliveryResult::Failed {
+                        stage: IoStage::Transport,
+                        ..
+                    }
+                ));
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn actor_shutdown_rejects_pending_tracked_frame() {
     let (frame_tx, frame_rx) = watch::channel(None::<Arc<MailboxFrame>>);

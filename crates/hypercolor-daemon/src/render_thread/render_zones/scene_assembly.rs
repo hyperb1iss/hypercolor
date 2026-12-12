@@ -240,8 +240,8 @@ impl ZoneRuntime {
 
         let mut rendered_zones = RenderedZonePassOutput::default();
         let render_start = Instant::now();
-        let scene_frame = if let Some(frame) =
-            self.render_passthrough_effect_layer_frame(scene_zone, context.zone_context())?
+        let scene_frame = if let Some(frame) = self
+            .render_passthrough_effect_layer_frame(scene_zone, context.zone_context(scene_zone))?
         {
             frame
         } else {
@@ -249,7 +249,7 @@ impl ZoneRuntime {
                 && sparkleflinger.can_sample_zone_plan(spatial_engine.sampling_plan().as_ref());
             let Some(frame) = self.render_zone_frame(
                 scene_zone,
-                context.zone_context(),
+                context.zone_context(scene_zone),
                 sparkleflinger,
                 ZoneFrameRequirements {
                     requires_cpu_sampling_canvas: !can_keep_zone_gpu_resident,

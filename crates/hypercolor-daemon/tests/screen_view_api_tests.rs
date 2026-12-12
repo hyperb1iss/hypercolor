@@ -578,6 +578,7 @@ async fn a_stored_display_zone_is_listed_under_its_screens_id() {
     );
     layer.opacity = 0.5;
     let stored = Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Pump Face".to_owned(),
         description: None,
@@ -1731,6 +1732,7 @@ async fn a_layer_write_that_makes_a_stored_zone_convertible_answers_with_the_vie
     let stored_id = screen_zone_id(screen.device);
     rig.rewrite(|scene| {
         scene.zones.push(Zone {
+            audio: hypercolor_types::scene::ZoneAudio::Rig,
             id: stored_id,
             name: "Pump Face".to_owned(),
             description: None,
@@ -3132,6 +3134,7 @@ async fn deleting_a_scene_face_removes_a_stored_display_zone() {
     let layout = face_layout(screen.device);
     rig.rewrite(|scene| {
         scene.zones.push(Zone {
+            audio: hypercolor_types::scene::ZoneAudio::Rig,
             id: ZoneId::new(),
             name: "Pump Face".to_owned(),
             description: None,

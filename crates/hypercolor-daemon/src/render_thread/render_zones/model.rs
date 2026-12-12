@@ -208,12 +208,18 @@ pub(super) struct ZoneFrameContext<'a> {
 }
 
 impl<'a> RenderSceneContext<'a> {
-    pub(super) fn zone_context(&self) -> ZoneFrameContext<'a> {
+    pub(super) fn zone_context(&self, zone: &Zone) -> ZoneFrameContext<'a> {
+        static SILENCE: std::sync::LazyLock<AudioData> =
+            std::sync::LazyLock::new(AudioData::silence);
+        let mut inputs = self.inputs;
+        if !zone.audio.is_rig() {
+            inputs.audio = &SILENCE;
+        }
         ZoneFrameContext {
             active_scene_id: self.active_scene_id,
             elapsed_ms: self.elapsed_ms,
             registry: self.registry,
-            inputs: self.inputs,
+            inputs,
         }
     }
 }

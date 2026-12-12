@@ -13,8 +13,9 @@ use script_bindings::cell::DomRefCell;
 use script_bindings::reflector::reflect_dom_object;
 use script_bindings::weakref::WeakRef;
 use servo_canvas_traits::webgl::{
-    WebGLCommand, WebGLError, WebGLFramebufferBindingRequest, WebGLFramebufferId,
-    WebGLRenderbufferId, WebGLResult, WebGLTextureId, WebGLVersion, webgl_channel,
+    TexComponentType, TexFormat, WebGLCommand, WebGLError, WebGLFramebufferBindingRequest,
+    WebGLFramebufferId, WebGLRenderbufferId, WebGLResult, WebGLTextureId, WebGLVersion,
+    webgl_channel,
 };
 #[cfg(feature = "webxr")]
 use webxr_api::Viewport;
@@ -44,6 +45,10 @@ enum WebGLFramebufferAttachment {
     Texture {
         texture: Dom<WebGLTexture>,
         level: i32,
+        /// Cube face or texture target, so faces count as distinct images.
+        target: u32,
+        /// Array or 3D slice; `None` for a 2D or cube face image.
+        layer: Option<i32>,
     },
 }
 
@@ -59,6 +64,31 @@ impl WebGLFramebufferAttachment {
         match *self {
             WebGLFramebufferAttachment::Renderbuffer(ref r) => r.mark_initialized(),
             WebGLFramebufferAttachment::Texture { .. } => (),
+        }
+    }
+
+    /// Whether both hold one image: a renderbuffer, or one level, face and layer of a texture.
+    fn is_same_image(&self, other: &Self) -> bool {
+        use WebGLFramebufferAttachment::{Renderbuffer, Texture};
+        match (self, other) {
+            (Renderbuffer(a), Renderbuffer(b)) => a.id() == b.id(),
+            (
+                Texture {
+                    texture: a,
+                    level: level_a,
+                    target: target_a,
+                    layer: layer_a,
+                },
+                Texture {
+                    texture: b,
+                    level: level_b,
+                    target: target_b,
+                    layer: layer_b,
+                },
+            ) => {
+                a.id() == b.id() && level_a == level_b && target_a == target_b && layer_a == layer_b
+            },
+            _ => false,
         }
     }
 
@@ -287,19 +317,42 @@ impl WebGLFramebuffer {
         if self.check_status() != constants::FRAMEBUFFER_COMPLETE {
             return Err(WebGLError::InvalidFramebufferOperation);
         }
-        let color = match self.attachment(constants::COLOR_ATTACHMENT0) {
-            Some(WebGLFramebufferAttachmentRoot::Renderbuffer(rb)) => Some(rb.internal_format()),
-            _ => None,
-        };
-        let depth = match self.attachment(constants::DEPTH_ATTACHMENT) {
-            Some(WebGLFramebufferAttachmentRoot::Renderbuffer(rb)) => Some(rb.internal_format()),
-            _ => None,
-        };
-        let stencil = match self.attachment(constants::STENCIL_ATTACHMENT) {
-            Some(WebGLFramebufferAttachmentRoot::Renderbuffer(rb)) => Some(rb.internal_format()),
-            _ => None,
-        };
-        Ok((color, depth, stencil))
+        Ok((
+            self.attachment_gl_format(self.read_buffer()),
+            self.attachment_gl_format(constants::DEPTH_ATTACHMENT),
+            self.attachment_gl_format(constants::STENCIL_ATTACHMENT),
+        ))
+    }
+
+    pub(crate) fn color_draw_buffer_formats(&self) -> Vec<u32> {
+        self.color_draw_buffers
+            .borrow()
+            .iter()
+            .filter_map(|&buffer| self.attachment_gl_format(buffer))
+            .collect()
+    }
+
+    /// Returns whether any draw buffer writes to an integer color buffer.
+    pub(crate) fn has_integer_color_draw_buffer(&self) -> bool {
+        self.color_draw_buffers.borrow().iter().any(|&buffer| {
+            matches!(
+                self.attachment_effective_format(buffer)
+                    .and_then(TexFormat::component_type),
+                Some(TexComponentType::SignedInt | TexComponentType::UnsignedInt)
+            )
+        })
+    }
+
+    pub(crate) fn color_read_buffer_is_texture(&self) -> bool {
+        matches!(
+            self.attachment(self.read_buffer()),
+            Some(WebGLFramebufferAttachmentRoot::Texture(_))
+        )
+    }
+
+    fn attachment_gl_format(&self, attachment: u32) -> Option<u32> {
+        self.attachment_effective_format(attachment)
+            .map(|format| format.as_gl_constant())
     }
 
     fn check_attachment_constraints<'a>(
@@ -316,6 +369,7 @@ impl WebGLFramebuffer {
             Some(WebGLFramebufferAttachment::Texture {
                 texture: att_tex,
                 level,
+                ..
             }) => match att_tex.image_info_at_face(0, *level as u32) {
                 Some(info) => (
                     Some(info.internal_format().as_gl_constant()),
@@ -343,6 +397,23 @@ impl WebGLFramebuffer {
         }
 
         Ok(())
+    }
+
+    /// Whether one image sits behind two color attachment points, which WebGL 2 reports as
+    /// `FRAMEBUFFER_UNSUPPORTED`.
+    fn has_shared_color_image(&self) -> bool {
+        self.colors.iter().enumerate().any(|(i, slot)| {
+            let slot = slot.borrow();
+            let Some(att) = slot.as_ref() else {
+                return false;
+            };
+            self.colors[..i].iter().any(|earlier| {
+                earlier
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|earlier| earlier.is_same_image(att))
+            })
+        })
     }
 
     pub(crate) fn update_status(&self) {
@@ -377,14 +448,11 @@ impl WebGLFramebuffer {
             // DEPTH_STENCIL_ATTACHMENT generates an INVALID_OPERATION error.
             // -- WebGL 2.0 spec, 4.1.5 Framebuffer Object Attachments
             WebGLVersion::WebGL2 => {
-                use WebGLFramebufferAttachment::{Renderbuffer, Texture};
-                match (&*z, &*s) {
-                    (Some(Renderbuffer(a)), Some(Renderbuffer(b))) => a.id() == b.id(),
-                    (Some(Texture { texture: a, .. }), Some(Texture { texture: b, .. })) => {
-                        a.id() == b.id()
-                    },
-                    _ => !has_z || !has_s,
-                }
+                let depth_stencil_match = match (&*z, &*s) {
+                    (Some(z), Some(s)) => z.is_same_image(s),
+                    _ => true,
+                };
+                depth_stencil_match && !self.has_shared_color_image()
             },
         };
         if !is_supported {
@@ -439,65 +507,49 @@ impl WebGLFramebuffer {
             constants::RGBA,
             constants::RGBA4,
         ][..];
+        // The color-renderable formats of OpenGL ES 3.0.6 table 3.13.
         let webgl2_color_constraints = &[
-            constants::ALPHA,
-            constants::LUMINANCE,
-            constants::LUMINANCE_ALPHA,
-            constants::R11F_G11F_B10F,
-            constants::R16F,
-            constants::R16I,
-            constants::R16UI,
-            constants::R32F,
-            constants::R32I,
-            constants::R32UI,
             constants::R8,
-            constants::R8_SNORM,
             constants::R8I,
             constants::R8UI,
-            constants::RG16F,
-            constants::RG16I,
-            constants::RG16UI,
-            constants::RG32F,
-            constants::RG32I,
-            constants::RG32UI,
+            constants::R16I,
+            constants::R16UI,
+            constants::R32I,
+            constants::R32UI,
             constants::RG8,
-            constants::RG8_SNORM,
             constants::RG8I,
             constants::RG8UI,
+            constants::RG16I,
+            constants::RG16UI,
+            constants::RG32I,
+            constants::RG32UI,
+            constants::RGB8,
+            constants::RGBA8,
+            constants::SRGB8_ALPHA8,
             constants::RGB10_A2,
             constants::RGB10_A2UI,
-            constants::RGB16F,
-            constants::RGB16I,
-            constants::RGB16UI,
-            constants::RGB32F,
-            constants::RGB32I,
-            constants::RGB32UI,
-            constants::RGB8,
-            constants::RGB8_SNORM,
-            constants::RGB8I,
-            constants::RGB8UI,
-            constants::RGB9_E5,
-            constants::RGBA16F,
-            constants::RGBA16I,
-            constants::RGBA16UI,
-            constants::RGBA32F,
-            constants::RGBA32I,
-            constants::RGBA32UI,
-            constants::RGBA8,
-            constants::RGBA8_SNORM,
             constants::RGBA8I,
             constants::RGBA8UI,
-            constants::SRGB8,
-            constants::SRGB8_ALPHA8,
+            constants::RGBA16I,
+            constants::RGBA16UI,
+            constants::RGBA32I,
+            constants::RGBA32UI,
         ][..];
         let empty_color_constrains = &[][..];
         let extra_color_constraints = match self.webgl_version {
             WebGLVersion::WebGL1 => empty_color_constrains,
             WebGLVersion::WebGL2 => webgl2_color_constraints,
         };
+        let float_color_constraints = self
+            .upcast()
+            .context()
+            .map_or(empty_color_constrains, |context| {
+                context.extension_manager().color_buffer_float_formats()
+            });
         let color_constraints = webgl1_color_constraints
             .iter()
-            .chain(extra_color_constraints.iter());
+            .chain(extra_color_constraints.iter())
+            .chain(float_color_constraints.iter());
 
         let has_c = self.colors.iter().any(|att| att.borrow().is_some());
         for attachment in self.colors.iter() {
@@ -753,7 +805,9 @@ impl WebGLFramebuffer {
                         Some(rb.id()),
                     ));
                 },
-                WebGLFramebufferAttachment::Texture { ref texture, level } => {
+                WebGLFramebufferAttachment::Texture {
+                    ref texture, level, ..
+                } => {
                     texture.attach_to_framebuffer(self);
                     webgl_object.send_command(WebGLCommand::FramebufferTexture2D(
                         self.target.get().unwrap(),
@@ -788,6 +842,24 @@ impl WebGLFramebuffer {
             .borrow()
             .as_ref()
             .map(WebGLFramebufferAttachment::root)
+    }
+
+    /// Returns the effective internal format of the image bound to `attachment`: the sized
+    /// format it was created with, or the sized format corresponding to its unsized format
+    /// and type; `None` if no image is bound or script does not track its format.
+    pub(crate) fn attachment_effective_format(&self, attachment: u32) -> Option<TexFormat> {
+        match self.attachment_binding(attachment)?.borrow().as_ref()? {
+            WebGLFramebufferAttachment::Renderbuffer(rb) => {
+                TexFormat::from_gl_constant(rb.internal_format())
+            },
+            WebGLFramebufferAttachment::Texture { texture, level, .. } => {
+                let info = texture.image_info_at_face(0, *level as u32)?;
+                Some(match info.data_type() {
+                    Some(data_type) => info.internal_format().effective_internal_format(data_type),
+                    None => info.internal_format(),
+                })
+            },
+        }
     }
 
     pub(crate) fn texture2d(
@@ -864,6 +936,8 @@ impl WebGLFramebuffer {
                 *binding.borrow_mut() = Some(WebGLFramebufferAttachment::Texture {
                     texture: Dom::from_ref(texture),
                     level,
+                    target: textarget,
+                    layer: None,
                 });
                 self.mirror_alias(binding, attachment);
                 texture.attach_to_framebuffer(self);
@@ -899,6 +973,10 @@ impl WebGLFramebuffer {
         level: i32,
         layer: i32,
     ) -> WebGLResult<()> {
+        // Opaque framebuffers cannot have their attachments changed
+        // https://immersive-web.github.io/webxr/#opaque-framebuffer
+        self.validate_transparent()?;
+
         let binding = self
             .attachment_binding(attachment)
             .ok_or(WebGLError::InvalidEnum)?;
@@ -909,28 +987,32 @@ impl WebGLFramebuffer {
 
         let tex_id = match texture {
             Some(texture) => {
-                let (max_level, max_layer) = match texture.target() {
-                    Some(constants::TEXTURE_3D) => (
+                let (target, max_level, max_layer) = match texture.target() {
+                    Some(target @ constants::TEXTURE_3D) => (
+                        target,
                         context.limits().max_3d_texture_size.ilog2(),
                         context.limits().max_3d_texture_size - 1,
                     ),
-                    Some(constants::TEXTURE_2D) => (
+                    Some(target @ constants::TEXTURE_2D_ARRAY) => (
+                        target,
                         context.limits().max_tex_size.ilog2(),
                         context.limits().max_array_texture_layers - 1,
                     ),
                     _ => return Err(WebGLError::InvalidOperation),
                 };
 
-                if level < 0 || level as u32 >= max_level {
+                if level < 0 || level as u32 > max_level {
                     return Err(WebGLError::InvalidValue);
                 }
-                if layer < 0 || layer as u32 >= max_layer {
+                if layer < 0 || layer as u32 > max_layer {
                     return Err(WebGLError::InvalidValue);
                 }
 
                 *binding.borrow_mut() = Some(WebGLFramebufferAttachment::Texture {
                     texture: Dom::from_ref(texture),
                     level,
+                    target,
+                    layer: Some(layer),
                 });
                 self.mirror_alias(binding, attachment);
                 texture.attach_to_framebuffer(self);
@@ -947,6 +1029,13 @@ impl WebGLFramebuffer {
             level,
             layer,
         ));
+
+        if texture.is_none() {
+            self.detach_binding(binding, attachment)?;
+        }
+
+        self.update_status();
+        self.is_initialized.set(false);
         Ok(())
     }
 

@@ -592,6 +592,7 @@ fn primary_zone(
         None,
     )];
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Primary".into(),
         description: None,
@@ -621,6 +622,7 @@ fn custom_zone(
         None,
     )];
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: name.into(),
         description: None,
@@ -650,6 +652,7 @@ fn display_zone(
         None,
     )];
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: screen_zone_id(device_id),
         name: "Display".into(),
         description: None,
@@ -6386,7 +6389,7 @@ async fn screen_source_added_during_live_demand_is_activated_once() {
 
     tokio::time::timeout(WAIT_DEADLINE, async {
         loop {
-            if state.input_manager.source_graph_generation() >= 3 {
+            if state.input_manager.screen_capture_demand().is_active() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -6395,18 +6398,15 @@ async fn screen_source_added_during_live_demand_is_activated_once() {
     .await
     .expect("initial empty-graph demand should reconcile");
 
-    {
-        let input_manager = &state.input_manager;
-        input_manager
-            .add_source(ManagedSourceRole::screen(Box::new(
-                ExactScreenSource::new(split_screen_pixels([255, 0, 0], [0, 255, 0]))
-                    .with_transitions(Arc::clone(&transitions)),
-            )))
-            .expect("demand-gated exact screen source should register");
-        input_manager
-            .start_all()
-            .expect("new screen source should start");
-    }
+    // Publish one running source. A separate start_all would invalidate
+    // capture demand again after the pump could already have applied it.
+    let mut source = ExactScreenSource::new(split_screen_pixels([255, 0, 0], [0, 255, 0]))
+        .with_transitions(Arc::clone(&transitions));
+    source.start().expect("new screen source should start");
+    state
+        .input_manager
+        .add_source(ManagedSourceRole::screen(Box::new(source)))
+        .expect("demand-gated exact screen source should register");
 
     wait_for_screen_capture_transition(&transitions, true).await;
     tokio::time::sleep(Duration::from_millis(100)).await;

@@ -1,18 +1,59 @@
 import { describe, expect, test } from "bun:test"
 
-import { analyze, defaults, type JsonObject, type MetricSample } from "./graphics-pipeline-soak"
+import { analyze, defaults, runSoak, type JsonObject, type MetricSample } from "./graphics-pipeline-soak"
 
 function metrics(inputP95Ms: number, inputSampleCount: number, sessionFullFrameCount: number): JsonObject {
     return {
-        fps: { actual: 60, target: 60 },
+        fps: { delivered: 60, target: 60, ceiling: 60 },
         frame_time: { p95_ms: 10 },
+        memory: { daemon_rss_mb: 125.5 },
         input_latency: { p95_ms: inputP95Ms, sample_count: inputSampleCount },
         copies: {
             full_frame_count: 0,
             session_full_frame_count: sessionFullFrameCount,
+            producer_full_frame_count: 0,
+            producer_full_frame_kb: 0,
+            publication_full_frame_count: 0,
+            publication_full_frame_kb: 0,
         },
         display_output: {
+            write_failures_total: 0,
+            retry_attempts_total: 0,
             display_lane: { display_led_priority_wait_max_ms: 0 },
+        },
+        pacing: {
+            output_error_frames: 0,
+            full_frame_copy_frames: 0,
+            gpu_readback_failed_frames: 0,
+            preview_surface: 0,
+            scene_canvas_forced_surface: 0,
+        },
+        render_surfaces: { scene_pool_saturation_reallocs: 0, direct_pool_saturation_reallocs: 0 },
+        effect_health: {
+            fallbacks_applied_total: 0,
+            producer_gpu_readback_failures_total: 0,
+            producer_gpu_cpu_materialization_blocked_total: 0,
+            servo_session_create_failures_total: 0,
+            servo_page_load_failures_total: 0,
+            servo_detached_destroy_failures_total: 0,
+            servo_soft_stalls_total: 0,
+            servo_breaker_opens_total: 0,
+            servo_render_queue_wait_max_ms: 0,
+            servo_render_scene_queue_wait_max_ms: 0,
+            servo_render_display_queue_wait_max_ms: 0,
+            servo_render_pending_age_max_ms: 0,
+            servo_render_queue_depth_max: 0,
+            servo_render_superseded_total: 0,
+            servo_renderer_load_wait_max_ms: 0,
+            servo_renderer_load_failures_total: 0,
+            servo_destroy_wait_max_ms: 0,
+            sparkleflinger_display_finalize_misses_total: 0,
+            sparkleflinger_display_finalize_surface_reallocs_total: 0,
+            sparkleflinger_display_finalize_blocking_wait_max_ms: 0,
+            sparkleflinger_display_finalize_rgba_attempts_total: 0,
+            sparkleflinger_display_finalize_yuv_attempts_total: 0,
+            sparkleflinger_display_finalize_successes_total: 0,
+            sparkleflinger_display_finalize_latches_total: 0,
         },
         timeline: { frame_token: inputSampleCount },
     }
@@ -51,7 +92,8 @@ function activeStatus(
         ...(platform ? { platform } : {}),
     })
     return {
-        server: { instance_id: "daemon-1" },
+        identity: { instance_id: "daemon-1" },
+        configuredTargetFps: 60,
         uptime_seconds: uptimeSeconds,
         capture_available: true,
         session_performance: {
@@ -566,14 +608,13 @@ describe("Spec 76 graphics acceptance", () => {
 
     test("keeps the generic graphics soak cross-platform", () => {
         const genericConfig = { ...defaults, durationMs: 7_000 }
+        const identity = { instance_id: "daemon-1" }
         const report = analyze(
             genericConfig,
             samples(metrics(0, 0, 0), metrics(0, 0, 0)),
             [],
-            {},
-            {},
-            {},
-            0,
+            { identity, uptime_seconds: 100, configuredTargetFps: 60 },
+            { identity, uptime_seconds: 107, configuredTargetFps: 60 },
         )
 
         expect(report.ok).toBe(true)
@@ -599,3 +640,182 @@ function valueAt(root: JsonObject, path: string[]): unknown {
     }
     return current
 }
+
+describe("graphics soak integrity", () => {
+    const before = { identity: { instance_id: "fixture" }, uptime_seconds: 100, configuredTargetFps: 60 }
+    const after = { ...before, uptime_seconds: 107 }
+    const generic = { ...defaults, durationMs: 7_000 }
+    const baseline = metrics(0.8, 10, 0)
+    const steady = metrics(0.9, 11, 0)
+
+    test("includes zero delivery and uses the configured ceiling across tier drops", () => {
+        const batch = samples(baseline, steady)
+        batch[2]!.data.fps = { target: 20, ceiling: 60, delivered: 0 }
+        const report = analyze(generic, batch, [], before, after)
+
+        expect(report.ok).toBe(false)
+        expect(report.summary.medianFps).toBe(30)
+        expect(report.summary.zeroDeliverySamples).toBe(1)
+        expect(report.summary.reducedTierSamples).toBe(1)
+        expect(report.checks).toContainEqual({ name: "median fps", actual: 30, limit: ">= 45", ok: false })
+    })
+
+    test("rejects a run that only meets the lower adaptive tier budget", () => {
+        const data = { ...steady, fps: { target: 30, delivered: 30, ceiling: 60 }, frame_time: { p95_ms: 29 } }
+        const report = analyze(generic, samples(baseline, data), [], before, after)
+
+        expect(report.ok).toBe(false)
+        expect(report.checks.find((item) => item.name === "frame p95 ms")?.ok).toBe(false)
+    })
+
+    test("keeps the configured budget when frame admission lowers both target and ceiling", () => {
+        const data = { ...steady, fps: { target: 45, delivered: 44.8, ceiling: 45 } }
+        const report = analyze(generic, samples(baseline, data), [], before, after)
+        expect(report.ok).toBe(false)
+        expect(report.summary.ceilingFps).toBe(60)
+        expect(report.summary.reducedCeilingSamples).toBe(2)
+
+        const configured = { ...before, configuredTargetFps: 47 }
+        const lower = analyze(generic, samples(data, data), [], configured, { ...configured, uptime_seconds: 107 })
+        expect(lower.ok).toBe(true)
+        expect(lower.summary.ceilingFps).toBe(45)
+    })
+
+    test("fails closed when a daemon drops a measured field", () => {
+        const missingDelivery = { ...steady, fps: { actual: 60, ceiling: 60, target: 60 } }
+        expect(() => analyze(generic, samples(baseline, missingDelivery), [], before, after)).toThrow("fps.delivered")
+        expect(() => analyze(generic, samples(baseline, { ...steady, pacing: {} }), [], before, after))
+            .toThrow("pacing.")
+    })
+
+    test("exposes a lost interval even when the sample count and tail look healthy", () => {
+        const batch = [4_000, 5_100, 5_200, 8_100, 9_100].map((receivedAtMs) => ({ receivedAtMs, data: steady }))
+        const report = analyze({ ...generic, durationMs: 10_000 }, batch, [], before, { ...after, uptime_seconds: 110 })
+        expect(report.ok).toBe(false)
+        expect(report.checks).toContainEqual({ name: "largest metrics gap ms", actual: 2_900, limit: 2_000, ok: false })
+    })
+
+    test("rejects a short generic observation", () => {
+        const report = analyze(defaults, samples(baseline, steady), [], before, { ...after, uptime_seconds: 160 })
+        expect(report.checks.find((item) => item.name === "steady metrics samples")?.ok).toBe(false)
+        expect(report.checks.find((item) => item.name === "observation window coverage ms")?.ok).toBe(false)
+    })
+
+    test("counts transient rolling output errors and growth in the first steady sample", () => {
+        const batch = samples(baseline, steady)
+        const first = batch[1]!.data
+        first.pacing = { ...(first.pacing as JsonObject), output_error_frames: 1 }
+        first.effect_health = { ...(first.effect_health as JsonObject), servo_render_queue_wait_max_ms: 101 }
+        const report = analyze(generic, batch, [], before, after)
+        expect(report.ok).toBe(false)
+        expect(report.summary.outputErrorFrames).toBe(1)
+        expect(report.summary.servoQueueWaitMaxGrowthMs).toBe(101)
+    })
+
+    test("counts a fresh output error after warmup errors age out", () => {
+        const batch = samples(baseline, steady)
+        for (const index of [0, 2]) {
+            const data = batch[index]!.data
+            data.pacing = { ...(data.pacing as JsonObject), output_error_frames: 1 }
+        }
+        const report = analyze(generic, batch, [], before, after)
+        expect(report.ok).toBe(false)
+        expect(report.summary.outputErrorFrames).toBe(1)
+    })
+
+    test("rejects a counter that resets during the window", () => {
+        const batch = samples(baseline, steady)
+        const data = batch[1]!.data
+        data.display_output = { ...(data.display_output as JsonObject), retry_attempts_total: 1 }
+        expect(() => analyze(generic, batch, [], before, after)).toThrow("Cumulative metric regressed")
+    })
+
+    test("rejects a changed configured frame budget", () => {
+        const changed = { ...after, configuredTargetFps: 45 }
+        expect(() => analyze(generic, samples(baseline, steady), [], before, changed)).toThrow("Configured FPS changed")
+    })
+
+    test("rejects a daemon change even if uptime has increased", () => {
+        const restarted = { ...after, identity: { instance_id: "new" } }
+        const report = analyze(generic, samples(baseline, steady), [], before, restarted)
+        expect(report.checks.find((item) => item.name === "daemon session continuity")?.ok).toBe(false)
+    })
+})
+
+async function observeFixture(response?: string, restart = false) {
+    let requests = 0
+    let timer: ReturnType<typeof setInterval> | undefined
+    const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(request, server) {
+            const path = new URL(request.url).pathname
+            if (path === "/api/v1/ws" && server.upgrade(request)) return
+            if (path === "/api/v1/config/keys/daemon.target_fps") {
+                return Response.json({ data: { key: "daemon.target_fps", value: 60 } })
+            }
+            if (path !== "/api/v1/system") return new Response(null, { status: 404 })
+            const end = requests++ > 0
+            const { identity, configuredTargetFps: _, ...status } = activeStatus(end ? 11 : 10, 0, 0.9, end ? 110 : 100, 100)
+            return Response.json({ data: { identity: end && restart ? { instance_id: "changed" } : identity, status } })
+        },
+        websocket: {
+            message(socket, text) {
+                const request = JSON.parse(text.toString())
+                const topic = request.topics?.[0]
+                if (
+                    request.type !== "subscribe" ||
+                    topic?.topic !== "metrics" ||
+                    topic.config?.fps !== 10 ||
+                    Object.keys(topic.config).length !== 1
+                ) {
+                    socket.send(JSON.stringify({ type: "error", code: "invalid_config", message: "expected fps: 10" }))
+                    return
+                }
+                if (response) {
+                    socket.send(response)
+                    return
+                }
+                socket.send(JSON.stringify({ type: "subscribed", topics: [{ topic: "events" }, topic] }))
+                let token = 100
+                timer = setInterval(() => {
+                    socket.send(JSON.stringify({ type: "metrics", data: metrics(0.9, ++token, 0) }))
+                }, 100)
+            },
+        },
+    })
+    try {
+        return await runSoak({ ...specConfig, daemon: server.url.origin, durationMs: 550, warmupMs: 0, intervalMs: 100 })
+    } finally {
+        clearInterval(timer)
+        await server.stop(true)
+    }
+}
+
+describe("graphics soak wire contract", () => {
+    test("reads delivered FPS and the identity beside REST status through a real socket", async () => {
+        const report = await observeFixture()
+        expect(report.ok).toBe(true)
+        expect(report.summary.medianFps).toBe(60)
+        expect(report.summary.daemonRssPeakMb).toBe(125.5)
+        expect(report.sampleCount).toBeGreaterThanOrEqual(4)
+    })
+
+    test("catches a changed REST instance through the transport", async () => {
+        const report = await observeFixture(undefined, true)
+        expect(report.checks.find((item) => item.name === "daemon session continuity")?.ok).toBe(false)
+    })
+
+    test("surfaces protocol errors immediately", async () => {
+        const error = JSON.stringify({ type: "error", code: "invalid_config", message: "bad interval" })
+        await expect(observeFixture(error)).rejects.toThrow("invalid_config: bad interval")
+        await expect(observeFixture("not-json")).rejects.toThrow("JSON")
+        await expect(observeFixture('{"type":"subscribed","topics":[]}')).rejects.toThrow("metrics")
+    })
+
+    test("validates the requested cadence before contacting the daemon", async () => {
+        for (const intervalMs of [99, 10_001]) {
+            await expect(runSoak({ ...defaults, daemon: "invalid", intervalMs })).rejects.toThrow("--interval-ms")
+        }
+    })
+})

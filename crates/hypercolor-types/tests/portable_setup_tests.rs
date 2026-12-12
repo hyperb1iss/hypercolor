@@ -129,6 +129,7 @@ fn scene_round_trip_keeps_authoring_identity_but_discards_run_counters() {
         name: "Studio".into(),
         description: None,
         zones: vec![Zone {
+            audio: hypercolor_types::scene::ZoneAudio::Rig,
             id: ZoneId::new(),
             name: "Case".into(),
             description: None,

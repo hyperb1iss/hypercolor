@@ -93,6 +93,7 @@ impl Fill {
 /// What a zone delete removed, kept so its undo can rebuild the zone.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeletedZone {
+    pub audio: hypercolor_types::scene::ZoneAudio,
     /// Tells this deletion apart from every other, so its Undo bar and its
     /// journal entry can never both restore it.
     pub token: u64,
@@ -121,6 +122,7 @@ impl DeletedZone {
         Self {
             token,
             zone_id: zone.id.to_string(),
+            audio: zone.audio,
             name: zone.name.clone(),
             color: zone.color.clone(),
             enabled: zone.enabled,
@@ -282,6 +284,7 @@ pub fn zone_patch_before(
     after: &PatchZoneRequest,
 ) -> PatchZoneRequest {
     PatchZoneRequest {
+        audio: after.audio.map(|_| zone.audio),
         name: after.name.as_ref().map(|_| zone.name.clone()),
         enabled: after.enabled.map(|_| zone.enabled),
         brightness: after.brightness.map(|_| zone.brightness),
@@ -1395,9 +1398,10 @@ impl StudioHistory {
             let current = live.zones.iter().position(|zone| zone.id == zone_id)?;
             (current != record.index).then_some(record.index)
         });
-        if let Some(index) = index {
+        if index.is_some() || record.audio != zone.audio {
             let request = PatchZoneRequest {
-                index: Some(index),
+                audio: (record.audio != zone.audio).then_some(record.audio),
+                index,
                 ..Default::default()
             };
             let placed = patch_live_zone(&zone_key, &request, None).await;

@@ -76,6 +76,7 @@ fn layout(outputs: Vec<Output>) -> SpatialLayout {
 
 fn zone(brightness: f32, outputs: Vec<Output>) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Zone".into(),
         description: None,

@@ -19,11 +19,11 @@
 pub mod beat;
 pub mod features;
 pub mod fft;
+mod harmony;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod realtime;
 
-use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -41,19 +41,17 @@ use crate::input::traits::{
     AudioSource, AudioSourceRole, InputData, ManagedSource, SourceRoleBinding,
 };
 use crate::input::{SourceIssue, SourceKind, SourceStatusHandle, SourceStatusReporter};
-use hypercolor_macos_capture::microphone_record_permission;
-use hypercolor_types::audio::{
-    AudioData, AudioInputPermission, AudioPipelineConfig, AudioSourceType,
-};
+use hypercolor_types::audio::{AudioData, AudioPipelineConfig, AudioSourceType};
 use hypercolor_types::event::TimedInputEvent;
 use hypercolor_worker_retention::{retain_worker, spawn_worker};
 
 use beat::{BeatDetector, BeatFrame};
 use features::{
-    ArraySmoother, MelFilterbank, Smoother, band_energies, compute_chromagram, compute_peak,
-    compute_rms, spectral_centroid,
+    ArraySmoother, MelFilterbank, Smoother, compute_peak, compute_rms, rhythm_energies,
+    spectral_centroid,
 };
 use fft::{FftPipeline, RingBuffer};
+use harmony::Harmony;
 use realtime::{AudioFrameRing, push_interleaved_frames};
 
 #[cfg(target_os = "linux")]
@@ -61,6 +59,8 @@ use self::linux as linux_audio;
 use hypercolor_types::audio::{CHROMA_BINS, MEL_BANDS, SPECTRUM_BINS};
 
 const DEFAULT_AUDIO_FRAME_DT: f32 = 1.0 / 60.0;
+/// Nominal update cadence of the sample-clocked analyzer.
+pub const AUDIO_ANALYSIS_HZ: u32 = 100;
 const AUDIO_RING_DURATION_MS: usize = 500;
 const AUDIO_ANALYSIS_IDLE: Duration = Duration::from_millis(2);
 const AUDIO_SNAPSHOT_FRESHNESS: Duration = Duration::from_millis(250);
@@ -121,14 +121,14 @@ pub fn enumerate_platform_named_audio_sources() -> anyhow::Result<Vec<NamedAudio
 
 /// Pure audio analysis pipeline — no hardware, no threads, no OS calls.
 ///
-/// Feed it `f32` samples via [`push_samples`](AudioAnalyzer::push_samples),
-/// then call [`analyze`](AudioAnalyzer::analyze) to get a complete
-/// [`AudioData`] snapshot. This is the core of the audio input module,
-/// usable in tests with synthetic data.
+/// Use [`process_samples`](Self::process_samples) for streaming audio or
+/// [`push_samples`](Self::push_samples) and [`analyze`](Self::analyze) to
+/// inspect individual windows on an external clock.
 pub struct AudioAnalyzer {
     config: AudioPipelineConfig,
     ring: RingBuffer,
     fft: FftPipeline,
+    harmony: Harmony,
     mel: MelFilterbank,
     beat: BeatDetector,
 
@@ -140,7 +140,9 @@ pub struct AudioAnalyzer {
     centroid_smoother: Smoother,
     flux_smoother: Smoother,
 
-    /// Accumulated time in seconds (for beat detection timestamps).
+    /// Count of mono frames ingested on the streaming sample clock.
+    sample_index: u64,
+    until_window: usize,
     elapsed: f64,
 
     /// Time-domain buffer for RMS/peak computation (reused each frame).
@@ -158,13 +160,14 @@ impl AudioAnalyzer {
     #[must_use]
     pub fn with_sample_rate(config: &AudioPipelineConfig, sample_rate_hz: u32) -> Self {
         let fft_size = config.fft_size;
-        // Ring buffer holds 4x the FFT size for comfortable overlap.
-        let ring_capacity = fft_size * 4;
+        let harmony = Harmony::new(sample_rate_hz);
+        let ring_capacity = (fft_size * 4).max(harmony.window_size());
 
         Self {
             config: config.clone(),
             ring: RingBuffer::new(ring_capacity),
             fft: FftPipeline::new(fft_size, sample_rate_hz),
+            harmony,
             mel: MelFilterbank::new(fft_size, sample_rate_hz, MEL_BANDS),
             beat: BeatDetector::new(config.beat_sensitivity),
 
@@ -175,15 +178,61 @@ impl AudioAnalyzer {
             centroid_smoother: Smoother::new(0.3, 0.08),
             flux_smoother: Smoother::new(0.8, 0.3),
 
+            sample_index: 0,
+            until_window: fft_size,
             elapsed: 0.0,
             time_buf: vec![0.0; fft_size],
         }
+    }
+
+    /// Analyze every complete window of a mono stream in sample order.
+    ///
+    /// The callback receives the exclusive end frame since the last reset and
+    /// the analysis for that window. The first window fills the FFT. Subsequent
+    /// windows advance by 10 ms, or one window if the FFT is shorter. Partial
+    /// hops carry over to the next call, regardless of capture packet size.
+    /// Reset before switching to or from manual window analysis.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if FFT processing fails.
+    pub fn process_samples(
+        &mut self,
+        mut samples: &[f32],
+        mut publish: impl FnMut(u64, AudioData),
+    ) -> anyhow::Result<()> {
+        let rate = self.sample_rate_hz();
+        let hop = usize::try_from(rate.div_ceil(AUDIO_ANALYSIS_HZ))
+            .unwrap_or(usize::MAX)
+            .clamp(1, self.fft.fft_size());
+        while !samples.is_empty() {
+            let take = self.until_window.min(samples.len());
+            self.push_samples(&samples[..take]);
+            samples = &samples[take..];
+            self.until_window -= take;
+            self.sample_index += u64::try_from(take)?;
+            if self.until_window == 0 {
+                self.until_window = hop;
+                #[expect(
+                    clippy::as_conversions,
+                    clippy::cast_precision_loss,
+                    reason = "f64 represents every sample index for centuries at audio rates"
+                )]
+                let elapsed = self.sample_index as f64 / f64::from(rate.max(1));
+                #[expect(clippy::as_conversions, clippy::cast_possible_truncation)]
+                let dt = (elapsed - self.elapsed) as f32;
+                self.elapsed = elapsed;
+                publish(self.sample_index, self.analyze_window(dt)?);
+            }
+        }
+        Ok(())
     }
 
     /// Push raw audio samples into the ring buffer.
     ///
     /// Samples should be mono, f32, in [-1.0, 1.0]. Gain is applied here.
     pub fn push_samples(&mut self, samples: &[f32]) {
+        self.harmony.advance(samples.len());
         let gain = self.config.gain;
         if (gain - 1.0).abs() < f32::EPSILON {
             self.ring.push_slice(samples);
@@ -203,14 +252,16 @@ impl AudioAnalyzer {
     ///
     /// Returns an error if FFT processing fails.
     pub fn analyze(&mut self, dt: f32) -> anyhow::Result<Option<AudioData>> {
-        let fft_size = self.fft.fft_size();
-
-        if self.ring.len() < fft_size {
+        if self.ring.len() < self.fft.fft_size() {
             return Ok(None);
         }
-
         self.elapsed += f64::from(dt);
-        let sample_rate = self.fft.sample_rate();
+        self.analyze_window(dt).map(Some)
+    }
+
+    fn analyze_window(&mut self, dt: f32) -> anyhow::Result<AudioData> {
+        let fft_size = self.fft.fft_size();
+        let sample_rate = self.sample_rate_hz();
 
         // Read the latest window from the ring buffer.
         self.ring.read_last(&mut self.time_buf);
@@ -219,8 +270,7 @@ impl AudioAnalyzer {
         let raw_rms = compute_rms(&self.time_buf);
         let peak = compute_peak(&self.time_buf);
 
-        // Noise gate: if below threshold, decay smoothers and beat state
-        // but return silence. This ensures beat pulses decay rather than freeze.
+        // Gate the spectrum immediately, but let an accepted transient finish.
         let rms_db = if raw_rms > 0.0 {
             20.0 * raw_rms.log10()
         } else {
@@ -230,8 +280,9 @@ impl AudioAnalyzer {
             self.rms_smoother.update(0.0);
             self.centroid_smoother.update(0.0);
             self.flux_smoother.update(0.0);
-            // Feed silence to beat detector so pulses decay properly.
-            self.beat.update(&BeatFrame {
+            self.harmony.clear();
+            self.chroma_smoother.reset();
+            let tail = self.beat.update(&BeatFrame {
                 bass: 0.0,
                 mid: 0.0,
                 treble: 0.0,
@@ -239,20 +290,36 @@ impl AudioAnalyzer {
                 dt,
                 current_time: self.elapsed,
             });
-            return Ok(Some(AudioData::silence()));
+            // The offbeat of a short drum hit often falls in a rest. The
+            // tracker coasts and expires independently of the pulse envelope.
+            let mut quiet = AudioData {
+                beat_phase: self.beat.phase(),
+                beat_confidence: tail.beat_confidence,
+                bpm: tail.bpm,
+                ..AudioData::silence()
+            };
+            if tail.beat_pulse > 0.0 || tail.onset_pulse > 0.0 {
+                // LightScript scales pulses by the smoothed level. Dropping it
+                // here erases short attacks before a renderer can sample them.
+                quiet.rms_level = self.rms_smoother.value();
+                quiet.beat_pulse = tail.beat_pulse;
+                quiet.onset_pulse = tail.onset_pulse;
+            }
+            return Ok(quiet);
         }
 
         // FFT.
         let fft_result = self.fft.process(&self.time_buf)?;
 
-        // Mel bands from raw linear magnitudes.
+        // Preserve the display scale for the existing mel filters.
         let raw_mel = self.mel.apply(fft_result.raw_magnitudes);
 
-        // Chromagram from raw linear magnitudes.
-        let raw_chroma = compute_chromagram(fft_result.raw_magnitudes, sample_rate, fft_size);
+        let raw_chroma = self
+            .harmony
+            .analyze(&self.ring, fft_result.linear_magnitudes)?;
 
-        // Band energies from the 200-bin log spectrum.
-        let (bass, mid, treble) = band_energies(fft_result.spectrum);
+        let (bass, mid, treble) =
+            rhythm_energies(fft_result.linear_magnitudes, sample_rate, fft_size);
 
         // Spectral centroid.
         let raw_centroid = spectral_centroid(fft_result.spectrum);
@@ -260,7 +327,7 @@ impl AudioAnalyzer {
         // Smoothing.
         self.spectrum_smoother.update(fft_result.spectrum);
         self.mel_smoother.update(&raw_mel);
-        self.chroma_smoother.update(&raw_chroma);
+        self.chroma_smoother.update(raw_chroma);
         self.rms_smoother.update(raw_rms);
         self.centroid_smoother.update(raw_centroid);
         self.flux_smoother.update(fft_result.spectral_flux);
@@ -275,7 +342,7 @@ impl AudioAnalyzer {
             current_time: self.elapsed,
         });
 
-        Ok(Some(AudioData {
+        Ok(AudioData {
             spectrum: self.spectrum_smoother.values().to_vec(),
             mel_bands: self.mel_smoother.values().to_vec(),
             chromagram: self.chroma_smoother.values().to_vec(),
@@ -290,14 +357,24 @@ impl AudioAnalyzer {
             spectral_flux: self.flux_smoother.value(),
             onset_detected: beat_state.onset_detected,
             onset_pulse: beat_state.onset_pulse,
-        }))
+        })
     }
 
     /// Reset all internal state (e.g. on source change).
     pub fn reset(&mut self) {
-        let config = self.config.clone();
-        let sample_rate = self.fft.sample_rate();
-        *self = Self::with_sample_rate(&config, sample_rate);
+        self.ring.clear();
+        self.fft.clear_flux_history();
+        self.harmony.clear();
+        self.beat.reset();
+        self.spectrum_smoother.reset();
+        self.mel_smoother.reset();
+        self.chroma_smoother.reset();
+        self.rms_smoother.reset(0.0);
+        self.centroid_smoother.reset(0.0);
+        self.flux_smoother.reset(0.0);
+        self.sample_index = 0;
+        self.until_window = self.fft.fft_size();
+        self.elapsed = 0.0;
     }
 
     /// Current hardware sample rate used by the analyzer.
@@ -388,68 +465,20 @@ impl AudioFailureKind {
     }
 }
 
-/// Whether system-monitor capture may fall back to the default input device.
-///
-/// With no loopback device to open, the fallback is whatever the platform
-/// calls its default input, usually a microphone. Opening it is acceptable
-/// only when that cannot surprise the user with a permission prompt they
-/// never asked for: the platform has no such prompt, or the user already
-/// granted access. An explicit microphone or named-device choice is the
-/// user's own request and never passes through this rule.
-#[must_use]
-pub const fn default_input_fallback_allowed(permission: AudioInputPermission) -> bool {
-    matches!(
-        permission,
-        AudioInputPermission::Granted | AudioInputPermission::NotRequired
-    )
-}
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "no system audio loopback device found, choose Default Microphone or a loopback input device"
+)]
+struct MonitorUnavailable;
 
-/// System-monitor capture declined to open the default input in place of a
-/// missing loopback device.
-#[derive(Debug)]
-struct DefaultInputFallbackRefused {
-    permission: AudioInputPermission,
-}
-
-impl DefaultInputFallbackRefused {
-    const fn failure(&self) -> AudioFailureKind {
-        match self.permission {
-            AudioInputPermission::Denied => AudioFailureKind::PermissionDenied,
-            AudioInputPermission::Granted
-            | AudioInputPermission::Undetermined
-            | AudioInputPermission::NotRequired => AudioFailureKind::LoopbackUnavailable,
-        }
-    }
-}
-
-impl fmt::Display for DefaultInputFallbackRefused {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.permission == AudioInputPermission::Denied {
-            formatter.write_str(
-                "no system audio loopback device found and audio input permission was denied; \
-                 allow Hypercolor to use the microphone in the system privacy settings to \
-                 capture audio",
-            )
-        } else {
-            formatter.write_str(
-                "no system audio loopback device found; choose Default Microphone or a \
-                 loopback input device to capture audio",
-            )
-        }
-    }
-}
-
-impl std::error::Error for DefaultInputFallbackRefused {}
-
-/// The failure a refused default-input fallback stands for, if `error` is one.
-fn refused_fallback_failure(error: &anyhow::Error) -> Option<AudioFailureKind> {
+fn missing_monitor(error: &anyhow::Error) -> Option<AudioFailureKind> {
     error
-        .downcast_ref::<DefaultInputFallbackRefused>()
-        .map(DefaultInputFallbackRefused::failure)
+        .is::<MonitorUnavailable>()
+        .then_some(AudioFailureKind::LoopbackUnavailable)
 }
 
 fn classify_audio_start_failure(error: &anyhow::Error) -> AudioFailureKind {
-    if let Some(failure) = refused_fallback_failure(error) {
+    if let Some(failure) = missing_monitor(error) {
         return failure;
     }
     let message = format!("{error:#}").to_ascii_lowercase();
@@ -682,20 +711,58 @@ fn run_analysis_worker(
         stop,
         terminal_failure,
     };
+    let mut cursor = CaptureCursor::default();
     while !stop.load(Ordering::Acquire) {
+        cursor.drain(ring, &mut samples, &mut analyzer, latest_snapshot);
+        if samples.is_empty() {
+            thread::park_timeout(AUDIO_ANALYSIS_IDLE);
+        }
+    }
+}
+
+#[derive(Default)]
+struct CaptureCursor {
+    next_frame: u64,
+    last_capture: Option<Instant>,
+}
+
+impl CaptureCursor {
+    fn drain(
+        &mut self,
+        ring: &AudioFrameRing,
+        samples: &mut Vec<f32>,
+        analyzer: &mut AudioAnalyzer,
+        latest_snapshot: &Arc<ArcSwapOption<CapturedAudioSnapshot>>,
+    ) {
         samples.clear();
-        while samples.len() < samples.capacity() {
-            let Some(sample) = ring.pop_frame() else {
+        let mut gap = false;
+        for _ in 0..samples.capacity() {
+            let Some((index, sample)) = ring.pop_indexed() else {
                 break;
             };
+            if index != self.next_frame {
+                // Never join samples across a hole, including a ring overrun
+                // in the middle of this drain.
+                samples.clear();
+                gap = true;
+            }
+            self.next_frame = index.wrapping_add(1);
             samples.push(sample);
         }
         if samples.is_empty() {
-            thread::park_timeout(AUDIO_ANALYSIS_IDLE);
-            continue;
+            return;
         }
-        analyzer.push_samples(&samples);
-        publish_latest_snapshot(&mut analyzer, samples.len(), latest_snapshot);
+        let now = Instant::now();
+        let stale = self
+            .last_capture
+            .replace(now)
+            .is_some_and(|prev| now.duration_since(prev) > AUDIO_SNAPSHOT_FRESHNESS);
+        if gap || stale {
+            latest_snapshot.store(None);
+            analyzer.reset();
+            analyzer.beat.prime_next_window();
+        }
+        publish_latest_snapshot(analyzer, samples, latest_snapshot);
     }
 }
 
@@ -768,11 +835,11 @@ impl PreparedAudioReconfiguration {
         let capture = if should_start_capture {
             match build_capture(&request.config, Arc::clone(&terminal_failure)) {
                 Ok(capture) => Some(capture),
-                // A refused fallback is a source waiting for the user's
+                // A missing monitor is a source waiting for the user's
                 // choice, not a failed reconfiguration. The committed source
                 // stays silent and retries like a running one would.
                 Err(error) => {
-                    staged_failure = Some(refused_fallback_failure(&error).ok_or(error)?);
+                    staged_failure = Some(missing_monitor(&error).ok_or(error)?);
                     None
                 }
             }
@@ -958,8 +1025,7 @@ impl AudioInput {
             return;
         }
         if let Ok(mut analyzer) = self.analyzer.lock() {
-            analyzer.push_samples(samples);
-            publish_latest_snapshot(&mut analyzer, samples.len(), &self.latest_snapshot);
+            publish_latest_snapshot(&mut analyzer, samples, &self.latest_snapshot);
         }
     }
 
@@ -1278,20 +1344,17 @@ impl AudioInput {
 
     fn set_capture_active_state(&mut self, active: bool) -> anyhow::Result<()> {
         let previous = self.capture_active;
-        self.status.set_policy(
-            !matches!(self.config.source, AudioSourceType::None),
-            true,
-            active,
-        )?;
-        if previous == active {
-            if active && self.running && self.capture.is_none() {
-                self.start_capture_stream()?;
-            }
+        let configured = !matches!(self.config.source, AudioSourceType::None);
+        self.status.set_policy(configured, true, active)?;
+        // Silent sources can be demanded, but cannot own a capture session.
+        if !self.running || (active && !configured) {
+            self.capture_active = active;
             return Ok(());
         }
-
-        if !self.running {
-            self.capture_active = active;
+        if previous == active {
+            if active && self.capture.is_none() {
+                self.start_capture_stream()?;
+            }
             return Ok(());
         }
 
@@ -1299,11 +1362,7 @@ impl AudioInput {
             let status = self.status.begin_session()?;
             if let Err(error) = self.start_capture_stream() {
                 self.status.stop();
-                self.status.set_policy(
-                    !matches!(self.config.source, AudioSourceType::None),
-                    true,
-                    previous,
-                )?;
+                self.status.set_policy(configured, true, previous)?;
                 self.drop_capture_stream("capture activation rolled back");
                 return Err(error);
             }
@@ -1469,9 +1528,14 @@ fn build_capture_stream_with_failure(
             device,
             display_name,
         } => {
-            let supported_config = device.default_input_config().with_context(|| {
-                format!("failed to get default input config for '{display_name}'")
-            })?;
+            // A render endpoint supplies the playback mix format even though
+            // CPAL opens an input stream to capture it.
+            let supported_config = if config.source == AudioSourceType::SystemMonitor {
+                device.default_output_config()
+            } else {
+                device.default_input_config()
+            }
+            .with_context(|| format!("failed to get audio format for '{display_name}'"))?;
             let stream_config: cpal::StreamConfig = supported_config.config();
             let channels = usize::from(stream_config.channels.max(1));
             let sample_format = supported_config.sample_format();
@@ -1707,24 +1771,19 @@ fn select_input_device(
                 return Ok(selected);
             }
 
-            if let Some(device) = find_monitor_input_device(host)? {
+            if cfg!(any(target_os = "windows", target_os = "macos")) {
+                let device = host.default_output_device().ok_or(MonitorUnavailable)?;
+                let description = device
+                    .description()
+                    .context("failed to identify playback device")?;
+                check_playback_endpoint(description.direction())?;
                 return Ok(SelectedInputDevice::new(device));
             }
-            // Only macOS gates audio input behind a prompt; the capture crate
-            // reports `NotRequired` everywhere else, so Linux and Windows keep
-            // falling back to the default input unconditionally.
-            let permission = microphone_record_permission();
-            if !default_input_fallback_allowed(permission) {
-                return Err(DefaultInputFallbackRefused { permission }.into());
-            }
-            let device = host
-                .default_input_device()
-                .ok_or_else(|| anyhow!("no input device available for system monitor capture"))?;
-            Ok(SelectedInputDevice::new(device))
+            Err(MonitorUnavailable.into())
         }
         AudioSourceType::Microphone => {
-            let device = find_microphone_input_device(host)?
-                .or_else(|| host.default_input_device())
+            let device = host
+                .default_input_device()
                 .ok_or_else(|| anyhow!("no microphone input device available"))?;
             Ok(SelectedInputDevice::new(device))
         }
@@ -1771,55 +1830,14 @@ fn find_named_input_device(host: &cpal::Host, name: &str) -> anyhow::Result<Opti
     Ok(partial_match)
 }
 
-fn find_monitor_input_device(host: &cpal::Host) -> anyhow::Result<Option<cpal::Device>> {
-    find_input_device_matching(host, is_monitorish_device_name)
-}
-
-fn find_microphone_input_device(host: &cpal::Host) -> anyhow::Result<Option<cpal::Device>> {
-    find_input_device_matching(host, |name| {
-        !is_monitorish_device_name(name) && !is_serverish_device_name(name)
-    })
-}
-
-fn find_input_device_matching(
-    host: &cpal::Host,
-    predicate: impl Fn(&str) -> bool,
-) -> anyhow::Result<Option<cpal::Device>> {
-    for device in host
-        .input_devices()
-        .context("failed to enumerate input devices")?
-    {
-        let Ok(description) = device.description() else {
-            continue;
-        };
-        let device_name = description.name();
-        if predicate(device_name) {
-            return Ok(Some(device));
-        }
+// CPAL opens the input side of a duplex Core Audio device instead of
+// creating a playback tap. Never let a headset mic stand in for its output.
+fn check_playback_endpoint(direction: cpal::DeviceDirection) -> Result<(), MonitorUnavailable> {
+    if direction == cpal::DeviceDirection::Output {
+        Ok(())
+    } else {
+        Err(MonitorUnavailable)
     }
-
-    Ok(None)
-}
-
-fn is_monitorish_device_name(name: &str) -> bool {
-    let normalized = name.to_ascii_lowercase();
-    ["monitor", "loopback", "what u hear", "stereo mix"]
-        .iter()
-        .any(|needle| normalized.contains(needle))
-}
-
-fn is_serverish_device_name(name: &str) -> bool {
-    let normalized = name.to_ascii_lowercase();
-    [
-        "sound server",
-        "default audio device",
-        "discard all samples",
-        "rate converter plugin",
-        "plugin for channel",
-        "plugin using speex",
-    ]
-    .iter()
-    .any(|needle| normalized.contains(needle))
 }
 
 enum SelectedInputDevice {
@@ -2170,12 +2188,17 @@ fn run_linux_pulse_capture(
     };
     let stream = Rc::new(RefCell::new(stream));
     let buffer_attr = pulse_record_buffer_attr(&spec);
-    let stream_for_callback = Rc::clone(&stream);
+    // The stream owns its callback. A strong reference would keep both
+    // the stream and the audio ring alive after every disconnect.
+    let stream_for_callback = Rc::downgrade(&stream);
     let callback_ring = Arc::clone(&ring);
     stream
         .borrow_mut()
         .set_read_callback(Some(Box::new(move |_bytes_available| {
-            let mut guard = stream_for_callback.borrow_mut();
+            let Some(stream) = stream_for_callback.upgrade() else {
+                return;
+            };
+            let mut guard = stream.borrow_mut();
             loop {
                 match guard.peek() {
                     Ok(pulse::stream::PeekResult::Data(bytes)) => {
@@ -2318,7 +2341,9 @@ fn pulse_record_buffer_attr(spec: &pulse::sample::Spec) -> pulse::def::BufferAtt
 
 #[cfg(target_os = "linux")]
 fn pulse_record_stream_flags() -> pulse::stream::FlagSet {
-    pulse::stream::FlagSet::ADJUST_LATENCY
+    // Let the capture worker reselect a lost source. Server migration
+    // could silently substitute a microphone for the playback monitor.
+    pulse::stream::FlagSet::ADJUST_LATENCY | pulse::stream::FlagSet::DONT_MOVE
 }
 
 #[cfg(target_os = "linux")]
@@ -2483,43 +2508,147 @@ where
 
 fn publish_latest_snapshot(
     analyzer: &mut AudioAnalyzer,
-    sample_count: usize,
+    samples: &[f32],
     latest_snapshot: &Arc<ArcSwapOption<CapturedAudioSnapshot>>,
 ) {
-    match analyzer.analyze(analysis_dt_seconds(sample_count, analyzer.sample_rate_hz())) {
-        Ok(Some(snapshot)) => latest_snapshot.store(Some(Arc::new(CapturedAudioSnapshot {
+    let mut latest = None;
+    let mut beat = false;
+    let mut onset = false;
+    if let Err(error) = analyzer.process_samples(samples, |_, mut snapshot| {
+        // A single capture packet can span the rise and fall of a transient.
+        // Carry its edge into the latest snapshot while its pulse is live.
+        beat |= snapshot.beat_detected;
+        onset |= snapshot.onset_detected;
+        snapshot.beat_detected = beat && snapshot.beat_pulse > 0.0;
+        snapshot.onset_detected = onset && snapshot.onset_pulse > 0.0;
+        latest = Some(snapshot);
+    }) {
+        tracing::warn!(%error, "Audio snapshot analysis failed");
+    }
+    if let Some(snapshot) = latest {
+        latest_snapshot.store(Some(Arc::new(CapturedAudioSnapshot {
             data: Arc::new(InputData::Audio(snapshot)),
             captured_at: Instant::now(),
-        }))),
-        Ok(None) => {}
-        Err(error) => tracing::warn!(%error, "Audio snapshot analysis failed"),
+        })));
     }
 }
 
-fn analysis_dt_seconds(sample_count: usize, sample_rate_hz: u32) -> f32 {
-    if sample_rate_hz == 0 {
-        return DEFAULT_AUDIO_FRAME_DT;
-    }
-
-    let safe_sample_count = u32::try_from(sample_count.max(1)).unwrap_or(u32::MAX);
-    #[expect(
-        clippy::as_conversions,
-        clippy::cast_possible_truncation,
-        reason = "audio callback chunk durations only need frame-scale precision"
-    )]
-    let dt = (f64::from(safe_sample_count) / f64::from(sample_rate_hz)) as f32;
-    dt
-}
+#[cfg(test)]
+#[path = "../../../tests/support/kick_track.rs"]
+mod kick_track;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn refused_fallback_waits_for_a_source_choice_until_access_is_answered() {
-        let error = anyhow::Error::from(DefaultInputFallbackRefused {
-            permission: AudioInputPermission::Undetermined,
-        });
+    fn worker_retains_the_right_attacks_for_each_ring_drain() {
+        use hypercolor_types::config::AudioConfig;
+
+        let config = AudioPipelineConfig::from(&AudioConfig::default());
+        for rate in [44_100, 48_000] {
+            let track = kick_track::kick_track(rate, 20);
+            let mut windows = Vec::new();
+            AudioAnalyzer::with_sample_rate(&config, rate)
+                .process_samples(&track, |end, audio| windows.push((end, audio)))
+                .expect("reference windows");
+            for sizes in [
+                &[128][..],
+                &[240],
+                &[480],
+                &[1024],
+                &[1, 4095, 777, 53, 2401],
+            ] {
+                let mut analyzer = AudioAnalyzer::with_sample_rate(&config, rate);
+                let mut cursor = CaptureCursor::default();
+                let ring = AudioFrameRing::new(4096);
+                let mut samples = Vec::with_capacity(4096);
+                let latest = Arc::new(ArcSwapOption::empty());
+                let mut start = 0;
+                let mut window = 0;
+                let mut beats = 0;
+                for &size in sizes.iter().cycle() {
+                    if start >= track.len() {
+                        break;
+                    }
+                    let end = (start + size).min(track.len());
+                    assert_eq!(realtime::push_frames(&track[start..end], &ring).dropped, 0);
+                    cursor.drain(&ring, &mut samples, &mut analyzer, &latest);
+                    start = end;
+
+                    let cutoff = windows.partition_point(|(index, _)| *index <= end as u64);
+                    let ready = &windows[window..cutoff];
+                    window = cutoff;
+                    let snapshot = latest.swap(None);
+                    let Some((_, last)) = ready.last() else {
+                        assert!(snapshot.is_none(), "no new hop");
+                        continue;
+                    };
+                    let mut expected = last.clone();
+                    expected.beat_detected = ready.iter().any(|(_, data)| data.beat_detected);
+                    expected.onset_detected = ready.iter().any(|(_, data)| data.onset_detected);
+                    let snapshot = snapshot.expect("worker published");
+                    let InputData::Audio(audio) = snapshot.data.as_ref() else {
+                        panic!("missing audio")
+                    };
+                    assert_eq!(
+                        audio, &expected,
+                        "drained through sample {end} at {rate} Hz"
+                    );
+                    beats += usize::from(audio.beat_detected);
+                }
+                assert_eq!(beats, 20);
+            }
+        }
+    }
+
+    #[test]
+    fn overrun_discards_partial_window_and_does_not_invent_an_attack() {
+        let mut analyzer = AudioAnalyzer::new(&AudioPipelineConfig::default());
+        let mut cursor = CaptureCursor::default();
+        let ring = AudioFrameRing::new(768);
+        let latest = Arc::new(ArcSwapOption::empty());
+        let mut samples = Vec::with_capacity(768);
+        let tone: Vec<_> = (0..3_072_u16)
+            .map(|index| (std::f32::consts::TAU * f32::from(index) / 512.0).sin())
+            .collect();
+        assert_eq!(realtime::push_frames(&tone[..640], &ring).dropped, 0);
+        cursor.drain(&ring, &mut samples, &mut analyzer, &latest);
+        assert_eq!(
+            realtime::push_frames(&tone[640..2816], &ring).dropped,
+            1_408
+        );
+        cursor.drain(&ring, &mut samples, &mut analyzer, &latest);
+        assert!(latest.load().is_none(), "pre-gap audio cannot fill the FFT");
+        assert_eq!(realtime::push_frames(&tone[2816..], &ring).dropped, 0);
+        cursor.drain(&ring, &mut samples, &mut analyzer, &latest);
+        let snapshot = latest.load_full().expect("post-gap window");
+        let InputData::Audio(audio) = snapshot.data.as_ref() else {
+            panic!("audio")
+        };
+        assert!(audio.rms_level > 0.0);
+        assert!(!audio.onset_detected && !audio.beat_detected);
+    }
+
+    #[test]
+    fn stale_capture_invalidates_the_snapshot_before_a_new_window_is_ready() {
+        let mut analyzer = AudioAnalyzer::new(&AudioPipelineConfig::default());
+        let mut cursor = CaptureCursor::default();
+        let ring = AudioFrameRing::new(1024);
+        let latest = Arc::new(ArcSwapOption::empty());
+        let mut samples = Vec::with_capacity(1024);
+        assert_eq!(realtime::push_frames(&[0.1; 1024], &ring).dropped, 0);
+        cursor.drain(&ring, &mut samples, &mut analyzer, &latest);
+        assert!(latest.load().is_some());
+        cursor.last_capture = Instant::now().checked_sub(AUDIO_SNAPSHOT_FRESHNESS * 2);
+        assert_eq!(realtime::push_frames(&[0.1; 512], &ring).dropped, 0);
+        cursor.drain(&ring, &mut samples, &mut analyzer, &latest);
+        assert!(latest.load().is_none());
+    }
+
+    #[test]
+    fn missing_monitor_offers_an_explicit_source_choice() {
+        let error = anyhow::Error::from(MonitorUnavailable);
 
         let failure = classify_audio_start_failure(&error);
         let issue = failure.issue();
@@ -2537,16 +2666,16 @@ mod tests {
     }
 
     #[test]
-    fn refused_fallback_reports_denied_access_as_a_permission_failure() {
-        let error = anyhow::Error::from(DefaultInputFallbackRefused {
-            permission: AudioInputPermission::Denied,
-        });
-
-        assert_eq!(
-            classify_audio_start_failure(&error),
-            AudioFailureKind::PermissionDenied
-        );
-        assert!(error.to_string().contains("privacy settings"));
+    fn monitor_accepts_only_an_output_endpoint() {
+        use cpal::DeviceDirection::{Duplex, Input, Output, Unknown};
+        assert!(check_playback_endpoint(Output).is_ok());
+        for direction in [Duplex, Input, Unknown] {
+            let error = check_playback_endpoint(direction).expect_err("not a playback endpoint");
+            assert_eq!(
+                classify_audio_start_failure(&error.into()),
+                AudioFailureKind::LoopbackUnavailable
+            );
+        }
     }
 
     fn staged_refusal_request() -> AudioPreparationRequest {
@@ -2566,15 +2695,12 @@ mod tests {
     }
 
     #[test]
-    fn live_reconfiguration_commits_a_refused_fallback_as_a_waiting_source() {
+    fn live_reconfiguration_commits_a_missing_monitor_as_a_waiting_source() {
         let mut prepared =
             PreparedAudioReconfiguration::prepare_with_capture(staged_refusal_request(), |_, _| {
-                Err(DefaultInputFallbackRefused {
-                    permission: AudioInputPermission::Undetermined,
-                }
-                .into())
+                Err(MonitorUnavailable.into())
             })
-            .expect("a refused fallback stages a waiting source instead of failing");
+            .expect("a missing monitor stages a waiting source instead of failing");
 
         let mut input = AudioInput::from_prepared(&mut prepared)
             .expect("the staged source commits without a capture runtime");
@@ -2624,6 +2750,14 @@ mod tests {
             AudioFailureKind::from_code(AudioFailureKind::LoopbackUnavailable as u8),
             AudioFailureKind::LoopbackUnavailable
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pulse_keeps_the_selected_capture_source() {
+        let flags = pulse_record_stream_flags();
+        assert!(flags.contains(pulse::stream::FlagSet::DONT_MOVE));
+        assert!(flags.contains(pulse::stream::FlagSet::ADJUST_LATENCY));
     }
 
     #[cfg(target_os = "linux")]

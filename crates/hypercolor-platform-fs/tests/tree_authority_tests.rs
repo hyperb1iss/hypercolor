@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod socket;
+
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Cursor, Read as _};
@@ -49,34 +51,11 @@ fn write_file(directory: &DirectoryAuthority, name: &str, mode: u32, contents: &
         .expect("create regular file");
 }
 
-/// Create a socket filesystem entry at `path`.
-///
-/// A deep fixture path can exceed the `sockaddr_un` limit, so the socket is
-/// bound at the shorter workspace root on the same filesystem and its inode
-/// renamed into the fixture when the direct bind cannot address the path.
-fn create_socket_entry(path: &std::path::Path) {
-    if std::os::unix::net::UnixListener::bind(path).is_ok() {
-        return;
-    }
-    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("crate should live under the workspace root");
-    let staging = tempfile::Builder::new()
-        .prefix(".socket-")
-        .tempdir_in(workspace_root)
-        .expect("short socket staging directory");
-    let staged = staging.path().join("s");
-    let _listener =
-        std::os::unix::net::UnixListener::bind(&staged).expect("bind staged socket entry");
-    fs::rename(&staged, path).expect("move socket entry into the fixture");
-}
-
 #[test]
 fn authority_stays_bound_after_parent_path_replacement() {
     let parent = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary parent");
     let current = parent.path().join("current");
     let original = parent.path().join("original");
@@ -101,7 +80,7 @@ fn authority_stays_bound_after_parent_path_replacement() {
 fn read_only_conversion_retains_exact_child_after_root_replacement() {
     let parent = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary parent");
     let current = parent.path().join("current");
     let original = parent.path().join("original");
@@ -134,7 +113,7 @@ fn read_only_conversion_retains_exact_child_after_root_replacement() {
 fn root_authority_keeps_exclusive_lock_alive() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let root = acquire(directory.path());
 
@@ -156,7 +135,7 @@ fn root_authority_keeps_exclusive_lock_alive() {
 fn read_only_authority_stays_bound_without_creating_a_lock_entry() {
     let parent = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary parent");
     let source = parent.path().join("source");
     let displaced = parent.path().join("displaced");
@@ -259,7 +238,7 @@ fn enumeration_and_metadata_are_handle_relative_and_exact() {
 fn bounded_child_names_are_sorted_retained_and_openable() {
     let parent = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary parent");
     let current = parent.path().join("current");
     let detached = parent.path().join("detached");
@@ -304,7 +283,7 @@ fn bounded_child_names_are_sorted_retained_and_openable() {
 fn bounded_child_names_enforce_count_and_aggregate_byte_limits() {
     let count_directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary count directory");
     let count_root = acquire(count_directory.path());
     let count_payload = count_root
@@ -326,7 +305,7 @@ fn bounded_child_names_enforce_count_and_aggregate_byte_limits() {
 
     let bytes_directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary byte directory");
     let bytes_root = acquire(bytes_directory.path());
     let bytes_payload = bytes_root
@@ -363,7 +342,7 @@ fn bounded_child_names_enforce_count_and_aggregate_byte_limits() {
 fn bounded_child_names_preserve_non_utf8_names() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let root = acquire(directory.path());
     let payload = root
@@ -383,7 +362,7 @@ fn bounded_child_names_preserve_non_utf8_names() {
 fn opened_file_metadata_remains_bound_when_the_entry_name_changes() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let root = acquire(directory.path());
     write_file(&root, "selected", 0o600, b"selected-inode");
@@ -425,7 +404,7 @@ fn opened_file_metadata_remains_bound_when_the_entry_name_changes() {
 fn special_permission_bits_are_preserved_and_rejected() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let root = acquire(directory.path());
     fs::write(directory.path().join("setuid-file"), b"unsafe").expect("write unsafe file");
@@ -465,7 +444,7 @@ fn special_permission_bits_are_preserved_and_rejected() {
 fn create_new_files_reject_existing_entries_and_unsafe_modes() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let root = acquire(directory.path());
     write_file(&root, "payload", 0o600, b"original");
@@ -493,7 +472,7 @@ fn create_new_files_reject_existing_entries_and_unsafe_modes() {
 fn file_creation_copies_exact_expected_size_and_requires_eof() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let root = acquire(directory.path());
 
@@ -522,7 +501,7 @@ fn file_creation_copies_exact_expected_size_and_requires_eof() {
 fn symlinks_are_rejected_at_root_child_cleanup_and_publication_boundaries() {
     let parent = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary parent");
     let governed = parent.path().join("governed");
     let outside = parent.path().join("outside");
@@ -594,7 +573,7 @@ fn symlinks_are_rejected_at_root_child_cleanup_and_publication_boundaries() {
 fn metadata_and_regular_open_reject_hardlinks_and_special_files() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let root = acquire(directory.path());
     fs::write(directory.path().join("original"), b"linked").expect("write original file");
@@ -603,7 +582,7 @@ fn metadata_and_regular_open_reject_hardlinks_and_special_files() {
         directory.path().join("hardlink"),
     )
     .expect("create hardlink");
-    create_socket_entry(&directory.path().join("socket"));
+    socket::create_socket_entry(&directory.path().join("socket"));
 
     let hardlink = root
         .entry_metadata(Path::new("hardlink"))
@@ -627,11 +606,11 @@ fn metadata_and_regular_open_reject_hardlinks_and_special_files() {
 fn recursive_cleanup_is_contained_and_durable() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let outside = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("outside directory");
     fs::write(outside.path().join("sentinel"), b"outside").expect("write outside sentinel");
     let root = acquire(directory.path());
@@ -669,7 +648,7 @@ fn recursive_cleanup_is_contained_and_durable() {
 fn cleanup_rejects_a_staging_source_name_swap() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let root = acquire(directory.path());
     let staging = root
@@ -709,7 +688,7 @@ fn cleanup_rejects_a_staging_source_name_swap() {
 fn no_replace_publication_preserves_existing_destination() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let root = acquire(directory.path());
     let staging = root
@@ -740,7 +719,7 @@ fn no_replace_publication_preserves_existing_destination() {
 fn no_replace_publish_or_remove_preserves_destination_and_cleans_staging() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let root = acquire(directory.path());
     let staging = root
@@ -816,7 +795,7 @@ fn publication_moves_complete_directory_and_consumes_staging_name() {
 fn publication_rejects_a_staging_source_name_swap() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let root = acquire(directory.path());
     let staging = root
@@ -857,7 +836,7 @@ fn publication_rejects_a_staging_source_name_swap() {
 fn staging_cleanup_capability_cannot_target_a_published_unit() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let root = acquire(directory.path());
     let candidate = root
@@ -889,7 +868,7 @@ fn staging_cleanup_capability_cannot_target_a_published_unit() {
 fn mutation_names_are_single_components_and_lock_entry_is_protected() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let root = acquire(directory.path());
     let invalid = ["", ".", "..", "child/name", "/absolute"];
@@ -930,7 +909,7 @@ fn mutation_names_are_single_components_and_lock_entry_is_protected() {
 fn cleanup_rejects_hardlinks_and_special_members() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let root = acquire(directory.path());
     let staging = root
@@ -956,7 +935,7 @@ fn cleanup_rejects_hardlinks_and_special_members() {
     let special = root
         .create_private_staging_directory(Path::new(".hypercolor-stage-special"))
         .expect("create special staging directory");
-    create_socket_entry(&directory.path().join(".hypercolor-stage-special/socket"));
+    socket::create_socket_entry(&directory.path().join(".hypercolor-stage-special/socket"));
     special
         .remove()
         .expect_err("cleanup must reject special files");
@@ -972,11 +951,11 @@ fn cleanup_rejects_hardlinks_and_special_members() {
 fn opened_child_survives_its_path_becoming_a_symlink() {
     let directory = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let outside = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("outside directory");
     let root = acquire(directory.path());
     let child = root

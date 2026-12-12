@@ -17,12 +17,11 @@ use hypercolor_core::input::audio::features::{
 use hypercolor_core::input::audio::fft::{FftPipeline, RingBuffer, precompute_hann, spectral_flux};
 use hypercolor_core::input::audio::realtime::{AudioFrameRing, PushStats, push_frames};
 use hypercolor_core::input::audio::{
-    AudioCaptureBackend, AudioInput, classify_audio_capture_backend, default_input_fallback_allowed,
+    AudioCaptureBackend, AudioInput, classify_audio_capture_backend,
 };
 use hypercolor_core::input::{InputData, InputManager, ManagedSource, ManagedSourceRole};
 use hypercolor_types::audio::{
-    AudioData, AudioInputPermission, AudioPipelineConfig, AudioSourceType, CHROMA_BINS, MEL_BANDS,
-    SPECTRUM_BINS,
+    AudioData, AudioPipelineConfig, AudioSourceType, CHROMA_BINS, MEL_BANDS, SPECTRUM_BINS,
 };
 
 // ── Helpers ──────────────────────────────────────────────────────────────
@@ -713,22 +712,6 @@ fn audio_capture_backend_classification_is_platform_neutral() {
 }
 
 #[test]
-fn system_monitor_falls_back_to_default_input_only_without_a_surprise_prompt() {
-    assert!(default_input_fallback_allowed(
-        AudioInputPermission::NotRequired
-    ));
-    assert!(default_input_fallback_allowed(
-        AudioInputPermission::Granted
-    ));
-    assert!(!default_input_fallback_allowed(
-        AudioInputPermission::Undetermined
-    ));
-    assert!(!default_input_fallback_allowed(
-        AudioInputPermission::Denied
-    ));
-}
-
-#[test]
 fn audio_status_backend_tracks_committed_configuration() {
     let disabled = AudioInput::new(&manual_input_config());
     assert_eq!(
@@ -755,6 +738,51 @@ fn audio_status_backend_tracks_committed_configuration() {
             .as_ref(),
         "auto"
     );
+}
+
+#[test]
+fn silent_audio_accepts_demand_without_starting_a_session() {
+    let manager = InputManager::new();
+    let input = AudioInput::new(&manual_input_config());
+    let handle = input.source_status_handle().expect("audio status");
+    manager
+        .add_source(ManagedSourceRole::audio(Box::new(input)))
+        .expect("register silent source");
+    manager.start_all().expect("start before demand arrives");
+
+    manager.set_audio_capture_active(true).expect("arm demand");
+    let silent = handle.snapshot();
+    assert!(silent.demanded);
+    assert!(!silent.configured);
+    assert_eq!(silent.session_generation, 0);
+    assert_eq!(silent.resource_count, 0);
+    let generation = manager.source_graph_generation();
+    manager.set_audio_capture_active(true).expect("same demand");
+    assert_eq!(manager.source_graph_generation(), generation);
+
+    let mut replacement = manager
+        .plan_audio_runtime_config(
+            true,
+            &AudioPipelineConfig::default(),
+            "active",
+            silent.demanded,
+        )
+        .expect("plan configured source")
+        .prepare_with_synthetic_capture_for_testing()
+        .expect("stage synthetic capture")
+        .into_source_swap();
+    manager
+        .commit_source_swap(&mut replacement)
+        .expect("commit configured source")
+        .retire();
+    let registry = manager.source_status_registry().snapshot();
+    let active = &registry.statuses()[0];
+    assert!(active.configured && active.demanded);
+    assert!(active.session_generation > 0);
+    manager
+        .set_audio_capture_active(false)
+        .expect("drop demand");
+    assert!(!manager.source_status_registry().snapshot().statuses()[0].demanded);
 }
 
 #[test]

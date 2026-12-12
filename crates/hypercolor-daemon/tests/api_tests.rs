@@ -111,6 +111,7 @@ fn store_legacy_display_zone(
         .cloned()
         .expect("a scene is always active");
     let zone = hypercolor_types::scene::Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: hypercolor_core::scene::screens::screen_zone_id(target.device_id),
         name: format!("{device_name} Face"),
         description: None,
@@ -2190,6 +2191,9 @@ async fn audio_devices_preserve_custom_configured_id_without_rewrite() {
 
 #[test]
 fn audio_device_filter_hides_synthetic_outputs_from_named_input_list() {
+    for name in ["Stereo Mix", "Loopback Audio", "BlackHole 2ch"] {
+        assert!(hypercolor_daemon::api::system::should_offer_named_audio_device(name));
+    }
     assert!(
         !hypercolor_daemon::api::system::should_offer_named_audio_device("PipeWire Sound Server",)
     );
@@ -4089,6 +4093,7 @@ async fn activate_display_face_test_scene_with_layers(
         name: name.to_owned(),
         description: None,
         zones: vec![Zone {
+            audio: hypercolor_types::scene::ZoneAudio::Rig,
             id: hypercolor_types::scene::ZoneId::new(),
             name: "Display Face".to_owned(),
             description: None,

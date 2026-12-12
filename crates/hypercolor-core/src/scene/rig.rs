@@ -75,7 +75,10 @@ pub(super) fn join_zones(rig: &[ZoneRecord], zones: &[Zone], every_zone: bool) -
 fn same_structure(left: &[Zone], right: &[Zone]) -> bool {
     left.len() == right.len()
         && left.iter().zip(right).all(|(left, right)| {
-            left.id == right.id && left.role == right.role && left.layout == right.layout
+            left.id == right.id
+                && left.audio == right.audio
+                && left.role == right.role
+                && left.layout == right.layout
         })
 }
 
@@ -364,6 +367,7 @@ impl SceneManager {
         };
         let id = ZoneId::new();
         self.add_zone(ZoneRecord {
+            audio: hypercolor_types::scene::ZoneAudio::Rig,
             id,
             name,
             description: None,
@@ -446,9 +450,12 @@ impl SceneManager {
         let holder = self.look_scene(*scene_id, zone_id);
         let live = self.active_scene_id() == Some(scene_id);
         let turns_dials = patch.brightness.is_some() || patch.enabled.is_some();
-        let relabels = patch.name.is_some() || patch.description.is_some() || patch.color.is_some();
+        let edits_record = patch.audio.is_some()
+            || patch.name.is_some()
+            || patch.description.is_some()
+            || patch.color.is_some();
         let locked = self.ensure_unlocked(holder);
-        if (record.is_none() && relabels) || (turns_dials && !live) {
+        if (record.is_none() && edits_record) || (turns_dials && !live) {
             locked.clone()?;
         }
         if record.is_none() && (patch.make_primary == Some(true) || patch.index.is_some()) {
@@ -473,7 +480,7 @@ impl SceneManager {
         } else if turns_dials {
             self.turn_dials(zone_id, turned);
         }
-        let (name, description, color) = if let Some(index) = record {
+        let (name, description, color, audio) = if let Some(index) = record {
             if patch.make_primary == Some(true) {
                 for zone in &mut self.zones {
                     zone.role = if zone.id == zone_id {
@@ -493,13 +500,26 @@ impl SceneManager {
                 None => index,
             };
             let zone = &mut self.zones[index];
-            (&mut zone.name, &mut zone.description, &mut zone.color)
+            (
+                &mut zone.name,
+                &mut zone.description,
+                &mut zone.color,
+                &mut zone.audio,
+            )
         } else {
             let zone = self
                 .look_mut(*scene_id, zone_id)
                 .ok_or(ZoneMutationError::ZoneMissing)?;
-            (&mut zone.name, &mut zone.description, &mut zone.color)
+            (
+                &mut zone.name,
+                &mut zone.description,
+                &mut zone.color,
+                &mut zone.audio,
+            )
         };
+        if let Some(next) = patch.audio {
+            *audio = next;
+        }
         if let Some(next) = patch.name {
             *name = next;
         }

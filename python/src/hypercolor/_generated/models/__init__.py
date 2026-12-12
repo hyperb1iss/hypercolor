@@ -661,6 +661,7 @@ from .upload_asset_response_201 import UploadAssetResponse201
 from .viewport_rect import ViewportRect
 from .web_viewport_render import WebViewportRender
 from .winding import Winding
+from .zone_audio import ZoneAudio
 from .zone_effect_summary import ZoneEffectSummary
 from .zone_layout_request import ZoneLayoutRequest
 from .zone_layout_resource import ZoneLayoutResource
@@ -1280,6 +1281,7 @@ __all__ = (
     "ViewportRect",
     "WebViewportRender",
     "Winding",
+    "ZoneAudio",
     "ZoneEffectSummary",
     "ZoneLayoutRequest",
     "ZoneLayoutResource",

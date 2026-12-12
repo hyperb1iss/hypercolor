@@ -3260,6 +3260,7 @@ Unknown fields are rejected.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `audio` | [`ZoneAudio`](@/api/rest-schemas.md#ZoneAudio) or null | no |  |
 | `brightness` | number (float) or null | no |  |
 | `color` | string or null | no | Tri-state: missing leaves the color, `null` clears it, a value sets it. |
 | `enabled` | boolean or null | no |  |
@@ -3383,13 +3384,14 @@ Used by [`PUT /api/v1/scenes/{id}`](@/api/rest.md#update_scene) request.
 What a scene shows in one zone, in a whole-scene replacement.
 
 `layers`, `brightness`, and `enabled` are written. The zone itself is the
-rig's, so `name`, `description`, `role`, `color`, `members`, and `layout`
+rig's, so `name`, `description`, `role`, `audio`, `color`, `members`, and `layout`
 are accepted as a read-back document carries them and ignored; the zone
 routes change them. `id` says which zone, and without one the rig's zone
 of that `name` is meant. A zone the rig does not have is refused.
 
 | Field | Type | Required |
 | --- | --- | --- |
+| `audio` | [`ZoneAudio`](@/api/rest-schemas.md#ZoneAudio) | no |
 | `brightness` | number (float) | yes |
 | `color` | string or null | no |
 | `description` | string or null | no |
@@ -5683,6 +5685,14 @@ Winding direction for circular topologies.
 
 One of `clockwise`, `counter_clockwise`.
 
+<div class="schema-anchor" id="ZoneAudio"></div>
+
+### ZoneAudio
+
+The audio feed shared by all layers in a zone.
+
+One of `rig`, `none`.
+
 <div class="schema-anchor" id="ZoneLayoutResource"></div>
 
 ### ZoneLayoutResource
@@ -5731,6 +5741,7 @@ brightness, and power are what `scene` shows in it.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `audio` | [`ZoneAudio`](@/api/rest-schemas.md#ZoneAudio) | no |  |
 | `brightness` | number (float) | yes |  |
 | `color` | string or null | no |  |
 | `description` | string or null | no |  |

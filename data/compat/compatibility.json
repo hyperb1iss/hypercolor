@@ -3,19 +3,19 @@
   "generatorPath": "scripts/gen-compat.ts",
   "totals": {
     "vendors": 39,
-    "devices": 490,
+    "devices": 492,
     "byStatus": {
-      "supported": 291,
+      "supported": 292,
       "in_progress": 1,
       "planned": 0,
-      "researched": 66,
+      "researched": 67,
       "known": 130,
       "blocked": 2
     },
     "supportedByVerification": {
       "hardware": 16,
       "community": 1,
-      "unverified": 274
+      "unverified": 275
     },
     "drivers": [
       "adalight",
@@ -513,6 +513,20 @@
           "notes": null
         },
         {
+          "pid": 7378,
+          "pidHex": "0x1CD2",
+          "vid": null,
+          "vidHex": null,
+          "name": "ROG Strix B850-F Gaming WiFi7 NEO Logo",
+          "type": "motherboard",
+          "status": "supported",
+          "verification": "unverified",
+          "driver": "asus",
+          "transport": "usb_hid_raw",
+          "leds": null,
+          "notes": "Experimental on Linux and Windows for USB revision 0x0100. The onboard logo takes one color. Allow 3.2 seconds for the first update. Hypercolor sends no ARGB header commands."
+        },
+        {
           "pid": null,
           "pidHex": null,
           "vid": null,
@@ -654,7 +668,7 @@
         }
       ],
       "counts": {
-        "supported": 10,
+        "supported": 11,
         "in_progress": 0,
         "planned": 0,
         "researched": 1,
@@ -664,9 +678,9 @@
       "supportedByVerification": {
         "hardware": 1,
         "community": 0,
-        "unverified": 9
+        "unverified": 10
       },
-      "totalDevices": 20,
+      "totalDevices": 21,
       "drivers": [
         "asus"
       ],
@@ -3729,6 +3743,20 @@
       "notes": "Modern and legacy 8080 protocols. Wireless dongle support. Large peripheral portfolio.",
       "devices": [
         {
+          "pid": 50008,
+          "pidHex": "0xC358",
+          "vid": null,
+          "vidHex": null,
+          "name": "G515 TKL (wired)",
+          "type": "keyboard",
+          "status": "researched",
+          "verification": "unverified",
+          "driver": null,
+          "transport": null,
+          "leds": null,
+          "notes": "Wired USB only. HID++ reports RGB Effects (8071) and Per Key Lighting (8081). OpenRGB discovery, per-key output and release still need hardware confirmation. Excludes Lightspeed receivers and Rapid."
+        },
+        {
           "pid": null,
           "pidHex": null,
           "vid": null,
@@ -3859,7 +3887,7 @@
         "supported": 0,
         "in_progress": 0,
         "planned": 0,
-        "researched": 0,
+        "researched": 1,
         "known": 9,
         "blocked": 0
       },
@@ -3868,7 +3896,7 @@
         "community": 0,
         "unverified": 0
       },
-      "totalDevices": 9,
+      "totalDevices": 10,
       "drivers": [],
       "transports": [],
       "deviceTypes": [

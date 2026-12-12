@@ -1481,7 +1481,7 @@ impl Drop for HostCaptureDemand {
     fn drop(&mut self) {
         let inactive = CaptureDemand::new(false, ScreenCaptureDemand::Inactive, false);
         match self.reconcile(inactive, || true) {
-            CaptureDemandReconcile::Applied => {}
+            CaptureDemandReconcile::Applied(_) => {}
             CaptureDemandReconcile::Busy => {
                 debug!("input publication shutdown deferred capture release to source retirement");
             }
@@ -1666,8 +1666,8 @@ async fn run_pump(
             let reconcile = capture_demand.reconcile(desired_capture, || {
                 demands.snapshot().revision() == demand.revision()
             });
-            match reconcile {
-                CaptureDemandReconcile::Applied => {}
+            match reconcile.acknowledge_graph(&mut graph_changes) {
+                CaptureDemandReconcile::Applied(_) => {}
                 CaptureDemandReconcile::Busy => {
                     tokio::select! {
                         () = cancel.cancelled() => break,
@@ -1784,28 +1784,10 @@ async fn run_pump(
             continue;
         }
 
-        if demand.max_requested_hz() == 0 {
-            tokio::select! {
-                () = cancel.cancelled() => break,
-                _ = demand_changes.changed() => {}
-                _ = graph_changes.changed() => {}
-                () = tokio::time::sleep(LIFECYCLE_PROBE_INTERVAL) => {}
-            }
-            continue;
-        }
-
-        if active_demand.max_requested_hz() == 0 {
-            tokio::select! {
-                () = cancel.cancelled() => break,
-                _ = demand_changes.changed() => {}
-                _ = graph_changes.changed() => {}
-                () = tokio::time::sleep(LIFECYCLE_PROBE_INTERVAL) => {}
-            }
-            continue;
-        }
-
         if !schedule.is_due(now) {
-            let lifecycle_probe = now.checked_add(LIFECYCLE_PROBE_INTERVAL).unwrap_or(now);
+            let probe_interval =
+                lifecycle_probe_interval(lifecycle_current, demand.max_requested_hz());
+            let lifecycle_probe = now.checked_add(probe_interval).unwrap_or(now);
             let wake_at = schedule
                 .next_deadline()
                 .map_or(lifecycle_probe, |deadline| deadline.min(lifecycle_probe));
@@ -1897,7 +1879,14 @@ impl InputPublicationSchedule {
     fn synchronize(&mut self, demand: &InputPublicationCadence, now: Instant) {
         for source in SOURCE_KINDS {
             let cadence = &mut self.sources[source_kind_index(source)];
-            let requested_hz = demand.requested_hz(source);
+            // A separate frame-rate sampler can hold an already analyzed
+            // kick for a whole frame. Follow the analyzer while demanded.
+            let requested_hz = match (source, demand.requested_hz(source)) {
+                (SourceKind::Audio, hz) if hz > 0 => {
+                    hz.max(hypercolor_core::input::audio::AUDIO_ANALYSIS_HZ)
+                }
+                (_, hz) => hz,
+            };
             if requested_hz == 0 {
                 *cadence = SourceCadence::default();
             } else if cadence.requested_hz != requested_hz {
@@ -1955,6 +1944,16 @@ const fn source_kind_index(source: SourceKind) -> usize {
         SourceKind::Media => 3,
         SourceKind::Network => 4,
         SourceKind::Sensors => 5,
+    }
+}
+
+// A failing source may be absent from the sampling schedule. Retry when its
+// consumers next need data, even if no other sources are active.
+fn lifecycle_probe_interval(current: bool, requested_hz: u32) -> Duration {
+    if current || requested_hz == 0 {
+        LIFECYCLE_PROBE_INTERVAL
+    } else {
+        LIFECYCLE_PROBE_INTERVAL.min(cadence_interval(requested_hz))
     }
 }
 

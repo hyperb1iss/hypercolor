@@ -51,6 +51,8 @@ use std::time::{Duration, Instant};
 
 #[path = "support/frame_state.rs"]
 mod frame_state;
+#[path = "support/kick_track.rs"]
+mod kick_track;
 
 use hypercolor_core::effect::console::EffectConsoleJournal;
 use hypercolor_core::effect::{
@@ -145,6 +147,11 @@ const CASES: &[Case] = &[
         ignored: None,
     },
     Case {
+        name: "servo_renders_module_face_after_resize",
+        run: renders_module_face_after_resize,
+        ignored: None,
+    },
+    Case {
         name: "servo_renders_webgl2_clear_color",
         run: renders_webgl2_clear_color,
         ignored: None,
@@ -182,6 +189,11 @@ const CASES: &[Case] = &[
     Case {
         name: "servo_shockwave_prefers_live_music_over_fallback_pulse",
         run: shockwave_prefers_live_music_over_fallback_pulse,
+        ignored: None,
+    },
+    Case {
+        name: "servo_iris_closes_its_pupil_on_analyzed_kicks",
+        run: iris_closes_its_pupil_on_analyzed_kicks,
         ignored: None,
     },
     Case {
@@ -780,6 +792,44 @@ fn renders_canvas2d_page_pixels() -> Outcome {
     Outcome::Passed
 }
 
+/// Read the module's private URL from a later callback, then check both
+/// shaped text and the color under it without depending on exact glyphs.
+fn renders_module_face_after_resize() -> Outcome {
+    let dir = tempdir().expect("tempdir should create");
+    let path = dir.path().join("module-face.html");
+    fs::write(
+        &path,
+        format!(
+            r#"<!doctype html>
+<body style="margin:0;background:blue;overflow:hidden">
+<canvas width="{CANVAS_WIDTH}" height="{CANVAS_HEIGHT}"></canvas>
+<script type="module">
+const canvas = document.querySelector('canvas');
+const observer = new ResizeObserver(([entry]) => {{
+  if (entry.contentRect.width !== canvas.width || import.meta.url !== document.baseURI) return;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = 'rgba(255,0,0,0.5)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.font = 'bold 36px sans-serif';
+  ctx.fillStyle = 'white';
+  ctx.fillText('42', 16, 64);
+  observer.disconnect();
+}});
+observer.observe(canvas);
+</script>"#
+        ),
+    )
+    .expect("module face should be written");
+    let mut run = ServoRun::start(&page_metadata(path));
+    run.render_until("white text on a translucent red layer over blue", |tick| {
+        is_solid(&tick.frame, [128, 0, 127])
+            && coverage(&tick.frame, |pixel| pixel_matches(pixel, [255; 3])) > 0.001
+    });
+    run.assert_no_console_errors();
+    run.finish();
+    Outcome::Passed
+}
+
 fn renders_webgl2_clear_color() -> Outcome {
     let dir = tempdir().expect("tempdir should create");
     let metadata = write_page(
@@ -1317,5 +1367,106 @@ fn shockwave_prefers_live_music_over_fallback_pulse() -> Outcome {
         active.average_delta_pixels > 6_000.0,
         "expected live audio to produce a meaningful amount of Shockwave surge motion: active={active:?} silence={silence:?}"
     );
+    Outcome::Passed
+}
+
+/// Follow a kick from raw PCM across LightScript and WebGL to a horizontal LED strip.
+/// Only the centered black aperture should close and reopen on every attack. Color
+/// changes elsewhere in the moving pattern cannot stand in for that response.
+fn iris_closes_its_pupil_on_analyzed_kicks() -> Outcome {
+    use hypercolor_core::input::audio::AudioAnalyzer;
+    use hypercolor_core::spatial::{generate_positions, sample_canvas_position};
+    use hypercolor_types::audio::AudioPipelineConfig;
+    use hypercolor_types::spatial::{EdgeBehavior, LedTopology, SamplingMode, StripDirection};
+
+    const RATE: u32 = 48_000;
+    const BEATS: usize = 6;
+    const TICKS_PER_BEAT: usize = 30;
+    const SAMPLES_PER_TICK: usize = 800;
+    const ONSET_TOLERANCE: u64 = 48 * 70; // 70 ms at 48 kHz
+    let root = match generated_catalog() {
+        Ok(root) => root,
+        Err(skipped) => return skipped,
+    };
+    let mut run = ServoRun::start(&catalog_metadata(&root, "iris.html"));
+    // The compositor can present a blank surface while the shader warms up.
+    // Start the PCM clock only once Iris is visible under silence.
+    run.render_until("Iris under silence", |tick| {
+        tick.fresh && is_drawn(&tick.frame)
+    });
+    let positions = generate_positions(&LedTopology::Strip {
+        count: 160,
+        direction: StripDirection::LeftToRight,
+    });
+    let mut analyzer = AudioAnalyzer::with_sample_rate(&AudioPipelineConfig::default(), RATE);
+    let mut latest = AudioData::silence();
+    let mut events = Vec::new();
+    let mut frames = Vec::new();
+    let track = kick_track::kick_track(RATE, BEATS);
+    for (index, samples) in track.chunks(SAMPLES_PER_TICK).enumerate() {
+        analyzer
+            .process_samples(samples, |end, data| {
+                if data.beat_detected {
+                    events.push(end);
+                }
+                latest = data;
+            })
+            .expect("analyze recorded samples");
+        let tick = run.tick_with_audio(&latest);
+        run.check_deadline("waiting for Iris");
+        if !tick.fresh {
+            continue;
+        }
+        let strip = positions
+            .iter()
+            .map(|&position| {
+                let c = sample_canvas_position(
+                    &tick.frame,
+                    position,
+                    &SamplingMode::Bilinear,
+                    EdgeBehavior::Clamp,
+                );
+                [c.r, c.g, c.b]
+            })
+            .collect::<Vec<_>>();
+        let (left, right) = strip.split_at(strip.len() / 2);
+        let dark = |color: &&[u8; 3]| color.iter().all(|&channel| channel < LIT_CHANNEL_THRESHOLD);
+        let width =
+            left.iter().rev().take_while(dark).count() + right.iter().take_while(dark).count();
+        assert!(
+            width < strip.len(),
+            "Iris went dark at tick {index}: {}",
+            describe_frame(&tick.frame)
+        );
+        frames.push((index, width));
+    }
+    run.assert_no_console_errors();
+    run.finish();
+    assert_eq!(events.len(), BEATS);
+    for (beat, &sample) in events.iter().enumerate() {
+        let start = beat * TICKS_PER_BEAT;
+        let expected = u64::try_from(start * SAMPLES_PER_TICK).expect("track index");
+        assert!(
+            (expected..=expected + ONSET_TOLERANCE).contains(&sample),
+            "kick {beat} at {sample}"
+        );
+        let attack = frames
+            .iter()
+            .filter(|(i, _)| (start..start + 12).contains(i))
+            .min_by_key(|(_, width)| *width)
+            .expect("a presented attack frame");
+        let release = frames
+            .iter()
+            .filter(|(i, _)| (start + 18..start + TICKS_PER_BEAT).contains(i))
+            .max_by_key(|(_, width)| *width)
+            .expect("a presented release frame");
+        println!(
+            "    kick {beat} at sample {sample}, dark LEDs (tick, count): attack {attack:?}, release {release:?}"
+        );
+        assert!(
+            attack.1 > 0 && attack.1 + 3 <= release.1,
+            "kick {beat}: attack {attack:?}, release {release:?}"
+        );
+    }
     Outcome::Passed
 }

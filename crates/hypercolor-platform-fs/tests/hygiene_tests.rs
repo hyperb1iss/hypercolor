@@ -1,3 +1,5 @@
+mod support;
+
 use std::fs;
 use std::io::Read as _;
 
@@ -5,10 +7,7 @@ use hypercolor_platform_fs::{open_no_follow, write_secret};
 
 #[test]
 fn secret_write_creates_new_file_with_complete_contents() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let path = directory.path().join("credential");
 
     write_secret(&path, b"private material").expect("write secret");
@@ -18,10 +17,7 @@ fn secret_write_creates_new_file_with_complete_contents() {
 
 #[test]
 fn secret_write_refuses_to_replace_and_preserves_prior_content() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let path = directory.path().join("credential");
     fs::write(&path, b"original").expect("write original secret");
 
@@ -32,10 +28,7 @@ fn secret_write_refuses_to_replace_and_preserves_prior_content() {
 
 #[test]
 fn no_follow_open_reads_regular_files() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let path = directory.path().join("credential");
     fs::write(&path, b"private material").expect("write secret fixture");
     let mut contents = Vec::new();
@@ -53,10 +46,7 @@ fn no_follow_open_reads_regular_files() {
 fn secret_write_enforces_private_mode_and_current_owner() {
     use std::os::unix::fs::MetadataExt as _;
 
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let path = directory.path().join("credential");
 
     write_secret(&path, b"private material").expect("write secret");
@@ -72,10 +62,7 @@ fn secret_write_enforces_private_mode_and_current_owner() {
 fn no_follow_open_refuses_symlink_without_reading_its_target() {
     use std::os::unix::fs::symlink;
 
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let target = directory.path().join("target");
     let link = directory.path().join("credential");
     fs::write(&target, b"must stay hidden").expect("write symlink target");
@@ -89,10 +76,7 @@ fn no_follow_open_refuses_symlink_without_reading_its_target() {
 fn secret_write_refuses_symlink_and_preserves_its_target() {
     use std::os::unix::fs::symlink;
 
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let target = directory.path().join("target");
     let link = directory.path().join("credential");
     fs::write(&target, b"original").expect("write symlink target");
@@ -108,10 +92,7 @@ fn secret_write_refuses_symlink_and_preserves_its_target() {
 fn no_follow_open_refuses_windows_file_symlink() {
     use std::os::windows::fs::symlink_file;
 
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let target = directory.path().join("target");
     let link = directory.path().join("credential");
     fs::write(&target, b"must stay hidden").expect("write symlink target");
@@ -122,10 +103,7 @@ fn no_follow_open_refuses_windows_file_symlink() {
 
 #[test]
 fn secret_write_refuses_an_existing_directory_and_leaves_it_intact() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let path = directory.path().join("credential");
     fs::create_dir(&path).expect("create directory at secret path");
     fs::write(path.join("child"), b"child").expect("populate directory");
@@ -138,10 +116,7 @@ fn secret_write_refuses_an_existing_directory_and_leaves_it_intact() {
 
 #[test]
 fn secret_write_into_a_missing_parent_creates_nothing() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let path = directory.path().join("missing").join("credential");
 
     write_secret(&path, b"private material").expect_err("missing parent must be refused");
@@ -155,10 +130,7 @@ fn secret_write_into_a_missing_parent_creates_nothing() {
 fn no_follow_open_refuses_a_dangling_symlink() {
     use std::os::unix::fs::symlink;
 
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let link = directory.path().join("credential");
     symlink(directory.path().join("absent"), &link).expect("create dangling symlink");
 

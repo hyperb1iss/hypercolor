@@ -151,6 +151,7 @@ fn store_display_zone(
 ) -> Option<Zone> {
     let mut scene = manager.active_scene().cloned()?;
     let zone = Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: screen_zone_id(device_id),
         name: format!("{device_name} Face"),
         description: None,
@@ -338,6 +339,7 @@ fn default_display_face_preserves_an_authored_effect_layer_beside_media() {
     );
     let authored_effect_layer_id = authored_effect_layer.id;
     let zone = Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: zone_id,
         name: "Pump LCD".to_owned(),
         description: None,
@@ -383,6 +385,7 @@ fn inserting_layer_preserves_authored_display_face_before_media() {
     let scene_id = scene.id;
     let zone_id = screen_zone_id(device_id);
     scene.zones = vec![Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: zone_id,
         name: "Pump LCD".to_owned(),
         description: None,
@@ -482,6 +485,7 @@ fn remove_display_zones_for_device_prunes_named_scenes_too() {
     let mut named_scene = make_scene("Desk");
     named_scene.zones = vec![
         Zone {
+            audio: hypercolor_types::scene::ZoneAudio::Rig,
             id: ZoneId::new(),
             name: "Desk Face".to_owned(),
             description: None,
@@ -496,6 +500,7 @@ fn remove_display_zones_for_device_prunes_named_scenes_too() {
             layers_version: 0,
         },
         Zone {
+            audio: hypercolor_types::scene::ZoneAudio::Rig,
             id: ZoneId::new(),
             name: "Other Face".to_owned(),
             description: None,

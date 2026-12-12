@@ -13,6 +13,7 @@ use hypercolor_ui::pages::studio::tab_model::{
 
 fn zone(name: &str, role: ZoneRole, devices: &[&str]) -> ZoneResource {
     ZoneResource {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: name.to_owned(),
         description: None,

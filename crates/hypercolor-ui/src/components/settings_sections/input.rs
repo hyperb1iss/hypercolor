@@ -3,13 +3,12 @@ use leptos::prelude::*;
 
 use super::{MacosCaptureOwnerRestartAction, read_config, validate_macos_restart_owner};
 use crate::api::{self, InputStatus, SourceDiagnosticsDisplayField, SystemStatusServiceExt};
-use crate::app::WsContext;
 use crate::components::settings_controls::{
     AdvancedDisclosure, CaptureLockNotice, SectionHeader, SectionReset, SettingDropdown,
     SettingToggle,
 };
 use crate::icons::LuKeyboard;
-use crate::input_access::{StatusLineTone, input_status_epoch, input_status_line};
+use crate::input_access::{StatusLineTone, input_status_line};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct MacosSystemSettingsRemedy {
@@ -74,7 +73,6 @@ pub fn InputSection(
     on_change: Callback<(String, serde_json::Value)>,
     on_reset: Callback<String>,
 ) -> impl IntoView {
-    let ws = expect_context::<WsContext>();
     let enabled = Signal::derive(move || read_config(config, |cfg| cfg.input.enabled));
     let keyboard = Signal::derive(move || read_config(config, |cfg| cfg.input.keyboard));
     let mouse = Signal::derive(move || read_config(config, |cfg| cfg.input.mouse));
@@ -100,18 +98,7 @@ pub fn InputSection(
         ("merge".to_owned(), "Both".to_owned()),
     ]);
 
-    let input_status = LocalResource::new(move || {
-        let connection_generation = ws.connection_generation.get();
-        let source_event = ws.last_input_source_status_event.get();
-        let owner_event = ws.last_service_identity_event.get();
-        let epoch = config.with(|current| {
-            input_status_epoch(connection_generation, source_event, current.as_ref())
-        });
-        async move {
-            let _ = (epoch, owner_event);
-            api::fetch_status().await
-        }
-    });
+    let input_status = expect_context::<crate::components::settings_sections::SettingsStatus>();
     let (authorizing, set_authorizing) = signal(false);
     let (authorization_error, set_authorization_error) = signal(None::<String>);
     let authorize_keyboard = move |_| {

@@ -15,7 +15,7 @@ use crate::layer::{
 };
 use crate::scene::{
     DisplayFaceTarget, SceneId, SceneKind, SceneMutationMode, ScenePriority, TransitionSpec,
-    UnassignedBehavior, ZoneId, ZoneRole,
+    UnassignedBehavior, ZoneAudio, ZoneId, ZoneRole,
 };
 
 /// Response for `GET /api/v1/scenes`.
@@ -204,7 +204,7 @@ pub struct ReplaceSceneRequest {
 /// What a scene shows in one zone, in a whole-scene replacement.
 ///
 /// `layers`, `brightness`, and `enabled` are written. The zone itself is the
-/// rig's, so `name`, `description`, `role`, `color`, `members`, and `layout`
+/// rig's, so `name`, `description`, `role`, `audio`, `color`, `members`, and `layout`
 /// are accepted as a read-back document carries them and ignored; the zone
 /// routes change them. `id` says which zone, and without one the rig's zone
 /// of that `name` is meant. A zone the rig does not have is refused.
@@ -221,6 +221,8 @@ pub struct ReplaceZoneRequest {
     #[serde(default)]
     #[cfg_attr(feature = "schema", schema(value_type = String))]
     pub role: ZoneRole,
+    #[serde(default)]
+    pub audio: ZoneAudio,
     pub enabled: bool,
     pub brightness: f32,
     #[serde(default)]
@@ -333,6 +335,7 @@ impl From<&crate::api::scene::ZoneResource> for ReplaceZoneRequest {
             name: zone.name.clone(),
             description: zone.description.clone(),
             role: zone.role,
+            audio: zone.audio,
             enabled: zone.enabled,
             brightness: zone.brightness,
             color: zone.color.clone(),

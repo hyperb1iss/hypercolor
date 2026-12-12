@@ -35,7 +35,7 @@ pub(super) fn OpenRgbCard(on_change: Callback<(String, serde_json::Value)>) -> i
             .unwrap_or_else(|| "disabled".to_owned())
     });
     view! {
-        <div class="my-4 rounded-xl border border-edge-subtle bg-surface-overlay p-4 space-y-3">
+        <div class="my-4 rounded-xl border border-edge-subtle bg-surface-overlay p-4 space-y-3 wrap-anywhere">
             <div class="flex items-center justify-between gap-3">
                 <h3 class="text-sm font-semibold text-fg-primary">"OpenRGB fallback"</h3>
                 <button type="button" class="rounded-md px-3 py-2 text-xs text-accent-purple hover:bg-surface-hover" on:click=move |_| { status.refetch(); hints.refetch(); }>"Check again"</button>

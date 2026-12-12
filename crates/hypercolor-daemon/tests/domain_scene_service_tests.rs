@@ -353,6 +353,7 @@ fn stale_auto_layout(layout_device_id: &str) -> SpatialLayout {
 
 fn imported_display_zone(device_id: DeviceId) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Imported display".to_owned(),
         description: None,

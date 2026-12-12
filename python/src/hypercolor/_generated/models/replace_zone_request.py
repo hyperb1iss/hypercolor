@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 from attrs import define as _attrs_define
 from typing_extensions import Self
 
+from ..models.zone_audio import ZoneAudio
 from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
@@ -27,7 +28,7 @@ class ReplaceZoneRequest:
     """What a scene shows in one zone, in a whole-scene replacement.
 
     `layers`, `brightness`, and `enabled` are written. The zone itself is the
-    rig's, so `name`, `description`, `role`, `color`, `members`, and `layout`
+    rig's, so `name`, `description`, `role`, `audio`, `color`, `members`, and `layout`
     are accepted as a read-back document carries them and ignored; the zone
     routes change them. `id` says which zone, and without one the rig's zone
     of that `name` is meant. A zone the rig does not have is refused.
@@ -36,6 +37,7 @@ class ReplaceZoneRequest:
             brightness (float):
             enabled (bool):
             name (str):
+            audio (ZoneAudio | Unset): The audio feed shared by all layers in a zone.
             color (None | str | Unset):
             description (None | str | Unset):
             display_target (None | ReplaceZoneRequestDisplayTargetType0 | Unset):
@@ -51,6 +53,7 @@ class ReplaceZoneRequest:
     brightness: float
     enabled: bool
     name: str
+    audio: ZoneAudio | Unset = UNSET
     color: None | str | Unset = UNSET
     description: None | str | Unset = UNSET
     display_target: None | ReplaceZoneRequestDisplayTargetType0 | Unset = UNSET
@@ -75,6 +78,10 @@ class ReplaceZoneRequest:
         enabled = self.enabled
 
         name = self.name
+
+        audio: str | Unset = UNSET
+        if not isinstance(self.audio, Unset):
+            audio = self.audio.value
 
         color: None | str | Unset
         if isinstance(self.color, Unset):
@@ -151,6 +158,8 @@ class ReplaceZoneRequest:
                 "name": name,
             }
         )
+        if audio is not UNSET:
+            field_dict["audio"] = audio
         if color is not UNSET:
             field_dict["color"] = color
         if description is not UNSET:
@@ -193,6 +202,13 @@ class ReplaceZoneRequest:
         enabled = d.pop("enabled")
 
         name = d.pop("name")
+
+        _audio = d.pop("audio", UNSET)
+        audio: ZoneAudio | Unset
+        if isinstance(_audio, Unset):
+            audio = UNSET
+        else:
+            audio = ZoneAudio(_audio)
 
         def _parse_color(data: object) -> None | str | Unset:
             if data is None:
@@ -317,6 +333,7 @@ class ReplaceZoneRequest:
             brightness=brightness,
             enabled=enabled,
             name=name,
+            audio=audio,
             color=color,
             description=description,
             display_target=display_target,

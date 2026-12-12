@@ -328,6 +328,7 @@ fn strip_output(id: &str, position: (f32, f32), size: (f32, f32)) -> Output {
 
 fn scene_zone(name: &str, role: ZoneRole, layers: Vec<SceneLayer>, outputs: Vec<Output>) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: name.into(),
         description: None,
@@ -4120,34 +4121,44 @@ async fn animated_face_keeps_running_through_published_layouts(mode: RenderAccel
     backdrop_run.stop().await;
 
     let running = rig.run_scene(scene.clone()).await;
-    let moves = |from: usize| {
-        let frames = rig.writes.of(screen.device_id);
-        let mut distinct: Vec<&Vec<u8>> = Vec::new();
-        for write in frames.iter().skip(from) {
-            assert_ne!(write.data, backdrop, "the panel fell back to its backdrop");
-            if !distinct.contains(&&write.data) {
-                distinct.push(&write.data);
+    let wait_for_motion = async || {
+        let started = Instant::now();
+        loop {
+            let frames = rig.writes.of(screen.device_id);
+            let mut distinct = Vec::new();
+            // Keep the half-second motion window entirely after publication.
+            for write in frames.iter().rev().take_while(|write| {
+                write.at >= started && write.at.elapsed() <= Duration::from_millis(500)
+            }) {
+                if !distinct.contains(&&write.data) {
+                    distinct.push(&write.data);
+                    if distinct.len() == 3 {
+                        return;
+                    }
+                }
             }
+            assert!(
+                started.elapsed() < WAIT,
+                "expected three distinct face frames in 500 ms, saw {}",
+                distinct.len()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        distinct.len()
     };
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(moves(0) >= 3, "the face animates before any layout changes");
+    wait_for_motion().await;
 
     for layout in [
         renamed_layout(&screen, "lcd-other"),
         moving_layout(&screen, false),
         moving_layout(&screen, true),
     ] {
-        let seen = rig.writes.of(screen.device_id).len();
         rig.publish(layout).await;
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(
-            moves(seen) >= 3,
-            "the face keeps animating after the layout was published"
-        );
+        wait_for_motion().await;
     }
     running.stop().await;
+    for write in rig.writes.of(screen.device_id) {
+        assert_ne!(write.data, backdrop, "the panel fell back to its backdrop");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

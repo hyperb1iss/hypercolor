@@ -88,6 +88,50 @@ These are the primary motherboard Aura controllers accessible over USB HID. They
 | `0x1AA6` | Motherboard Gen 4     | X870E/Z890                        |
 | `0x1BED` | Motherboard Gen 5     | Latest Z890/B850                  |
 
+#### Separate NEO logo protocol
+
+Hypercolor registers the ROG Strix B850-F Gaming WiFi7 NEO logo as
+experimental on Linux and Windows. The USB device must report `0b05:1cd2`
+and revision `0100`. Opening the HID collection requires interface 1,
+usage page `ff0a` and usage 1. The ASUS software conflict check applies.
+The logo is one point. Both onboard outputs get the same color.
+
+The [device capture](https://gitlab.com/CalcProgrammer1/OpenRGB/-/issues/6046)
+(`ROG_B850FNeo_Capture.pcapng`, SHA-256
+`3780574ddbd5576cafd85112d62e39a14d32ba79f2abc91de00ccd4ca0154254`)
+identifies the revision in frame 140. Frame 142 shows one endpoint on
+interface 1, interrupt IN `81`. Frame 166 sends a 64-byte output report
+by control transfer (`21 09`, value `0241`, index `0001`).
+
+Without interrupt OUT, the HID stack routes writes through SET_REPORT
+([Linux hidraw](https://github.com/torvalds/linux/blob/master/drivers/hid/hidraw.c),
+[USB Complete, fourth edition, table 13-6](https://www.ims.ut.ee/www-public/Lakeview.Research.USB.Complete.The.Developers.Guide.4th.Edition.Jun.2009.pdf#page=355)).
+HIDAPI writes report the byte count on Linux. Windows uses WriteFile.
+The Windows native backend of hidapi 2.6.7 sizes its separate
+`send_output_report` buffer from the feature length, zero on this device.
+
+All byte offsets below include report ID `41` at byte 0. The remaining
+bytes are zero unless listed. The first nonempty frame sends all three
+steps, then each frame sends only the colors.
+
+| Step | Contents in hex | Wait after the step |
+| --- | --- | --- |
+| Prepare both outputs | Bytes 1 and 2 are `05 01`, byte 6 is `00` then `01`, byte 8 is `01` | 2200 ms |
+| Activate | Bytes 1 through 3 are `21 00 01` | 1000 ms |
+| Color both outputs | Bytes 1 and 2 are `05 01`, byte 6 is `00` then `01`, bytes 16 and 17 are `01 00`, bytes 18 through 20 are green, red, blue | None |
+
+A failed or incomplete batch makes the next frame start from preparation.
+Discovery sends nothing. Shutdown clears the logo only after a successful
+frame, so disconnecting an idle controller never activates it. The driver
+sends no header, firmware or save commands. The activation command's full
+meaning remains unknown.
+
+The [original owner](https://gitlab.com/CalcProgrammer1/OpenRGB/-/issues/5971)
+confirmed the logo colors using a different Windows client with LightingService
+paused. The [nine captured reports](https://github.com/valer23/OpenRGB/blob/883e3131957c5818c06c40144a16f1bed37b7b27/tests/driver-regressions/fixtures/asus-neo-onboard.tsv)
+are the byte fixtures in `tests/fixtures/asus-neo-onboard.hex`. Hardware
+verification with Hypercolor remains open on both platforms.
+
 ### 2.2 Board-Specific Zone Overrides
 
 The config table returned by device firmware is not always accurate. Overrides are applied by **exact match** on either the 16-byte firmware string (`DeviceInfo.Model`) or the DMI board name. Both keys are checked; first match wins.

@@ -10,21 +10,24 @@ use js::realm::CurrentRealm;
 use profile_traits::generic_callback::GenericCallback as ProfileGenericCallback;
 use script_bindings::cell::DomRefCell;
 use script_bindings::reflector::reflect_dom_object;
+use servo_base::generic_channel::GenericCallback;
 use servo_base::id::PipelineId;
 use servo_config::pref;
+use stylo_atoms::Atom;
 use webxr_api::{Error as XRError, Session, SessionInit, SessionMode};
 
 use crate::conversions::Convert;
+use crate::dom::SimpleEventTask;
 use crate::dom::bindings::codegen::Bindings::XRSystemBinding::{
     XRSessionInit, XRSessionMode, XRSystemMethods,
 };
-use crate::dom::bindings::conversions::{ConversionResult, FromJSValConvertible};
 use crate::dom::bindings::error::Error;
 use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::refcounted::{Trusted, TrustedPromise};
 use crate::dom::bindings::reflector::DomGlobal;
-use crate::dom::bindings::root::{AsHandleValue, Dom, DomRoot, MutNullableDom};
+use crate::dom::bindings::root::{Dom, DomRoot, MutNullableDom};
 use crate::dom::eventtarget::EventTarget;
+#[cfg(feature = "gamepad")]
 use crate::dom::gamepad::Gamepad;
 use crate::dom::promise::{Promise, RootedPromise};
 use crate::dom::window::Window;
@@ -35,6 +38,7 @@ use crate::event_loop::script_thread::ScriptThread;
 #[dom_struct]
 pub(crate) struct XRSystem {
     eventtarget: EventTarget,
+    #[cfg(feature = "gamepad")]
     gamepads: DomRefCell<Vec<Dom<Gamepad>>>,
     pending_immersive_session: Cell<bool>,
     active_immersive_session: MutNullableDom<XRSession>,
@@ -48,6 +52,7 @@ impl XRSystem {
     fn new_inherited(pipeline: PipelineId) -> XRSystem {
         XRSystem {
             eventtarget: EventTarget::new_inherited(),
+            #[cfg(feature = "gamepad")]
             gamepads: DomRefCell::new(Vec::new()),
             pending_immersive_session: Cell::new(false),
             active_immersive_session: Default::default(),
@@ -58,11 +63,33 @@ impl XRSystem {
     }
 
     pub(crate) fn new(cx: &mut JSContext, window: &Window) -> DomRoot<XRSystem> {
-        reflect_dom_object(
+        let this = reflect_dom_object(
             cx,
             Box::new(XRSystem::new_inherited(window.pipeline_id())),
             window,
-        )
+        );
+
+        let task_source = window
+            .task_manager()
+            .dom_manipulation_task_source()
+            .to_sendable();
+        let callback = GenericCallback::new({
+            let this: Trusted<EventTarget> = Trusted::new(this.upcast());
+            move |_| {
+                let this = this.clone();
+                task_source.queue(SimpleEventTask {
+                    target: this,
+                    name: Atom::from("devicechange"),
+                });
+            }
+        })
+        .expect("Could not create XR devicechange callback");
+
+        if let Some(mut registry) = window.webxr_registry() {
+            registry.set_device_change_callback(window.pipeline_id(), callback);
+        }
+
+        this
     }
 
     pub(crate) fn pending_or_active_session(&self) -> bool {
@@ -112,6 +139,13 @@ impl XRSystemMethods<crate::DomTypeHolder> for XRSystem {
     fn IsSessionSupported(&self, cx: &mut CurrentRealm, mode: XRSessionMode) -> RootedPromise {
         // XXXManishearth this should select an XR device first
         let promise = Promise::new_in_realm(cx);
+
+        // > 2. If mode is "inline", resolve promise with true and return it.
+        if mode == XRSessionMode::Inline {
+            promise.resolve_native(cx, &true);
+            return promise;
+        }
+
         let mut trusted = Some(TrustedPromise::from(&promise));
         let global = self.global();
         let task_source = global
@@ -166,7 +200,8 @@ impl XRSystemMethods<crate::DomTypeHolder> for XRSystem {
                         "The dom.webxr.unsafe-assume-user-intent preference assumes user intent to enter WebXR."
                     );
                 } else {
-                    promise.reject_error(realm, Error::Security(None));
+                    promise
+                        .reject_error(realm, Error::Security(Some("Feature not supported".into())));
                     return promise;
                 }
             }
@@ -179,37 +214,20 @@ impl XRSystemMethods<crate::DomTypeHolder> for XRSystem {
             self.set_pending();
         }
 
-        let mut required_features = vec![];
-        let mut optional_features = vec![];
-
-        if let Some(ref r) = init.requiredFeatures {
-            for feature in r {
-                if let Ok(ConversionResult::Success(s)) =
-                    String::from_jsval(realm, feature.as_handle_value(), ())
-                {
-                    required_features.push(s)
-                } else {
-                    warn!("Unable to convert required feature to string");
-                    if mode != XRSessionMode::Inline {
-                        self.pending_immersive_session.set(false);
-                    }
-                    promise.reject_error(realm, Error::NotSupported(None));
-                    return promise;
-                }
-            }
-        }
-
-        if let Some(ref o) = init.optionalFeatures {
-            for feature in o {
-                if let Ok(ConversionResult::Success(s)) =
-                    String::from_jsval(realm, feature.as_handle_value(), ())
-                {
-                    optional_features.push(s)
-                } else {
-                    warn!("Unable to convert optional feature to string");
-                }
-            }
-        }
+        let mut required_features: Vec<_> = init
+            .requiredFeatures
+            .as_ref()
+            .unwrap_or(&vec![])
+            .iter()
+            .map(|domstring| domstring.clone().into())
+            .collect();
+        let optional_features: Vec<_> = init
+            .optionalFeatures
+            .as_ref()
+            .unwrap_or(&vec![])
+            .iter()
+            .map(|domstring| domstring.clone().into())
+            .collect();
 
         if !required_features.contains(&"viewer".to_string()) {
             required_features.push("viewer".to_string());
@@ -223,6 +241,7 @@ impl XRSystemMethods<crate::DomTypeHolder> for XRSystem {
             required_features,
             optional_features,
             first_person_observer_view: pref!(dom_webxr_first_person_observer_view),
+            painter_id: global.as_window().webview_id().into(),
         };
 
         let mut trusted = Some(TrustedPromise::from(&promise));
@@ -253,6 +272,9 @@ impl XRSystemMethods<crate::DomTypeHolder> for XRSystem {
         }
         promise
     }
+
+    // <https://immersive-web.github.io/webxr/#dom-xrsystem-ondevicechange>
+    event_handler!(devicechange, GetOndevicechange, SetOndevicechange);
 
     /// <https://github.com/immersive-web/webxr-test-api/blob/master/explainer.md>
     fn Test(&self, cx: &mut JSContext) -> DomRoot<XRTest> {

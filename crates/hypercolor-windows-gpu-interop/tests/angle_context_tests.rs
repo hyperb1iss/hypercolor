@@ -35,6 +35,8 @@ fn angle_context_renders_into_importable_d3d11_ring() -> Result<(), String> {
         }),
     )
     .map_err(|error| error.to_string())?;
+    assert!(context.connection().is_some(), "WebGL needs a connection");
+    assert!(context.adapter().is_some(), "WebGL needs the GL adapter");
     let descriptor = WindowsD3d11SharedTextureImportDescriptor::new(
         WIDTH,
         HEIGHT,

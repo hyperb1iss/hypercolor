@@ -1518,9 +1518,15 @@ async fn app_state_projection_preserves_composed_authority_identity() {
     daemon.start().await.expect("daemon state should start");
     let app = AppState::from_daemon_state(&daemon);
 
-    let daemon_input_graph = daemon.input_manager().input_graph_handle().snapshot();
-    let app_input_graph = app.input_manager().input_graph_handle().snapshot();
-    assert!(Arc::ptr_eq(&daemon_input_graph, &app_input_graph));
+    // Publication can replace a snapshot between reads. Compare the
+    // generation channel that stays with the graph for its lifetime.
+    let daemon_graph = daemon.input_manager().input_graph_handle();
+    let app_graph = app.input_manager().input_graph_handle();
+    assert!(
+        daemon_graph
+            .subscribe_generation()
+            .same_channel(&app_graph.subscribe_generation())
+    );
     assert!(Arc::ptr_eq(daemon.driver_host(), app.driver_host()));
     assert!(Arc::ptr_eq(daemon.driver_registry(), app.driver_registry()));
     assert!(Arc::ptr_eq(daemon.library_store(), app.library_store()));
@@ -2601,6 +2607,7 @@ async fn daemon_start_restores_named_active_scene_and_default_zones() {
     write_scene_store(&guard.scenes_path(), [named_scene]);
 
     let default_zone = Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Saved Default Zone".to_owned(),
         description: None,
@@ -3018,6 +3025,7 @@ async fn default_scene_contents_restore_on_restart() {
         &runtime_state::ZonedSession {
             active_scene_id: Some(SceneId::DEFAULT.to_string()),
             default_scene_zones: vec![Zone {
+                audio: hypercolor_types::scene::ZoneAudio::Rig,
                 id: zone_id,
                 name: "Saved Default Zone".to_owned(),
                 description: Some("Restored from runtime snapshot".to_owned()),

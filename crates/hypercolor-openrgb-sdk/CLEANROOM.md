@@ -14,7 +14,7 @@ files are not used for this crate.
 | Surface | Source | Fields Used |
 | --- | --- | --- |
 | SDK packet protocol | `Documentation/OpenRGBSDK.md` and https://openrgb.org/sdk.html | packet header, packet IDs, controller data, mode data, zone data, segment data, LED data, update packets |
-| RGBController vocabulary | `Documentation/RGBControllerAPI.md` | device types, mode flag bits, color mode values, RGB color byte order |
+| RGBController vocabulary | [RGBController API](https://github.com/CalcProgrammer1/OpenRGB/blob/master/Documentation/RGBControllerAPI.md#matrix-map) | device types, mode flag bits, color mode values, RGB color byte order, row-major matrix coordinates, zone-local LED indices and the empty cell value `0xFFFFFFFF` |
 
 ## Forbidden Sources
 

@@ -15,7 +15,7 @@ impl Fixture {
     fn new() -> Self {
         let temporary = tempfile::Builder::new()
             .prefix("platform-fs-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .tempdir_in(".")
             .expect("temporary directory");
         let canonical = fs::canonicalize(temporary.path()).expect("canonical temporary root");
         let lock_root = canonical.join("lock");
@@ -86,7 +86,7 @@ fn enumeration_rejects_ancestor_replacement_with_symlink() {
 fn directory_enumeration_rejects_name_mutation_between_confirming_scans() {
     let temporary = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     let root = ExclusiveDirectory::try_acquire(temporary.path(), Path::new("install.lock"))
         .expect("acquire lock")
@@ -117,7 +117,7 @@ fn directory_enumeration_rejects_name_mutation_between_confirming_scans() {
 fn read_only_enumeration_rejects_name_mutation_between_confirming_scans() {
     let temporary = tempfile::Builder::new()
         .prefix("platform-fs-")
-        .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+        .tempdir_in(".")
         .expect("temporary directory");
     fs::write(temporary.path().join("before"), b"before").expect("write initial entry");
     let authority =

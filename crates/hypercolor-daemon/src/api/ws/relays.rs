@@ -2633,62 +2633,56 @@ pub(super) async fn relay_metrics(
     json_tx: tokio::sync::mpsc::Sender<Utf8Bytes>,
     mut subscriptions: watch::Receiver<SubscriptionState>,
 ) {
-    let mut last_total_bytes = WS_TOTAL_BYTES_SENT.load(Ordering::Relaxed);
-    let mut active_cadence = None::<Cadence>;
+    let cadence_of = |subs: &SubscriptionState| {
+        subs.contains(TopicId::Metrics)
+            .then(|| subs.config_of::<MetricsConfig>(TopicId::Metrics, None).fps)
+    };
     let backpressure = BackpressureReporter::new(json_tx.clone(), "metrics", None);
 
     loop {
-        if active_cadence.is_none() {
-            active_cadence = {
-                let subs = subscriptions.borrow();
-                if subs.contains(TopicId::Metrics) {
-                    Some(subs.config_of::<MetricsConfig>(TopicId::Metrics, None).fps)
-                } else {
-                    None
-                }
-            };
-        }
-
-        let Some(cadence) = active_cadence else {
+        let requested = cadence_of(&subscriptions.borrow_and_update());
+        let Some(cadence) = requested else {
             if subscriptions.changed().await.is_err() {
                 break;
             }
-            let _ = subscriptions.borrow_and_update();
             continue;
         };
-        tokio::select! {
-            changed = subscriptions.changed() => {
-                if changed.is_err() {
+
+        // Anchor ticks to subscription time. Snapshot work and unrelated topic
+        // changes must not accumulate drift over a long observation.
+        let mut last_sample = tokio::time::Instant::now();
+        let mut last_total_bytes = WS_TOTAL_BYTES_SENT.load(Ordering::Relaxed);
+        let period = cadence.period();
+        let mut ticks = tokio::time::interval_at(last_sample + period, period);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                changed = subscriptions.wait_for(|subs| cadence_of(subs) != requested) => {
+                    if changed.is_err() {
+                        return;
+                    }
                     break;
                 }
-                let _ = subscriptions.borrow_and_update();
-                active_cadence = None;
-                continue;
+                _ = ticks.tick() => {}
             }
-            () = tokio::time::sleep(cadence.period()) => {}
-        }
 
-        let still_subscribed = {
-            let subs = subscriptions.borrow();
-            subs.contains(TopicId::Metrics)
-        };
-        if !still_subscribed {
-            continue;
-        }
+            let now = tokio::time::Instant::now();
+            let total_bytes = WS_TOTAL_BYTES_SENT.load(Ordering::Relaxed);
+            let delta_bytes = total_bytes.saturating_sub(last_total_bytes);
+            let delta_u32 = u32::try_from(delta_bytes).unwrap_or(u32::MAX);
+            let bytes_per_sec = f64::from(delta_u32) / (now - last_sample).as_secs_f64();
+            last_total_bytes = total_bytes;
+            last_sample = now;
 
-        let total_bytes = WS_TOTAL_BYTES_SENT.load(Ordering::Relaxed);
-        let delta_bytes = total_bytes.saturating_sub(last_total_bytes);
-        last_total_bytes = total_bytes;
-        let delta_u32 = u32::try_from(delta_bytes).unwrap_or(u32::MAX);
-        let bytes_per_sec = f64::from(delta_u32) * cadence.fps();
-
-        let message = build_metrics_message(&state, bytes_per_sec).await;
-        if let Ok(text) = serde_json::to_string(&message)
-            && !try_enqueue_json(&json_tx, text, "metrics")
-        {
-            let suggested_fps = (cadence.fps() / 2.0).max(METRICS_FPS_MIN);
-            let suggested = Cadence::from_fps(suggested_fps).unwrap_or_default();
-            backpressure.record_drop(BackpressureAdvice::ReduceCadence(suggested));
+            let message = build_metrics_message(&state, bytes_per_sec).await;
+            if let Ok(text) = serde_json::to_string(&message)
+                && !try_enqueue_json(&json_tx, text, "metrics")
+            {
+                let suggested_fps = (cadence.fps() / 2.0).max(METRICS_FPS_MIN);
+                let suggested = Cadence::from_fps(suggested_fps).unwrap_or_default();
+                backpressure.record_drop(BackpressureAdvice::ReduceCadence(suggested));
+            }
         }
     }
 }

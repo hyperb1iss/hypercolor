@@ -2,13 +2,14 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::rc::Rc;
+
 use dom_struct::dom_struct;
 use html5ever::{LocalName, Prefix, local_name};
 use js::context::JSContext;
 use js::rust::HandleObject;
 use style::attr::AttrValue;
 
-use crate::dom::MoveContext;
 use crate::dom::bindings::codegen::Bindings::HTMLSourceElementBinding::HTMLSourceElementMethods;
 use crate::dom::bindings::codegen::Bindings::NodeBinding::Node_Binding::NodeMethods;
 use crate::dom::bindings::inheritance::Castable;
@@ -23,6 +24,7 @@ use crate::dom::html::htmlmediaelement::HTMLMediaElement;
 use crate::dom::html::htmlpictureelement::HTMLPictureElement;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{BindContext, Node, NodeDamage, UnbindContext};
+use crate::dom::{Element, MoveContext};
 
 #[dom_struct]
 pub(crate) struct HTMLSourceElement {
@@ -47,9 +49,9 @@ impl HTMLSourceElement {
         document: &Document,
         proto: Option<HandleObject>,
     ) -> DomRoot<HTMLSourceElement> {
-        Node::reflect_node_with_proto(
+        Node::reflect_weak_referenceable_node_with_proto(
             cx,
-            Box::new(HTMLSourceElement::new_inherited(
+            Rc::new(HTMLSourceElement::new_inherited(
                 local_name, prefix, document,
             )),
             document,
@@ -126,7 +128,10 @@ impl VirtualMethods for HTMLSourceElement {
                     let next_sibling_iterator = self.upcast::<Node>().following_siblings();
                     HTMLSourceElement::iterate_next_html_image_element_siblings(
                         next_sibling_iterator,
-                        |image| image.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other),
+                        |image| {
+                            image.upcast::<Node>().dirty(cx.no_gc(), NodeDamage::Other);
+                            image.upcast::<Element>().dirty_presentational_hints();
+                        },
                     );
                 }
             },

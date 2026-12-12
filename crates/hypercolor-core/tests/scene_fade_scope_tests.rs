@@ -102,6 +102,7 @@ fn layout(outputs: Vec<Output>) -> SpatialLayout {
 /// A zone of the rig. One that is not enabled renders nothing.
 fn zone(name: &str, brightness: f32, outputs: Vec<Output>) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: name.into(),
         description: None,

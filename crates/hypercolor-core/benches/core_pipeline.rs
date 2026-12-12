@@ -144,15 +144,12 @@ fn patterned_canvas(width: u32, height: u32) -> Canvas {
     let height_span = height.saturating_sub(1).max(1);
     let diagonal_span = width_span + height_span;
 
-    for y in 0..height {
-        for x in 0..width {
-            let red = u8::try_from((x * 255) / width_span).expect("red channel fits in u8");
-            let green = u8::try_from((y * 255) / height_span).expect("green channel fits in u8");
-            let blue =
-                u8::try_from(((x + y) * 255) / diagonal_span).expect("blue channel fits in u8");
-            canvas.set_pixel(x, y, Rgba::new(red, green, blue, 255));
-        }
-    }
+    canvas.fill_with(|x, y| {
+        let red = u8::try_from((x * 255) / width_span).expect("red channel fits in u8");
+        let green = u8::try_from((y * 255) / height_span).expect("green channel fits in u8");
+        let blue = u8::try_from(((x + y) * 255) / diagonal_span).expect("blue channel fits in u8");
+        Rgba::new(red, green, blue, 255)
+    });
 
     canvas
 }
@@ -217,6 +214,7 @@ fn render_zone(
 ) -> Zone {
     let controls = HashMap::from([("color".to_owned(), ControlValue::linear_color(color))]);
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: zone_id.to_owned(),
         description: None,
@@ -659,6 +657,8 @@ fn bench_canvas_handoff(c: &mut Criterion) {
 }
 
 fn bench_backend_routing(c: &mut Criterion) {
+    let runtime = tokio::runtime::Runtime::new().expect("benchmark runtime should initialize");
+    let _guard = runtime.enter();
     let mut group = c.benchmark_group("core_backend_routing");
     group.throughput(Throughput::Elements(120));
 

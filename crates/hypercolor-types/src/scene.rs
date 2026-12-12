@@ -11,7 +11,7 @@ use std::fmt;
 use uuid::{Uuid, uuid};
 
 use crate::device::DeviceId;
-use crate::layer::{BlendMode, LayerScope, LayerSource, SceneLayer};
+use crate::layer::{BindingSource, BlendMode, LayerScope, LayerSource, SceneLayer};
 use crate::spatial::{Output, SpatialLayout};
 
 // ── Scene Identity ───────────────────────────────────────────────────────
@@ -86,6 +86,23 @@ impl fmt::Display for ZoneId {
     }
 }
 
+/// The audio feed shared by all layers in a zone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneAudio {
+    #[default]
+    Rig,
+    None,
+}
+
+impl ZoneAudio {
+    #[must_use]
+    pub const fn is_rig(&self) -> bool {
+        matches!(self, Self::Rig)
+    }
+}
+
 /// What a zone is, in every scene: a durable partition of the rig's LED
 /// outputs with its own placement.
 ///
@@ -96,6 +113,10 @@ impl fmt::Display for ZoneId {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ZoneRecord {
+    /// Audio routing belongs to the rig and defaults to shared playback.
+    #[serde(default, skip_serializing_if = "ZoneAudio::is_rig")]
+    pub audio: ZoneAudio,
+
     /// Identity, the same in every scene and across restarts.
     pub id: ZoneId,
 
@@ -122,6 +143,7 @@ impl ZoneRecord {
     #[must_use]
     pub fn with_look(&self, look: ZoneLook) -> Zone {
         Zone {
+            audio: self.audio,
             id: self.id,
             name: self.name.clone(),
             description: self.description.clone(),
@@ -181,6 +203,10 @@ impl Default for ZoneLook {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Zone {
+    /// Audio routing belongs to the rig and defaults to shared playback.
+    #[serde(default, skip_serializing_if = "ZoneAudio::is_rig")]
+    pub audio: ZoneAudio,
+
     /// Unique identifier.
     pub id: ZoneId,
 
@@ -238,6 +264,7 @@ impl Zone {
     #[must_use]
     pub fn record(&self) -> ZoneRecord {
         ZoneRecord {
+            audio: self.audio,
             id: self.id,
             name: self.name.clone(),
             description: self.description.clone(),
@@ -292,6 +319,21 @@ impl Zone {
             .zones
             .iter()
             .filter(move |output| scope.contains(&output.id))
+    }
+
+    /// Even a solid fill can follow audio through a layer parameter.
+    #[must_use]
+    pub fn uses_audio_bindings(&self) -> bool {
+        self.enabled
+            && self.audio.is_rig()
+            && self.layers.iter().any(|layer| {
+                layer.enabled
+                    && layer
+                        .bindings
+                        .iter()
+                        .any(|binding| matches!(binding.source, BindingSource::AudioBand { .. }))
+                    && !self.layer_is_dormant(layer)
+            })
     }
 
     /// Whether `layer` is scoped and none of its scope ids names a current

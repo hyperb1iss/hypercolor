@@ -2787,6 +2787,8 @@ async fn automatic_display_output_uses_logical_device_viewport_alias() {
         display_frames: Arc::new(RwLock::new(DisplayFrameRuntime::new())),
     });
 
+    wait_for_screen_backdrop_route(event_bus.as_ref(), device_id).await;
+
     let canvas = split_color_canvas();
     publish_screen_backdrop(
         &event_bus,
@@ -2858,6 +2860,8 @@ async fn automatic_display_output_defaults_mixed_devices_to_full_canvas_without_
         face_fps_cap: 30,
         display_frames: Arc::new(RwLock::new(DisplayFrameRuntime::new())),
     });
+
+    wait_for_screen_backdrop_route(event_bus.as_ref(), device_id).await;
 
     let canvas = split_color_canvas();
     publish_screen_backdrop(

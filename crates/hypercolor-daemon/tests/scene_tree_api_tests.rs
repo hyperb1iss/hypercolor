@@ -56,6 +56,7 @@ fn store_legacy_display_zone(
         .cloned()
         .expect("a scene is always active");
     let zone = hypercolor_types::scene::Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: hypercolor_core::scene::screens::screen_zone_id(target.device_id),
         name: format!("{device_name} Face"),
         description: None,
@@ -3954,4 +3955,35 @@ async fn display_zones_are_exempt_from_the_zone_name_rule() {
         assert_eq!(listed_zone(&list, &id)["name"], "Panel Face");
     }
     assert_name_conflict(create_named_zone(&app, "panel face").await, &led_id).await;
+}
+
+#[tokio::test]
+async fn zone_audio_changes_are_fenced_and_reject_unknown_routes() {
+    let (state, _tmp) = isolated_state();
+    let app = api::build_router(state, None);
+    let first = read_document(&app).await;
+    let zone = primary_zone(&first);
+    assert_eq!(zone["audio"], "rig");
+    let uri = format!("/api/v1/scene/zones/{}", zone["id"].as_str().expect("id"));
+    let rev = first["data"]["revision"].as_u64().expect("revision");
+    let patch = |audio: &str| {
+        if_match(
+            json_request("PATCH", uri.clone(), serde_json::json!({"audio": audio})),
+            rev,
+        )
+    };
+    let response = send(&app, patch("none")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_json(response).await["data"]["audio"], "none");
+    assert_eq!(
+        send(&app, patch("rig")).await.status(),
+        StatusCode::PRECONDITION_FAILED
+    );
+    assert!(
+        send(&app, patch("unknown"))
+            .await
+            .status()
+            .is_client_error()
+    );
+    assert_eq!(primary_zone(&read_document(&app).await)["audio"], "none");
 }

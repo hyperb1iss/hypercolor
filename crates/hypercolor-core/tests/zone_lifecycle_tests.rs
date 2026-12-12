@@ -93,6 +93,7 @@ fn store_display_zone(
 
     let mut scene = manager.active_scene().cloned()?;
     let zone = Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: hypercolor_core::scene::screens::screen_zone_id(device_id),
         name: format!("{device_name} Face"),
         description: None,

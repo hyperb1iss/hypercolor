@@ -408,6 +408,7 @@ fn bench_publish_handoff(c: &mut Criterion) {
 
 fn bench_render_pipeline(c: &mut Criterion) {
     let runtime = Runtime::new().expect("benchmark runtime should initialize");
+    let _guard = runtime.enter();
 
     let (mut active_manager, active_spatial, total_leds) = build_backend_and_spatial(&runtime);
     let active_layout = active_spatial.layout();

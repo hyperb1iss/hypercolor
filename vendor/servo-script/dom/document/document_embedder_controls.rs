@@ -6,10 +6,11 @@
 
 use std::cell::Cell;
 
+use app_units::Au;
 use embedder_traits::{
     ClipboardAction, ContextMenuAction, ContextMenuElementInformation,
     ContextMenuElementInformationFlags, ContextMenuItem, ContextMenuRequest, EmbedderControlId,
-    EmbedderControlRequest, EmbedderControlResponse, EmbedderMsg,
+    EmbedderControlRequest, EmbedderControlResponse, EmbedderMsg, PipelineRect, TooltipRequest,
 };
 use euclid::{Point2D, Rect, Size2D};
 use js::context::JSContext;
@@ -26,7 +27,7 @@ use script_bindings::root::{Dom, DomRoot};
 use servo_base::Epoch;
 use servo_base::generic_channel::GenericSend;
 use servo_url::ServoUrl;
-use webrender_api::units::{DeviceIntRect, DevicePoint};
+use style_traits::CSSPixel;
 
 use crate::dom::activation::Activatable;
 use crate::dom::bindings::trace::NoTrace;
@@ -48,6 +49,7 @@ pub(crate) enum ControlElement {
     FileInput(Dom<HTMLInputElement>),
     Ime(Dom<HTMLElement>),
     ContextMenu(ContextMenuNodes),
+    Tooltip(Dom<HTMLElement>),
 }
 
 impl ControlElement {
@@ -58,6 +60,7 @@ impl ControlElement {
             ControlElement::FileInput(element) => element.upcast::<Node>(),
             ControlElement::Ime(element) => element.upcast::<Node>(),
             ControlElement::ContextMenu(context_menu_nodes) => &context_menu_nodes.node,
+            ControlElement::Tooltip(element) => element.upcast::<Node>(),
         }
     }
 }
@@ -104,32 +107,31 @@ impl DocumentEmbedderControls {
         cx: &mut JSContext,
         element: ControlElement,
         request: EmbedderControlRequest,
-        point: Option<DevicePoint>,
+        point: Option<Point2D<Au, CSSPixel>>,
     ) -> EmbedderControlId {
+        if !matches!(element, ControlElement::Tooltip(..)) {
+            self.hide_tooltip();
+        }
+
         let id = self.next_control_id();
         let rect = point
-            .map(|point| DeviceIntRect::from_origin_and_size(point.to_i32(), Size2D::zero()))
+            .map(|point| Rect::new(point, Size2D::zero()))
             .unwrap_or_else(|| {
-                let rect = element
+                element
                     .node()
                     .upcast::<Node>()
                     .border_box(cx)
-                    .unwrap_or_default();
-
-                let rect = Rect::new(
-                    Point2D::new(rect.origin.x.to_px(), rect.origin.y.to_px()),
-                    Size2D::new(rect.size.width.to_px(), rect.size.height.to_px()),
-                );
-
-                // FIXME: This is a CSS pixel rect relative to this frame, we need a DevicePixel rectangle
-                // relative to the entire WebView!
-                DeviceIntRect::from_untyped(&rect.to_box2d())
+                    .unwrap_or_default()
             });
 
         self.visible_elements
             .borrow_mut()
             .insert(id.index.into(), element);
 
+        let rect = PipelineRect {
+            rect,
+            pipeline_id: self.window.pipeline_id(),
+        };
         self.send_embedder_control_request(request, id, rect);
         id
     }
@@ -138,12 +140,13 @@ impl DocumentEmbedderControls {
         &self,
         request: EmbedderControlRequest,
         id: EmbedderControlId,
-        rect: DeviceIntRect,
+        rect: PipelineRect,
     ) {
         match request {
             EmbedderControlRequest::SelectElement(..) |
             EmbedderControlRequest::ColorPicker(..) |
             EmbedderControlRequest::InputMethod(..) |
+            EmbedderControlRequest::Tooltip(..) |
             EmbedderControlRequest::ContextMenu(..) => self
                 .window
                 .send_to_embedder(EmbedderMsg::ShowEmbedderControl(id, rect, request)),
@@ -176,11 +179,24 @@ impl DocumentEmbedderControls {
         }
     }
 
-    pub(crate) fn hide_embedder_control(&self, element: &Element) {
+    pub(crate) fn hide_all_embedder_controls(&self) {
+        self.hide_embedder_controls_given(|_| false)
+    }
+
+    pub(crate) fn hide_embedder_control_for_element(&self, element: &Element) {
+        self.hide_embedder_controls_given(|control_element| {
+            control_element.node() != element.upcast()
+        })
+    }
+
+    fn hide_embedder_controls_given<Callback>(&self, callback: Callback)
+    where
+        Callback: Fn(&ControlElement) -> bool,
+    {
         self.visible_elements
             .borrow_mut()
             .retain(|index, control_element| {
-                if control_element.node() != element.upcast() {
+                if callback(control_element) {
                     return true;
                 }
                 let id = EmbedderControlId {
@@ -237,6 +253,7 @@ impl DocumentEmbedderControls {
                 ControlElement::ContextMenu(context_menu_nodes),
                 EmbedderControlResponse::ContextMenu(action),
             ) => {
+                self.hide_tooltip();
                 context_menu_nodes.handle_context_menu_action(action, cx);
             },
             (_, _) => unreachable!(
@@ -397,7 +414,43 @@ impl DocumentEmbedderControls {
                 element_info: info,
                 items,
             }),
-            Some(hit_test_result.point_in_frame.cast_unit()),
+            Some(hit_test_result.point_in_frame.map(Au::from_f32_px)),
+        );
+    }
+
+    pub(crate) fn hide_tooltip(&self) {
+        self.visible_elements
+            .borrow_mut()
+            .retain(|index, control_element| {
+                if matches!(control_element, ControlElement::Tooltip(..)) {
+                    let id = EmbedderControlId {
+                        webview_id: self.window.webview_id(),
+                        pipeline_id: self.window.pipeline_id(),
+                        index: index.0,
+                    };
+                    self.window
+                        .send_to_embedder(EmbedderMsg::HideEmbedderControl(id));
+                    false
+                } else {
+                    true
+                }
+            })
+    }
+
+    pub(crate) fn show_tooltip(
+        &self,
+        cx: &mut JSContext,
+        text: String,
+        element: &HTMLElement,
+        point_in_frame: Point2D<f32, CSSPixel>,
+    ) {
+        self.hide_tooltip();
+
+        self.show_embedder_control(
+            cx,
+            ControlElement::Tooltip(Dom::from_ref(element)),
+            EmbedderControlRequest::Tooltip(TooltipRequest { text }),
+            Some(point_in_frame.map(Au::from_f32_px)),
         );
     }
 }

@@ -847,9 +847,11 @@ pub fn LayerRow(
                         </span>
                         "Transform & Color"
                         <Show when=move || shaped.get()>
+                            // Keep the button padding inside the summary's existing
+                            // space so the first edit doesn't shift the sliders.
                             <button
                                 type="button"
-                                class="ml-auto rounded px-1.5 py-0.5 text-[10px] font-medium text-fg-tertiary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary btn-press disabled:cursor-not-allowed disabled:opacity-40"
+                                class="ml-auto -my-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-fg-tertiary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary btn-press disabled:cursor-not-allowed disabled:opacity-40"
                                 disabled=locked
                                 title=move || refusal.get().unwrap_or_else(|| {
                                     "Reset fit, brightness, saturation, tint and scale".to_owned()

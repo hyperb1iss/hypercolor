@@ -245,6 +245,7 @@ mod tests {
 
     fn zone(layers: Vec<SceneLayer>) -> Zone {
         Zone {
+            audio: hypercolor_types::scene::ZoneAudio::Rig,
             id: ZoneId::new(),
             name: "Cover".to_owned(),
             description: None,

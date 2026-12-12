@@ -31,7 +31,7 @@ use crate::layer::{
 use crate::library::PresetId;
 use crate::scene::{
     DisplayFaceTarget, SceneId, SceneKind, SceneMutationMode, ScenePriority, TransitionSpec,
-    UnassignedBehavior, ZoneId, ZoneRole,
+    UnassignedBehavior, ZoneAudio, ZoneId, ZoneRole,
 };
 use crate::spatial::{LedTopology, NormalizedPosition, Orientation};
 use serde::{Deserialize, Serialize};
@@ -221,6 +221,8 @@ const fn default_scene_enabled() -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 pub struct ZoneResource {
+    #[serde(default)]
+    pub audio: ZoneAudio,
     #[cfg_attr(feature = "schema", schema(value_type = String))]
     pub id: ZoneId,
     pub name: String,
@@ -463,6 +465,8 @@ pub struct CreateZoneRequest {
 #[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PatchZoneRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<ZoneAudio>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

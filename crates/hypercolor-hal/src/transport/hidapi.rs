@@ -546,7 +546,7 @@ fn send_output_report_locked(
 /// truncates packets longer than the report. A truncated packet whose write
 /// completes synchronously still reports 0, so that case is invisible here.
 fn check_output_write(written: usize, packet_len: usize) -> Result<(), TransportError> {
-    if written == 0 || written >= packet_len {
+    if (cfg!(windows) && written == 0) || written >= packet_len {
         Ok(())
     } else {
         Err(TransportError::IoError {
