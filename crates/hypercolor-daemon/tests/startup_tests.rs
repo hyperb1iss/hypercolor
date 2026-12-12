@@ -1518,9 +1518,15 @@ async fn app_state_projection_preserves_composed_authority_identity() {
     daemon.start().await.expect("daemon state should start");
     let app = AppState::from_daemon_state(&daemon);
 
-    let daemon_input_graph = daemon.input_manager().input_graph_handle().snapshot();
-    let app_input_graph = app.input_manager().input_graph_handle().snapshot();
-    assert!(Arc::ptr_eq(&daemon_input_graph, &app_input_graph));
+    // Publication can replace a snapshot between reads. Compare the
+    // generation channel that stays with the graph for its lifetime.
+    let daemon_graph = daemon.input_manager().input_graph_handle();
+    let app_graph = app.input_manager().input_graph_handle();
+    assert!(
+        daemon_graph
+            .subscribe_generation()
+            .same_channel(&app_graph.subscribe_generation())
+    );
     assert!(Arc::ptr_eq(daemon.driver_host(), app.driver_host()));
     assert!(Arc::ptr_eq(daemon.driver_registry(), app.driver_registry()));
     assert!(Arc::ptr_eq(daemon.library_store(), app.library_store()));
