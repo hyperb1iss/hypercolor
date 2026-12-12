@@ -152,7 +152,7 @@ fn default_audio_device() -> AudioDeviceInfo {
     AudioDeviceInfo {
         id: "default".to_owned(),
         name: "System Monitor".to_owned(),
-        description: "Prefer the active system output monitor source".to_owned(),
+        description: "Listen to playback on the default output".to_owned(),
     }
 }
 
@@ -211,7 +211,5 @@ fn is_serverish_device_name(name: &str) -> bool {
 
 fn is_monitorish_device_name(name: &str) -> bool {
     let normalized = name.to_ascii_lowercase();
-    ["monitor", "loopback", "what u hear", "stereo mix"]
-        .iter()
-        .any(|needle| normalized.contains(needle))
+    normalized.starts_with("monitor of ") || normalized.ends_with(".monitor")
 }

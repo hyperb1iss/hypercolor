@@ -2190,6 +2190,9 @@ async fn audio_devices_preserve_custom_configured_id_without_rewrite() {
 
 #[test]
 fn audio_device_filter_hides_synthetic_outputs_from_named_input_list() {
+    for name in ["Stereo Mix", "Loopback Audio", "BlackHole 2ch"] {
+        assert!(hypercolor_daemon::api::system::should_offer_named_audio_device(name));
+    }
     assert!(
         !hypercolor_daemon::api::system::should_offer_named_audio_device("PipeWire Sound Server",)
     );
