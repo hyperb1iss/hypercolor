@@ -31,16 +31,14 @@ servo = [
     "dep:surfman",
     "dep:servo-allocator",
     "hypercolor-gpu-frame/servo-context",
-    # The Windows CPU path renders through a hidden native window; the crate
-    # stubs to "no platform" elsewhere.
+    # CPU readback and GPU import use the same windowless ANGLE context.
     "dep:hypercolor-windows-gpu-interop",
-    "hypercolor-windows-gpu-interop/servo-window",
+    "hypercolor-windows-gpu-interop/servo-context",
 ]
 servo-gpu-import = [
     "servo",
     "hypercolor-linux-gpu-interop?/servo-context",
     "hypercolor-macos-gpu-interop?/servo-context",
-    "hypercolor-windows-gpu-interop?/servo-context",
     "dep:hypercolor-linux-gpu-interop",
     "dep:hypercolor-macos-gpu-interop",
     "dep:hypercolor-windows-gpu-interop",
