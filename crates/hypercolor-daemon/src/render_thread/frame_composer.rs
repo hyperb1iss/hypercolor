@@ -16,15 +16,15 @@ use self::preview_policy::{
 };
 use super::display_lane::{
     DisplayLaneContext, DisplayLaneMaterializer, DisplayLaneRoutes, MaterializedDisplayLanes,
-    ScreenBackdrops, faced_screens, place_driven_screens,
+    ScreenBackdrops, faced_screens, place_driven_screens, place_screens,
 };
 use super::frame_policy::SkipDecision;
 use super::frame_sampling::LedSamplingStrategy;
 use super::pipeline_runtime::{ComposeRuntime, FrameInputs};
 use super::producer_queue::{ProducerFrame, ProducerFrameState, ProducerQueue};
 use super::render_zones::{
-    ClassFrames, DisplayZoneCanvasFrame, PendingDisplayZoneFrame, ZoneContentRevision,
-    ZoneEffectError, ZoneResult,
+    ClassFrames, DisplayZoneCanvasFrame, PendingDisplayZoneFrame, ScenePicture,
+    ZoneContentRevision, ZoneEffectError, ZoneResult,
 };
 use super::scene_dependency::SceneDependencyKey;
 use super::scene_snapshot::FrameSceneSnapshot;
@@ -54,10 +54,12 @@ pub(crate) struct RenderStageStats {
     pub(crate) scope_class_count: u32,
     pub(crate) active_display_zone_ids: Vec<ZoneId>,
     pub(crate) led_sampling_strategy: LedSamplingStrategy,
-    /// A single-zone scene's own pre-transition frame, kept so a transition
-    /// out of a multi-zone scene can sample it instead of the crossfade.
-    #[cfg_attr(not(feature = "wgpu"), allow(dead_code))]
+    /// A single-zone scene's own frame, kept in a transition so the LEDs
+    /// sample it instead of the crossfade.
     pub(crate) led_transition_source: Option<ProducerFrame>,
+    /// The zone of a single-zone scene, whether or not its frame was kept.
+    #[cfg(feature = "wgpu")]
+    pub(crate) led_transition_zone: Option<ZoneId>,
     pub(crate) producer_render_us: u32,
     pub(crate) producer_scene_compose_us: u32,
     pub(crate) sampled_us: u32,
@@ -195,8 +197,12 @@ impl ComposeContext<'_> {
     }
 
     fn begin_screen_fades(&mut self) {
-        let transition = ScreenTransition::of(&self.scene_snapshot.scene_runtime);
-        begin_screen_fades(&mut self.compose, transition);
+        let scene_runtime = &self.scene_snapshot.scene_runtime;
+        let transition = ScreenTransition::of(scene_runtime);
+        begin_screen_fades(&mut self.compose, transition.as_ref(), || {
+            let (_, routes) = self.state.event_bus.screen_backdrop_routes_snapshot();
+            place_screens(&routes, &scene_runtime.resolved_zones)
+        });
     }
 
     fn capture_interrupted_transition_base(&mut self) -> Option<(ProducerFrame, bool)> {
@@ -244,6 +250,18 @@ impl ComposeContext<'_> {
             .scene_snapshot
             .scene_runtime
             .dependency_key(registry.generation());
+        let scene_picture_wanted = self.scene_picture_wanted();
+        self.compose
+            .render_zone_runtime
+            .request_scene_picture(scene_picture_wanted);
+        self.compose.render_zone_runtime.hold_loading_zones(
+            self.scene_snapshot
+                .scene_runtime
+                .active_transition
+                .as_ref()
+                .filter(|transition| transition.awaits_content)
+                .map(|transition| &transition.scope),
+        );
         let (render_zone_result, effect_retained) = self.compose.reuse_or_render_scene(
             self.scene_snapshot,
             live_dependency_key,
@@ -311,6 +329,7 @@ impl ComposeContext<'_> {
         let producer_done_at = Instant::now();
         let producer_done_us = micros_between(stage_start, producer_done_at);
         let composition_start = producer_done_at;
+        let (led_sampling_strategy, led_transition_source) = self.frame_led_sampling(&source_frame);
         let compiled_plan = self.compose.composition_planner.compile_primary_frame(
             self.state.canvas_dims.width(),
             self.state.canvas_dims.height(),
@@ -348,10 +367,10 @@ impl ComposeContext<'_> {
             class_frames: ClassFrames::default(),
             scope_class_count: 0,
             active_display_zone_ids: display_lanes.active_lane_ids,
-            led_sampling_strategy: LedSamplingStrategy::SparkleFlinger(
-                self.scene_snapshot.spatial_engine.clone(),
-            ),
-            led_transition_source: None,
+            led_sampling_strategy,
+            led_transition_source,
+            #[cfg(feature = "wgpu")]
+            led_transition_zone: None,
             producer_render_us: 0,
             producer_scene_compose_us: 0,
             sampled_us: 0,
@@ -394,14 +413,18 @@ impl ComposeContext<'_> {
                 self.publish_effect_recovered();
                 self.publish_layer_runtime_events();
                 let scene_frame = render_zone_result.scene_frame.clone();
+                let scene_zone = render_zone_result.scene_frame_zone;
+                let held = scene_zone
+                    .is_some_and(|zone_id| self.compose.render_zone_runtime.holds_zone(zone_id));
+                let transition = self.scene_snapshot.scene_runtime.active_transition.as_ref();
+                let left_out = transition
+                    .zip(scene_zone)
+                    .is_some_and(|(transition, zone_id)| !transition.scope.includes(zone_id));
                 let led_transition_source = led_transition_source(
                     &render_zone_result.led_sampling_strategy,
                     &scene_frame,
-                    self.scene_snapshot
-                        .scene_runtime
-                        .active_transition
-                        .is_some(),
-                    self.compose.last_published_per_zone,
+                    transition.is_some() && !held,
+                    left_out,
                     self.compose.sparkleflinger,
                 );
                 let composition_start = Instant::now();
@@ -413,7 +436,18 @@ impl ComposeContext<'_> {
                     true,
                     self.interrupted_transition_base.take(),
                 );
-                let preview_request = self.preview_surface_request();
+                if render_zone_result.scene_picture == ScenePicture::Absent {
+                    // No picture of this scene exists, so a transition that
+                    // starts next fades from its own first frame, not black.
+                    self.compose.composition_planner.forget_stable_frame();
+                }
+                // Only a picture composed for this frame reaches a preview:
+                // a consumer that arrived after the pass was asked for one
+                // gets its first frame from the next pass, never an older
+                // picture.
+                let preview_request = (render_zone_result.scene_picture == ScenePicture::Composed)
+                    .then(|| self.preview_surface_request())
+                    .flatten();
                 let preview_surface_pressure = self.preview_surface_pressure();
                 let scene_canvas_forced_surface = self.scene_canvas_forced_surface();
                 let requires_full_composition = render_zone_requires_full_composition(
@@ -473,6 +507,8 @@ impl ComposeContext<'_> {
                     active_display_zone_ids: display_lanes.active_lane_ids,
                     led_sampling_strategy: render_zone_result.led_sampling_strategy,
                     led_transition_source,
+                    #[cfg(feature = "wgpu")]
+                    led_transition_zone: render_zone_result.scene_frame_zone,
                     producer_render_us: render_zone_result.render_us,
                     producer_scene_compose_us: render_zone_result.scene_compose_us,
                     sampled_us: render_zone_result.sample_us,
@@ -531,6 +567,8 @@ impl ComposeContext<'_> {
                         [0, 0, 0],
                     ));
                 let composition_start = Instant::now();
+                let (led_sampling_strategy, led_transition_source) =
+                    self.frame_led_sampling(&source_frame);
                 let compiled_plan = self.compose.composition_planner.compile_primary_frame(
                     self.state.canvas_dims.width(),
                     self.state.canvas_dims.height(),
@@ -565,10 +603,10 @@ impl ComposeContext<'_> {
                     class_frames: ClassFrames::default(),
                     scope_class_count: 0,
                     active_display_zone_ids: display_lanes.active_lane_ids,
-                    led_sampling_strategy: LedSamplingStrategy::SparkleFlinger(
-                        self.scene_snapshot.spatial_engine.clone(),
-                    ),
-                    led_transition_source: None,
+                    led_sampling_strategy,
+                    led_transition_source,
+                    #[cfg(feature = "wgpu")]
+                    led_transition_zone: None,
                     producer_render_us: 0,
                     producer_scene_compose_us: 0,
                     sampled_us: 0,
@@ -666,6 +704,41 @@ impl ComposeContext<'_> {
         })
     }
 
+    /// How the LEDs of a frame that renders no scene of zones sample `frame`,
+    /// the black or screen frame it shows: from the compositor output, and in
+    /// a transition from `frame` itself, as a single-zone scene's do.
+    fn frame_led_sampling(
+        &mut self,
+        frame: &ProducerFrame,
+    ) -> (LedSamplingStrategy, Option<ProducerFrame>) {
+        let strategy =
+            LedSamplingStrategy::SparkleFlinger(self.scene_snapshot.spatial_engine.clone());
+        let source = led_transition_source(
+            &strategy,
+            frame,
+            self.scene_snapshot
+                .scene_runtime
+                .active_transition
+                .is_some(),
+            false,
+            self.compose.sparkleflinger,
+        );
+        (strategy, source)
+    }
+
+    /// Whether anything reads this frame's scene canvas: the frame makes a
+    /// preview surface from it, for a `canvas` subscriber or capture whose
+    /// frame is due, a `scene_canvas` receiver, or a screen passthrough, or
+    /// a scene transition crossfades it.
+    fn scene_picture_wanted(&self) -> bool {
+        self.preview_surface_request().is_some()
+            || self
+                .scene_snapshot
+                .scene_runtime
+                .active_transition
+                .is_some()
+    }
+
     fn preview_surface_pressure(&self) -> bool {
         self.publish_canvas_preview
             || (self.publish_screen_canvas_preview
@@ -718,7 +791,12 @@ impl ComposeContext<'_> {
         let faced = faced_screens(&scene_runtime.resolved_zones, active_display_zone_ids);
         let screens =
             place_driven_screens(&self.state.event_bus, &scene_runtime.resolved_zones, &faced);
-        let fade = ScreenTransition::of(scene_runtime).map(|transition| transition.weight);
+        let transition = ScreenTransition::of(scene_runtime);
+        if let Some(transition) = &transition {
+            let fades = &mut self.compose.render_zone_runtime.screen_fades;
+            fades.keep_moving(transition, &screens);
+        }
+        let fade = transition.map(|transition| transition.weight);
         let context = DisplayLaneContext {
             elapsed_ms: self.scene_snapshot.elapsed_ms,
             dependency_key,
@@ -931,36 +1009,50 @@ fn native_copy_failure_retains_last_frame(screen_queue: &ProducerQueue) -> bool 
 #[cfg(test)]
 mod tests;
 
-/// The single-zone scene frame a transition out of a multi-zone scene
-/// samples instead of the crossfade. Kept only while a scene transition is
-/// active, so ordinary frames never pay for the copy. An imported effect
-/// frame is composed into a texture the sampler can read, before the
-/// crossfade takes over the compositor output, and only when the fade
-/// starts from per-zone LEDs and will sample it.
+/// The single-zone scene frame a transition samples instead of the
+/// crossfade. Kept only while a scene transition is active and the zone is
+/// not held, so ordinary frames never pay for the copy.
+///
+/// An imported effect frame is composed into a texture the sampler can read,
+/// before the crossfade takes over the compositor output. So are pixels on the
+/// CPU when the transition leaves the zone out (`left_out`): sampled where
+/// they are, they would reach the LEDs a frame sooner than the compositor
+/// output's do before and after it. A plan the GPU cannot sample has its
+/// pixels sampled on the CPU at any time.
 fn led_transition_source(
     strategy: &LedSamplingStrategy,
     scene_frame: &ProducerFrame,
-    transition_active: bool,
-    last_published_per_zone: bool,
+    wanted: bool,
+    left_out: bool,
     sparkleflinger: &mut SparkleFlinger,
 ) -> Option<ProducerFrame> {
-    if !transition_active || !matches!(strategy, LedSamplingStrategy::SparkleFlinger(_)) {
+    let LedSamplingStrategy::SparkleFlinger(engine) = strategy else {
+        return None;
+    };
+    if !wanted {
         return None;
     }
-    #[cfg(feature = "servo-gpu-import")]
-    if matches!(scene_frame, ProducerFrame::Gpu(_)) {
-        if !last_published_per_zone {
-            return None;
+    #[cfg(feature = "wgpu")]
+    {
+        #[cfg(feature = "servo-gpu-import")]
+        let imported = matches!(scene_frame, ProducerFrame::Gpu(_));
+        #[cfg(not(feature = "servo-gpu-import"))]
+        let imported = false;
+        if imported || (left_out && SparkleFlinger::gpu_samples_plan_modes(&engine.sampling_plan()))
+        {
+            let copy = sparkleflinger
+                .sampleable_frame(scene_frame)
+                .unwrap_or_else(|error| {
+                    debug!(%error, "Scene frame could not be copied for LED transition sampling");
+                    None
+                });
+            if imported || copy.is_some() {
+                return copy;
+            }
         }
-        return sparkleflinger
-            .sampleable_imported_frame(scene_frame)
-            .unwrap_or_else(|error| {
-                debug!(%error, "Imported scene frame could not be copied for LED transition sampling");
-                None
-            });
     }
-    #[cfg(not(feature = "servo-gpu-import"))]
-    let _ = (last_published_per_zone, sparkleflinger);
+    #[cfg(not(feature = "wgpu"))]
+    let _ = (engine, left_out, sparkleflinger);
     Some(scene_frame.clone())
 }
 

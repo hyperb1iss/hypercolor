@@ -130,7 +130,11 @@ Write-Section "PawnIO Files"
 $pawnIoDll = "C:\Program Files\PawnIO\PawnIOLib.dll"
 Write-Check "PawnIOLib.dll" (Test-Path -LiteralPath $pawnIoDll) $pawnIoDll
 
-$moduleDir = Join-Path $env:LOCALAPPDATA "hypercolor\pawnio\modules"
+$moduleDirs = @(Join-Path (Split-Path -Parent $pawnIoDll) "modules")
+if ($broker -and $broker.PathName -match '^"([^"]+)"|^(.+?\.exe)(?:\s|$)') {
+    $binary = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+    $moduleDirs += Join-Path (Split-Path -Parent $binary) "pawnio\modules"
+}
 foreach ($module in @(
     "SmbusI801.bin",
     "SmbusPIIX4.bin",
@@ -138,8 +142,13 @@ foreach ($module in @(
     "IntelMSR.bin",
     "AMDFamily17.bin"
 )) {
-    $path = Join-Path $moduleDir $module
-    Write-Check $module (Test-Path -LiteralPath $path) $path
+    $paths = @($moduleDirs | ForEach-Object { Join-Path $_ $module })
+    $found = $paths | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if ($found) {
+        Write-Check $module $true $found
+    } else {
+        Write-Check $module $false ($paths -join ", ")
+    }
 }
 
 Write-Section "Hypercolor Processes"

@@ -24,6 +24,7 @@ use script_bindings::callback::{HasCallbackHolder, OwnerWindow, RootedCallback, 
 use script_bindings::cell::DomRefCell;
 use script_bindings::cformat;
 use script_bindings::reflector::{DomObject, Reflector, reflect_dom_object_with_proto};
+use script_bindings::trace::RootedTraceableBox;
 use servo_constellation_traits::ConstellationInterest;
 use servo_url::ServoUrl;
 use style::str::HTML_SPACE_CHARACTERS;
@@ -69,6 +70,7 @@ use crate::dom::indexeddb::idbrequest::IDBRequest;
 use crate::dom::indexeddb::idbtransaction::IDBTransaction;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{Node, NodeTraits};
+use crate::dom::pointerevent::PointerEvent;
 use crate::dom::shadowroot::shadowroot::ShadowRoot;
 use crate::dom::window::Window;
 use crate::dom::workerglobalscope::WorkerGlobalScope;
@@ -650,9 +652,8 @@ impl EventTarget {
         if let Some(element) = self.downcast::<Element>() {
             let doc = element.owner_document();
             let global = &doc.global();
-            if global
-                .get_csp_list()
-                .should_elements_inline_type_behavior_be_blocked(
+            if global.call_on_csp_list(|csp_list| {
+                csp_list.should_elements_inline_type_behavior_be_blocked(
                     cx,
                     global,
                     element.upcast(),
@@ -660,7 +661,7 @@ impl EventTarget {
                     source,
                     line as u32,
                 )
-            {
+            }) {
                 return;
             }
         };
@@ -929,7 +930,7 @@ impl EventTarget {
         &self,
         ty: DOMString,
         listener: Option<RootedCallback<EventListener>>,
-        options: AddEventListenerOptions,
+        options: &AddEventListenerOptions,
     ) {
         if let Some(signal) = options.signal.as_ref() {
             // Step 2. If listener’s signal is not null and is aborted, then return.
@@ -1131,6 +1132,68 @@ impl EventTarget {
 
         listener_infos
     }
+
+    /// <https://html.spec.whatwg.org/multipage/#light-dismiss-open-popovers>
+    pub(crate) fn light_dismiss_open_popovers(
+        &self,
+        cx: &mut JSContext,
+        pointer_event: &PointerEvent,
+    ) {
+        // Step 1. Assert: event's isTrusted attribute is true.
+        let event = pointer_event.upcast::<Event>();
+        debug_assert!(event.IsTrusted());
+
+        // Step 2. Let target be event's target.
+        // Note: target is self, because it might not be set on event yet.
+
+        // Step 3. Let document be target's node document.
+        let Some(target_node) = self.downcast::<Node>() else {
+            return;
+        };
+        let document = target_node.owner_doc();
+
+        // Step 4. If the result of running topmost auto or hint popover given document is null,
+        // then return.
+        if document
+            .overlay_handler()
+            .find_the_topmost_auto_or_hint_popover(cx.no_gc())
+            .is_none()
+        {
+            return;
+        }
+
+        // Step 5. If event's type is "pointerdown": set document's popover pointerdown target to
+        // the result of running topmost clicked popover given target.
+        if event.type_() == *"pointerdown" {
+            document
+                .overlay_handler()
+                .set_popover_pointerdown_target(target_node.topmost_clicked_popover(cx).as_deref());
+        }
+
+        // Step 6. If event's type is "pointerup":
+        if event.type_() == *"pointerup" {
+            // Step 6.1. Let ancestor be the result of running topmost clicked popover given target.
+            let ancestor = target_node.topmost_clicked_popover(cx);
+
+            // Step 6.2. Let sameTarget be true if ancestor is document's popover pointerdown target.
+            let same_target = ancestor == document.overlay_handler().popover_pointerdown_target();
+
+            // Step 6.3. Set document's popover pointerdown target to null.
+            document
+                .overlay_handler()
+                .set_popover_pointerdown_target(None);
+
+            // Step 6.4. If sameTarget is false, then return.
+            if !same_target {
+                return;
+            }
+
+            // Step 6.5. Run hide popovers until given document, ancestor, false, and true.
+            document
+                .overlay_handler()
+                .hide_popovers_until(cx, ancestor.as_deref(), false, true);
+        }
+    }
 }
 
 impl EventTargetMethods<crate::DomTypeHolder> for EventTarget {
@@ -1150,7 +1213,8 @@ impl EventTargetMethods<crate::DomTypeHolder> for EventTarget {
         listener: Option<RootedCallback<EventListener>>,
         options: AddEventListenerOptionsOrBoolean,
     ) {
-        self.add_event_listener(ty, listener, options.convert())
+        let event_listener_options = RootedTraceableBox::new(options.convert());
+        self.add_event_listener(ty, listener, &event_listener_options)
     }
 
     /// <https://dom.spec.whatwg.org/#dom-eventtarget-removeeventlistener>
@@ -1186,7 +1250,9 @@ impl Convert<AddEventListenerOptions> for AddEventListenerOptionsOrBoolean {
         // Step 5. Return capture, passive, once, and signal.
         match self {
             // Step 4. If options is a dictionary:
-            AddEventListenerOptionsOrBoolean::AddEventListenerOptions(options) => options,
+            AddEventListenerOptionsOrBoolean::AddEventListenerOptions(options) => {
+                options.into_inner()
+            },
             AddEventListenerOptionsOrBoolean::Boolean(capture) => AddEventListenerOptions {
                 parent: EventListenerOptions { capture },
                 // Step 2. Let once be false.

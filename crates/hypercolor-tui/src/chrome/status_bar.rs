@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::screen::ScreenId;
-use crate::state::{AppState, scene_is_multi_zone, zone_effect_id};
+use crate::state::{AppState, brightness_percent, scene_is_multi_zone, zone_effect_id};
 use crate::theme;
 
 /// Interactive region hit by a status-bar mouse click.
@@ -137,6 +137,13 @@ fn build_left(state: &AppState) -> Vec<Span<'static>> {
                 .fg(theme::accent_secondary())
                 .add_modifier(Modifier::BOLD),
         ));
+        // The target zone's own brightness, once zones have their own.
+        if state.zone_brightness_target().is_some() {
+            spans.push(Span::styled(
+                format!(" {}%", brightness_percent(zone.brightness)),
+                Style::default().fg(theme::accent_primary()),
+            ));
+        }
         if !zone.enabled {
             spans.push(Span::styled(
                 " [off]",

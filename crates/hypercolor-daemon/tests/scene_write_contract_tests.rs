@@ -517,24 +517,30 @@ async fn a_retried_delete_answers_with_the_original_document() {
 async fn requests_without_a_key_behave_as_before() {
     let (state, app) = isolated();
     let start = state.scene_manager.revision();
-    for _ in 0..2 {
-        let created = send(
+    let create_twin = || {
+        send(
             &app,
             json_request("POST", "/api/v1/scene/zones", &json!({ "name": "Twin" })),
         )
-        .await;
-        assert_eq!(created.status(), StatusCode::CREATED);
-        assert!(!replayed(&created));
-    }
-    assert_eq!(state.scene_manager.revision(), start + 2);
+    };
+    let created = create_twin().await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    assert!(!replayed(&created));
+
+    // Without a key the same request runs again instead of replaying the
+    // first answer, so it meets the zone name rule on its own merits.
+    let again = create_twin().await;
+    assert_eq!(again.status(), StatusCode::CONFLICT);
+    assert!(!replayed(&again));
+    assert_eq!(state.scene_manager.revision(), start + 1);
     assert_eq!(
         zone_names(&app)
             .await
             .iter()
             .filter(|name| *name == "Twin")
             .count(),
-        2,
-        "unkeyed writes apply every time"
+        1,
+        "unkeyed writes are judged every time, never replayed"
     );
 }
 

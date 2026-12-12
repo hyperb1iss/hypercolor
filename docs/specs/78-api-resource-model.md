@@ -36,6 +36,7 @@ PATCH  /scene                                  scene-level fields: name (non-def
 POST   /scene/deactivate                       return to the default scene; responds with the new /scene document
 POST   /scene/clear            {zone?}         clear one zone's layer stack, or every zone's; the "stop" gesture
 
+GET    /scene/zones                            every zone of the live scene, summarized (ListResponse<ZoneSummary>)
 POST   /scene/zones                            create zone
 GET    /scene/zones/{zone}                     zone resource (embedded in /scene; addressable for follow-ups)
 PATCH  /scene/zones/{zone}                     name, structural fields
@@ -369,7 +370,7 @@ Scope: the `/api/v1` surface (JSON routes plus the one `/ws` upgrade endpoint, w
 | `/api/v1/scene` | GET, PATCH | ⚡ |
 | `/api/v1/scene/deactivate` | POST | ⚡ |
 | `/api/v1/scene/clear` | POST | ⚡ |
-| `/api/v1/scene/zones` | POST | ⚡ |
+| `/api/v1/scene/zones` | GET, POST | ⚡ |
 | `/api/v1/scene/zones/{zone}` | GET, PATCH, DELETE | ⚡ |
 | `/api/v1/scene/zones/{zone}/layout` | PUT | ⚡ |
 | `/api/v1/scene/zones/{zone}/members` | POST | ⚡ |

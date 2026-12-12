@@ -61,6 +61,7 @@ use crate::zone_layout_preview::ZoneLayoutPreviewStore;
 mod acceleration;
 pub mod banner;
 mod config;
+pub(crate) mod cpu_scheduling;
 mod discovery_worker;
 mod host;
 pub(crate) mod input_status_events;
@@ -262,6 +263,10 @@ pub struct DaemonState {
 
     pub(super) startup_device_aliases: Option<crate::device_aliases::DeviceAliasFile>,
     pub(super) startup_runtime_snapshot: Option<crate::runtime_state::RuntimeSessionSnapshot>,
+    /// See [`crate::stored_rig::OpenRig::shown_zone`].
+    pub(super) startup_shown_zone: Option<hypercolor_types::scene::Zone>,
+    /// See [`crate::stored_rig::OpenRig::replaces_old_session`].
+    pub(super) startup_replaces_old_session: bool,
     pub(super) portable_setup: Option<crate::domain::portable_setup::PortableSetupService>,
     pub(super) portable_binding_task: Option<JoinHandle<()>>,
 
@@ -294,6 +299,9 @@ pub struct DaemonState {
     pub(super) effect_cover_keeper_task: Option<tokio::task::JoinHandle<()>>,
     pub(super) display_preference_sync_task: Option<tokio::task::JoinHandle<()>>,
     pub(super) output_static_hold_task: Option<tokio::task::JoinHandle<()>>,
+
+    /// Keeps host key touches pointed at the connected keyboards.
+    pub(super) key_surface_task: Option<tokio::task::JoinHandle<()>>,
 
     /// Periodic discovery worker task.
     pub(super) discovery_task: Option<tokio::task::JoinHandle<()>>,

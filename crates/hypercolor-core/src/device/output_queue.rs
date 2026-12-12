@@ -1449,17 +1449,65 @@ fn requeue_cached_payload(
     Replay::Queued
 }
 
+/// The colors of a device's LEDs and the zone brightness each shows at,
+/// before the master brightness and the device's encoding. An LED past the
+/// end of `scale` shows at full zone brightness.
+#[derive(Debug, Clone, Default)]
+pub(super) struct LedFrame {
+    pub(super) colors: Vec<[u8; 3]>,
+    pub(super) scale: Vec<f32>,
+}
+
+/// How an LED takes part in a scene transition, as the output that wrote it
+/// last this frame says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum LedFade {
+    /// No zone said. The LED goes with whatever else no zone lights.
+    #[default]
+    Unclaimed,
+    /// It fades from its base.
+    Joins,
+    /// It shows its target as with no transition.
+    StaysOut,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct DeviceStagingBuffer {
     pub(super) output: Vec<[u8; 3]>,
     pub(super) remap_scratch: Vec<[u8; 3]>,
     pub(super) written_ranges: Vec<Range<usize>>,
+    /// Linear brightness factor per LED, from the scene zone that wrote it.
+    /// Empty while every LED written this frame sits at full brightness.
+    pub(super) led_scale: Vec<f32>,
     pub(super) has_segmented_write: bool,
     pub(super) required_len: usize,
     pub(super) frame_generation: u64,
+    /// How each written LED takes part in the running scene transition. An
+    /// LED past its end is unclaimed.
+    pub(super) led_fade: Vec<LedFade>,
+    /// What the last frame left on the LEDs.
+    pub(super) shown: LedFrame,
+    /// What the LEDs showed when the running scene transition began.
+    pub(super) fade_base: LedFrame,
 }
 
 impl DeviceStagingBuffer {
+    /// Record the scene zone brightness for the LEDs in `start..end`.
+    ///
+    /// The lane stays empty until a dimmed write arrives, so a frame whose
+    /// zones are all at full brightness never touches it. Once it holds
+    /// anything, every write records its factor, so a later write over the
+    /// same LEDs replaces the factor along with the colors.
+    pub(super) fn scale_written_range(&mut self, start: usize, end: usize, scale: f32) {
+        if start >= end || (self.led_scale.is_empty() && scale >= 1.0) {
+            return;
+        }
+        if self.led_scale.len() < end {
+            self.led_scale.resize(end, 1.0);
+        }
+        self.led_scale[start..end].fill(scale);
+    }
+
     pub(super) fn mark_written_range(&mut self, start: usize, end: usize) {
         if start >= end {
             return;

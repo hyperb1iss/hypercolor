@@ -4,6 +4,7 @@ use std::sync::Arc;
 use hypercolor_core::bus::HypercolorBus;
 use hypercolor_core::device::DeviceLifecycleManager;
 use hypercolor_core::scene::screens::{ScreenSurface, ScreenSurfaces};
+use hypercolor_core::spatial::is_display_zone;
 use hypercolor_types::device::{DeviceId, DeviceInfo};
 use hypercolor_types::event::HypercolorEvent;
 use hypercolor_types::spatial::{EdgeBehavior, Output, SamplingMode, SpatialLayout};
@@ -145,6 +146,34 @@ impl LayoutConvergence {
             surfaces.insert(key, surface);
         }
         surfaces
+    }
+
+    /// The panels among `outputs` whose device has not been seen since the
+    /// daemon started, from the identity kept for every controller it ever
+    /// saw. Their size is unknown until they are: a stored face is drawn at
+    /// the panel's own size once that is known.
+    pub(super) async fn absent_screen_surfaces(
+        &self,
+        runtime: &DiscoveryRuntime,
+        outputs: &[Output],
+    ) -> ScreenSurfaces {
+        const UNSEEN_PANEL: u32 = 480;
+        let logical = runtime.logical_devices.read().await;
+        outputs
+            .iter()
+            .filter(|output| is_display_zone(output))
+            .filter_map(|output| {
+                let device = logical.get(&output.device_id)?;
+                let surface = ScreenSurface {
+                    device_id: device.physical_device_id,
+                    connected: false,
+                    name: device.name.clone(),
+                    width: UNSEEN_PANEL,
+                    height: UNSEEN_PANEL,
+                };
+                Some((output.device_id.clone(), surface))
+            })
+            .collect()
     }
 
     pub(super) async fn active_layout_targets_enabled_device(

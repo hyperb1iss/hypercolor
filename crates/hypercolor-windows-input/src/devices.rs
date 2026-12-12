@@ -114,6 +114,7 @@ impl DeviceCache {
                 capabilities: capabilities(kind),
                 session_generation: self.session_generation,
                 device_generation,
+                usb_id: None,
             }),
         });
         match kind {
@@ -200,6 +201,7 @@ impl DeviceCache {
                 capabilities: capabilities(metadata.kind),
                 session_generation: self.session_generation,
                 device_generation,
+                usb_id: None,
             }),
         });
         let retired = self
@@ -245,6 +247,7 @@ impl DeviceCache {
                 capabilities: capabilities(existing.kind),
                 session_generation: existing.session_generation,
                 device_generation: existing.device_generation,
+                usb_id: existing.host_device.usb_id,
             }),
         });
         self.entries.insert(key, Arc::clone(&device));

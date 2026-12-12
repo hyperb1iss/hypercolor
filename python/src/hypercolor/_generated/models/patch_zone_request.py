@@ -6,6 +6,7 @@ from typing import Any, TypeVar, cast
 from attrs import define as _attrs_define
 from typing_extensions import Self
 
+from ..models.zone_audio import ZoneAudio
 from ..types import UNSET, Unset
 
 T = TypeVar("T", bound="PatchZoneRequest")
@@ -16,6 +17,7 @@ class PatchZoneRequest:
     """`PATCH /scene/zones/{zone}` — name and structural fields.
 
     Attributes:
+        audio (None | Unset | ZoneAudio):
         brightness (float | None | Unset):
         color (None | str | Unset): Tri-state: missing leaves the color, `null` clears it, a value
             sets it.
@@ -26,6 +28,7 @@ class PatchZoneRequest:
         name (None | str | Unset):
     """
 
+    audio: None | Unset | ZoneAudio = UNSET
     brightness: float | None | Unset = UNSET
     color: None | str | Unset = UNSET
     enabled: bool | None | Unset = UNSET
@@ -33,6 +36,14 @@ class PatchZoneRequest:
     name: None | str | Unset = UNSET
 
     def to_dict(self) -> dict[str, Any]:
+        audio: None | str | Unset
+        if isinstance(self.audio, Unset):
+            audio = UNSET
+        elif isinstance(self.audio, ZoneAudio):
+            audio = self.audio.value
+        else:
+            audio = self.audio
+
         brightness: float | None | Unset
         if isinstance(self.brightness, Unset):
             brightness = UNSET
@@ -66,6 +77,8 @@ class PatchZoneRequest:
         field_dict: dict[str, Any] = {}
 
         field_dict.update({})
+        if audio is not UNSET:
+            field_dict["audio"] = audio
         if brightness is not UNSET:
             field_dict["brightness"] = brightness
         if color is not UNSET:
@@ -82,6 +95,23 @@ class PatchZoneRequest:
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         d = dict(src_dict)
+
+        def _parse_audio(data: object) -> None | Unset | ZoneAudio:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, str):
+                    raise TypeError()
+                audio_type_0 = ZoneAudio(data)
+
+                return audio_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(None | Unset | ZoneAudio, data)
+
+        audio = _parse_audio(d.pop("audio", UNSET))
 
         def _parse_brightness(data: object) -> float | None | Unset:
             if data is None:
@@ -129,6 +159,7 @@ class PatchZoneRequest:
         name = _parse_name(d.pop("name", UNSET))
 
         patch_zone_request = cls(
+            audio=audio,
             brightness=brightness,
             color=color,
             enabled=enabled,

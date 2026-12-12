@@ -9,8 +9,6 @@ mod gpu_buffer_init;
 #[cfg(feature = "wgpu")]
 mod gpu_sampling;
 mod transform;
-#[cfg(all(test, feature = "wgpu"))]
-pub(crate) use gpu_sampling::SAMPLE_READBACK_WITHHELD_POLLS;
 mod zone_preview;
 
 #[cfg(all(feature = "wgpu", feature = "allocation-contract-tests"))]
@@ -655,6 +653,12 @@ pub struct SparkleFlinger {
     /// Texture passes the GPU sampler encoded for LED sampling since the
     /// last `take_led_sample_passes`.
     led_sample_passes: u32,
+    /// Counts the scene switches LED samples are told apart by.
+    led_sample_epoch: u64,
+    /// Have the GPU finish an LED sample before it is first asked for, so
+    /// that when one lands does not depend on how fast the GPU is.
+    #[cfg(all(test, feature = "wgpu"))]
+    pub(crate) settles_led_samples_for_test: bool,
     /// The projected scene composition failure last logged, so one that
     /// persists warns once rather than every frame.
     #[cfg(feature = "wgpu")]
@@ -788,7 +792,11 @@ pub(crate) enum ZoneSamplingDispatch {
 
 pub(crate) enum PendingZoneSampling {
     #[cfg(feature = "wgpu")]
-    Gpu(PendingGpuZoneSampling),
+    Gpu {
+        pending: PendingGpuZoneSampling,
+        /// The sampling epoch it was dispatched in.
+        epoch: u64,
+    },
 }
 
 /// What a zone sampling dispatch reads.
@@ -1001,6 +1009,9 @@ impl SparkleFlinger {
             composition_surface_pool: new_composition_surface_pool(),
             face_overlay_surface_pool: new_composition_surface_pool(),
             led_sample_passes: 0,
+            led_sample_epoch: 0,
+            #[cfg(all(test, feature = "wgpu"))]
+            settles_led_samples_for_test: false,
             #[cfg(feature = "wgpu")]
             projected_scene_failures: FailureLog::default(),
         }
@@ -1054,6 +1065,9 @@ impl SparkleFlinger {
             composition_surface_pool: new_composition_surface_pool(),
             face_overlay_surface_pool: new_composition_surface_pool(),
             led_sample_passes: 0,
+            led_sample_epoch: 0,
+            #[cfg(all(test, feature = "wgpu"))]
+            settles_led_samples_for_test: false,
             #[cfg(feature = "wgpu")]
             projected_scene_failures: FailureLog::default(),
         })
@@ -1511,6 +1525,16 @@ impl SparkleFlinger {
         }
     }
 
+    /// Full-target compose passes the GPU compositor dispatched since the
+    /// last call.
+    #[cfg(all(test, feature = "wgpu"))]
+    pub(crate) fn take_compose_dispatches_for_test(&self) -> Option<usize> {
+        match &self.backend {
+            SparkleFlingerBackend::Cpu(_) => None,
+            SparkleFlingerBackend::Gpu { gpu, .. } => Some(gpu.take_compose_dispatch_count()),
+        }
+    }
+
     #[cfg(all(test, feature = "wgpu"))]
     pub(crate) fn projected_bind_group_creation_count_for_test(&self) -> Option<usize> {
         match &self.backend {
@@ -1791,6 +1815,22 @@ impl SparkleFlinger {
         }
     }
 
+    /// Tell the LED samples dispatched from here on from the ones already in
+    /// flight, which are of the scene before.
+    pub(crate) fn begin_led_sample_epoch(&mut self) {
+        self.led_sample_epoch = self.led_sample_epoch.wrapping_add(1);
+    }
+
+    /// Whether `sample` was dispatched in the current epoch.
+    pub(crate) fn sampled_in_current_epoch(&self, sample: &PendingZoneSampling) -> bool {
+        match sample {
+            #[cfg(feature = "wgpu")]
+            PendingZoneSampling::Gpu { epoch, .. } => *epoch == self.led_sample_epoch,
+            #[allow(unreachable_patterns)]
+            _ => true,
+        }
+    }
+
     #[allow(
         clippy::unnecessary_wraps,
         reason = "the public wrapper mirrors the GPU backend signature even when only the CPU path is compiled"
@@ -1827,7 +1867,10 @@ impl SparkleFlinger {
                     GpuZoneSamplingDispatch::Ready => ZoneSamplingDispatch::Ready,
                     GpuZoneSamplingDispatch::Saturated => ZoneSamplingDispatch::Saturated,
                     GpuZoneSamplingDispatch::Pending(pending) => {
-                        ZoneSamplingDispatch::Pending(PendingZoneSampling::Gpu(pending))
+                        ZoneSamplingDispatch::Pending(PendingZoneSampling::Gpu {
+                            pending,
+                            epoch: self.led_sample_epoch,
+                        })
                     }
                 })
             }
@@ -1848,7 +1891,11 @@ impl SparkleFlinger {
         match (&mut self.backend, pending) {
             (SparkleFlingerBackend::Cpu(_), _) => Ok(false),
             #[cfg(feature = "wgpu")]
-            (SparkleFlingerBackend::Gpu { gpu, .. }, PendingZoneSampling::Gpu(pending)) => {
+            (SparkleFlingerBackend::Gpu { gpu, .. }, PendingZoneSampling::Gpu { pending, .. }) => {
+                #[cfg(test)]
+                if self.settles_led_samples_for_test {
+                    gpu.wait_for_gpu_idle();
+                }
                 gpu.try_finish_pending_zone_sampling(pending, zones)
             }
             #[allow(unreachable_patterns)]
@@ -1860,7 +1907,7 @@ impl SparkleFlinger {
         match (&mut self.backend, pending) {
             (SparkleFlingerBackend::Cpu(_), _) => {}
             #[cfg(feature = "wgpu")]
-            (SparkleFlingerBackend::Gpu { gpu, .. }, PendingZoneSampling::Gpu(pending)) => {
+            (SparkleFlingerBackend::Gpu { gpu, .. }, PendingZoneSampling::Gpu { pending, .. }) => {
                 gpu.discard_pending_zone_sampling(pending);
             }
             #[allow(unreachable_patterns)]
@@ -1883,7 +1930,7 @@ impl SparkleFlinger {
         match (&self.backend, pending) {
             (SparkleFlingerBackend::Cpu(_), _) => false,
             #[cfg(feature = "wgpu")]
-            (SparkleFlingerBackend::Gpu { gpu, .. }, PendingZoneSampling::Gpu(pending)) => {
+            (SparkleFlingerBackend::Gpu { gpu, .. }, PendingZoneSampling::Gpu { pending, .. }) => {
                 match request {
                     ZoneSamplingRequest::Output {
                         prepared_zones,
@@ -1922,7 +1969,9 @@ impl SparkleFlinger {
     ) -> bool {
         match completed {
             #[cfg(feature = "wgpu")]
-            PendingZoneSampling::Gpu(completed) => match request {
+            PendingZoneSampling::Gpu {
+                pending: completed, ..
+            } => match request {
                 ZoneSamplingRequest::Output {
                     prepared_zones,
                     textures,
@@ -1954,6 +2003,13 @@ impl SparkleFlinger {
             SparkleFlingerBackend::Cpu(_) => false,
             #[cfg(feature = "wgpu")]
             SparkleFlingerBackend::Gpu { gpu, .. } => gpu.can_sample_zone_plan(prepared_zones),
+        }
+    }
+
+    #[cfg(all(test, feature = "wgpu"))]
+    pub(crate) fn withhold_readback_polls_for_test(&mut self, polls: u32) {
+        if let SparkleFlingerBackend::Gpu { gpu, .. } = &mut self.backend {
+            gpu.withhold_readback_polls(polls);
         }
     }
 
@@ -2038,16 +2094,17 @@ impl SparkleFlinger {
         }
     }
 
-    /// An imported effect frame composed into an immutable compositor
-    /// snapshot. The GPU sampler reads only compositor-owned textures, so a
-    /// transition that samples an imported scene per zone samples this copy.
-    /// `None` when `frame` is not imported or the GPU cannot compose it.
-    #[cfg(feature = "servo-gpu-import")]
-    pub(crate) fn sampleable_imported_frame(
+    /// An imported effect frame, or one whose pixels are on the CPU, composed
+    /// into an immutable compositor snapshot. The GPU sampler reads only
+    /// compositor-owned textures, so a transition that samples such a scene
+    /// per zone samples this copy. `None` when `frame` is a compositor texture
+    /// already or the GPU cannot compose it.
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn sampleable_frame(
         &mut self,
         frame: &ProducerFrame,
     ) -> Result<Option<ProducerFrame>> {
-        if !matches!(frame, ProducerFrame::Gpu(_)) || !self.supports_gpu_output_frames() {
+        if matches!(frame, ProducerFrame::GpuTexture(_)) || !self.supports_gpu_output_frames() {
             return Ok(None);
         }
         let plan = CompositionPlan::single(

@@ -83,7 +83,7 @@ test('macOS signing runs in its own job from an unsigned build payload', () => {
   assert.ok(attachGlob.test('hypercolor-app-0.6.0-macos-arm64-dmg'));
   assert.ok(!attachGlob.test('hypercolor-app-0.6.0-windows-x64-nsis'));
   const releaseFilter = body('create-release');
-  assert.match(releaseFilter, /! -name '\*-macos-\*'/);
+  assert.match(releaseFilter, /linux-\$\{arch\}\.tar\.gz/);
   assert.doesNotMatch(releaseFilter, /-name '\*\.dmg'/);
   // Signing runs exactly when the build it signs runs, except a warm dispatch,
   // which builds unsigned only to seed the release compiler cache.
@@ -151,6 +151,9 @@ function runHomebrewJob({ assets, published, failDownloads = [] }) {
     printf 'fixture:%s' "$artifact" > "$directory/$artifact"
   }
   `;
+  // The release-trust suite exercises signature verification with real keys.
+  mkdirSync(path.join(dir, 'scripts'));
+  writeFileSync(path.join(dir, 'scripts/release-trust.py'), '#!/bin/sh\n[ "$1" = verify-download ] && [ "$2" = v0.5.2 ] || exit 1\nsha256sum "$3" | cut -d" " -f1\n', { mode: 0o755 });
   const checksums = spawnSync('bash', ['-c', gh + shell(steps.get('Download release tarballs and compute checksums'))],
     { cwd: dir, env, encoding: 'utf8' });
   const values = checksums.status === 0
@@ -162,7 +165,6 @@ function runHomebrewJob({ assets, published, failDownloads = [] }) {
     for (const [, name, key] of renderStep.matchAll(/^          (SHA256_\w+): \$\{\{ steps.checksums.outputs.(\w+) \}\}/gm)) {
       env[name] = values[key] ?? '';
     }
-    mkdirSync(path.join(dir, 'scripts'));
     copyFileSync(path.join(repo, 'scripts/homebrew-formula.mjs'), path.join(dir, 'scripts/homebrew-formula.mjs'));
     symlinkSync(path.join(repo, 'packaging'), path.join(dir, 'packaging'));
     mkdirSync(path.join(dir, 'homebrew-tap/Formula'), { recursive: true });
@@ -426,12 +428,17 @@ test('attach-macos adds only the signed macOS assets the release lacks', () => {
   const assets = [
     'hypercolor-0.6.0-macos-arm64.tar.gz', 'hypercolor-0.6.0-macos-arm64.tar.gz.sha256',
     'Hypercolor-0.6.0-arm64.dmg', 'Hypercolor-0.6.0-arm64.dmg.notarization.json',
+    'hypercolor-0.6.0-macos-arm64.tar.gz.mldsa65', 'Hypercolor-0.6.0-arm64.dmg.mldsa65',
   ];
   // Substitute only the release transport: `view` lists the published
   // asset names, and `upload` records what it would publish.
   const gh = `gh() {
     case "$1 $2" in
-      'release view') cat "$RELEASE_STATE" ;;
+      'release view')
+        if [[ "\${!#}" == *'.digest' ]]; then
+          name=$(cut -d'"' -f2 <<< "\${!#}")
+          printf 'sha256:%s\\n' "$(printf '%s' "$name" | sha256sum | cut -d' ' -f1)"
+        else cat "$RELEASE_STATE"; fi ;;
       'release upload')
         shift 2; shift; shift 2
         for file in "$@"; do basename "$file" | tee -a "$RELEASE_STATE" >> "$UPLOAD_LOG"; done ;;

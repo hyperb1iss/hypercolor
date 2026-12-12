@@ -103,12 +103,16 @@ journalctl --user -u hypercolor -f \
   | grep -E '(POST|PATCH|PUT|DELETE).*/scene'
 ```
 
-## "Snapshot scene cannot be structurally edited"
+## "Scene is in snapshot mode"
 
-A stored snapshot scene refuses structural live mutations by design. Activate
-an editable scene or replace the stored scene document through
-`PUT /scenes/{id}`. The live route does not create a second editable copy behind
-the snapshot.
+A layer or control edit landed in a zone whose scene is snapshot-locked, and a
+saved scene is never rewritten by a live edit. `GET /scene/zones` names the scene
+each zone shows. Hand the zone back with `POST /scene/deactivate` and
+`{ "zones": ["<zone>"] }`, or apply an effect to it, which takes the zone from
+the locked scene. To change the saved scene itself, replace its document through
+`PUT /scenes/{id}`.
+
+Power, brightness, names, devices, and layouts are never refused by a lock.
 
 ## Changes vanish after a daemon restart
 
@@ -142,8 +146,8 @@ associations no longer exist.
 ## Zone canvas edits are not visible in the live render
 
 Studio pushes an in-memory `zone_layout_preview` WebSocket command while you
-drag. The command is keyed by `zone_id` and always targets the active scene. A
-disconnected socket cannot deliver it, so check the WebSocket indicator first.
+drag. The command is keyed by `zone_id`. A disconnected socket cannot deliver
+it, so check the WebSocket indicator first.
 
 The preview is temporary. Releasing the drag commits the member placements
 through the live zone layout route and clears the preview. Switching zone tabs,
@@ -165,8 +169,8 @@ daemon log for the exact response instead of retrying a stale revision.
 
 ## Unassigned devices do not turn off
 
-The live scene's `unassigned_behavior` controls device segments that are not
-members of any zone. Patch it through `PATCH /api/v1/scene`. Studio exposes the
+`unassigned_behavior` controls device segments that are not members of any zone.
+It is set by the scene that owns the primary zone. Patch it through `PATCH /api/v1/scene`. Studio exposes the
 same setting as the select on the **Unassigned** section header in the device
 pane.
 

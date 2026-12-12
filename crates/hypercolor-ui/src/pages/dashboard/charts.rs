@@ -9,6 +9,7 @@ use crate::app::EffectsContext;
 use crate::color;
 use crate::components::perf_charts::{DistributionBar, Sparkline, StackSegment, StackedBar};
 use crate::components::section_label::{LabelSize, LabelTone, label_class};
+use crate::components::zone_now_playing::{ApplyTarget, Assignments, effect_assignments};
 use crate::icons::*;
 use crate::media::{MediaUse, use_media_source};
 use crate::style_utils::category_style;
@@ -254,7 +255,7 @@ fn format_bytes_per_sec(bytes_per_sec: f64) -> String {
 // Each favorite renders as a 72px horizontal cinema tile — live thumbnail
 // backdrop (or category-tinted radial fallback), palette-tinted title, a
 // glowing accent stripe keyed to the extracted palette primary, and an
-// equalizer-bar / "Now Playing" treatment when the effect is currently
+// zone assignment label when the effect is currently
 // live. Mirrors the cinematic language of `EffectCard` but adapted to the
 // vertical sidebar budget on the dashboard.
 
@@ -262,6 +263,7 @@ fn format_bytes_per_sec(bytes_per_sec: f64) -> String {
 pub(super) fn FavoritesPanel() -> impl IntoView {
     let fx = expect_context::<EffectsContext>();
 
+    let assignments = effect_assignments();
     let favorites_count = Memo::new(move |_| fx.favorite_ids.get().len());
 
     let favorite_effects = Memo::new(move |_| {
@@ -288,6 +290,9 @@ pub(super) fn FavoritesPanel() -> impl IntoView {
                 </div>
             </div>
 
+            <div class="px-3 pb-2 shrink-0">
+                <ApplyTarget />
+            </div>
             // Scrollable list
             <div class="ambient-scroll flex-1 overflow-y-auto min-h-0 px-2 pb-2 pt-0.5" style:--ambient-hue=crate::ambient::hue_style()>
                 {move || {
@@ -298,7 +303,7 @@ pub(super) fn FavoritesPanel() -> impl IntoView {
                         view! {
                             <div class="flex flex-col gap-1.5">
                                 {effects.into_iter().enumerate().map(|(i, effect)| {
-                                    view! { <FavoriteCinemaCard effect=effect index=i /> }
+                                    view! { <FavoriteCinemaCard effect=effect index=i assignments=assignments /> }
                                 }).collect_view()}
                             </div>
                         }.into_any()
@@ -337,7 +342,11 @@ fn FavoritesEmpty() -> impl IntoView {
 /// Cinematic horizontal favorite tile — thumbnail backdrop, palette-tinted
 /// title, accent stripe, and active-state theatrics.
 #[component]
-fn FavoriteCinemaCard(effect: EffectSummary, index: usize) -> impl IntoView {
+fn FavoriteCinemaCard(
+    effect: EffectSummary,
+    index: usize,
+    assignments: Assignments,
+) -> impl IntoView {
     let fx = expect_context::<EffectsContext>();
     let thumb_store = use_context::<ThumbnailStore>();
 
@@ -387,24 +396,17 @@ fn FavoriteCinemaCard(effect: EffectSummary, index: usize) -> impl IntoView {
     let title_tint = Memo::new(move |_| color::accent_text_tint(&accent_rgb.get(), 0.90, 0.55));
     let meta_tint = Memo::new(move |_| color::accent_text_tint(&accent_rgb.get(), 0.74, 0.55));
 
-    // Active in ANY zone of the scene, not just the primary — a favorite
-    // running in zone two lights up too. The singular signal still
-    // covers the optimistic window before the scene refetch lands.
-    let zone_check_id = effect.id.clone();
-    let active_zone_count = Memo::new(move |_| {
-        fx.zone_effects.with(|zones| {
-            zones
-                .iter()
-                .filter(|state| state.effect_id.as_deref() == Some(zone_check_id.as_str()))
-                .count()
-        })
-    });
+    let assignment =
+        Memo::new(move |_| assignments.with(|by_id| by_id.get(&active_check_id).cloned()));
     let is_active = Signal::derive(move || {
-        fx.active_effect_id.get().as_deref() == Some(active_check_id.as_str())
-            || active_zone_count.get() > 0
+        assignment.with(|item| item.as_ref().is_some_and(|item| item.enabled))
     });
-    let is_playing = fx.is_playing;
-    let is_live = Signal::derive(move || is_active.get() && is_playing.get());
+    let label = move || {
+        assignment.with(|item| {
+            item.as_ref()
+                .map(crate::components::zone_now_playing::Assignment::label)
+        })
+    };
 
     let stagger = index.min(11) + 1;
     let fallback_for_bg = fallback_rgb.clone();
@@ -425,10 +427,7 @@ fn FavoriteCinemaCard(effect: EffectSummary, index: usize) -> impl IntoView {
                         format!("{base} border-edge-subtle/40")
                     }
                 }
-                title=move || {
-                    let count = active_zone_count.get();
-                    (count >= 2).then(|| format!("Running in {count} zones"))
-                }
+                title=label
             >
                 // ── Background layers, bottom to top: category gradient or
                 // opportunistic thumbnail, then the curated screenshot when
@@ -536,7 +535,7 @@ fn FavoriteCinemaCard(effect: EffectSummary, index: usize) -> impl IntoView {
                     }
                 >
                     // Equalizer bars only when actively playing this favorite.
-                    {move || is_live.get().then(|| {
+                    {move || is_active.get().then(|| {
                         let rgb = accent_rgb.get();
                         let bar = |delay: &str, rgb: &str| {
                             let style = format!(
@@ -557,19 +556,11 @@ fn FavoriteCinemaCard(effect: EffectSummary, index: usize) -> impl IntoView {
                     })}
 
                     <div class="flex-1 min-w-0 flex flex-col gap-[3px]">
-                        // Ribbon: "Now Playing" when live, category label otherwise.
                         {move || {
-                            if is_live.get() {
-                                let rgb = accent_rgb.get();
+                            if let Some(text) = label() {
                                 view! {
-                                    <span
-                                        class="text-[8px] font-mono uppercase tracking-[0.18em] leading-none"
-                                        style=format!(
-                                            "color: rgb({rgb}); \
-                                             text-shadow: 0 0 8px rgba({rgb}, 0.6)"
-                                        )
-                                    >
-                                        "● Now Playing"
+                                    <span class="text-[11px] leading-tight line-clamp-2 text-white">
+                                        {text}
                                     </span>
                                 }.into_any()
                             } else {

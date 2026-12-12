@@ -17,6 +17,7 @@ use hypercolor_types::api::system::AudioDeviceInfo;
 use hypercolor_types::audio::{AudioPipelineConfig, AudioSourceType};
 use hypercolor_types::config::{AudioConfig, CaptureConfig, HypercolorConfig, InputConfig};
 use hypercolor_types::host_software::{HardwareBrokerReport, HostInventory, HostSoftwareSnapshot};
+use hypercolor_types::scheduling::CpuScheduling;
 
 use super::services::{
     CaptureConfigPersistenceGate, ScreenCapacityPlan, build_interaction_source,
@@ -59,6 +60,9 @@ pub(crate) struct AudioInputSpec {
 pub(crate) struct HostCapabilities {
     pub(crate) running_software: fn() -> HostInventory,
     pub(crate) hardware_broker: fn() -> Option<HardwareBrokerReport>,
+    /// The daemon's own CPU scheduling, where the platform has classes to
+    /// report.
+    pub(crate) cpu_scheduling: fn() -> Option<CpuScheduling>,
     pub(crate) audio_devices: fn() -> Result<Vec<AudioDeviceInfo>>,
     pub(crate) capture_monitors: fn() -> Vec<ScreenMonitor>,
     pub(crate) usb_hotplug: fn(&UsbHotplugMonitor) -> Result<Option<UsbHotplugTask>>,
@@ -72,6 +76,7 @@ impl HostCapabilities {
     pub(crate) const NATIVE: Self = Self {
         running_software: crate::session::host_inventory,
         hardware_broker: crate::session::hardware_broker_report,
+        cpu_scheduling: hypercolor_linux_session::cpu_scheduling,
         audio_devices: enumerate_audio_input_devices,
         capture_monitors: hypercolor_core::input::screen::available_monitors,
         usb_hotplug: |monitor| monitor.start().map(Some),
@@ -85,6 +90,7 @@ impl HostCapabilities {
     pub(crate) const ISOLATED: Self = Self {
         running_software: || HostInventory::Listed(HostSoftwareSnapshot::default()),
         hardware_broker: || None,
+        cpu_scheduling: || None,
         audio_devices: || Ok(Vec::new()),
         capture_monitors: Vec::new,
         usb_hotplug: |_| Ok(None),

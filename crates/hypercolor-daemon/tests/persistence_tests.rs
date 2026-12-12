@@ -16,7 +16,7 @@ use hypercolor_daemon::persistence::{
     AtomicFileWriter, AtomicWriteOutcome, PersistenceError, write_atomic,
 };
 use hypercolor_daemon::runtime_state::{
-    RuntimeSessionSnapshot, load, load_migrated, reserve_save, save, save_reserved,
+    RuntimeSessionSnapshot, load, relocate, reserve_save, save_reserved,
 };
 use hypercolor_types::device::DeviceId;
 #[cfg(feature = "persistence-test-hooks")]
@@ -332,11 +332,11 @@ fn runtime_reservations_prevent_stale_snapshot_resurrection() {
     let older = reserve_save(&path).expect("older reservation");
     let newer = reserve_save(&path).expect("newer reservation");
     let older_snapshot = RuntimeSessionSnapshot {
-        active_scene_id: Some("older".to_owned()),
+        active_layout_id: Some("older".to_owned()),
         ..RuntimeSessionSnapshot::default()
     };
     let newer_snapshot = RuntimeSessionSnapshot {
-        active_scene_id: Some("newer".to_owned()),
+        active_layout_id: Some("newer".to_owned()),
         ..RuntimeSessionSnapshot::default()
     };
 
@@ -352,7 +352,7 @@ fn runtime_reservations_prevent_stale_snapshot_resurrection() {
     let loaded = load(&path)
         .expect("load runtime snapshot")
         .expect("runtime snapshot exists");
-    assert_eq!(loaded.active_scene_id.as_deref(), Some("newer"));
+    assert_eq!(loaded.active_layout_id.as_deref(), Some("newer"));
 }
 
 #[test]
@@ -360,13 +360,12 @@ fn runtime_snapshot_moves_to_state_with_a_durable_backup() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let legacy = directory.path().join("data/runtime-state.json");
     let canonical = directory.path().join("state/runtime-state.json");
-    let expected = RuntimeSessionSnapshot {
-        active_scene_id: Some("active".to_owned()),
-        ..RuntimeSessionSnapshot::default()
-    };
-    save(&legacy, &expected).expect("seed legacy runtime snapshot");
+    let original =
+        br#"{"active_scene_id": null, "default_scene_zones": [],  "active_layout_id": "desk"}"#;
+    fs::create_dir_all(legacy.parent().expect("legacy parent")).expect("legacy directory");
+    fs::write(&legacy, original).expect("seed legacy runtime snapshot");
 
-    let (loaded, outcome) = load_migrated(&legacy, &canonical).expect("runtime migration succeeds");
+    let (bytes, outcome) = relocate(&legacy, &canonical).expect("runtime relocation succeeds");
     let MigrationOutcome::Imported {
         backup: Some(backup),
     } = outcome
@@ -374,13 +373,16 @@ fn runtime_snapshot_moves_to_state_with_a_durable_backup() {
         panic!("expected an imported backup, got {outcome:?}");
     };
 
-    let loaded = loaded.expect("runtime snapshot exists");
-    assert_eq!(loaded.active_scene_id, expected.active_scene_id);
-    assert!(canonical.exists());
+    assert_eq!(bytes.as_deref(), Some(original.as_slice()));
+    assert_eq!(
+        fs::read(&canonical).expect("the session moved"),
+        original,
+        "a move rewrites nothing"
+    );
     assert!(!legacy.exists());
-    assert!(backup.exists());
+    assert_eq!(fs::read(backup).expect("the backup reads"), original);
 
-    let (_, second) = load_migrated(&legacy, &canonical).expect("restart is idempotent");
+    let (_, second) = relocate(&legacy, &canonical).expect("restart is idempotent");
     assert_eq!(second, MigrationOutcome::AlreadyMigrated);
 }
 
@@ -392,7 +394,7 @@ fn invalid_legacy_runtime_snapshot_never_replaces_state() {
     fs::create_dir_all(legacy.parent().expect("legacy parent")).expect("legacy directory");
     fs::write(&legacy, b"not json").expect("write invalid legacy snapshot");
 
-    let error = load_migrated(&legacy, &canonical).expect_err("invalid legacy is refused");
+    let error = relocate(&legacy, &canonical).expect_err("invalid legacy is refused");
 
     assert!(error.to_string().contains("failed to parse"));
     assert_eq!(fs::read(&legacy).expect("legacy survives"), b"not json");
@@ -514,7 +516,7 @@ fn runtime_serialization_failure_preserves_the_older_dirty_payload() {
     let path = directory.path().join("runtime-state.json");
     let writer = AtomicFileWriter::new(&path).expect("atomic writer");
     let older = RuntimeSessionSnapshot {
-        active_scene_id: Some("generation-one".to_owned()),
+        active_layout_id: Some("generation-one".to_owned()),
         ..RuntimeSessionSnapshot::default()
     };
     writer.set_injected_replace_failures(usize::MAX);
@@ -524,7 +526,7 @@ fn runtime_serialization_failure_preserves_the_older_dirty_payload() {
     let newer_save = reserve_save(&path).expect("newer reservation");
     hypercolor_daemon::persistence::set_injected_serialization_failures(1);
     let newer = RuntimeSessionSnapshot {
-        active_scene_id: Some("generation-two".to_owned()),
+        active_layout_id: Some("generation-two".to_owned()),
         ..RuntimeSessionSnapshot::default()
     };
     assert!(matches!(
@@ -540,7 +542,7 @@ fn runtime_serialization_failure_preserves_the_older_dirty_payload() {
         load(&path)
             .expect("load runtime snapshot")
             .expect("runtime snapshot exists")
-            .active_scene_id
+            .active_layout_id
             .as_deref(),
         Some("generation-one")
     );
@@ -780,7 +782,7 @@ fn failed_runtime_snapshot_create_eventually_converges() {
     writer.set_injected_replace_failures(usize::MAX);
     let pending = reserve_save(&path).expect("reserve runtime snapshot");
     let snapshot = RuntimeSessionSnapshot {
-        active_scene_id: Some("created".to_owned()),
+        active_layout_id: Some("created".to_owned()),
         ..RuntimeSessionSnapshot::default()
     };
 
@@ -795,7 +797,7 @@ fn failed_runtime_snapshot_create_eventually_converges() {
         load(&path)
             .expect("reload runtime snapshot")
             .expect("runtime snapshot should exist")
-            .active_scene_id
+            .active_layout_id
             .as_deref(),
         Some("created")
     );

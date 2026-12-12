@@ -1,10 +1,12 @@
-//! Linux session and power event monitors for Hypercolor.
+//! Linux session and power event monitors, process inspection, and CPU
+//! scheduling for Hypercolor.
 
 #[cfg(target_os = "linux")]
 mod logind;
 #[cfg(target_os = "linux")]
 mod parent_death;
 mod procfs;
+mod scheduling;
 #[cfg(target_os = "linux")]
 mod screensaver;
 mod systemd;
@@ -17,6 +19,9 @@ pub use self::logind::LogindMonitor;
 #[cfg(target_os = "linux")]
 pub use self::parent_death::arm_parent_death;
 pub use self::procfs::{process_resident_memory_mb, running_processes};
+pub use self::scheduling::{
+    SchedulingCalls, correct_cpu_scheduling, correct_cpu_scheduling_with, cpu_scheduling,
+};
 #[cfg(target_os = "linux")]
 pub use self::screensaver::ScreensaverMonitor;
 pub use self::systemd::{notify_ready, spawn_watchdog, spawn_watchdog_while};

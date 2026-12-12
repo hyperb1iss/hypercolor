@@ -7,6 +7,13 @@ notes = "Modern and legacy 8080 protocols. Wireless dongle support. Large periph
 # ─── Modern Protocol ─────────────────────────────────────────────────
 
 [[devices]]
+pid = 0xC358
+name = "G515 TKL (wired)"
+type = "keyboard"
+status = "researched"
+notes = "Wired USB only. HID++ reports RGB Effects (8071) and Per Key Lighting (8081). OpenRGB discovery, per-key output and release still need hardware confirmation. Excludes Lightspeed receivers and Rapid."
+
+[[devices]]
 name = "Logitech Modern Device (multi-PID)"
 type = "keyboard"
 status = "known"

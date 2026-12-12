@@ -473,11 +473,6 @@ pub(super) struct PendingGpuSampleReadback {
     withheld_polls: u32,
 }
 
-/// Non-blocking polls each new readback reports unfinished.
-#[cfg(test)]
-pub(crate) static SAMPLE_READBACK_WITHHELD_POLLS: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(0);
-
 impl PendingGpuSampleReadback {
     #[cfg(test)]
     pub(super) fn submission_index(&self) -> wgpu::SubmissionIndex {
@@ -721,6 +716,9 @@ pub(super) struct GpuSpatialSampler {
     last_readback_copy_bytes: u64,
     #[cfg(test)]
     sample_readback_wait_count: usize,
+    /// Each readback takes its own delay when this sampler submits it.
+    #[cfg(test)]
+    pub(super) withheld_readback_polls: u32,
     #[cfg(test)]
     fail_next_plan_preparation: bool,
 }
@@ -870,6 +868,8 @@ impl GpuSpatialSampler {
             last_readback_copy_bytes: 0,
             #[cfg(test)]
             sample_readback_wait_count: 0,
+            #[cfg(test)]
+            withheld_readback_polls: 0,
             #[cfg(test)]
             fail_next_plan_preparation: false,
         }
@@ -1392,6 +1392,8 @@ impl GpuSpatialSampler {
                 submission_index,
                 zone_ranges,
                 readback_lease,
+                #[cfg(test)]
+                self.withheld_readback_polls,
             )),
         })
     }
@@ -1833,6 +1835,7 @@ fn begin_zone_color_readback(
     submission_index: wgpu::SubmissionIndex,
     zones: Arc<[GpuZoneRange]>,
     lease: ReadbackLease,
+    #[cfg(test)] withheld_polls: u32,
 ) -> PendingGpuSampleReadback {
     let slice = buffer.slice(..used_bytes);
     let (sender, receiver) = mpsc::channel::<std::result::Result<(), wgpu::BufferAsyncError>>();
@@ -1848,7 +1851,7 @@ fn begin_zone_color_readback(
         map_ready: false,
         lease,
         #[cfg(test)]
-        withheld_polls: SAMPLE_READBACK_WITHHELD_POLLS.load(std::sync::atomic::Ordering::Relaxed),
+        withheld_polls,
     }
 }
 
@@ -2068,7 +2071,7 @@ mod tests {
             generation: 0,
             slot: 0,
         };
-        let mut pending = begin_zone_color_readback(&buffer, 16, submission_index, zones, lease);
+        let mut pending = begin_zone_color_readback(&buffer, 16, submission_index, zones, lease, 0);
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         assert_eq!(
             take_zone_color_readback_ready(&mut pending).expect("the map should complete"),

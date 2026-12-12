@@ -84,19 +84,6 @@ pub(super) fn clear_active_effect_state(ctx: &EffectsContext) {
     ctx.set_is_playing.set(false);
 }
 
-pub(super) fn apply_active_scene_snapshot(ctx: &EffectsContext, active_scene: api::SceneDocument) {
-    ctx.set_active_scene_name.set(Some(active_scene.name));
-    ctx.set_active_scene_kind.set(Some(active_scene.kind));
-    ctx.set_active_scene_mutation_mode
-        .set(Some(active_scene.mutation_mode));
-}
-
-pub(super) fn clear_active_scene_state(ctx: &EffectsContext) {
-    ctx.set_active_scene_name.set(None);
-    ctx.set_active_scene_kind.set(None);
-    ctx.set_active_scene_mutation_mode.set(None);
-}
-
 fn effect_error_display_name(ctx: &EffectsContext, effect_id: &str) -> String {
     ctx.effect_summary(effect_id)
         .map(|effect| effect.name)

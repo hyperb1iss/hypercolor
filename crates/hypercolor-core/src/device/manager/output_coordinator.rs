@@ -212,6 +212,13 @@ impl DeviceOutputCoordinator {
             .copied()
     }
 
+    /// Start a scene transition from what every device's LEDs show.
+    pub(super) fn begin_fade(&mut self) {
+        for staging in self.staging.values_mut() {
+            staging.fade_base.clone_from(&staging.shown);
+        }
+    }
+
     pub(super) fn begin_staging_frame(&mut self) {
         self.staging_generation = self.staging_generation.saturating_add(1);
         self.active_staging_len = 0;
@@ -226,6 +233,8 @@ impl DeviceOutputCoordinator {
                 staging.output.clear();
                 staging.required_len = 0;
                 staging.written_ranges.clear();
+                staging.led_scale.clear();
+                staging.led_fade.clear();
                 staging.has_segmented_write = false;
                 staging.frame_generation = generation;
                 became_active = true;
@@ -235,6 +244,8 @@ impl DeviceOutputCoordinator {
             staging.output.clear();
             staging.required_len = 0;
             staging.written_ranges.clear();
+            staging.led_scale.clear();
+            staging.led_fade.clear();
             staging.has_segmented_write = false;
             staging.frame_generation = generation;
             became_active = true;

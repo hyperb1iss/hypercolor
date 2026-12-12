@@ -1624,6 +1624,36 @@ async fn relay_metrics_wakes_when_subscription_changes() {
     relay_handle.abort();
 }
 
+#[tokio::test(start_paused = true)]
+async fn relay_metrics_keeps_its_clock_across_late_ticks_and_other_topics() {
+    let subscriptions = SubscriptionState::default()
+        .subscribed_unkeyed(&["metrics"], serde_json::json!({"metrics": {"fps": 10.0}}))
+        .expect("subscribe to metrics");
+    let (tx, rx) = watch::channel(subscriptions.clone());
+    let (json_tx, mut messages) = tokio::sync::mpsc::channel::<Utf8Bytes>(8);
+    let relay = tokio::spawn(relay_metrics(Arc::new(AppState::new()), json_tx, rx));
+    tokio::task::yield_now().await;
+    let start = tokio::time::Instant::now();
+    let elapsed = || start.elapsed().as_millis();
+    tokio::time::advance(Duration::from_millis(120)).await;
+    messages.recv().await.expect("late first tick");
+    assert_eq!(elapsed(), 120);
+    let both = subscriptions
+        .subscribed_unkeyed(&["events"], serde_json::Value::Null)
+        .expect("add an unrelated topic");
+    publish_subscriptions(&tx, &both);
+    messages.recv().await.expect("second tick");
+    assert_eq!(elapsed(), 200);
+
+    tokio::time::advance(Duration::from_millis(250)).await;
+    messages.recv().await.expect("one current sample");
+    assert_eq!(elapsed(), 450);
+    messages.recv().await.expect("resume without a burst");
+    assert_eq!(elapsed(), 500);
+    drop(tx);
+    relay.await.expect("relay exits when the socket closes");
+}
+
 #[tokio::test]
 async fn relay_device_metrics_wakes_when_subscription_changes() {
     let state = Arc::new(AppState::new());

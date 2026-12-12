@@ -25,6 +25,7 @@ use crate::components::device_card::{
     TopologyShape, TopologyShapeKind, brand_colors, brand_label, brand_vendor, classify_brand,
     classify_device, device_class_icon, driver_identifier_label, topology_shape_kind,
 };
+use crate::components::layer_panel::layers_refusal;
 use crate::icons::*;
 use crate::layout_utils;
 use crate::pointer_gesture::listener_element;
@@ -1005,6 +1006,12 @@ fn card_ops_menu(
     let (identifying, set_identifying) = signal(false);
     let identify_id = StoredValue::new(physical_id);
     let kebab_id = StoredValue::new(kebab_id);
+    let layer_refusal = Memo::new(move |_| {
+        scopes.with_value(|scopes| match &scopes.first()?.1.origin {
+            Origin::Zone(zone_id) => layers_refusal(studio.active_scene, zone_id),
+            Origin::Unassigned => None,
+        })
+    });
 
     let row = "btn-press flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left \
                text-[11px] transition-colors";
@@ -1036,7 +1043,9 @@ fn card_ops_menu(
             }>
                 <button
                     type="button"
-                    class=format!("{row} text-fg-secondary hover:bg-surface-hover/40")
+                    class=format!("{row} text-fg-secondary hover:bg-surface-hover/40 disabled:cursor-not-allowed disabled:opacity-40")
+                    disabled=move || layer_refusal.with(Option::is_some)
+                    title=move || layer_refusal.get()
                     on:click=move |ev: web_sys::MouseEvent| {
                         ev.stop_propagation();
                         ops_open.set(false);

@@ -12,7 +12,7 @@ mod identity;
 pub(crate) mod portable;
 
 pub(crate) use identity::{
-    EffectIdMigrations, EffectIdentityResources, remap_effect_id, remap_zones,
+    EffectIdMigrations, EffectIdentityResources, remap_effect_id, remap_layers,
 };
 
 use std::collections::HashMap;
@@ -28,6 +28,7 @@ use hypercolor_core::effect::{EffectEntry, EffectRegistry, RescanReport};
 use strum::VariantNames;
 use tempfile::NamedTempFile;
 
+use hypercolor_types::api::scene::ZoneSceneRef;
 use hypercolor_types::api::scene::{SceneFence, SideEffectOutcome};
 use hypercolor_types::config::EffectErrorFallbackPolicy;
 use hypercolor_types::control::ControlValue;
@@ -925,6 +926,9 @@ pub struct ApplyEffect {
     /// Whether the post-commit output wake belongs to this gesture.
     /// Playlist advancement preserves the existing power state.
     pub wake_output: bool,
+    /// Whether nobody asked for this apply, as when a playlist moves on. It
+    /// leaves a zone a locked scene owns to that scene.
+    pub unattended: bool,
 }
 
 /// The outcome of loading an effect.
@@ -932,10 +936,12 @@ pub struct ApplyEffect {
 pub struct EffectApplied {
     /// The effect that is now running.
     pub effect: EffectRef,
-    /// The scene that owns the target zone.
+    /// The live scene after the apply.
     pub scene_id: SceneId,
     /// The zone as it stands after the apply.
     pub zone: Zone,
+    /// The scene the zone shows, which the effect landed in.
+    pub scene: Option<ZoneSceneRef>,
     /// Whether the zone was created or updated.
     pub zone_change: ZoneChangeKind,
     /// What the target zone ran before, when it ran anything.
@@ -959,15 +965,18 @@ pub struct EffectErrorFallbackApplied {
     pub cleared_zone_count: usize,
 }
 
-/// Load an effect into the active scene and start rendering it.
+/// Load an effect into a zone and start rendering it.
+///
+/// The effect lands in the scene that owns the zone. When that scene is
+/// locked it stops covering the zone and is not rewritten, and the effect
+/// lands in the scene beneath it.
 ///
 /// # Errors
 ///
 /// [`DomainError::Validation`] for a display face, an unimplemented
-/// transition, or a zone that refuses the effect,
-/// [`DomainError::Conflict`] when the active scene is snapshot-locked,
-/// and [`DomainError::Conflict`] when a concurrent scene
-/// mutation lands first.
+/// transition, or a zone that refuses the effect, and
+/// [`DomainError::Conflict`] when a concurrent scene mutation lands first or
+/// an unattended apply meets a locked scene.
 pub async fn apply_effect(
     ctx: &EffectContext,
     command: ApplyEffect,
@@ -998,26 +1007,33 @@ pub async fn apply_effect(
         )));
     }
 
-    let layout = ctx.full_scope_layout();
-
     let mut mutation = ctx.scene.begin_mutation().await;
     crate::domain::scene_tree::check_scene_fence(&mutation, command.fence.as_ref())?;
-    let scene_id = mutation.active_scene_for_runtime_mutation("applying an effect")?;
 
-    // A target naming the primary zone — or no target at all — takes the
+    // A target naming the primary zone, or no target at all, takes the
     // upsert path; a named non-primary zone is effect-set in place and
     // keeps its own layout.
     let primary_zone_id = mutation.primary_zone_id();
-    let named_target = command
+    // "Previous" is whatever showed in the *target* zone, so a change in
+    // zone 2 never claims the primary's effect was replaced. It is read
+    // before a locked scene lets go of the zone and shows another one.
+    let previous_effect = command
         .target_zone
-        .filter(|id| Some(*id) != primary_zone_id);
-
-    // "Previous" is whatever ran in the *target* zone, so a change in
-    // zone 2 never claims the primary's effect was replaced.
-    let previous_effect = named_target
         .or(primary_zone_id)
         .and_then(|zone_id| mutation.zone_effect(zone_id))
         .and_then(|effect_id| effect_refs.get(&effect_id).cloned());
+    // Setting a zone's effect replaces what it shows, which always works: a
+    // locked scene that owns the zone lets go of it, unchanged.
+    if let Some(zone_id) = command.target_zone.or(primary_zone_id) {
+        if command.unattended {
+            mutation.editable_zone(zone_id, "putting an effect in its zone")?;
+        }
+        mutation.open_zone(zone_id);
+    }
+    let scene_id = mutation.live_scene_id()?;
+    let named_target = command
+        .target_zone
+        .filter(|id| Some(*id) != primary_zone_id);
 
     let (zone, zone_change) = if let Some(zone_id) = named_target {
         let zone = mutation.apply_effect_to_zone(
@@ -1039,7 +1055,7 @@ pub async fn apply_effect(
             &metadata,
             controls,
             command.preset_id,
-            layout,
+            ctx.full_scope_layout(),
             meta.trigger,
             previous_effect.clone(),
         )?;
@@ -1047,6 +1063,7 @@ pub async fn apply_effect(
     };
 
     let effect = effect_ref(&metadata);
+    let scene = mutation.zone_scene(&zone);
 
     let commit = ctx.scene.commit(mutation).await?;
 
@@ -1064,6 +1081,7 @@ pub async fn apply_effect(
         effect,
         scene_id,
         zone,
+        scene,
         zone_change,
         previous_effect,
         transition,
@@ -1101,36 +1119,38 @@ async fn clear_active_scene_effect_zones(
     let effect = resolve_effect_ref_for_fallback(ctx, effect_id).await;
 
     let mut mutation = ctx.scene.begin_mutation().await;
-    let scene_id =
-        mutation.active_scene_for_runtime_mutation("applying an effect error fallback")?;
+    let scene_id = mutation.live_scene_id()?;
     let runs_failed = |layer: &SceneLayer| {
         layer
             .effect_id()
             .is_some_and(|candidate| candidate.to_string() == effect_id)
     };
+    let action = "applying an effect error fallback";
+    let (editable, locked): (Vec<Zone>, Vec<Zone>) = mutation
+        .scenes()
+        .active_scene()
+        .into_iter()
+        .flat_map(|scene| &scene.zones)
+        .filter(|zone| zone.layers.iter().any(runs_failed))
+        .cloned()
+        .partition(|zone| mutation.editable_zone(zone.id, action).is_ok());
+    // A zone a locked scene owns keeps its look, and the others are relieved
+    // all the same. With no other, the lock is the answer.
+    if editable.is_empty() {
+        return match locked.first() {
+            Some(zone) => mutation.editable_zone(zone.id, action).map(|_| None),
+            None => Ok(None),
+        };
+    }
     // What failed is a layer, not always the zone. A zone whose own
     // lighting runs the failed effect is cleared, as it always was. A zone
     // where only scoped layers run it, a face on a screen or an overlay on
     // one keyboard, loses those layers and keeps its lighting.
-    let (cleared, trimmed): (Vec<Zone>, Vec<Zone>) = mutation
-        .scenes()
-        .active_scene()
-        .map(|scene| {
-            scene
-                .zones
-                .iter()
-                .filter(|zone| zone.layers.iter().any(runs_failed))
-                .cloned()
-                .partition(|zone| {
-                    zone.layers
-                        .iter()
-                        .any(|layer| layer.scope.is_none() && runs_failed(layer))
-                })
-        })
-        .unwrap_or_default();
-    if cleared.is_empty() && trimmed.is_empty() {
-        return Ok(None);
-    }
+    let (cleared, trimmed): (Vec<Zone>, Vec<Zone>) = editable.into_iter().partition(|zone| {
+        zone.layers
+            .iter()
+            .any(|layer| layer.scope.is_none() && runs_failed(layer))
+    });
 
     let mut changed_zones = 0;
     // Clearing keeps layers scoped only to live screens. One of those running

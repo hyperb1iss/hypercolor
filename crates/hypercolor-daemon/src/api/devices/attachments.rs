@@ -6,7 +6,7 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use tracing::debug;
 
-use hypercolor_core::attachment::{effective_attachment_slots, normalize_attachment_profile_slots};
+use hypercolor_core::attachment::normalize_attachment_profile_slots;
 use hypercolor_types::attachment::{ComponentBinding, ComponentTemplate, DeviceComponentProfile};
 use hypercolor_types::device::{DeviceId, DeviceInfo};
 
@@ -41,16 +41,11 @@ pub async fn get_attachments(
         return DomainError::not_found(ResourceKind::Device, &id).into_response();
     };
 
-    let mut profile = {
-        let profiles = state.attachment_profiles.read().await;
-        profiles.get_or_default(&tracked.info)
-    };
-    normalize_attachment_profile_slots(&tracked.info, &mut profile);
     let registry = state.attachment_registry.read().await;
-
+    let profiles = state.attachment_profiles.read().await;
     envelope::ok(summarize_attachment_profile(
         &tracked.info,
-        profile,
+        &profiles,
         &registry,
     ))
 }
@@ -69,10 +64,28 @@ pub async fn update_attachments(
     let Some(tracked) = state.device_registry.get(&device_id).await else {
         return DomainError::not_found(ResourceKind::Device, &id).into_response();
     };
-    let slots = effective_attachment_slots(&tracked.info, &body.bindings);
+    let mut current = state
+        .attachment_profiles
+        .read()
+        .await
+        .get_or_default(&tracked.info);
+    let native_slots = tracked.info.default_attachment_profile().slots;
+    current.bindings = body.bindings;
+    for binding in &mut current.bindings {
+        if !current.slots.iter().any(|s| s.id == binding.slot_id)
+            && let Some((_, stable)) = native_slots
+                .iter()
+                .zip(&current.slots)
+                .find(|(s, _)| s.id == binding.slot_id)
+        {
+            binding.slot_id.clone_from(&stable.id);
+        }
+    }
+    normalize_attachment_profile_slots(&tracked.info, &mut current);
+    let slots = current.slots;
     let resolved = {
         let registry = state.attachment_registry.read().await;
-        match validate_attachment_bindings(&tracked.info, &slots, &body.bindings, &registry) {
+        match validate_attachment_bindings(&tracked.info, &slots, &current.bindings, &registry) {
             Ok(bindings) => bindings,
             Err(error) => return error.into_response(),
         }
@@ -186,10 +199,10 @@ async fn sync_usb_protocol_config(
 
 pub(super) fn summarize_attachment_profile(
     device: &DeviceInfo,
-    mut profile: DeviceComponentProfile,
+    profiles: &crate::attachment_profiles::ComponentProfileStore,
     registry: &hypercolor_core::attachment::ComponentRegistry,
 ) -> DeviceComponentsResponse {
-    normalize_attachment_profile_slots(device, &mut profile);
+    let profile = profiles.for_editing(device, registry);
     let suggested_zones = resolve_profile_bindings(device, &profile, registry).map_or_else(
         || profile.suggested_zones.clone(),
         |resolved| suggested_attachment_zones(&resolved),

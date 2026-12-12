@@ -293,6 +293,7 @@ pub async fn apply_effect(
             fence,
             transition,
             wake_output: true,
+            unattended: false,
         },
         MutationContext::api(),
     )
@@ -320,7 +321,7 @@ pub async fn apply_effect(
 
     let revision = applied.commit.revision();
     let response = envelope::ok(SceneApplyEffectResponse {
-        zone: crate::domain::scene_tree::zone_resource(&applied.zone),
+        zone: crate::domain::scene_tree::zone_resource(&applied.zone, applied.scene),
         transition: TransitionType::Cut,
         output: applied.output,
     });
@@ -655,32 +656,13 @@ fn effect_cover_response(
         header::CACHE_CONTROL,
         HeaderValue::from_static(cache_control),
     );
-    if if_none_match_names(request_headers, &etag) {
+    if super::if_none_match_names(request_headers, &etag) {
         return (axum::http::StatusCode::NOT_MODIFIED, headers).into_response();
     }
     if let Ok(value) = HeaderValue::from_str(&identity.content_type) {
         headers.insert(header::CONTENT_TYPE, value);
     }
     (headers, cover.bytes.clone()).into_response()
-}
-
-/// Whether `If-None-Match` lists this `ETag` (or `*`). A `GET` compares
-/// weakly (RFC 9110, 13.1.2), so `W/` on either side still matches.
-fn if_none_match_names(headers: &HeaderMap, etag: &str) -> bool {
-    let opaque = |tag: &str| {
-        tag.trim()
-            .strip_prefix("W/")
-            .unwrap_or(tag.trim())
-            .to_owned()
-    };
-    let wanted = opaque(etag);
-    headers
-        .get_all(header::IF_NONE_MATCH)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(str::trim)
-        .any(|candidate| candidate == "*" || opaque(candidate) == wanted)
 }
 
 struct ValidatedUploadedHtml {

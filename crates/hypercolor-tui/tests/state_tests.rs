@@ -300,6 +300,27 @@ fn scene_with(zones: Vec<ZoneResource>) -> SceneDocument {
 }
 
 #[test]
+fn returning_to_default_says_which_scene_is_still_on() {
+    let alert = scene_with(Vec::new());
+    let notice = Notification::returned_to_default(Some(&alert));
+    assert_eq!(notice.message, "Default scene is on beneath Desk");
+    assert!(matches!(notice.level, NotificationLevel::Warning));
+
+    let mut default = scene_with(Vec::new());
+    default.is_default = true;
+    let notice = Notification::returned_to_default(Some(&default));
+    assert_eq!(notice.message, "Returned to Default scene");
+    assert!(matches!(notice.level, NotificationLevel::Success));
+
+    let notice = Notification::returned_to_default(None);
+    assert_eq!(
+        notice.message,
+        "Default scene activated; could not check which scene is on"
+    );
+    assert!(matches!(notice.level, NotificationLevel::Warning));
+}
+
+#[test]
 fn active_scene_multi_zone_requires_two_zones() {
     assert!(!scene_is_multi_zone(&scene_with(vec![zone(
         ZONE_A, "A", true

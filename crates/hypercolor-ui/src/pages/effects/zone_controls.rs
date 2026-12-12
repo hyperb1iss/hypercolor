@@ -20,12 +20,15 @@ use leptos::prelude::*;
 use crate::api;
 use crate::app::EffectsContext;
 use crate::components::control_panel::ControlPanel;
+use crate::components::locked_edits::LockedEdits;
+use crate::components::scene_picker::parts::LockGlyph;
 use crate::components::zone_tabs::ZoneTabLabel;
 use crate::control_session::{
     ControlPatchConfig, ControlPatchFn, ControlPatchFuture, use_control_patch_session,
 };
 use crate::style_utils::category_accent_rgb;
 use crate::toasts;
+use crate::zones::shown::{EditTerms, SceneEdit};
 use crate::zones::{ZoneEffectState, ZonesContext};
 
 /// Flush debounce for zone-scoped control edits — the effects page's
@@ -56,6 +59,9 @@ pub fn ZoneScopedControls(
     /// Primary-zone change handler — the current-controls PATCH session.
     #[prop(into)]
     on_control_change: Callback<(String, serde_json::Value)>,
+    /// The terms the primary zone's controls are edited under.
+    #[prop(into)]
+    terms: Signal<EditTerms>,
     /// Shared per-effect control-schema cache, owned by the page so it
     /// survives docking/undocking the controls column.
     schema_cache: ZoneControlSchemaCache,
@@ -104,12 +110,14 @@ pub fn ZoneScopedControls(
                 let Some(_) = selected_zone_id.get() else {
                     // Primary tab — today's exact panel.
                     return view! {
-                        <ControlPanel
-                            controls=controls
-                            control_values=control_values
-                            accent_rgb=accent_rgb
-                            on_change=on_control_change
-                        />
+                        <LockedEdits terms=terms>
+                            <ControlPanel
+                                controls=controls
+                                control_values=control_values
+                                accent_rgb=accent_rgb
+                                on_change=on_control_change
+                            />
+                        </LockedEdits>
                     }
                         .into_any();
                 };
@@ -153,6 +161,18 @@ pub fn ControlsZoneName() -> impl IntoView {
                 <ZoneTabLabel zone=zone />
             </span>
         })
+    }
+}
+
+/// The lock in the controls card's header, while the zone it edits shows a
+/// locked scene.
+#[component]
+pub fn ControlsLock() -> impl IntoView {
+    let zones_ctx = expect_context::<ZonesContext>();
+    move || {
+        let zone = zones_ctx.target_zone()?;
+        let words = zones_ctx.refusal(SceneEdit::Controls, &zone.id)?;
+        Some(view! { <LockGlyph title=words /> })
     }
 }
 
@@ -231,6 +251,10 @@ fn ZoneControlsPanel(
             })
         }
     });
+    let terms = Memo::new({
+        let zone_id = zone_id.clone();
+        move |_| zones_ctx.terms(SceneEdit::Controls, &zone_id)
+    });
     let session = use_control_patch_session(ControlPatchConfig {
         target: session_target,
         defs,
@@ -249,6 +273,7 @@ fn ZoneControlsPanel(
         }),
         on_committed: None,
         flush_guard: None,
+        terms: terms.into(),
     });
 
     Effect::new(move |_| {
@@ -263,12 +288,14 @@ fn ZoneControlsPanel(
             when=move || schema_value.get().is_some()
             fallback=move || view! { <ZoneQuietNotice message="Loading controls…" /> }
         >
-            <ControlPanel
-                controls=defs
-                control_values=values
-                accent_rgb=accent_rgb
-                on_change=on_change
-            />
+            <LockedEdits terms=terms>
+                <ControlPanel
+                    controls=defs
+                    control_values=values
+                    accent_rgb=accent_rgb
+                    on_change=on_change
+                />
+            </LockedEdits>
         </Show>
     }
     .into_any()

@@ -314,7 +314,7 @@ fn DiscoveryDriverRow(
             <div class="flex items-center justify-between gap-4">
                 <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-1.5">
-                        <span class="text-sm text-fg-primary font-medium mr-1">{setting.label}</span>
+                        <span class="text-sm text-fg-primary font-medium mr-1">{setting.label.clone()}</span>
                         {setting.transport_labels.into_iter().map(|label| view! {
                             <span class="text-[10px] font-mono uppercase tracking-wide px-1.5 py-0.5 rounded text-fg-tertiary/75 bg-surface-overlay/60 border border-edge-subtle/50">
                                 {label}
@@ -333,6 +333,7 @@ fn DiscoveryDriverRow(
                 </div>
                 <button
                     role="switch"
+                    aria-label=setting.label
                     aria-checked=move || value.get().to_string()
                     class="relative w-11 h-6 rounded-full transition-all duration-200 shrink-0 cursor-pointer"
                     style=move || if value.get() {

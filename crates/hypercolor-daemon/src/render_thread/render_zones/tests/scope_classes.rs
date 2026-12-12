@@ -12,7 +12,9 @@ use hypercolor_types::viewport::FitMode;
 use super::gpu_layer_latch::{bilinear_led_zone, gpu_sparkleflinger_at, sample_zone_set};
 use super::gpu_zone_acceptance::{color_fill_layer, leds_of, upload_fill, zone_set};
 use super::*;
+use crate::preview_runtime::ZonePreviewSelection;
 use crate::render_thread::render_zones::scope_classes::{ScopeClassIndex, ZoneClassKey};
+use crate::render_thread::render_zones::{ScenePicture, ZoneEffectError};
 use crate::render_thread::sparkleflinger::{ZoneSamplingDispatch, ZoneSamplingRequest};
 
 const SCENE: (u32, u32) = (640, 480);
@@ -1131,7 +1133,8 @@ fn previews_and_backdrops_show_each_output_from_its_class() {
             first.class_frames.pictures.is_empty(),
             "{backend:?}: a picture is made only for a preview"
         );
-        rig.runtime.request_zone_pictures(|_| true);
+        rig.runtime
+            .request_zone_pictures(Some(ZonePreviewSelection::All));
         let result = rig.render(std::slice::from_ref(&scene), 1);
         assert_eq!(result.scope_class_count, 3, "{backend:?}");
 
@@ -1207,12 +1210,12 @@ fn previews_and_backdrops_show_each_output_from_its_class() {
     }
 }
 
-/// A zone's preview paints its outputs in the order the scene canvas does:
-/// LED outputs in zone order, then screens, the later box winning where two
-/// overlap. An output with no scoped layer takes its turn like any other,
-/// so its box covers an earlier scoped output's, as its LEDs say it should.
+/// A zone's preview is its base class with only the scoped boxes drawn
+/// over it. An output with no scoped layer draws nothing, LED output or
+/// screen, wherever it sits in the layout, so it never covers a scoped
+/// output's box; the scene canvas of a lone zone shows the same.
 #[test]
-fn a_zone_preview_paints_unscoped_outputs_in_their_turn() {
+fn a_zone_preview_never_covers_a_scoped_box_with_an_unscoped_one() {
     for backend in BACKENDS {
         let Some(mut rig) = Rig::new(backend) else {
             continue;
@@ -1231,8 +1234,9 @@ fn a_zone_preview_paints_unscoped_outputs_in_their_turn() {
                 scoped(color_fill_layer(RED), &["first"]),
             ],
         );
-        // The first output alone, where the second covers it, the second
-        // alone, where the screen covers the first, and no output at all.
+        // The first output alone, where the later second overlaps it, the
+        // second alone, where the later screen overlaps the first, and no
+        // output at all.
         let spots = [
             (0.3, 0.6),
             (0.5, 0.5),
@@ -1240,10 +1244,11 @@ fn a_zone_preview_paints_unscoped_outputs_in_their_turn() {
             (0.3, 0.35),
             (0.05, 0.05),
         ];
-        let expected = vec![rgb(RED), rgb(BLUE), rgb(BLUE), rgb(BLUE), rgb(BLUE)];
+        let expected = vec![rgb(RED), rgb(RED), rgb(BLUE), rgb(RED), rgb(BLUE)];
 
         rig.render(std::slice::from_ref(&scene), 1);
-        rig.runtime.request_zone_pictures(|_| true);
+        rig.runtime
+            .request_zone_pictures(Some(ZonePreviewSelection::All));
         let result = rig.render(std::slice::from_ref(&scene), 1);
         assert_eq!(result.scope_class_count, 2, "{backend:?}");
 
@@ -1261,6 +1266,95 @@ fn a_zone_preview_paints_unscoped_outputs_in_their_turn() {
             expected,
             "{backend:?}: zone preview"
         );
+    }
+}
+
+/// A real default zone is a soup of overlapping boxes: input surfaces with
+/// overlays scoped to them, and large unscoped strips and a screen that
+/// cross all of them and come later in the layout. Every scoped overlay
+/// stays in the zone's preview and in a lone zone's scene canvas, the later
+/// of two overlapping scoped boxes wins, and the unscoped strips show the
+/// base. Each picture costs one compose pass per scoped box and none for an
+/// unscoped one.
+#[test]
+fn scoped_overlays_survive_a_soup_of_later_unscoped_boxes() {
+    let mut screen = matrix("screen", (0.75, 0.3), (0.1, 0.1), (1, 1));
+    screen.zone_name = Some(hypercolor_core::spatial::DISPLAY_ZONE_NAME.to_owned());
+    let scene = zone(
+        SCENE,
+        vec![
+            matrix("keyboard", (0.3, 0.5), (0.3, 0.2), (4, 2)),
+            matrix("push2", (0.45, 0.5), (0.2, 0.2), (4, 2)),
+            matrix("roli", (0.75, 0.3), (0.15, 0.15), (2, 2)),
+            matrix("strip_wide", (0.5, 0.5), (1.0, 0.3), (8, 1)),
+            matrix("strip_tall", (0.75, 0.5), (0.1, 1.0), (1, 8)),
+            screen,
+        ],
+        vec![
+            color_fill_layer(BLUE),
+            scoped(color_fill_layer(GREEN), &["keyboard"]),
+            scoped(color_fill_layer(MAGENTA), &["push2"]),
+            scoped(color_fill_layer(RED), &["roli"]),
+        ],
+    );
+    // The keyboard alone, where the later push2 overlaps it, the push2
+    // alone, the roli under the tall strip and the screen, the wide strip
+    // alone, and no output at all. Every scoped spot is under a strip.
+    let spots = [
+        (0.2, 0.5),
+        (0.4, 0.5),
+        (0.5, 0.5),
+        (0.75, 0.3),
+        (0.9, 0.5),
+        (0.05, 0.05),
+    ];
+    let expected = vec![
+        rgb(GREEN),
+        rgb(MAGENTA),
+        rgb(MAGENTA),
+        rgb(RED),
+        rgb(BLUE),
+        rgb(BLUE),
+    ];
+
+    for backend in BACKENDS {
+        let Some(mut rig) = Rig::new(backend) else {
+            continue;
+        };
+        rig.runtime
+            .request_zone_pictures(Some(ZonePreviewSelection::All));
+        for _ in 0..FRAMES {
+            rig.render(std::slice::from_ref(&scene), 1);
+        }
+        let _ = rig.sparkleflinger.take_compose_dispatches_for_test();
+        let result = rig.render(std::slice::from_ref(&scene), 1);
+        let dispatches = rig.sparkleflinger.take_compose_dispatches_for_test();
+        assert_eq!(result.scope_class_count, 4, "{backend:?}");
+
+        assert_eq!(
+            rig.frame_colors(&result.scene_frame, &spots),
+            expected,
+            "{backend:?}: scene canvas"
+        );
+        let [(_, picture)] = &result.class_frames.pictures[..] else {
+            panic!("{backend:?}: the previewed zone should have one picture");
+        };
+        let picture = picture.clone();
+        assert_eq!(
+            rig.frame_colors(&picture, &spots),
+            expected,
+            "{backend:?}: zone preview"
+        );
+        // Every class's layers are unchanged, so each class reuses its held
+        // frame and the frame's compose passes are the two pictures': one
+        // per scoped box in each, over a ground the base class fills.
+        if backend == Backend::Gpu {
+            assert_eq!(
+                result.zone_composition_skips, 4,
+                "every class reuses its held frame"
+            );
+            assert_eq!(dispatches, Some(6), "three scoped boxes in each picture");
+        }
     }
 }
 
@@ -1342,6 +1436,319 @@ fn a_turned_output_is_drawn_where_it_sits_on_a_canvas_that_is_not_square() {
     }
 }
 
+// ── Pictures only for the frames that read them ──────────────────────────
+
+/// A canvas of one color.
+fn filled((width, height): (u32, u32), color: Rgba) -> Canvas {
+    let mut canvas = Canvas::new(width, height);
+    for y in 0..height {
+        for x in 0..width {
+            canvas.set_pixel(x, y, color);
+        }
+    }
+    canvas
+}
+
+/// Two zones at the scene's extent: one whose keys carry a green overlay
+/// over an effect, and one lit by the effect alone. The scene canvas
+/// projects three outputs and the first zone's preview draws one scoped box.
+fn watched_scene(rig: &Rig) -> (Vec<Zone>, SceneLayer, SceneLayer) {
+    let lights = rig.effect_layer();
+    let strip_lights = rig.effect_layer();
+    let mut desk = zone(
+        SCENE,
+        vec![
+            matrix("keys", (0.3, 0.5), (0.3, 0.3), (4, 2)),
+            matrix("case", (0.7, 0.5), (0.3, 0.3), (4, 2)),
+        ],
+        vec![lights.clone(), scoped(color_fill_layer(GREEN), &["keys"])],
+    );
+    desk.name = "desk".to_owned();
+    let mut shelf = zone(
+        SCENE,
+        vec![matrix("strip", (0.5, 0.15), (0.8, 0.1), (8, 1))],
+        vec![strip_lights.clone()],
+    );
+    shelf.name = "shelf".to_owned();
+    (vec![desk, shelf], lights, strip_lights)
+}
+
+/// A scene kept on the GPU composes its scene canvas only for a frame that
+/// reads it, and a zone's picture only for a frame its preview is due on
+/// (Spec 86 §5.1, Spec 95 §5.8). The LEDs are the same bytes either way. A
+/// frame that starts reading gets this frame's picture, never black and
+/// never an older one, and a frame that stops carries the last picture as
+/// the scene's frame.
+#[test]
+fn pictures_are_composed_only_for_the_frames_that_read_them() {
+    // Where the keys sit, where the case sits, the strip, and nowhere.
+    let spots = [(0.3, 0.5), (0.7, 0.5), (0.5, 0.15), (0.05, 0.9)];
+    let shades = [
+        Rgba::new(200, 40, 0, 255),
+        Rgba::new(40, 200, 0, 255),
+        Rgba::new(0, 40, 200, 255),
+        Rgba::new(120, 0, 160, 255),
+    ];
+    for backend in BACKENDS {
+        let Some(mut rig) = Rig::new(backend) else {
+            continue;
+        };
+        let (zones, lights, strip_lights) = watched_scene(&rig);
+        let render = |rig: &mut Rig, shade: Rgba, scene: bool, zone_pictures: bool| {
+            rig.runtime.request_scene_picture(scene);
+            rig.runtime
+                .request_zone_pictures(zone_pictures.then_some(ZonePreviewSelection::All));
+            rig.inject(&lights, &filled(SCENE, shade));
+            rig.inject(&strip_lights, &filled(SCENE, shade));
+            let _ = rig.sparkleflinger.take_compose_dispatches_for_test();
+            let result = rig.render(&zones, 1);
+            let dispatches = rig.sparkleflinger.take_compose_dispatches_for_test();
+            let leds = rig.leds(&result);
+            (result, leds, dispatches)
+        };
+
+        // Nothing reads a picture from the start: none is made.
+        let (unwatched, _, _) = render(&mut rig, shades[0], false, false);
+        let gpu = backend == Backend::Gpu;
+        let expected_unwatched = if gpu {
+            ScenePicture::Absent
+        } else {
+            // The CPU reconstruction keeps composing (Spec 95 §5.11).
+            ScenePicture::Composed
+        };
+        assert_eq!(unwatched.scene_picture, expected_unwatched, "{backend:?}");
+        assert!(unwatched.class_frames.pictures.is_empty(), "{backend:?}");
+
+        for shade in shades {
+            let (unwatched, unwatched_leds, unwatched_passes) =
+                render(&mut rig, shade, false, false);
+            // Held from the last shade's frames on the GPU.
+            assert_eq!(
+                unwatched.scene_picture == ScenePicture::Composed,
+                !gpu,
+                "{backend:?}"
+            );
+            assert!(unwatched.class_frames.pictures.is_empty(), "{backend:?}");
+            // The first frame that reads a picture gets this frame's, not
+            // the last shade's and not black.
+            let shown = rgb(shade);
+            let (scene, scene_leds, scene_passes) = render(&mut rig, shade, true, false);
+            assert_eq!(scene.scene_picture, ScenePicture::Composed, "{backend:?}");
+            assert!(scene.class_frames.pictures.is_empty(), "{backend:?}");
+            assert_eq!(
+                rig.frame_colors(&scene.scene_frame, &spots),
+                vec![rgb(GREEN), shown, shown, [0, 0, 0]],
+                "{backend:?}: scene canvas"
+            );
+            let (zone, zone_leds, zone_passes) = render(&mut rig, shade, false, true);
+            assert_eq!(
+                zone.scene_picture == ScenePicture::Composed,
+                !gpu,
+                "{backend:?}"
+            );
+            let [(_, picture)] = &zone.class_frames.pictures[..] else {
+                panic!("{backend:?}: the previewed zone should have one picture");
+            };
+            let picture = picture.clone();
+            assert_eq!(
+                rig.frame_colors(&picture, &spots),
+                vec![rgb(GREEN), shown, shown, shown],
+                "{backend:?}: zone preview"
+            );
+            let (watched, watched_leds, watched_passes) = render(&mut rig, shade, true, true);
+            assert_eq!(watched.scene_picture, ScenePicture::Composed, "{backend:?}");
+            assert_eq!(watched.class_frames.pictures.len(), 1, "{backend:?}");
+
+            for leds in [&scene_leds, &zone_leds, &watched_leds] {
+                assert_eq!(
+                    &unwatched_leds, leds,
+                    "{backend:?}: the LEDs should be the same bytes whether a picture is read"
+                );
+            }
+            if gpu {
+                let passes = [unwatched_passes, scene_passes, zone_passes, watched_passes];
+                let [Some(none), Some(scene), Some(zone), Some(both)] = passes else {
+                    panic!("a GPU compositor counts its compose passes");
+                };
+                // The black ground stretched to the scene and three
+                // projected outputs; the desk's one scoped box.
+                assert_eq!(
+                    (scene - none, zone - none, both - none),
+                    (4, 1, 5),
+                    "projection and zone picture passes over {passes:?}"
+                );
+            }
+
+            // The frame after stops reading: it carries the last picture.
+            if gpu {
+                let (held, _, _) = render(&mut rig, shade, false, false);
+                assert_eq!(held.scene_picture, ScenePicture::Held);
+                assert_eq!(
+                    rig.frame_colors(&held.scene_frame, &spots),
+                    vec![rgb(GREEN), shown, shown, [0, 0, 0]],
+                    "the held scene frame is the last picture"
+                );
+            }
+        }
+    }
+}
+
+/// A frame that skips its scene pass always reuses the retained pass, so
+/// its LEDs never depend on whether anything watches. A picture its
+/// consumers read that the retained pass did not compose is composed from
+/// the class textures that pass kept, showing that pass's content, and is
+/// kept for the skipped frames after it.
+#[test]
+fn a_skipped_pass_composes_missing_pictures_from_its_retained_textures() {
+    let Some(mut rig) = Rig::new(Backend::Gpu) else {
+        return;
+    };
+    let (zones, lights, strip_lights) = watched_scene(&rig);
+    let key = SceneDependencyKey::new(1, rig.registry.generation());
+    // Where the keys sit, where the case sits, the strip, and nowhere.
+    let spots = [(0.3, 0.5), (0.7, 0.5), (0.5, 0.15), (0.05, 0.9)];
+    let shade = Rgba::new(30, 90, 210, 255);
+
+    // The retained pass composed no picture.
+    rig.runtime.request_scene_picture(false);
+    rig.runtime.request_zone_pictures(None);
+    rig.inject(&lights, &filled(SCENE, shade));
+    rig.inject(&strip_lights, &filled(SCENE, shade));
+    let rendered = rig.render(&zones, 1);
+    assert_ne!(rendered.scene_picture, ScenePicture::Composed);
+    assert!(rendered.class_frames.pictures.is_empty());
+
+    // A skipped frame whose consumers read both pictures reuses it anyway.
+    rig.runtime.request_scene_picture(true);
+    rig.runtime
+        .request_zone_pictures(Some(ZonePreviewSelection::All));
+    let _ = rig.sparkleflinger.take_compose_dispatches_for_test();
+    let reused = rig
+        .runtime
+        .reuse_scene_with_pictures(key, &zones, &mut rig.sparkleflinger)
+        .expect("the retained pass should be reused");
+    // The black ground and three projected outputs; the desk's scoped box.
+    assert_eq!(
+        rig.sparkleflinger.take_compose_dispatches_for_test(),
+        Some(5)
+    );
+    assert_eq!(reused.scene_picture, ScenePicture::Composed);
+    let shown = rgb(shade);
+    assert_eq!(
+        rig.frame_colors(&reused.scene_frame, &spots),
+        vec![rgb(GREEN), shown, shown, [0, 0, 0]],
+        "the scene canvas of the retained pass"
+    );
+    let [(_, picture)] = &reused.class_frames.pictures[..] else {
+        panic!("the previewed zone should have one picture");
+    };
+    let picture = picture.clone();
+    assert_eq!(
+        rig.frame_colors(&picture, &spots),
+        vec![rgb(GREEN), shown, shown, shown],
+        "the desk's picture of the retained pass"
+    );
+
+    // The next skipped frame finds both pictures kept.
+    let again = rig
+        .runtime
+        .reuse_scene_with_pictures(key, &zones, &mut rig.sparkleflinger)
+        .expect("the retained pass should be reused again");
+    assert_eq!(
+        rig.sparkleflinger.take_compose_dispatches_for_test(),
+        Some(0)
+    );
+    assert_eq!(again.scene_picture, ScenePicture::Composed);
+    assert_eq!(again.class_frames.pictures.len(), 1);
+}
+
+/// A pass that fails partway has already rendered over the class textures
+/// the retained frame points at, so a skipped frame after it composes no
+/// picture from them, rather than a mix of two passes that would stand
+/// until a good pass. The next retained pass composes them again.
+#[test]
+fn a_skipped_pass_after_a_failed_pass_composes_no_picture() {
+    let Some(mut rig) = Rig::new(Backend::Gpu) else {
+        return;
+    };
+    let (zones, lights, strip_lights) = watched_scene(&rig);
+    let key = SceneDependencyKey::new(1, rig.registry.generation());
+    let shade = Rgba::new(30, 90, 210, 255);
+    let unwatched = |rig: &mut Rig, shade: Rgba| {
+        rig.runtime.request_scene_picture(false);
+        rig.runtime.request_zone_pictures(None);
+        rig.inject(&lights, &filled(SCENE, shade));
+        rig.inject(&strip_lights, &filled(SCENE, shade));
+    };
+    let reuse_watched = |rig: &mut Rig| {
+        rig.runtime.request_scene_picture(true);
+        rig.runtime
+            .request_zone_pictures(Some(ZonePreviewSelection::All));
+        let _ = rig.sparkleflinger.take_compose_dispatches_for_test();
+        let reused = rig
+            .runtime
+            .reuse_scene_with_pictures(key, &zones, &mut rig.sparkleflinger)
+            .expect("the retained pass should be reused");
+        (
+            reused,
+            rig.sparkleflinger.take_compose_dispatches_for_test(),
+        )
+    };
+
+    unwatched(&mut rig, shade);
+    rig.render(&zones, 1);
+    // The next pass renders another shade into the same textures, then
+    // fails, leaving the first pass retained.
+    unwatched(&mut rig, Rgba::new(200, 20, 20, 255));
+    rig.runtime
+        .fail_scene_renders_with_effect_error_for_test(Some(ZoneEffectError {
+            effect_id: rig.solid_id.to_string(),
+            effect_name: "Solid Color".into(),
+            zone_id: zones[0].id,
+            zone_name: zones[0].name.clone(),
+            error: "renderer lost its device".into(),
+        }));
+    rig.frame += 1;
+    assert!(
+        render_scene_for_test_with_screen_and_sparkleflinger(
+            &mut rig.runtime,
+            &zones,
+            1,
+            rig.frame * 16,
+            &HashMap::new(),
+            &rig.registry,
+            &mut rig.zone_colors,
+            None,
+            &mut rig.sparkleflinger,
+        )
+        .is_err(),
+        "the second pass should fail"
+    );
+    rig.runtime
+        .fail_scene_renders_with_effect_error_for_test(None);
+
+    let (reused, dispatches) = reuse_watched(&mut rig);
+    assert_eq!(dispatches, Some(0), "nothing is composed from them");
+    assert_ne!(reused.scene_picture, ScenePicture::Composed);
+    assert!(reused.class_frames.pictures.is_empty());
+
+    // A retained pass makes them a source again.
+    unwatched(&mut rig, shade);
+    rig.render(&zones, 1);
+    let (reused, dispatches) = reuse_watched(&mut rig);
+    assert_eq!(
+        dispatches,
+        Some(5),
+        "the ground, three boxes, and the desk's box"
+    );
+    assert_eq!(reused.scene_picture, ScenePicture::Composed);
+    assert_eq!(
+        rig.frame_colors(&reused.scene_frame, &[(0.7, 0.5)]),
+        vec![rgb(shade)],
+        "the scene canvas of the retained pass"
+    );
+}
+
 // ── Admission ────────────────────────────────────────────────────────────
 
 /// Zone previews made while the GPU refuses class textures are each a
@@ -1378,7 +1785,8 @@ fn refused_class_textures_keep_each_zones_preview_its_own() {
         .fail_next_projected_scene_preparation_for_test();
 
     rig.render(&zones, 1);
-    rig.runtime.request_zone_pictures(|_| true);
+    rig.runtime
+        .request_zone_pictures(Some(ZonePreviewSelection::All));
     let result = rig.render(&zones, 1);
     assert!(
         matches!(

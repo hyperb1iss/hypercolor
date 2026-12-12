@@ -9,6 +9,7 @@ use hypercolor_driver_api::DiscoveryConnectBehavior;
 use hypercolor_driver_nanoleaf::{NanoleafDiscoveredDevice, NanoleafKnownDevice, NanoleafScanner};
 use hypercolor_driver_support::CredentialStore;
 use hypercolor_driver_support::discovery::ScanOutcome;
+use hypercolor_driver_support::testing::ClosedPort;
 use hypercolor_types::device::DeviceFingerprint;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -203,9 +204,8 @@ async fn a_paired_controller_nobody_tracks_that_never_answers_holds_nothing() ->
 
 #[tokio::test]
 async fn an_unpaired_controller_is_listed_without_contact_so_it_can_pair() -> TestResult {
-    let closed = std::net::TcpListener::bind((LOOPBACK, 0))?;
-    let port = closed.local_addr()?.port();
-    drop(closed);
+    let closed = ClosedPort::new()?;
+    let port = closed.port();
     let tempdir = tempfile::tempdir()?;
     let store = Arc::new(CredentialStore::open(tempdir.path()).await?);
 

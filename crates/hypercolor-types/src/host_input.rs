@@ -11,6 +11,13 @@ pub struct HostInputCapabilities {
     pub pointer: bool,
 }
 
+/// USB identity of the hardware behind a native input device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HostUsbId {
+    pub vendor_id: u16,
+    pub product_id: u16,
+}
+
 /// Immutable identity for one native device lifetime.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostInputDevice {
@@ -19,6 +26,9 @@ pub struct HostInputDevice {
     pub capabilities: HostInputCapabilities,
     pub session_generation: u64,
     pub device_generation: u64,
+    /// The USB device the input comes from, when the backend can tell and
+    /// the device is on USB.
+    pub usb_id: Option<HostUsbId>,
 }
 
 /// A normalized key name plus its backend-native identity.

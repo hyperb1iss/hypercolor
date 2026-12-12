@@ -756,6 +756,7 @@ async fn seed_zone_with_one_output(state: &Arc<AppState>) -> ZoneId {
         version: 1,
     };
     let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&layout);
     let zone_id = mutation
         .upsert_primary_zone(
             &base,
@@ -771,6 +772,80 @@ async fn seed_zone_with_one_output(state: &Arc<AppState>) -> ZoneId {
         .await
         .expect("seed should commit");
     zone_id
+}
+
+#[tokio::test]
+async fn scene_zones_list_reports_a_complete_list_of_summaries() {
+    let (state, _tmp) = isolated_state();
+    let zone_id = seed_zone_with_one_output(&state).await;
+    let app = test_app(&state);
+
+    let response = send(&app, get("/api/v1/scene/zones")).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        response.headers().contains_key(http::header::ETAG),
+        "the zone list carries the scene fence"
+    );
+    let json = body_json(response).await;
+    assert_envelope(&json);
+    assert_complete_list(&json["data"], 1);
+    let zone = &json["data"]["items"][0];
+    assert_keys(
+        zone,
+        &[
+            "id",
+            "name",
+            "color",
+            "role",
+            "enabled",
+            "brightness",
+            "member_count",
+            "effect",
+            "scene",
+        ],
+        "zone summary",
+    );
+    assert_keys(
+        &zone["scene"],
+        &["id", "name", "mutation_mode"],
+        "zone summary scene",
+    );
+    assert_eq!(zone["id"], json!(zone_id.to_string()));
+    assert_eq!(zone["role"], json!("primary"));
+    assert_eq!(zone["member_count"], json!(1));
+    assert_keys(&zone["effect"], &["id", "name"], "zone summary effect");
+    assert_eq!(zone["effect"]["name"], json!("Base"));
+}
+
+#[tokio::test]
+async fn a_scene_summary_names_the_zones_it_covers_and_is_on_in() {
+    let (state, _tmp) = isolated_state();
+    let zone_id = seed_zone_with_one_output(&state).await;
+    let app = test_app(&state);
+    let body = json!({ "name": "Movie Night", "zones": [zone_id] });
+
+    let created = send(&app, json_request("POST", "/api/v1/scenes/snapshot", &body)).await;
+
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let summary = body_json(created).await["data"].clone();
+    assert_keys(
+        &summary,
+        &[
+            "id",
+            "name",
+            "description",
+            "enabled",
+            "priority",
+            "mutation_mode",
+            "layout_id",
+            "covers",
+            "active_zones",
+        ],
+        "scene summary",
+    );
+    assert_eq!(summary["covers"], json!([zone_id]));
+    assert_eq!(summary["active_zones"], json!([]));
 }
 
 #[tokio::test]

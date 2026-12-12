@@ -135,7 +135,7 @@ To retune the running effect without re-applying it, use `effects patch`. This i
 hypercolor effects patch --param speed=3 --param intensity=90
 ```
 
-Brightness is a global percentage from 0 to 100. Scene activation takes a scene name or ID and switches the whole rig to that configuration.
+Brightness is a global percentage from 0 to 100. Scene activation takes a scene name or ID and puts the scene on in every zone it covers.
 
 ```bash
 hypercolor brightness set 35
@@ -143,7 +143,7 @@ hypercolor scenes activate "evening"
 ```
 
 {% <callout type="info"> %}
-Scenes are whole-rig configurations, not per-device groupings. A scene captures the full lighting setup and swaps it in atomically. Zones are flexible partitions of the render canvas within a scene. Keep the two distinct when an agent reasons about "change the lighting": a scene switch changes everything, a zone change is scoped.
+Zones are flexible partitions of the rig, and they stay the same under every scene. A scene is what the zones it covers show, and it is swapped in atomically. Keep the two distinct when an agent reasons about "change the lighting": a scene switch changes every zone the scene covers, a zone change is scoped to that zone.
 {% </callout> %}
 
 ### 4. Verify

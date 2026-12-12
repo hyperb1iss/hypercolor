@@ -349,15 +349,26 @@ impl RenderLoop {
         if let Some(max_tier) = max_tier
             && self.fps_controller.max_tier() != max_tier
         {
-            self.fps_controller.set_max_tier(max_tier);
+            let old_tier = self.fps_controller.tier();
+            if let Some(new_tier) = self.fps_controller.set_max_tier(max_tier) {
+                info!(
+                    old_tier = %old_tier,
+                    new_tier = %new_tier,
+                    consecutive_misses = stats.consecutive_misses,
+                    reason = "ceiling",
+                    "FPS tier transition"
+                );
+            }
         }
 
         // Check for automatic tier transitions
+        let old_tier = self.fps_controller.tier();
         if let Some(new_tier) = self.fps_controller.maybe_transition() {
             info!(
-                old_tier = %stats.tier,
+                old_tier = %old_tier,
                 new_tier = %new_tier,
                 consecutive_misses = stats.consecutive_misses,
+                reason = if new_tier < old_tier { "budget_misses" } else { "headroom" },
                 "FPS tier transition"
             );
         }

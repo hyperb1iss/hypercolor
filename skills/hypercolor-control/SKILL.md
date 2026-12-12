@@ -23,15 +23,16 @@ The daemon mounts its MCP server over Streamable HTTP at `/mcp`, and only when t
 daemon config carries `[mcp] enabled = true`. Until that flag is set the endpoint 404s
 and the CLI is the only route in.
 
-Twenty-two tools, five resources, four prompt templates. Selector arguments (`query`,
+Twenty-two tools, six resources, four prompt templates. Selector arguments (`query`,
 `name`, `zone`, `layer`, `device`, `effect`, `effect_id`, and each entry of `outputs`)
 all resolve in one fixed order: exact serialized ID, then exact case-insensitive name,
 then a unique case-insensitive name substring. An ambiguous substring fails with the
-candidate list instead of guessing.
+candidate list instead of guessing. The exception is `zone` on `set_effect`,
+`set_color`, `set_brightness`, and `set_output_power`: ID or exact name only.
 
 Read-only:
 
-- `get_status` (no arguments): active effect, brightness, connected device count, FPS metrics, audio and screen input status, uptime
+- `get_status` (no arguments): active effect, brightness, the lighting `zones`, connected device count, FPS metrics, audio and screen input status, uptime
 - `get_devices` (`status` one of `all`, `connected`, `disconnected`; `driver_id`; `backend_id`)
 - `list_effects` (`category`, `audio_reactive`, `query`, `limit` default 20, `offset` default 0)
 - `list_scenes` (`enabled_only`)
@@ -45,26 +46,26 @@ Read-only:
 
 Mutating, not destructive:
 
-- `set_brightness` (`brightness` 0-100, required)
-- `set_output_power` (`state` one of `running`, `paused`, required) pauses or resumes all output without discarding the active effect, controls, preset provenance, or scene state
+- `set_brightness` (`brightness` 0-100, required, plus `zone`) sets global brightness, or one zone's with `zone`
+- `set_output_power` (`state` one of `running`, `paused`, required, plus `zone`) pauses or resumes all output without discarding the active effect, controls, preset provenance, or scene state. With `zone` it switches only that zone on or off, and the result's `global_state` shows whether output is running at all
 - `adjust_controls` (`zone` and `layer` required, plus `values` and `clear_bindings`) atomically patches one live layer
-- `create_scene` (`name` required, plus `description`, `enabled`, `mutation_mode` one of `live`, `snapshot`)
+- `create_scene` (`name` required, plus `description`, `enabled`, `mutation_mode` one of `live`, `snapshot`, and `zones`, the zones it covers by ID or exact name, every zone when omitted) creates a scene with nothing in its zones yet
 - `add_layer` (`effect` required, plus `zone`, `outputs`, `blend`, `opacity`, `controls`) stacks one effect on top of a zone's layers without replacing anything. `zone` defaults to the primary zone. `outputs` limits the layer to part of the zone: each entry names one output, or a device for every output of it the zone holds. Leave it out for the whole zone. Every call adds another layer
 
 Destructive. These six are the ones the tool definitions flag `destructive`, because
 each replaces or clears state that no single-field undo restores. Read current state
 before calling them:
 
-- `set_effect` (`query` required, plus `controls` and `transition`) replaces the primary zone's whole-zone layers with one effect. Layers that `add_layer` limited to some outputs stay on top. `transition` is an object, `{"type": "cut"}`, never the bare string.
-- `set_color` (`color` required, plus `brightness`) sets a solid color across the LED pipeline. `color` accepts CSS names, hex, `rgb()`, `hsl()`, or a natural-language description.
+- `set_effect` (`query` required, plus `zone`, `controls`, and `transition`) replaces one zone's whole-zone layers with one effect, the primary zone's when `zone` is omitted. It also switches that zone on and resumes paused output, as turning on a light with an effect would. Layers that `add_layer` limited to some outputs stay on top. `transition` is an object, `{"type": "cut"}`, never the bare string.
+- `set_color` (`color` required, plus `zone` and `brightness`) sets a solid color on one zone, the primary zone when `zone` is omitted, switching it on and resuming output as `set_effect` does. `color` accepts CSS names, hex, `rgb()`, `hsl()`, or a natural-language description.
 - `clear_zone` (`zone` optional) clears one non-display zone's layer stack, scoped layers included, except a layer scoped only to screens. Omitting `zone` clears every non-display zone and quiesces output.
-- `activate_scene` (`name` required, plus `transition_ms` default 1000)
+- `activate_scene` (`name` required, plus `transition_ms` default 1000 and `zones`, to put it on in some of the zones it covers; `Default` takes saved scenes off)
 - `set_display_face` (`device` required, plus `effect_id`, `clear`, `scope` one of `default`, `scene`, and `controls`)
 - `install_effect` (`html` required, plus `file_name`) validates and installs one HTML page, replacing an installed effect with the same file name in place. It returns `console_after`, the console cursor to read the new page's output from. Writing or debugging an effect is its own loop: follow the `effect-livecoding` skill
 
-Resources: `hypercolor://state`, `hypercolor://devices`, `hypercolor://effects`,
-`hypercolor://scenes`, `hypercolor://audio`. Prompt templates: `mood_lighting`,
-`troubleshoot`, `setup_automation`, `openrgb_setup`.
+Resources: `hypercolor://state`, `hypercolor://zones`, `hypercolor://devices`,
+`hypercolor://effects`, `hypercolor://scenes`, `hypercolor://audio`. Prompt templates:
+`mood_lighting`, `troubleshoot`, `setup_automation`, `openrgb_setup`.
 
 ### Control values have two wire forms
 
@@ -116,20 +117,49 @@ admitted against the addressed control's own schema.
 
 ## Scene and zone model
 
-There is no single global "active effect". The live scene is a document of zones, and
-each zone owns an ordered bottom-to-top layer stack. A zone carries a role (`primary`,
-`display`, or `custom`), its own brightness and enabled flag, the device segments
-assigned to it, and an optional zone-scoped layout override. A layer is the addressable
-unit: it has a stable ID, an optional name, a source (an effect with its controls and
-control bindings, among others), blend mode, opacity, transform, and enabled flag.
+There is no single global "active effect". Zones are partitions of the rig: each has an
+ID, a name, a role (`primary`, `display`, or `custom`), the device segments assigned to
+it, and a layout, and all of that stays the same under every scene. A scene is what zones
+show: an ordered bottom-to-top layer stack, a brightness, and an enabled flag for each
+zone it covers, which may be one zone or all of them. A layer is the addressable unit: it
+has a stable ID, an optional name, a source (an effect with its controls and control
+bindings, among others), blend mode, opacity, transform, and enabled flag.
 
-That shape drives how the surfaces behave:
+Activating a scene changes the zones it covers and nothing else, so several can be on at
+once. The live scene (`GET /api/v1/scene`) is every zone with what it shows, and each
+zone's `scene` names where that comes from. Activating it for some zones leaves the rest
+alone, even where it is already on. Deactivating gives zones back to the scene beneath;
+name the scene to take off that one and not one somebody put on since. When a zone's `scene.mutation_mode` is `snapshot`, the saved scene is locked:
+`adjust_controls`, `add_layer`, and `clear_zone` are refused there, while power,
+brightness, `set_effect`, and `set_color` always work and never change the saved scene.
 
-- `set_effect` and `hypercolor effects activate` replace the target zone's layer stack. Omitting a zone targets the primary zone, created if the scene has none.
+Owners often run one lighting zone per space ("Default zone" for the desk, "Theater"
+next door), so "make the theater blue" means one zone, not the rig. List the zones
+before acting on one: `get_status` (its `zones`), `hypercolor://zones`, or
+`hypercolor zones list`. Each row has the name, ID, role, `enabled`, brightness (0-100
+over MCP, 0.0-1.0 in CLI JSON), effect, member count, and the scene it shows. Pass a zone's ID or exact
+name (any case) as `zone` (MCP) or `--zone` (CLI). A part of a name is refused with a
+suggestion, so "Bed" never lands on "Bedroom"; an automation should store the ID,
+which survives renames. Screens' `display` zones are left out of these lists and
+refused as a zone; a screen's content goes through `set_display_face`.
+
+| Change one zone | MCP                                     | CLI                                                  |
+| --------------- | --------------------------------------- | ---------------------------------------------------- |
+| Effect          | `set_effect` or `set_color` with `zone` | `hypercolor effects activate Aurora --zone Theater`  |
+| Brightness      | `set_brightness` with `zone`            | `hypercolor zones set Theater --brightness 40`       |
+| Power           | `set_output_power` with `zone`          | `hypercolor zones off Theater`, `zones on Theater`   |
+| Clear           | `clear_zone` with `zone`                | `hypercolor effects stop --zone Theater`             |
+
+Omit the zone and content (`set_effect`, `set_color`, `effects activate`, `patch`,
+`reset`) goes to the primary zone, while brightness and
+power (`set_brightness`, `set_output_power`, `brightness`, `effects pause`) cover the
+whole rig and `effects stop` clears every zone. A zone's brightness scales beneath the
+global level, and a zone that is on stays dark while global output is paused. Setting
+an effect or color on a zone is the one zone verb that wakes everything: it turns the
+zone on and resumes paused output.
+
 - `adjust_controls` needs both a zone and a layer, because a zone can stack several effect layers.
-- `hypercolor effects patch` and `hypercolor effects reset` resolve the zone and layer for you: they read the live scene, pick the primary zone (or the first zone), and take the topmost effect layer in it. When a zone stacks more than one effect, address the layer explicitly through `adjust_controls` or the REST route.
-- `hypercolor effects stop` clears the whole live scene, not one zone. `clear_zone` is the scoped version.
-- Display faces live in `display`-role zones and are assigned by device, through `set_display_face`.
+- `hypercolor effects patch` and `hypercolor effects reset` resolve the layer for you: the topmost whole-zone effect layer of `--zone`, or of the primary zone (or the first zone). When a zone stacks more than one effect, address the layer explicitly through `adjust_controls` or the REST route.
 
 Read the live document with `hypercolor effects list -j` for the catalog and
 `GET /api/v1/scene` for the zone and layer tree, whose layer IDs are what the patch
@@ -174,10 +204,16 @@ hypercolor effects stop
 hypercolor effects rescan
 hypercolor brightness get
 hypercolor brightness set 45
+hypercolor zones list
+hypercolor zones show Theater
+hypercolor brightness set 40 --zone Theater
 hypercolor scenes list
 hypercolor scenes snapshot "Evening"
 hypercolor scenes activate "Movie Night"
-hypercolor scenes deactivate
+hypercolor scenes activate "Movie Night" --zone Theater
+hypercolor scenes deactivate --zone Theater
+hypercolor scenes deactivate "Movie Night" --zone Theater
+hypercolor scenes activate default
 hypercolor diagnose --system
 ```
 
@@ -186,9 +222,10 @@ state change, rate-limited to one render per `--interval` seconds (default 1). I
 change landing; do not poll `hypercolor status` in a loop.
 
 `effects pause` and `effects resume` patch global output power and are the
-non-destructive alternative to `effects stop`. Pausing holds the active effect, its
-controls, and the scene exactly as they are, so resuming needs no re-apply. `effects
-stop` clears the live scene and cannot be undone that way.
+non-destructive alternative to `effects stop`; `zones off` and `zones on` are the same
+for one zone. Pausing holds the active effect, its controls, and the scene exactly as
+they are, so resuming needs no re-apply. `effects stop` clears the live scene and
+cannot be undone that way.
 
 The twelve `effects` subcommands are `list`, `activate`, `stop`, `pause`, `resume`,
 `info`, `patch`, `reset`, `rescan`, `install`, `console`, and `capture`. The last
@@ -205,7 +242,7 @@ hypercolor layouts preview "Desk"
 hypercolor layouts apply "Desk"
 ```
 
-Beyond effects, scenes, and brightness, the CLI also carries `devices`, `controls`,
+Beyond effects, zones, scenes, and brightness, the CLI also carries `devices`, `controls`,
 `drivers`, `layouts`, `audio`, `access`, `library`, `server`, `servers`, `service`,
 `config`, `diagnose`, `completions`, and `tui`. Run `hypercolor <command> --help` before
 guessing at a subcommand or flag.
@@ -364,7 +401,20 @@ hypercolor effects patch --param speed=4 --param brightness=80
 hypercolor status
 ```
 
-### Tweak one layer in a multi-zone scene
+### Save one zone's look and bring it back later
+
+Name the zone, and the rest of the rig stays as it is. Name the scene when taking it off,
+so it is that one that goes. MCP has no tool for that: use the CLI or REST.
+
+```bash
+hypercolor scenes snapshot "Movie Night" --zone Theater
+hypercolor scenes activate "Movie Night"
+hypercolor scenes deactivate "Movie Night"
+curl -s -X POST http://127.0.0.1:9420/api/v1/scene/deactivate \
+  -H 'Content-Type: application/json' -d '{"scene":"Movie Night","zones":["Theater"]}'
+```
+
+### Tweak one layer in a multi-zone rig
 
 Read the zone and layer IDs first, then patch the layer you actually mean.
 

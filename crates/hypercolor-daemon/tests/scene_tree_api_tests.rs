@@ -56,7 +56,8 @@ fn store_legacy_display_zone(
         .cloned()
         .expect("a scene is always active");
     let zone = hypercolor_types::scene::Zone {
-        id: hypercolor_types::scene::ZoneId::new(),
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
+        id: hypercolor_core::scene::screens::screen_zone_id(target.device_id),
         name: format!("{device_name} Face"),
         description: None,
         layers: vec![hypercolor_types::layer::SceneLayer::from_effect(
@@ -275,6 +276,7 @@ async fn seed_tree_with_layout(state: &Arc<AppState>, layout: SpatialLayout) -> 
         })
         .await;
     let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&layout);
     mutation
         .upsert_primary_zone(
             &metadata,
@@ -1209,7 +1211,7 @@ fn zone_changes(
 }
 
 #[tokio::test]
-async fn patching_a_zone_index_moves_it_through_the_whole_zone_order() {
+async fn patching_a_zone_index_moves_it_through_the_rigs_zones() {
     let (state, _tmp) = isolated_state();
     let app = api::build_router(Arc::clone(&state), None);
     let effect_id = seed_tree(&state).await;
@@ -1235,8 +1237,8 @@ async fn patching_a_zone_index_moves_it_through_the_whole_zone_order() {
         .to_owned();
     assert_eq!(
         zone_order(&document),
-        [primary_id.clone(), panel_id.clone(), desk_id.clone()],
-        "display zones hold slots in the same order as LED zones"
+        [primary_id.clone(), desk_id.clone(), panel_id.clone()],
+        "the rig's zones come first, then the screens"
     );
     let revision = document["data"]["revision"].as_u64().expect("revision");
     let mut events = state.event_bus.subscribe_all();
@@ -1284,12 +1286,12 @@ async fn patching_a_zone_index_moves_it_through_the_whole_zone_order() {
     .await;
     assert_eq!(stale.status(), StatusCode::PRECONDITION_FAILED);
 
-    // An index past the end clamps to the last slot.
+    // An index past the end clamps to the last of the rig's zones.
     let clamped = send(
         &app,
         json_request(
             "PATCH",
-            format!("/api/v1/scene/zones/{primary_id}"),
+            format!("/api/v1/scene/zones/{desk_id}"),
             json!({ "index": 99 }),
         ),
     )
@@ -1299,7 +1301,7 @@ async fn patching_a_zone_index_moves_it_through_the_whole_zone_order() {
     let document = read_document(&app).await;
     assert_eq!(
         zone_order(&document),
-        [desk_id.clone(), panel_id.clone(), primary_id.clone()]
+        [primary_id.clone(), desk_id.clone(), panel_id.clone()]
     );
     let _ = zone_changes(&mut events);
 
@@ -1309,8 +1311,8 @@ async fn patching_a_zone_index_moves_it_through_the_whole_zone_order() {
         if_match(
             json_request(
                 "PATCH",
-                format!("/api/v1/scene/zones/{primary_id}"),
-                json!({ "index": 2 }),
+                format!("/api/v1/scene/zones/{desk_id}"),
+                json!({ "index": 1 }),
             ),
             revision + 2,
         ),
@@ -1322,10 +1324,10 @@ async fn patching_a_zone_index_moves_it_through_the_whole_zone_order() {
         format!("\"{}\"", revision + 2),
         "a no-op move keeps the revision"
     );
-    assert_eq!(body_json(unmoved).await["data"]["id"], primary_id.as_str());
+    assert_eq!(body_json(unmoved).await["data"]["id"], desk_id.as_str());
     let document = read_document(&app).await;
     assert_eq!(document["data"]["revision"], revision + 2);
-    assert_eq!(zone_order(&document), [desk_id, panel_id, primary_id]);
+    assert_eq!(zone_order(&document), [primary_id, desk_id, panel_id]);
     assert!(
         zone_changes(&mut events).is_empty(),
         "a no-op move publishes nothing"
@@ -3605,4 +3607,383 @@ async fn membership_edit_domain_rejects_nonfinite_topology_coordinates() {
         ));
         assert_eq!(read_document(&app).await["data"], document["data"]);
     }
+}
+
+// ── Zone list ────────────────────────────────────────────────────────────
+
+async fn list_zones(app: &axum::Router) -> serde_json::Value {
+    let response = send(app, empty_request("GET", "/api/v1/scene/zones".into())).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let _fence = response_etag(&response);
+    body_json(response).await
+}
+
+fn listed_zone<'a>(list: &'a serde_json::Value, id: &str) -> &'a serde_json::Value {
+    list["data"]["items"]
+        .as_array()
+        .expect("zone items")
+        .iter()
+        .find(|zone| zone["id"] == id)
+        .unwrap_or_else(|| panic!("zone {id} should be listed"))
+}
+
+#[tokio::test]
+async fn the_zone_list_summarizes_every_zone_of_the_live_tree() {
+    let (state, _tmp) = isolated_state();
+    let app = api::build_router(Arc::clone(&state), None);
+    let aurora = seed_tree(&state).await;
+    let display_id = seed_display_zone(&state, aurora).await;
+    let created = send(
+        &app,
+        json_request(
+            "POST",
+            "/api/v1/scene/zones".into(),
+            json!({ "name": "Desk", "color": "#c084fc" }),
+        ),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let desk_id = body_json(created).await["data"]["id"]
+        .as_str()
+        .expect("zone id")
+        .to_owned();
+    let patched = send(
+        &app,
+        json_request(
+            "PATCH",
+            format!("/api/v1/scene/zones/{desk_id}"),
+            json!({ "brightness": 0.4, "enabled": false }),
+        ),
+    )
+    .await;
+    assert_eq!(patched.status(), StatusCode::OK);
+
+    let document = read_document(&app).await;
+    let list = list_zones(&app).await;
+
+    let document_ids = document["data"]["zones"]
+        .as_array()
+        .expect("zones")
+        .iter()
+        .map(|zone| zone["id"].clone())
+        .collect::<Vec<_>>();
+    let listed_ids = list["data"]["items"]
+        .as_array()
+        .expect("zone items")
+        .iter()
+        .map(|zone| zone["id"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(listed_ids, document_ids, "the list follows the document");
+    assert_eq!(list["data"]["total"], json!(document_ids.len()));
+    assert!(
+        list["data"].get("page").is_none(),
+        "the zone list is never paged"
+    );
+
+    let primary_id = primary_zone(&document)["id"]
+        .as_str()
+        .expect("primary id")
+        .to_owned();
+    let primary = listed_zone(&list, &primary_id);
+    assert_eq!(primary["role"], "primary");
+    assert_eq!(primary["enabled"], true);
+    assert_eq!(primary["brightness"], json!(1.0));
+    assert_eq!(primary["member_count"], 2);
+    assert_eq!(
+        primary["effect"],
+        json!({ "id": aurora.to_string(), "name": "Aurora" })
+    );
+
+    let desk = listed_zone(&list, &desk_id);
+    assert_eq!(desk["name"], "Desk");
+    assert_eq!(desk["color"], "#c084fc");
+    assert_eq!(desk["role"], "custom");
+    assert_eq!(desk["enabled"], false);
+    let brightness = desk["brightness"].as_f64().expect("brightness");
+    assert!(
+        (brightness - 0.4).abs() < 1e-6,
+        "brightness was {brightness}"
+    );
+    assert_eq!(desk["member_count"], 0);
+    assert_eq!(desk["effect"], serde_json::Value::Null);
+
+    let display = listed_zone(&list, &display_id.to_string());
+    assert_eq!(display["role"], "display");
+    assert_eq!(display["name"], "Panel Face");
+}
+
+#[tokio::test]
+async fn a_zone_summary_names_the_layer_the_engine_calls_the_zone_effect() {
+    let (state, _tmp) = isolated_state();
+    let app = api::build_router(Arc::clone(&state), None);
+    let aurora = seed_tree(&state).await;
+    let ember = sample_effect("Ember");
+    let _ = state
+        .domains
+        .effects
+        .register(EffectEntry {
+            metadata: ember.clone(),
+            source_path: "/tmp/ember.rs".into(),
+            modified: SystemTime::now(),
+            state: EffectState::Loading,
+        })
+        .await;
+    let forgotten = EffectId::new(Uuid::now_v7());
+
+    // Over Aurora: an Ember layer scoped to one output, which is an
+    // overlay and never the zone's effect.
+    let mut mutation = state.scene_manager.begin_mutation().await;
+    let mut scene = mutation
+        .scenes()
+        .active_scene()
+        .cloned()
+        .expect("a scene is always active");
+    let primary = scene.primary_zone_mut().expect("primary zone");
+    let primary_id = primary.id;
+    let effect_layer = |effect_id| {
+        hypercolor_types::layer::SceneLayer::from_effect(
+            hypercolor_types::layer::SceneLayerId::new(),
+            effect_id,
+            HashMap::new(),
+            HashMap::new(),
+            None,
+        )
+    };
+    let mut scoped = effect_layer(ember.id);
+    scoped.scope = Some(hypercolor_types::layer::LayerScope {
+        outputs: vec!["out-a".to_owned()],
+    });
+    primary.layers.push(scoped);
+    mutation
+        .update_scene(scene.clone())
+        .expect("the overlay should stack");
+    hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
+        .await
+        .expect("the overlay should commit");
+
+    let list = list_zones(&app).await;
+    assert_eq!(
+        listed_zone(&list, &primary_id.to_string())["effect"],
+        json!({ "id": aurora.to_string(), "name": "Aurora" }),
+        "a scoped overlay is not the zone's effect"
+    );
+
+    // A disabled whole-zone Ember layer on top is the zone's effect: the
+    // one rule status and control patches use names it, enabled or not.
+    let mut disabled = effect_layer(ember.id);
+    disabled.enabled = false;
+    scene
+        .primary_zone_mut()
+        .expect("primary zone")
+        .layers
+        .push(disabled);
+    let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation
+        .update_scene(scene.clone())
+        .expect("the disabled layer should stack");
+    hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
+        .await
+        .expect("the disabled layer should commit");
+
+    let list = list_zones(&app).await;
+    assert_eq!(
+        listed_zone(&list, &primary_id.to_string())["effect"],
+        json!({ "id": ember.id.to_string(), "name": "Ember" }),
+        "the summary names the layer the engine addresses as the zone's effect"
+    );
+
+    let mut mutation = state.scene_manager.begin_mutation().await;
+    scene
+        .primary_zone_mut()
+        .expect("primary zone")
+        .layers
+        .push(effect_layer(forgotten));
+    mutation
+        .update_scene(scene)
+        .expect("the unknown effect layer should stack");
+    hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
+        .await
+        .expect("the unknown effect layer should commit");
+
+    let list = list_zones(&app).await;
+    assert_eq!(
+        listed_zone(&list, &primary_id.to_string())["effect"],
+        serde_json::Value::Null,
+        "an effect the catalog no longer knows is not named"
+    );
+}
+
+// ── Zone names ───────────────────────────────────────────────────────────
+
+async fn create_named_zone(app: &axum::Router, name: &str) -> axum::response::Response {
+    send(
+        app,
+        json_request(
+            "POST",
+            "/api/v1/scene/zones".into(),
+            json!({ "name": name }),
+        ),
+    )
+    .await
+}
+
+async fn assert_name_conflict(response: axum::response::Response, holder: &str) {
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let body = body_json(response).await;
+    assert_eq!(body["error"]["code"], "conflict");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("already named")),
+        "the refusal says why: {body}"
+    );
+    assert_eq!(body["error"]["details"], json!({ "zone_id": holder }));
+}
+
+#[tokio::test]
+async fn led_zone_names_are_unique_without_case_or_surrounding_spaces() {
+    let (state, _tmp) = isolated_state();
+    let app = api::build_router(Arc::clone(&state), None);
+    seed_tree(&state).await;
+
+    let desk = create_named_zone(&app, "Desk").await;
+    assert_eq!(desk.status(), StatusCode::CREATED);
+    let desk_id = body_json(desk).await["data"]["id"]
+        .as_str()
+        .expect("zone id")
+        .to_owned();
+    for name in ["Desk", "desk", "  DESK  "] {
+        assert_name_conflict(create_named_zone(&app, name).await, &desk_id).await;
+    }
+
+    let shelf = create_named_zone(&app, "Shelf").await;
+    assert_eq!(shelf.status(), StatusCode::CREATED);
+    let shelf_id = body_json(shelf).await["data"]["id"]
+        .as_str()
+        .expect("zone id")
+        .to_owned();
+    let before = read_document(&app).await["data"]["revision"].clone();
+    for name in ["Desk", " desk", "DESK "] {
+        let refused = send(
+            &app,
+            json_request(
+                "PATCH",
+                format!("/api/v1/scene/zones/{shelf_id}"),
+                json!({ "name": name, "brightness": 0.3 }),
+            ),
+        )
+        .await;
+        assert_name_conflict(refused, &desk_id).await;
+    }
+    let document = read_document(&app).await;
+    assert_eq!(
+        document["data"]["revision"], before,
+        "a refused rename commits nothing"
+    );
+    let list = list_zones(&app).await;
+    let shelf = listed_zone(&list, &shelf_id);
+    assert_eq!(shelf["name"], "Shelf");
+    assert_eq!(shelf["brightness"], json!(1.0));
+
+    let restyled = send(
+        &app,
+        json_request(
+            "PATCH",
+            format!("/api/v1/scene/zones/{shelf_id}"),
+            json!({ "name": "SHELF" }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        restyled.status(),
+        StatusCode::OK,
+        "a zone may restyle its own name"
+    );
+}
+
+/// Store a display zone for a fresh "Panel" screen on its own output, so
+/// several screens of the same model can stand side by side.
+async fn seed_panel_screen(state: &Arc<AppState>, effect_id: EffectId, output: &str) -> ZoneId {
+    let metadata = state
+        .domains
+        .effects
+        .metadata(effect_id)
+        .await
+        .expect("seeded effect");
+    let mut mutation = state.scene_manager.begin_mutation().await;
+    let zone_id = store_legacy_display_zone(
+        &mut mutation,
+        "Panel",
+        &metadata,
+        HashMap::new(),
+        sample_layout(vec![sample_output(output, None)]),
+        hypercolor_types::scene::DisplayFaceTarget::new(hypercolor_types::device::DeviceId::new()),
+    )
+    .expect("face assigns")
+    .id;
+    hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
+        .await
+        .expect("face should commit");
+    zone_id
+}
+
+#[tokio::test]
+async fn display_zones_are_exempt_from_the_zone_name_rule() {
+    let (state, _tmp) = isolated_state();
+    let app = api::build_router(Arc::clone(&state), None);
+    let effect_id = seed_tree(&state).await;
+    let first_panel = seed_panel_screen(&state, effect_id, "out-face-left").await;
+    let second_panel = seed_panel_screen(&state, effect_id, "out-face-right").await;
+
+    let led = create_named_zone(&app, "Panel Face").await;
+    assert_eq!(
+        led.status(),
+        StatusCode::CREATED,
+        "screens named after their device do not hold LED zone names"
+    );
+    let led_id = body_json(led).await["data"]["id"]
+        .as_str()
+        .expect("zone id")
+        .to_owned();
+
+    let list = list_zones(&app).await;
+    for id in [
+        first_panel.to_string(),
+        second_panel.to_string(),
+        led_id.clone(),
+    ] {
+        assert_eq!(listed_zone(&list, &id)["name"], "Panel Face");
+    }
+    assert_name_conflict(create_named_zone(&app, "panel face").await, &led_id).await;
+}
+
+#[tokio::test]
+async fn zone_audio_changes_are_fenced_and_reject_unknown_routes() {
+    let (state, _tmp) = isolated_state();
+    let app = api::build_router(state, None);
+    let first = read_document(&app).await;
+    let zone = primary_zone(&first);
+    assert_eq!(zone["audio"], "rig");
+    let uri = format!("/api/v1/scene/zones/{}", zone["id"].as_str().expect("id"));
+    let rev = first["data"]["revision"].as_u64().expect("revision");
+    let patch = |audio: &str| {
+        if_match(
+            json_request("PATCH", uri.clone(), serde_json::json!({"audio": audio})),
+            rev,
+        )
+    };
+    let response = send(&app, patch("none")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_json(response).await["data"]["audio"], "none");
+    assert_eq!(
+        send(&app, patch("rig")).await.status(),
+        StatusCode::PRECONDITION_FAILED
+    );
+    assert!(
+        send(&app, patch("unknown"))
+            .await
+            .status()
+            .is_client_error()
+    );
+    assert_eq!(primary_zone(&read_document(&app).await)["audio"], "none");
 }

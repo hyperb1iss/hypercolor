@@ -93,6 +93,25 @@ Transport a state-changing request arrived on.
 
 One of `http`, `websocket`, `mcp`.
 
+<div class="schema-anchor" id="CpuScheduling"></div>
+
+### CpuScheduling
+
+A thread's CPU scheduling class and nice value.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `class` | [`CpuSchedulingClass`](@/api/rest-schemas.md#CpuSchedulingClass) | yes | Scheduling class. |
+| `nice` | integer (int32) | yes | Nice value, from -20 (most CPU) to 19 (least). The idle class ignores it. |
+
+<div class="schema-anchor" id="CpuSchedulingClass"></div>
+
+### CpuSchedulingClass
+
+The CPU scheduling class a thread runs in.
+
+One of `normal`, `batch`, `idle`, `realtime`, `unknown`.
+
 <div class="schema-anchor" id="DaemonStartupPhase"></div>
 
 ### DaemonStartupPhase
@@ -747,6 +766,7 @@ Used by [`GET /api/v1/system/sensors`](@/api/rest.md#get_sensors) response.
 | `capture_available` | boolean | yes |  |
 | `compositor_acceleration` | [`RenderAccelerationStatus`](@/api/rest-schemas.md#RenderAccelerationStatus) | yes |  |
 | `config_path` | string | yes |  |
+| `cpu_scheduling` | [`CpuScheduling`](@/api/rest-schemas.md#CpuScheduling) or null | no |  |
 | `data_dir` | string | yes |  |
 | `device_count` | integer | yes |  |
 | `effect_count` | integer | yes |  |
@@ -2242,18 +2262,6 @@ One of these variants, told apart by `type`:
 | --- | --- |
 | `"cut"` | none |
 
-## Canvas
-
-<div class="schema-anchor" id="CanvasImageFormat"></div>
-
-### CanvasImageFormat
-
-Image encoding for a canvas capture.
-
-One of `jpeg`, `png`.
-
-Used by [`GET /api/v1/canvas/frame`](@/api/rest.md#get_canvas_frame) parameter.
-
 ## Assets
 
 <div class="schema-anchor" id="AssetScanStatus"></div>
@@ -2301,10 +2309,10 @@ send the literal text.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `file` | binary | yes | The asset bytes, sent as a file part. Required. |
-| `name` | string | no | Display name; defaults to the uploaded file name. Omit the part rather than sending an empty or null value. |
-| `tags` | string | no | Tags, comma separated or as a JSON array of strings. Omit the part when there are none. |
-| `type` | string | no | Asset type hint (`lottie` or `stream`), overriding the `type` query parameter and content sniffing. Omit the part to let the daemon sniff. |
+| `file` | binary | yes | The asset bytes, sent as a file part. The file limit is 2 GiB. A stream URL descriptor may contain up to 1 MiB. Multipart framing permits up to 1 MiB of parser read-ahead. Images larger than 256 MiB are stored with their dimensions and an unscanned status, without a thumbnail. |
+| `name` | string | no | Display name, up to 1 MiB encoded. Defaults to the uploaded file name. Omit the part rather than sending an empty or null value. |
+| `tags` | string | no | Tags, comma separated or as a JSON array of strings, up to 1 MiB encoded. Omit the part when there are none. |
+| `type` | string | no | Asset type hint (`lottie` or `stream`), up to 1 MiB encoded, overriding the `type` query parameter and content sniffing. Omit the part to let the daemon sniff. |
 
 Used by [`POST /api/v1/assets`](@/api/rest.md#upload_asset) request.
 
@@ -2954,6 +2962,7 @@ Request for `POST /api/v1/scenes/{id}/activate`.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `transition_ms` | integer (int64) or null | no | Override the scene's authored transition duration. |
+| `zones` | array of string or null | no | Activate the scene for these of the zones it covers, each an id or an exact name. Every other zone stays as it is, the ones this scene is already on in included. Omitted claims every zone it covers. |
 
 Used by [`POST /api/v1/scenes/{id}/activate`](@/api/rest.md#activate_scene) request.
 
@@ -3046,12 +3055,13 @@ Used by [`POST /api/v1/scene/zones/{zone}/layers`](@/api/rest.md#create_live_zon
 
 Request body for `POST /api/v1/scenes`.
 
-| Field | Type | Required |
-| --- | --- | --- |
-| `description` | string or null | no |
-| `enabled` | boolean or null | no |
-| `mutation_mode` | string or null | no |
-| `name` | string | yes |
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `description` | string or null | no |  |
+| `enabled` | boolean or null | no |  |
+| `mutation_mode` | string or null | no |  |
+| `name` | string | yes |  |
+| `zones` | array of string or null | no | The zones the scene covers, each an id or an exact name. Omitted covers every zone of the rig. The scene starts with nothing in them. |
 
 Used by [`POST /api/v1/scenes`](@/api/rest.md#create_scene) request.
 
@@ -3070,6 +3080,22 @@ Used by [`POST /api/v1/scenes`](@/api/rest.md#create_scene) request.
 Unknown fields are rejected.
 
 Used by [`POST /api/v1/scene/zones`](@/api/rest.md#create_live_zone) request.
+
+<div class="schema-anchor" id="DeactivateSceneRequest"></div>
+
+### DeactivateSceneRequest
+
+`POST /scene/deactivate`: take a scene off, everywhere or in some zones.
+Each zone goes back to the scene beneath.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `scene` | string or null | no | The scene to take off, an id or a name, whether it is on top or beneath another. A zone it is not on in stays as it is. Omitted means the active scene, or with `zones` the scene each of them shows. |
+| `zones` | array of string or null | no | The zones to take it off, each an id or an exact name. Omitted means everywhere it is on. |
+
+Unknown fields are rejected.
+
+Used by [`POST /api/v1/scene/deactivate`](@/api/rest.md#deactivate_scene) request.
 
 <div class="schema-anchor" id="DeleteSceneResponse"></div>
 
@@ -3097,7 +3123,7 @@ Used by [`DELETE /api/v1/scenes/{id}`](@/api/rest.md#delete_scene) response.
 | --- | --- | --- | --- |
 | `assignment` | [`MemberAssignmentTarget`](@/api/rest-schemas.md#MemberAssignmentTarget) or null | no |  |
 | `changes` | array of [`MemberEdit`](@/api/rest-schemas.md#MemberEdit) | no |  |
-| `layer_moves` | array of [`LayerMove`](@/api/rest-schemas.md#LayerMove) or null | no | The scoped layers to move with the outputs, replayed from a receipt's `layer_moves` beside its `changes`. Omitted, the daemon decides which scoped layers follow the moved outputs. Present, exactly these moves are applied and nothing else is carried, so replaying a receipt's reversed moves restores each layer's zone, stack position, and scope. Only valid with explicit `changes`. |
+| `layer_moves` | array of [`LayerMove`](@/api/rest-schemas.md#LayerMove) or null | no | The scoped layers to move with the outputs, replayed from a receipt's `layer_moves` beside its `changes`. Omitted, the daemon decides which scoped layers follow the moved outputs. Present, exactly these moves are applied and nothing else is carried, so replaying a receipt's reversed moves restores each layer's zone, stack position, and scope. A move that does not follow an output these `changes` move between zones is refused. Only valid with explicit `changes`. |
 | `scene_id` | string | yes |  |
 
 Unknown fields are rejected.
@@ -3234,6 +3260,7 @@ Unknown fields are rejected.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `audio` | [`ZoneAudio`](@/api/rest-schemas.md#ZoneAudio) or null | no |  |
 | `brightness` | number (float) or null | no |  |
 | `color` | string or null | no | Tri-state: missing leaves the color, `null` clears it, a value sets it. |
 | `enabled` | boolean or null | no |  |
@@ -3320,7 +3347,8 @@ Unknown fields are rejected.
 
 Whole-document replacement body for `PUT /api/v1/scenes/{id}`.
 
-Accepts the [`SceneDocument`](@/api/rest-schemas.md#SceneDocument) a `GET` returned, edited in place. The
+Accepts the [`SceneDocument`](@/api/rest-schemas.md#SceneDocument) a `GET` returned, edited in place. A zone
+left out of `zones` is one the scene stops covering. The
 server-owned fields it echoes are checked rather than written: `id`,
 `kind`, and `is_default` must match the stored scene, and `revision`
 is an optimistic-concurrency precondition with the same meaning as
@@ -3353,8 +3381,17 @@ Used by [`PUT /api/v1/scenes/{id}`](@/api/rest.md#update_scene) request.
 
 ### ReplaceZoneRequest
 
+What a scene shows in one zone, in a whole-scene replacement.
+
+`layers`, `brightness`, and `enabled` are written. The zone itself is the
+rig's, so `name`, `description`, `role`, `audio`, `color`, `members`, and `layout`
+are accepted as a read-back document carries them and ignored; the zone
+routes change them. `id` says which zone, and without one the rig's zone
+of that `name` is meant. A zone the rig does not have is refused.
+
 | Field | Type | Required |
 | --- | --- | --- |
+| `audio` | [`ZoneAudio`](@/api/rest-schemas.md#ZoneAudio) | no |
 | `brightness` | number (float) | yes |
 | `color` | string or null | no |
 | `description` | string or null | no |
@@ -3366,6 +3403,7 @@ Used by [`PUT /api/v1/scenes/{id}`](@/api/rest.md#update_scene) request.
 | `members` | array of [`ZoneMember`](@/api/rest-schemas.md#ZoneMember) | no |
 | `name` | string | yes |
 | `role` | string | no |
+| `scene` | [`ZoneSceneRef`](@/api/rest-schemas.md#ZoneSceneRef) or null | no |
 | `view_of` | [`ZoneViewOf`](@/api/rest-schemas.md#ZoneViewOf) or null | no |
 
 Unknown fields are rejected.
@@ -3454,6 +3492,8 @@ One saved scene as listed by `GET /api/v1/scenes`.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `activation_brightness` | number (float) or null | no | Brightness applied on activation, when the scene sets one. |
+| `active_zones` | array of string | no | The lighting zones that show this scene now. Empty when it is not active, or when scenes above it own every zone it covers. |
+| `covers` | array of string | no | The lighting zones the scene has a look for. Activating it changes these and leaves every other zone alone. |
 | `description` | string or null | no |  |
 | `enabled` | boolean | no | Whether the scene participates in activation. Defaults true for daemons that predate the field. |
 | `id` | string | yes |  |
@@ -3488,14 +3528,26 @@ Used by [`GET /api/v1/scenes`](@/api/rest.md#list_scenes) response.
 
 Request body for `POST /api/v1/scenes/snapshot`.
 
-| Field | Type | Required |
-| --- | --- | --- |
-| `description` | string or null | no |
-| `name` | string | yes |
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `description` | string or null | no |  |
+| `name` | string | yes |  |
+| `zones` | array of string or null | no | Save what these zones show, each an id or an exact name. Omitted saves the whole rig. The screens no zone places, the active layout, and the unassigned-output policy are saved with the primary zone. |
 
 Unknown fields are rejected.
 
 Used by [`POST /api/v1/scenes/snapshot`](@/api/rest.md#snapshot_scene) request.
+
+<div class="schema-anchor" id="ZoneEffectSummary"></div>
+
+### ZoneEffectSummary
+
+A zone's effect, as its summary names it.
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `id` | string | yes |
+| `name` | string | yes |
 
 <div class="schema-anchor" id="ZoneLayoutRequest"></div>
 
@@ -3511,6 +3563,45 @@ in the same compact shape the zone resource reads back.
 Unknown fields are rejected.
 
 Used by [`PUT /api/v1/scene/zones/{zone}/layout`](@/api/rest.md#put_live_zone_layout) request.
+
+<div class="schema-anchor" id="ZoneSummary"></div>
+
+### ZoneSummary
+
+One zone of the live scene as `GET /scene/zones` lists it: what a
+remote control needs to show and drive the zone, without its layer
+stack or layout. The list holds the zones `GET /scene` carries, in the
+same order, display zones included.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `brightness` | number (float) | yes |  |
+| `color` | string or null | no |  |
+| `effect` | [`ZoneEffectSummary`](@/api/rest-schemas.md#ZoneEffectSummary) or null | no |  |
+| `enabled` | boolean | yes |  |
+| `id` | string | yes |  |
+| `member_count` | integer | yes | How many device segments the zone holds. |
+| `name` | string | yes |  |
+| `role` | string | no |  |
+| `scene` | [`ZoneSceneRef`](@/api/rest-schemas.md#ZoneSceneRef) or null | no |  |
+
+<div class="schema-anchor" id="ZoneSummaryListResponse"></div>
+
+### ZoneSummaryListResponse
+
+Canonical list payload: honest pagination or none at all.
+
+`page: None` means the response is complete — no fabricated
+`limit`/`has_more` block pretending a paging contract that doesn't
+exist. `page: Some` means the endpoint genuinely pages.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `items` | array of [`ZoneSummary`](@/api/rest-schemas.md#ZoneSummary) | yes | The items. |
+| `page` | [`PageInfo`](@/api/rest-schemas.md#PageInfo) or null | no |  |
+| `total` | integer (int64) | yes | Total matching items (across all pages when paged). |
+
+Used by [`GET /api/v1/scene/zones`](@/api/rest.md#list_live_zones) response.
 
 ## Layouts
 
@@ -4524,6 +4615,16 @@ One of these variants, told apart by `kind`:
 Blend mode used by authored layers and display faces.
 
 One of `replace`, `alpha`, `add`, `screen`, `multiply`, `overlay`, `soft_light`, `color_dodge`, `difference`, `tint`, `luma_reveal`.
+
+<div class="schema-anchor" id="CanvasImageFormat"></div>
+
+### CanvasImageFormat
+
+Image encoding for a canvas capture.
+
+One of `jpeg`, `png`.
+
+Used by [`GET /api/v1/canvas/frame`](@/api/rest.md#get_canvas_frame) parameter, [`GET /api/v1/scene/zones/{zone}/frame`](@/api/rest.md#get_zone_frame) parameter.
 
 <div class="schema-anchor" id="ComponentCanvasSize"></div>
 
@@ -5584,6 +5685,14 @@ Winding direction for circular topologies.
 
 One of `clockwise`, `counter_clockwise`.
 
+<div class="schema-anchor" id="ZoneAudio"></div>
+
+### ZoneAudio
+
+The audio feed shared by all layers in a zone.
+
+One of `rig`, `none`.
+
 <div class="schema-anchor" id="ZoneLayoutResource"></div>
 
 ### ZoneLayoutResource
@@ -5624,10 +5733,15 @@ Type: string.
 
 ### ZoneResource
 
-One authored zone inside the live document (Spec 78 §1.3).
+One zone inside a scene document.
+
+The zone itself is the rig's: its id, name, description, role, color,
+members, and layout are the same under every scene. Its layers,
+brightness, and power are what `scene` shows in it.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `audio` | [`ZoneAudio`](@/api/rest-schemas.md#ZoneAudio) | no |  |
 | `brightness` | number (float) | yes |  |
 | `color` | string or null | no |  |
 | `description` | string or null | no |  |
@@ -5639,9 +5753,27 @@ One authored zone inside the live document (Spec 78 §1.3).
 | `members` | array of [`ZoneMember`](@/api/rest-schemas.md#ZoneMember) | yes | Device segments assigned to this zone, addressed by membership id (Spec 78 §1.2) — never by device-scoped segment name. |
 | `name` | string | yes |  |
 | `role` | string | no |  |
+| `scene` | [`ZoneSceneRef`](@/api/rest-schemas.md#ZoneSceneRef) or null | no |  |
 | `view_of` | [`ZoneViewOf`](@/api/rest-schemas.md#ZoneViewOf) or null | no |  |
 
 Used by [`POST /api/v1/scene/zones`](@/api/rest.md#create_live_zone) response, [`GET /api/v1/scene/zones/{zone}`](@/api/rest.md#get_live_zone) response, [`PATCH /api/v1/scene/zones/{zone}`](@/api/rest.md#patch_live_zone) response, [`POST /api/v1/scene/zones/{zone}/layers`](@/api/rest.md#create_live_zone_layer) response, [`PATCH /api/v1/scene/zones/{zone}/layers/order`](@/api/rest.md#reorder_live_zone_layers) response, [`PUT /api/v1/scene/zones/{zone}/layers/{layer}`](@/api/rest.md#replace_live_zone_layer) response, [`DELETE /api/v1/scene/zones/{zone}/layers/{layer}`](@/api/rest.md#delete_live_zone_layer) response, [`PATCH /api/v1/scene/zones/{zone}/layers/{layer}/controls`](@/api/rest.md#patch_live_layer_controls) response, [`PUT /api/v1/scene/zones/{zone}/layout`](@/api/rest.md#put_live_zone_layout) response, [`POST /api/v1/scene/zones/{zone}/members`](@/api/rest.md#assign_live_zone_members) response, [`DELETE /api/v1/scene/zones/{zone}/members/{member}`](@/api/rest.md#unassign_live_zone_member) response.
+
+<div class="schema-anchor" id="ZoneSceneRef"></div>
+
+### ZoneSceneRef
+
+The scene a zone shows, with what a client needs to know whether the
+zone is locked.
+
+Under `snapshot`, edits of the zone's layers and controls are refused,
+and its power and brightness still turn without rewriting the scene. An
+effect or color always lands: the scene lets go of the zone.
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `id` | string | yes |
+| `mutation_mode` | string | no |
+| `name` | string | yes |
 
 <div class="schema-anchor" id="ZoneShape"></div>
 

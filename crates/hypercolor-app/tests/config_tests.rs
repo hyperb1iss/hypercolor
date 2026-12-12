@@ -281,6 +281,10 @@ fn macos_bundle_plists_declare_required_permissions() {
 
     let expected_privacy_entries = BTreeMap::from([
         (
+            "NSAudioCaptureUsageDescription",
+            "Hypercolor listens to system audio to sync your lights with playback.",
+        ),
+        (
             "NSMicrophoneUsageDescription",
             "Hypercolor uses your microphone for audio-reactive lighting effects.",
         ),

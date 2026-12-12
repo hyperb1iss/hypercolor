@@ -1,6 +1,9 @@
 //! Content-addressed user media asset storage.
 
 pub mod portable;
+mod scan;
+mod upload;
+pub use upload::StagedAssetUpload;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -345,6 +348,11 @@ impl AssetLibrary {
     }
 
     #[must_use]
+    pub fn limits(&self) -> AssetLibraryLimits {
+        self.limits
+    }
+
+    #[must_use]
     pub fn stream_url_policy(&self) -> &StreamUrlPolicy {
         &self.stream_url_policy
     }
@@ -455,9 +463,25 @@ impl AssetLibrary {
 
         let scan = scan_metadata(bytes, options.type_hint, &self.stream_url_policy)?;
         let object_path = self.write_object_once(&hash, bytes)?;
+        let id = identity.unwrap_or_default();
+        if is_thumbnail_source(&scan.mime_type) {
+            self.write_thumbnail(&id, bytes)?;
+        }
+        self.commit_upload(id, hash, byte_len, scan, options, &object_path)
+    }
+
+    fn commit_upload(
+        &mut self,
+        id: AssetId,
+        hash: String,
+        byte_len: u64,
+        scan: ScannedMetadata,
+        options: AssetUploadOptions,
+        object_path: &Path,
+    ) -> Result<AssetUpsert, AssetLibraryError> {
         let now = now_utc();
         let record = MediaAssetRecord {
-            id: identity.unwrap_or_default(),
+            id,
             name: sanitize_name(&options.name),
             hash_sha256: hash,
             mime_type: scan.mime_type,
@@ -469,13 +493,9 @@ impl AssetLibrary {
             tags: sanitize_tags(options.tags),
             created_at: now,
             modified_at: now,
-            scan_status: AssetScanStatus::Ready,
+            scan_status: scan.status,
             warnings: self.warnings_for_new_asset(byte_len),
         };
-
-        if is_thumbnail_source(&record.mime_type) {
-            self.write_thumbnail(&record.id, bytes)?;
-        }
 
         let mut candidate = self.index.clone();
         candidate.upsert(record.clone());
@@ -485,7 +505,7 @@ impl AssetLibrary {
         let event = AssetEvent::Added {
             record: record.clone(),
         };
-        warn_if_over_soft_cap(&record, &object_path, self.limits);
+        warn_if_over_soft_cap(&record, object_path, self.limits);
 
         Ok(AssetUpsert {
             record,
@@ -866,6 +886,7 @@ struct DiscoveredObject {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ScannedMetadata {
+    status: AssetScanStatus,
     mime_type: String,
     intrinsic_width: Option<u32>,
     intrinsic_height: Option<u32>,
@@ -945,6 +966,7 @@ fn scan_metadata(
     };
 
     let mut metadata = ScannedMetadata {
+        status: AssetScanStatus::Ready,
         mime_type,
         intrinsic_width: None,
         intrinsic_height: None,
@@ -975,6 +997,16 @@ fn sniff_mime(
     {
         return Some("application/vnd.hypercolor.stream-url".to_owned());
     }
+    if let Some(mime) = sniff_binary_mime(bytes) {
+        return Some(mime);
+    }
+    if is_lottie(bytes) {
+        return Some("application/json".to_owned());
+    }
+    None
+}
+
+fn sniff_binary_mime(bytes: &[u8]) -> Option<String> {
     if is_png(bytes) {
         return Some(if is_apng(bytes) {
             "image/apng".to_owned()
@@ -996,9 +1028,6 @@ fn sniff_mime(
     }
     if is_webm(bytes) {
         return Some("video/webm".to_owned());
-    }
-    if is_lottie(bytes) {
-        return Some("application/json".to_owned());
     }
     None
 }

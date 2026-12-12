@@ -96,6 +96,7 @@ fn build_fixture_scene() -> Scene {
     };
 
     let group = Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId(FIXTURE_GROUP_UUID),
         name: "Default zone".to_owned(),
         description: Some("Fixture render group".to_owned()),

@@ -129,6 +129,83 @@ pub(crate) fn resolve_profile_bindings(
     validate_attachment_bindings(device, &profile.slots, &profile.bindings, registry).ok()
 }
 
+/// Retain unresolved bindings so an edit never silently drops authored wiring.
+pub(super) fn recover_missing_slots(
+    device: &DeviceInfo,
+    previous: &[ComponentSlot],
+    profile: &mut DeviceComponentProfile,
+    registry: &ComponentRegistry,
+) {
+    for index in 0..profile.bindings.len() {
+        let binding = &profile.bindings[index];
+        let Some(old) = previous.iter().find(|slot| slot.id == binding.slot_id) else {
+            continue;
+        };
+        let Some(template) = registry.get(&binding.template_id) else {
+            continue;
+        };
+        let Some(start) = old.led_start.checked_add(binding.led_offset) else {
+            continue;
+        };
+        let len = binding.effective_led_count(template);
+        if profile.slots.iter().any(|slot| {
+            slot.id == binding.slot_id
+                && binding
+                    .led_offset
+                    .checked_add(len)
+                    .is_some_and(|end| end <= slot.led_count)
+        }) {
+            continue;
+        }
+        // Conditional ports can occupy the same physical LEDs. The range
+        // alone cannot identify which connector the user wired.
+        if previous.iter().any(|other| {
+            other.id != old.id
+                && start < other.led_end_exclusive()
+                && other.led_start < start.saturating_add(len)
+        }) {
+            continue;
+        }
+        let mut matches = profile.slots.iter().filter_map(|slot| {
+            if previous
+                .iter()
+                .any(|old| old.id == slot.id && old.led_start != slot.led_start)
+            {
+                return None;
+            }
+            let offset = start.checked_sub(slot.led_start)?;
+            (len > 0
+                && offset.checked_add(len)? <= slot.led_count
+                && slot.supports_template(template)
+                && template_supports_device_slot(template, device, &slot.id))
+            .then_some((slot, offset))
+        });
+        if let Some((slot, offset)) = matches.next()
+            && matches.next().is_none()
+        {
+            let collides = binding.enabled
+                && profile.bindings.iter().enumerate().any(|(i, other)| {
+                    i != index
+                        && other.enabled
+                        && other.slot_id == slot.id
+                        && other.led_offset < offset.saturating_add(len)
+                        && registry.get(&other.template_id).is_some_and(|t| {
+                            offset
+                                < other
+                                    .led_offset
+                                    .saturating_add(other.effective_led_count(t))
+                        })
+                });
+            if collides {
+                continue;
+            }
+            let binding = &mut profile.bindings[index];
+            binding.slot_id.clone_from(&slot.id);
+            binding.led_offset = offset;
+        }
+    }
+}
+
 pub(crate) fn validate_attachment_bindings(
     device: &DeviceInfo,
     slots: &[ComponentSlot],

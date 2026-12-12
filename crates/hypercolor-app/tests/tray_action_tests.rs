@@ -90,4 +90,24 @@ fn daemon_actions_resolve_to_daemon_client_commands() {
         actions::target_for_action(&MenuAction::StopEffect),
         ActionTarget::DaemonCommand(TrayCommand::StopEffect)
     );
+    assert_eq!(
+        actions::target_for_action(&MenuAction::SetZoneEnabled {
+            zone_id: "theater".to_owned(),
+            enabled: false,
+        }),
+        ActionTarget::DaemonCommand(TrayCommand::SetZoneEnabled {
+            zone_id: "theater".to_owned(),
+            enabled: false,
+        })
+    );
+    assert_eq!(
+        actions::target_for_action(&MenuAction::SetZoneBrightness {
+            zone_id: "theater".to_owned(),
+            percent: 50,
+        }),
+        ActionTarget::DaemonCommand(TrayCommand::SetZoneBrightness {
+            zone_id: "theater".to_owned(),
+            percent: 50,
+        })
+    );
 }

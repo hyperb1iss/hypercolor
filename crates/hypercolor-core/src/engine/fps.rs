@@ -281,12 +281,24 @@ impl FpsController {
     }
 
     /// Set the maximum allowed upshift tier.
-    pub fn set_max_tier(&mut self, max_tier: FpsTier) {
+    ///
+    /// A ceiling below the active tier clamps the tier to it, and the clamp
+    /// is a tier change like any other: the miss streak resets, so the
+    /// clamped tier gets its own
+    /// [`downshift_miss_threshold`](TierTransitionConfig::downshift_miss_threshold)
+    /// misses before it downshifts. Without that, the streak that prompted
+    /// the clamp would immediately drop a second tier.
+    ///
+    /// Returns the new tier when the clamp moved it.
+    pub fn set_max_tier(&mut self, max_tier: FpsTier) -> Option<FpsTier> {
         self.max_tier = max_tier;
-        if self.tier > self.max_tier {
-            self.tier = self.max_tier;
-        }
         self.upshift_eligible_since = None;
+        if self.tier <= max_tier {
+            return None;
+        }
+        self.tier = max_tier;
+        self.reset_transition_state();
+        Some(max_tier)
     }
 
     /// Target frame interval for the current tier.

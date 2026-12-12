@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use hypercolor_core::bus::{DisplayZoneOutputRoute, DisplayZoneViewport};
-use hypercolor_core::scene::ScenePlanSnapshot;
+use hypercolor_core::device::SceneFade;
+use hypercolor_core::scene::{ScenePlanSnapshot, TransitionIdentity, TransitionScope};
 use hypercolor_core::spatial::SpatialEngine;
 use hypercolor_types::device::{DeviceId, DeviceInfo};
 use hypercolor_types::display::{DisplayDescriptor, DisplayPixelFormat};
@@ -24,7 +25,27 @@ pub(crate) struct SceneTransitionSnapshot {
     pub to_scene: Option<SceneId>,
     pub progress: f32,
     pub eased_progress: f32,
+    /// Whether LEDs hold a zone's last colors while it loads.
+    pub awaits_content: bool,
     pub color_interpolation: ColorInterpolation,
+    /// The part of the rig the transition moves.
+    pub scope: TransitionScope,
+}
+
+impl SceneTransitionSnapshot {
+    /// This frame of the transition, for the LEDs.
+    pub(crate) fn led_fade(&self) -> Option<SceneFade> {
+        Some(SceneFade {
+            transition: TransitionIdentity {
+                epoch: self.epoch,
+                from_scene: self.from_scene?,
+                to_scene: self.to_scene?,
+            },
+            progress: self.eased_progress,
+            color_interpolation: self.color_interpolation.clone(),
+            scope: self.scope.clone(),
+        })
+    }
 }
 
 impl Default for SceneTransitionSnapshot {
@@ -35,7 +56,9 @@ impl Default for SceneTransitionSnapshot {
             to_scene: None,
             progress: 0.0,
             eased_progress: 0.0,
+            awaits_content: true,
             color_interpolation: ColorInterpolation::Srgb,
+            scope: TransitionScope::WholeRig,
         }
     }
 }
@@ -49,6 +72,9 @@ pub(crate) struct SceneRuntimeSnapshot {
     pub active_scene_id: Option<SceneId>,
     pub active_scene_name: Option<String>,
     pub active_transition: Option<SceneTransitionSnapshot>,
+    /// The last transition once it is over, and the part of the rig that
+    /// arrived with it. What was cut out of it on the way did not.
+    pub arrived_transition: Option<(TransitionIdentity, TransitionScope)>,
     pub resolved_zones: Arc<[Zone]>,
     pub resolved_zones_revision: u64,
     pub zone_layout_preview_generation: u64,
@@ -254,10 +280,15 @@ async fn current_scene_runtime_snapshot(
     delta_secs: f32,
 ) -> SceneRuntimeSnapshot {
     let plan = state.scene_plan.load();
-    let transition_frame = render_scene_state
-        .frame_state_mut()
-        .reconcile(plan.transition.as_ref(), delta_secs);
-    snapshot_scene_runtime(state, scene_snapshot_cache, &plan, transition_frame).await
+    let clock = render_scene_state.frame_state_mut();
+    let transition_frame = clock.reconcile(plan.transition.as_ref(), delta_secs);
+    let arrived_transition = clock
+        .arrived()
+        .map(|(identity, scope)| (identity, scope.clone()));
+    let mut snapshot =
+        snapshot_scene_runtime(state, scene_snapshot_cache, &plan, transition_frame).await;
+    snapshot.arrived_transition = arrived_transition;
+    snapshot
 }
 
 async fn snapshot_scene_runtime(
@@ -267,18 +298,10 @@ async fn snapshot_scene_runtime(
     transition_frame: Option<TransitionFrame>,
 ) -> SceneRuntimeSnapshot {
     let active_scene_id = plan.active_scene_id;
-    let mut resolved_zones = Arc::clone(&plan.zones);
     let resolved_zones_revision = plan.zones_revision;
-    let zone_layout_preview_generation = if let Some(scene_id) = active_scene_id {
-        let (generation, overrides) = state
-            .zone_layout_previews
-            .scene_overrides_with_generation(scene_id)
-            .await;
-        resolved_zones = apply_zone_layout_previews(resolved_zones, &overrides);
-        generation
-    } else {
-        state.zone_layout_previews.generation()
-    };
+    let (zone_layout_preview_generation, overrides) =
+        state.zone_layout_previews.overrides_with_generation().await;
+    let resolved_zones = apply_zone_layout_previews(Arc::clone(&plan.zones), &overrides);
     let active_scene_name = plan.active_scene_name.clone();
     let unassigned_behavior = plan.unassigned_behavior.clone();
     let device_registry_generation = state.device_registry.generation();
@@ -312,9 +335,12 @@ async fn snapshot_scene_runtime(
                 to_scene: Some(transition.to_scene),
                 progress: frame.progress,
                 eased_progress: frame.eased_progress,
+                awaits_content: frame.awaits_content,
                 color_interpolation: transition.spec.color_interpolation.clone(),
+                scope: whole_rig_if_complete(frame.scope, &resolved_zones),
             },
         ),
+        arrived_transition: None,
         resolved_zones,
         resolved_zones_revision,
         zone_layout_preview_generation,
@@ -324,6 +350,18 @@ async fn snapshot_scene_runtime(
         active_display_zone_descriptors,
         unassigned_behavior,
         device_registry_generation,
+    }
+}
+
+/// `scope`, as the whole rig when it holds every zone of it. Nothing has to
+/// tell the LEDs of such a transition apart, the only kind a rig with one zone
+/// has.
+pub(super) fn whole_rig_if_complete(scope: TransitionScope, zones: &[Zone]) -> TransitionScope {
+    let mut led_zones = zones.iter().filter(|zone| zone.display_target.is_none());
+    if scope.includes_rig() && led_zones.all(|zone| scope.includes(zone.id)) {
+        TransitionScope::WholeRig
+    } else {
+        scope
     }
 }
 
@@ -550,6 +588,7 @@ async fn current_effect_scene_snapshot(
             continue;
         }
 
+        audio_capture_active |= zone.uses_audio_bindings();
         for layer in &zone.layers {
             if !layer.enabled {
                 continue;
@@ -568,7 +607,9 @@ async fn current_effect_scene_snapshot(
                 } => {
                     sensor_input_active |= !control_bindings.is_empty();
                     if let Some(entry) = registry.get(effect_id) {
-                        audio_capture_active |= entry.metadata.audio_reactive;
+                        audio_capture_active |= zone.audio.is_rig()
+                            && entry.metadata.audio_reactive
+                            && !zone.layer_is_dormant(layer);
                         screen_capture_active |= entry.metadata.screen_reactive;
                         interaction_capture_active |= entry.metadata.requires_interaction();
                         media_input_active |= effect_has_tag(&entry.metadata.tags, "media");
@@ -791,6 +832,7 @@ mod tests {
 
     fn sample_zone(effect_id: EffectId) -> Zone {
         Zone {
+            audio: hypercolor_types::scene::ZoneAudio::Rig,
             id: ZoneId::new(),
             name: "Test Zone".into(),
             description: None,
@@ -832,6 +874,7 @@ mod tests {
             active_scene_id: None,
             active_scene_name: None,
             active_transition: None,
+            arrived_transition: None,
             resolved_zones: vec![zone].into(),
             resolved_zones_revision: 7,
             zone_layout_preview_generation: 0,
@@ -1095,7 +1138,7 @@ mod tests {
         preview_layout.canvas_width = 640;
         preview_layout.canvas_height = 360;
 
-        let (scene_id, zone_id) = {
+        let zone_id = {
             let mut mutation = state.scene_manager.begin_mutation().await;
             let zone = mutation
                 .upsert_primary_zone(
@@ -1107,24 +1150,17 @@ mod tests {
                     None,
                 )
                 .expect("test scene should accept a primary zone");
-            let scene = mutation
-                .scenes()
-                .active_scene()
-                .expect("default scene should be active");
-            let scene_id = scene.id;
-            let zone_id = zone.id;
             state
                 .scene_manager
                 .commit_mutation(mutation)
                 .await
                 .expect("test scene should commit");
-            (scene_id, zone_id)
+            zone.id
         };
         state
             .zone_layout_previews
             .set(
                 ZoneLayoutPreviewOwner::new(),
-                scene_id,
                 zone_id,
                 preview_layout.clone(),
             )
@@ -1151,6 +1187,7 @@ mod tests {
             active_scene_id: None,
             active_scene_name: None,
             active_transition: None,
+            arrived_transition: None,
             resolved_zones: vec![sample_zone(effect_id)].into(),
             resolved_zones_revision: 7,
             zone_layout_preview_generation: 0,
@@ -1179,6 +1216,38 @@ mod tests {
                 .await;
         assert!(second.demand.audio_capture_active);
         assert!(second.demand.screen_capture_active);
+
+        let mut muted = sample_zone(effect_id);
+        muted.audio = hypercolor_types::scene::ZoneAudio::None;
+        let mut scene_runtime = scene_runtime;
+        scene_runtime.resolved_zones = vec![muted.clone(), sample_zone(effect_id)].into();
+        scene_runtime.resolved_zones_revision += 1;
+        let mixed =
+            current_effect_scene_snapshot(&state, &mut scene_snapshot_cache, &scene_runtime, false)
+                .await;
+        assert!(mixed.demand.audio_capture_active);
+        let mut zone = sample_zone(effect_id);
+        zone.layers[0].source = LayerSource::ColorFill { rgba: [1.0; 4] };
+        zone.layers[0].bindings.push(LayerBinding {
+            target: LayerParameter::Opacity,
+            source: BindingSource::AudioBand {
+                band: hypercolor_types::layer::AudioBand::Bass,
+            },
+            map: BindingMap::linear(0.0..=1.0, 0.0..=1.0),
+        });
+        scene_runtime.resolved_zones = vec![muted.clone(), zone].into();
+        scene_runtime.resolved_zones_revision += 1;
+        let bound =
+            current_effect_scene_snapshot(&state, &mut scene_snapshot_cache, &scene_runtime, false)
+                .await;
+        assert!(bound.demand.audio_capture_active);
+        scene_runtime.resolved_zones = vec![muted].into();
+        scene_runtime.resolved_zones_revision += 1;
+        let quiet =
+            current_effect_scene_snapshot(&state, &mut scene_snapshot_cache, &scene_runtime, false)
+                .await;
+        assert!(!quiet.demand.audio_capture_active);
+        assert!(quiet.demand.screen_capture_active);
         assert!(
             second.dependency_key.dependency_generation
                 > first.dependency_key.dependency_generation
@@ -1208,6 +1277,7 @@ mod tests {
             active_scene_id: None,
             active_scene_name: None,
             active_transition: None,
+            arrived_transition: None,
             resolved_zones: vec![zone].into(),
             resolved_zones_revision: 7,
             zone_layout_preview_generation: 0,
@@ -1242,6 +1312,7 @@ mod tests {
             active_scene_id: None,
             active_scene_name: None,
             active_transition: None,
+            arrived_transition: None,
             resolved_zones: vec![sample_zone(effect_id)].into(),
             resolved_zones_revision: 7,
             zone_layout_preview_generation: 0,
@@ -1322,6 +1393,7 @@ mod tests {
             active_scene_id: None,
             active_scene_name: None,
             active_transition: None,
+            arrived_transition: None,
             resolved_zones: vec![sample_zone(effect_id)].into(),
             resolved_zones_revision: 7,
             zone_layout_preview_generation: 0,

@@ -88,6 +88,8 @@ futures-util = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 sha2 = { workspace = true }
+imagesize = { workspace = true }
+struson = { workspace = true }
 arc-swap = { workspace = true }
 rayon = { workspace = true }
 toml = { workspace = true }
@@ -125,7 +127,7 @@ gleam = { version = "0.15", optional = true }
 euclid = { version = "0.22", optional = true }
 glow = { workspace = true, optional = true }
 surfman = { workspace = true, optional = true }
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
 tempfile = { workspace = true }
 tar = { workspace = true }
 
@@ -150,6 +152,7 @@ windows = { version = "0.62", default-features = false, features = [
 servo = { workspace = true, features = ["baked-in-resources", "js_jit", "no-wgl"], optional = true }
 
 [dev-dependencies]
+hypercolor-driver-support = { workspace = true, features = ["testing"] }
 hypercolor-persistence = { workspace = true, features = ["persistence-test-hooks"] }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }

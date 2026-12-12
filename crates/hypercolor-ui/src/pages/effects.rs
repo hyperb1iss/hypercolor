@@ -27,10 +27,10 @@ use crate::control_session::{
 };
 use crate::icons::*;
 use crate::toasts;
+use crate::zones::shown::{SceneEdit, lock_notice};
 use crate::zones::{ScenesContext, ZoneEffectState, ZonesContext};
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::effect::{ControlDefinition, EffectCategory};
-use hypercolor_types::scene::{SceneKind, SceneMutationMode};
 
 pub mod phone_view;
 mod support;
@@ -38,7 +38,7 @@ mod zone_controls;
 
 use phone_view::{PANEL_ID, PhoneView, VIEW_PARAM, view_for_key};
 use support::{LoadingSkeleton, drag_callbacks, expand_control_updates, persist_to_storage};
-use zone_controls::{ControlsZoneName, ZoneControlSchemaCache, ZoneScopedControls};
+use zone_controls::{ControlsLock, ControlsZoneName, ZoneControlSchemaCache, ZoneScopedControls};
 
 use crate::style_utils::{category_accent_rgb, filter_chips};
 
@@ -163,6 +163,14 @@ pub fn EffectsPage() -> impl IntoView {
             }
         })
     });
+    // The controls of the primary panel belong to the scene that the zone
+    // they edit shows.
+    let controls_terms = Memo::new(move |_| {
+        fx.active_effect_target
+            .with(|target| target.as_ref().map(|target| target.zone_id.clone()))
+            .map(|zone_id| zones_ctx.terms(SceneEdit::Controls, &zone_id))
+            .unwrap_or_default()
+    });
     let control_session = use_control_patch_session(ControlPatchConfig {
         target: Signal::derive(move || {
             fx.active_effect_target
@@ -180,6 +188,7 @@ pub fn EffectsPage() -> impl IntoView {
         recover: Callback::new(move |()| fx.refresh_active_effect()),
         on_committed,
         flush_guard: None,
+        terms: controls_terms.into(),
     });
 
     // Persist filter changes to localStorage
@@ -255,23 +264,7 @@ pub fn EffectsPage() -> impl IntoView {
         })
     });
 
-    // Per-zone active state: a card lights up when its effect runs in ANY
-    // LED zone of the active scene. The singular `active_effect_id`
-    // (the primary-zone mirror) stays in the set so single-zone scenes —
-    // including the ephemeral default before the scene resource resolves —
-    // keep exactly their old behavior.
-    let active_effect_ids = Memo::new(move |_| {
-        let mut ids = fx.zone_effects.with(|zones| {
-            zones
-                .iter()
-                .filter_map(|state| state.effect_id.clone())
-                .collect::<std::collections::HashSet<_>>()
-        });
-        if let Some(primary) = fx.active_effect_id.get() {
-            ids.insert(primary);
-        }
-        ids
-    });
+    let assignments = crate::components::zone_now_playing::effect_assignments();
 
     // The detail/preview pane serves whichever zones are rendering: in a
     // multi-zone scene it opens when ANY zone is active, not just the
@@ -321,17 +314,14 @@ pub fn EffectsPage() -> impl IntoView {
     });
     // Phones always dock the controls; a float column has no room there.
     let detached = Memo::new(move |_| controls_detached.get() && !phone.get());
-    // Only snapshot-locked scenes get a banner: the daemon rejects their
-    // mutations outright, so the unblock path has to be visible. A merely
-    // active named scene is normal operation, not a warning.
-    let snapshot_locked_warning = Memo::new(move |_| {
-        (fx.active_scene_kind.get() == Some(SceneKind::Named)
-            && fx.active_scene_mutation_mode.get() == Some(SceneMutationMode::Snapshot))
-        .then(|| {
-            fx.active_scene_name
-                .get()
-                .unwrap_or_else(|| "Active scene".to_owned())
-        })
+    // A locked scene refuses edits to what it shows, so the way out has to
+    // be visible. Only the zone this page edits counts: a lock on a scene
+    // that is on in another zone stops nothing here.
+    let locked_zone = Memo::new(move |_| {
+        let target = zones_ctx.target_zone();
+        scenes_ctx
+            .scenes
+            .with(|scenes| lock_notice(target.as_ref(), zones_ctx.multi_zone.get(), scenes))
     });
     let degraded_effect = Memo::new(move |_| {
         let effect_error = fx.last_effect_error.get()?;
@@ -359,7 +349,7 @@ pub fn EffectsPage() -> impl IntoView {
             },
         ))
     });
-    // Deactivation reports itself as a switch to the empty scene id.
+    // Putting Default on reports itself as a switch of the empty scene id.
     let returning_to_default =
         Memo::new(move |_| scenes_ctx.switching.with(|id| id.as_deref() == Some("")));
 
@@ -721,27 +711,37 @@ pub fn EffectsPage() -> impl IntoView {
                     has_active=has_active
                 />
             })}
-            {move || snapshot_locked_warning.get().map(|scene_name| view! {
-                <div class="px-6 pt-4">
-                    <StatusBanner
-                        tone=StatusBannerTone::Warning
-                        title="Snapshot Scene Locked"
-                        subject=scene_name
-                        detail=" is snapshot-locked. Return to Default before applying an effect or changing its controls."
-                    >
-                        <button
-                            class="shrink-0 rounded-lg border border-status-warning/28 px-3 py-1.5 text-[11px] font-medium text-status-warning/92 transition-all duration-200 hover:bg-status-warning/8 disabled:cursor-wait disabled:opacity-60"
-                            disabled=move || returning_to_default.get()
-                            on:click=move |_| scenes_ctx.deactivate.run(())
+            {move || locked_zone.get().map(|notice| {
+                let zones = vec![notice.zone_id];
+                view! {
+                    <div class="px-6 pt-4 max-md:px-4">
+                        <StatusBanner
+                            tone=StatusBannerTone::Warning
+                            title="Scene locked"
+                            subject=notice.scene
+                            detail=notice.detail
                         >
-                            {move || if returning_to_default.get() {
-                                "Returning..."
-                            } else {
-                                "Return to Default"
-                            }}
-                        </button>
-                    </StatusBanner>
-                </div>
+                            // Default is the one scene that is never locked,
+                            // and the scene beneath this one may be.
+                            {notice.action.map(|action| view! {
+                                <button
+                                    class="rounded-lg border border-status-warning/28 px-3 py-1.5 text-[11px] font-medium text-status-warning/92 transition-all duration-200 hover:bg-status-warning/8 disabled:cursor-wait disabled:opacity-60 max-md:min-h-11 max-md:text-xs"
+                                    disabled=move || returning_to_default.get()
+                                    on:click=move |_| scenes_ctx.switch.run(api::SceneSwitch::PutOn {
+                                        scene: None,
+                                        zones: Some(zones.clone()),
+                                    })
+                                >
+                                    {move || if returning_to_default.get() {
+                                        "Returning...".to_owned()
+                                    } else {
+                                        action.clone()
+                                    }}
+                                </button>
+                            })}
+                        </StatusBanner>
+                    </div>
+                }
             })}
             {move || degraded_effect.get().map(|(effect_name, detail)| view! {
                 <div class="px-6 pt-3">
@@ -772,6 +772,12 @@ pub fn EffectsPage() -> impl IntoView {
                     style="min-width: 120px"
                 >
 
+                <Show when=move || zones_ctx.multi_zone.get() || ws.output_paused.get()
+                    || zones_ctx.target_zone().is_some_and(|zone| !zone.enabled)>
+                    <div class="pb-3 shrink-0">
+                        <crate::components::zone_now_playing::ApplyTarget />
+                    </div>
+                </Show>
                 // Effect grid — independently scrollable, below the locked header
                 <div class="ambient-scroll flex-1 min-h-0 overflow-y-auto max-md:flex-none max-md:overflow-visible" style:--ambient-hue=crate::ambient::hue_style()>
                     <Suspense fallback=move || view! { <LoadingSkeleton /> }>
@@ -802,28 +808,19 @@ pub fn EffectsPage() -> impl IntoView {
                                             children=move |(index, effect)| {
                                                 let effect_id = effect.id.clone();
                                                 let fav_effect_id = effect.id.clone();
-                                                let badge_effect_id = effect.id.clone();
+                                                let assignment = Memo::new(move |_| {
+                                                    assignments.with(|by_id| by_id.get(&effect_id).cloned())
+                                                });
                                                 let is_active = Signal::derive(move || {
-                                                    active_effect_ids.with(|ids| ids.contains(effect_id.as_str()))
+                                                    assignment.with(|item| item.as_ref().is_some_and(|item| item.enabled))
                                                 });
                                                 let is_favorite = Signal::derive(move || {
-                                                    fx.favorite_ids.get().contains(&fav_effect_id)
+                                                    fx.favorite_ids.with(|ids| ids.contains(&fav_effect_id))
                                                 });
-                                                // Zone badge data only in multi-zone scenes;
-                                                // single-zone cards render exactly as before.
                                                 let active_zone_names = Signal::derive(move || {
-                                                    if !zones_ctx.multi_zone.get() {
-                                                        return Vec::new();
-                                                    }
-                                                    fx.zone_effects.with(|zones| {
-                                                        zones
-                                                            .iter()
-                                                            .filter(|state| {
-                                                                state.effect_id.as_deref()
-                                                                    == Some(badge_effect_id.as_str())
-                                                            })
-                                                            .map(|state| state.zone.name.clone())
-                                                            .collect()
+                                                    assignment.with(|item| match item {
+                                                        Some(item) if zones_ctx.multi_zone.get() || !item.enabled => item.labels.clone(),
+                                                        _ => Vec::new(),
                                                     })
                                                 });
                                                 view! {
@@ -935,6 +932,7 @@ pub fn EffectsPage() -> impl IntoView {
                                                             "Controls"
                                                         </h3>
                                                         <ControlsZoneName />
+                                                        <ControlsLock />
                                                         <div class="flex-1" />
                                                         <button
                                                             class="p-1 rounded-md hover:bg-surface-hover/40 text-fg-tertiary/50 hover:text-fg-secondary transition-all duration-150 max-md:hidden"
@@ -953,6 +951,7 @@ pub fn EffectsPage() -> impl IntoView {
                                                         control_values=control_values
                                                         accent_rgb=accent_rgb
                                                         on_control_change=on_control_change
+                                                        terms=controls_terms
                                                         schema_cache=zone_schema_cache
                                                     />
                                                     <CaptureSharedControls
@@ -1012,6 +1011,7 @@ pub fn EffectsPage() -> impl IntoView {
                                                                 "Controls"
                                                             </h3>
                                                             <ControlsZoneName />
+                                                            <ControlsLock />
                                                             <div class="flex-1" />
                                                             <button
                                                                 class="p-1 rounded-md hover:bg-surface-hover/40 text-fg-tertiary/50 hover:text-fg-secondary transition-all duration-150"
@@ -1030,6 +1030,7 @@ pub fn EffectsPage() -> impl IntoView {
                                                             control_values=control_values
                                                             accent_rgb=accent_rgb
                                                             on_control_change=on_control_change
+                                                            terms=controls_terms
                                                             schema_cache=zone_schema_cache
                                                         />
                                                         <CaptureSharedControls

@@ -26,8 +26,9 @@ use crate::input::traits::{
     ProtectedSourceAuthorizationAction, SourceCapabilityContext, SourceRoleBinding,
 };
 use crate::input::{
-    HostInputFold, HostInputFoldDiagnostics, HostInputPublishOutcome, HostInputSink, SourceIssue,
-    SourceKind, SourceSessionSlot, SourceStatusHandle, SourceStatusReporter,
+    HostInputFold, HostInputFoldDiagnostics, HostInputPublishOutcome, HostInputSink,
+    HostKeyObserver, SourceIssue, SourceKind, SourceSessionSlot, SourceStatusHandle,
+    SourceStatusReporter,
 };
 use hypercolor_types::event::TimedInputEvent;
 
@@ -860,6 +861,10 @@ impl ManagedSource for MacosHostInput {
 }
 
 impl InteractionSource for MacosHostInput {
+    fn set_host_key_observer(&mut self, observer: Option<Arc<dyn HostKeyObserver>>) {
+        self.fold.set_key_observer(observer);
+    }
+
     fn set_capability_context(&mut self, context: &SourceCapabilityContext) -> anyhow::Result<()> {
         let Some(owner) = MacosCapabilityOwner::from_id(&context.owner) else {
             return Ok(());

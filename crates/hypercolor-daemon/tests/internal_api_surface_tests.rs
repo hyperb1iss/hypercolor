@@ -1112,7 +1112,7 @@ fn runtime_state_writers_share_the_runtime_session_authority() {
             !path.ends_with("domain/context.rs")
                 && !path.ends_with("domain/context/portable.rs")
                 && !path.ends_with("runtime_state.rs")
-                && !path.ends_with("startup/services.rs")
+                && !path.ends_with("stored_rig.rs")
         })
         .filter(|(_, source)| {
             source.contains("runtime_state::reserve_save")
@@ -1167,19 +1167,15 @@ fn scene_store_writers_share_the_scene_service_authority() {
         "commit_admitted",
         "with_reservation",
         "file_writer",
-        "replace_named_scenes",
-        "persist_normalization",
+        "replace_rig",
         "kick_persistence",
-        "sync_from_manager",
     ];
     let bypasses = sources
         .iter()
         .filter(|(path, _)| {
             !path.ends_with("domain/scene.rs")
                 && !path.ends_with("domain/scene/portable.rs")
-                && !path.ends_with("profile_import.rs")
                 && !path.ends_with("scene_store.rs")
-                && !path.ends_with("startup/services.rs")
         })
         .flat_map(|(path, source)| {
             raw_writer_members
@@ -1233,12 +1229,11 @@ fn scene_store_writers_share_the_scene_service_authority() {
     assert!(!scene_store.contains("pub struct SceneStore {"));
     assert!(!scene_store.contains("derive(Debug, Clone)\npub(crate) struct SceneStore"));
     for public_writer in [
-        "pub fn new(",
+        "pub fn holding(",
         "pub fn save(",
         "pub fn reserve_save(",
         "pub fn save_reserved(",
-        "pub fn replace_named_scenes(",
-        "pub fn migrate_effect_ids(",
+        "pub fn replace_rig(",
     ] {
         assert!(
             !scene_store.contains(public_writer),
@@ -1254,14 +1249,11 @@ fn scene_store_writers_share_the_scene_service_authority() {
     let raw_constructors = sources
         .iter()
         .filter(|(path, _)| {
-            !path.ends_with("app_state.rs")
-                && !path.ends_with("startup/services.rs")
-                && !path.ends_with("profile_import.rs")
+            !path.ends_with("stored_rig.rs")
                 && !path.ends_with("scene_store.rs")
+                && !path.ends_with("domain/device_binding/persistence_tests.rs")
         })
-        .filter(|(_, source)| {
-            source.contains("SceneStore::new(") || source.contains("SceneStore::load(")
-        })
+        .filter(|(_, source)| source.contains("SceneStore::holding("))
         .map(|(path, _)| path.display().to_string())
         .collect::<Vec<_>>();
     assert!(
@@ -1274,11 +1266,11 @@ fn scene_store_writers_share_the_scene_service_authority() {
     assert!(library.contains("pub(crate) mod profile_import;"));
     assert!(!library.contains("pub mod profile_import;"));
     let profile_import = source("profile_import.rs");
-    assert!(profile_import.contains("pub(crate) fn import_profiles("));
-    assert!(!profile_import.contains("pub fn import_profiles("));
+    assert!(profile_import.contains("pub(crate) fn import_profiles<"));
+    assert!(!profile_import.contains("pub fn import_profiles"));
     let profile_import_callers = sources
         .iter()
-        .filter(|(path, _)| !path.ends_with("startup/services.rs"))
+        .filter(|(path, _)| !path.ends_with("stored_rig.rs"))
         .filter(|(_, source)| source.contains("profile_import::import_profiles("))
         .map(|(path, _)| path.display().to_string())
         .collect::<Vec<_>>();
@@ -1286,6 +1278,21 @@ fn scene_store_writers_share_the_scene_service_authority() {
         profile_import_callers.is_empty(),
         "profile import escaped startup ownership:\n{}",
         profile_import_callers.join("\n")
+    );
+
+    // Two files written from two places is how one of them ends up behind.
+    let updates = sources
+        .iter()
+        .filter(|(path, _)| {
+            !path.ends_with("stored_rig.rs") && !path.ends_with("startup/services.rs")
+        })
+        .filter(|(_, source)| source.contains("Access::Update"))
+        .map(|(path, _)| path.display().to_string())
+        .collect::<Vec<_>>();
+    assert!(
+        updates.is_empty(),
+        "only startup opens the stored rig for writing:\n{}",
+        updates.join("\n")
     );
 }
 

@@ -40,6 +40,7 @@ pub mod gpu_device;
 pub mod gpu_errors;
 mod input_publication;
 mod layer_runtime;
+mod led_transition;
 mod lighting_feed;
 mod output_gate;
 mod pipeline_driver;
@@ -58,6 +59,7 @@ pub mod sparkleflinger;
 pub mod supervision;
 mod supervisor;
 mod unassigned_output;
+mod zone_brightness;
 mod zone_previews;
 
 use std::any::Any;

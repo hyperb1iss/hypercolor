@@ -26,10 +26,12 @@ mod output_lanes;
 mod output_telemetry;
 mod registry;
 mod routing;
+mod scene_fade;
 mod warnings;
 
 pub use backend_io::BackendIo;
-use brightness::DeviceOutputBrightness;
+pub use brightness::SceneZoneBrightness;
+use brightness::{DeviceOutputBrightness, SceneZoneBrightnessState};
 use display_output::DisplayDeliveryAuthority;
 pub use display_output::{
     DisplayDeliverySupervisorStatistics, DisplayOutputLane, DisplayOutputStatistics,
@@ -37,6 +39,8 @@ pub use display_output::{
 use output_coordinator::DeviceOutputCoordinator;
 pub use output_coordinator::DirectControlGuard;
 use routing::{DeviceMapping, RoutingPlan};
+pub use scene_fade::SceneFade;
+use scene_fade::SceneLeds;
 use warnings::DeviceOutputWarnings;
 
 type BackendHandle = Arc<dyn DeviceBackend>;
@@ -103,6 +107,12 @@ pub struct BackendManager {
 
     /// User-configured per-device software output brightness state.
     output_brightness: DeviceOutputBrightness,
+
+    /// Brightness the active scene's zones apply to the outputs they own.
+    scene_zone_brightness: SceneZoneBrightnessState,
+
+    /// The scene transition in progress and the scene's unassigned policy.
+    scene_leds: SceneLeds,
 
     /// Color model of each device that does not take linear-light bytes.
     output_color_spaces: HashMap<DeviceId, DeviceColorSpace>,

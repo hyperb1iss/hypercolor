@@ -40,6 +40,10 @@ name = "domain_scene_service_tests"
 required-features = ["persistence-test-hooks"]
 
 [[test]]
+name = "durable_zones_api_tests"
+required-features = ["persistence-test-hooks"]
+
+[[test]]
 name = "render_thread_tests"
 required-features = ["persistence-test-hooks"]
 
@@ -101,6 +105,8 @@ default = [
 servo = ["hypercolor-core/servo"]
 
 [dependencies]
+encoding_rs.workspace = true
+mime.workspace = true
 hypercolor-color = { workspace = true }
 hypercolor-gpu-frame = { workspace = true }
 hypercolor-types = { workspace = true, features = ["schema"] }
@@ -194,6 +200,7 @@ hypercolor-core = { path = "../hypercolor-core", default-features = false, featu
 hypercolor-windows-input = { path = "../hypercolor-windows-input" }
 
 [dev-dependencies]
+hypercolor-driver-support = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
 http = "1.5"
 criterion = { workspace = true }

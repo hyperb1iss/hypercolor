@@ -120,6 +120,21 @@ pub struct DeviceFeatures {
     /// a frame it cannot fit rather than truncating it.
     #[serde(default)]
     pub max_display_frame_len: Option<usize>,
+
+    /// Set on a keyboard whose LED matrix has one LED under each key, in the
+    /// keys' own row and column order. A host key press then has a place on
+    /// the device's surface; see [`key_layout`](crate::key_layout).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_matrix: Option<KeyMatrix>,
+}
+
+/// How a keyboard's keys sit on its LED matrix.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyMatrix {
+    /// Matrix columns to the left of the column under the board's first
+    /// key, such as a macro-key column the model leaves unpopulated.
+    #[serde(default)]
+    pub leading_columns: u8,
 }
 
 /// Generic scroll wheel operating mode.

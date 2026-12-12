@@ -76,6 +76,7 @@ async fn status_advertises_multi_zone_backend_capabilities() {
     assert!(capabilities.contains(&"zone-crud"));
     assert!(capabilities.contains(&"zone-device-assignment"));
     assert!(capabilities.contains(&"zone-layout-edit"));
+    assert!(capabilities.contains(&"zone-frame-still"));
     assert!(capabilities.contains(&"zone-preview-frames"));
     assert!(capabilities.contains(&"scene-unassigned-behavior-write"));
     assert!(
@@ -275,7 +276,13 @@ async fn a_scene_read_can_be_put_back_with_edits() {
 
     let reread = read_scene(&app, &scene_id).await;
     assert_eq!(reread["name"], "Round Trip, Edited");
-    assert_eq!(reread["zones"], document["zones"], "zones survive the trip");
+    for zone in document["zones"].as_array_mut().expect("zones") {
+        zone["scene"]["name"] = reread["name"].clone();
+    }
+    assert_eq!(
+        reread["zones"], document["zones"],
+        "zones survive the trip, naming the scene by its new name"
+    );
 }
 
 #[tokio::test]

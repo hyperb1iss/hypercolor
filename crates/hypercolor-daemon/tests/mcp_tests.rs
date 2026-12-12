@@ -40,7 +40,7 @@ use hypercolor_types::effect::{
 use hypercolor_types::event::{
     ChangeTrigger, EffectStopReason, HypercolorEvent, SceneChangeReason, ZoneChangeKind,
 };
-use hypercolor_types::layer::LayerSource;
+use hypercolor_types::layer::{LayerSource, SceneLayer};
 use hypercolor_types::scene::{SceneId, Zone};
 use hypercolor_types::spatial::{
     EdgeBehavior, LedTopology, NormalizedPosition, Output, SamplingMode, SpatialLayout,
@@ -65,8 +65,19 @@ fn persisted_runtime_snapshot(state: &AppState) -> runtime_state::RuntimeSession
 }
 
 const INIT_BODY: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#;
-fn effect_controls(zone: &Zone) -> Option<&HashMap<String, ControlValue>> {
-    zone.layers.iter().find_map(|layer| match &layer.source {
+/// What the Default scene shows in the only zone of a saved session.
+fn only_default_look(snapshot: &runtime_state::RuntimeSessionSnapshot) -> &[SceneLayer] {
+    assert_eq!(snapshot.default_looks.len(), 1);
+    snapshot
+        .default_looks
+        .values()
+        .next()
+        .map(|look| look.layers.as_slice())
+        .expect("one look")
+}
+
+fn effect_controls(layers: &[SceneLayer]) -> Option<&HashMap<String, ControlValue>> {
+    layers.iter().find_map(|layer| match &layer.source {
         LayerSource::Effect { controls, .. } => Some(controls),
         _ => None,
     })
@@ -590,6 +601,7 @@ async fn seed_multi_zone_primary_assignment(
     let primary_layout = test_layout("primary-layout", vec![test_device_zone("primary-zone")]);
     let custom_zone = test_device_zone("custom-zone");
     let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&primary_layout);
     mutation
         .upsert_primary_zone(
             metadata,
@@ -948,11 +960,16 @@ async fn mcp_http_resources_and_prompts_roundtrip() {
     let resources = resources_payload["result"]["resources"]
         .as_array()
         .expect("resource list array");
-    assert_eq!(resources.len(), 5);
+    assert_eq!(resources.len(), 6);
     assert!(
         resources
             .iter()
             .any(|resource| resource["uri"] == "hypercolor://scenes")
+    );
+    assert!(
+        resources
+            .iter()
+            .any(|resource| resource["uri"] == "hypercolor://zones")
     );
 
     let read_response = post_json(
@@ -1161,7 +1178,10 @@ async fn stateful_scene_tools_persist_named_scenes_and_activation_state() {
     assert_eq!(activate_result["transition_ms"], 250);
 
     let snapshot = persisted_runtime_snapshot(&state);
-    assert_eq!(snapshot.active_scene_id, Some(scene_id.clone()));
+    assert_eq!(
+        snapshot.active_scene_id().map(|id| id.to_string()),
+        Some(scene_id.clone())
+    );
 
     let mut saw_active_scene_event = false;
     while let Ok(timestamped) = events.try_recv() {
@@ -1220,25 +1240,20 @@ async fn stateful_display_face_tool_assigns_and_clears_a_screens_face() {
     );
 
     let assign_snapshot = persisted_runtime_snapshot(&state);
-    assert_eq!(
-        assign_snapshot.active_scene_id,
-        Some(SceneId::DEFAULT.to_string())
-    );
+    assert_eq!(assign_snapshot.active_scene_id(), Some(SceneId::DEFAULT));
     // No zone places this screen, so its face is stored as a display zone
     // and no zone gains an output or a layer for it.
     let stored = assign_snapshot
-        .default_scene_zones
-        .iter()
-        .find(|zone| zone.role == hypercolor_types::scene::ZoneRole::Display)
+        .default_screens
+        .first()
         .expect("the face is stored as a display zone");
     assert_eq!(stored.id.to_string(), assign_result["zone"]["id"]);
     assert_eq!(stored.effect_ids().next(), Some(face.id));
     assert!(
         assign_snapshot
-            .default_scene_zones
-            .iter()
-            .flat_map(|zone| zone.layers.iter())
-            .all(|layer| layer.scope.is_none())
+            .default_looks
+            .values()
+            .all(|look| look.layers.is_empty())
     );
     assert_eq!(assign_result["live_scope"], "scene");
     assert_eq!(assign_result["rendering"], "scene");
@@ -1291,10 +1306,7 @@ async fn stateful_display_face_tool_assigns_and_clears_a_screens_face() {
 
     let clear_snapshot = persisted_runtime_snapshot(&state);
     assert!(
-        clear_snapshot
-            .default_scene_zones
-            .iter()
-            .all(|zone| zone.role != hypercolor_types::scene::ZoneRole::Display),
+        clear_snapshot.default_screens.is_empty(),
         "the stored display zone is removed with its face"
     );
 
@@ -1354,7 +1366,8 @@ fn set_effect_advertises_only_the_closed_cut_transition() {
         vec![
             "controls".to_owned(),
             "query".to_owned(),
-            "transition".to_owned()
+            "transition".to_owned(),
+            "zone".to_owned()
         ]
     );
     let transition = &set_effect.input_schema["properties"]["transition"];
@@ -2029,8 +2042,20 @@ async fn stateful_set_effect_rejects_unknown_transition_fields_and_types() {
     }
 }
 
+async fn scene_named(state: &AppState, name: &str) -> hypercolor_types::scene::Scene {
+    state
+        .scene_manager
+        .snapshot()
+        .await
+        .list()
+        .into_iter()
+        .find(|scene| scene.name == name)
+        .cloned()
+        .expect("the scene is stored")
+}
+
 #[tokio::test]
-async fn stateful_set_effect_conflicts_when_snapshot_scene_is_active() {
+async fn stateful_set_effect_opens_the_zone_a_snapshot_scene_owns() {
     let (state, _tmp) = isolated_state_with_tempdir();
     let state = Arc::new(state);
     insert_test_effect(&state, "Aurora").await;
@@ -2057,7 +2082,9 @@ async fn stateful_set_effect_conflicts_when_snapshot_scene_is_active() {
     .await
     .expect("scene activation should succeed");
 
-    let error = execute_tool_with_state(
+    let saved = scene_named(&state, "Focus").await;
+
+    execute_tool_with_state(
         "set_effect",
         &json!({
             "query": "aurora",
@@ -2065,15 +2092,16 @@ async fn stateful_set_effect_conflicts_when_snapshot_scene_is_active() {
         state.as_ref(),
     )
     .await
-    .expect_err("snapshot scenes should reject MCP effect mutation");
+    .expect("an effect goes into a zone a snapshot scene owns");
 
-    match error {
-        ToolError::Conflict(message) => {
-            assert!(message.contains("snapshot mode"));
-            assert_eq!(ToolError::Conflict(message).error_code(), -32000);
-        }
-        other => panic!("expected snapshot conflict, got {other:?}"),
-    }
+    assert_eq!(scene_named(&state, "Focus").await, saved);
+    let manager = state.scene_manager.snapshot().await;
+    let primary = manager
+        .active_scene()
+        .and_then(hypercolor_types::scene::Scene::primary_zone)
+        .expect("the live scene has a primary zone");
+    assert_eq!(primary.layers.len(), 1);
+    assert_eq!(manager.zone_owner(primary.id), Some(SceneId::DEFAULT));
 }
 
 #[tokio::test]
@@ -2118,19 +2146,18 @@ async fn stateful_set_effect_and_clear_zone_sync_scene_runtime_and_events() {
     };
     assert_eq!(active_zone.effect_ids().next(), Some(effect.id));
     assert_eq!(
-        effect_controls(&active_zone).and_then(|controls| controls.get("speed")),
+        effect_controls(&active_zone.layers).and_then(|controls| controls.get("speed")),
         Some(&ControlValue::Float(7.5))
     );
 
     let active_snapshot = persisted_runtime_snapshot(&state);
-    assert_eq!(active_snapshot.default_scene_zones.len(), 1);
+    let active_layers = only_default_look(&active_snapshot);
     assert_eq!(
-        active_snapshot.default_scene_zones[0].effect_ids().next(),
+        active_layers.first().and_then(SceneLayer::effect_id),
         Some(effect.id)
     );
     assert_eq!(
-        effect_controls(&active_snapshot.default_scene_zones[0])
-            .and_then(|controls| controls.get("speed")),
+        effect_controls(active_layers).and_then(|controls| controls.get("speed")),
         Some(&ControlValue::Float(7.5))
     );
 
@@ -2184,8 +2211,7 @@ async fn stateful_set_effect_and_clear_zone_sync_scene_runtime_and_events() {
     assert!(clear_result["revision"].is_number());
 
     let stopped_snapshot = persisted_runtime_snapshot(&state);
-    assert_eq!(stopped_snapshot.default_scene_zones.len(), 1);
-    assert!(stopped_snapshot.default_scene_zones[0].layers.is_empty());
+    assert!(only_default_look(&stopped_snapshot).is_empty());
 
     let cleared_zone = {
         let manager = state.scene_manager.snapshot().await;
@@ -2304,6 +2330,7 @@ async fn seed_scope_rig(state: &Arc<AppState>) -> (EffectMetadata, DeviceId) {
         ],
     );
     let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&layout);
     mutation
         .upsert_primary_zone(
             &base,
@@ -2604,6 +2631,7 @@ async fn add_layer_gathers_a_device_split_into_logical_devices() {
         ],
     );
     let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&layout);
     mutation
         .upsert_primary_zone(
             &base,
@@ -2655,20 +2683,17 @@ async fn add_layer_takes_a_face_only_on_screens_and_refuses_a_screens_view() {
             .find(|(_, surface)| surface.device_id == display_id)
             .map(|(layout_id, _)| layout_id.clone())
             .expect("a registered display is a known screen");
-        let mut scene = mutation
-            .scenes()
-            .active_scene()
-            .cloned()
-            .expect("active scene");
         let mut screen = scope_output("out-lcd", "Pump LCD", &layout_id);
         screen.zone_name = Some(hypercolor_core::spatial::DISPLAY_ZONE_NAME.to_owned());
-        scene
-            .primary_zone_mut()
-            .expect("primary zone")
-            .layout
-            .zones
-            .push(screen);
-        mutation.update_scene(scene).expect("place the screen");
+        let primary = mutation.primary_zone_id().expect("primary zone");
+        mutation
+            .assign_output(
+                SceneId::DEFAULT,
+                primary,
+                screen,
+                hypercolor_core::scene::OutputPlacement::Preserve,
+            )
+            .expect("place the screen");
         hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
             .await
             .expect("the placement should commit");
@@ -2810,19 +2835,16 @@ async fn stateful_set_color_syncs_scene_runtime_state() {
     );
 
     let snapshot = persisted_runtime_snapshot(&state);
-    assert_eq!(snapshot.default_scene_zones.len(), 1);
+    let layers = only_default_look(&snapshot);
     assert_eq!(
-        snapshot.default_scene_zones[0].effect_ids().next(),
+        layers.first().and_then(SceneLayer::effect_id),
         Some(solid_effect.id)
     );
     assert_eq!(
-        effect_controls(&snapshot.default_scene_zones[0])
-            .and_then(|controls| controls.get("brightness")),
+        effect_controls(layers).and_then(|controls| controls.get("brightness")),
         Some(&ControlValue::Float(0.5))
     );
-    match effect_controls(&snapshot.default_scene_zones[0])
-        .and_then(|controls| controls.get("color"))
-    {
+    match effect_controls(layers).and_then(|controls| controls.get("color")) {
         Some(ControlValue::ColorLinear(color)) => {
             assert_eq!(
                 (color.r, color.g, color.b, color.a),
@@ -3277,7 +3299,7 @@ async fn concurrent_brightness_tools_report_serialized_predecessors() {
 #[test]
 fn resource_definitions_match_live_uri_validation() {
     let resources = build_resource_definitions();
-    assert_eq!(resources.len(), 5);
+    assert_eq!(resources.len(), 6);
     assert!(
         resources
             .iter()
@@ -3285,6 +3307,7 @@ fn resource_definitions_match_live_uri_validation() {
     );
     assert!(is_valid_resource_uri("hypercolor://state"));
     assert!(is_valid_resource_uri("hypercolor://scenes"));
+    assert!(is_valid_resource_uri("hypercolor://zones"));
     assert!(!is_valid_resource_uri("hypercolor://profiles"));
 }
 
@@ -3801,4 +3824,863 @@ async fn get_effect_console_reads_after_a_cursor_with_a_severity_floor() {
         install.destructive,
         "installing can overwrite an effect file"
     );
+}
+
+// ── Zones addressed by name ─────────────────────────────────────────────
+
+/// A rig whose live scene holds two lighting zones, the primary running
+/// `Current` and one named `Custom`, beside a screen with its own display
+/// zone.
+struct ZoneRig {
+    primary_id: String,
+    primary_name: String,
+    custom_id: String,
+    screen_id: String,
+    screen_name: String,
+}
+
+async fn seed_zone_rig(state: &Arc<AppState>) -> ZoneRig {
+    let current = insert_test_effect(state, "Current").await;
+    insert_test_effect(state, "Aurora").await;
+    insert_test_effect(state, "Solid Color").await;
+    seed_multi_zone_primary_assignment(state, &current).await;
+    let display_id = insert_test_display_device(state, "Pump LCD").await;
+    let face = insert_test_display_face_effect(state, "System Monitor").await;
+    execute_tool_with_state(
+        "set_display_face",
+        &json!({
+            "device": display_id.to_string(),
+            "effect_id": face.id.to_string(),
+            "scope": "scene"
+        }),
+        state.as_ref(),
+    )
+    .await
+    .expect("the screen's face should store a display zone");
+
+    let document = hypercolor_daemon::domain::scene_tree::read_document(&state.domains.scene_tree)
+        .await
+        .expect("the live scene should read");
+    let zone = |role: hypercolor_types::scene::ZoneRole| {
+        document
+            .zones
+            .iter()
+            .find(|zone| zone.role == role)
+            .unwrap_or_else(|| panic!("the rig should hold a {role:?} zone"))
+    };
+    let primary = zone(hypercolor_types::scene::ZoneRole::Primary);
+    let custom = zone(hypercolor_types::scene::ZoneRole::Custom);
+    let screen = zone(hypercolor_types::scene::ZoneRole::Display);
+    ZoneRig {
+        primary_id: primary.id.to_string(),
+        primary_name: primary.name.clone(),
+        custom_id: custom.id.to_string(),
+        screen_id: screen.id.to_string(),
+        screen_name: screen.name.clone(),
+    }
+}
+
+/// The active scene's zone with this id.
+async fn live_zone(state: &AppState, id: &str) -> Zone {
+    state
+        .scene_manager
+        .snapshot()
+        .await
+        .active_scene()
+        .and_then(|scene| scene.zones.iter().find(|zone| zone.id.to_string() == id))
+        .cloned()
+        .unwrap_or_else(|| panic!("zone {id} should be in the active scene"))
+}
+
+async fn zone_effect_name(state: &AppState, id: &str) -> Option<String> {
+    let effect_id = live_zone(state, id).await.effect_ids().next()?;
+    state
+        .domains
+        .effects
+        .metadata(effect_id)
+        .await
+        .map(|metadata| metadata.name)
+}
+
+fn object_keys(value: &Value) -> Vec<&str> {
+    let mut keys = value
+        .as_object()
+        .expect("an object result")
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    keys.sort_unstable();
+    keys
+}
+
+#[test]
+fn zone_is_an_optional_argument_on_every_zone_verb() {
+    let tools = build_tool_definitions();
+    for name in [
+        "set_effect",
+        "set_color",
+        "set_brightness",
+        "set_output_power",
+        "add_layer",
+        "clear_zone",
+        "adjust_controls",
+    ] {
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name == name)
+            .unwrap_or_else(|| panic!("{name} should be registered"));
+        assert_eq!(
+            tool.input_schema["properties"]["zone"]["type"], "string",
+            "{name} takes a zone"
+        );
+    }
+    for name in [
+        "set_effect",
+        "set_color",
+        "set_brightness",
+        "set_output_power",
+    ] {
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name == name)
+            .expect("registered");
+        let required = tool.input_schema["required"]
+            .as_array()
+            .expect("a required list");
+        assert!(
+            !required.iter().any(|param| param == "zone"),
+            "{name} keeps working without a zone"
+        );
+    }
+    assert_eq!(tools.len(), 22, "zones add arguments, not tools");
+}
+
+#[tokio::test]
+async fn set_effect_and_set_color_fill_the_named_zone_and_leave_the_primary() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let rig = seed_zone_rig(&state).await;
+
+    let applied = execute_tool_with_state(
+        "set_effect",
+        &json!({ "query": "aurora", "zone": "  CUSTOM " }),
+        state.as_ref(),
+    )
+    .await
+    .expect("set_effect should take a zone by name");
+    assert_eq!(applied["zone"]["id"], rig.custom_id.as_str());
+    assert_eq!(applied["zone"]["name"], "Custom");
+    assert_eq!(
+        zone_effect_name(&state, &rig.custom_id).await.as_deref(),
+        Some("Aurora")
+    );
+    assert_eq!(
+        zone_effect_name(&state, &rig.primary_id).await.as_deref(),
+        Some("Current"),
+        "the primary zone keeps its effect"
+    );
+
+    let colored = execute_tool_with_state(
+        "set_color",
+        &json!({ "color": "#ff6ac1", "zone": rig.custom_id }),
+        state.as_ref(),
+    )
+    .await
+    .expect("set_color should take a zone by id");
+    assert_eq!(colored["zone"]["id"], rig.custom_id.as_str());
+    assert_eq!(
+        zone_effect_name(&state, &rig.custom_id).await.as_deref(),
+        Some("Solid Color")
+    );
+    assert_eq!(
+        zone_effect_name(&state, &rig.primary_id).await.as_deref(),
+        Some("Current")
+    );
+
+    let unnamed =
+        execute_tool_with_state("set_effect", &json!({ "query": "aurora" }), state.as_ref())
+            .await
+            .expect("set_effect without a zone should still apply");
+    assert_eq!(object_keys(&unnamed), ["output", "transition", "zone"]);
+    assert_eq!(unnamed["zone"]["id"], rig.primary_id.as_str());
+    assert_eq!(
+        zone_effect_name(&state, &rig.primary_id).await.as_deref(),
+        Some("Aurora")
+    );
+    assert_eq!(
+        zone_effect_name(&state, &rig.custom_id).await.as_deref(),
+        Some("Solid Color"),
+        "without a zone, only the primary zone changes"
+    );
+}
+
+#[tokio::test]
+async fn set_brightness_with_a_zone_dims_that_zone_and_not_the_master() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let rig = seed_zone_rig(&state).await;
+    let master = state.output_power.global_brightness();
+
+    let dimmed = execute_tool_with_state(
+        "set_brightness",
+        &json!({ "brightness": 40, "zone": "custom" }),
+        state.as_ref(),
+    )
+    .await
+    .expect("set_brightness should take a zone");
+    assert_eq!(
+        dimmed,
+        json!({
+            "brightness": 40,
+            "scope": "zone",
+            "previous_brightness": 100,
+            "zone": { "id": rig.custom_id, "name": "Custom" }
+        })
+    );
+    assert!((live_zone(&state, &rig.custom_id).await.brightness - 0.4).abs() < f32::EPSILON);
+    assert!((live_zone(&state, &rig.primary_id).await.brightness - 1.0).abs() < f32::EPSILON);
+    assert!(
+        (state.output_power.global_brightness() - master).abs() < f32::EPSILON,
+        "a zone's brightness leaves the master alone"
+    );
+
+    let by_id = execute_tool_with_state(
+        "set_brightness",
+        &json!({ "brightness": 75, "zone": rig.primary_id }),
+        state.as_ref(),
+    )
+    .await
+    .expect("set_brightness should take a zone id");
+    assert_eq!(by_id["zone"]["name"], rig.primary_name.as_str());
+    assert!((live_zone(&state, &rig.primary_id).await.brightness - 0.75).abs() < f32::EPSILON);
+
+    let global = execute_tool_with_state(
+        "set_brightness",
+        &json!({ "brightness": 35 }),
+        state.as_ref(),
+    )
+    .await
+    .expect("set_brightness without a zone stays global");
+    assert_eq!(
+        object_keys(&global),
+        ["brightness", "previous_brightness", "scope"]
+    );
+    assert_eq!(global["scope"], "global");
+    assert_eq!(global["brightness"], 35);
+    assert!((live_zone(&state, &rig.custom_id).await.brightness - 0.4).abs() < f32::EPSILON);
+}
+
+#[tokio::test]
+async fn set_output_power_with_a_zone_switches_that_zone_and_not_the_master() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let rig = seed_zone_rig(&state).await;
+    let custom = json!({ "id": rig.custom_id, "name": "Custom" });
+
+    let running = execute_tool_with_state(
+        "set_output_power",
+        &json!({ "state": "running" }),
+        state.as_ref(),
+    )
+    .await
+    .expect("global output should resume");
+    assert_eq!(running, json!({ "state": "running" }));
+
+    let off = execute_tool_with_state(
+        "set_output_power",
+        &json!({ "state": "paused", "zone": "Custom" }),
+        state.as_ref(),
+    )
+    .await
+    .expect("set_output_power should take a zone");
+    assert_eq!(
+        off,
+        json!({ "state": "paused", "zone": custom, "global_state": "running" })
+    );
+    assert!(!live_zone(&state, &rig.custom_id).await.enabled);
+    assert!(live_zone(&state, &rig.primary_id).await.enabled);
+    assert!(
+        !state.output_power.snapshot().sleeping(),
+        "a zone's power leaves global output alone"
+    );
+
+    let global = execute_tool_with_state(
+        "set_output_power",
+        &json!({ "state": "paused" }),
+        state.as_ref(),
+    )
+    .await
+    .expect("set_output_power without a zone stays global");
+    assert_eq!(global, json!({ "state": "paused" }));
+    assert!(state.output_power.snapshot().sleeping());
+
+    let on = execute_tool_with_state(
+        "set_output_power",
+        &json!({ "state": "running", "zone": rig.custom_id }),
+        state.as_ref(),
+    )
+    .await
+    .expect("set_output_power should take a zone id");
+    assert_eq!(
+        on,
+        json!({ "state": "running", "zone": custom, "global_state": "paused" }),
+        "the zone is on, and the result says why the rig is still dark"
+    );
+    assert!(live_zone(&state, &rig.custom_id).await.enabled);
+    assert!(
+        state.output_power.snapshot().sleeping(),
+        "switching a zone on does not resume global output"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_zone_is_refused_with_the_lighting_zones_listed() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let rig = seed_zone_rig(&state).await;
+
+    for (tool, params) in [
+        ("set_effect", json!({ "query": "aurora", "zone": "attic" })),
+        ("set_color", json!({ "color": "coral", "zone": "attic" })),
+        (
+            "set_brightness",
+            json!({ "brightness": 10, "zone": "attic" }),
+        ),
+        (
+            "set_output_power",
+            json!({ "state": "paused", "zone": "attic" }),
+        ),
+        ("add_layer", json!({ "effect": "aurora", "zone": "attic" })),
+        ("clear_zone", json!({ "zone": "attic" })),
+    ] {
+        let error = execute_tool_with_state(tool, &params, state.as_ref())
+            .await
+            .expect_err(&format!("{tool} should refuse an unknown zone"));
+        assert_eq!(error.error_code(), -32602, "{tool}");
+        let details = error.details().expect("selector details");
+        assert_eq!(details["kind"], "no_match", "{tool}");
+        assert_eq!(details["parameter"], "zone", "{tool}");
+        let mut names = details["candidates"]
+            .as_array()
+            .expect("the candidates")
+            .iter()
+            .map(|candidate| candidate["name"].as_str().expect("a named zone").to_owned())
+            .collect::<Vec<_>>();
+        names.sort();
+        let mut expected = vec!["Custom".to_owned(), rig.primary_name.clone()];
+        expected.sort();
+        assert_eq!(
+            names, expected,
+            "{tool} lists the lighting zones, no screens"
+        );
+    }
+
+    assert!(
+        (live_zone(&state, &rig.custom_id).await.brightness - 1.0).abs() < f32::EPSILON,
+        "a refused call changes nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_screens_display_zone_is_refused_by_name_and_by_id() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let rig = seed_zone_rig(&state).await;
+    let lcd_name = rig.screen_name.to_uppercase();
+
+    for zone in [lcd_name.as_str(), rig.screen_id.as_str()] {
+        for (tool, params) in [
+            ("set_effect", json!({ "query": "aurora", "zone": zone })),
+            ("set_color", json!({ "color": "coral", "zone": zone })),
+            ("set_brightness", json!({ "brightness": 10, "zone": zone })),
+            (
+                "set_output_power",
+                json!({ "state": "paused", "zone": zone }),
+            ),
+            ("add_layer", json!({ "effect": "aurora", "zone": zone })),
+            ("clear_zone", json!({ "zone": zone })),
+            ("adjust_controls", json!({ "zone": zone, "layer": "any" })),
+        ] {
+            let error = execute_tool_with_state(tool, &params, state.as_ref())
+                .await
+                .expect_err(&format!("{tool} should refuse the display zone {zone}"));
+            assert_eq!(error.error_code(), -32602, "{tool}");
+            assert_eq!(
+                error.details().expect("details")["parameter"],
+                "zone",
+                "{tool}"
+            );
+            assert!(
+                format!("{error}").contains("display zone"),
+                "{tool} says why: {error}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn status_and_the_zones_resource_list_the_lighting_zones() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let rig = seed_zone_rig(&state).await;
+    execute_tool_with_state(
+        "set_brightness",
+        &json!({ "brightness": 40, "zone": "custom" }),
+        state.as_ref(),
+    )
+    .await
+    .expect("zone brightness should apply");
+    execute_tool_with_state(
+        "set_output_power",
+        &json!({ "state": "paused", "zone": "custom" }),
+        state.as_ref(),
+    )
+    .await
+    .expect("zone power should apply");
+
+    let status = execute_tool_with_state("get_status", &json!({}), state.as_ref())
+        .await
+        .expect("get_status should succeed");
+    let resource = read_resource_with_state("hypercolor://zones", &state)
+        .await
+        .expect("the zones resource should exist");
+    assert_eq!(resource["zones"], status["zones"]);
+    assert_eq!(resource["total"], 2);
+
+    let zones = status["zones"].as_array().expect("status lists zones");
+    assert_eq!(
+        zones
+            .iter()
+            .map(|zone| zone["id"].as_str().expect("an id"))
+            .collect::<Vec<_>>(),
+        [rig.primary_id.as_str(), rig.custom_id.as_str()],
+        "lighting zones in scene order, the screen left out"
+    );
+    let owner = json!({
+        "id": SceneId::DEFAULT,
+        "name": "Default",
+        "mutation_mode": "live"
+    });
+    assert_eq!(
+        zones[0],
+        json!({
+            "id": rig.primary_id,
+            "name": rig.primary_name,
+            "role": "primary",
+            "enabled": true,
+            "brightness": 100,
+            "effect": zones[0]["effect"].clone(),
+            "member_count": 1,
+            "scene": owner
+        })
+    );
+    assert_eq!(zones[0]["effect"]["name"], "Current");
+    assert_eq!(
+        zones[1],
+        json!({
+            "id": rig.custom_id,
+            "name": "Custom",
+            "role": "custom",
+            "enabled": false,
+            "brightness": 40,
+            "effect": null,
+            "member_count": 1,
+            "scene": owner
+        })
+    );
+
+    let state_resource = read_resource_with_state("hypercolor://state", &state)
+        .await
+        .expect("the state resource should exist");
+    assert_eq!(state_resource["zones"], status["zones"]);
+}
+
+/// Add a custom lighting zone named exactly `name` to the live scene.
+async fn add_zone(state: &AppState, name: &str) -> String {
+    let mut mutation = state.scene_manager.begin_mutation().await;
+    let id = mutation
+        .create_zone(SceneId::DEFAULT, name.to_owned(), None, (320, 200))
+        .expect("the zone should be created");
+    hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
+        .await
+        .expect("the zone should commit");
+    id.to_string()
+}
+
+#[tokio::test]
+async fn a_part_of_a_zone_name_is_refused_by_the_zone_verbs_and_changes_nothing() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let rig = seed_zone_rig(&state).await;
+
+    for (tool, params) in [
+        ("set_effect", json!({ "query": "aurora", "zone": "cust" })),
+        ("set_color", json!({ "color": "coral", "zone": "cust" })),
+        (
+            "set_brightness",
+            json!({ "brightness": 10, "zone": "cust" }),
+        ),
+        (
+            "set_output_power",
+            json!({ "state": "paused", "zone": "cust" }),
+        ),
+    ] {
+        let error = execute_tool_with_state(tool, &params, state.as_ref())
+            .await
+            .expect_err(&format!("{tool} must not act on a part of a name"));
+        assert_eq!(
+            format!("{error}"),
+            format!(
+                "invalid parameter 'zone': no zone matches 'cust' (did you mean 'Custom'?); zones: {}, Custom",
+                rig.primary_name
+            ),
+            "{tool}"
+        );
+        let details = error.details().expect("selector details");
+        assert_eq!(details["kind"], "no_match", "{tool}");
+        assert_eq!(details["suggestion"], "Custom", "{tool}");
+        assert_eq!(
+            details["candidates"],
+            json!([
+                { "id": rig.primary_id, "name": rig.primary_name },
+                { "id": rig.custom_id, "name": "Custom" }
+            ]),
+            "{tool} lists the lighting zones in scene order"
+        );
+    }
+
+    let custom = live_zone(&state, &rig.custom_id).await;
+    assert!(custom.enabled);
+    assert!((custom.brightness - 1.0).abs() < f32::EPSILON);
+    assert!(custom.layers.is_empty());
+    assert_eq!(
+        zone_effect_name(&state, &rig.primary_id).await.as_deref(),
+        Some("Current")
+    );
+}
+
+#[tokio::test]
+async fn the_older_zone_tools_still_take_a_part_of_a_name() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let rig = seed_zone_rig(&state).await;
+
+    let layered = execute_tool_with_state(
+        "add_layer",
+        &json!({ "effect": "aurora", "zone": "cust" }),
+        state.as_ref(),
+    )
+    .await
+    .expect("add_layer still takes a unique part of a name");
+    assert_eq!(layered["id"], rig.custom_id.as_str());
+    let layer = layered["layers"][0]["id"]
+        .as_str()
+        .expect("the new layer id")
+        .to_owned();
+
+    let adjusted = execute_tool_with_state(
+        "adjust_controls",
+        &json!({
+            "zone": "cust",
+            "layer": layer,
+            "values": { "speed": { "kind": "float", "value": 2.5 } }
+        }),
+        state.as_ref(),
+    )
+    .await
+    .expect("adjust_controls still takes a unique part of a name");
+    assert_eq!(adjusted["zone"]["id"], rig.custom_id.as_str());
+
+    let cleared = execute_tool_with_state("clear_zone", &json!({ "zone": "cust" }), state.as_ref())
+        .await
+        .expect("clear_zone still takes a unique part of a name");
+    let custom = cleared["zones"]
+        .as_array()
+        .and_then(|zones| {
+            zones
+                .iter()
+                .find(|zone| zone["id"] == rig.custom_id.as_str())
+        })
+        .expect("the cleared scene holds the zone");
+    assert_eq!(custom["layers"], json!([]));
+}
+
+#[tokio::test]
+async fn an_exact_name_wins_and_a_shared_part_is_ambiguous_or_unknown() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let rig = seed_zone_rig(&state).await;
+    let custom_two = add_zone(&state, "Custom Two").await;
+
+    let exact = execute_tool_with_state(
+        "set_brightness",
+        &json!({ "brightness": 30, "zone": "custom" }),
+        state.as_ref(),
+    )
+    .await
+    .expect("the exact name wins over a longer one");
+    assert_eq!(exact["zone"]["id"], rig.custom_id.as_str());
+
+    let ambiguous = execute_tool_with_state(
+        "add_layer",
+        &json!({ "effect": "aurora", "zone": "cust" }),
+        state.as_ref(),
+    )
+    .await
+    .expect_err("a part of two names selects neither");
+    assert_eq!(
+        format!("{ambiguous}"),
+        "invalid parameter 'zone': zone 'cust' is ambiguous: Custom, Custom Two"
+    );
+    assert_eq!(ambiguous.details().expect("details")["kind"], "ambiguous");
+
+    let unknown = execute_tool_with_state(
+        "set_output_power",
+        &json!({ "state": "paused", "zone": "cust" }),
+        state.as_ref(),
+    )
+    .await
+    .expect_err("an exact-only zone verb refuses a shared part");
+    let details = unknown.details().expect("details");
+    assert_eq!(details["kind"], "no_match");
+    assert!(
+        details.get("suggestion").is_none(),
+        "two zones share the part"
+    );
+    assert_eq!(
+        format!("{unknown}"),
+        format!(
+            "invalid parameter 'zone': no zone matches 'cust'; zones: {}, Custom, Custom Two",
+            rig.primary_name
+        )
+    );
+    assert!(live_zone(&state, &custom_two).await.enabled);
+}
+
+#[tokio::test]
+async fn a_stored_zone_name_with_stray_spaces_matches_exactly() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    seed_zone_rig(&state).await;
+    let desk = add_zone(&state, "Desk ").await;
+    add_zone(&state, "Desk Shelf").await;
+
+    let dimmed = execute_tool_with_state(
+        "set_brightness",
+        &json!({ "brightness": 20, "zone": "Desk" }),
+        state.as_ref(),
+    )
+    .await
+    .expect("'Desk ' is the zone named Desk");
+    assert_eq!(dimmed["zone"]["id"], desk.as_str());
+
+    let layered = execute_tool_with_state(
+        "add_layer",
+        &json!({ "effect": "aurora", "zone": "desk" }),
+        state.as_ref(),
+    )
+    .await
+    .expect("the selector mode matches the trimmed name before parts of names");
+    assert_eq!(layered["id"], desk.as_str());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_zone_brightness_calls_report_serialized_predecessors() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let rig = seed_zone_rig(&state).await;
+
+    let call = |brightness: u64| {
+        let state = Arc::clone(&state);
+        tokio::spawn(async move {
+            execute_tool_with_state(
+                "set_brightness",
+                &json!({ "brightness": brightness, "zone": "Custom" }),
+                state.as_ref(),
+            )
+            .await
+        })
+    };
+    let (first, second) = (call(25), call(75));
+    let outcomes = [
+        first.await.expect("first call should join"),
+        second.await.expect("second call should join"),
+    ];
+
+    let mut transitions = Vec::new();
+    for outcome in outcomes {
+        match outcome {
+            Ok(result) => transitions.push((
+                result["previous_brightness"].as_u64().expect("numeric"),
+                result["brightness"].as_u64().expect("numeric"),
+            )),
+            // A write that lost the race to commit is refused, as REST
+            // refuses it, rather than reporting a predecessor it never saw.
+            Err(error) => assert_eq!(error.error_code(), -32000, "{error}"),
+        }
+    }
+    match transitions.as_slice() {
+        [(100, _)] => {}
+        [_, _] => assert!(
+            transitions.contains(&(100, 25)) && transitions.contains(&(25, 75))
+                || transitions.contains(&(100, 75)) && transitions.contains(&(75, 25)),
+            "{transitions:?}"
+        ),
+        other => panic!("one call at least lands, from full brightness: {other:?}"),
+    }
+    let last = transitions
+        .iter()
+        .map(|(_, to)| *to)
+        .find(|to| transitions.iter().all(|(from, _)| from != to))
+        .expect("the chain has an end");
+    let expected = f32::from(u16::try_from(last).expect("a percentage")) / 100.0;
+    assert!(
+        (live_zone(&state, &rig.custom_id).await.brightness - expected).abs() < f32::EPSILON,
+        "the zone holds the last write of the chain"
+    );
+}
+
+#[tokio::test]
+async fn an_effect_or_color_on_a_zone_switches_it_on_and_wakes_output() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let rig = seed_zone_rig(&state).await;
+
+    for (tool, params) in [
+        ("set_effect", json!({ "query": "aurora", "zone": "Custom" })),
+        ("set_color", json!({ "color": "coral", "zone": "Custom" })),
+    ] {
+        for off in [
+            json!({ "state": "paused", "zone": "Custom" }),
+            json!({ "state": "paused" }),
+        ] {
+            execute_tool_with_state("set_output_power", &off, state.as_ref())
+                .await
+                .expect("power off should apply");
+        }
+        assert!(!live_zone(&state, &rig.custom_id).await.enabled);
+        assert!(state.output_power.snapshot().sleeping());
+
+        let applied = execute_tool_with_state(tool, &params, state.as_ref())
+            .await
+            .unwrap_or_else(|error| panic!("{tool} should apply: {error}"));
+        assert_eq!(applied["zone"]["enabled"], true, "{tool}");
+        assert!(
+            live_zone(&state, &rig.custom_id).await.enabled,
+            "{tool} switches the zone on"
+        );
+        assert!(
+            !state.output_power.snapshot().sleeping(),
+            "{tool} resumes paused output"
+        );
+    }
+}
+
+/// A scene made for one zone takes that zone alone, and `zones` is exact
+/// like every `zone` argument: a part of a name is refused with the zone it
+/// probably meant.
+#[tokio::test]
+async fn scenes_are_created_and_activated_for_named_zones() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let theater = hypercolor_daemon::domain::zone::create_zone(
+        &state.domains.scene,
+        hypercolor_daemon::domain::zone::CreateZone {
+            name: "Theater".to_owned(),
+            color: None,
+            fallback_canvas: (640, 480),
+            fence: None,
+        },
+    )
+    .await
+    .expect("the rig should take a second zone")
+    .zone
+    .id;
+    execute_tool_with_state(
+        "create_scene",
+        &json!({ "name": "Movie Night", "zones": ["theater"] }),
+        state.as_ref(),
+    )
+    .await
+    .expect("a scene for one zone should be created");
+    execute_tool_with_state("create_scene", &json!({ "name": "Work" }), state.as_ref())
+        .await
+        .expect("a scene for every zone should be created");
+    let owners = async || {
+        let manager = state.scene_manager.snapshot().await;
+        manager
+            .zone_records()
+            .iter()
+            .map(|zone| {
+                manager
+                    .zone_owner(zone.id)
+                    .and_then(|owner| manager.get(&owner))
+                    .map(|scene| scene.name.clone())
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    execute_tool_with_state(
+        "activate_scene",
+        &json!({ "name": "Movie Night" }),
+        state.as_ref(),
+    )
+    .await
+    .expect("the scene should activate");
+    assert_eq!(owners().await, ["Default", "Movie Night"]);
+
+    let listed = execute_tool_with_state("list_scenes", &json!({}), state.as_ref())
+        .await
+        .expect("scenes should list");
+    let movie = listed["scenes"]
+        .as_array()
+        .expect("scenes")
+        .iter()
+        .find(|scene| scene["name"] == "Movie Night")
+        .expect("the scene is listed");
+    assert_eq!(movie["covers"], json!([theater]));
+    assert_eq!(movie["active_zones"], json!([theater]));
+
+    execute_tool_with_state(
+        "activate_scene",
+        &json!({ "name": "Work", "zones": [theater.to_string()] }),
+        state.as_ref(),
+    )
+    .await
+    .expect("the scene should activate for one zone");
+    assert_eq!(owners().await, ["Default", "Work"]);
+
+    let refused = execute_tool_with_state(
+        "activate_scene",
+        &json!({ "name": "Work", "zones": ["Main", "theat"] }),
+        state.as_ref(),
+    )
+    .await
+    .expect_err("a part of a name is no zone");
+    let details = refused.details().expect("details");
+    assert_eq!(details["parameter"], "zones");
+    assert_eq!(details["suggestion"], "Theater");
+    assert_eq!(owners().await, ["Default", "Work"], "and nothing changed");
+
+    // Default takes saved scenes off one zone, however many are on, and then
+    // off the rest.
+    for name in ["Movie Night", "Work"] {
+        execute_tool_with_state("activate_scene", &json!({ "name": name }), state.as_ref())
+            .await
+            .expect("the scene should activate");
+    }
+    assert_eq!(owners().await, ["Work", "Work"]);
+    for (arguments, left) in [
+        (
+            json!({ "name": "Default", "zones": ["Theater"] }),
+            ["Work", "Default"],
+        ),
+        (json!({ "name": "Default" }), ["Default", "Default"]),
+    ] {
+        execute_tool_with_state("activate_scene", &arguments, state.as_ref())
+            .await
+            .expect("the Default scene should activate");
+        assert_eq!(owners().await, left);
+    }
 }

@@ -206,7 +206,8 @@ pub enum EffectRenderOutput {
 ```
 
 Most native effects use `render_into` (always CPU). The default `render_output`
-implementation allocates a `Canvas` and delegates to `render_into`. Servo can return
+implementation delegates to `render_cpu_output`, which allocates a `Canvas` and
+delegates to `render_into`. Servo can return
 `Gpu` frames when zero-copy GPU import is available, bypassing the CPU readback.
 
 ---
@@ -387,7 +388,9 @@ Each `render_into` call drives four steps in sequence:
 The output is the **most recently completed frame**, not a synchronous per-tick
 render. Servo renders on its own thread; the completed frame (GPU-imported, or CPU
 pixel readback on the fallback path) arrives one or more ticks later. While a frame is in flight, `render_into` returns the previous canvas. During
-initial load before any frame is ready, a placeholder canvas is returned.
+initial load before any frame is ready, the page has nothing to draw:
+`render_output` and `render_cpu_output` return `Pending`, and `render_into` leaves
+its target transparent. A page whose load fails draws nothing from then on.
 
 ### Animation cadence
 

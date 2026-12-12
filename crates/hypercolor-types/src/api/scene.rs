@@ -20,7 +20,9 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
+use crate::api::envelope::ListResponse;
 use crate::control::ControlValue;
+use crate::effect::EffectId;
 use crate::identity::LayoutId;
 use crate::layer::{
     BlendMode, LayerAdjust, LayerBinding, LayerScope, LayerSource, LayerTransform, SceneLayer,
@@ -29,7 +31,7 @@ use crate::layer::{
 use crate::library::PresetId;
 use crate::scene::{
     DisplayFaceTarget, SceneId, SceneKind, SceneMutationMode, ScenePriority, TransitionSpec,
-    UnassignedBehavior, ZoneId, ZoneRole,
+    UnassignedBehavior, ZoneAudio, ZoneId, ZoneRole,
 };
 use crate::spatial::{LedTopology, NormalizedPosition, Orientation};
 use serde::{Deserialize, Serialize};
@@ -211,10 +213,16 @@ const fn default_scene_enabled() -> bool {
     true
 }
 
-/// One authored zone inside the live document (Spec 78 §1.3).
+/// One zone inside a scene document.
+///
+/// The zone itself is the rig's: its id, name, description, role, color,
+/// members, and layout are the same under every scene. Its layers,
+/// brightness, and power are what `scene` shows in it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 pub struct ZoneResource {
+    #[serde(default)]
+    pub audio: ZoneAudio,
     #[cfg_attr(feature = "schema", schema(value_type = String))]
     pub id: ZoneId,
     pub name: String,
@@ -249,6 +257,71 @@ pub struct ZoneResource {
     /// screen no zone places.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_of: Option<ZoneViewOf>,
+    /// The scene the zone shows. In the live document that is the scene
+    /// that owns the zone, and zones of one document may have different
+    /// owners; in a stored scene's document it is that scene. Absent from
+    /// daemons that predate it, and on a face no scene assigned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<ZoneSceneRef>,
+}
+
+/// The scene a zone shows, with what a client needs to know whether the
+/// zone is locked.
+///
+/// Under `snapshot`, edits of the zone's layers and controls are refused,
+/// and its power and brightness still turn without rewriting the scene. An
+/// effect or color always lands: the scene lets go of the zone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+pub struct ZoneSceneRef {
+    #[cfg_attr(feature = "schema", schema(value_type = String))]
+    pub id: SceneId,
+    pub name: String,
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schema(value_type = String))]
+    pub mutation_mode: SceneMutationMode,
+}
+
+/// Response for `GET /api/v1/scene/zones`.
+pub type ZoneListResponse = ListResponse<ZoneSummary>;
+
+/// One zone of the live scene as `GET /scene/zones` lists it: what a
+/// remote control needs to show and drive the zone, without its layer
+/// stack or layout. The list holds the zones `GET /scene` carries, in the
+/// same order, display zones included.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+pub struct ZoneSummary {
+    #[cfg_attr(feature = "schema", schema(value_type = String))]
+    pub id: ZoneId,
+    pub name: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schema(value_type = String))]
+    pub role: ZoneRole,
+    pub enabled: bool,
+    pub brightness: f32,
+    /// How many device segments the zone holds.
+    pub member_count: usize,
+    /// The zone's effect: its topmost effect layer that covers the whole
+    /// zone, the layer status reports and control patches address, whether
+    /// or not that layer is enabled. `None` when it has none, or when the
+    /// effect catalog no longer knows that effect.
+    #[serde(default)]
+    pub effect: Option<ZoneEffectSummary>,
+    /// The scene that owns the zone. Absent from daemons that predate it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<ZoneSceneRef>,
+}
+
+/// A zone's effect, as its summary names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+pub struct ZoneEffectSummary {
+    #[cfg_attr(feature = "schema", schema(value_type = String))]
+    pub id: EffectId,
+    pub name: String,
 }
 
 /// Where a screen's view comes from: the zone that places the screen and
@@ -357,6 +430,23 @@ pub struct ClearSceneRequest {
     pub zone: Option<ZoneId>,
 }
 
+/// `POST /scene/deactivate`: take a scene off, everywhere or in some zones.
+/// Each zone goes back to the scene beneath.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct DeactivateSceneRequest {
+    /// The scene to take off, an id or a name, whether it is on top or
+    /// beneath another. A zone it is not on in stays as it is. Omitted means
+    /// the active scene, or with `zones` the scene each of them shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene: Option<String>,
+    /// The zones to take it off, each an id or an exact name. Omitted means
+    /// everywhere it is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zones: Option<Vec<String>>,
+}
+
 /// `POST /scene/zones` — create a zone.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
@@ -375,6 +465,8 @@ pub struct CreateZoneRequest {
 #[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PatchZoneRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<ZoneAudio>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -735,8 +827,9 @@ pub struct EditMembersRequest {
     /// Omitted, the daemon decides which scoped layers follow the moved
     /// outputs. Present, exactly these moves are applied and nothing else
     /// is carried, so replaying a receipt's reversed moves restores each
-    /// layer's zone, stack position, and scope. Only valid with explicit
-    /// `changes`.
+    /// layer's zone, stack position, and scope. A move that does not follow
+    /// an output these `changes` move between zones is refused. Only valid
+    /// with explicit `changes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer_moves: Option<Vec<LayerMove>>,
 }

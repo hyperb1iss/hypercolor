@@ -2,10 +2,13 @@
 
 use serde_json::{Value, json};
 
+use super::zones::requested_zone;
 use super::{ToolDefinition, ToolError, brightness_percent, output_schema, serialize_result};
 use crate::app_state::AppState;
 use crate::domain::output;
-use crate::mcp::results::{BrightnessResult, BrightnessScope, DeviceInventoryResult};
+use crate::domain::zone::{UpdateZone, update_zone};
+use crate::mcp::results::{BrightnessResult, BrightnessScope, DeviceInventoryResult, ZoneRef};
+use hypercolor_core::scene::ZoneMetaPatch;
 use hypercolor_types::api::output::OutputPatchRequest;
 
 // ── Tool Definitions ──────────────────────────────────────────────────────
@@ -46,7 +49,7 @@ pub(super) fn build_set_brightness() -> ToolDefinition {
     ToolDefinition {
         name: "set_brightness".into(),
         title: "Set Brightness".into(),
-        description: "Set the global brightness level. Brightness is a percentage from 0 (off/dark) to 100 (maximum), and the change is immediate.".into(),
+        description: "Set brightness as a percentage from 0 (off/dark) to 100 (maximum); the change is immediate. With `zone`, set that zone's own brightness; without it, set the global brightness every zone is scaled by.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -55,6 +58,10 @@ pub(super) fn build_set_brightness() -> ToolDefinition {
                     "minimum": 0,
                     "maximum": 100,
                     "description": "Brightness percentage (0 = off, 100 = full brightness)"
+                },
+                "zone": {
+                    "type": "string",
+                    "description": "Zone ID, or its exact name in any case, as get_status or hypercolor://zones lists it. Omit to set global brightness."
                 }
             },
             "required": ["brightness"],
@@ -96,6 +103,27 @@ pub(super) async fn handle_set_brightness_with_state(
     let brightness_u16 = u16::try_from(brightness).unwrap_or(100);
     let normalized = f32::from(brightness_u16) / 100.0;
 
+    if let Some(zone) = requested_zone(params, state).await? {
+        let updated = update_zone(
+            &state.domains.scene,
+            UpdateZone {
+                zone_id: zone.id,
+                patch: ZoneMetaPatch {
+                    brightness: Some(normalized),
+                    ..ZoneMetaPatch::default()
+                },
+                fence: None,
+            },
+        )
+        .await?;
+        return serialize_result(BrightnessResult {
+            brightness: brightness_percent(updated.zone.brightness),
+            scope: BrightnessScope::Zone,
+            previous_brightness: brightness_percent(updated.previous.brightness),
+            zone: Some(ZoneRef::of(&updated.zone)),
+        });
+    }
+
     let outcome = output::patch_output(
         &state.domains.output,
         OutputPatchRequest {
@@ -113,5 +141,6 @@ pub(super) async fn handle_set_brightness_with_state(
                 .previous_brightness
                 .expect("brightness patch must return its serialized predecessor"),
         ),
+        zone: None,
     })
 }

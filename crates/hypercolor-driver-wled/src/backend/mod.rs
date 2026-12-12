@@ -65,6 +65,15 @@ const SIZE_MISMATCH_WARN_INTERVAL: Duration = Duration::from_mins(1);
 /// its whole budget.
 const CLEAR_FRAME_BOUND: Duration = Duration::from_millis(500);
 
+/// A device as discovery handed it over.
+#[derive(Clone)]
+struct AdoptedDevice {
+    info: WledDeviceInfo,
+    /// The rate discovery worked out, which knows the physical outputs. The
+    /// segments that reach `info` may have folded them into one strip.
+    target_fps: u32,
+}
+
 /// What a connect fixed about one session.
 pub struct WledFacts {
     api_addr: SocketAddr,
@@ -204,7 +213,7 @@ pub struct WledBackend {
     device_addrs: StdRwLock<HashMap<DeviceId, SocketAddr>>,
 
     /// Maps `DeviceId` to parsed info for lazy connect.
-    device_infos: StdRwLock<HashMap<DeviceId, WledDeviceInfo>>,
+    adopted: StdRwLock<HashMap<DeviceId, AdoptedDevice>>,
 
     /// Default protocol for new connections.
     default_protocol: WledProtocol,
@@ -276,7 +285,7 @@ impl WledBackend {
         Self {
             sessions: SessionTable::new(),
             device_addrs: StdRwLock::new(HashMap::new()),
-            device_infos: StdRwLock::new(HashMap::new()),
+            adopted: StdRwLock::new(HashMap::new()),
             default_protocol: WledProtocol::default(),
             shared: Arc::new(WledShared {
                 socket: OnceCell::new(),
@@ -371,7 +380,7 @@ impl DeviceBackend for WledBackend {
             led_count: u16::try_from(discovered.info.total_led_count()).unwrap_or(u16::MAX),
             rgbw,
             max_segments: 1,
-            fps: u8::try_from(discovered.info.capabilities.max_fps).unwrap_or(u8::MAX),
+            fps: 0,
             power_draw_ma: 0,
             max_power_ma: 0,
             free_heap: 0,
@@ -395,10 +404,11 @@ impl DeviceBackend for WledBackend {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(discovered.info.id, SocketAddr::new(ip, api_port));
-        self.device_infos
+        let target_fps = discovered.info.capabilities.max_fps;
+        self.adopted
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(discovered.info.id, info);
+            .insert(discovered.info.id, AdoptedDevice { info, target_fps });
         Ok(())
     }
 
@@ -426,8 +436,8 @@ impl DeviceBackend for WledBackend {
                 &id,
                 |open| open.api_addr == api_addr,
                 || {
-                    let wled_info = self
-                        .device_infos
+                    let adopted = self
+                        .adopted
                         .read()
                         .unwrap_or_else(PoisonError::into_inner)
                         .get(&id)
@@ -438,8 +448,10 @@ impl DeviceBackend for WledBackend {
                     let dedup_threshold = self.dedup_threshold;
                     let realtime_http_enabled = self.realtime_http_enabled;
                     async move {
-                        let wled_info =
-                            wled_info.ok_or(DeviceError::NotAdopted { device_id: id })?;
+                        let AdoptedDevice {
+                            info: wled_info,
+                            target_fps,
+                        } = adopted.ok_or(DeviceError::NotAdopted { device_id: id })?;
                         let socket = shared
                             .ensure_socket()
                             .await
@@ -499,7 +511,7 @@ impl DeviceBackend for WledBackend {
 
                         let facts = WledFacts {
                             api_addr,
-                            target_fps: device.info.negotiated_target_fps(),
+                            target_fps,
                             e131_start_universe: device.e131_start_universe,
                             local_addr: device.socket.local_addr().ok(),
                         };
@@ -533,11 +545,11 @@ impl DeviceBackend for WledBackend {
             .facts(id)
             .map(|facts| facts.target_fps)
             .or_else(|| {
-                self.device_infos
+                self.adopted
                     .read()
                     .unwrap_or_else(PoisonError::into_inner)
                     .get(id)
-                    .map(WledDeviceInfo::negotiated_target_fps)
+                    .map(|adopted| adopted.target_fps)
             })
             .map(|target_fps| {
                 OutputPolicy::from_fps(target_fps).with_replay_after(KEEPALIVE_INTERVAL)

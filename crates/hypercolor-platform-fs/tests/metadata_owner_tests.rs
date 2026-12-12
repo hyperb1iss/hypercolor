@@ -63,7 +63,7 @@ fn extended_access_acl_probe_reads_the_retained_directory() {
 
     use hypercolor_platform_fs::ExclusiveDirectory;
 
-    let fixture = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).expect("fixture");
+    let fixture = tempfile::tempdir_in(".").expect("fixture");
     let plain = fixture.path().join("plain");
     let granted = fixture.path().join("granted");
     for directory in [&plain, &granted] {

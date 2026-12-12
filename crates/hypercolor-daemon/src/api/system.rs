@@ -108,6 +108,7 @@ const SCENE_CAPABILITIES: &[&str] = &[
     "zone-device-assignment",
     "zone-layout-edit",
     "zone-preview-frames",
+    "zone-frame-still",
     "scene-unassigned-behavior-write",
     "layer-scope",
     "screen-layers",
@@ -321,6 +322,7 @@ async fn system_status_with_privacy(
             .render_supervision()
             .snapshot()
             .status(include_private_diagnostics),
+        cpu_scheduling: (state.capabilities.cpu_scheduling)(),
         session_performance,
         latest_frame,
         effect_health,

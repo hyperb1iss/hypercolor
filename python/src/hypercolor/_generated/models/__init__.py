@@ -222,6 +222,8 @@ from .coverage_bridge_device import CoverageBridgeDevice
 from .coverage_identity import CoverageIdentity
 from .coverage_identity_kind import CoverageIdentityKind
 from .coverage_native_device import CoverageNativeDevice
+from .cpu_scheduling import CpuScheduling
+from .cpu_scheduling_class import CpuSchedulingClass
 from .create_layer_request import CreateLayerRequest
 from .create_layout_request import CreateLayoutRequest
 from .create_layout_response_201 import CreateLayoutResponse201
@@ -239,6 +241,7 @@ from .daemon_startup_phase import DaemonStartupPhase
 from .daemon_startup_progress import DaemonStartupProgress
 from .deactivate_playlist_response import DeactivatePlaylistResponse
 from .deactivate_playlist_response_200 import DeactivatePlaylistResponse200
+from .deactivate_scene_request import DeactivateSceneRequest
 from .deactivate_scene_response_200 import DeactivateSceneResponse200
 from .delete_asset_response import DeleteAssetResponse
 from .delete_asset_response_200 import DeleteAssetResponse200
@@ -460,6 +463,7 @@ from .list_effects_response_200 import ListEffectsResponse200
 from .list_favorites_response_200 import ListFavoritesResponse200
 from .list_layouts_response_200 import ListLayoutsResponse200
 from .list_live_zone_layers_response_200 import ListLiveZoneLayersResponse200
+from .list_live_zones_response_200 import ListLiveZonesResponse200
 from .list_playlists_response_200 import ListPlaylistsResponse200
 from .list_presets_response_200 import ListPresetsResponse200
 from .list_scenes_response_200 import ListScenesResponse200
@@ -657,11 +661,14 @@ from .upload_asset_response_201 import UploadAssetResponse201
 from .viewport_rect import ViewportRect
 from .web_viewport_render import WebViewportRender
 from .winding import Winding
+from .zone_audio import ZoneAudio
+from .zone_effect_summary import ZoneEffectSummary
 from .zone_layout_request import ZoneLayoutRequest
 from .zone_layout_resource import ZoneLayoutResource
 from .zone_member import ZoneMember
 from .zone_resource import ZoneResource
 from .zone_resource_display_target_type_0 import ZoneResourceDisplayTargetType0
+from .zone_scene_ref import ZoneSceneRef
 from .zone_shape_type_0 import ZoneShapeType0
 from .zone_shape_type_0_shape_type import ZoneShapeType0ShapeType
 from .zone_shape_type_1 import ZoneShapeType1
@@ -670,6 +677,8 @@ from .zone_shape_type_2 import ZoneShapeType2
 from .zone_shape_type_2_shape_type import ZoneShapeType2ShapeType
 from .zone_shape_type_3 import ZoneShapeType3
 from .zone_shape_type_3_shape_type import ZoneShapeType3ShapeType
+from .zone_summary import ZoneSummary
+from .zone_summary_list_response import ZoneSummaryListResponse
 from .zone_view_of import ZoneViewOf
 
 __all__ = (
@@ -847,6 +856,8 @@ __all__ = (
     "CoverageIdentity",
     "CoverageIdentityKind",
     "CoverageNativeDevice",
+    "CpuScheduling",
+    "CpuSchedulingClass",
     "CreateLayerRequest",
     "CreateLayoutRequest",
     "CreateLayoutResponse201",
@@ -864,6 +875,7 @@ __all__ = (
     "DaemonStartupProgress",
     "DeactivatePlaylistResponse",
     "DeactivatePlaylistResponse200",
+    "DeactivateSceneRequest",
     "DeactivateSceneResponse200",
     "DeleteAssetResponse",
     "DeleteAssetResponse200",
@@ -1079,6 +1091,7 @@ __all__ = (
     "ListFavoritesResponse200",
     "ListLayoutsResponse200",
     "ListLiveZoneLayersResponse200",
+    "ListLiveZonesResponse200",
     "ListPlaylistsResponse200",
     "ListPresetsResponse200",
     "ListScenesResponse200",
@@ -1268,11 +1281,14 @@ __all__ = (
     "ViewportRect",
     "WebViewportRender",
     "Winding",
+    "ZoneAudio",
+    "ZoneEffectSummary",
     "ZoneLayoutRequest",
     "ZoneLayoutResource",
     "ZoneMember",
     "ZoneResource",
     "ZoneResourceDisplayTargetType0",
+    "ZoneSceneRef",
     "ZoneShapeType0",
     "ZoneShapeType0ShapeType",
     "ZoneShapeType1",
@@ -1281,5 +1297,7 @@ __all__ = (
     "ZoneShapeType2ShapeType",
     "ZoneShapeType3",
     "ZoneShapeType3ShapeType",
+    "ZoneSummary",
+    "ZoneSummaryListResponse",
     "ZoneViewOf",
 )

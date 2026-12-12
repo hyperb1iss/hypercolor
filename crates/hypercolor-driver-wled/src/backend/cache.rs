@@ -26,7 +26,9 @@ pub struct WledDeviceInfo {
     pub rgbw: bool,
     /// Maximum number of segments supported.
     pub max_segments: u8,
-    /// Current frames per second reported by WLED.
+    /// Frames per second the strip was showing when it was asked. It says
+    /// what the controller was doing, not what it can do: an idle one reports
+    /// next to nothing, and one being streamed to reports the stream's rate.
     pub fps: u8,
     /// Current power draw in milliamps (if ABL is enabled).
     pub power_draw_ma: u16,
@@ -50,6 +52,9 @@ pub struct WledDeviceInfo {
     #[serde(default)]
     pub outputs: Option<Vec<WledLedOutput>>,
 }
+
+const MIN_TARGET_FPS: u32 = 15;
+const MAX_TARGET_FPS: u32 = 60;
 
 /// One physical LED output (a data pin and its strip) from WLED's
 /// `/json/cfg` `hw.led.ins`, as a range of the realtime pixel stream.
@@ -116,19 +121,29 @@ impl WledDeviceInfo {
         )
     }
 
-    /// Negotiate a practical streaming FPS from WLED's reported capabilities.
+    /// The rate worth streaming at: as many frames as the LED data lines can
+    /// carry, within the range Hypercolor streams in.
+    ///
+    /// An LED takes a bit every 1.25 microseconds, and a strip latches after a
+    /// pause. An ESP32 drives its outputs side by side, so the longest one
+    /// sets the pace. An ESP8266 drives them one after another on the core
+    /// that also runs its Wi-Fi, and reaches about half of what the line
+    /// allows.
     #[must_use]
-    pub fn negotiated_target_fps(&self) -> u32 {
-        if self.fps > 0 {
-            return u32::from(self.fps).clamp(15, 60);
-        }
-
-        match (usize::from(self.led_count), self.is_wifi) {
-            (301..=600, true) => 30,
-            (0..=300, _) | (301..=600, false) => 40,
-            (_, true) => 25,
-            (_, false) => 35,
-        }
+    pub fn target_fps(&self) -> u32 {
+        const LATCH_US: u32 = 300;
+        let one_core = self.arch.eq_ignore_ascii_case("esp8266");
+        let leds = self
+            .outputs
+            .as_deref()
+            .filter(|_| !one_core)
+            .and_then(|outputs| outputs.iter().map(|output| output.len).max())
+            .filter(|longest| *longest > 0)
+            .unwrap_or(self.led_count);
+        let us_per_led = if self.rgbw { 40 } else { 30 };
+        let line_fps = 1_000_000 / (u32::from(leds) * us_per_led + LATCH_US);
+        let reached = if one_core { line_fps / 2 } else { line_fps };
+        reached.clamp(MIN_TARGET_FPS, MAX_TARGET_FPS)
     }
 }
 

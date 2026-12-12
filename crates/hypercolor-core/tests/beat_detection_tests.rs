@@ -1,17 +1,6 @@
-//! Beat detection under the shipped `[audio]` defaults.
-//!
-//! The daemon builds its analyzer from the user-facing config section, and
-//! its audio worker analyzes each captured chunk as it arrives, with the
-//! time step taken from the chunk length. These tests build the analyzer
-//! the same way and feed it 20 ms chunks, the fragment PulseAudio delivers
-//! on Linux. The signal is synthetic and deterministic: a four-on-the-floor
-//! kick, offbeat closed hats, and a held sub-bass note, the steady state of
-//! a house groove.
-//!
-//! The offbeat hats are not asserted on. In this groove the spectral-flux
-//! path fires on them at every threshold, because it only requires some
-//! bass to be present, so hat rejection needs a detector change rather
-//! than a default.
+//! The house groove combines a kick on every beat with offbeat closed hats
+//! and a held sub-bass note. Exercise both manually clocked windows and the
+//! streaming worker's sample clock under the shipped audio settings.
 
 use hypercolor_core::input::audio::AudioAnalyzer;
 use hypercolor_types::audio::AudioPipelineConfig;
@@ -97,8 +86,7 @@ fn house_groove() -> Groove {
     }
 }
 
-/// Analyzes one chunk at a time, as the audio worker does, and returns the
-/// time at the end of each chunk that detected a beat after warm-up.
+/// Exercise the manual analysis API on a 20 ms clock.
 fn detected_beats(pipeline: &AudioPipelineConfig, samples: &[f32]) -> Vec<f64> {
     let mut analyzer = AudioAnalyzer::with_sample_rate(pipeline, SAMPLE_RATE);
     let dt = CHUNK_SAMPLES as f32 / SAMPLE_RATE as f32;
@@ -145,4 +133,38 @@ fn default_threshold_fires_on_kicks_not_on_held_bass() {
         rate <= MAX_OFF_HIT_BEATS_PER_SEC,
         "{rate:.2} beats/s fired on the held bass between hits: {off_hit:?}"
     );
+}
+
+#[test]
+fn offbeat_hats_are_accents_without_retiming_the_kicks() {
+    let groove = house_groove();
+    let config = AudioPipelineConfig::from(&AudioConfig::default());
+    let mut analyzer = AudioAnalyzer::with_sample_rate(&config, SAMPLE_RATE);
+    let mut beats = Vec::new();
+    let mut accents = Vec::new();
+    for chunk in groove.samples.chunks(CHUNK_SAMPLES) {
+        analyzer
+            .process_samples(chunk, |sample, audio| {
+                let time = sample as f64 / f64::from(SAMPLE_RATE);
+                if audio.beat_detected {
+                    beats.push(time);
+                } else if audio.onset_detected {
+                    accents.push(time);
+                }
+                if time >= 4.0 {
+                    assert!(
+                        (audio.bpm - BPM as f32).abs() <= 1.0,
+                        "at {time}s: {} BPM",
+                        audio.bpm
+                    );
+                }
+            })
+            .expect("streaming groove");
+    }
+    for (actual, expected) in [(&beats, &groove.kicks), (&accents, &groove.hats)] {
+        assert_eq!(actual.len(), expected.len(), "{actual:?}");
+        for (&time, &truth) in actual.iter().zip(expected) {
+            assert!(lands_on(time, &[truth]), "at {time}s, expected {truth}s");
+        }
+    }
 }

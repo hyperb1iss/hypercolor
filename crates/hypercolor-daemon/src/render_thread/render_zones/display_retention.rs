@@ -152,6 +152,7 @@ impl ZoneRuntime {
     /// known only for the pass that last rendered it.
     pub(super) fn begin_zone_content_pass(&mut self) {
         self.content_pass = self.content_pass.wrapping_add(1);
+        self.forget_loading_zones();
     }
 
     /// Record what a zone's frame of this pass was made from. `None` is

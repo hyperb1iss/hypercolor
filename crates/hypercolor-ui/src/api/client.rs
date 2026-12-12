@@ -681,6 +681,11 @@ pub const KEYED_WRITE_DEADLINE: Duration = Duration::from_secs(10);
 /// daemon cannot hold up what waits on the read.
 pub const SCENE_READ_DEADLINE: Duration = Duration::from_secs(10);
 
+/// How long a write that follows a slider drag waits for its answer. The
+/// slider holds its own value until every such write is answered, so one
+/// that never returns must count as refused rather than hold it forever.
+pub const LIVE_WRITE_DEADLINE: Duration = Duration::from_secs(5);
+
 /// What a write is fenced at: the scene revision it was based on, and the
 /// daemon run that revision belongs to (empty when the daemon names none).
 /// The daemon applies the write only while the scene still stands there.
@@ -1021,11 +1026,15 @@ fn response_replayed(resp: &HttpResponse) -> bool {
 /// counterpart of [`Fence::if_match`]. `None` when the reply carries no
 /// fence the contract can read; nothing stands in for it.
 fn etag_revision(resp: &HttpResponse) -> Option<u64> {
+    etag_fence(resp).map(|fence| fence.revision)
+}
+
+/// [`etag_revision`] with the daemon run the revision belongs to.
+fn etag_fence(resp: &HttpResponse) -> Option<SceneFence> {
     resp.headers
         .iter()
         .find(|header| header.name.eq_ignore_ascii_case("etag"))
         .and_then(|header| SceneFence::parse(&header.value).ok())
-        .map(|fence| fence.revision)
 }
 
 /// Extract the authoritative version token from a `412` response body.
@@ -1229,6 +1238,35 @@ where
     Req: Serialize + ?Sized,
 {
     send_json_discard(HttpMethod::Patch, url, Some(body)).await
+}
+
+/// PATCH JSON body, discard the answer's data, and return the scene
+/// revision the write landed at. Waits no longer than `deadline` for the
+/// answer; past it the write reads as failed.
+pub async fn patch_json_landed_within<Req>(
+    url: &str,
+    body: &Req,
+    deadline: Duration,
+) -> ApiResult<Fence>
+where
+    Req: Serialize + ?Sized,
+{
+    let resp = send_request(
+        HttpMethod::Patch,
+        url,
+        Some(body),
+        None,
+        None,
+        Some(deadline),
+    )
+    .await?;
+    let resp = ensure_success(resp)?;
+    let landed = etag_fence(&resp)
+        .ok_or_else(|| ApiError::Parse("the answer names no scene revision".to_owned()))?;
+    Ok(Fence {
+        revision: landed.revision,
+        run: landed.run_epoch.unwrap_or_default(),
+    })
 }
 
 /// DELETE `url`, parse envelope, return inner data. Used for deletes that

@@ -126,6 +126,7 @@ fn main() {
             name: "Studio scene".into(),
             description: None,
             zones: vec![PortableZone {
+                audio: hypercolor_types::scene::ZoneAudio::Rig,
                 id: ZoneId(id(10)),
                 name: "Display face".into(),
                 description: None,

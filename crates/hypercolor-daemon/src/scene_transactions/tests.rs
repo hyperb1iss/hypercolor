@@ -765,10 +765,10 @@ async fn persistence_finishes_before_armed_renderer_publication() {
             move |phase| {
                 let path = update_path.clone();
                 async move {
-                    let LayoutPersistencePhase::Precommit(state) = phase else {
+                    let LayoutPersistencePhase::Precommit(layout_id) = phase else {
                         panic!("successful renderer publication must not roll back")
                     };
-                    std::fs::write(path, state.layout.id).expect("test persistence should write");
+                    std::fs::write(path, layout_id).expect("test persistence should write");
                     LayoutPersistenceOutcome::Written
                 }
             },
@@ -835,7 +835,7 @@ async fn renderer_shutdown_after_persistence_rolls_disk_back_to_live_generation(
                 let spatial_engine = rollback_spatial_engine.clone();
                 async move {
                     let layout_id = match phase {
-                        LayoutPersistencePhase::Precommit(state) => state.layout.id,
+                        LayoutPersistencePhase::Precommit(layout_id) => layout_id,
                         LayoutPersistencePhase::Rollback => {
                             spatial_engine.snapshot().layout().id.clone()
                         }

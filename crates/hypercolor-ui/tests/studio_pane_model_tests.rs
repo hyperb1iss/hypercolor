@@ -44,6 +44,7 @@ fn zone(name: &str, role: ZoneRole, members: &[(&str, Option<&str>, u32)]) -> Zo
         })
         .unzip();
     ZoneResource {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: name.to_owned(),
         description: None,
@@ -56,6 +57,7 @@ fn zone(name: &str, role: ZoneRole, members: &[(&str, Option<&str>, u32)]) -> Zo
         layout: Some(ZoneLayoutResource { placements }),
         layers: Vec::new(),
         view_of: None,
+        scene: None,
     }
 }
 

@@ -2,7 +2,7 @@
 
 pub use hypercolor_types::api::capture::CaptureMonitor;
 use hypercolor_types::api::capture::CaptureMonitorListResponse;
-use hypercolor_types::api::config::ConfigSchemaListResponse;
+use hypercolor_types::api::config::{ConfigMutationResponse, ConfigSchemaListResponse};
 use hypercolor_types::api::system::AudioDevicesResponse;
 use hypercolor_types::config_registry::ConfigKeySchemaEntry;
 
@@ -23,12 +23,23 @@ fn config_key_url(key: &str) -> String {
 /// Write one config key. The body is the value itself, and the daemon
 /// decides from its key registry which subsystem to re-apply.
 pub async fn set_config_value(key: &str, value: &serde_json::Value) -> ApiResult<()> {
-    client::put_json_discard(&config_key_url(key), value).await
+    mutate_config(key, Some(value)).await.map(|_| ())
 }
 
 /// Restore a config key or section to its default.
 pub async fn reset_config_key(key: &str) -> ApiResult<()> {
-    client::delete_empty(&config_key_url(key)).await
+    mutate_config(key, None).await.map(|_| ())
+}
+
+pub(crate) async fn mutate_config(
+    key: &str,
+    value: Option<&serde_json::Value>,
+) -> ApiResult<ConfigMutationResponse> {
+    let url = config_key_url(key);
+    match value {
+        Some(value) => client::put_json(&url, value).await,
+        None => client::delete_json(&url).await,
+    }
 }
 
 /// The daemon's config key registry: how every key applies and renders.

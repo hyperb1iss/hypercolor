@@ -23,7 +23,6 @@ use hypercolor_core::effect::EffectRegistry;
 use hypercolor_core::engine::{FpsTier, RenderLoop};
 use hypercolor_core::input::InputManager;
 use hypercolor_core::input::screen::ScreenCapacityStatusHandle;
-use hypercolor_core::scene::SceneManager;
 use hypercolor_core::spatial::SpatialEngine;
 use hypercolor_driver_api::InstallationId;
 use hypercolor_driver_support::CredentialStore;
@@ -55,7 +54,6 @@ use crate::performance::PerformanceTracker;
 use crate::playlist_runtime::PlaylistRuntimeState;
 use crate::preview_runtime::PreviewRuntime;
 use crate::render_thread::{ConfiguredFpsTier, InputPublicationDemandHandle};
-use crate::scene_store::SceneStore;
 #[cfg(feature = "persistence-test-hooks")]
 use crate::scene_transactions::LayoutPublicationTestExecutor;
 use crate::scene_transactions::SceneTransactionQueue;
@@ -482,24 +480,30 @@ impl AppState {
         let effect_registry = Arc::new(RwLock::new(EffectRegistry::new(vec![
             data_dir.join("effects"),
         ])));
-        let scenes_path = data_dir.join("scenes.json");
-        let scene_store = SceneStore::load(&scenes_path)
-            .expect("default app state should load scene persistence");
-        let mut scene_manager_inner = SceneManager::with_default_layout(default_layout.clone());
-        for scene in scene_store.list().cloned() {
-            if let Err(error) = scene_manager_inner.create(scene) {
-                warn!(%error, "Failed to install persisted named scene into default app state");
-            }
-        }
+        let runtime_state_path =
+            runtime_state_path.unwrap_or_else(|| state_dir.join("runtime-state.json"));
+        let rig = crate::stored_rig::open(
+            &crate::stored_rig::RigSource {
+                scenes: &data_dir.join("scenes.json"),
+                session: &runtime_state_path,
+                legacy_session: &data_dir.join("runtime-state.json"),
+                profiles: &data_dir.join("profiles.json"),
+                layouts: &HashMap::new(),
+                default_layout: &default_layout,
+                effect_ids: &HashMap::new(),
+            },
+            crate::stored_rig::Access::ReadOnly,
+        )
+        .expect("default app state should load the stored rig");
         let event_bus = Arc::new(HypercolorBus::new());
         if let Some(manager) = &config_manager {
             manager.attach_change_stream(Arc::clone(&event_bus));
         }
         let zone_layout_previews = Arc::new(ZoneLayoutPreviewStore::default());
         let scene_manager = SceneService::new(
-            scene_manager_inner,
+            rig.manager,
             Arc::clone(&event_bus),
-            scene_store,
+            rig.store,
             Arc::clone(&zone_layout_previews),
             crate::domain::scene_run::SceneRun::from_clock(),
         );
@@ -558,8 +562,6 @@ impl AppState {
         let layout_auto_exclusions_path = data_dir.join("layout-auto-exclusions.json");
         let logical_devices = Arc::new(RwLock::new(HashMap::new()));
         let logical_devices_path = data_dir.join("logical-devices.json");
-        let runtime_state_path =
-            runtime_state_path.unwrap_or_else(|| state_dir.join("runtime-state.json"));
         let device_aliases_path = state_dir.join(crate::device_aliases::DEVICE_ALIASES_FILE);
         let driver_inventory = Arc::new(
             DriverInventoryStore::open(state_dir.join(DRIVER_INVENTORY_FILENAME))

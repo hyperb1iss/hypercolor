@@ -26,7 +26,7 @@ use hypercolor_core::input::screen::planner::{
 };
 use hypercolor_core::input::{
     DataSourceKind, InputData, InputGraphSnapshot, InputSourceSlot, InteractionData,
-    MotionAggregate, PointerMode, SourceKind,
+    MotionAggregate, PointerMode, SourceKind, SourceState, SourceStatusAvailability,
 };
 use hypercolor_core::spatial::SpatialEngine;
 use hypercolor_types::audio::{AudioData, CHROMA_BINS, MEL_BANDS, SPECTRUM_BINS};
@@ -56,6 +56,7 @@ use super::input_publication::{
     InputPublicationConsumer, InputPublicationDemand, InputPublicationDemandHandle,
     InputPublicationDemandRegistration, InputPublicationReader, OwnedInputPublicationDemand,
 };
+use super::led_transition::LedTransition;
 use super::producer_queue::ProducerQueue;
 #[cfg(feature = "wgpu")]
 use super::render_zones::ZoneContentRevision;
@@ -76,6 +77,7 @@ use super::sparkleflinger::{
     PendingZoneSampling, SparkleFlinger, SparkleFlingerCanvasPreparation,
     SparkleFlingerSamplingPreparation,
 };
+use super::zone_brightness::SceneZoneBrightnessCache;
 use super::{RenderThreadState, micros_u32};
 use crate::interaction_routing::{
     InteractionRoutingControl, selected_host_statuses, selected_input_availability,
@@ -99,6 +101,9 @@ pub(crate) struct FrameInputs {
     pub(crate) audio_was_published: bool,
     pub(crate) interaction: hypercolor_core::input::InteractionData,
     pub(crate) screen_publication: Option<Arc<ScreenBranchPublication>>,
+    /// Whether there is no publication yet and a source that can still
+    /// deliver one.
+    pub(crate) screen_starting: bool,
     pub(crate) screen_zones: Option<ScreenZonesSnapshot>,
     pub(crate) screen_delivery_state: Option<ScreenBranchDeliveryState>,
     pub(crate) screen_invalidation_epoch: u64,
@@ -126,12 +131,18 @@ pub(crate) struct FrameTick {
 #[derive(Debug)]
 pub(crate) struct FrameClockState {
     last_tick: Instant,
+    /// The time every frame takes as the effects and the transitions see it,
+    /// for a test that compares two runs frame by frame.
+    #[cfg(test)]
+    pub(crate) step_for_test: Option<Duration>,
 }
 
 impl Default for FrameClockState {
     fn default() -> Self {
         Self {
             last_tick: Instant::now(),
+            #[cfg(test)]
+            step_for_test: None,
         }
     }
 }
@@ -143,6 +154,8 @@ impl FrameClockState {
 
     pub(crate) fn advance(&mut self, frame_start: Instant) -> FrameTick {
         let frame_interval = frame_start.saturating_duration_since(self.last_tick);
+        #[cfg(test)]
+        let frame_interval = self.step_for_test.unwrap_or(frame_interval);
         self.last_tick = frame_start;
         FrameTick {
             frame_interval_us: micros_u32(frame_interval),
@@ -177,6 +190,8 @@ impl InputReuseState {
             .expect("render canvas dimensions are non-empty");
         let (generation, publication, delivery_state) =
             self.routes.read_screen(screen_target, screen_extent);
+        self.cached_inputs.screen_starting =
+            publication.is_none() && self.routes.screen_can_deliver();
         self.cached_inputs.screen_publication = publication;
         self.cached_inputs.screen_zones = self.routes.read_screen_zones();
         self.cached_inputs.screen_invalidation_epoch =
@@ -195,12 +210,23 @@ impl InputReuseState {
         if matches!(skip_decision, SkipDecision::None) {
             self.routes.read_into(state, &mut self.cached_inputs);
         } else {
+            self.cached_inputs.audio.beat_detected = false;
+            self.cached_inputs.audio.onset_detected = false;
             self.cached_inputs.clear_transient_interaction();
             self.cached_inputs.input_availability = self.routes.refresh_interaction_availability();
         }
 
         &mut self.cached_inputs
     }
+}
+
+/// Whether a source is set up and nothing keeps it from delivering: it is on,
+/// allowed, and has not failed. One that has yet to start still can.
+fn source_can_deliver(source: &SourceStatusAvailability) -> bool {
+    !source.retired
+        && source.configured
+        && source.consented
+        && !matches!(source.state, SourceState::Unavailable | SourceState::Failed)
 }
 
 #[derive(Clone)]
@@ -341,6 +367,16 @@ impl InputRouteCache {
         (plan_generation, publication, delivery_state)
     }
 
+    fn screen_can_deliver(&self) -> bool {
+        let now = Instant::now();
+        self.reader
+            .graph_snapshot()
+            .slots()
+            .iter()
+            .filter(|slot| slot.kind() == SourceKind::Screen)
+            .any(|slot| source_can_deliver(&slot.status().availability_at(now)))
+    }
+
     /// Observe the exact zones branch leased for the WebSocket zones relay.
     ///
     /// The lease is re-resolved only when the committed plan generation
@@ -419,13 +455,18 @@ impl InputRouteCache {
     }
 
     fn route_latest_into(&mut self, graph: &InputGraphSnapshot, inputs: &mut FrameInputs) {
-        for &route_index in &self.audio_routes {
+        // Last published audio route wins. Only that route may advance
+        // the pulse history, even if another source is publishing silence.
+        for &route_index in self.audio_routes.iter().rev() {
             if let Some(sample) = self.routes[route_index].slot.latest()
                 && let InputData::Audio(snapshot) = sample.as_ref()
             {
-                inputs.audio.clone_from(snapshot);
-                inputs.audio_was_published = true;
+                inputs.latch_audio(snapshot);
+                break;
             }
+        }
+        if !inputs.audio_was_published {
+            inputs.clear_audio();
         }
         for &route_index in &self.media_routes {
             if let Some(sample) = self.routes[route_index].slot.latest()
@@ -482,7 +523,23 @@ fn reset_audio_vector(values: &mut Vec<f32>, len: usize) {
 }
 
 impl FrameInputs {
-    fn prepare_for_sample(&mut self, sensors: Option<Arc<SystemSnapshot>>) {
+    fn latch_audio(&mut self, snapshot: &AudioData) {
+        // A 10 ms analysis window can fall between two render frames.
+        // The pulse only rises on a hit, so its first visible rise retains
+        // that edge even when the latest snapshot already shows the decay.
+        let beat = snapshot.beat_pulse > self.audio.beat_pulse;
+        let onset = snapshot.onset_pulse > self.audio.onset_pulse;
+        self.audio.clone_from(snapshot);
+        if snapshot.beat_pulse > 0.0 {
+            self.audio.beat_detected = beat;
+        }
+        if snapshot.onset_pulse > 0.0 {
+            self.audio.onset_detected = onset;
+        }
+        self.audio_was_published = true;
+    }
+
+    fn clear_audio(&mut self) {
         reset_audio_vector(&mut self.audio.spectrum, SPECTRUM_BINS);
         reset_audio_vector(&mut self.audio.mel_bands, MEL_BANDS);
         reset_audio_vector(&mut self.audio.chromagram, CHROMA_BINS);
@@ -497,6 +554,9 @@ impl FrameInputs {
         self.audio.spectral_flux = 0.0;
         self.audio.onset_detected = false;
         self.audio.onset_pulse = 0.0;
+    }
+
+    fn prepare_for_sample(&mut self, sensors: Option<Arc<SystemSnapshot>>) {
         self.audio_was_published = false;
         self.interaction.keyboard.pressed_keys.clear();
         self.interaction.keyboard.recent_keys.clear();
@@ -530,6 +590,7 @@ impl FrameInputs {
             audio_was_published: false,
             interaction: InteractionData::default(),
             screen_publication: None,
+            screen_starting: false,
             screen_zones: None,
             screen_delivery_state: None,
             screen_invalidation_epoch: 0,
@@ -562,6 +623,7 @@ pub(crate) struct OutputArtifactsState {
     static_surface_cache: Vec<CachedStaticSurface>,
     recycled_frame: FrameData,
     pub(crate) unassigned_output_cache: UnassignedOutputCache,
+    pub(crate) scene_zone_brightness: SceneZoneBrightnessCache,
 }
 
 impl Default for OutputArtifactsState {
@@ -570,6 +632,7 @@ impl Default for OutputArtifactsState {
             static_surface_cache: Vec::new(),
             recycled_frame: FrameData::empty(),
             unassigned_output_cache: UnassignedOutputCache::default(),
+            scene_zone_brightness: SceneZoneBrightnessCache::default(),
         }
     }
 }
@@ -1654,7 +1717,7 @@ pub(crate) struct RenderCaches {
     #[cfg(feature = "wgpu")]
     pub(crate) display_finalize_runtime: DisplayFinalizeRuntime,
     pub(crate) deferred_sampling: DeferredSamplingState,
-    pub(crate) zone_transition_planner: ZoneTransitionPlanner,
+    pub(crate) led_transition: LedTransition,
     pub(crate) render_zone_runtime: ZoneRuntime,
     pub(crate) output_artifacts: OutputArtifactsState,
     pub(crate) pending_layout_activation: Option<PreparedLayoutActivation>,
@@ -1718,36 +1781,24 @@ impl Drop for RenderCaches {
 #[derive(Debug, Default)]
 pub(crate) struct EffectDeltaClock {
     retained_delta: Duration,
-    dependency_key: Option<SceneDependencyKey>,
 }
 
 impl EffectDeltaClock {
-    fn record_retained_frame(&mut self, dependency_key: SceneDependencyKey, frame_delta: Duration) {
-        if self.dependency_key != Some(dependency_key) {
-            self.retained_delta = Duration::ZERO;
-            self.dependency_key = Some(dependency_key);
-        }
+    fn record_retained_frame(&mut self, frame_delta: Duration) {
         self.retained_delta = self.retained_delta.saturating_add(frame_delta);
     }
 
-    fn take_render_delta(
-        &mut self,
-        dependency_key: SceneDependencyKey,
-        frame_delta: Duration,
-    ) -> f32 {
-        let retained_delta = if self.dependency_key == Some(dependency_key) {
-            self.retained_delta
-        } else {
-            Duration::ZERO
-        };
-        self.clear();
-        let render_delta = retained_delta.saturating_add(frame_delta);
-        render_delta.as_secs_f32()
+    /// The time since effects last rendered. A change of scene does not
+    /// forgive the frames skipped before it: an effect that runs on through
+    /// the change would fall behind by them. One that starts with it is owed
+    /// none of them.
+    fn take_render_delta(&mut self, frame_delta: Duration) -> f32 {
+        let retained_delta = std::mem::take(&mut self.retained_delta);
+        retained_delta.saturating_add(frame_delta).as_secs_f32()
     }
 
     fn clear(&mut self) {
         self.retained_delta = Duration::ZERO;
-        self.dependency_key = None;
     }
 }
 
@@ -1762,9 +1813,6 @@ pub(crate) struct ComposeRuntime<'a> {
     pub(crate) render_zone_runtime: &'a mut ZoneRuntime,
     pub(crate) output_artifacts: &'a mut OutputArtifactsState,
     pub(crate) effect_delta_clock: &'a mut EffectDeltaClock,
-    /// Whether the LEDs published last frame were sampled per zone, so a
-    /// transition starting from them samples its incoming scene per zone.
-    pub(crate) last_published_per_zone: bool,
 }
 
 #[cfg(feature = "wgpu")]
@@ -1881,6 +1929,7 @@ impl ComposeRuntime<'_> {
         #[cfg(feature = "wgpu")]
         self.discard_display_finalizations_except(&[]);
         self.render_zone_runtime.release_retained_scene_frame();
+        self.render_zone_runtime.forget_loading_zones();
         if self.render_zone_runtime.needs_reconcile(dependency_key) {
             self.render_zone_runtime.clear_inactive_zones();
         }
@@ -1906,16 +1955,17 @@ impl ComposeRuntime<'_> {
         inputs: &FrameInputs,
     ) -> (Result<ZoneResult>, bool) {
         if skip_decision == SkipDecision::ReuseCanvas
-            && let Some(retained) = self.render_zone_runtime.reuse_scene(dependency_key)
+            && let Some(retained) = self.render_zone_runtime.reuse_scene_with_pictures(
+                dependency_key,
+                scene_snapshot.scene_runtime.resolved_zones.as_ref(),
+                self.sparkleflinger,
+            )
         {
-            self.effect_delta_clock
-                .record_retained_frame(dependency_key, frame_delta);
+            self.effect_delta_clock.record_retained_frame(frame_delta);
             return (Ok(retained), true);
         }
 
-        let delta_secs = self
-            .effect_delta_clock
-            .take_render_delta(dependency_key, frame_delta);
+        let delta_secs = self.effect_delta_clock.take_render_delta(frame_delta);
 
         if let Err(error) = self.render_zone_runtime.admit_reconcile(
             scene_snapshot.scene_runtime.resolved_zones.as_ref(),
@@ -1945,6 +1995,7 @@ impl ComposeRuntime<'_> {
                 interaction: &inputs.interaction,
                 input_availability: inputs.input_availability,
                 screen: inputs.screen_publication.as_ref(),
+                screen_starting: inputs.screen_starting,
                 sensors: inputs.sensors.as_ref(),
                 media: inputs.media.as_deref(),
                 net: inputs.net.as_deref(),
@@ -1952,8 +2003,12 @@ impl ComposeRuntime<'_> {
             },
         };
         (
-            self.render_zone_runtime
-                .render_scene(context, self.sparkleflinger, zones),
+            self.render_zone_runtime.render_scene_after_skips(
+                frame_delta.as_secs_f32(),
+                context,
+                self.sparkleflinger,
+                zones,
+            ),
             false,
         )
     }
@@ -1962,8 +2017,9 @@ impl ComposeRuntime<'_> {
 pub(crate) struct SamplingRuntime<'a> {
     pub(crate) sparkleflinger: &'a mut SparkleFlinger,
     pub(crate) deferred_sampling: &'a mut DeferredSamplingState,
-    pub(crate) zone_transition_planner: &'a mut ZoneTransitionPlanner,
+    pub(crate) led_transition: &'a mut LedTransition,
     pub(crate) output_artifacts: &'a mut OutputArtifactsState,
+    pub(crate) render_zone_runtime: &'a ZoneRuntime,
 }
 
 #[derive(Default)]
@@ -2155,74 +2211,6 @@ pub(crate) struct RenderSurfaceSnapshot {
     pub(crate) compositor_pool_dequeued_slots: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct SceneTransitionKey {
-    pub(crate) epoch: u64,
-    pub(crate) from_scene: SceneId,
-    pub(crate) to_scene: SceneId,
-}
-
-pub(crate) struct RetainedZoneFrame {
-    pub(crate) layout: Arc<SpatialLayout>,
-    pub(crate) zones: Vec<ZoneColors>,
-}
-
-#[derive(Default)]
-pub(crate) struct ZoneTransitionPlanner {
-    pub(crate) active_transition: Option<SceneTransitionKey>,
-    pub(crate) transition_base: Option<RetainedZoneFrame>,
-    /// Layout of the most recently published frame, settled or mid-fade.
-    /// Zone colors are deliberately not retained here: every frame's zones
-    /// end up in (or already are) the published frame, so a transition's base
-    /// captures them lazily from the published frame when it starts, one zone
-    /// deep copy per transition instead of one per frame. A transition that
-    /// interrupts another starts from the blend the LEDs were showing.
-    pub(crate) last_published_layout: Option<Arc<SpatialLayout>>,
-    /// Whether the most recently published LEDs were sampled per zone: a
-    /// multi-zone scene, or a fade blended in LED space. Neither has a
-    /// faithful composited preview to crossfade from, so a transition that
-    /// starts from them, or interrupts them, blends in LED space whatever the
-    /// incoming scene is (Spec 86 §4.1).
-    pub(crate) last_published_per_zone: bool,
-    /// The latest fresh, fully assembled sample of the incoming zone set
-    /// during a transition, which deferred frames blend from.
-    pub(crate) latest_zone_set_sample: Vec<ZoneColors>,
-    /// The active transition's routing layout, kept while its endpoints hold
-    /// so every frame of the fade routes through one layout identity.
-    pub(crate) transition_layout: Option<CachedTransitionLayout>,
-}
-
-pub(crate) struct CachedTransitionLayout {
-    pub(crate) key: SceneTransitionKey,
-    pub(crate) base: Arc<SpatialLayout>,
-    pub(crate) current: Arc<SpatialLayout>,
-    pub(crate) layout: Arc<SpatialLayout>,
-}
-
-impl ZoneTransitionPlanner {
-    pub(crate) fn clear(&mut self) {
-        self.active_transition = None;
-        self.transition_base = None;
-        self.transition_layout = None;
-    }
-
-    /// Forget the finished transition once a settled frame publishes.
-    pub(crate) fn record_stable(&mut self) {
-        self.clear();
-        self.latest_zone_set_sample.clear();
-    }
-
-    /// Note what this frame publishes, for the next transition to start
-    /// from. `per_zone` is `None` for a frame that says nothing new about how
-    /// its LEDs were sampled (a retained or reused frame).
-    pub(crate) fn record_published(&mut self, layout: Arc<SpatialLayout>, per_zone: Option<bool>) {
-        self.last_published_layout = Some(layout);
-        if let Some(per_zone) = per_zone {
-            self.last_published_per_zone = per_zone;
-        }
-    }
-}
-
 impl RenderCaches {
     #[cfg(feature = "wgpu")]
     pub(crate) fn service_screen_parity(
@@ -2267,7 +2255,6 @@ impl RenderCaches {
             render_zone_runtime: &mut self.render_zone_runtime,
             output_artifacts: &mut self.output_artifacts,
             effect_delta_clock: &mut self.effect_delta_clock,
-            last_published_per_zone: self.zone_transition_planner.last_published_per_zone,
         }
     }
 
@@ -2275,8 +2262,9 @@ impl RenderCaches {
         SamplingRuntime {
             sparkleflinger: &mut self.sparkleflinger,
             deferred_sampling: &mut self.deferred_sampling,
-            zone_transition_planner: &mut self.zone_transition_planner,
+            led_transition: &mut self.led_transition,
             output_artifacts: &mut self.output_artifacts,
+            render_zone_runtime: &self.render_zone_runtime,
         }
     }
 
@@ -2351,7 +2339,6 @@ impl RenderCaches {
         self.render_zone_runtime
             .commit_scene_resize(prepared.render_zone_runtime);
         self.composition_planner = CompositionPlanner::new();
-        self.zone_transition_planner = ZoneTransitionPlanner::default();
         self.output_artifacts
             .reset_for_canvas_resize(prepared.static_surfaces);
     }
@@ -2685,7 +2672,7 @@ impl PipelineRuntime {
                 #[cfg(feature = "wgpu")]
                 display_finalize_runtime: DisplayFinalizeRuntime::default(),
                 deferred_sampling: DeferredSamplingState::default(),
-                zone_transition_planner: ZoneTransitionPlanner::default(),
+                led_transition: LedTransition::default(),
                 render_zone_runtime: match asset_library {
                     Some(asset_library) => ZoneRuntime::try_with_asset_library(
                         canvas_width,
@@ -2732,7 +2719,8 @@ mod tests {
         DataSource, DataSourceKind, DataSourceRole, InputData, InputGraphSnapshot, InputManager,
         InputSourceSlot, InteractionData, InteractionSource, InteractionSourceRole, ManagedSource,
         ManagedSourceKey, ManagedSourceRole, MotionAggregate, Q16_16_SCALE, ScrollAggregate,
-        SourceIssue, SourceKind, SourceRoleBinding, SourceStatusWriter, SourceSwapTarget,
+        SourceIssue, SourceKind, SourceRoleBinding, SourceStatusReporter, SourceStatusWriter,
+        SourceSwapTarget,
     };
     use hypercolor_core::spatial::{
         SpatialEngine, SpatialSamplingCapacity, SpatialSamplingWorkspaceUsage,
@@ -2759,7 +2747,10 @@ mod tests {
     #[test]
     fn frame_clock_rebase_excludes_paused_wall_time() {
         let start = Instant::now();
-        let mut clock = FrameClockState { last_tick: start };
+        let mut clock = FrameClockState {
+            last_tick: start,
+            step_for_test: None,
+        };
         let resumed_at = start + Duration::from_secs(30);
 
         clock.rebase(resumed_at);
@@ -3048,6 +3039,67 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_route_does_not_retrigger_a_held_kick_from_the_winning_route() {
+        use hypercolor_core::input::audio::AudioInput;
+        use hypercolor_types::audio::{AudioPipelineConfig, AudioSourceType};
+
+        let manager = InputManager::new();
+        for amplitude in [0.0, 0.5] {
+            let mut source = AudioInput::new(&AudioPipelineConfig {
+                source: AudioSourceType::None,
+                ..AudioPipelineConfig::default()
+            });
+            source.start().expect("manual source");
+            source.set_capture_active(true).expect("activate");
+            let samples: Vec<_> = (0..1024_u16)
+                .map(|i| amplitude * (std::f32::consts::TAU * f32::from(i) / 480.0).sin())
+                .collect();
+            source.push_samples(&samples);
+            manager
+                .add_source(ManagedSourceRole::audio(Box::new(source)))
+                .expect("register audio");
+        }
+        manager.sample_sources(1.0 / 60.0);
+        let graph = manager.input_graph_handle().snapshot();
+        let mut routes = InputRouteCache::default();
+        routes.rebuild_routes(&graph);
+        let mut inputs = FrameInputs::silence();
+        for expected in [true, false] {
+            inputs.prepare_for_sample(None);
+            routes.route_latest_into(&graph, &mut inputs);
+            assert!(inputs.audio.beat_pulse > 0.0);
+            assert_eq!(inputs.audio.beat_detected, expected);
+        }
+    }
+
+    #[test]
+    fn render_observes_short_attacks_once_across_skipped_audio_windows() {
+        let mut inputs = FrameInputs::silence();
+        let mut audio = hypercolor_types::audio::AudioData::silence();
+        for (beat, onset, direct, expected) in [
+            (0.95, 0.95, false, (true, true)),
+            (0.95, 0.95, false, (false, false)),
+            (0.45, 0.45, false, (false, false)),
+            (0.25, 0.90, false, (false, true)),
+            (1.00, 1.00, true, (true, true)),
+            (1.00, 1.00, true, (false, false)),
+            (0.00, 0.00, false, (false, false)),
+            (0.00, 0.00, true, (true, true)),
+        ] {
+            inputs.prepare_for_sample(None);
+            audio.beat_pulse = beat;
+            audio.onset_pulse = onset;
+            audio.beat_detected = direct;
+            audio.onset_detected = direct;
+            inputs.latch_audio(&audio);
+            assert_eq!(
+                (inputs.audio.beat_detected, inputs.audio.onset_detected),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn interaction_availability_tracks_idle_health_and_terminal_failure() {
         let (writer, handle) = SourceStatusWriter::new(
             "test_interaction",
@@ -3214,6 +3266,42 @@ mod tests {
             InputEvent::Key { key, state, .. }
                 if key == "KeyB" && *state == InputButtonState::Released
         )));
+    }
+
+    /// A scene that shows the screen waits for capture that is starting, and
+    /// not for capture that is off, refused, or has failed.
+    #[test]
+    fn only_a_source_that_can_still_start_is_waited_for() {
+        let now = Instant::now();
+        let screen = |configured, consented| {
+            let mut reporter = SourceStatusReporter::new(
+                "test-screen",
+                SourceKind::Screen,
+                "test",
+                configured,
+                consented,
+                true,
+            );
+            reporter.set_source_graph_generation(1);
+            reporter
+        };
+        let can_deliver = |reporter: &SourceStatusReporter| {
+            super::source_can_deliver(&reporter.handle().availability_at(now))
+        };
+
+        let mut reporter = screen(true, true);
+        assert!(can_deliver(&reporter), "not started yet");
+        let session = reporter
+            .begin_session()
+            .expect("the session should begin")
+            .expect("a bound source creates a session");
+        assert!(can_deliver(&reporter), "starting");
+        session.unavailable(SourceIssue::new("test", "no portal", true));
+        assert!(!can_deliver(&reporter), "unavailable");
+        session.failed(SourceIssue::new("test", "capture failed", false));
+        assert!(!can_deliver(&reporter), "failed");
+        assert!(!can_deliver(&screen(false, true)), "turned off");
+        assert!(!can_deliver(&screen(true, false)), "not allowed");
     }
 
     #[test]
@@ -3711,33 +3799,14 @@ mod tests {
     #[test]
     fn retained_canvas_delta_is_applied_to_the_next_effect_render() {
         let mut clock = EffectDeltaClock::default();
-        let key = super::SceneDependencyKey::new(1, 2);
-        clock.record_retained_frame(key, Duration::from_millis(16));
-        clock.record_retained_frame(key, Duration::from_millis(17));
+        clock.record_retained_frame(Duration::from_millis(16));
+        clock.record_retained_frame(Duration::from_millis(17));
 
-        let render_delta = clock.take_render_delta(key, Duration::from_millis(18));
-
+        let render_delta = clock.take_render_delta(Duration::from_millis(18));
         assert!((render_delta - 0.051).abs() < f32::EPSILON);
-        assert_eq!(clock.retained_delta, Duration::ZERO);
-        assert_eq!(clock.dependency_key, None);
-    }
 
-    #[test]
-    fn retained_canvas_delta_does_not_cross_scene_dependencies() {
-        let mut clock = EffectDeltaClock::default();
-        clock.record_retained_frame(
-            super::SceneDependencyKey::new(1, 2),
-            Duration::from_millis(16),
-        );
-
-        let render_delta = clock.take_render_delta(
-            super::SceneDependencyKey::new(2, 3),
-            Duration::from_millis(17),
-        );
-
-        assert!((render_delta - 0.017).abs() < f32::EPSILON);
-        assert_eq!(clock.retained_delta, Duration::ZERO);
-        assert_eq!(clock.dependency_key, None);
+        let next_delta = clock.take_render_delta(Duration::from_millis(16));
+        assert!((next_delta - 0.016).abs() < f32::EPSILON);
     }
 
     /// Publish intervals, in microseconds, of a lane at `target_fps` on a

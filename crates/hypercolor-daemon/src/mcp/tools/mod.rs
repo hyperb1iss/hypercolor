@@ -23,6 +23,7 @@ mod displays;
 mod effects;
 mod scenes;
 mod system;
+mod zones;
 
 /// Definition of a single MCP tool.
 #[derive(Debug, Clone)]
@@ -592,6 +593,19 @@ pub enum ToolError {
         /// Structured selector failure.
         source: SelectorError,
     },
+    /// A `zone` or `zones` argument named no lighting zone, or several.
+    #[error("invalid parameter '{param}': {message}")]
+    ZoneSelector {
+        /// Parameter name.
+        param: &'static str,
+        /// The failure with the lighting zones it could have named, in
+        /// scene order.
+        message: String,
+        /// Structured selector failure, candidates in scene order.
+        selector: SelectorError,
+        /// The one zone whose name contains the query, when there is one.
+        suggestion: Option<String>,
+    },
     /// Current daemon state rejects the requested mutation.
     #[error("operation conflict: {0}")]
     Conflict(String),
@@ -605,9 +619,10 @@ impl ToolError {
     pub const fn error_code(&self) -> i64 {
         match self {
             Self::NotFound(_) => -32601, // Method not found
-            Self::MissingParam(_) | Self::InvalidParam { .. } | Self::InvalidSelector { .. } => {
-                -32602
-            } // Invalid params
+            Self::MissingParam(_)
+            | Self::InvalidParam { .. }
+            | Self::InvalidSelector { .. }
+            | Self::ZoneSelector { .. } => -32602, // Invalid params
             Self::Conflict(_) => -32000, // Server error / state conflict
             Self::Internal(_) => -32603, // Internal error
         }
@@ -633,6 +648,23 @@ impl ToolError {
                 "query": source.query(),
                 "candidates": source.candidates(),
             })),
+            Self::ZoneSelector {
+                param,
+                selector,
+                suggestion,
+                ..
+            } => {
+                let mut details = json!({
+                    "kind": selector.kind(),
+                    "parameter": param,
+                    "query": selector.query(),
+                    "candidates": selector.candidates(),
+                });
+                if let Some(suggestion) = suggestion {
+                    details["suggestion"] = json!(suggestion);
+                }
+                Some(details)
+            }
             Self::NotFound(_) | Self::Conflict(_) | Self::Internal(_) => None,
         }
     }

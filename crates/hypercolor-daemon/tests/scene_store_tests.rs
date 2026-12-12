@@ -139,7 +139,7 @@ fn scene_store_rejects_unversioned_legacy_data_without_rewriting_the_file() {
 
     let error = scene_store::load(&path).expect_err("legacy scene store must fail closed");
     let message = format!("{error:#}");
-    assert!(message.contains(r#"{"schema_version":3,"scenes":{...}}"#));
+    assert!(message.contains(r#"{"schema_version":4,"zones":[...],"scenes":{...}}"#));
     assert!(message.contains("pre-v2 Hypercolor release"));
     assert_eq!(
         std::fs::read_to_string(&path).expect("legacy payload should remain readable"),
@@ -152,14 +152,14 @@ fn scene_store_rejects_unversioned_legacy_data_without_rewriting_the_file() {
 fn scene_store_rejects_a_newer_schema_without_rewriting_the_file() {
     let tempdir = TempDir::new().expect("tempdir");
     let path = tempdir.path().join("scenes.json");
-    let payload = r#"{"schema_version":4,"scenes":{},"written_by_a_newer_release":true}"#;
+    let payload = r#"{"schema_version":5,"scenes":{},"written_by_a_newer_release":true}"#;
     std::fs::write(&path, payload).expect("future scene store should write");
 
     let error = scene_store::load(&path).expect_err("future schema must fail closed");
     let message = format!("{error:#}");
-    assert!(message.contains("schema version 4"), "{message}");
+    assert!(message.contains("schema version 5"), "{message}");
     assert!(message.contains("newer Hypercolor"), "{message}");
-    assert!(message.contains("schemas 2 through 3"), "{message}");
+    assert!(message.contains("schemas 2 through 4"), "{message}");
     assert_eq!(
         std::fs::read_to_string(&path).expect("future payload should remain readable"),
         payload
