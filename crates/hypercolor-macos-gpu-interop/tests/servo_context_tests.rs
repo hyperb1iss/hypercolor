@@ -15,6 +15,8 @@ const HEIGHT: u32 = 3;
 fn hardware_context_reads_back_and_exposes_iosurface() -> Result<(), String> {
     let context =
         MacosHardwareRenderingContext::new(WIDTH, HEIGHT).map_err(|error| error.to_string())?;
+    assert!(context.connection().is_some(), "WebGL needs a connection");
+    assert!(context.adapter().is_some(), "WebGL needs the GL adapter");
     context
         .make_current()
         .map_err(|error| format!("make current failed: {error:?}"))?;

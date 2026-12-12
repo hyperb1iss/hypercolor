@@ -21,6 +21,8 @@ fn linux_servo_context_exposes_current_framebuffer() {
     let context = parent
         .create_rendering_context(4, 4)
         .expect("Servo context fixture should create render target");
+    assert!(context.connection().is_some(), "WebGL needs a connection");
+    assert!(context.adapter().is_some(), "WebGL needs the GL adapter");
     context
         .make_current()
         .expect("Servo context fixture should become current");
