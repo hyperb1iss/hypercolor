@@ -23,6 +23,10 @@ pub(crate) struct OptimisticControlSession {
 struct ControlMutationQueue {
     pending: Option<ControlMutationBatch>,
     in_flight: Option<ControlMutationBatch>,
+    /// The batch in flight was meant for a scene the zone has left. It is
+    /// still on the wire, so nothing goes out until it settles, and what it
+    /// carries is no longer shown.
+    let_go: bool,
 }
 
 impl ControlMutationQueue {
@@ -74,7 +78,14 @@ impl ControlMutationQueue {
         active_target: &str,
     ) -> Result<Option<ControlMutationBatch>, ()> {
         self.in_flight = None;
+        self.let_go = false;
         self.start_flush_for(active_target)
+    }
+
+    /// Give up everything unconfirmed, for a scene that took the zone over.
+    fn let_go(&mut self) {
+        self.pending = None;
+        self.let_go = self.in_flight.is_some();
     }
 
     fn take_pending_for_retry(&mut self, target: &str) -> ControlValueMap {
@@ -89,10 +100,8 @@ impl ControlMutationQueue {
     }
 
     fn reconcile_values(&self, target: &str, mut values: ControlValueMap) -> ControlValueMap {
-        for batch in [self.in_flight.as_ref(), self.pending.as_ref()]
-            .into_iter()
-            .flatten()
-        {
+        let in_flight = self.in_flight.as_ref().filter(|_| !self.let_go);
+        for batch in [in_flight, self.pending.as_ref()].into_iter().flatten() {
             if batch.target == target {
                 merge_control_values(&mut values, &batch.values);
             }
@@ -103,6 +112,7 @@ impl ControlMutationQueue {
     fn fail_flush(&mut self) {
         self.pending = None;
         self.in_flight = None;
+        self.let_go = false;
     }
 
     fn clear_pending(&mut self) {
@@ -194,6 +204,16 @@ impl OptimisticControlSession {
         let _ = self
             .queue
             .try_update_value(ControlMutationQueue::fail_flush);
+    }
+
+    pub(crate) fn let_go(self) {
+        let _ = self.queue.try_update_value(ControlMutationQueue::let_go);
+    }
+
+    pub(crate) fn is_let_go(self) -> bool {
+        self.queue
+            .try_with_value(|queue| queue.let_go)
+            .unwrap_or(false)
     }
 
     pub(crate) fn clear_pending(self) {
@@ -408,6 +428,44 @@ mod tests {
 
         assert_eq!(queue.start_flush_for("effect-a"), Ok(None));
         assert!(queue.pending.is_none());
+    }
+
+    #[test]
+    fn a_flush_let_go_for_another_scene_leaves_the_next_one_alone() {
+        // A copied scene has its layers under the same ids, so the target
+        // reads the same on both sides of the switch.
+        let edit = |queue: &mut ControlMutationQueue, speed| {
+            queue.insert(
+                "zone:layer".into(),
+                "speed".into(),
+                ControlValue::Float(speed),
+            );
+        };
+        let mut queue = ControlMutationQueue::default();
+        edit(&mut queue, 0.1);
+        queue
+            .start_flush_for("zone:layer")
+            .expect("the target")
+            .expect("goes out");
+
+        // The zone goes to another scene while that write is out.
+        queue.let_go();
+        let shown = ControlValueMap::from([("speed".into(), ControlValue::Float(0.9))]);
+        assert_eq!(queue.reconcile_values("zone:layer", shown.clone()), shown);
+
+        // An edit there waits for it: two writes at once could land in
+        // either order.
+        edit(&mut queue, 0.5);
+        assert_eq!(queue.start_flush_for("zone:layer"), Ok(None));
+        let next = queue
+            .retire_flush_for("zone:layer")
+            .expect("the target")
+            .expect("the edit made in the scene that is on");
+        assert_eq!(next.values["speed"], ControlValue::Float(0.5));
+        // It is the one out now, and what is shown keeps it.
+        assert_eq!(queue.start_flush_for("zone:layer"), Ok(None));
+        let kept = queue.reconcile_values("zone:layer", shown);
+        assert_eq!(kept["speed"], ControlValue::Float(0.5));
     }
 
     #[test]

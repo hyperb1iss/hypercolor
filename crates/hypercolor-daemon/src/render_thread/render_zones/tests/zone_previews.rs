@@ -194,6 +194,7 @@ impl PreviewScene {
             &mut self.sparkleflinger,
             demand,
             &result.zone_canvases,
+            &result.class_frames,
             &result.active_display_zone_ids,
         );
     }

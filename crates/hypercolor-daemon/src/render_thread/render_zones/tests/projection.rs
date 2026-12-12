@@ -431,6 +431,7 @@ fn full_scene_identity_fast_path_matches_projected_path() {
     output.sampling_mode = Some(SamplingMode::Nearest);
     output.edge_behavior = Some(EdgeBehavior::Clamp);
     let zone = Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Identity".into(),
         description: None,
@@ -594,6 +595,7 @@ fn projected_contributors_refresh_current_cpu_replay() {
             audio: &audio,
             interaction: &interaction,
             screen: None,
+            screen_starting: false,
             sensors: &sensors,
             input_availability: InputSourceAvailability::default(),
             media: None,
@@ -909,6 +911,7 @@ fn projected_scene_layers_put_display_backdrops_last() {
             audio: &audio,
             interaction: &interaction,
             screen: None,
+            screen_starting: false,
             sensors: &sensors,
             input_availability: InputSourceAvailability::default(),
             media: None,
@@ -1174,6 +1177,7 @@ fn two_gpu_resident_zones_produce_stable_projected_scene_frame() {
             audio: &audio,
             interaction: &interaction,
             screen: None,
+            screen_starting: false,
             sensors: &sensors,
             input_availability: InputSourceAvailability::default(),
             media: None,
@@ -1411,6 +1415,7 @@ fn projected_bind_groups_retire_by_exact_source_lease_and_surface_generation() {
             audio: &audio,
             interaction: &interaction,
             screen: None,
+            screen_starting: false,
             sensors: &sensors,
             input_availability: InputSourceAvailability::default(),
             media: None,
@@ -2520,6 +2525,7 @@ fn render_projected_layers_for_test(
             audio: &audio,
             interaction: &interaction,
             screen: None,
+            screen_starting: false,
             sensors: &sensors,
             input_availability: InputSourceAvailability::default(),
             media: None,

@@ -102,7 +102,6 @@ pub(in crate::effect::servo) fn servo_worker_is_fatal_error(error: &anyhow::Erro
     message.contains("disconnected")
         || message.contains("timed out waiting for servo worker readiness")
         || message.contains("timed out waiting for servo worker shutdown")
-        || message.contains("timed out waiting for servo session creation after")
         || message.contains("timed out waiting for servo page load after")
         || message.contains("timed out waiting for servo session destroy after")
         || message.contains("timed out waiting for servo frame response")

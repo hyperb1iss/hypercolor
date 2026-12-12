@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use hypercolor_ui::label_utils::{humanize_identifier_label, natural_cmp};
+use hypercolor_ui::label_utils::{humanize_identifier_label, join_names, natural_cmp};
 
 #[test]
 fn humanizes_identifier_labels_without_shouting_short_words() {
@@ -44,5 +44,16 @@ fn natural_order_is_total_for_labels_that_read_alike() {
     assert_eq!(
         natural_cmp("panel 99999999999999999999", "panel 100000000000000000000"),
         Ordering::Less
+    );
+}
+
+#[test]
+fn names_join_into_a_sentence() {
+    assert_eq!(join_names(&[]), "");
+    assert_eq!(join_names(&["Main"]), "Main");
+    assert_eq!(join_names(&["Main", "Desk"]), "Main and Desk");
+    assert_eq!(
+        join_names(&["Main", "Desk", "Shelf"]),
+        "Main, Desk and Shelf"
     );
 }

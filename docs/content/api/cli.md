@@ -91,6 +91,7 @@ hypercolor
 │   ├── console
 │   └── install
 ├── brightness        {get | set}
+├── zones             {list | show | on | off | set}
 ├── scenes            {list | active | create | snapshot | activate | deactivate | delete | info}
 ├── devices           Discovery, pairing, hardware control
 │   ├── list
@@ -200,6 +201,7 @@ hypercolor effects activate plasma-engine --param hue_shift=120 --param density=
 | `-p`, `--param <KEY=VALUE>` | | Arbitrary control value. Repeatable. Values parse as JSON when valid, otherwise as a string. |
 | `--speed <0-100>` | | Speed-control shorthand. |
 | `--intensity <0-100>` | | Intensity-control shorthand. |
+| `--zone <name\|id>` | primary zone | Load the effect into this zone. |
 
 {% <callout type="tip"> %}
 `--param` values are parsed as JSON first. So `--param density=0.8` sends a
@@ -217,6 +219,10 @@ hypercolor effects patch --param speed=45 # Live-patch controls, no re-apply
 hypercolor effects reset                  # Restore controls to defaults
 hypercolor effects rescan                 # Re-scan the library for new effects
 ```
+
+`effects stop`, `patch`, and `reset` take `--zone <name|id>` too: `stop` then
+clears only that zone, and `patch` and `reset` edit that zone's effect instead
+of the primary zone's.
 
 `effects patch` updates the live effect without re-applying it. The CLI reads
 `GET /api/v1/scene`, resolves the real zone and layer ids, then calls
@@ -276,26 +282,59 @@ repeat the last one.
 
 ### brightness
 
-Global output brightness, clamped to `0-100`.
+Global output brightness, clamped to `0-100`. With `--zone`, one zone's own
+brightness instead, which sits beneath the global level.
 
 ```bash
 hypercolor brightness get
 hypercolor brightness set 75
+hypercolor brightness set 40 --zone Theater
 ```
+
+Under `--json` each command prints what its route answers: `GET /api/v1/output`
+and `PATCH /api/v1/output` give the output resource (`power`, `brightness`);
+`get --zone` gives the zone's row from `GET /api/v1/scene/zones` (a
+`ZoneSummary`); `set --zone` gives the zone `PATCH /api/v1/scene/zones/{zone}`
+returns (a `ZoneResource`). Brightness on the wire is `0.0-1.0`.
+
+### zones
+
+The live scene's lighting zones, each addressed by its ID or its exact name in
+any case. A part of a name is refused, with a suggestion when it fits one zone,
+so a script stored with a name cannot drift to another zone after a rename;
+scripts should prefer the ID. Screens' display zones are left out. An unknown
+zone exits `1` and lists the zones there are.
+
+```bash
+hypercolor zones list                          # Name, on or off, brightness, effect, scene, members
+hypercolor zones show Theater
+hypercolor zones off Theater                   # Switch one zone off, keeping its effect
+hypercolor zones on Theater
+hypercolor zones set Theater --brightness 40 --name Den
+```
+
+`zones list --json` prints the `GET /api/v1/scene/zones` list without the
+display zones; `show` prints one of its rows, and `on`, `off`, and `set` print
+the zone the daemon returns.
 
 ### scenes
 
-Scenes are **whole-rig configurations**: an entire lighting setup you can switch
-to in one move. They are not per-room presets, and zones are a separate,
-finer-grained partition of the canvas.
+A scene is what your zones show, saved under a name. Zones are partitions of the
+rig and stay the same under every scene. Activating a scene changes the zones it
+covers and leaves any other zone as it is.
 
 ```bash
 hypercolor scenes list
 hypercolor scenes active
 hypercolor scenes create "Movie Night" --description "Dim and warm"
 hypercolor scenes snapshot "Current Rig" --description "Captured live state"
+hypercolor scenes snapshot "Theater Dim" --zone Theater    # One zone only
 hypercolor scenes activate "Movie Night" --transition 250
-hypercolor scenes deactivate          # Return to the Default scene
+hypercolor scenes activate "Movie Night" --zone Theater    # Leave the rest alone
+hypercolor scenes deactivate                  # Back to the scene beneath it
+hypercolor scenes deactivate --zone Theater   # Hand one zone back
+hypercolor scenes deactivate "Movie Night"    # That scene, in front or not
+hypercolor scenes activate default            # Take every saved scene off
 hypercolor scenes info "Movie Night"
 hypercolor scenes delete "Movie Night" --yes
 ```
@@ -306,10 +345,19 @@ hypercolor scenes delete "Movie Night" --yes
 | --- | --- | --- |
 | `--description <TEXT>` | | Human-readable description. |
 | `--enabled <BOOL>` | `true` | Whether the scene starts enabled. |
-| `--mutation-mode <MODE>` | `live` | `live` lets runtime actions rewrite the scene; `snapshot` freezes it. |
+| `--mutation-mode <MODE>` | `live` | `live` saves what you change while the scene is on into it; `snapshot` freezes it. |
+| `--zone <ZONE>` | every zone | A zone the scene covers, by ID or exact name. Repeat it for more. |
 
-`scenes snapshot` captures the current runtime scene into a new snapshot-mode
-scene. It takes a name and optional `--description`.
+`scenes snapshot` saves what your zones show as a new snapshot-mode scene. It
+takes a name and optional `--description`.
+
+`--zone` also works on `snapshot`, `activate`, and `deactivate`, and can be
+repeated. `activate` refuses a zone the scene does not cover, and leaves every
+zone you do not name as it is, even one the scene is already on in. `deactivate
+--zone` takes the zone from whichever scene it shows, even one that is not on top.
+Give `deactivate` a scene to take only that one off, everywhere or with `--zone`
+in some zones. A script that shares the rig with other controllers should name
+the scene, so it never takes off one that was put on a moment ago.
 
 ## Devices
 

@@ -1,6 +1,6 @@
 //! Settings page — config management with horizontal tab nav and live editing.
 
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
 
 use leptos::prelude::*;
 use leptos_icons::Icon;
@@ -16,7 +16,7 @@ use crate::components::settings_controls::SectionHeader;
 use crate::components::settings_sections::*;
 use crate::config_state::{
     ConfigApplyTracker, ConfigContext, ConfigWrite, apply_config_key, config_key_value,
-    report_config_write_failure,
+    config_setting_label, report_config_write_failure,
 };
 use crate::extensions::SettingsExtensionSections;
 use crate::icons::*;
@@ -50,6 +50,37 @@ fn settings_section_targets(extension_ids: &[&'static str]) -> Vec<web_sys::Elem
         .chain(extension_ids)
         .filter_map(|id| doc.get_element_by_id(&format!("section-{id}")))
         .collect()
+}
+
+type Edit = (String, Option<serde_json::Value>);
+
+// Capture the value before the first optimistic edit. An older success
+// still matters if all newer edits fail, even when its reply arrives last.
+#[derive(Default)]
+struct PendingKey {
+    count: usize,
+    confirmed_generation: u64,
+    confirmed: Option<serde_json::Value>,
+}
+
+#[derive(Default)]
+struct Writes {
+    tracker: ConfigApplyTracker,
+    pending: BTreeMap<String, PendingKey>,
+    failed: BTreeMap<String, Option<serde_json::Value>>,
+    outcome: Option<(u64, &'static str)>,
+}
+
+impl Writes {
+    fn status(&self) -> &'static str {
+        if !self.pending.is_empty() {
+            "Saving..."
+        } else if !self.failed.is_empty() {
+            "Not saved"
+        } else {
+            self.outcome.map_or("", |(_, label)| label)
+        }
+    }
 }
 
 #[component]
@@ -139,64 +170,114 @@ pub fn SettingsPage() -> impl IntoView {
             .unwrap_or_default()
     });
 
-    let config_applies = Arc::new(Mutex::new(ConfigApplyTracker::default()));
-    let on_change = Callback::new(move |(key, value): (String, serde_json::Value)| {
-        let previous = config
-            .get_untracked()
-            .as_ref()
-            .and_then(|current| config_key_value(current, &key));
-        let generation = config_applies
-            .lock()
-            .expect("config apply tracker lock poisoned")
-            .begin(&key);
-        set_config.update(|cfg| {
-            if let Some(cfg) = cfg {
-                apply_config_key(cfg, &key, &value);
-            }
-        });
+    let ws = expect_context::<crate::app::WsContext>();
+    let status: SettingsStatus = LocalResource::new(move || {
+        ws.connection_generation.track();
+        ws.last_input_source_status_event.track();
+        ws.last_service_identity_event.track();
+        api::fetch_status()
+    });
+    provide_context(status);
 
-        let config_applies = Arc::clone(&config_applies);
-        leptos::task::spawn_local(async move {
-            if let Err(e) = api::set_config_value(&key, &value).await {
-                leptos::logging::warn!("Config set failed: {e}");
-                // The control snaps back below; without this nobody
-                // learns the daemon said no, or why.
-                report_config_write_failure(&key, ConfigWrite::Change, &e);
-                let is_current = config_applies
-                    .lock()
-                    .expect("config apply tracker lock poisoned")
-                    .finish_if_current(&key, generation);
-                if is_current && let Some(previous) = previous {
-                    set_config.update(|cfg| {
-                        if let Some(cfg) = cfg {
-                            apply_config_key(cfg, &key, &previous);
-                        }
-                    });
+    // Keep the pending count across keys. A reply for an older edit must
+    // neither roll back the newer control nor mark it saved.
+    let writes = ArcRwSignal::new(Writes::default());
+    let notice = writes.clone();
+    let submit = Callback::new(move |(key, value): Edit| {
+        let generation = {
+            let mut writes = writes.write();
+            writes
+                .pending
+                .entry(key.clone())
+                .or_insert_with(|| PendingKey {
+                    confirmed: config.with_untracked(|current| {
+                        current.as_ref().and_then(|cfg| config_key_value(cfg, &key))
+                    }),
+                    ..Default::default()
+                })
+                .count += 1;
+            writes.failed.remove(&key);
+            writes.tracker.begin(&key)
+        };
+        if let Some(value) = &value {
+            set_config.update(|cfg| {
+                if let Some(cfg) = cfg {
+                    apply_config_key(cfg, &key, value);
                 }
-            } else {
-                config_applies
-                    .lock()
-                    .expect("config apply tracker lock poisoned")
-                    .finish_if_current(&key, generation);
-                // Driver entries are masked on the generic config read,
-                // so the inventory is what tells this page whether a
-                // driver is enabled — re-read it after writing one.
-                if key.starts_with("drivers.") {
+            });
+        }
+        let writes = writes.clone();
+        leptos::task::spawn_local(async move {
+            let result = api::config::mutate_config(&key, value.as_ref()).await;
+            let mut writes = writes.write();
+            let current = writes.tracker.finish_if_current(&key, generation);
+            let pending = writes
+                .pending
+                .get_mut(&key)
+                .expect("registered config write");
+            pending.count -= 1;
+            if let Ok(reply) = &result
+                && generation > pending.confirmed_generation
+            {
+                pending.confirmed_generation = generation;
+                pending.confirmed = reply.value.clone().or_else(|| value.clone());
+            }
+            let settled = pending.count == 0;
+            if current {
+                match result {
+                    Ok(reply) => {
+                        if writes.outcome.is_none_or(|(latest, _)| generation > latest) {
+                            let label = if !reply.persisted {
+                                "Unsaved · retrying"
+                            } else if !reply.pending_restart.is_empty() {
+                                "Saved · restart needed"
+                            } else {
+                                "Saved"
+                            };
+                            writes.outcome = Some((generation, label));
+                        }
+                    }
+                    Err(error) => {
+                        let action = if value.is_some() {
+                            ConfigWrite::Change
+                        } else {
+                            ConfigWrite::Reset
+                        };
+                        report_config_write_failure(&key, action, &error);
+                        writes.failed.insert(key.clone(), value);
+                    }
+                }
+            }
+            if !settled {
+                return;
+            }
+            let pending = writes.pending.remove(&key).expect("settled config write");
+            drop(writes);
+            if key.starts_with("drivers.") {
+                if !drivers_resource.is_disposed() {
                     drivers_resource.refetch();
                 }
+            } else if let Some(effective) = pending.confirmed {
+                set_config.update(|cfg| {
+                    if let Some(cfg) = cfg {
+                        apply_config_key(cfg, &key, &effective);
+                    }
+                });
+            } else {
+                config_ctx.refresh.run(());
+            }
+            if !status.is_disposed()
+                && matches!(key.split('.').next(), Some("audio" | "input" | "capture"))
+            {
+                status.refetch();
             }
         });
     });
-
-    // Section reset handler
-    let on_reset = Callback::new(move |key: String| {
-        leptos::task::spawn_local(async move {
-            if let Err(e) = api::reset_config_key(&key).await {
-                leptos::logging::warn!("Config reset failed: {e}");
-                report_config_write_failure(&key, ConfigWrite::Reset, &e);
-            }
-            config_ctx.refresh.run(());
-        });
+    let on_change = Callback::new(move |(key, value)| submit.run((key, Some(value))));
+    let on_reset = Callback::new(move |key| submit.run((key, None)));
+    let save_label = Memo::new({
+        let notice = notice.clone();
+        move |_| notice.with(Writes::status)
     });
 
     // Scroll to section on tab click
@@ -209,29 +290,32 @@ pub fn SettingsPage() -> impl IntoView {
         }
     };
 
-    // Deep-link target: callers (e.g. the first-run welcome overlay's
-    // "Set up RGB hardware support" CTA) pass `?focus=<section-id>` so
-    // the page scrolls past the default Audio section onto the section
-    // they actually wanted. spawn_local yields to the event loop so the
-    // section DOM is mounted by the time we look it up.
+    // A cold deep link can arrive before the config. Wait for the
+    // sections to mount, and never refocus on a subsequent config edit.
     let query = use_query_map();
-    let focus_ids = extension_ids.clone();
+    let focus = Memo::new(move |_| query.with(|map| map.get("focus")));
+    let sections = NodeRef::<leptos::html::Div>::new();
     Effect::new(move |_| {
-        let Some(focus) = query.with(|map| map.get("focus")) else {
-            return;
-        };
-        if !SECTION_IDS.contains(&focus.as_str()) && !focus_ids.contains(&focus.as_str()) {
+        let Some(id) = focus.get() else { return };
+        if !SECTION_IDS.contains(&id.as_str()) && !extension_ids.contains(&id.as_str()) {
             return;
         }
-        set_active_section.set(focus.clone());
-        let focus_id = focus.clone();
-        leptos::task::spawn_local(async move {
-            if let Some(doc) = browser_document()
-                && let Some(el) = doc.get_element_by_id(&format!("section-{focus_id}"))
-            {
-                scroll_into_view_start(&el);
+        let Some(container) = sections.get() else {
+            return;
+        };
+        if let Some(el) = browser_document()
+            .and_then(|doc| doc.get_element_by_id(&format!("section-{id}")))
+            .filter(|el| container.contains(Some(el)))
+        {
+            set_active_section.set(id);
+            if let Some(target) = el.dyn_ref::<web_sys::HtmlElement>() {
+                target.set_tab_index(-1);
+                let _ = target.focus();
             }
-        });
+            // Open directly on the requested section. Smooth scrolling here
+            // targets stale coordinates if fonts or capture notices reflow.
+            el.scroll_into_view();
+        }
     });
 
     // Tab data
@@ -325,12 +409,20 @@ pub fn SettingsPage() -> impl IntoView {
                 accent=PageAccent::Yellow
             >
                 <HeaderTrailing slot>
-                    <div
-                        class="flex shrink-0 items-center gap-1.5 text-[11px]"
-                        style="color: rgba(128, 255, 234, 0.5)"
-                    >
-                        <Icon icon=LuInfo width="12px" height="12px" />
-                        "Auto-saved"
+                    <div role="status" class="flex items-center gap-2 text-xs text-fg-secondary">
+                        {move || save_label.get()}
+                        {move || {
+                            let failed = notice.with(|writes| writes.failed.first_key_value()
+                                .map(|(key,value)| (key.clone(), value.clone())))?;
+                            let label = format!("Retry saving {}", config_setting_label(&failed.0));
+                            Some(view! {
+                                <button class="touch-hit relative rounded-md border border-edge-subtle px-2 py-1 text-status-warning"
+                                    title=label.clone() aria-label=label
+                                    on:click=move |_| submit.run(failed.clone())>
+                                    "Retry"
+                                </button>
+                            })
+                        }}
                     </div>
                 </HeaderTrailing>
                 <HeaderToolbar slot>
@@ -367,7 +459,7 @@ pub fn SettingsPage() -> impl IntoView {
                                     class="accent-yellow flex items-center gap-1.5 px-3 h-full text-[13px] shrink-0 relative transition-colors duration-200 cursor-pointer"
                                     aria-current=move || is_active.get().then_some("true")
                                     class=("text-fg-primary", is_active)
-                                    class=("text-fg-tertiary/60", move || !is_active.get())
+                                    class=("text-fg-secondary", move || !is_active.get())
                                     on:click=move |_| scroll_to(id)
                                 >
                                     <span
@@ -394,7 +486,7 @@ pub fn SettingsPage() -> impl IntoView {
             </PageHeader>
 
             // Scrollable content
-            <div class="ambient-scroll page-scroll flex-1 overflow-y-auto scroll-smooth" style:--ambient-hue=crate::ambient::hue_style()>
+            <div class="ambient-scroll page-scroll flex-1 overflow-y-auto scroll-pt-4" style:--ambient-hue=crate::ambient::hue_style()>
                 // Loading skeleton
                 {move || {
                     if !config_loaded.get() {
@@ -418,7 +510,7 @@ pub fn SettingsPage() -> impl IntoView {
                 // without causing DOM rebuild (no flicker on control changes).
                 {move || {
                     config_loaded.get().then(|| view! {
-                        <div class="px-6 pb-6 pt-4 max-w-4xl mx-auto space-y-3">
+                        <div node_ref=sections class="px-6 max-md:px-3 pb-6 pt-4 max-w-4xl mx-auto space-y-3">
                             <div
                                 class="settings-card"
                                 style="animation: enter-fade 0.4s ease-out 0.05s both"

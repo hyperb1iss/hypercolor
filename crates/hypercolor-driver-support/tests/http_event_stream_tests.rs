@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use hypercolor_driver_support::http::{BoundedHttpClient, EventStream, HttpError, StatusCode};
+use hypercolor_driver_support::testing::ClosedPort;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -126,9 +127,8 @@ async fn waiting_for_headers_is_bounded() -> TestResult {
 
 #[tokio::test]
 async fn subscription_transport_errors_hide_the_request_url() -> TestResult {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let address = listener.local_addr()?;
-    drop(listener);
+    let closed = ClosedPort::new()?;
+    let address = closed.addr();
     let error = BoundedHttpClient::new()?
         .get(format!("http://{address}/secret-token/events"))
         .subscribe(32, TIMEOUT)

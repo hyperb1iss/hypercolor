@@ -1,5 +1,7 @@
 //! Zone lifecycle mutations behind the Studio zone tab strip: create,
-//! rename, recolor, pause, reorder, and delete.
+//! rename, recolor, power, reorder, and delete. Brightness drags write
+//! live through [`crate::components::zone_now_playing::ZoneBrightness`]
+//! and reach history as one step when they come to rest.
 //!
 //! Every mutation carries the live scene's `revision` as the `If-Match`
 //! precondition; a `Stale` outcome reloads the scene so the user retries
@@ -91,7 +93,20 @@ pub fn commit_zone_color(studio: StudioContext, zone_id: &str, color: Option<Str
     apply_zone_update(studio, zone_id, request, "Zone update failed");
 }
 
-/// Pause (`enabled = false`) or resume a zone.
+pub(super) fn commit_zone_audio(studio: StudioContext, zone_id: &str, listen: bool) {
+    use hypercolor_types::scene::ZoneAudio;
+    let request = api::zones::PatchZoneRequest {
+        audio: Some(if listen {
+            ZoneAudio::Rig
+        } else {
+            ZoneAudio::None
+        }),
+        ..Default::default()
+    };
+    apply_zone_update(studio, zone_id, request, "Couldn't change zone audio");
+}
+
+/// Turn a zone on or off.
 pub fn commit_zone_enabled(studio: StudioContext, zone_id: &str, enabled: bool) {
     let request = api::zones::PatchZoneRequest {
         enabled: Some(enabled),

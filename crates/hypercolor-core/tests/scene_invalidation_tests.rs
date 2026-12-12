@@ -46,6 +46,7 @@ fn sample_layout() -> SpatialLayout {
 #[test]
 fn invalidate_resolved_zones_bumps_revision_without_mutating_zones() {
     let mut manager = SceneManager::with_default();
+    manager.sync_primary_zone_layout(&sample_layout());
     manager
         .upsert_primary_zone(
             &sample_effect("aurora"),
@@ -78,6 +79,7 @@ fn effect_id_migration_rewrites_scene_and_overlay_and_fences_stale_layouts() {
     let mut effect = sample_effect("legacy");
     effect.id = legacy_id;
     let mut manager = SceneManager::with_default();
+    manager.sync_primary_zone_layout(&sample_layout());
     manager
         .upsert_primary_zone(&effect, HashMap::new(), None, sample_layout())
         .expect("primary zone should be created");
@@ -133,6 +135,7 @@ fn device_binding_migration_rewrites_layouts_and_display_targets() {
         brightness: None,
     });
     let mut manager = SceneManager::with_default();
+    manager.sync_primary_zone_layout(&layout);
     manager
         .upsert_primary_zone(&sample_effect("legacy"), HashMap::new(), None, layout)
         .expect("primary zone should be created");

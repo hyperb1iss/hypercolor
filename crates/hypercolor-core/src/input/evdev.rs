@@ -12,8 +12,8 @@ use crate::input::traits::{
     InputData, InteractionSource, InteractionSourceRole, ManagedSource, SourceRoleBinding,
 };
 use crate::input::{
-    HostInputFold, SourceIssue, SourceKind, SourceStatusHandle, SourceStatusReporter,
-    classify_source_resource_scan, input_mono_ms,
+    HostInputFold, HostKeyObserver, SourceIssue, SourceKind, SourceStatusHandle,
+    SourceStatusReporter, classify_source_resource_scan, input_mono_ms,
 };
 use hypercolor_types::event::TimedInputEvent;
 
@@ -232,6 +232,10 @@ impl SourceRoleBinding for EvdevHostInput {
 }
 
 impl InteractionSource for EvdevHostInput {
+    fn set_host_key_observer(&mut self, observer: Option<Arc<dyn HostKeyObserver>>) {
+        self.fold.set_key_observer(observer);
+    }
+
     fn interaction_diagnostics(&self) -> Option<crate::input::InteractionDiagnostics> {
         let statuses = self.device_status();
         let devices_opened = statuses

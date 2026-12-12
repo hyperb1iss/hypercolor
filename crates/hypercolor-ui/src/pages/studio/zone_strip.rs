@@ -4,10 +4,10 @@
 //! active tab is Studio's selected zone. A screen has no tab: it is an
 //! output of the zone that places it. A tab renames in
 //! place on double-click; right-click (or the kebab on the active tab, or
-//! Shift+F10) opens its menu: Rename, Color, Pause or Resume, Move left,
-//! Move right, Delete. Tabs reorder by dragging along the strip. When the
-//! strip runs out of room, tabs shrink to a minimum width and then the
-//! tail folds into a "N more" menu.
+//! Shift+F10) opens its menu: Rename, Color, Power, Audio, Brightness (once the
+//! scene has a second zone), Move left, Move right, Delete. Tabs reorder
+//! by dragging along the strip. When the strip runs out of room, tabs
+//! shrink to a minimum width and then the tail folds into a "N more" menu.
 
 use std::collections::HashMap;
 
@@ -20,23 +20,30 @@ use leptos_icons::Icon;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 
+use crate::api;
 use crate::app::{CapabilitiesContext, WsContext};
+use crate::components::value_slider::{ValueFormat, ValueRange, ValueSlider};
+use crate::components::zone_now_playing::ZoneBrightness;
 use crate::components::zone_tabs::{
-    TabStatus, ZoneLabel, focus_soon, next_tab, status_description, surface_status, tab_title,
+    OFF_DIM, TabStatus, ZoneLabel, focus_soon, next_tab, status_description, surface_status,
+    tab_title,
 };
 use crate::icons::*;
 use crate::pointer_gesture::{
     GestureEnd, PointerEnd, PointerGesture, Press, capture_pointer, holds_capture, listener_element,
 };
 use crate::toasts;
+use crate::zones::ScenesContext;
+use crate::zones::brightness::brightness_percent;
 
 use super::StudioContext;
 use super::drag::{DragController, DropLook};
 use super::drag_model::DropTarget;
 use super::surface::{Surface, surfaces_from_zones};
 use super::tab_model::{
-    DeletePrompt, ZONE_COLOR_PRESETS, deletable, delete_prompt, drag_target, drop_slot,
-    fit_tab_count, nudge_target, split_overflow, zone_device_count,
+    DeletePrompt, ZONE_COLOR_PRESETS, ask_again, deletable, drag_target, drop_slot, fit_tab_count,
+    menu_slider_keeps_key, nudge_target, split_overflow, zone_delete_prompt,
+    zone_menu_offers_brightness,
 };
 use super::undo_notice::UndoNotice;
 use super::zone_controls::{
@@ -57,6 +64,8 @@ const ADD_BUTTON_PX: f64 = 36.0;
 const MENU_ITEM_CLASS: &str = "dropdown-option flex w-full items-center gap-2.5 rounded-md px-2.5 \
     py-1.5 text-left text-[12px] text-fg-secondary transition-colors hover:text-fg-primary \
     disabled:cursor-not-allowed disabled:opacity-40";
+/// The menu's right-hand readout of an item's current value.
+const MENU_VALUE_CLASS: &str = "font-mono text-[10px] tabular-nums text-fg-tertiary";
 const MENU_DANGER_CLASS: &str = "dropdown-option flex w-full items-center gap-2.5 rounded-md \
     px-2.5 py-1.5 text-left text-[12px] text-status-error transition-colors \
     disabled:cursor-not-allowed disabled:opacity-40";
@@ -113,6 +122,7 @@ pub fn ZoneStrip() -> impl IntoView {
     let studio = expect_context::<StudioContext>();
     let drag = expect_context::<DragController>();
     let caps = expect_context::<CapabilitiesContext>();
+    let scenes = expect_context::<ScenesContext>().scenes;
     let can_create = Memo::new(move |_| caps.zone_crud_ready());
 
     let surfaces = Memo::new(move |_| {
@@ -194,7 +204,54 @@ pub fn ZoneStrip() -> impl IntoView {
         studio.history.delete_zone(zone_id, on_deleted);
         neighbor
     };
+    // The check of the saved scenes that is out, by its number. Keeping the
+    // zone takes the number away, and the answer then deletes nothing.
+    let checking = RwSignal::new(None::<u64>);
+    let checks = StoredValue::new(0_u64);
+    // Deletes the zone, unless more goes with it by now than the person was
+    // `asked` about: another client can have saved a scene since, and an undo
+    // would not bring back what that one showed here.
+    let delete_checked = Callback::new(move |(zone_id, asked): (String, Option<DeletePrompt>)| {
+        if checking.get_untracked().is_some() {
+            return;
+        }
+        let check = checks.get_value().wrapping_add(1);
+        checks.set_value(check);
+        checking.set(Some(check));
+        leptos::task::spawn_local(async move {
+            let saved = api::list_scenes().await;
+            if checking.try_get_untracked().flatten() != Some(check) {
+                return;
+            }
+            checking.set(None);
+            let Some(scene) = studio.active_scene.get_untracked() else {
+                return;
+            };
+            let saved = match saved {
+                Ok(saved) => saved,
+                Err(error) => {
+                    toasts::toast_error(&format!(
+                        "The zone was not deleted, because your saved scenes couldn't be checked: {error}"
+                    ));
+                    return;
+                }
+            };
+            let now = zone_delete_prompt(&scene.zones, &saved, &zone_id);
+            if let Some(prompt) = ask_again(asked.as_ref(), now) {
+                confirm.set(Some((zone_id, prompt)));
+                return;
+            }
+            confirm.set(None);
+            let next = run_delete(zone_id);
+            if let (Some(_), Some(next)) = (asked, next) {
+                focus_soon(zone_tab_dom_id(&next));
+            }
+        });
+    });
     let request_delete = Callback::new(move |zone_id: String| {
+        if checking.get_untracked().is_some() {
+            return;
+        }
         let Some(scene) = studio.active_scene.get_untracked() else {
             return;
         };
@@ -202,25 +259,10 @@ pub fn ZoneStrip() -> impl IntoView {
             toasts::toast_info(block.reason());
             return;
         }
-        let Some(zone) = scene
-            .zones
-            .iter()
-            .find(|zone| zone.id.to_string() == zone_id)
-        else {
-            return;
-        };
-        let name = lights
-            .with_untracked(|lights| {
-                lights
-                    .iter()
-                    .find(|surface| surface.id == zone_id)
-                    .map(|surface| surface.name.clone())
-            })
-            .unwrap_or_else(|| zone.name.clone());
-        match delete_prompt(&name, zone_device_count(zone)) {
-            None => {
-                run_delete(zone_id);
-            }
+        let prompt =
+            scenes.with_untracked(|scenes| zone_delete_prompt(&scene.zones, scenes, &zone_id));
+        match prompt {
+            None => delete_checked.run((zone_id, None)),
             Some(prompt) => confirm.set(Some((zone_id, prompt))),
         }
     });
@@ -437,7 +479,8 @@ pub fn ZoneStrip() -> impl IntoView {
         <OverflowMenu anchor=overflow_menu hidden_ids=hidden_ids handles=handles />
         <DeleteZoneConfirm
             confirm=confirm
-            on_delete=Callback::new(move |zone_id: String| run_delete(zone_id))
+            checking=checking
+            on_delete=delete_checked
         />
     }
 }
@@ -802,28 +845,36 @@ fn TabRenameField(zone_id: String, dom_id: String) -> impl IntoView {
     }
 }
 
-/// The per-tab menu, portaled so the Stage's slide-over cannot cover it.
+/// The per-tab menu, portaled above the workspace panels.
 #[component]
 fn ZoneTabMenu(handles: StripHandles) -> impl IntoView {
     let studio = expect_context::<StudioContext>();
     let menu = handles.menu;
     let colors_open = RwSignal::new(false);
+    let brightness_open = RwSignal::new(false);
     let menu_ref = NodeRef::<html::Div>::new();
-    // The rendered size, measured once open: rem-based widths grow with
-    // the root font size, so a fixed guess can spill off the window edge.
+    // The rendered size, measured as the menu opens and as Color or
+    // Brightness opens in it: rem-based widths grow with the root font
+    // size, so a fixed guess can spill off the window edge.
     let size = RwSignal::new((240.0_f64, 280.0_f64));
 
     Effect::new(move |_| {
         if menu.get().is_some() {
             colors_open.set(false);
-            request_animation_frame(move || {
-                if let Some(panel) = menu_ref.try_get_untracked().flatten() {
-                    let rect = panel.get_bounding_client_rect();
-                    let _ = size.try_set((rect.width(), rect.height()));
-                }
-                focus_first_item(menu_ref);
-            });
+            brightness_open.set(false);
+            request_animation_frame(move || focus_first_item(menu_ref));
         }
+    });
+    Effect::new(move |_| {
+        menu.track();
+        colors_open.track();
+        brightness_open.track();
+        request_animation_frame(move || {
+            if let Some(panel) = menu_ref.try_get_untracked().flatten() {
+                let rect = panel.get_bounding_client_rect();
+                let _ = size.try_set((rect.width(), rect.height()));
+            }
+        });
     });
 
     let zone = Memo::new(move |_| {
@@ -835,6 +886,33 @@ fn ZoneTabMenu(handles: StripHandles) -> impl IntoView {
                 .cloned()
         })
     });
+    let multi_zone = Memo::new(move |_| {
+        studio.active_scene.with(|scene| {
+            scene
+                .as_ref()
+                .is_some_and(|scene| zone_menu_offers_brightness(&scene.zones))
+        })
+    });
+    let menu_zone_id = Signal::derive(move || {
+        menu.with(|anchor| anchor.as_ref().map(|anchor| anchor.zone_id.clone()))
+    });
+    let listens = Memo::new(move |_| {
+        let id = menu_zone_id.get();
+        studio.active_scene.with(|scene| {
+            scene
+                .as_ref()
+                .and_then(|s| s.zones.iter().find(|z| Some(z.id.to_string()) == id))
+                .is_some_and(|zone| zone.audio.is_rig())
+        })
+    });
+    let brightness = ZoneBrightness::steering(menu_zone_id);
+    let shown_brightness = Signal::derive(move || {
+        menu_zone_id
+            .get()
+            .map_or(1.0, |zone_id| brightness.shown(&zone_id))
+    });
+    let enabled =
+        Memo::new(move |_| zone.with(|zone| zone.as_ref().is_none_or(|zone| zone.enabled)));
     let neighbors = Memo::new(move |_| {
         let Some(anchor) = menu.get() else {
             return (None, None);
@@ -949,29 +1027,98 @@ fn ZoneTabMenu(handles: StripHandles) -> impl IntoView {
                     </Show>
                     <button
                         type="button"
-                        role="menuitem"
+                        role="menuitemcheckbox"
                         class=item
+                        aria-checked=move || enabled.get().to_string()
+                        title=move || if enabled.get() { "Turn this zone off" } else { "Turn this zone on" }
                         on:click=move |_| {
-                            let enabled = zone.get_untracked().is_some_and(|zone| zone.enabled);
+                            let enabled = enabled.get_untracked();
                             act(Box::new(move |zone_id| commit_zone_enabled(studio, &zone_id, !enabled)));
                         }
                     >
-                        {move || {
-                            if zone.get().is_some_and(|zone| zone.enabled) {
-                                view! {
-                                    <Icon icon=LuPause width="13px" height="13px" />
-                                    "Pause zone"
-                                }
-                                    .into_any()
-                            } else {
-                                view! {
-                                    <Icon icon=LuPlay width="13px" height="13px" />
-                                    "Resume zone"
-                                }
-                                    .into_any()
-                            }
-                        }}
+                        <Icon icon=LuPower width="13px" height="13px" />
+                        <span class="flex-1">"Power"</span>
+                        <span class=MENU_VALUE_CLASS aria-hidden="true">
+                            {move || if enabled.get() { "On" } else { "Off" }}
+                        </span>
                     </button>
+                    <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        class=item
+                        aria-checked=move || listens.get().to_string()
+                        title="Let effects in this zone react to the rig's audio"
+                        on:click=move |_| {
+                            let listen = !listens.get_untracked();
+                            act(Box::new(move |zone_id| super::zone_controls::commit_zone_audio(studio, &zone_id, listen)));
+                        }
+                    >
+                        <Icon icon=LuAudioLines width="13px" height="13px" />
+                        <span class="flex-1">"React to audio"</span>
+                        <span class=MENU_VALUE_CLASS aria-hidden="true">
+                            {move || if listens.get() { "On" } else { "Off" }}
+                        </span>
+                    </button>
+                    <Show when=move || multi_zone.get()>
+                        <button
+                            type="button"
+                            role="menuitem"
+                            class=item
+                            aria-expanded=move || brightness_open.get().to_string()
+                            on:click=move |_| brightness_open.update(|open| *open = !*open)
+                        >
+                            <Icon icon=LuSun width="13px" height="13px" />
+                            <span class="flex-1">"Brightness"</span>
+                            // The open slider carries its own readout.
+                            <span
+                                class=MENU_VALUE_CLASS
+                                class:invisible=move || brightness_open.get()
+                                aria-hidden="true"
+                            >
+                                {move || format!("{}%", brightness_percent(shown_brightness.get()))}
+                            </span>
+                        </button>
+                        <Show when=move || brightness_open.get()>
+                            <div
+                                class="-mx-0.5"
+                                class=(OFF_DIM, move || !enabled.get())
+                                data-zone-brightness=""
+                                on:keydown=move |ev: web_sys::KeyboardEvent| {
+                                    let in_entry = ev
+                                        .target()
+                                        .and_then(|target| target.dyn_into::<web_sys::HtmlInputElement>().ok())
+                                        .is_some_and(|input| input.type_() == "text");
+                                    if menu_slider_keeps_key(&ev.key(), ev.shift_key(), in_entry) {
+                                        ev.stop_propagation();
+                                    }
+                                    if !in_entry {
+                                        brightness.key_down(&ev);
+                                    }
+                                }
+                                on:keyup=move |ev| brightness.key_up(&ev, menu_zone_id.get_untracked().as_deref())
+                                on:focusout=move |_| brightness.blur(menu_zone_id.get_untracked().as_deref())
+                            >
+                                <ValueSlider
+                                    label=Signal::derive(move || {
+                                        format!("{} brightness", zone.get().map(|zone| zone.name).unwrap_or_default())
+                                    })
+                                    value=shown_brightness
+                                    range=ValueRange { min: 0.0, max: 1.0, step: 0.01 }
+                                    format=ValueFormat::percent()
+                                    default=Some(1.0)
+                                    on_input=Some(Callback::new(move |value: f32| {
+                                        if let Some(zone_id) = menu_zone_id.get_untracked() {
+                                            brightness.input(&zone_id, value);
+                                        }
+                                    }))
+                                    on_commit=Some(Callback::new(move |_: f32| {
+                                        brightness.let_go(menu_zone_id.get_untracked().as_deref());
+                                    }))
+                                    label_class="sr-only"
+                                />
+                            </div>
+                        </Show>
+                    </Show>
                     <button
                         type="button"
                         role="menuitem"
@@ -1074,15 +1221,18 @@ fn ColorSwatches(
     }
 }
 
-/// The confirmation before deleting a zone with devices: an alert dialog
-/// that opens on "Keep zone", keeps the zone on Escape or a backdrop
-/// click, traps Tab between its two choices, and hands focus back to the
-/// strip when it closes. `on_delete` returns the tab that will take the
-/// selection.
+/// The confirmation before deleting a zone that takes something with it: an
+/// alert dialog that opens on "Keep zone", keeps the zone on Escape or a
+/// backdrop click, traps Tab between its two choices, and hands focus back to
+/// the strip when it closes. `on_delete` hears the zone and what the person
+/// read; when more goes with the zone by then, the dialog says so and asks
+/// again, back on "Keep zone".
 #[component]
 fn DeleteZoneConfirm(
     confirm: RwSignal<Option<(String, DeletePrompt)>>,
-    on_delete: Callback<String, Option<String>>,
+    /// The check of a delete that is out. Keeping the zone calls it off.
+    checking: RwSignal<Option<u64>>,
+    on_delete: Callback<(String, Option<DeletePrompt>)>,
 ) -> impl IntoView {
     let keep_ref = NodeRef::<html::Button>::new();
     let delete_ref = NodeRef::<html::Button>::new();
@@ -1097,16 +1247,19 @@ fn DeleteZoneConfirm(
     });
     let keep = move || {
         if let Some((zone_id, _)) = confirm.get_untracked() {
+            checking.set(None);
             confirm.set(None);
             focus_soon(zone_tab_dom_id(&zone_id));
         }
     };
     let delete = move || {
-        if let Some((zone_id, _)) = confirm.get_untracked() {
-            confirm.set(None);
-            if let Some(next) = on_delete.run(zone_id) {
-                focus_soon(zone_tab_dom_id(&next));
+        if let Some((zone_id, asked)) = confirm.get_untracked() {
+            // Disabling the focused button sends keyboard input to the page.
+            // Keep Escape inside the dialog while the scene check runs.
+            if let Some(keep) = keep_ref.get_untracked() {
+                let _ = keep.focus();
             }
+            on_delete.run((zone_id, Some(asked)));
         }
     };
     let on_keydown = move |ev: web_sys::KeyboardEvent| match ev.key().as_str() {
@@ -1121,7 +1274,7 @@ fn DeleteZoneConfirm(
                 let keep: &web_sys::Element = &keep;
                 document().active_element().as_ref() == Some(keep)
             });
-            let target = if on_keep {
+            let target = if on_keep && checking.get_untracked().is_none() {
                 delete_ref.get_untracked()
             } else {
                 keep_ref.get_untracked()
@@ -1149,7 +1302,11 @@ fn DeleteZoneConfirm(
                         <h2 id="zone-delete-title" class="text-sm font-medium text-fg-primary">
                             {move || confirm.get().map(|(_, prompt)| prompt.title)}
                         </h2>
-                        <p id="zone-delete-detail" class="mb-4 mt-1.5 text-xs text-fg-secondary">
+                        <p
+                            id="zone-delete-detail"
+                            class="mb-4 mt-1.5 text-xs text-fg-secondary"
+                            aria-live="assertive"
+                        >
                             {move || confirm.get().map(|(_, prompt)| prompt.detail)}
                         </p>
                         <div class="flex justify-end gap-2">
@@ -1164,7 +1321,8 @@ fn DeleteZoneConfirm(
                             <button
                                 node_ref=delete_ref
                                 type="button"
-                                class="btn-press rounded-lg border border-status-error/30 bg-status-error/10 px-3 py-2 text-xs text-status-error"
+                                class="btn-press rounded-lg border border-status-error/30 bg-status-error/10 px-3 py-2 text-xs text-status-error disabled:cursor-wait disabled:opacity-50"
+                                disabled=move || checking.get().is_some()
                                 on:click=move |_| delete()
                             >
                                 "Delete zone"
@@ -1369,7 +1527,10 @@ fn menu_items(menu_ref: NodeRef<html::Div>) -> Vec<web_sys::HtmlElement> {
         return Vec::new();
     };
     let Ok(nodes) = menu.query_selector_all(
-        "[role=menuitem]:not([disabled]), [role=menuitemradio]:not([disabled])",
+        "[role=menuitem]:not([disabled]), [role=menuitemradio]:not([disabled]), \
+         [role=menuitemcheckbox]:not([disabled]), [data-zone-brightness] input[type=range], \
+         [data-zone-brightness] [data-value-reset]:not(.invisible), \
+         [data-zone-brightness] [data-value-readout]",
     ) else {
         return Vec::new();
     };

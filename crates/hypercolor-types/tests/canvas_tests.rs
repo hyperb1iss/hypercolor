@@ -1081,3 +1081,26 @@ fn published_canvas_alias_retains_owner_until_the_alias_drops() {
     drop(alias);
     assert_eq!(drops.load(Ordering::Acquire), 1);
 }
+
+#[test]
+fn a_generated_frame_matches_individual_writes_without_mutating_readers() {
+    Canvas::from_published_surface(&PublishedSurface::empty())
+        .fill_with(|_, _| panic!("empty surface has no pixels"));
+    for (width, height) in [(1, 1), (1, 7), (13, 1), (7, 13), (320, 200)] {
+        let mut canvas = Canvas::new(width, height);
+        let reader = canvas.clone();
+        let mut reference = Canvas::new(width, height);
+        let mut count = 0;
+        canvas.fill_with(|x, y| {
+            assert_eq!(count, y * width + x);
+            count += 1;
+            let [r, g, b, a] = (count * 61001_u32).to_be_bytes();
+            let color = Rgba::new(r, g, b, a);
+            reference.set_pixel(x, y, color);
+            color
+        });
+        assert_eq!(count, width * height);
+        assert_eq!(canvas.as_rgba_bytes(), reference.as_rgba_bytes());
+        assert!(reader.pixels().all(|pixel| pixel == [0, 0, 0, 255]));
+    }
+}

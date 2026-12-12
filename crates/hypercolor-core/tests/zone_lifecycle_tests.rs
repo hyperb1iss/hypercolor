@@ -1,13 +1,15 @@
 use std::collections::HashMap;
 
+use hypercolor_core::scene::screens::ScreenSurfaces;
 use hypercolor_core::scene::{
-    OutputPlacement, SceneManager, ZoneMetaPatch, ZoneMutationError, default_primary_zone,
-    make_scene, primary_zone_follows_active_layout,
+    OutputPlacement, SceneManager, ZoneMetaPatch, ZoneMutationError, make_scene,
 };
 use hypercolor_types::device::DeviceId;
 use hypercolor_types::effect::{EffectCategory, EffectId, EffectMetadata, EffectSource};
 use hypercolor_types::layer::LayerSource;
-use hypercolor_types::scene::{SceneId, SceneMutationMode, UnassignedBehavior, ZoneId, ZoneRole};
+use hypercolor_types::scene::{
+    SceneId, SceneMutationMode, UnassignedBehavior, ZoneId, ZoneLook, ZoneRole,
+};
 use hypercolor_types::spatial::{
     EdgeBehavior, LedTopology, NormalizedPosition, Output, SamplingMode, SpatialLayout,
     StripDirection,
@@ -91,7 +93,8 @@ fn store_display_zone(
 
     let mut scene = manager.active_scene().cloned()?;
     let zone = Zone {
-        id: ZoneId::new(),
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
+        id: hypercolor_core::scene::screens::screen_zone_id(device_id),
         name: format!("{device_name} Face"),
         description: None,
         layers: vec![SceneLayer::from_effect(
@@ -154,7 +157,7 @@ fn create_and_delete_custom_zone_refreshes_resolved_zone_cache() {
     );
 
     manager
-        .delete_zone(&scene_id, zone_id)
+        .delete_zone(&scene_id, zone_id, &ScreenSurfaces::new())
         .expect("custom zone should be deleted");
 
     assert!(
@@ -168,26 +171,31 @@ fn create_and_delete_custom_zone_refreshes_resolved_zone_cache() {
 }
 
 #[test]
-fn structural_zone_mutations_reject_snapshot_scenes() {
+fn a_snapshot_scene_neither_refuses_nor_gains_a_new_zone() {
     let mut manager = SceneManager::with_default();
-    let mut scene = make_scene("Locked");
+    let mut scene = manager.active_scene().expect("default scene").clone();
+    scene.id = SceneId::new();
+    scene.kind = hypercolor_types::scene::SceneKind::Named;
     scene.mutation_mode = SceneMutationMode::Snapshot;
     let scene_id = scene.id;
     manager
-        .create(scene)
+        .create(scene.clone())
         .expect("snapshot scene should register");
+    manager.activate(&scene_id, None).expect("activate");
 
-    let error = manager
-        .create_zone(&scene_id, "Nope".to_owned(), None, (320, 200))
-        .expect_err("snapshot scene should reject structural zone creation");
+    let zone_id = manager
+        .create_zone(&scene_id, "Hallway".to_owned(), None, (320, 200))
+        .expect("a zone belongs to the rig, which no scene locks");
 
-    assert_eq!(error, ZoneMutationError::SnapshotLocked);
+    assert_eq!(manager.get(&scene_id), Some(&scene));
+    assert_eq!(manager.zone_owner(zone_id), Some(SceneId::DEFAULT));
 }
 
 #[test]
 fn metadata_patch_can_promote_primary_atomically() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -239,6 +247,7 @@ fn metadata_patch_can_promote_primary_atomically() {
 fn three_zone_manager() -> (SceneManager, [ZoneId; 3]) {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     let primary = manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -391,30 +400,26 @@ fn a_move_lands_with_the_other_fields_in_one_patch() {
 }
 
 #[test]
-fn snapshot_scenes_refuse_a_real_move_and_keep_their_order() {
-    let mut manager = SceneManager::with_default();
+fn a_move_reorders_the_rig_in_a_snapshot_scene_too() {
+    let (mut manager, [primary, desk, shelf]) = three_zone_manager();
     let mut scene = make_scene("Locked");
     scene.mutation_mode = SceneMutationMode::Snapshot;
-    let primary = default_primary_zone(sample_layout("primary-zone"));
-    let mut custom = default_primary_zone(sample_layout("custom-zone"));
-    custom.id = ZoneId::new();
-    custom.name = "Desk".to_owned();
-    custom.role = ZoneRole::Custom;
-    let (primary_id, custom_id) = (primary.id, custom.id);
-    scene.zones = vec![primary, custom];
+    scene.zones = manager
+        .zone_records()
+        .iter()
+        .filter(|record| record.id != shelf)
+        .map(|record| record.with_look(ZoneLook::default()))
+        .collect();
     let scene_id = scene.id;
     manager
         .create(scene)
         .expect("snapshot scene should register");
 
-    let error = manager
-        .update_zone_meta(&scene_id, custom_id, move_to(0))
-        .expect_err("a snapshot scene should refuse a move");
-    assert_eq!(error, ZoneMutationError::SnapshotLocked);
-
     manager
-        .update_zone_meta(&scene_id, custom_id, move_to(1))
-        .expect("a move to the current slot changes nothing to refuse");
+        .update_zone_meta(&scene_id, desk, move_to(0))
+        .expect("the order is the rig's, which no scene locks");
+
+    assert_eq!(zone_order(&manager), [desk, primary, shelf]);
     let order = manager
         .get(&scene_id)
         .expect("snapshot scene should still exist")
@@ -422,13 +427,14 @@ fn snapshot_scenes_refuse_a_real_move_and_keep_their_order() {
         .iter()
         .map(|zone| zone.id)
         .collect::<Vec<_>>();
-    assert_eq!(order, [primary_id, custom_id]);
+    assert_eq!(order, [desk, primary], "in the zones it covers");
 }
 
 #[test]
 fn apply_effect_to_zone_targets_a_named_zone_and_keeps_its_layout() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -478,6 +484,7 @@ fn apply_effect_to_zone_targets_a_named_zone_and_keeps_its_layout() {
 #[test]
 fn apply_effect_to_zone_rejects_an_unknown_zone() {
     let mut manager = SceneManager::with_default();
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -500,6 +507,7 @@ fn apply_effect_to_zone_rejects_an_unknown_zone() {
 fn assignment_moves_zones_and_resets_cross_zone_placement() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("device-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -568,6 +576,7 @@ fn assignment_moves_zones_and_resets_cross_zone_placement() {
 fn preserved_assignment_keeps_caller_placement() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("device-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -617,6 +626,7 @@ fn preserved_assignment_keeps_caller_placement() {
 fn primary_and_display_zones_cannot_be_deleted_as_custom_zones() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -647,13 +657,13 @@ fn primary_and_display_zones_cannot_be_deleted_as_custom_zones() {
         .expect("display zone should exist");
 
     assert_eq!(
-        manager.delete_zone(&scene_id, primary_id),
+        manager.delete_zone(&scene_id, primary_id, &ScreenSurfaces::new()),
         Err(ZoneMutationError::InvalidRole {
             role: ZoneRole::Primary
         })
     );
     assert_eq!(
-        manager.delete_zone(&scene_id, display_id),
+        manager.delete_zone(&scene_id, display_id, &ScreenSurfaces::new()),
         Err(ZoneMutationError::InvalidRole {
             role: ZoneRole::Display
         })
@@ -720,6 +730,7 @@ fn fallback_unassigned_behavior_rejects_display_zone() {
 fn effect_apply_preserves_primary_assignment_when_custom_zones_exist() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -767,17 +778,9 @@ fn effect_apply_preserves_primary_assignment_when_custom_zones_exist() {
 }
 
 #[test]
-fn effect_apply_seeds_new_primary_with_unclaimed_zones_only() {
+fn a_document_without_zones_takes_none_from_the_rig() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
-    let mut default_scene = manager
-        .active_scene()
-        .expect("default scene should be active")
-        .clone();
-    default_scene.zones.clear();
-    manager
-        .update(default_scene)
-        .expect("default scene should update");
     let custom_id = manager
         .create_zone(&scene_id, "Custom".to_owned(), None, (320, 200))
         .expect("custom zone should be created");
@@ -789,27 +792,42 @@ fn effect_apply_seeds_new_primary_with_unclaimed_zones_only() {
             OutputPlacement::AutoGrid,
         )
         .expect("custom zone should claim a device zone");
+    let mut default_scene = manager
+        .active_scene()
+        .expect("default scene should be active")
+        .clone();
+    let primary_id = default_scene.primary_zone().expect("primary zone").id;
+    default_scene.zones.clear();
+    manager
+        .update(default_scene)
+        .expect("default scene should update");
     let full_layout = SpatialLayout {
         zones: vec![sample_zone("primary-zone"), sample_zone("custom-zone")],
         ..sample_layout("primary-zone")
     };
 
-    manager
-        .upsert_primary_zone(&sample_effect("Primary"), HashMap::new(), None, full_layout)
-        .expect("primary should be created");
-
     let primary = manager
+        .upsert_primary_zone(&sample_effect("Primary"), HashMap::new(), None, full_layout)
+        .expect("the effect should apply")
+        .clone();
+
+    assert_eq!(primary.id, primary_id, "the primary zone outlives its look");
+    assert!(
+        primary.layout.zones.is_empty(),
+        "and takes no output another zone holds"
+    );
+    let custom = manager
         .active_scene()
-        .and_then(|scene| scene.primary_zone())
-        .expect("primary zone should exist");
-    assert_eq!(primary.layout.zones.len(), 1);
-    assert_eq!(primary.layout.zones[0].id, "primary-zone");
+        .and_then(|scene| scene.zones.iter().find(|zone| zone.id == custom_id))
+        .expect("the custom zone is still the rig's");
+    assert_eq!(custom.layout.zones[0].id, "custom-zone");
 }
 
 #[test]
 fn layout_sync_preserves_primary_assignment_when_custom_zones_exist() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -842,6 +860,7 @@ fn layout_sync_preserves_primary_assignment_when_custom_zones_exist() {
 fn primary_zone_follows_active_layout_until_a_custom_led_zone_exists() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -850,13 +869,7 @@ fn primary_zone_follows_active_layout_until_a_custom_led_zone_exists() {
             sample_layout("primary-zone"),
         )
         .expect("primary should be created");
-    let follows = |manager: &SceneManager| {
-        primary_zone_follows_active_layout(
-            manager
-                .active_scene()
-                .expect("default scene should be active"),
-        )
-    };
+    let follows = |manager: &SceneManager| manager.followed_primary_zone().is_some();
     assert!(follows(&manager));
 
     let custom = manager
@@ -864,11 +877,11 @@ fn primary_zone_follows_active_layout_until_a_custom_led_zone_exists() {
         .expect("custom zone should be created");
     assert!(
         !follows(&manager),
-        "an empty custom LED zone already makes the primary layout scene-local"
+        "an empty custom LED zone already gives the primary zone a layout of its own"
     );
 
     manager
-        .delete_zone(&scene_id, custom)
+        .delete_zone(&scene_id, custom, &ScreenSurfaces::new())
         .expect("custom zone should delete");
     assert!(follows(&manager));
 }
@@ -877,6 +890,7 @@ fn primary_zone_follows_active_layout_until_a_custom_led_zone_exists() {
 fn update_zone_layout_merges_placement_and_preserves_identity() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("out-1"));
     manager
         .upsert_primary_zone(
             &sample_effect("Glow"),
@@ -941,6 +955,7 @@ fn update_zone_layout_merges_placement_and_preserves_identity() {
 fn update_zone_layout_rejects_output_set_changes() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("out-1"));
     manager
         .upsert_primary_zone(
             &sample_effect("Glow"),
@@ -980,6 +995,7 @@ fn update_zone_layout_rejects_output_set_changes() {
 fn update_zone_layout_retunes_sampling_but_led_canvas_follows_the_layout() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("out-1"));
     manager
         .upsert_primary_zone(
             &sample_effect("Glow"),
@@ -1017,6 +1033,7 @@ fn update_zone_layout_adopts_request_output_order() {
     let scene_id = SceneId::DEFAULT;
     let mut seed = sample_layout("out-a");
     seed.zones.push(sample_zone("out-b"));
+    manager.sync_primary_zone_layout(&seed);
     manager
         .upsert_primary_zone(&sample_effect("Glow"), HashMap::new(), None, seed)
         .expect("primary should be created");
@@ -1057,6 +1074,7 @@ fn led_canvases(manager: &SceneManager) -> Vec<(u32, u32)> {
 fn every_led_zone_follows_a_resized_layout_canvas() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -1100,6 +1118,7 @@ fn every_led_zone_follows_a_resized_layout_canvas() {
 fn a_new_custom_zone_shares_its_aligned_siblings_canvas() {
     let mut manager = SceneManager::with_default();
     let scene_id = SceneId::DEFAULT;
+    manager.sync_primary_zone_layout(&sample_layout("primary-zone"));
     manager
         .upsert_primary_zone(
             &sample_effect("Primary"),
@@ -1130,4 +1149,179 @@ fn a_new_custom_zone_shares_its_aligned_siblings_canvas() {
         (640, 630)
     );
     assert_eq!(led_canvases(&manager), vec![(640, 630); 3]);
+}
+
+// ── Zone names ───────────────────────────────────────────────────────────
+
+fn rename(name: &str) -> ZoneMetaPatch {
+    ZoneMetaPatch {
+        name: Some(name.to_owned()),
+        ..ZoneMetaPatch::default()
+    }
+}
+
+fn zone_names(manager: &SceneManager) -> Vec<String> {
+    manager
+        .active_scene()
+        .expect("a scene should be active")
+        .zones
+        .iter()
+        .map(|zone| zone.name.clone())
+        .collect()
+}
+
+#[test]
+fn creating_an_led_zone_under_a_taken_name_is_refused() {
+    let (mut manager, [_, desk, _]) = three_zone_manager();
+    let before = zone_names(&manager);
+
+    for name in ["Desk", "desk", "  DESK  ", "\tDesk\n"] {
+        assert_eq!(
+            manager.create_zone(&SceneId::DEFAULT, name.to_owned(), None, (320, 200)),
+            Err(ZoneMutationError::DuplicateName {
+                name: name.trim().to_owned(),
+                holder: desk,
+            }),
+            "{name:?} is the desk zone's name"
+        );
+    }
+    assert_eq!(zone_names(&manager), before, "no zone was created");
+    manager
+        .create_zone(&SceneId::DEFAULT, "Desk lamp".to_owned(), None, (320, 200))
+        .expect("a different name is free");
+}
+
+#[test]
+fn renaming_an_led_zone_onto_a_taken_name_is_refused_whole() {
+    let (mut manager, [_, desk, shelf]) = three_zone_manager();
+
+    for name in ["Desk", " desk ", "DESK"] {
+        let refused = manager
+            .update_zone_meta(
+                &SceneId::DEFAULT,
+                shelf,
+                ZoneMetaPatch {
+                    name: Some(name.to_owned()),
+                    brightness: Some(0.25),
+                    index: Some(0),
+                    ..ZoneMetaPatch::default()
+                },
+            )
+            .expect_err("the desk zone holds that name");
+        assert_eq!(
+            refused,
+            ZoneMutationError::DuplicateName {
+                name: name.trim().to_owned(),
+                holder: desk,
+            }
+        );
+    }
+    let scene = manager.active_scene().expect("default scene");
+    let shelf_zone = scene
+        .zones
+        .iter()
+        .find(|zone| zone.id == shelf)
+        .expect("shelf zone");
+    assert_eq!(shelf_zone.name, "Shelf");
+    assert!(
+        (shelf_zone.brightness - 1.0).abs() < f32::EPSILON,
+        "a refused rename lands none of its patch"
+    );
+    assert_eq!(scene.zones.last().map(|zone| zone.id), Some(shelf));
+
+    let renamed = manager
+        .update_zone_meta(&SceneId::DEFAULT, shelf, rename("  SHELF "))
+        .expect("a zone may restyle its own name");
+    assert_eq!(renamed.name, "  SHELF ");
+}
+
+#[test]
+fn display_zones_neither_hold_nor_claim_led_zone_names() {
+    let mut manager = SceneManager::with_default();
+    let face = sample_effect("Face");
+    let first = store_display_zone(
+        &mut manager,
+        DeviceId::new(),
+        "Lian Li LCD",
+        &face,
+        HashMap::new(),
+        sample_layout("lcd-a"),
+    )
+    .expect("first screen");
+    let second = store_display_zone(
+        &mut manager,
+        DeviceId::new(),
+        "Lian Li LCD",
+        &face,
+        HashMap::new(),
+        sample_layout("lcd-b"),
+    )
+    .expect("a second screen of the same model");
+    assert_eq!(first.name, second.name);
+
+    let led = manager
+        .create_zone(
+            &SceneId::DEFAULT,
+            "Lian Li LCD Face".to_owned(),
+            None,
+            (320, 200),
+        )
+        .expect("a display zone's name does not hold an LED zone's");
+    manager
+        .update_zone_meta(&SceneId::DEFAULT, second.id, rename("lian li lcd face"))
+        .expect("a display zone may take any name");
+    assert_eq!(
+        manager.create_zone(
+            &SceneId::DEFAULT,
+            "LIAN LI LCD FACE".to_owned(),
+            None,
+            (320, 200),
+        ),
+        Err(ZoneMutationError::DuplicateName {
+            name: "LIAN LI LCD FACE".to_owned(),
+            holder: led,
+        }),
+        "the LED zone holds the name against other LED zones"
+    );
+}
+
+#[test]
+fn a_rig_never_holds_two_zones_of_one_name() {
+    let (mut manager, [_, kitchen, pantry]) = three_zone_manager();
+    manager
+        .update_zone_meta(&SceneId::DEFAULT, kitchen, rename("Kitchen"))
+        .expect("rename");
+    let mut twins = manager.zone_records().to_vec();
+    twins[2].name = " kitchen".to_owned();
+    assert!(
+        manager.restore_partition(twins).is_err(),
+        "a stored partition with twins does not load"
+    );
+
+    let patched = manager
+        .update_zone_meta(
+            &SceneId::DEFAULT,
+            kitchen,
+            ZoneMetaPatch {
+                name: Some("Kitchen".to_owned()),
+                brightness: Some(0.5),
+                ..ZoneMetaPatch::default()
+            },
+        )
+        .expect("a patch that keeps a zone's name lands");
+    assert!((patched.brightness - 0.5).abs() < f32::EPSILON);
+    assert_eq!(
+        manager
+            .update_zone_meta(&SceneId::DEFAULT, kitchen, rename("KITCHEN"))
+            .map(|zone| zone.name),
+        Ok("KITCHEN".to_owned()),
+        "restyling a zone's own name is not a collision"
+    );
+    assert_eq!(
+        manager.update_zone_meta(&SceneId::DEFAULT, pantry, rename("kitchen")),
+        Err(ZoneMutationError::DuplicateName {
+            name: "kitchen".to_owned(),
+            holder: kitchen,
+        })
+    );
 }

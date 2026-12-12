@@ -299,6 +299,47 @@ fn set_max_tier_clamps_and_caps_upshift() {
 }
 
 #[test]
+fn ceiling_clamp_gives_the_clamped_tier_its_own_miss_streak() {
+    let mut ctrl = FpsController::new(FpsTier::Full);
+
+    // Two misses at Full: the streak that also trips the admission ceiling.
+    ctrl.record_frame(Duration::from_millis(20));
+    ctrl.record_frame(Duration::from_millis(20));
+    assert_eq!(ctrl.consecutive_misses(), 2);
+
+    ctrl.set_max_tier(FpsTier::High);
+    assert_eq!(ctrl.consecutive_misses(), 0);
+    assert_eq!(ctrl.frames_since_tier_change(), 0);
+    assert_eq!(
+        ctrl.maybe_transition(),
+        None,
+        "the streak that prompted the clamp must not downshift again"
+    );
+    assert_eq!(ctrl.tier(), FpsTier::High);
+
+    // High (22.2ms budget) downshifts only after two misses of its own.
+    ctrl.record_frame(Duration::from_millis(30));
+    assert_eq!(ctrl.maybe_transition(), None);
+    ctrl.record_frame(Duration::from_millis(30));
+    assert_eq!(ctrl.maybe_transition(), Some(FpsTier::Medium));
+    assert_eq!(ctrl.tier(), FpsTier::Medium);
+}
+
+#[test]
+fn ceiling_above_the_active_tier_keeps_the_miss_streak() {
+    let mut ctrl = FpsController::new(FpsTier::High);
+    ctrl.record_frame(Duration::from_millis(30));
+    assert_eq!(ctrl.consecutive_misses(), 1);
+
+    ctrl.set_max_tier(FpsTier::Full);
+    assert_eq!(ctrl.tier(), FpsTier::High);
+    assert_eq!(ctrl.consecutive_misses(), 1);
+
+    ctrl.record_frame(Duration::from_millis(30));
+    assert_eq!(ctrl.maybe_transition(), Some(FpsTier::Medium));
+}
+
+#[test]
 fn set_tier_resets_transition_state() {
     let mut ctrl = FpsController::new(FpsTier::Full);
 

@@ -17,8 +17,8 @@ use super::ZoneRuntime;
 #[cfg(feature = "wgpu")]
 use super::frame_helpers::producer_frame_is_gpu;
 use super::model::{
-    ClassFrames, GpuProjectionReplayUnavailable, RenderSceneContext, ZoneFrameRequirements,
-    ZoneResult,
+    ClassFrames, GpuProjectionReplayUnavailable, RenderSceneContext, ScenePicture,
+    ZoneFrameRequirements, ZoneResult,
 };
 use super::projection::zones_support_projection_composition;
 use super::render_pass::RenderedZonePassOutput;
@@ -30,6 +30,22 @@ use super::zone_state::{
 };
 
 impl ZoneRuntime {
+    /// Render a scene whose `context` covers the passes skipped before it as
+    /// well as this frame's `frame_secs`. An effect that starts here has only
+    /// this frame to render.
+    pub(crate) fn render_scene_after_skips(
+        &mut self,
+        frame_secs: f32,
+        context: RenderSceneContext<'_>,
+        sparkleflinger: &mut SparkleFlinger,
+        zones: &mut Vec<ZoneColors>,
+    ) -> Result<ZoneResult> {
+        self.effect_starts.begin_pass(frame_secs);
+        let result = self.render_scene(context, sparkleflinger, zones);
+        self.effect_starts.end_pass();
+        result
+    }
+
     pub(crate) fn render_scene(
         &mut self,
         context: RenderSceneContext<'_>,
@@ -41,6 +57,10 @@ impl ZoneRuntime {
             "render-zone resources were not admitted before scene rendering"
         );
         self.begin_zone_content_pass();
+        self.unrendered_classes.clear();
+        // Until this pass is retained, it may render over the textures the
+        // retained frame's class frames point at.
+        self.retained_textures_overwritten = true;
         #[cfg(all(test, feature = "wgpu"))]
         if std::mem::take(&mut self.fail_next_scene_render) {
             anyhow::bail!("injected scene render failure");
@@ -80,7 +100,12 @@ impl ZoneRuntime {
         if !gpu_resident {
             self.admit_cpu_scene_fallback(context.zones)?;
         }
+        // LEDs and screens read each zone's own textures, so a scene kept on
+        // the GPU composes its scene canvas only for a frame that reads it
+        // (Spec 86 §5.1). The CPU reconstruction composes on every frame.
+        let compose_scene_picture = !gpu_resident || self.scene_picture_wanted;
         let project_scene_with_sparkleflinger = gpu_resident
+            && compose_scene_picture
             && zones_support_projection_composition(context.zones, &self.scene_projection_cache);
         let mut projected_scene = self.render_scene_contributor_frames(
             context,
@@ -131,14 +156,16 @@ impl ZoneRuntime {
             self.sample_scene_zone_led_zones(context.zones, zones)?;
             micros_u32(sample_start.elapsed())
         };
-        let scene_frame = if let Some(frame) = projected_scene_frame {
-            frame
-        } else {
+        let (scene_frame, scene_picture) = if let Some(frame) = projected_scene_frame {
+            (frame, ScenePicture::Composed)
+        } else if compose_scene_picture {
             let fallback_compose_start = Instant::now();
             let frame = self.compose_scene_frame(context.zones)?;
             scene_compose_us =
                 scene_compose_us.saturating_add(micros_u32(fallback_compose_start.elapsed()));
-            frame
+            (frame, ScenePicture::Composed)
+        } else {
+            self.held_scene_picture(context.dependency_key)?
         };
         #[cfg(feature = "wgpu")]
         let led_sampling_strategy = match zone_sampling {
@@ -154,6 +181,7 @@ impl ZoneRuntime {
             .into_parts_for_zone_order(context.zones);
         let result = ZoneResult {
             scene_frame,
+            scene_picture,
             scene_frame_zone: None,
             display_zone_frames: rendered_parts.display_zone_frames,
             zone_revisions: self.zone_revisions_of(&rendered_parts.zone_canvases),
@@ -212,8 +240,8 @@ impl ZoneRuntime {
 
         let mut rendered_zones = RenderedZonePassOutput::default();
         let render_start = Instant::now();
-        let scene_frame = if let Some(frame) =
-            self.render_passthrough_effect_layer_frame(scene_zone, context.zone_context())?
+        let scene_frame = if let Some(frame) = self
+            .render_passthrough_effect_layer_frame(scene_zone, context.zone_context(scene_zone))?
         {
             frame
         } else {
@@ -221,7 +249,7 @@ impl ZoneRuntime {
                 && sparkleflinger.can_sample_zone_plan(spatial_engine.sampling_plan().as_ref());
             let Some(frame) = self.render_zone_frame(
                 scene_zone,
-                context.zone_context(),
+                context.zone_context(scene_zone),
                 sparkleflinger,
                 ZoneFrameRequirements {
                     requires_cpu_sampling_canvas: !can_keep_zone_gpu_resident,
@@ -263,6 +291,7 @@ impl ZoneRuntime {
         let rendered_parts = rendered_zones.rendered_zones.into_parts();
         Ok(Some(ZoneResult {
             scene_frame,
+            scene_picture: ScenePicture::Composed,
             scene_frame_zone: Some(scene_zone.id),
             display_zone_frames: rendered_parts.display_zone_frames,
             zone_revisions: self.zone_revisions_of(&rendered_parts.zone_canvases),
@@ -323,7 +352,8 @@ impl ZoneRuntime {
             let frame = zone_frames
                 .iter()
                 .find(|(frame_key, _)| *frame_key == key)
-                .map(|(_, frame)| frame);
+                .map(|(_, frame)| frame)
+                .filter(|_| !self.holds_zone(zone.id));
             let source = match frame {
                 Some(ProducerFrame::GpuTexture(texture)) => {
                     gpu_textures.push(ZoneTextureSample {
@@ -335,11 +365,13 @@ impl ZoneRuntime {
                 Some(frame) if !producer_frame_is_gpu(frame) => {
                     cpu_zone_sample_source(spatial_engine, frame)
                 }
-                // A zone that has not produced a frame yet, or an imported GPU
-                // frame the sampler cannot bind directly.
+                // A zone that has not produced a frame yet or is held while it
+                // loads, or an imported GPU frame the sampler cannot bind
+                // directly.
                 _ => ZoneSampleSource::Held,
             };
             sampled.push(ZoneSampling {
+                zone_id: Some(zone.id),
                 prepared_zones,
                 source,
             });

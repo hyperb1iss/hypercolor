@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use thiserror::Error;
@@ -8,6 +8,7 @@ use hypercolor_core::asset::AssetLibrary;
 #[cfg(test)]
 use hypercolor_core::bus::{DisplayZoneFrame, DisplayZoneOutputRoute, DisplayZoneTarget};
 use hypercolor_core::effect::{EffectPool, EffectRegistry};
+use hypercolor_core::scene::TransitionScope;
 use hypercolor_core::spatial::SpatialEngine;
 use hypercolor_core::spatial::SpatialPlanError;
 #[cfg(test)]
@@ -25,9 +26,9 @@ use hypercolor_types::event::LayerHealth;
 use hypercolor_types::event::ZoneColors;
 #[cfg(test)]
 use hypercolor_types::layer::{BlendMode, LayerAdjust, LayerSource, LayerTransform};
-use hypercolor_types::scene::ZoneId;
 #[cfg(test)]
-use hypercolor_types::scene::{DisplayFaceTarget, Zone};
+use hypercolor_types::scene::DisplayFaceTarget;
+use hypercolor_types::scene::{Zone, ZoneId};
 #[cfg(test)]
 use hypercolor_types::sensor::SystemSnapshot;
 use hypercolor_types::spatial::SpatialLayout;
@@ -46,6 +47,7 @@ use super::sparkleflinger::SparkleFlinger;
 use super::sparkleflinger::{CompositionPlan, PreviewSurfaceRequest};
 #[cfg(test)]
 use crate::performance::FullFrameCopyMetrics;
+use crate::preview_runtime::ZonePreviewSelection;
 use device_surfaces::DeviceSurfaceCache;
 pub(crate) use display_retention::RetainedBackdrop;
 use frame_helpers::StaticLayerSurfaceCache;
@@ -63,7 +65,7 @@ use model::{
     RetainedMaterializedZoneFrame, RetainedRenderZoneFrame,
 };
 pub(crate) use model::{
-    ClassFrames, DisplayZoneCanvasFrame, PendingDisplayZoneFrame, RenderSceneContext,
+    ClassFrames, DisplayZoneCanvasFrame, PendingDisplayZoneFrame, RenderSceneContext, ScenePicture,
     ZoneEffectError, ZoneFrameInputs, ZoneResult,
 };
 use projection::CachedZoneProjection;
@@ -72,9 +74,10 @@ use projection::{
     ProjectionBounds, blit_zone_projection, copy_full_scene_identity_projection,
     projection_composition_layers_for_zone, zone_local_position_for_scene_pixel,
 };
+use scope_classes::{ScopeClassIndex, multi_class};
 pub(crate) use scope_classes::{ZoneClassKey, ZoneScopeClasses};
 pub(super) use zone_state::zone_is_active;
-use zone_state::{combined_led_state, empty_zone_layout};
+use zone_state::{combined_led_state, empty_zone_layout, zone_contributes_to_scene_canvas};
 
 /// Initial slot count for the full-resolution scene surface pool. Sized to absorb
 /// typical downstream pins: the canvas watch channel, display-output
@@ -90,6 +93,7 @@ const PREVIEW_SCENE_SURFACE_POOL_MAX_SLOTS: usize = 16;
 pub(crate) struct ZoneRuntime {
     asset_library: Option<Arc<RwLock<AssetLibrary>>>,
     effect_pool: EffectPool,
+    effect_starts: effect_starts::EffectStarts,
     media_producers: HashMap<AssetId, CachedMediaProducer>,
     /// The CPU canvas each scope class of a scene zone composes into.
     target_canvases: HashMap<ZoneClassKey, Canvas>,
@@ -101,8 +105,25 @@ pub(crate) struct ZoneRuntime {
     /// The sampling engine of each class of a zone that has more than one,
     /// over that class's LED outputs alone.
     class_spatial_engines: HashMap<ZoneClassKey, SpatialEngine>,
-    /// Zones with several classes whose picture a preview shows.
-    pictured_zones: Vec<ZoneId>,
+    /// The zones whose picture this frame's previews read, or `None` on a
+    /// frame no zone preview is due.
+    pictured_zones: Option<ZonePreviewSelection>,
+    /// Whether something reads this frame's scene canvas (Spec 86 §5.1).
+    scene_picture_wanted: bool,
+    /// Zones of the last pass with a layer still loading, so their frames are
+    /// stand-ins for the scene (Spec 86 §4.1).
+    loading_zones: Vec<ZoneId>,
+    /// The part of the rig whose LEDs hold a loading zone's last colors instead
+    /// of sampling it, if any do.
+    loading_zones_held: Option<TransitionScope>,
+    /// Scope classes whose layers had nothing to draw in the last pass that
+    /// composed them on the CPU.
+    unrendered_classes: Vec<ZoneClassKey>,
+    /// A pass began after the retained one and did not replace it. The
+    /// retained frame's GPU class frames alias per-class snapshots that pass
+    /// may have rendered over, so no picture is composed from them until a
+    /// pass is retained again.
+    retained_textures_overwritten: bool,
     device_surfaces: DeviceSurfaceCache,
     direct_surface_pools: HashMap<ZoneId, RenderSurfacePool>,
     retained_direct_zone_frames: HashMap<ZoneId, RetainedDirectZoneFrame>,
@@ -160,6 +181,9 @@ pub(crate) struct ZoneRuntime {
     /// Effect renders each layer still reports `Pending` for.
     #[cfg(all(test, feature = "wgpu"))]
     pending_effect_layers: HashMap<hypercolor_types::layer::SceneLayerId, u32>,
+    /// Effect layers that draw something else while they load.
+    #[cfg(all(test, feature = "wgpu"))]
+    stand_in_effect_layers: std::collections::HashSet<hypercolor_types::layer::SceneLayerId>,
 }
 
 pub(crate) struct PreparedSceneResize {
@@ -213,16 +237,23 @@ impl ZoneRuntime {
         )
     }
 
+    /// A runtime for an interactive preview lane.
+    ///
+    /// A lane composes on a GPU device of its own, or on the CPU, and an
+    /// effect frame imported into the render thread's device is unreadable
+    /// from either. Its effects render to CPU canvases.
     pub(crate) fn try_new_preview(
         scene_width: u32,
         scene_height: u32,
     ) -> Result<Self, ZoneRuntimePreparationError> {
-        Self::try_with_scene_surface_pool(
+        let mut runtime = Self::try_with_scene_surface_pool(
             scene_width,
             scene_height,
             PREVIEW_SCENE_SURFACE_POOL_INITIAL_SLOTS,
             PREVIEW_SCENE_SURFACE_POOL_MAX_SLOTS,
-        )
+        )?;
+        runtime.effect_pool = EffectPool::cpu_frames_only();
+        Ok(runtime)
     }
 
     fn try_with_scene_surface_pool(
@@ -237,13 +268,19 @@ impl ZoneRuntime {
         Ok(Self {
             asset_library: None,
             effect_pool: EffectPool::new(),
+            effect_starts: effect_starts::EffectStarts::default(),
             media_producers: HashMap::new(),
             target_canvases: HashMap::new(),
             scene_projection_cache: HashMap::new(),
             spatial_engines: HashMap::new(),
             scope_classes: HashMap::new(),
             class_spatial_engines: HashMap::new(),
-            pictured_zones: Vec::new(),
+            pictured_zones: None,
+            scene_picture_wanted: true,
+            loading_zones: Vec::new(),
+            loading_zones_held: None,
+            unrendered_classes: Vec::new(),
+            retained_textures_overwritten: false,
             device_surfaces: DeviceSurfaceCache::default(),
             direct_surface_pools: HashMap::new(),
             retained_direct_zone_frames: HashMap::new(),
@@ -290,6 +327,8 @@ impl ZoneRuntime {
             injected_effect_layer_frames: HashMap::new(),
             #[cfg(all(test, feature = "wgpu"))]
             pending_effect_layers: HashMap::new(),
+            #[cfg(all(test, feature = "wgpu"))]
+            stand_in_effect_layers: std::collections::HashSet::new(),
         })
     }
 
@@ -429,20 +468,74 @@ impl ZoneRuntime {
         self.layer_runtime.drain_events()
     }
 
-    /// Say which zones a preview shows. A zone with several scope classes
-    /// has no one frame that is its picture, so the next scene pass makes
-    /// one for each such zone `shown` accepts, and for no other.
-    pub(crate) fn request_zone_pictures(&mut self, shown: impl Fn(ZoneId) -> bool) {
-        if self.scope_classes.is_empty() && self.pictured_zones.is_empty() {
-            return;
+    /// Say which zones' previews this frame publishes: the zones a due
+    /// zone preview selects, or `None` when no zone preview is due. A zone
+    /// with several scope classes has no one frame that is its picture, so
+    /// the scene pass makes one for each such zone `zones` selects, and for
+    /// no other. Which zones have several classes is read when the pass
+    /// renders, so a zone that gains a scope in that pass gets its picture.
+    pub(crate) fn request_zone_pictures(&mut self, zones: Option<ZonePreviewSelection>) {
+        self.pictured_zones = zones;
+    }
+
+    /// Say whether something reads this frame's scene canvas. A scene kept
+    /// on the GPU projects its zones into one only when it does; LEDs and
+    /// screens never read it. A runtime that is never told composes it on
+    /// every pass.
+    pub(crate) fn request_scene_picture(&mut self, wanted: bool) {
+        self.scene_picture_wanted = wanted;
+    }
+
+    /// Say which zones' LEDs hold their last colors this frame while the zone
+    /// loads, as a transition has the zones it moves do.
+    pub(crate) fn hold_loading_zones(&mut self, held: Option<&TransitionScope>) {
+        self.loading_zones_held = held.cloned();
+    }
+
+    /// Whether a zone of `scope` that renders into the scene is still loading.
+    pub(crate) fn scene_loading(&self, zones: &[Zone], scope: &TransitionScope) -> bool {
+        zones
+            .iter()
+            .filter(|zone| zone_contributes_to_scene_canvas(zone) && scope.includes(zone.id))
+            .any(|zone| self.loading_zones.contains(&zone.id))
+    }
+
+    /// Whether this frame's LEDs hold `zone_id`'s last colors.
+    pub(crate) fn holds_zone(&self, zone_id: ZoneId) -> bool {
+        self.loading_zones_held
+            .as_ref()
+            .is_some_and(|scope| scope.includes(zone_id))
+            && self.loading_zones.contains(&zone_id)
+    }
+
+    /// The LED outputs that keep their last colors this frame: those of a
+    /// zone held while it loads, and those whose layers drew nothing.
+    pub(crate) fn held_outputs<'a>(&self, zones: &'a [Zone]) -> HashSet<&'a str> {
+        let mut held = HashSet::new();
+        for zone in zones {
+            let classes = multi_class(&self.scope_classes, zone.id);
+            let whole_zone = self.holds_zone(zone.id);
+            for (index, output) in zone.layout.zones.iter().enumerate() {
+                let class = classes.map_or(ScopeClassIndex::BASE, |classes| {
+                    classes.class_of_output(index)
+                });
+                if whole_zone
+                    || self
+                        .unrendered_classes
+                        .contains(&ZoneClassKey::new(zone.id, class))
+                {
+                    held.insert(output.id.as_str());
+                }
+            }
         }
-        self.pictured_zones.clear();
-        self.pictured_zones.extend(
-            self.scope_classes
-                .iter()
-                .filter(|(zone_id, classes)| !classes.is_single() && shown(**zone_id))
-                .map(|(zone_id, _)| *zone_id),
-        );
+        held
+    }
+
+    /// Forget which zones were loading: a frame that renders none shows all
+    /// it has.
+    pub(crate) fn forget_loading_zones(&mut self) {
+        self.loading_zones.clear();
+        self.unrendered_classes.clear();
     }
 
     /// Adopt the layout-device bindings the output stage routes LEDs with,
@@ -459,6 +552,7 @@ impl ZoneRuntime {
 mod device_surfaces;
 mod display_retention;
 mod effect_errors;
+mod effect_starts;
 mod frame_helpers;
 mod layer_rendering;
 mod model;

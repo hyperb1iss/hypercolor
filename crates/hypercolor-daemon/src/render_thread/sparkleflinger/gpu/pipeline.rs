@@ -229,6 +229,9 @@ pub(super) struct GpuCompositorPipeline {
     pub(super) preview_scale_bind_group_layout: wgpu::BindGroupLayout,
     pub(super) preview_scale_pipeline: wgpu::ComputePipeline,
     pub(super) preview_scale_params: UniformParamsRing,
+    /// Compose passes dispatched, one full-target compute pass each.
+    #[cfg(test)]
+    pub(super) compose_dispatch_count: std::cell::Cell<usize>,
 }
 
 impl GpuCompositorPipeline {
@@ -573,6 +576,8 @@ impl GpuCompositorPipeline {
             preview_scale_bind_group_layout,
             preview_scale_pipeline,
             preview_scale_params,
+            #[cfg(test)]
+            compose_dispatch_count: std::cell::Cell::new(0),
         }
     }
 

@@ -78,6 +78,17 @@ async fn first_backup_preserves_native_offline_outputs_without_claiming_hardware
         .resolve(&layout.id)
         .await
         .expect("saved layout");
+    source
+        .drive(
+            source
+                .state
+                .domains
+                .layout
+                .test_workflows()
+                .publish(saved_layout),
+        )
+        .await
+        .expect("the rig takes the layout");
     let mut scene = source
         .state
         .scene_manager
@@ -89,7 +100,6 @@ async fn first_backup_preserves_native_offline_outputs_without_claiming_hardware
     scene.id = SceneId::new();
     scene.name = "Disconnected scene".into();
     scene.kind = SceneKind::Named;
-    scene.zones[0].layout = saved_layout;
     let scene_id = scene.id;
     let mut mutation = source.state.domains.scene.begin_mutation().await;
     mutation.create_scene(scene).expect("authored scene");

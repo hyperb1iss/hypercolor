@@ -166,7 +166,7 @@ mod tests {
     fn replacement_runs_parent_sync_after_rename() {
         let directory = tempfile::Builder::new()
             .prefix("platform-fs-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .tempdir_in(".")
             .expect("temporary directory");
         let source = directory.path().join("source.tmp");
         let destination = directory.path().join("state.json");
@@ -189,7 +189,7 @@ mod tests {
     fn parent_sync_failure_is_reported_after_atomic_replacement() {
         let directory = tempfile::Builder::new()
             .prefix("platform-fs-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .tempdir_in(".")
             .expect("temporary directory");
         let source = directory.path().join("source.tmp");
         let destination = directory.path().join("state.json");
@@ -212,7 +212,7 @@ mod tests {
 
         let directory = tempfile::Builder::new()
             .prefix("platform-fs-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .tempdir_in(".")
             .expect("temporary directory");
         let path = directory.path().join("credential");
 
@@ -234,7 +234,7 @@ mod tests {
 
         let directory = tempfile::Builder::new()
             .prefix("platform-fs-")
-            .tempdir_in(env!("CARGO_MANIFEST_DIR"))
+            .tempdir_in(".")
             .expect("temporary directory");
         let path = directory.path().join("credential");
 

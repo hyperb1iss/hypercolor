@@ -976,8 +976,6 @@ pub(crate) struct ParserContext {
     pipeline_id: PipelineId,
     /// The URL for this document.
     url: ServoUrl,
-    /// pushed entry index
-    pushed_entry_index: Option<usize>,
     /// params required in document load algorithms
     navigation_params: NavigationParams,
     /// To report CSP violations to the global that initiated the navigation
@@ -1010,7 +1008,6 @@ impl ParserContext {
             pipeline_id,
             url,
             parent_info,
-            pushed_entry_index: None,
             navigation_params: NavigationParams {
                 policy_container: Default::default(),
                 content_type: None,
@@ -1345,7 +1342,7 @@ impl ParserContext {
         parser.parse_sync(cx);
     }
 
-    /// Store a PerformanceNavigationTiming entry in the globalscope's Performance buffer
+    /// Add a PerformanceNavigationTiming entry to the globalscope's Performance buffer.
     fn submit_resource_timing(&mut self, cx: &mut JSContext) {
         let Some(parser) = self.parser.as_ref() else {
             return;
@@ -1358,10 +1355,10 @@ impl ParserContext {
         let document = &parser.document;
 
         let performance_entry = PerformanceNavigationTiming::new(cx, &document.global(), document);
-        self.pushed_entry_index = document
+        document
             .global()
             .performance(cx)
-            .queue_entry(performance_entry.upcast::<PerformanceEntry>());
+            .add_navigation_entry(performance_entry.upcast::<PerformanceEntry>());
     }
 
     fn finish_synchronous_load_for_initial_about_blank(
@@ -1556,7 +1553,9 @@ impl ParserContext {
         if let Some(error) = error {
             let page = match error {
                 NetworkError::SslValidation(reason, bytes) => {
-                    let page = resources::read_string(Resource::BadCertHTML);
+                    let bytes_resource = resources::read_bytes(Resource::BadCertHTML);
+                    let page = str::from_utf8(bytes_resource.as_ref())
+                        .expect("BadCertHTML Resource not valid utf8");
                     let page = page.replace("${reason}", &reason);
                     let encoded_bytes = general_purpose::STANDARD_NO_PAD.encode(bytes);
                     let page = page.replace("${bytes}", encoded_bytes.as_str());
@@ -1567,11 +1566,15 @@ impl ParserContext {
                 NetworkError::HttpError(reason) |
                 NetworkError::ResourceLoadError(reason) |
                 NetworkError::MimeType(reason) => {
-                    let page = resources::read_string(Resource::NetErrorHTML);
+                    let resource_bytes = resources::read_bytes(Resource::NetErrorHTML);
+                    let page = str::from_utf8(resource_bytes.as_ref())
+                        .expect("NetErrorHTML Resource not valid utf8");
                     page.replace("${reason}", &reason)
                 },
                 NetworkError::Crash(details) => {
-                    let page = resources::read_string(Resource::CrashHTML);
+                    let resource_bytes = resources::read_bytes(Resource::CrashHTML);
+                    let page = str::from_utf8(resource_bytes.as_ref())
+                        .expect("CrashHTML Resource not valid utf8");
                     page.replace("${details}", &details)
                 },
                 NetworkError::UnsupportedScheme |
@@ -1710,16 +1713,6 @@ impl ParserContext {
             }
         }
 
-        // TODO: Only update if this is the current document resource.
-        if let Some(pushed_index) = self.pushed_entry_index {
-            let performance_entry =
-                PerformanceNavigationTiming::new(cx, &document.global(), &document);
-            document
-                .global()
-                .performance(cx)
-                .update_entry(pushed_index, performance_entry.upcast::<PerformanceEntry>());
-        }
-
         if document.is_initial_about_blank() {
             self.finish_synchronous_load_for_initial_about_blank(cx, &document);
         }
@@ -1753,6 +1746,7 @@ fn insert_an_element_at_the_adjusted_insertion_location(
         &node_to_insert,
         adjusted_insertion_location_parent,
         adjusted_insertion_location_child,
+        &[],
     )
     .is_err()
     {

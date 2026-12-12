@@ -1,5 +1,4 @@
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,17 +6,16 @@ use std::time::Instant;
 
 use tracing::warn;
 
-use hypercolor_core::scene::interpolate_color;
+use hypercolor_core::scene::TransitionScope;
 #[cfg(test)]
 use hypercolor_core::spatial::generate_positions;
 #[cfg(test)]
 use hypercolor_core::spatial::is_led_sampled_zone;
 use hypercolor_core::spatial::{PreparedZonePlan, SpatialEngine};
-use hypercolor_types::canvas::{Canvas, Rgb};
+use hypercolor_types::canvas::Canvas;
 #[cfg(test)]
 use hypercolor_types::event::FrameData;
 use hypercolor_types::event::ZoneColors;
-use hypercolor_types::scene::ColorInterpolation;
 #[cfg(feature = "wgpu")]
 use hypercolor_types::scene::ZoneId;
 #[cfg(test)]
@@ -27,11 +25,10 @@ use hypercolor_types::spatial::SpatialLayout;
 use super::frame_composer::RenderStageStats;
 #[cfg(feature = "wgpu")]
 use super::pipeline_runtime::GpuFallbackSampling;
-use super::pipeline_runtime::{
-    CachedTransitionLayout, RetainedZoneFrame, SamplingRuntime, SceneTransitionKey,
-};
+use super::pipeline_runtime::SamplingRuntime;
 #[cfg(feature = "wgpu")]
-use super::producer_queue::{GpuTextureFrame, ProducerFrame};
+use super::producer_queue::GpuTextureFrame;
+use super::producer_queue::ProducerFrame;
 use super::scene_snapshot::{FrameSceneSnapshot, SceneTransitionSnapshot};
 use super::sparkleflinger::{PendingZoneSampling, ZoneSamplingDispatch, ZoneSamplingRequest};
 #[cfg(feature = "wgpu")]
@@ -53,6 +50,8 @@ pub(super) struct ZoneSamplingSet {
 
 #[cfg(feature = "wgpu")]
 pub(super) struct ZoneSampling {
+    /// `None` for the frame of a scene that renders no zone.
+    pub(super) zone_id: Option<ZoneId>,
     pub(super) prepared_zones: Arc<[PreparedZonePlan]>,
     pub(super) source: ZoneSampleSource,
 }
@@ -93,7 +92,23 @@ impl ZoneSamplingSet {
         counts
     }
 
-    fn output_shape(&self) -> impl Iterator<Item = (&str, usize)> + '_ {
+    /// Whether a zone of `scope` had nothing to sample this frame.
+    fn holds_zone_of(&self, scope: &TransitionScope) -> bool {
+        self.zones.iter().any(|zone| {
+            matches!(zone.source, ZoneSampleSource::Held)
+                && zone.zone_id.is_none_or(|zone_id| scope.includes(zone_id))
+        })
+    }
+
+    /// The colors of every zone that was sampled on the CPU.
+    fn cpu_colors(&self) -> impl Iterator<Item = &[ZoneColors]> + '_ {
+        self.zones.iter().filter_map(|zone| match &zone.source {
+            ZoneSampleSource::Cpu(colors) => Some(colors.as_slice()),
+            ZoneSampleSource::Gpu | ZoneSampleSource::Held => None,
+        })
+    }
+
+    fn output_shape(&self) -> impl Iterator<Item = (&str, usize)> + Clone + '_ {
         self.zones
             .iter()
             .flat_map(|zone| zone.prepared_zones.iter())
@@ -131,11 +146,9 @@ impl ZoneSamplingSet {
                 }
                 ZoneSampleSource::Cpu(colors) => zones.extend(colors.iter().cloned()),
                 ZoneSampleSource::Held => {
-                    zones.extend(
-                        zone.prepared_zones
-                            .iter()
-                            .map(|plan| held_or_black(plan, published)),
-                    );
+                    zones.extend(zone.prepared_zones.iter().map(|plan| {
+                        held_or_black(&plan.zone_id, plan.sample_positions.len(), published)
+                    }));
                 }
             }
         }
@@ -158,17 +171,18 @@ impl ZoneSamplingSet {
 /// published frame carries for it when they have the same shape, and black
 /// otherwise. An output the published frame never held, or held at another
 /// LED count, has no colors of its own to keep.
-fn held_or_black(plan: &PreparedZonePlan, published: &[ZoneColors]) -> ZoneColors {
+pub(super) fn held_or_black(
+    output_id: &str,
+    led_count: usize,
+    published: &[ZoneColors],
+) -> ZoneColors {
     published
         .iter()
-        .find(|published| {
-            published.zone_id == plan.zone_id
-                && published.colors.len() == plan.sample_positions.len()
-        })
+        .find(|published| published.zone_id == output_id && published.colors.len() == led_count)
         .cloned()
         .unwrap_or_else(|| ZoneColors {
-            zone_id: plan.zone_id.clone(),
-            colors: vec![[0, 0, 0]; plan.sample_positions.len()],
+            zone_id: output_id.into(),
+            colors: vec![[0, 0, 0]; led_count],
         })
 }
 
@@ -182,7 +196,11 @@ fn hold_published_outputs<'a>(
     zones: &mut Vec<ZoneColors>,
 ) {
     zones.clear();
-    zones.extend(plans.into_iter().map(|plan| held_or_black(plan, published)));
+    zones.extend(
+        plans
+            .into_iter()
+            .map(|plan| held_or_black(&plan.zone_id, plan.sample_positions.len(), published)),
+    );
 }
 
 /// Unassigned outputs sampled from the fallback zone's texture in the same
@@ -476,6 +494,11 @@ pub(crate) struct LedSamplingOutcome {
     pub(crate) zone_shape_signature: u64,
     /// The sources of the zone set this frame's LEDs were resolved from.
     pub(crate) zone_sources: ZoneSourceCounts,
+    /// Whether the frame sampled everything a transition brings in and
+    /// nothing in it is still loading, so one waiting for the scene's colors
+    /// can run. The black or screen frame of a scene that renders no zone
+    /// counts: it is all the scene shows.
+    pub(crate) scene_has_colors: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -610,27 +633,6 @@ fn discard_zone_sampling_backlog(sampling: &mut SamplingRuntime<'_>) {
     sampling.discard_backlog();
 }
 
-fn scene_transition_key(transition: &SceneTransitionSnapshot) -> Option<SceneTransitionKey> {
-    Some(SceneTransitionKey {
-        epoch: transition.epoch,
-        from_scene: transition.from_scene?,
-        to_scene: transition.to_scene?,
-    })
-}
-
-fn current_scene_sampled_zones<'a>(
-    led_sampling_strategy: &'a LedSamplingStrategy,
-    recycled_zones: &'a [ZoneColors],
-) -> Option<&'a [ZoneColors]> {
-    match led_sampling_strategy {
-        LedSamplingStrategy::PreSampled(_) => Some(recycled_zones),
-        LedSamplingStrategy::RetainedPreSampled { zones, .. } => Some(zones.as_ref()),
-        #[cfg(feature = "wgpu")]
-        LedSamplingStrategy::SparkleFlingerZones(_) => None,
-        LedSamplingStrategy::SparkleFlinger(_) | LedSamplingStrategy::ReusePublished(_) => None,
-    }
-}
-
 fn ensure_cpu_sampling_canvas(
     state: &RenderThreadState,
     _sampling: &mut SamplingRuntime<'_>,
@@ -665,123 +667,6 @@ fn ensure_cpu_sampling_canvas(
     CpuSamplingCanvasStatus::Unavailable
 }
 
-/// The transition's routing layout, built once and reused while the same
-/// transition runs between the same two layouts. A fresh layout every frame
-/// would miss every downstream cache keyed by layout identity (routing,
-/// unassigned outputs, the fallback plan GPU sampling keys on).
-fn cached_transition_layout(
-    cache: &mut Option<CachedTransitionLayout>,
-    base_layout: &Arc<SpatialLayout>,
-    current_layout: &Arc<SpatialLayout>,
-    transition_key: SceneTransitionKey,
-) -> Arc<SpatialLayout> {
-    if let Some(cached) = cache.as_ref()
-        && cached.key == transition_key
-        && Arc::ptr_eq(&cached.base, base_layout)
-        && Arc::ptr_eq(&cached.current, current_layout)
-    {
-        return Arc::clone(&cached.layout);
-    }
-    let layout = build_transition_layout(base_layout, current_layout, transition_key);
-    *cache = Some(CachedTransitionLayout {
-        key: transition_key,
-        base: Arc::clone(base_layout),
-        current: Arc::clone(current_layout),
-        layout: Arc::clone(&layout),
-    });
-    layout
-}
-
-pub(crate) fn build_transition_layout(
-    base_layout: &SpatialLayout,
-    current_layout: &SpatialLayout,
-    transition_key: SceneTransitionKey,
-) -> Arc<SpatialLayout> {
-    let mut layout = current_layout.clone();
-    layout.id = format!(
-        "scene-transition:{}->{}",
-        transition_key.from_scene, transition_key.to_scene
-    );
-    layout.name = "Scene Transition".into();
-    layout.description = Some("Blended transition routing layout".into());
-
-    let existing_zone_ids = layout
-        .zones
-        .iter()
-        .map(|zone| zone.id.as_str())
-        .collect::<HashSet<_>>();
-    let base_only_zones = base_layout
-        .zones
-        .iter()
-        .filter(|zone| !existing_zone_ids.contains(zone.id.as_str()))
-        .cloned()
-        .collect::<Vec<_>>();
-    layout.zones.extend(base_only_zones);
-    Arc::new(layout)
-}
-
-fn blend_zone_rgb(
-    from: [u8; 3],
-    to: [u8; 3],
-    progress: f32,
-    color_interpolation: &ColorInterpolation,
-) -> [u8; 3] {
-    let mixed = interpolate_color(
-        &Rgb::new(from[0], from[1], from[2]).to_linear(),
-        &Rgb::new(to[0], to[1], to[2]).to_linear(),
-        progress,
-        color_interpolation,
-    )
-    .to_encoded();
-    [mixed.r, mixed.g, mixed.b]
-}
-
-pub(crate) fn blend_scene_zone_frames(
-    from_zones: &[ZoneColors],
-    to_zones: &[ZoneColors],
-    transition_layout: &SpatialLayout,
-    progress: f32,
-    color_interpolation: &ColorInterpolation,
-    target: &mut Vec<ZoneColors>,
-) {
-    let from_zones_by_id = from_zones
-        .iter()
-        .map(|zone| (zone.zone_id.as_str(), zone))
-        .collect::<HashMap<_, _>>();
-    let to_zones_by_id = to_zones
-        .iter()
-        .map(|zone| (zone.zone_id.as_str(), zone))
-        .collect::<HashMap<_, _>>();
-    let black = [0, 0, 0];
-
-    target.clear();
-    target.reserve(transition_layout.zones.len());
-    for layout_zone in &transition_layout.zones {
-        let from_zone = from_zones_by_id.get(layout_zone.id.as_str()).copied();
-        let to_zone = to_zones_by_id.get(layout_zone.id.as_str()).copied();
-        let led_count = from_zone
-            .map_or(0, |zone| zone.colors.len())
-            .max(to_zone.map_or(0, |zone| zone.colors.len()));
-        let colors = (0..led_count)
-            .map(|index| {
-                let from = from_zone
-                    .and_then(|zone| zone.colors.get(index))
-                    .copied()
-                    .unwrap_or(black);
-                let to = to_zone
-                    .and_then(|zone| zone.colors.get(index))
-                    .copied()
-                    .unwrap_or(black);
-                blend_zone_rgb(from, to, progress, color_interpolation)
-            })
-            .collect();
-        target.push(ZoneColors {
-            zone_id: layout_zone.id.clone(),
-            colors,
-        });
-    }
-}
-
 #[expect(
     clippy::too_many_lines,
     reason = "sampling orchestration keeps the deferred GPU and retained-scene state machine in one place"
@@ -794,6 +679,34 @@ pub(crate) fn resolve_led_sampling(
     completed_deferred_sampling: Option<PendingZoneSampling>,
     mut stale_deferred_sampling: Option<PendingZoneSampling>,
 ) -> LedSamplingOutcome {
+    let fade = scene_snapshot
+        .scene_runtime
+        .active_transition
+        .as_ref()
+        .and_then(SceneTransitionSnapshot::led_fade);
+    let scene_zones = &scene_snapshot.scene_runtime.resolved_zones;
+    let scope = fade
+        .as_ref()
+        .map_or(&TransitionScope::WholeRig, |fade| &fade.scope);
+    if sampling.led_transition.observe(
+        fade.as_ref(),
+        &scene_snapshot.scene_runtime,
+        &state.event_bus,
+    ) {
+        // A zone keeps its sampling plan from one scene to the next, so a
+        // late readback of the look it had would pass for the one it has.
+        sampling.sparkleflinger.begin_led_sample_epoch();
+        // One of a rig that moves as a whole is of no use to any output.
+        if fade.is_some() && *scope == TransitionScope::WholeRig {
+            if let Some(stale) = stale_deferred_sampling.take() {
+                sampling.sparkleflinger.discard_pending_zone_sampling(stale);
+            }
+            discard_zone_sampling_backlog(sampling);
+        }
+    }
+    if fade.is_some() {
+        sample_cpu_transition_source(render_stage, sampling.output_artifacts.zones_mut());
+    }
     let gpu_sample_target = match &render_stage.led_sampling_strategy {
         LedSamplingStrategy::SparkleFlinger(spatial_engine) => Some(GpuSampleTarget::Output {
             engine: spatial_engine.clone(),
@@ -810,44 +723,26 @@ pub(crate) fn resolve_led_sampling(
         | LedSamplingStrategy::RetainedPreSampled { .. }
         | LedSamplingStrategy::ReusePublished(_) => None,
     };
-    // Whether this frame renders a multi-zone scene; retained and reused
-    // frames say nothing new.
-    let multi_zone_frame = match &render_stage.led_sampling_strategy {
-        LedSamplingStrategy::PreSampled(_) => Some(true),
-        #[cfg(feature = "wgpu")]
-        LedSamplingStrategy::SparkleFlingerZones(_) => Some(true),
-        LedSamplingStrategy::SparkleFlinger(_) => Some(false),
-        LedSamplingStrategy::RetainedPreSampled { .. } | LedSamplingStrategy::ReusePublished(_) => {
-            None
-        }
-    };
-    let transition_active = scene_snapshot.scene_runtime.active_transition.is_some();
-    // A transition out of a multi-zone scene must not sample the crossfade,
-    // whose base is a composited preview with overlap baked in: a single-zone
-    // incoming scene samples its own frame and blends in LED space instead.
+    // LEDs never sample the composed crossfade, whose base is a picture of
+    // the outgoing scene: in a transition a single-zone scene, or the black or
+    // screen frame of a frame that renders none, samples its own frame. One
+    // with none to sample, a zone held while it loads or an imported frame the
+    // compositor failed to copy, holds.
     #[cfg(feature = "wgpu")]
     let gpu_sample_target = match gpu_sample_target {
         Some(GpuSampleTarget::Output {
             engine,
             prepared_zones,
-            fallback,
-        }) if transition_active && sampling.zone_transition_planner.last_published_per_zone => {
-            match render_stage
-                .led_transition_source
-                .as_ref()
-                .and_then(|frame| one_zone_transition_set(&engine, &prepared_zones, frame))
-            {
-                Some(set) => Some(GpuSampleTarget::Zones {
-                    set: Arc::new(set),
-                    fallback: None,
-                }),
-                None => Some(GpuSampleTarget::Output {
-                    engine,
-                    prepared_zones,
-                    fallback,
-                }),
-            }
-        }
+            ..
+        }) if fade.is_some() => Some(GpuSampleTarget::Zones {
+            set: Arc::new(one_zone_transition_set(
+                &engine,
+                &prepared_zones,
+                render_stage.led_transition_zone,
+                render_stage.led_transition_source.as_ref(),
+            )),
+            fallback: None,
+        }),
         other => other,
     };
     #[cfg(feature = "wgpu")]
@@ -870,6 +765,18 @@ pub(crate) fn resolve_led_sampling(
     };
     #[cfg(not(feature = "wgpu"))]
     let zone_sources = ZoneSourceCounts::default();
+    #[cfg(feature = "wgpu")]
+    let incoming_zone_held = match gpu_sample_target.as_ref() {
+        Some(GpuSampleTarget::Zones { set, .. }) => {
+            for colors in set.cpu_colors() {
+                sampling.led_transition.carry_over(true, colors);
+            }
+            set.holds_zone_of(scope)
+        }
+        _ => false,
+    };
+    #[cfg(not(feature = "wgpu"))]
+    let incoming_zone_held = false;
     let mut gpu_zone_sampling = false;
     let mut gpu_sample_deferred = false;
     let gpu_sample_stale = stale_deferred_sampling.is_some();
@@ -886,40 +793,66 @@ pub(crate) fn resolve_led_sampling(
         render_stage.led_sampling_strategy,
         LedSamplingStrategy::PreSampled(_) | LedSamplingStrategy::RetainedPreSampled { .. }
     );
-    let mut retained_scene_zones = None::<Arc<[ZoneColors]>>;
-    let mut layout = if let LedSamplingStrategy::PreSampled(layout)
+    let retained_scene_zones = matches!(
+        render_stage.led_sampling_strategy,
+        LedSamplingStrategy::RetainedPreSampled { .. }
+    );
+    let layout = if let LedSamplingStrategy::PreSampled(layout)
     | LedSamplingStrategy::ReusePublished(layout) =
         &render_stage.led_sampling_strategy
     {
         Arc::clone(layout)
-    } else if let LedSamplingStrategy::RetainedPreSampled { layout, zones } =
+    } else if let LedSamplingStrategy::RetainedPreSampled { layout, .. } =
         &render_stage.led_sampling_strategy
     {
-        retained_scene_zones = Some(Arc::clone(zones));
         Arc::clone(layout)
     } else {
         let target = gpu_sample_target
             .as_ref()
             .expect("SparkleFlinger-owned LED sampling requires a sampling target");
         render_stage.sampled_us = 0;
-        let layout = target.layout();
-        zone_shape_signature = Some(target.output_shape_signature());
-        (can_reuse_published_frame, can_hold_published_frame) = {
-            let published_frame = state.event_bus.frame_lane().borrow();
-            (
-                render_stage.screen_retained && target.output_shape_matches(&published_frame.zones),
-                target.output_shape_matches(&published_frame.zones),
-            )
-        };
         let completed_sampling_matches_current =
             completed_deferred_sampling
                 .as_ref()
                 .is_some_and(|completed| {
-                    target.gpu_shape_matches(sampling.deferred_sampling.scratch())
+                    let current = sampling.sparkleflinger.sampled_in_current_epoch(completed);
+                    let matches = current
+                        && target.gpu_shape_matches(sampling.deferred_sampling.scratch())
                         && sampling
                             .sparkleflinger
-                            .completed_zone_sampling_used_request_plans(completed, target.request())
+                            .completed_zone_sampling_used_request_plans(
+                                completed,
+                                target.request(),
+                            );
+                    if !matches {
+                        sampling.led_transition.salvage(
+                            current,
+                            sampling.deferred_sampling.scratch(),
+                            &state.event_bus,
+                        );
+                    }
+                    matches
                 });
+        let layout = target.layout();
+        zone_shape_signature = Some(target.output_shape_signature());
+        can_hold_published_frame =
+            target.output_shape_matches(&sampling.led_transition.held(&state.event_bus));
+        // A frame whose shape the held colors do not have takes its sample at
+        // once if the GPU is done with it. The zones that did not change would
+        // get that one a frame early and show it twice.
+        #[cfg(feature = "wgpu")]
+        if !can_hold_published_frame {
+            can_hold_published_frame = match target {
+                GpuSampleTarget::Output { prepared_zones, .. } => sampling.led_transition.fit(
+                    prepared_zones.iter().map(prepared_zone_shape),
+                    &state.event_bus,
+                ),
+                GpuSampleTarget::Zones { set, .. } => sampling
+                    .led_transition
+                    .fit(set.output_shape(), &state.event_bus),
+            };
+        }
+        can_reuse_published_frame = render_stage.screen_retained && can_hold_published_frame;
         let mut should_queue_followup_sampling = false;
         if completed_sampling_matches_current {
             sampling
@@ -931,9 +864,10 @@ pub(crate) fn resolve_led_sampling(
         }
         let mut stale_sampling_matches_current = false;
         if !gpu_zone_sampling && let Some(mut pending) = stale_deferred_sampling.take() {
-            if sampling
-                .sparkleflinger
-                .pending_zone_sampling_matches_request(&pending, target.request())
+            if sampling.sparkleflinger.sampled_in_current_epoch(&pending)
+                && sampling
+                    .sparkleflinger
+                    .pending_zone_sampling_matches_request(&pending, target.request())
             {
                 stale_sampling_matches_current = true;
                 let stale_sample_finish = Instant::now();
@@ -1185,8 +1119,7 @@ pub(crate) fn resolve_led_sampling(
             } if set.samples_nothing_on_gpu() => {
                 let zones = sampling.output_artifacts.zones_mut();
                 zones.clear();
-                let published_frame = state.event_bus.frame_lane().borrow();
-                set.assemble_into(zones, &published_frame.zones);
+                set.assemble_into(zones, &sampling.led_transition.held(&state.event_bus));
                 zone_set_resolved_on_cpu = true;
                 None
             }
@@ -1200,10 +1133,9 @@ pub(crate) fn resolve_led_sampling(
                         LedSamplingStrategy::ReusePublished(Arc::clone(&layout));
                     refresh_reused_frame_metadata = true;
                 } else {
-                    let published_frame = state.event_bus.frame_lane().borrow();
                     set.hold_into(
                         sampling.output_artifacts.zones_mut(),
-                        &published_frame.zones,
+                        &sampling.led_transition.held(&state.event_bus),
                     );
                 }
                 None
@@ -1239,10 +1171,9 @@ pub(crate) fn resolve_led_sampling(
                     warn_cpu_sampling_canvas_unavailable(
                         "CPU spatial sampling fallback has no resident canvas; holding each output's published colors",
                     );
-                    let published_frame = state.event_bus.frame_lane().borrow();
                     hold_published_outputs(
                         prepared_zones.iter(),
-                        &published_frame.zones,
+                        &sampling.led_transition.held(&state.event_bus),
                         sampling.output_artifacts.zones_mut(),
                     );
                 }
@@ -1272,100 +1203,48 @@ pub(crate) fn resolve_led_sampling(
                 .store_gpu_fallback_colors(pass.zone_id, fallback_colors);
         }
         if let GpuSampleTarget::Zones { set, .. } = target {
-            let published_frame = state.event_bus.frame_lane().borrow();
             set.assemble_into(
                 sampling.output_artifacts.zones_mut(),
-                &published_frame.zones,
+                &sampling.led_transition.held(&state.event_bus),
             );
         }
     }
 
-    let led_space_transition_zones = if !transition_active {
-        None
-    } else if uses_scene_sampled_zones {
-        match current_scene_sampled_zones(
-            &render_stage.led_sampling_strategy,
-            sampling.output_artifacts.zones(),
-        ) {
-            // A retained zone set keeps no colors: they resolve on the GPU
-            // after the scene renders (Spec 86 §4.2). The retained frame
-            // repeats the set's content, so the blend reads the set's latest
-            // fresh sample, or holds the published frame until one lands,
-            // instead of blending every LED toward black.
-            Some([]) if retained_scene_zones.is_some() && !layout.zones.is_empty() => {
-                retained_zone_set_transition_zones(sampling, &layout)
-            }
-            zones => zones.map(<[ZoneColors]>::to_vec),
-        }
-    } else if samples_zone_set {
-        zone_set_transition_zones(
-            sampling,
-            gpu_sample_target.as_ref(),
-            (gpu_zone_sampling || zone_set_resolved_on_cpu)
-                && !matches!(
-                    render_stage.led_sampling_strategy,
-                    LedSamplingStrategy::ReusePublished(_)
-                ),
-        )
-    } else {
-        None
-    };
-    let mut blended_in_led_space = false;
-    if let Some(transition) = scene_snapshot.scene_runtime.active_transition.as_ref()
-        && let Some(transition_key) = scene_transition_key(transition)
-        && let Some(current_zones) = led_space_transition_zones
-    {
-        let transition_blend_start = Instant::now();
-        if sampling.zone_transition_planner.active_transition != Some(transition_key) {
-            sampling.zone_transition_planner.active_transition = Some(transition_key);
-            // record_published runs before each frame publishes, so the
-            // published frame still holds the previous frame's zones here:
-            // capturing them lazily costs one deep copy per transition instead
-            // of one per frame.
-            sampling.zone_transition_planner.transition_base = Some(
-                match sampling
-                    .zone_transition_planner
-                    .last_published_layout
-                    .as_ref()
-                {
-                    Some(published_layout) => RetainedZoneFrame {
-                        layout: Arc::clone(published_layout),
-                        zones: state.event_bus.frame_lane().borrow().zones.clone(),
-                    },
-                    None => RetainedZoneFrame {
-                        layout: Arc::clone(&layout),
-                        zones: current_zones.clone(),
-                    },
-                },
-            );
-        }
-
-        let planner = &mut *sampling.zone_transition_planner;
-        if let Some(base) = planner.transition_base.as_ref() {
-            let transition_layout = cached_transition_layout(
-                &mut planner.transition_layout,
-                &base.layout,
-                &layout,
-                transition_key,
-            );
-            blend_scene_zone_frames(
-                &base.zones,
-                &current_zones,
-                transition_layout.as_ref(),
-                transition.eased_progress.clamp(0.0, 1.0),
-                &transition.color_interpolation,
-                sampling.output_artifacts.zones_mut(),
-            );
-            layout = Arc::clone(&transition_layout);
-            render_stage.led_sampling_strategy = LedSamplingStrategy::PreSampled(transition_layout);
-            blended_in_led_space = true;
-            render_stage.sampled_us = render_stage
-                .sampled_us
-                .saturating_add(micros_between(transition_blend_start, Instant::now()));
-        }
-    } else if retained_scene_zones.is_some() {
+    // The scene's own colors, held when they are already published or, in a
+    // transition, when the last ones stand.
+    if retained_scene_zones {
         render_stage.led_sampling_strategy =
             LedSamplingStrategy::ReusePublished(Arc::clone(&layout));
+    }
+    let holds = matches!(
+        render_stage.led_sampling_strategy,
+        LedSamplingStrategy::ReusePublished(_)
+    );
+    let sampled = !holds && (gpu_zone_sampling || zone_set_resolved_on_cpu || !samples_zone_set);
+    let scene_has_colors = sampled
+        && !incoming_zone_held
+        && !sampling
+            .render_zone_runtime
+            .scene_loading(scene_zones, scope);
+    let held_outputs = sampling.render_zone_runtime.held_outputs(scene_zones);
+    if !holds && !held_outputs.is_empty() {
+        let last = sampling.led_transition.held(&state.event_bus);
+        for zone in sampling
+            .output_artifacts
+            .zones_mut()
+            .iter_mut()
+            .filter(|zone| held_outputs.contains(zone.zone_id.as_str()))
+        {
+            *zone = held_or_black(&zone.zone_id, zone.colors.len(), &last);
+        }
+    }
+    if sampling.led_transition.publish(
+        fade.as_ref(),
+        holds,
+        sampled,
+        sampling.output_artifacts.zones_mut(),
+    ) {
+        render_stage.led_sampling_strategy = LedSamplingStrategy::PreSampled(Arc::clone(&layout));
     }
 
     let reuses_published_frame = matches!(
@@ -1380,25 +1259,6 @@ pub(crate) fn resolve_led_sampling(
             zone_shape_signature_for_zone_colors(sampling.output_artifacts.zones())
         }
     });
-    if scene_snapshot.scene_runtime.active_transition.is_none() {
-        sampling.zone_transition_planner.record_stable();
-    }
-    // Held LEDs are the previous frame's, so they keep its provenance. A fade
-    // that started from per-zone LEDs blends in LED space until it ends,
-    // whatever one of its frames sampled.
-    let per_zone = if blended_in_led_space {
-        Some(true)
-    } else if reuses_published_frame {
-        None
-    } else {
-        multi_zone_frame
-    };
-    let per_zone = per_zone.filter(|&per_zone| {
-        per_zone || !(transition_active && sampling.zone_transition_planner.last_published_per_zone)
-    });
-    sampling
-        .zone_transition_planner
-        .record_published(Arc::clone(&layout), per_zone);
 
     LedSamplingOutcome {
         layout,
@@ -1413,58 +1273,13 @@ pub(crate) fn resolve_led_sampling(
         reuses_published_frame,
         zone_shape_signature,
         zone_sources,
+        scene_has_colors,
     }
-}
-
-/// The incoming scene's LED colors for a transition blend on a frame that
-/// reuses a retained zone set: the set's latest fresh sample, when it was
-/// taken for this layout.
-fn retained_zone_set_transition_zones(
-    sampling: &SamplingRuntime<'_>,
-    layout: &SpatialLayout,
-) -> Option<Vec<ZoneColors>> {
-    let latest = &sampling.zone_transition_planner.latest_zone_set_sample;
-    let sampled_this_layout = latest.len() == layout.zones.len()
-        && latest
-            .iter()
-            .zip(&layout.zones)
-            .all(|(zone, output)| zone.zone_id == output.id);
-    sampled_this_layout.then(|| latest.clone())
-}
-
-/// The incoming scene's LED colors for a transition blend when it samples a
-/// zone set: this frame's fresh sample, remembered for deferred frames, or
-/// the latest one when this frame's sample is still in flight.
-#[cfg(feature = "wgpu")]
-fn zone_set_transition_zones(
-    sampling: &mut SamplingRuntime<'_>,
-    target: Option<&GpuSampleTarget>,
-    fresh: bool,
-) -> Option<Vec<ZoneColors>> {
-    let target = target?;
-    if fresh {
-        let zones = sampling.output_artifacts.zones();
-        let latest = &mut sampling.zone_transition_planner.latest_zone_set_sample;
-        latest.clear();
-        latest.extend_from_slice(zones);
-        return Some(zones.to_vec());
-    }
-    let latest = &sampling.zone_transition_planner.latest_zone_set_sample;
-    (!latest.is_empty() && target.output_shape_matches(latest)).then(|| latest.clone())
-}
-
-#[cfg(not(feature = "wgpu"))]
-fn zone_set_transition_zones(
-    _sampling: &mut SamplingRuntime<'_>,
-    _target: Option<&GpuSampleTarget>,
-    _fresh: bool,
-) -> Option<Vec<ZoneColors>> {
-    None
 }
 
 /// Add the unassigned fallback pass the output stage registered (Spec 86
 /// §4.3). A zone set samples it beside its own textures; a single-zone scene
-/// samples it beside the compositor output, transitions included.
+/// samples it beside the compositor output.
 #[cfg(feature = "wgpu")]
 fn with_unassigned_fallback(
     target: Option<GpuSampleTarget>,
@@ -1508,54 +1323,68 @@ fn with_unassigned_fallback(
     }
 }
 
-/// A single-zone scene's own frame as a one-zone set, for a transition out of
-/// a multi-zone scene: GPU frames sample on the GPU, CPU-backed frames on the
-/// CPU where their pixels already are. A GPU copy drops the snapshot lease,
-/// because the dispatch that reads it is queued this frame, before the
-/// snapshot can be reused.
+/// Sample the frame of a single-zone scene in a transition where its pixels
+/// already are, on the CPU.
+fn sample_cpu_transition_source(render_stage: &mut RenderStageStats, zones: &mut Vec<ZoneColors>) {
+    let (LedSamplingStrategy::SparkleFlinger(engine), Some(frame)) = (
+        &render_stage.led_sampling_strategy,
+        render_stage.led_transition_source.as_ref(),
+    ) else {
+        return;
+    };
+    let canvas = match frame {
+        ProducerFrame::Canvas(canvas) => canvas.clone(),
+        ProducerFrame::Surface(surface) => Canvas::from_published_surface(surface),
+        #[cfg(feature = "wgpu")]
+        ProducerFrame::GpuTexture(_) => return,
+        other => match other.clone().into_cpu_render_frame() {
+            Some((canvas, _)) => canvas,
+            None => return,
+        },
+    };
+    if engine.try_sample_into(&canvas, zones).is_ok() {
+        render_stage.led_sampling_strategy = LedSamplingStrategy::PreSampled(engine.layout());
+    }
+}
+
+/// A single-zone scene's own frame as a one-zone set, for a transition: its
+/// texture, or held when the sampler cannot read it. The texture drops its
+/// snapshot lease, because the dispatch that reads it is queued this frame,
+/// before the snapshot can be reused.
 #[cfg(feature = "wgpu")]
 fn one_zone_transition_set(
     engine: &SpatialEngine,
     prepared_zones: &Arc<[PreparedZonePlan]>,
-    frame: &ProducerFrame,
-) -> Option<ZoneSamplingSet> {
-    let (source, gpu_textures) = match frame {
-        ProducerFrame::GpuTexture(texture)
+    zone_id: Option<ZoneId>,
+    frame: Option<&ProducerFrame>,
+) -> ZoneSamplingSet {
+    let texture = match frame {
+        Some(ProducerFrame::GpuTexture(texture))
             if SparkleFlinger::gpu_samples_plan_modes(prepared_zones) =>
         {
-            let texture = ZoneTextureSample {
+            Some(ZoneTextureSample {
                 frame: GpuTextureFrame {
                     immutable_lease: None,
                     ..texture.clone()
                 },
                 prepared_zones: Arc::clone(prepared_zones),
-            };
-            (ZoneSampleSource::Gpu, vec![texture])
+            })
         }
-        ProducerFrame::GpuTexture(_) => return None,
-        #[cfg(feature = "servo-gpu-import")]
-        ProducerFrame::Gpu(_) => return None,
-        cpu_frame => {
-            let canvas = match cpu_frame {
-                ProducerFrame::Canvas(canvas) => std::borrow::Cow::Borrowed(canvas),
-                ProducerFrame::Surface(surface) => {
-                    std::borrow::Cow::Owned(Canvas::from_published_surface(surface))
-                }
-                other => std::borrow::Cow::Owned(other.clone().into_cpu_render_frame()?.0),
-            };
-            let mut colors = Vec::new();
-            engine.try_sample_into(&canvas, &mut colors).ok()?;
-            (ZoneSampleSource::Cpu(colors), Vec::new())
-        }
+        _ => None,
     };
-    Some(ZoneSamplingSet {
+    ZoneSamplingSet {
         layout: engine.layout(),
         zones: vec![ZoneSampling {
+            zone_id,
             prepared_zones: Arc::clone(prepared_zones),
-            source,
+            source: if texture.is_some() {
+                ZoneSampleSource::Gpu
+            } else {
+                ZoneSampleSource::Held
+            },
         }],
-        gpu_textures,
-    })
+        gpu_textures: texture.into_iter().collect(),
+    }
 }
 
 #[cfg(test)]
@@ -1686,6 +1515,7 @@ mod tests {
         use super::{ZoneSampleSource, ZoneSampling, ZoneSamplingSet, ZoneSourceCounts};
 
         let zone = |source| ZoneSampling {
+            zone_id: None,
             prepared_zones: Arc::from(Vec::new()),
             source,
         };

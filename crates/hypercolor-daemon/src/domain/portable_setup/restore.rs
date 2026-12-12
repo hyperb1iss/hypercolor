@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use super::journal::{BackupAncillary, RestoreJournal, RestoreRecovery};
 use super::{
-    PortableSetupService, RestoreOptions, RestoreReceipt, RestoreReport, RestoreRuntime,
-    SetupIdentity, internal,
+    PortableSetupService, RestoreMode, RestoreOptions, RestoreReceipt, RestoreReport,
+    RestoreRuntime, SetupIdentity, internal,
 };
 use crate::domain::DomainError;
 use crate::extensions::ShutdownPersistenceDisposition;
@@ -207,12 +207,22 @@ impl PortableSetupService {
             }
             let mut configuration = manifest.clone();
             configuration.retain_configuration();
-            let candidate = super::plan::candidate(
+            // What arrives is brought to its own zones before it is merged,
+            // and the merged setup to the zones of whichever Default scene it
+            // got, so a scene the sender never had cannot decide for it.
+            let mut report = super::partition::adopt(&mut configuration);
+            let mut mode = options.mode.clone();
+            if let RestoreMode::Synchronize { previous } = &mut mode {
+                super::partition::adopt(previous);
+            }
+            let mut candidate = super::plan::candidate(
                 &current.manifest,
                 &configuration,
-                &options.mode,
+                &mode,
                 options.apply_selection,
             )?;
+            report.append(super::partition::align(&mut candidate));
+            crate::stored_rig::log_adoption(&report);
             let active = ActiveRestore::begin(Arc::clone(&service.restore_runtime));
             Box::pin(service.apply_candidate(
                 current.manifest,
@@ -310,6 +320,7 @@ impl PortableSetupService {
             options,
             runtime,
             ancillary,
+            zoned_scenes,
             ..
         }) = journal
         else {
@@ -328,6 +339,7 @@ impl PortableSetupService {
             Some(RestoreRecovery {
                 runtime,
                 bindings: previous_bindings,
+                zoned_scenes,
             }),
             ancillary,
         ))

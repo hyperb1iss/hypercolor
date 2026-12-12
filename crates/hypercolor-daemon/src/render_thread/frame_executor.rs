@@ -28,9 +28,9 @@ use super::pipeline_runtime::{
     PreparedLayoutActivation, RenderCaches, SceneSnapshotState, ScreenPlacementRevision,
 };
 use super::scene_snapshot::{
-    FrameSceneSnapshot, apply_zone_layout_previews, build_frame_scene_snapshot,
-    display_descriptors_for_zones, refresh_effect_scene_snapshot, scene_dependency_key,
-    snapshot_display_zone_target_metadata,
+    FrameSceneSnapshot, SceneTransitionSnapshot, apply_zone_layout_previews,
+    build_frame_scene_snapshot, display_descriptors_for_zones, refresh_effect_scene_snapshot,
+    scene_dependency_key, snapshot_display_zone_target_metadata,
 };
 use super::sparkleflinger::ComposedFrameSet;
 use super::unassigned_output::{UnassignedOutputPlanner, unassigned_behavior_generation};
@@ -186,19 +186,9 @@ pub(crate) async fn service_scene_transactions(
                 let resolved_zones_revision = transaction.resolved_zones_revision();
                 let unassigned_behavior = transaction.unassigned_behavior().clone();
                 let preparation = async {
-                    let (zone_layout_preview_generation, candidate_zones) =
-                        if let Some(scene_id) = active_scene_id {
-                            let (generation, overrides) = state
-                                .zone_layout_previews
-                                .scene_overrides_with_generation(scene_id)
-                                .await;
-                            (
-                                generation,
-                                apply_zone_layout_previews(candidate_zones, &overrides),
-                            )
-                        } else {
-                            (state.zone_layout_previews.generation(), candidate_zones)
-                        };
+                    let (zone_layout_preview_generation, overrides) =
+                        state.zone_layout_previews.overrides_with_generation().await;
+                    let candidate_zones = apply_zone_layout_previews(candidate_zones, &overrides);
                     let (registry, display_descriptors, device_generation) =
                         if let Some(snapshot) = &portable_snapshot {
                             if !snapshot.hold.is_active() {
@@ -491,7 +481,7 @@ pub(crate) async fn execute_frame(
         scene_snapshot.effect_demand.screen_capture_active,
         &mut frame_loop.throttle,
         placed_screens,
-        render.render_zone_runtime.screen_fades.in_progress(),
+        frame_loop.output_gate.transition_active(),
     )
     .await
     {
@@ -581,6 +571,17 @@ pub(crate) async fn execute_frame(
     )
     .await;
     scene_snapshot.effect_demand.screen_capture_active = screen_input_active;
+    // Read once, before the scene pass: the pass composes a zone's picture
+    // only on a frame its preview is due, and staging and collection below
+    // agree with it and with publication's own cadence gate.
+    let zone_preview_demand = ZonePreviewDemand::for_frame(
+        state,
+        &frame_loop.publication_cadence,
+        scene_snapshot.scene_runtime.active_scene_id,
+    );
+    render
+        .render_zone_runtime
+        .request_zone_pictures(zone_preview_demand.pictured());
 
     let render_started_at = Instant::now();
     let render_started_us = micros_between(frame_start, render_started_at);
@@ -620,6 +621,7 @@ pub(crate) async fn execute_frame(
         reuses_published_frame,
         zone_shape_signature,
         zone_sources,
+        scene_has_colors,
     } = {
         let mut sampling = render.sampling_runtime();
         resolve_led_sampling(
@@ -631,6 +633,9 @@ pub(crate) async fn execute_frame(
             stale_deferred_sampling,
         )
     };
+    if scene_has_colors {
+        scene.render_state.frame_state_mut().note_incoming_colors();
+    }
     let gpu_sampling_passes = render.sparkleflinger.take_led_sample_passes();
 
     let sample_done_at = Instant::now();
@@ -639,18 +644,11 @@ pub(crate) async fn execute_frame(
     let sample_dispatch_us = render_stage.sampled_us;
     // Staged behind the LED sampling dispatch so LED work leads the queue.
     let zone_preview_stage_start = Instant::now();
-    let zone_preview_demand = ZonePreviewDemand::for_frame(
-        state,
-        &frame_loop.publication_cadence,
-        scene_snapshot.scene_runtime.active_scene_id,
-    );
-    render
-        .render_zone_runtime
-        .request_zone_pictures(|zone_id| zone_preview_demand.shows(zone_id));
     stage_gpu_zone_previews(
         &mut render.sparkleflinger,
         &zone_preview_demand,
         &zone_preview_frames(&render_stage.zone_canvases, &render_stage.class_frames),
+        &render_stage.class_frames,
         &render_stage.active_display_zone_ids,
     );
     let preview_advance_us =
@@ -688,6 +686,21 @@ pub(crate) async fn execute_frame(
         render.render_zone_runtime.observe_device_bindings(
             manager.routing_mapping_generation(),
             manager.layout_device_bindings(),
+        );
+        manager.set_scene_zone_brightness(
+            render
+                .output_artifacts
+                .scene_zone_brightness
+                .table(&scene_snapshot.scene_runtime),
+        );
+        manager.set_scene_fade(
+            scene_snapshot
+                .scene_runtime
+                .active_transition
+                .as_ref()
+                .and_then(SceneTransitionSnapshot::led_fade),
+            &scene_snapshot.scene_runtime.unassigned_behavior,
+            &scene_snapshot.scene_runtime.resolved_zones,
         );
         let mut unassigned_output_planner = UnassignedOutputPlanner::new(
             &manager,
@@ -743,7 +756,11 @@ pub(crate) async fn execute_frame(
                 )
             }
             OutputFrameSource::CurrentFrame => {
-                let zones = unassigned_output_plan.zones_for(render.output_artifacts.zones());
+                let scene_colors = render
+                    .led_transition
+                    .routed()
+                    .unwrap_or_else(|| render.output_artifacts.zones());
+                let zones = unassigned_output_plan.zones_for(scene_colors);
                 manager.write_frame_with_brightness(
                     &zones,
                     unassigned_output_plan.layout(),
@@ -1277,17 +1294,14 @@ mod tests {
     use crate::render_thread::frame_composer::RenderStageStats;
     use crate::render_thread::frame_sampling::LedSamplingStrategy;
     use crate::render_thread::frame_sampling::{
-        blend_scene_zone_frames, build_transition_layout,
         can_hold_published_frame_for_deferred_sampling, can_hold_zone_colors_for_deferred_sampling,
         can_reuse_published_frame_for_deferred_sampling,
     };
-    use crate::render_thread::pipeline_runtime::SceneTransitionKey;
     use crate::render_thread::pipeline_runtime::needs_gpu_preview_advance;
     use crate::render_thread::sparkleflinger::ComposedFrameSet;
     use hypercolor_core::spatial::SpatialEngine;
     use hypercolor_types::canvas::{Canvas, PublishedSurface};
     use hypercolor_types::event::{FrameData, ZoneColors};
-    use hypercolor_types::scene::{ColorInterpolation, SceneId};
     use hypercolor_types::session::OffOutputBehavior;
     use hypercolor_types::spatial::{
         EdgeBehavior, LedTopology, NormalizedPosition, Output, SamplingMode, SpatialLayout,
@@ -1326,6 +1340,8 @@ mod tests {
                 sample_layout(&[]),
             )),
             led_transition_source: None,
+            #[cfg(feature = "wgpu")]
+            led_transition_zone: None,
             producer_render_us: 0,
             producer_scene_compose_us: 0,
             sampled_us: 0,
@@ -1548,64 +1564,6 @@ mod tests {
             &layout,
             &published_frame(&["left", "display", "right"])
         ));
-    }
-
-    #[test]
-    fn transition_layout_keeps_current_order_and_appends_base_only_zones() {
-        let base_layout = sample_layout(&["left", "legacy"]);
-        let current_layout = sample_layout(&["left", "right"]);
-        let transition_layout = build_transition_layout(
-            &base_layout,
-            &current_layout,
-            SceneTransitionKey {
-                epoch: 1,
-                from_scene: SceneId::new(),
-                to_scene: SceneId::new(),
-            },
-        );
-
-        let zone_ids = transition_layout
-            .zones
-            .iter()
-            .map(|zone| zone.id.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(zone_ids, vec!["left", "right", "legacy"]);
-    }
-
-    #[test]
-    fn zone_transition_blend_unions_shared_and_missing_zone_outputs() {
-        let transition_layout = sample_layout(&["shared", "entering", "leaving"]);
-        let from = vec![
-            zone("shared", &[[255, 0, 0]]),
-            zone("leaving", &[[0, 255, 0]]),
-        ];
-        let to = vec![
-            zone("shared", &[[0, 0, 255]]),
-            zone("entering", &[[255, 255, 255]]),
-        ];
-        let mut blended = Vec::new();
-
-        blend_scene_zone_frames(
-            &from,
-            &to,
-            &transition_layout,
-            0.5,
-            &ColorInterpolation::Srgb,
-            &mut blended,
-        );
-
-        assert_eq!(blended.len(), 3);
-        assert_eq!(blended[0].zone_id, "shared");
-        assert_eq!(blended[1].zone_id, "entering");
-        assert_eq!(blended[2].zone_id, "leaving");
-        assert_ne!(blended[0].colors[0], [255, 0, 0]);
-        assert_ne!(blended[0].colors[0], [0, 0, 255]);
-        assert!(blended[1].colors[0][0] > 0);
-        assert!(blended[1].colors[0][1] > 0);
-        assert!(blended[1].colors[0][2] > 0);
-        assert!(blended[2].colors[0][1] > 0);
-        assert_eq!(blended[2].colors[0][0], 0);
-        assert_eq!(blended[2].colors[0][2], 0);
     }
 }
 

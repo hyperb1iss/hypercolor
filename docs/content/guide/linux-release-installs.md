@@ -4,7 +4,7 @@ description = "Where the Linux release installer puts releases and update state,
 weight = 35
 +++
 
-The [prebuilt one-liner](@/guide/choose-your-install.md#prebuilt-linux) installs
+The [prebuilt installer](@/guide/choose-your-install.md#prebuilt-linux) installs
 Hypercolor per user, without `sudo`. This page explains where that install
 lives, how upgrades and recovery stay safe, and why the installer sometimes
 refuses to continue. It applies to the Linux release tarball only; `.deb`,
@@ -245,8 +245,7 @@ install, or once an upgrade has written its target, the installer ignores new
 ## Uninstall
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/install-release.sh \
-  | bash -s -- --uninstall
+bash scripts/install-release.sh --uninstall
 ```
 
 The script runs the installed `hypercolor __uninstall-release`, which follows

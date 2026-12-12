@@ -19,6 +19,7 @@ fn zone_resource(
     display_target: Option<DisplayFaceTarget>,
 ) -> ZoneResource {
     ZoneResource {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: name.to_owned(),
         description: None,
@@ -31,6 +32,7 @@ fn zone_resource(
         layout: None,
         layers: Vec::new(),
         view_of: None,
+        scene: None,
     }
 }
 
@@ -154,6 +156,7 @@ fn surface(top_layer: Option<&str>) -> Surface {
         color: None,
         layer_ids: Vec::new(),
         top_layer: top_layer.map(str::to_owned),
+        scene: None,
     }
 }
 

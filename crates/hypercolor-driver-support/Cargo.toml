@@ -27,7 +27,13 @@ tokio = { workspace = true }
 mdns-sd = { workspace = true }
 aes-gcm = { workspace = true }
 rand = { workspace = true }
+socket2 = { workspace = true, optional = true }
+
+[features]
+# Helpers for tests of network code.
+testing = ["dep:socket2"]
 
 [dev-dependencies]
+hypercolor-driver-support = { path = ".", features = ["testing"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

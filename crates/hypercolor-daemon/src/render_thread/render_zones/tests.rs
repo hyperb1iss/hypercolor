@@ -72,6 +72,26 @@ fn eight_k_runtime_defers_scene_surface_until_cpu_admission() {
     assert_eq!(runtime.scene_cpu_backing_bytes(), 0);
 }
 
+/// An interactive preview lane cannot read a frame imported into the
+/// render thread's GPU device, so its runtime must ask effects for CPU
+/// canvases while the render thread's own runtime keeps GPU output.
+#[test]
+fn preview_runtime_renders_effects_to_cpu_frames() {
+    let authoritative = ZoneRuntime::try_new(4, 4).expect("small runtime should construct");
+    assert!(!authoritative.effect_pool.renders_cpu_frames_only());
+
+    let preview =
+        ZoneRuntime::try_new_preview(4, 4).expect("small preview runtime should construct");
+    assert!(preview.effect_pool.renders_cpu_frames_only());
+
+    let tempdir = tempfile::tempdir().expect("tempdir should create");
+    let library =
+        AssetLibrary::open(tempdir.path().join("assets")).expect("asset library should open");
+    let preview = ZoneRuntime::try_with_asset_library_preview(4, 4, Arc::new(RwLock::new(library)))
+        .expect("small preview runtime with assets should construct");
+    assert!(preview.effect_pool.renders_cpu_frames_only());
+}
+
 #[test]
 fn failed_scene_resize_preserves_last_good_geometry() {
     let mut runtime = ZoneRuntime::try_new(4, 4).expect("small runtime should construct");
@@ -239,6 +259,7 @@ fn abandoned_prepared_zone_resources_preserve_the_installed_generation() {
 pub(super) fn sample_zone(width: u32, height: u32) -> Zone {
     let effect_id = EffectId::from(Uuid::now_v7());
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Preview Zone".into(),
         description: None,
@@ -502,11 +523,38 @@ fn render_scene_for_test_with_screen_and_sparkleflinger(
     screen: Option<&Arc<ScreenBranchPublication>>,
     sparkleflinger: &mut SparkleFlinger,
 ) -> Result<ZoneResult> {
+    render_scene_for_test_with_screen_start(
+        runtime,
+        zones,
+        zones_revision,
+        elapsed_ms,
+        display_zone_target_fps,
+        registry,
+        zone_colors,
+        screen,
+        false,
+        sparkleflinger,
+    )
+}
+
+fn render_scene_for_test_with_screen_start(
+    runtime: &mut ZoneRuntime,
+    zones: &[Zone],
+    zones_revision: u64,
+    elapsed_ms: u64,
+    display_zone_target_fps: &HashMap<ZoneId, u32>,
+    registry: &EffectRegistry,
+    zone_colors: &mut Vec<ZoneColors>,
+    screen: Option<&Arc<ScreenBranchPublication>>,
+    screen_starting: bool,
+    sparkleflinger: &mut SparkleFlinger,
+) -> Result<ZoneResult> {
     let inputs = ZoneFrameInputs {
         delta_secs: 1.0 / 60.0,
         audio: &AudioData::silence(),
         interaction: &InteractionData::default(),
         screen,
+        screen_starting,
         sensors: &SystemSnapshot::empty(),
         input_availability: InputSourceAvailability::default(),
         media: None,

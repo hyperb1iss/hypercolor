@@ -121,7 +121,8 @@ case "$*" in
     else
       printf '%s\\n' ghcr.io/hyperb1iss/hypercolor@sha256:bbbbbbbb
     fi ;;
-  'buildx imagetools create '*|'buildx imagetools inspect '*) ;;
+  'buildx imagetools create '*) printf '{"containerimage.descriptor":{"digest":"sha256:%064d"}}' 0 > index.json ;;
+  'buildx imagetools inspect '*) ;;
   *) printf 'unexpected docker command: %s\\n' "$*" >&2; exit 99 ;;
 esac
 `, { mode: 0o755 });

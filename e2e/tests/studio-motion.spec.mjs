@@ -67,6 +67,74 @@ test("Studio disclosures keep their contents and return composition focus", asyn
   expect(frames.some((frame) => frame.x > frames.at(-1).x + 1 && frame.x < 1600)).toBe(true);
 });
 
+test("Layers leaves the live Stage usable as the available space changes", async ({ page }) => {
+  const fixture = await openHistory(page, { placedStand: true, standLayer: true });
+  const trigger = page.locator("#studio-composition-trigger");
+  const panel = page.locator("#studio-composition-panel");
+  const close = panel.getByTitle("Close the composition panel");
+  const canvas = page.locator("[data-studio-canvas]");
+  const original = await canvas.elementHandle();
+  await page.setViewportSize({ width: 1024, height: 800 });
+  await trigger.click();
+  await expect(close).toBeFocused();
+  for (const width of [1024, 1280, 1600]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect.poll(async () => {
+      const preview = await canvas.boundingBox();
+      const layers = await panel.boundingBox();
+      return preview.width > 180 && preview.height > 120 && layers.height > 120 &&
+        layers.y + layers.height <= 801 && layers.x + layers.width <= width + 1 &&
+        (width === 1600
+          ? preview.x + preview.width <= layers.x
+          : preview.y + preview.height <= layers.y);
+    }).toBe(true);
+    await expect(close).toBeFocused();
+    expect(await canvas.evaluate((node, first) => node === first, original)).toBe(true);
+  }
+  // At the same window width, widening Devices leaves too little room
+  // for a side rail. The sheet's divider works by keyboard and pointer.
+  const divider = page.getByRole("separator", { name: "Stage height" });
+  await expect(divider).toBeHidden();
+  const rail = await page.locator(".studio-workspace .resize-handle-zone").first().boundingBox();
+  await page.mouse.move(rail.x + rail.width / 2, rail.y + 80);
+  await page.mouse.down();
+  await page.mouse.move(rail.x + 180, rail.y + 80);
+  await page.mouse.up();
+  await expect(divider).toBeVisible();
+  const before = await panel.boundingBox();
+  await divider.press("ArrowUp");
+  expect((await panel.boundingBox()).y).toBeLessThan(before.y);
+  const grip = await divider.boundingBox();
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(grip.x + grip.width / 2, grip.y + 80);
+  await page.mouse.up();
+  expect((await panel.boundingBox()).y).toBeGreaterThan(before.y);
+  await divider.focus();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  expect(fixture.writes).toEqual([]);
+});
+
+test("The phone editor keeps the Stage in view down to the last layer control", async ({ page }) => {
+  const fixture = await openHistory(page, { placedStand: true, standLayer: true });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(new URL("/studio?view=editor", page.url()).href);
+  await page.locator("#studio-composition-trigger").click();
+  const panel = page.locator("#studio-composition-panel");
+  const canvas = page.locator("[data-studio-canvas]");
+  const disclosure = panel.getByText("Transform & Color", { exact: true }).last();
+  await disclosure.click();
+  const last = panel.getByTitle("Type a value").last();
+  await last.scrollIntoViewIfNeeded();
+  // Playwright verifies the control receives pointer events above the mini player.
+  await last.click({ trial: true });
+  await expect(canvas).toBeInViewport({ ratio: 1 });
+  const preview = await canvas.boundingBox();
+  expect(preview.y + preview.height).toBeLessThanOrEqual((await panel.boundingBox()).y);
+  expect(fixture.writes).toEqual([]);
+});
+
 test("Studio honors reduced motion in both themes", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await openHistory(page);

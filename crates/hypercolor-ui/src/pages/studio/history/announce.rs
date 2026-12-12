@@ -187,9 +187,13 @@ fn patch_action(
         );
     }
     match after.enabled {
-        Some(false) => return format!("paused {zone}"),
-        Some(true) => return format!("resumed {zone}"),
+        Some(false) => return format!("turned {zone} off"),
+        Some(true) => return format!("turned {zone} on"),
         None => {}
+    }
+    if let Some(audio) = after.audio {
+        let state = if audio.is_rig() { "on" } else { "off" };
+        return format!("turned audio reactions {state} for {zone}");
     }
     if after.color.is_some() {
         format!("recolored {zone}")

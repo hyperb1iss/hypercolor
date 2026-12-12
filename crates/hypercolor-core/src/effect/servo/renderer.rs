@@ -24,8 +24,10 @@ use super::SessionConfig;
 use super::worker_client::{ServoFramePayload, ServoProducerRole};
 use crate::effect::lightscript::LightscriptRuntime;
 #[cfg(feature = "servo-gpu-import")]
-use crate::effect::traits::{EffectRenderOutput, ImportedEffectFrame};
-use crate::effect::traits::{EffectRenderer, FrameInput, prepare_target_canvas};
+use crate::effect::traits::ImportedEffectFrame;
+use crate::effect::traits::{
+    EffectRenderOutput, EffectRenderer, FrameInput, prepare_target_canvas,
+};
 #[cfg(test)]
 use crate::engine::FpsTier;
 use frame_queue::{AnimationCadence, QueuedFrameInput, animation_cadence};
@@ -108,9 +110,9 @@ impl ServoRenderer {
     /// Frames the Servo worker has completed for the current page since it
     /// started loading.
     ///
-    /// Zero means every frame this renderer returned so far was a
-    /// placeholder or the previous page's retained canvas, including after
-    /// a load failure or a lost session ends warming without a frame.
+    /// Zero means this renderer has returned nothing so far, or a frame that
+    /// is not the page's: the previous page's retained canvas, or a blank one
+    /// after a load failure or a lost session ended warming.
     #[must_use]
     pub const fn presented_frames(&self) -> u64 {
         self.presented_frames
@@ -159,20 +161,22 @@ impl ServoRenderer {
         }
     }
 
-    fn render_placeholder_into(target: &mut Canvas, input: &FrameInput) {
-        if target.width() != input.canvas_width || target.height() != input.canvas_height {
-            *target = Canvas::new(input.canvas_width, input.canvas_height);
+    /// The latest CPU frame that fits `input`. Without one the page has
+    /// nothing to draw while it can still paint, and draws nothing once its
+    /// load failed or its session is gone.
+    fn cpu_frame(&self, input: &FrameInput<'_>) -> Result<EffectRenderOutput> {
+        if let Some(canvas) = self.last_canvas.as_ref()
+            && canvas.width() == input.canvas_width
+            && canvas.height() == input.canvas_height
+        {
+            return Ok(EffectRenderOutput::Cpu(canvas.clone()));
         }
-        let frame_mod = u8::try_from(input.frame_number % u64::from(u8::MAX)).unwrap_or_default();
-        #[allow(
-            clippy::as_conversions,
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss
-        )]
-        let audio_mod = (input.audio.rms_level.clamp(0.0, 1.0) * f32::from(u8::MAX)) as u8;
-
-        let color = Rgba::new(frame_mod, audio_mod, frame_mod.saturating_add(32), 255);
-        target.fill(color);
+        if self.load_task.is_some() || self.session.is_some() {
+            return Ok(EffectRenderOutput::Pending);
+        }
+        let mut blank = Canvas::try_new(input.canvas_width, input.canvas_height)?;
+        blank.fill(Rgba::TRANSPARENT);
+        Ok(EffectRenderOutput::Cpu(blank))
     }
 
     #[cfg(feature = "servo-gpu-import")]
@@ -206,6 +210,16 @@ impl EffectRenderer for ServoRenderer {
     }
 
     fn render_into(&mut self, input: &FrameInput<'_>, target: &mut Canvas) -> Result<()> {
+        if let EffectRenderOutput::Cpu(canvas) = self.render_cpu_output(input)? {
+            copy_completed_canvas_into_target(&canvas, target);
+        } else {
+            prepare_target_canvas(target, input.canvas_width, input.canvas_height);
+            target.fill(Rgba::TRANSPARENT);
+        }
+        Ok(())
+    }
+
+    fn render_cpu_output(&mut self, input: &FrameInput<'_>) -> Result<EffectRenderOutput> {
         if !self.initialized {
             bail!("ServoRenderer tick called before init");
         }
@@ -215,16 +229,7 @@ impl EffectRenderer for ServoRenderer {
         self.poll_in_flight_render();
         self.try_submit_queued_frame();
         self.fail_if_render_degraded()?;
-
-        if let Some(canvas) = self.last_canvas.as_ref()
-            && canvas.width() == input.canvas_width
-            && canvas.height() == input.canvas_height
-        {
-            copy_completed_canvas_into_target(canvas, target);
-        } else {
-            Self::render_placeholder_into(target, input);
-        }
-        Ok(())
+        self.cpu_frame(input)
     }
 
     #[cfg(feature = "servo-gpu-import")]
@@ -243,21 +248,7 @@ impl EffectRenderer for ServoRenderer {
             return Ok(EffectRenderOutput::Gpu(frame.clone()));
         }
 
-        if let Some(canvas) = self.last_canvas.as_ref()
-            && canvas.width() == input.canvas_width
-            && canvas.height() == input.canvas_height
-        {
-            return Ok(EffectRenderOutput::Cpu(canvas.clone()));
-        }
-
-        #[cfg(feature = "servo-gpu-import")]
-        if self.reuse_cached_gpu_frame_on_no_ready {
-            return Ok(EffectRenderOutput::Pending);
-        }
-
-        let mut placeholder = Canvas::new(input.canvas_width, input.canvas_height);
-        Self::render_placeholder_into(&mut placeholder, input);
-        Ok(EffectRenderOutput::Cpu(placeholder))
+        self.cpu_frame(input)
     }
 
     #[cfg(feature = "servo-gpu-import")]

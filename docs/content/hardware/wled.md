@@ -20,7 +20,7 @@ Both RGB and RGBW strip configurations are detected automatically from the devic
 
 ### Automatic via mDNS
 
-Hypercolor browses for `_wled._tcp.local.` services using a 5-second scan window. Each candidate is enriched via `GET http://<ip>/json/info`, which provides the display name, LED count, reported max FPS, firmware version, and RGBW flag, and `GET http://<ip>/json/cfg`, which lists the controller's physical LED outputs. Devices that respond to HTTP enrichment connect automatically; devices found only via mDNS where HTTP enrichment fails are held in a deferred state until the next scan.
+Hypercolor browses for `_wled._tcp.local.` services using a 5-second scan window. Each candidate is enriched via `GET http://<ip>/json/info`, which provides the display name, LED count, firmware version, and RGBW flag, and `GET http://<ip>/json/cfg`, which lists the controller's physical LED outputs. Devices that respond to HTTP enrichment connect automatically; devices found only via mDNS where HTTP enrichment fails are held in a deferred state until the next scan.
 
 Fingerprinting uses the MAC address from `/json/info` (`net:wled:<mac>`) so a DHCP lease change does not break the device identity. When the device reports no MAC, the hostname is used as the key instead.
 
@@ -49,6 +49,12 @@ In the web UI open **Settings → Discovery → WLED** and add entries to the **
 ### Device identity across IP changes
 
 Hypercolor fingerprints each WLED device on its MAC address extracted from `/json/info`. A DHCP lease change or static-IP reassignment does not break pairing as long as the MAC stays constant.
+
+## Frame rate
+
+Hypercolor streams as fast as the LED data lines can carry, between 15 and 60 frames a second. On an ESP32 the longest output sets the pace: 88 LEDs per output runs at 60, a single run of 900 RGB LEDs at 36. An ESP8266 drives its outputs one after another and gets half of that. Splitting a long run over several outputs of an ESP32 raises the rate.
+
+If motion looks jumpy although the rate is right, check the controller's Wi-Fi. In WLED, open **Config > WiFi Setup** and turn on **Disable WiFi sleep**. With sleep on, the controller dozes between packets and frames arrive in bunches. A weak signal does the same.
 
 ## Multi-output controllers
 

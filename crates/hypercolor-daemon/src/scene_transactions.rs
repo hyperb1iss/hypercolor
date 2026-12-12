@@ -49,15 +49,9 @@ struct PreparedLayoutUpdate {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct LayoutPersistenceState {
-    pub(crate) layout: SpatialLayout,
-    pub(crate) active_scene_id: Option<SceneId>,
-    pub(crate) resolved_zones: Arc<[Zone]>,
-}
-
-#[derive(Debug, Clone)]
 pub(crate) enum LayoutPersistencePhase {
-    Precommit(LayoutPersistenceState),
+    /// The layout with this id is about to become the active one.
+    Precommit(String),
     Rollback,
     Converge,
 }
@@ -567,12 +561,8 @@ impl LayoutTransactionAuthority {
                 None,
             )?;
             submission.preparation.wait().await?;
-            let commit_state = LayoutPersistenceState {
-                layout: prepared_engine.layout().as_ref().clone(),
-                active_scene_id,
-                resolved_zones: Arc::clone(&resolved_zones),
-            };
-            match persist(LayoutPersistencePhase::Precommit(commit_state)).await {
+            let layout_id = prepared_engine.layout().id.clone();
+            match persist(LayoutPersistencePhase::Precommit(layout_id)).await {
                 LayoutPersistenceOutcome::Written => {}
                 LayoutPersistenceOutcome::Superseded => {
                     submission.activation.abort();

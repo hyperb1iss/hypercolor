@@ -18,9 +18,13 @@ class ActivateSceneRequest:
 
     Attributes:
         transition_ms (int | None | Unset): Override the scene's authored transition duration.
+        zones (list[str] | None | Unset): Activate the scene for these of the zones it covers, each an id or
+            an exact name. Every other zone stays as it is, the ones this scene is
+            already on in included. Omitted claims every zone it covers.
     """
 
     transition_ms: int | None | Unset = UNSET
+    zones: list[str] | None | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -30,11 +34,22 @@ class ActivateSceneRequest:
         else:
             transition_ms = self.transition_ms
 
+        zones: list[str] | None | Unset
+        if isinstance(self.zones, Unset):
+            zones = UNSET
+        elif isinstance(self.zones, list):
+            zones = self.zones
+
+        else:
+            zones = self.zones
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
         if transition_ms is not UNSET:
             field_dict["transition_ms"] = transition_ms
+        if zones is not UNSET:
+            field_dict["zones"] = zones
 
         return field_dict
 
@@ -51,8 +66,26 @@ class ActivateSceneRequest:
 
         transition_ms = _parse_transition_ms(d.pop("transition_ms", UNSET))
 
+        def _parse_zones(data: object) -> list[str] | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, list):
+                    raise TypeError()
+                zones_type_0 = cast(list[str], data)
+
+                return zones_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(list[str] | None | Unset, data)
+
+        zones = _parse_zones(d.pop("zones", UNSET))
+
         activate_scene_request = cls(
             transition_ms=transition_ms,
+            zones=zones,
         )
 
         activate_scene_request.additional_properties = d

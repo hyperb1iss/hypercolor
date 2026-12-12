@@ -44,6 +44,9 @@ pub fn DeveloperSection(
         <section id="section-developer" class="pt-5 pb-3 space-y-0">
             <SectionHeader title="Developer" icon=LuCode />
             <div class="text-xs text-fg-tertiary/50 -mt-2 mb-4">"Advanced options for development and debugging"</div>
+            {cfg!(debug_assertions).then(|| view! {
+                <p class="text-xs text-fg-secondary mb-3">{crate::config_state::DEV_CAPTURE_UNLOCK_HINT}</p>
+            })}
             <SettingDropdown
                 label="Log Level"
                 description="Hypercolor logging verbosity"

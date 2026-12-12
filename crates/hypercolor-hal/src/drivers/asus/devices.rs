@@ -5,11 +5,13 @@ use std::sync::LazyLock;
 use hypercolor_types::device::{DeviceFamily, DriverStability};
 
 use crate::protocol::Protocol;
-use crate::registry::{DeviceDescriptor, HidRawReportMode, ProtocolBinding};
+use crate::registry::{DeviceDescriptor, HidRawReportMode, ProtocolBinding, TransportType};
 use crate::transport::{
-    HidAccessMode, HidTransportIntent, TransportIntent, resolve_current_transport,
+    HidAccessMode, HidTransportIntent, TransportIntent, TransportPlatform,
+    resolve_current_transport,
 };
 
+use super::neo::NeoLogo;
 use super::protocol::AuraUsbProtocol;
 use super::types::{ASUS_VID, AURA_REPORT_ID, AURA_REPORT_PAYLOAD_LEN, AuraControllerGen};
 
@@ -125,7 +127,7 @@ macro_rules! asus_descriptor {
 }
 
 static ASUS_DESCRIPTORS: LazyLock<Vec<DeviceDescriptor>> = LazyLock::new(|| {
-    vec![
+    let mut descriptors = vec![
         asus_descriptor!(
             pid: PID_AURA_MOTHERBOARD_GEN1,
             name: "ASUS Aura Motherboard (Gen 1)",
@@ -186,7 +188,37 @@ static ASUS_DESCRIPTORS: LazyLock<Vec<DeviceDescriptor>> = LazyLock::new(|| {
             protocol_id: "asus/terminal",
             builder: build_aura_terminal_protocol
         ),
-    ]
+    ];
+    // Release 0100 has only an interrupt IN endpoint, so HID writes use
+    // SET_REPORT. HIDAPI also reports short writes on Linux (spec 24).
+    if matches!(
+        TransportPlatform::CURRENT,
+        TransportPlatform::Linux | TransportPlatform::Windows
+    ) {
+        descriptors.push(DeviceDescriptor {
+            vendor_id: ASUS_VID,
+            product_id: 0x1CD2,
+            name: "ASUS ROG Strix B850-F Gaming WiFi7 NEO Logo",
+            family: DeviceFamily::new_static("asus", "ASUS"),
+            transport: TransportType::UsbHidApi {
+                interface: Some(1),
+                report_id: 0x41,
+                report_mode: HidRawReportMode::OutputReport,
+                max_report_len: 64,
+                usage_page: Some(0xFF0A),
+                usage: Some(1),
+            },
+            protocol: ProtocolBinding {
+                id: "asus/neo-logo",
+                build: || Box::<NeoLogo>::default(),
+            },
+            firmware_predicate: None,
+            release_predicate: Some(|release| release == 0x0100),
+            serial_quirk: None,
+            stability: DriverStability::Experimental,
+        });
+    }
+    descriptors
 });
 
 /// Static ASUS Aura descriptors.

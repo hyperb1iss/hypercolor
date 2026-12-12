@@ -14,7 +14,7 @@ You edit the stack in the **Layer Stack** panel. It opens from the Stage by clic
 This page covers adding layers, the 11 blend modes, opacity, the transform and color adjustments, reordering, the runtime health pill, and sending one face layer to every screen at once.
 
 {% <callout type="info"> %}
-A **scene** is your whole-rig configuration and a **zone** is a partition of that rig. The layer stack belongs to one zone. Opening another zone's tab swaps which stack you are editing. See [Zones](@/studio/zones.md) for the zone model.
+A **zone** is a partition of your rig and a **scene** is what your zones show. A layer stack is one zone's, in one scene. Opening another zone's tab swaps which stack you are editing. See [Zones](@/studio/zones.md) for the zone model.
 {% </callout> %}
 
 ## The layer stack at a glance

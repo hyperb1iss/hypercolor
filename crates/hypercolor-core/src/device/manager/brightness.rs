@@ -1,8 +1,11 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use hypercolor_types::device::DeviceId;
+use hypercolor_types::scene::{UnassignedBehavior, Zone};
 
 use super::BackendManager;
+use super::routing::is_unassigned_output_id;
 
 #[derive(Default)]
 pub(super) struct DeviceOutputBrightness {
@@ -34,6 +37,139 @@ impl DeviceOutputBrightness {
     }
 }
 
+/// The brightness each scene zone applies to the outputs it owns, keyed by
+/// output id.
+///
+/// Every LED zone output has an entry, full brightness included, so an
+/// output no zone holds is one without an entry, whatever its id looks
+/// like. The router multiplies the factor into the same linear-light term
+/// as the master and device brightness, so a zone at 0.5 dims its outputs
+/// exactly as a master brightness of 0.5 would, and a zone at 1.0 encodes
+/// exactly as it would with no table at all.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneZoneBrightness {
+    by_output: HashMap<String, f32>,
+    /// The factor for outputs no zone holds. They show the fallback zone's
+    /// picture when the scene names one, so they take its brightness too.
+    unassigned: f32,
+}
+
+impl Default for SceneZoneBrightness {
+    fn default() -> Self {
+        Self {
+            by_output: HashMap::new(),
+            unassigned: 1.0,
+        }
+    }
+}
+
+impl SceneZoneBrightness {
+    /// Collect the factor of every LED zone output in `zones`, and the
+    /// factor `unassigned` paints the outputs no zone holds with. Display
+    /// zones are left out: a screen's frames reach it through the display
+    /// output path, never through the LED router.
+    #[must_use]
+    pub fn from_zones(zones: &[Zone], unassigned: &UnassignedBehavior) -> Self {
+        let led_zones = || zones.iter().filter(|zone| zone.display_target.is_none());
+        let by_output = led_zones()
+            .flat_map(|zone| {
+                let brightness = zone.brightness.clamp(0.0, 1.0);
+                zone.layout
+                    .zones
+                    .iter()
+                    .map(move |output| (output.id.clone(), brightness))
+            })
+            .collect();
+        let unassigned = match unassigned {
+            UnassignedBehavior::Fallback(zone_id) => led_zones()
+                .find(|zone| zone.id == *zone_id)
+                .map_or(1.0, |zone| zone.brightness.clamp(0.0, 1.0)),
+            UnassignedBehavior::Off | UnassignedBehavior::Hold => 1.0,
+        };
+        Self {
+            by_output,
+            unassigned,
+        }
+    }
+
+    /// The factor the output `output_id` names routes at: its zone's, or
+    /// the fallback factor for a transient output no zone holds, or 1.0.
+    /// The zone comes first because an authored id may look like a
+    /// transient one.
+    #[must_use]
+    pub fn get(&self, output_id: &str) -> f32 {
+        match self.by_output.get(output_id) {
+            Some(&factor) => factor,
+            None if is_unassigned_output_id(output_id) => self.unassigned,
+            None => 1.0,
+        }
+    }
+
+    /// Whether `output_id` names a transient output no zone holds.
+    fn is_unassigned(&self, output_id: &str) -> bool {
+        is_unassigned_output_id(output_id) && !self.by_output.contains_key(output_id)
+    }
+
+    /// Whether every output routes at full brightness.
+    #[must_use]
+    pub fn is_full_brightness(&self) -> bool {
+        self.unassigned >= 1.0 && self.by_output.values().all(|factor| *factor >= 1.0)
+    }
+
+    /// Whether the router would route every output at the same factor
+    /// under either table, whichever outputs each one lists.
+    #[must_use]
+    pub fn routes_like(&self, other: &Self) -> bool {
+        self.agrees_with(other) && other.agrees_with(self)
+    }
+
+    /// Whether every factor this table lists, and its unassigned factor,
+    /// is the one `other` gives the same output.
+    fn agrees_with(&self, other: &Self) -> bool {
+        self.unassigned.to_bits() == other.unassigned.to_bits()
+            && self
+                .by_output
+                .iter()
+                .all(|(output_id, factor)| factor.to_bits() == other.get(output_id).to_bits())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct SceneZoneBrightnessState {
+    table: Arc<SceneZoneBrightness>,
+    generation: u64,
+}
+
+impl SceneZoneBrightnessState {
+    /// Adopt `table`, advancing the generation only when its factors
+    /// differ from the ones already held. The pointer check keeps a frame
+    /// that hands back the cached table from comparing any contents.
+    fn set(&mut self, table: &Arc<SceneZoneBrightness>) {
+        if Arc::ptr_eq(&self.table, table) {
+            return;
+        }
+        let changed = !self.table.routes_like(table);
+        self.table = Arc::clone(table);
+        if changed {
+            self.generation = self.generation.saturating_add(1);
+        }
+    }
+
+    /// The factor the output `output_id` names routes at.
+    pub(super) fn factor(&self, output_id: &str) -> f32 {
+        self.table.get(output_id)
+    }
+
+    /// Whether `output_id` names a transient output no zone holds.
+    pub(super) fn is_unassigned(&self, output_id: &str) -> bool {
+        self.table.is_unassigned(output_id)
+    }
+
+    pub(super) const fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
 impl BackendManager {
     /// Configure software output brightness for a physical device.
     pub fn set_device_output_brightness(&mut self, device_id: DeviceId, brightness: f32) {
@@ -50,5 +186,18 @@ impl BackendManager {
     #[must_use]
     pub const fn output_brightness_generation(&self) -> u64 {
         self.output_brightness.generation()
+    }
+
+    /// Set the brightness the active scene's zones apply to their outputs.
+    ///
+    /// The factors are compiled into the routing plan, so a frame pays
+    /// nothing for them; a table whose factors differ from the current
+    /// ones rebuilds the plan once and changes the routed output
+    /// signature. Only [`write_frame_with_brightness`] applies them, the
+    /// same path that applies the master brightness.
+    ///
+    /// [`write_frame_with_brightness`]: Self::write_frame_with_brightness
+    pub fn set_scene_zone_brightness(&mut self, table: &Arc<SceneZoneBrightness>) {
+        self.scene_zone_brightness.set(table);
     }
 }

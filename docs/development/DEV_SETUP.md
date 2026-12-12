@@ -33,7 +33,7 @@ setup the script deliberately leaves alone.
 ## All platforms
 
 - **Rust** via [rustup](https://rustup.rs). `rust-toolchain.toml` pins the
-  toolchain (currently 1.99.0); rustup installs it automatically on first
+  toolchain (currently 1.99.1); rustup installs it automatically on first
   build. Edition 2024, minimum supported Rust 1.95.
 - **[just](https://github.com/casey/just)**, the command runner every
   workflow goes through.

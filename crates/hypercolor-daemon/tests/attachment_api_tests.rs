@@ -1123,3 +1123,148 @@ async fn device_list_embeds_attachments_only_when_requested() {
         "embedded-list-strip"
     );
 }
+
+#[tokio::test]
+async fn split_outputs_recover_contained_bindings_and_leave_crossing_bindings_removable() {
+    let guard = TestDataDirGuard::new().await;
+    let state = Arc::new(AppState::new_with_data_dir(guard.data_dir.clone()));
+    let app = test_app_with_state(Arc::clone(&state));
+    let id = insert_test_device(&state, "Desk Strip").await;
+    let path = format!("/api/v1/devices/{id}/attachments");
+    create_template(&app, "desk-section", "Desk section", 10).await;
+    let binding = |offset| {
+        json!({
+            "slot_id": "main", "template_id": "desk-section", "led_offset": offset
+        })
+    };
+    let saved = send_json(
+        &app,
+        "PUT",
+        &path,
+        json!({"bindings": [binding(25), binding(45)]}),
+    )
+    .await;
+    assert_eq!(saved.status(), StatusCode::OK);
+
+    let mut info = state
+        .device_registry
+        .get(&id)
+        .await
+        .expect("registered strip")
+        .info
+        .clone();
+    let strip = info.segments[0].clone();
+    let mut set_segments = |names: [&str; 2], counts: [u32; 2]| {
+        info.segments = names
+            .into_iter()
+            .zip(counts)
+            .map(|(name, led_count)| SegmentInfo {
+                name: name.to_owned(),
+                led_count,
+                ..strip.clone()
+            })
+            .collect();
+        info.capabilities.led_count = counts.into_iter().sum();
+        info.clone()
+    };
+    state
+        .device_registry
+        .add(set_segments(["Left", "Right"], [60, 30]))
+        .await;
+    let unchanged = body_json(send_empty(&app, "GET", &path).await).await;
+    let validation = send_json(
+        &app,
+        "PUT",
+        &path,
+        json!({
+            "bindings": unchanged["data"]["bindings"], "validate_only": true
+        }),
+    )
+    .await;
+    assert_eq!(validation.status(), StatusCode::OK);
+
+    state
+        .device_registry
+        .add(set_segments(["Main", "Right"], [30, 30]))
+        .await;
+    let smaller = body_json(send_empty(&app, "GET", &path).await).await;
+    assert_eq!(smaller["data"]["bindings"][0]["slot_id"], "main");
+    assert_eq!(smaller["data"]["bindings"][1]["slot_id"], "right");
+    state
+        .device_registry
+        .add(set_segments(["Left", "Right"], [30, 30]))
+        .await;
+    let response = body_json(send_empty(&app, "GET", &path).await).await;
+    let bindings = &response["data"]["bindings"];
+    assert_eq!(bindings[0]["slot_id"], "main");
+    assert_eq!(bindings[1]["slot_id"], "right");
+    assert_eq!(bindings[1]["led_offset"], 15);
+    let repaired = send_json(&app, "PUT", &path, json!({"bindings": [bindings[1]]})).await;
+    assert_eq!(repaired.status(), StatusCode::OK);
+    let response = body_json(repaired).await;
+    assert_eq!(response["data"]["suggested_zones"][0]["led_start"], 45);
+}
+
+#[tokio::test]
+async fn resizing_known_outputs_keeps_channel_identity_and_never_moves_wiring_to_a_neighbour() {
+    let guard = TestDataDirGuard::new().await;
+    let state = Arc::new(AppState::new_with_data_dir(guard.data_dir.clone()));
+    let app = test_app_with_state(Arc::clone(&state));
+    let id = insert_test_device(&state, "Desk").await;
+    let path = format!("/api/v1/devices/{id}/attachments");
+    let info = state
+        .device_registry
+        .get(&id)
+        .await
+        .expect("registered strip")
+        .info
+        .clone();
+    let resize = |counts: &[u32]| {
+        let mut device = info.clone();
+        device.segments = counts
+            .iter()
+            .enumerate()
+            .map(|(i, n)| SegmentInfo {
+                name: format!("Output {}", i + 1),
+                led_count: *n,
+                ..info.segments[0].clone()
+            })
+            .collect();
+        device.capabilities.led_count = counts.iter().sum();
+        device
+    };
+    create_template(&app, "desk-section", "Desk section", 10).await;
+    let save = |channel: &str, offset| {
+        json!({"bindings":[{
+            "slot_id":channel,"template_id":"desk-section","led_offset":offset
+        }]})
+    };
+    state.device_registry.add(resize(&[30, 30, 30])).await;
+    assert_eq!(
+        send_json(&app, "PUT", &path, save("output-2", 0))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    state.device_registry.add(resize(&[60, 30, 30])).await;
+    let response = body_json(send_empty(&app, "GET", &path).await).await;
+    let ids = response["data"]["slots"]
+        .as_array()
+        .expect("slots")
+        .iter()
+        .map(|s| s["id"].as_str().expect("slot id"))
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["output-1", "output-2", "output-3"]);
+    assert_eq!(response["data"]["bindings"][0]["slot_id"], "output-2");
+    assert_eq!(response["data"]["suggested_zones"][0]["led_start"], 60);
+    assert_eq!(
+        send_json(&app, "PUT", &path, save("output-1", 40))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    state.device_registry.add(resize(&[30, 30, 30])).await;
+    let response = body_json(send_empty(&app, "GET", &path).await).await;
+    assert_eq!(response["data"]["bindings"][0]["slot_id"], "output-1");
+    assert_eq!(response["data"]["bindings"][0]["led_offset"], 40);
+}

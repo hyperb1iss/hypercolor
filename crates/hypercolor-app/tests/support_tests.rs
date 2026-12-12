@@ -95,6 +95,8 @@ fn pawnio_helper_command_uses_bundled_orchestrator() {
 
     let command = build_pawnio_helper_command(tools_dir, options);
 
+    let defaults = build_pawnio_helper_command(tools_dir, PawnIoHelperOptions::default());
+    assert!(defaults.args.iter().any(|arg| arg == "-NoUserModules"));
     assert_eq!(command.program, PathBuf::from("powershell.exe"));
     assert!(command.args.iter().any(|arg| arg == "-File"));
     assert!(

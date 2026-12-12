@@ -4,43 +4,13 @@ description = "Make your lights react to music: pick the right monitor or loopba
 weight = 120
 +++
 
-Hypercolor can make every LED in your rig react to music in real time: spectrum bars, beat flashes, harmonic color shifts. Getting there takes one configuration decision that trips almost everyone: you need a **monitor source** (a loopback of what your system is playing), not a microphone.
-
-This page covers:
-
-- Why monitor vs. capture matters and how to find the right source on each platform
-- The `[audio]` config keys that control it
-- How to verify the pipeline is alive using `hypercolor audio devices` and the TUI
-
----
-
-## Monitor vs. capture: the critical distinction
-
-A monitor (or loopback) source is a tap on what the system is *playing*, not what a microphone is *hearing*. That is the source Hypercolor wants.
-
-If you point Hypercolor at your microphone, you get room noise and your own voice. Audio-reactive effects will fire on ambient sound and stay dark whenever music is playing on headphones. Using the monitor source captures whatever is routed to your speakers or headphones, regardless of the application producing it.
-
-Each platform exposes that tap differently:
-
-- **Linux**: PipeWire and PulseAudio automatically expose a `.monitor` source for every output sink. No extra software needed.
-- **Windows**: WASAPI does not expose a loopback input by default. Enable the "Stereo Mix" recording device if your audio driver offers one, or install a virtual audio cable. See [Windows](#windows-enable-a-loopback-device) below.
-- **macOS**: CoreAudio has no built-in loopback. Install a loopback driver such as BlackHole or Loopback and route your output through it. See [macOS](#macos-install-a-loopback-driver) below.
-
-By default Hypercolor auto-detects the monitor source (see below). On Linux this almost always works out of the box; on Windows and macOS it works once a loopback device exists.
-
----
+Choose **System Monitor** in Audio settings and play a track. Apply Iris, then watch its pupil close on each kick. To react to sound in the room, choose **Default Microphone** instead.
 
 ## Auto-detection
 
-When `[audio].device` is set to `"default"` (the out-of-the-box value), the daemon resolves the system monitor source for your platform.
+The default setting (`device = "default"`) listens to playback when an effect needs audio. If the output is unavailable, the lights receive silence. Run `hypercolor diagnose --check input` to check for `audio_loopback_unavailable`.
 
-**On Linux**, it queries the PulseAudio compatibility layer (which PipeWire exposes) for the default sink name, constructs the monitor source name as `{sink_name}.monitor`, and verifies it exists before opening the stream.
-
-**On Windows and macOS**, capture goes through the platform audio API (WASAPI and CoreAudio, via cpal). The daemon scans the available input devices for one whose name looks like a loopback; it matches "monitor", "loopback", "what u hear", and "stereo mix", and opens the first hit. If no loopback-named input device exists, Windows falls back to the default input device, which is usually a microphone. macOS falls back the same way only when Hypercolor already has Microphone permission. Otherwise the daemon opens nothing, audio-reactive effects receive silence, and `hypercolor diagnose --check input` explains why: `audio_loopback_unavailable`, with a hint to choose Default Microphone or a loopback input device, while you have not answered the Microphone prompt yet, or `audio_permission_denied` if you turned it down. See [macOS](#macos-install-a-loopback-driver) below.
-
-You can confirm detection worked by applying any audio-reactive effect (the built-in `audio-pulse` effect is designed for exactly this) and watching the TUI spectrum strip described at the end of this page.
-
----
+**Upgrading from 0.10**? System Monitor no longer opens your microphone when it cannot find playback. If your lights used to follow room sound, select the microphone explicitly. Saved device names still work.
 
 ## Linux: finding the right source name
 
@@ -72,28 +42,19 @@ This returns the sources the daemon has enumerated along with which one is curre
 
 ---
 
-## Windows: enable a loopback device
+<a id="windows-enable-a-loopback-device"></a>
 
-Hypercolor captures through WASAPI but does not use a hidden loopback API; it needs a real input device that carries your system audio. Two common ways to get one:
+## Windows playback
 
-- **Stereo Mix.** Many Realtek-based systems ship a disabled "Stereo Mix" recording device. Open the classic Recording devices panel (`mmsys.cpl`, Recording tab), right-click the empty area, check "Show Disabled Devices", then enable Stereo Mix.
-- **A virtual audio cable.** If your driver has no Stereo Mix, install a virtual cable (VB-Audio Virtual Cable and similar tools) and route your output through it.
+System Monitor captures the default playback endpoint through WASAPI loopback. Leave it selected for speakers or headphones. If you already route audio through Stereo Mix or a virtual cable, you can pick that input by name.
 
-With `device = "default"`, the daemon finds the loopback by its name automatically. To pin a specific device, set `device` to its exact name as Windows reports it, then confirm with `hypercolor audio devices`.
+<a id="macos-install-a-loopback-driver"></a>
 
----
+## macOS playback and virtual inputs
 
-## macOS: install a loopback driver
+For an output-only device, System Monitor uses a Core Audio tap. Allow system audio recording when macOS asks. If you declined, check **System Settings > Privacy & Security > Screen & System Audio Recording**.
 
-macOS exposes no system-audio input at all, so an audio-reactive setup needs a loopback driver:
-
-1. Install [BlackHole](https://existential.audio/blackhole/) (free) or a commercial tool like Rogue Amoeba's Loopback.
-2. Route your output through it. The usual pattern is a Multi-Output Device in Audio MIDI Setup containing both your speakers and BlackHole, so you hear the audio while Hypercolor captures it.
-3. Pick the loopback device under **Device** in the Audio settings, or set `device` to its exact name as `hypercolor audio devices` lists it (BlackHole appears as `BlackHole 2ch`). `device = "default"` finds a loopback on its own only when the device name contains "loopback" or "monitor".
-
-macOS treats every audio input as a microphone, loopback drivers included, so the first capture from any input asks for Microphone permission. The default source never falls back to the microphone just to trigger that prompt. The prompt appears when the daemon first opens an input you set up: Default Microphone, a named device such as BlackHole, or a loopback-named device that `"default"` found. Until you grant access, `"default"` with no loopback device waits silently instead of falling back to the microphone. If you denied the prompt earlier, allow Hypercolor under System Settings → Privacy & Security → Microphone.
-
----
+Some USB interfaces and headsets expose playback and microphone channels on the same device. Hypercolor leaves these devices idle to avoid recording the microphone. To use one, install a virtual input such as [BlackHole](https://existential.audio/blackhole/), create a multi-output device with it and your speakers in Audio MIDI Setup, then select **BlackHole 2ch** in Hypercolor. Named inputs can require Microphone permission.
 
 ## Configuration
 
@@ -158,7 +119,7 @@ If the strip shows "No audio", the daemon is not receiving samples. Work through
 
 1. Run `hypercolor audio devices` and confirm the active device is a monitor or loopback source.
 2. On Linux, run `pactl list short sources` and check that the monitor source you configured actually exists. If you recently changed your audio hardware or switched PipeWire profiles, the source name may have changed.
-3. On Windows and macOS, confirm a loopback input device exists at all (Stereo Mix, a virtual cable, or BlackHole) and that your output is routed through it. On macOS, `audio_loopback_unavailable` in `hypercolor diagnose --check input` means the daemon found no loopback device and is waiting for you to choose an input.
+3. Check the selected playback device. On macOS, try a named virtual input if the device also has a microphone.
 4. Check that `enabled = true` in `[audio]`. After editing the file, restart the daemon (or rely on `watch_config = true`, the default, to hot-reload) so the change takes effect.
 5. On Linux, make sure nothing is preventing the daemon from connecting to the PulseAudio compatibility socket. On some minimal installs, `pipewire-pulse` is not running; start it with `systemctl --user start pipewire-pulse`.
 

@@ -413,6 +413,21 @@ impl Canvas {
         pixels[idx + 3] = color.a;
     }
 
+    /// Generate a full frame in row-major order, detaching shared pixels once.
+    pub fn fill_with(&mut self, mut color_at: impl FnMut(u32, u32) -> Rgba) {
+        if self.width == 0 {
+            return;
+        }
+        let (width, height) = (self.width, self.height);
+        let stride = usize::try_from(width).expect("canvas width fits in memory") * BYTES_PER_PIXEL;
+        for (y, row) in (0..height).zip(self.pixels_mut().chunks_exact_mut(stride)) {
+            for (x, pixel) in (0..width).zip(row.as_chunks_mut::<BYTES_PER_PIXEL>().0) {
+                let color = color_at(x, y);
+                *pixel = [color.r, color.g, color.b, color.a];
+            }
+        }
+    }
+
     /// Fill the entire canvas with a single color.
     pub fn fill(&mut self, color: Rgba) {
         for chunk in self.pixels_mut().as_chunks_mut::<BYTES_PER_PIXEL>().0 {

@@ -100,6 +100,7 @@ async fn running_effect(state: &AppState, metadata: &EffectMetadata) -> ZoneId {
             fence: None,
             transition: RequestedTransition::cut(),
             wake_output: true,
+            unattended: false,
         },
         MutationContext::api(),
     )
@@ -154,6 +155,7 @@ async fn apply_effect_rejects_unvalidated_controls_inside_the_domain() {
             fence: None,
             transition: RequestedTransition::cut(),
             wake_output: true,
+            unattended: false,
         },
         MutationContext::api(),
     )

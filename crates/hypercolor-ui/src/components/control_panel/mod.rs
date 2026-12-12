@@ -20,6 +20,7 @@ use hypercolor_types::viewport::ViewportRect;
 
 use crate::app::WsContext;
 use crate::components::color_wheel::color_wheel_drag_active;
+use crate::components::locked_edits::while_mounted;
 use crate::icons::*;
 
 mod boolean;
@@ -118,6 +119,7 @@ pub fn ControlPanel(
     #[prop(into)] accent_rgb: Signal<String>,
     #[prop(into)] on_change: Callback<(String, serde_json::Value)>,
 ) -> impl IntoView {
+    let on_change = while_mounted(on_change);
     // Lifted state: which color picker is currently expanded (survives inner re-renders)
     let (expanded_picker_id, set_expanded_picker_id) = signal(Option::<String>::None);
 

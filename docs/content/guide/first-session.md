@@ -369,7 +369,7 @@ The daemon restores the last active scene on startup by default. See [Configurat
 
 ## 10. Create a scene
 
-Scenes are whole-rig lighting configurations that can be activated manually or switched programmatically. A scene holds the full lighting state (active effect, control values, layout, and zones) and can be recalled at any time by name.
+A scene is what your zones show, saved under a name: the effects, control values, brightness, and power of each zone it covers. You can activate one by hand or from a script at any time. Your zones and the devices in them stay the same whichever scene is on.
 
 **Create a scene:**
 
@@ -393,7 +393,7 @@ Scene activation uses the transition stored in the scene. Pass
 `--transition <ms>` to override its duration for this activation only; the
 scene's stored transition is left untouched.
 
-**Return to the Default scene:**
+**Take the scene off again, back to what was on before it:**
 
 ```bash
 hypercolor scenes deactivate
@@ -437,7 +437,7 @@ The UI is organized into panels:
 - **Controls panel**: per-parameter sliders for the active effect; equivalent to `effects patch` but much easier for exploration
 - **Devices panel**: connection status for every discovered device, per-device brightness, and an identify button to flash a test pattern
 - **Studio Stage**: the spatial layout editor, always on for the open zone tab; drag, resize, and rotate that zone's device outputs on its own canvas
-- **Scenes**: the scene picker in the Dashboard, Effects, and Studio headers switches, creates, renames, and deletes scenes; **Duplicate current** copies the running scene into a new editable one, while a snapshot-locked capture is CLI and REST only (`hypercolor scenes snapshot`)
+- **Scenes**: the scene picker in the Dashboard, Effects, and Studio headers switches, creates, renames, and deletes scenes; **Duplicate current** copies what is showing into a new editable scene, for the whole rig or for some zones, while a capture that stays locked is CLI and REST only (`hypercolor scenes snapshot`)
 - **Studio**: the full multi-zone authoring workspace (see below)
 
 The canvas preview shows exactly what the render loop is producing, updated at the daemon's current target FPS.

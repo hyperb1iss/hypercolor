@@ -7,7 +7,7 @@
 //! pixels. The asserted matrix below gates which CSS the SDK layout module
 //! may rely on — JS layout over the display descriptor stays the baseline.
 //!
-//! ## Support matrix (Servo 0.8, software GL, verified by this test on Linux and macOS)
+//! ## Support matrix (software GL on Linux and macOS)
 //!
 //! | Probe                | 480x480 | 960x160 |
 //! |----------------------|---------|---------|

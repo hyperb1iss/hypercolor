@@ -1,6 +1,6 @@
 +++
 title = "Multi-zone walkthrough"
-description = "Build a multi-zone scene step by step: start a scene, add zones, bring devices in, let the rig place them, give every zone its own look, and undo anything."
+description = "Split your rig into zones step by step: start a scene, add zones, bring devices in, let the rig place them, give every zone its own look, and undo anything."
 weight = 90
 +++
 
@@ -11,7 +11,7 @@ By the end of this walkthrough one scene runs three looks at once: the keyboard 
 This is the end-to-end version of the focused pages. For the details behind each step, see [Zones](@/studio/zones.md), [Device assignment](@/studio/device-assignment.md), [Layouts](@/studio/layouts.md), and [Layers](@/studio/layers.md).
 
 {% <callout type="info"> %}
-A **scene** is the whole-rig configuration. A **zone** is a partition of that scene with its own canvas and its own layers. One scene holds many zones, each driving its own set of device outputs. Switching scenes swaps every zone together; this walkthrough builds one scene.
+A **zone** is a partition of your rig with its own canvas and its own set of device outputs. A **scene** is what your zones show. The zones you make here stay for every scene; the looks you put in them are saved in the scene this walkthrough starts.
 {% </callout> %}
 
 ## Before you start
@@ -22,22 +22,22 @@ Open Studio in the web UI and check two things:
 - Your devices sit roughly where they physically are on the **Main** tab's canvas. Zones place arriving devices from that arrangement, so a minute spent here pays off in every zone you build.
 
 {% <callout type="tip"> %}
-In a scene with a single zone, the Main canvas is your rig's layout, shared with every single-zone scene. Arrange it there once and every zone you make later starts from it. See [Layouts](@/studio/layouts.md#where-a-canvas-edit-lands).
+While Main is your only zone, its canvas is your rig's layout. Arrange it there once and every zone you make later starts from it. See [Layouts](@/studio/layouts.md#where-a-canvas-edit-lands).
 {% </callout> %}
 
 ## 1. Start a scene for it
 
-Build the split in its own scene, so the scene you have now stays as it is.
+Build the new looks in their own scene, so the scene you have now keeps its own. The zones themselves are your rig's: the scene you came from will have them too, dark until you put something in them.
 
 1. Open the **scene picker** at the right of the Studio header.
 2. Choose **New scene**.
 3. Type a name, such as `Desk Session`.
-4. Leave **Duplicate current** selected. The new scene starts as a copy of the one running now: the same Main zone, the same device placement, the same look.
+4. Leave **Duplicate current** selected. The new scene starts as a copy of what is on now.
 5. Click **Create scene**.
 
 Studio switches to the new scene. The header now shows `Desk Session`, and the tab strip shows one **Main** tab with a **+** after it.
 
-Choose **Blank** instead to start with one Main zone holding every device in your rig, and no effects yet. See [Scenes](@/studio/scenes.md) for both.
+Choose **Blank** instead to start with no effects in any zone. See [Scenes](@/studio/scenes.md) for both.
 
 ## 2. Add a zone
 
@@ -103,14 +103,17 @@ All three zones render at once, each from its own canvas. Use **[** and **]** to
 Every zone shares the daemon's global audio, screen-capture, and sensor inputs. An audio-reactive effect in one zone and a static effect in another both read the same audio; the static one ignores it. Per-zone input routing (a zone capturing its own monitor) is future work.
 {% </callout> %}
 
-## 7. Pause, rename, recolor, and reorder
+## 7. Rename, recolor, turn off, dim, and reorder
 
 Every zone setting lives on its tab. Right-click a tab, or click the **⋯** on the open tab:
 
 - **Rename** turns the tab into a text field. Double-clicking the tab does the same.
 - **Color** gives the zone an identity dot. Zone colors label the zone in Studio and elsewhere; they never change what your LEDs show.
-- **Pause zone** stops the zone driving its devices while keeping its layers and canvas. The tab shows a pause glyph until you choose **Resume zone**. The sidebar's Now Playing rows pause and resume zones too.
+- **Power** shows **On** or **Off** and switches the zone to the other. A zone that is off stops driving its devices while keeping its layers and canvas, and its tab shows a power-off glyph until you turn it on again.
+- **Brightness** opens a slider that dims this zone only. It multiplies with the global brightness, so the whole-rig slider still dims everything together.
 - **Move left** and **Move right** reorder the tabs. Dragging a tab along the strip works as well.
+
+The sidebar's Now Playing panel has the same power button and brightness slider for the selected zone, on every page. The global slider below them is labeled **All**.
 
 ## 8. Undo anything
 
@@ -120,12 +123,12 @@ Press `Ctrl+Z`, or use the **Undo** arrow button in the Stage header, to take ba
 
 - **Device moves:** each move, drop, Unassigned **+**, and **Remove from this zone**. Undoing a move puts the device back where it was, in its old zone.
 - **Canvas edits:** each drag, resize, field change, and **Fit**.
-- **Zone changes:** each new zone, rename, recolor, pause or resume, and reorder. A **Move to** ▸ **A new zone** is one step, zone and all, so one undo puts the device back and removes the zone. If a zone you made has gained devices or layers since, undo keeps it and says so, then carries on.
-- **Deleted zones:** a delete is a step like any other, and the **Deleted** bar's **Undo** button offers the same restore for eight seconds. The zone comes back with its name, color, layers, brightness, paused state, place among the tabs, and devices.
+- **Zone changes:** each new zone, rename, recolor, power change, and reorder, and each brightness drag or held arrow key as one step. A **Move to** ▸ **A new zone** is one step, zone and all, so one undo puts the device back and removes the zone. If a zone you made has gained devices or layers since, undo keeps it and says so, then carries on.
+- **Deleted zones:** a delete is a step like any other, and the **Deleted** bar's **Undo** button offers the same restore for eight seconds. The zone comes back with its name, color, layers, brightness, whether it was on, place among the tabs, and devices.
 
-Screen readers hear what each undo and redo did, such as "Undid: moved Razer Huntsman V2 back to Main" or "Redid: paused Main".
+Screen readers hear what each undo and redo did, such as "Undid: moved Razer Huntsman V2 back to Main" or "Redid: turned Main off".
 
-The undo history lasts while you stay in Studio on this scene. Switching scenes or leaving Studio starts it fresh.
+The undo history lasts while you stay in Studio, and leaving starts it fresh. It goes on when you switch scenes; a change to what a zone shows can be undone while the zone still shows the scene you made it in.
 
 ## 9. Decide what unassigned hardware does
 
@@ -153,11 +156,11 @@ graph TD
     UN --> POL[Unassigned policy:<br/>off / hold / follow a zone]
 {% </mermaid> %}
 
-All three zones render together and switch together when the scene changes. Changing one zone's look never disturbs the others. Switch back to the scene you started from with the scene picker any time; `Desk Session` waits in the list, exactly as you left it.
+All three zones render together, and `Desk Session` covers all of them, so they switch together when you put it on. Changing one zone's look never disturbs the others. To switch one zone by itself, open its tab and save its look as a scene of its own: **New scene**, then **Some zones**. See [scenes that cover some of your zones](@/studio/scenes.md#scenes-that-cover-some-of-your-zones). Switch back to the scene you started from with the scene picker any time; `Desk Session` waits in the list with the looks you gave it. The devices you moved stay in their new zones, so give those zones a look in your other scenes as well.
 
 ## Where to go next
 
-- [Zones](@/studio/zones.md): the full zone lifecycle: add, rename, color, pause, reorder, and delete.
+- [Zones](@/studio/zones.md): the full zone lifecycle: add, rename, color, turn on or off, dim, reorder, and delete.
 - [Device assignment](@/studio/device-assignment.md): every way to move devices and channels, and where arrivals land.
-- [Scenes](@/studio/scenes.md): creating, duplicating, and switching whole-rig configurations.
+- [Scenes](@/studio/scenes.md): creating, duplicating, and switching scenes.
 - [Zone API and concurrency](@/studio/zone-api-and-concurrency.md): the REST routes and the single scene `revision` contract behind every move you just made.

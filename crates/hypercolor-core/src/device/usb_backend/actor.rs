@@ -1,3 +1,4 @@
+use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
@@ -332,6 +333,7 @@ impl UsbBackend {
                         protocol.as_ref(),
                         transport.as_ref(),
                         &frame,
+                        &frame_rx,
                         &mut frame_commands,
                     )
                     .await?;
@@ -686,6 +688,7 @@ impl UsbBackend {
                         protocol.as_ref(),
                         transport.as_ref(),
                         &frame,
+                        &frame_rx,
                         &mut frame_commands,
                     )
                     .await?;
@@ -747,7 +750,7 @@ impl UsbBackend {
             return Ok(false);
         };
 
-        Self::run_resilient_device_frame(device_id, protocol, transport, &frame, commands)
+        Self::run_resilient_device_frame(device_id, protocol, transport, &frame, frame_rx, commands)
             .await
             .map(|()| true)
     }
@@ -757,6 +760,7 @@ impl UsbBackend {
         protocol: &dyn Protocol,
         transport: &dyn Transport,
         frame: &MailboxFrame,
+        frame_rx: &watch::Receiver<Option<Arc<MailboxFrame>>>,
         commands: &mut Vec<ProtocolCommand>,
     ) -> Result<()> {
         let Some(attempt) = frame.claim() else {
@@ -784,13 +788,26 @@ impl UsbBackend {
             }
         };
         let transmission = attempt.start();
-        let written =
-            Self::run_encoded_frame(device_id, protocol, transport, frame.colors(), commands).await;
+        let written = Self::run_encoded_frame(
+            device_id,
+            protocol,
+            transport,
+            frame.colors(),
+            commands,
+            Some(frame_rx),
+        )
+        .await;
         if let Some(token) = completion {
-            protocol.frame_write_finished(token, written.is_ok());
+            protocol.frame_write_finished(token, matches!(written, Ok(ControlFlow::Continue(()))));
         }
         match written {
-            Ok(()) => {
+            Ok(ControlFlow::Break(())) => {
+                transmission.failed(DeviceError::Disconnected {
+                    device: device_id.to_string(),
+                });
+                Ok(())
+            }
+            Ok(ControlFlow::Continue(())) => {
                 match pixel_bytes {
                     Some(bytes) => transmission.written_part(bytes),
                     None => transmission.written(),
@@ -840,8 +857,9 @@ impl UsbBackend {
         if commands.is_empty() {
             return Ok(());
         }
-        match Self::run_encoded_frame(device_id, protocol, transport, colors, commands).await {
-            Ok(()) => Ok(()),
+        match Self::run_encoded_frame(device_id, protocol, transport, colors, commands, None).await
+        {
+            Ok(_) => Ok(()),
             Err(error)
                 if Self::classify_frame_write_error(&error) == FrameWriteDisposition::Transient =>
             {
@@ -889,7 +907,9 @@ impl UsbBackend {
         commands: &mut Vec<ProtocolCommand>,
     ) -> Result<()> {
         protocol.encode_frame_into(colors, commands);
-        Self::run_encoded_frame(device_id, protocol, transport, colors, commands).await
+        Self::run_encoded_frame(device_id, protocol, transport, colors, commands, None)
+            .await
+            .map(drop)
     }
 
     /// Write a frame the protocol has already encoded into `commands`.
@@ -899,7 +919,8 @@ impl UsbBackend {
         transport: &dyn Transport,
         colors: &[[u8; 3]],
         commands: &mut Vec<ProtocolCommand>,
-    ) -> Result<()> {
+        frame_rx: Option<&watch::Receiver<Option<Arc<MailboxFrame>>>>,
+    ) -> Result<ControlFlow<()>> {
         if tracing::enabled!(tracing::Level::TRACE) {
             let first_packet = commands.first().map_or_else(
                 || "<none>".to_owned(),
@@ -917,7 +938,7 @@ impl UsbBackend {
             );
         }
 
-        Self::run_commands(protocol, transport, commands.as_slice())
+        Self::run_batch(protocol, transport, commands.as_slice(), frame_rx)
             .await
             .with_context(|| format!("USB frame write failed for device {device_id}"))
     }
@@ -1009,7 +1030,7 @@ impl UsbBackend {
         protocol: &dyn Protocol,
         transport: &dyn Transport,
     ) -> Result<()> {
-        if led_count > 0 {
+        if led_count > 0 && protocol.clear_on_shutdown() {
             let black_frame = vec![[0, 0, 0]; led_count];
             let mut commands = Vec::new();
             if let Err(error) =
@@ -1060,6 +1081,17 @@ impl UsbBackend {
         transport: &dyn Transport,
         commands: &[ProtocolCommand],
     ) -> Result<()> {
+        Self::run_batch(protocol, transport, commands, None)
+            .await
+            .map(drop)
+    }
+
+    async fn run_batch(
+        protocol: &dyn Protocol,
+        transport: &dyn Transport,
+        commands: &[ProtocolCommand],
+        frame_rx: Option<&watch::Receiver<Option<Arc<MailboxFrame>>>>,
+    ) -> Result<ControlFlow<()>> {
         let total_commands = commands.len();
 
         for (index, command) in commands.iter().enumerate() {
@@ -1079,9 +1111,24 @@ impl UsbBackend {
                 total_commands,
             )
             .await?;
+            if !command.post_delay.is_zero() {
+                // Shutdown clears the mailbox. Interrupt lazy setup waits
+                // only when no final clear needs this delay. A separate
+                // cursor keeps newer frames pending for the actor.
+                if let Some(rx) = frame_rx.filter(|_| !protocol.clear_on_shutdown()) {
+                    let mut close = (*rx).clone();
+                    tokio::select! {
+                        biased;
+                        _ = close.wait_for(Option::is_none) => return Ok(ControlFlow::Break(())),
+                        () = tokio::time::sleep(command.post_delay) => {}
+                    }
+                } else {
+                    tokio::time::sleep(command.post_delay).await;
+                }
+            }
         }
 
-        Ok(())
+        Ok(ControlFlow::Continue(()))
     }
 
     fn trace_queued_command(
@@ -1149,14 +1196,6 @@ impl UsbBackend {
                     .send_with_type(&command.data, command.transfer_type)
                     .await
                     .map_err(map_transport_error)?;
-                if !command.post_delay.is_zero() {
-                    tokio::time::sleep(command.post_delay).await;
-                }
-                return Ok(());
-            }
-
-            if !command.post_delay.is_zero() {
-                tokio::time::sleep(command.post_delay).await;
             }
 
             return Ok(());

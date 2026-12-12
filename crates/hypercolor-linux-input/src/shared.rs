@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 #[cfg(any(target_os = "linux", test))]
 use hypercolor_types::host_input::{
-    HostInputDevice, HostInputEvent, HostKeyIdentity, HostKeySignal, HostRepeatEvidence,
+    HostInputDevice, HostInputEvent, HostKeyIdentity, HostKeySignal, HostRepeatEvidence, HostUsbId,
     host_key_name_from_evdev,
 };
 
@@ -95,6 +95,30 @@ pub(crate) fn normalize_evdev_key(
     })
 }
 
+/// The kernel's `BUS_USB` input bus type.
+#[cfg(any(target_os = "linux", test))]
+const BUS_USB: u16 = 0x03;
+
+/// The USB identity an evdev node reports, when it is on USB.
+///
+/// Other buses number vendors and products in their own spaces, so their
+/// ids say nothing about which USB device a node belongs to.
+#[cfg(any(target_os = "linux", test))]
+pub(crate) const fn usb_id_from_input_id(
+    bus_type: u16,
+    vendor_id: u16,
+    product_id: u16,
+) -> Option<HostUsbId> {
+    if bus_type == BUS_USB {
+        Some(HostUsbId {
+            vendor_id,
+            product_id,
+        })
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use hypercolor_types::host_input::{HostInputCapabilities, HostInputDevice};
@@ -111,6 +135,7 @@ mod tests {
             },
             session_generation: 4,
             device_generation: 2,
+            usb_id: None,
         })
     }
 
@@ -149,6 +174,21 @@ mod tests {
             } if &*key == "KEY_VENDOR_MACRO"
                 && &*physical_code == "evdev:KEY_VENDOR_MACRO"
         ));
+    }
+
+    #[test]
+    fn only_usb_nodes_report_a_usb_identity() {
+        assert_eq!(
+            usb_id_from_input_id(0x03, 0x1532, 0x026c),
+            Some(HostUsbId {
+                vendor_id: 0x1532,
+                product_id: 0x026c,
+            })
+        );
+        // i8042 laptop keyboards and Bluetooth boards carry ids from other
+        // registries.
+        assert_eq!(usb_id_from_input_id(0x11, 0x0001, 0x0001), None);
+        assert_eq!(usb_id_from_input_id(0x05, 0x1532, 0x026c), None);
     }
 
     #[test]

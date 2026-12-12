@@ -359,6 +359,7 @@ async fn isolated_ports_compose_no_session_monitor() {
     );
     let host = state.capabilities;
     assert!((host.hardware_broker)().is_none());
+    assert!((host.cpu_scheduling)().is_none());
     assert!((host.capture_monitors)().is_empty());
     assert!((host.audio_devices)().expect("listing succeeds").is_empty());
     assert!(matches!(

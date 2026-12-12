@@ -990,7 +990,9 @@ fn scene_summary_fixture(id: &str, name: &str) -> serde_json::Value {
         "description": null,
         "enabled": true,
         "priority": 50,
-        "mutation_mode": "live"
+        "mutation_mode": "live",
+        "covers": ["0198c5b6-5555-7000-8000-000000000001"],
+        "active_zones": []
     })
 }
 

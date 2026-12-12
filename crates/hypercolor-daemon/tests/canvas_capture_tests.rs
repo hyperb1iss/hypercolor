@@ -420,3 +420,180 @@ async fn canvas_frame_route_rejects_unknown_formats() {
 
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[tokio::test]
+async fn zone_still_scopes_demand_and_revalidates_image_content() {
+    use hypercolor_core::bus::ZonePreviewFrame;
+    use hypercolor_daemon::preview_runtime::ZonePreviewSelection;
+
+    let (state, _tempdir) = isolated_state();
+    let snapshot = state.scene_manager.snapshot().await;
+    let scene = snapshot.active_scene().expect("default scene");
+    let zone = scene.zones[0].id;
+    let width = scene.zones[0].layout.canvas_width;
+    let height = scene.zones[0].layout.canvas_height;
+    let app = api::build_router(Arc::clone(&state), None);
+    let uri = format!("/api/v1/scene/zones/{zone}/frame?format=jpeg&width=8");
+    let mut validator = None::<http::HeaderValue>;
+    for number in 1..=3 {
+        let mut request = Request::get(&uri);
+        if let Some(tag) = &validator {
+            request = request.header("if-none-match", tag);
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).expect("request"));
+        tokio::pin!(response);
+        tokio::select! {
+            biased;
+            result = &mut response => panic!("capture returned before publication: {result:?}"),
+            () = tokio::task::yield_now() => {}
+        }
+        assert_eq!(
+            state.preview_runtime.zone_preview_selection(),
+            ZonePreviewSelection::from_zone_ids([zone])
+        );
+        state.event_bus.zone_preview_lane().send_replace(
+            vec![ZonePreviewFrame {
+                scene_id: scene.id,
+                zone_id: zone,
+                frame: solid_frame(
+                    width,
+                    height,
+                    if number == 3 { Rgba::BLACK } else { MAGENTA },
+                    number,
+                ),
+            }]
+            .into(),
+        );
+        let response = response.await.expect("zone still");
+        assert_eq!(state.preview_runtime.zone_preview_receiver_count(), 0);
+        if number == 2 {
+            let tag = validator.as_ref().expect("first response ETag");
+            assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
+            assert_eq!(response.headers()["etag"], *tag);
+            assert!(
+                axum::body::to_bytes(response.into_body(), 1)
+                    .await
+                    .expect("empty response")
+                    .is_empty()
+            );
+        } else {
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["content-type"], "image/jpeg");
+            let next = response.headers()["etag"].clone();
+            assert_ne!(validator.as_ref(), Some(&next));
+            validator = Some(next);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("frame");
+            let image =
+                image::load_from_memory_with_format(&body, image::ImageFormat::Jpeg).expect("JPEG");
+            assert_eq!((image.width(), image.height()), (8, 8 * height / width));
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn zone_still_never_uses_a_frame_from_another_scene_or_zone() {
+    use hypercolor_core::bus::ZonePreviewFrame;
+    use hypercolor_types::scene::{SceneId, ZoneId};
+
+    let (state, _tempdir) = isolated_state();
+    let snapshot = state.scene_manager.snapshot().await;
+    let scene = snapshot.active_scene().expect("default scene");
+    let zone = scene.zones[0].id;
+    let other = ZoneId::new();
+    state.event_bus.zone_preview_lane().send_replace(
+        [(scene.id, other), (SceneId::new(), zone)]
+            .map(|(scene_id, zone_id)| ZonePreviewFrame {
+                scene_id,
+                zone_id,
+                frame: solid_frame(16, 8, MAGENTA, 1),
+            })
+            .to_vec()
+            .into(),
+    );
+    let app = api::build_router(Arc::clone(&state), None);
+    for (id, status) in [
+        (zone, StatusCode::SERVICE_UNAVAILABLE),
+        (other, StatusCode::NOT_FOUND),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/api/v1/scene/zones/{id}/frame"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("route responds");
+        assert_eq!(response.status(), status);
+        assert_eq!(state.preview_runtime.zone_preview_receiver_count(), 0);
+    }
+}
+
+#[tokio::test]
+async fn zone_still_waits_for_native_pixels_when_a_smaller_viewer_is_active() {
+    use hypercolor_core::bus::ZonePreviewFrame;
+    use hypercolor_daemon::preview_runtime::{PreviewStreamDemand, ZonePreviewSelection};
+
+    let (state, _tempdir) = isolated_state();
+    let snapshot = state.scene_manager.snapshot().await;
+    let scene = snapshot.active_scene().expect("default scene");
+    let zone = &scene.zones[0];
+    let (width, height) = (zone.layout.canvas_width, zone.layout.canvas_height);
+    assert!(width > 9 && height > 9);
+    let _viewer = state.preview_runtime.selected_zone_preview_receiver(
+        ZonePreviewSelection::from_zone_ids([zone.id]),
+        PreviewStreamDemand {
+            width: 9,
+            height: 7,
+            ..PreviewStreamDemand::default()
+        },
+    );
+    let publish = |frame| {
+        state.event_bus.zone_preview_lane().send_replace(
+            vec![ZonePreviewFrame {
+                scene_id: scene.id,
+                zone_id: zone.id,
+                frame,
+            }]
+            .into(),
+        );
+    };
+    publish(solid_frame(9, 7, Rgba::BLACK, 1));
+    let app = api::build_router(Arc::clone(&state), None);
+    let response = app.oneshot(
+        Request::get(format!(
+            "/api/v1/scene/zones/{}/frame?format=png&width=8&height=7",
+            zone.id
+        ))
+        .body(Body::empty())
+        .expect("request"),
+    );
+    tokio::pin!(response);
+    tokio::select! {
+        biased;
+        result = &mut response => panic!("capture used another viewer's reduced frame: {result:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+    assert!(
+        state
+            .preview_runtime
+            .zone_preview_demand()
+            .any_full_resolution
+    );
+    publish(solid_frame(width, height, MAGENTA, 2));
+    let response = response.await.expect("capture");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(!response.headers().contains_key("x-canvas-fresh"));
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("frame");
+    let image = image::load_from_memory_with_format(&body, image::ImageFormat::Png)
+        .expect("decoded PNG")
+        .to_rgb8();
+    assert_eq!(image.dimensions(), (8, 7));
+    assert_eq!(image.get_pixel(0, 0).0, [255, 0, 200]);
+}

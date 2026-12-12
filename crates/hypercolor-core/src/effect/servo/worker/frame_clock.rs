@@ -113,6 +113,10 @@ impl RenderingContext for FrameClockRenderingContext {
         self.inner.connection()
     }
 
+    fn adapter(&self) -> Option<surfman::Adapter> {
+        self.inner.adapter()
+    }
+
     fn refresh_driver(&self) -> Option<Rc<dyn RefreshDriver>> {
         Some(Rc::clone(&self.frame_clock) as Rc<dyn RefreshDriver>)
     }

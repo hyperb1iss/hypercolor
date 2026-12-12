@@ -21,12 +21,15 @@ class CreateSceneRequest:
         description (None | str | Unset):
         enabled (bool | None | Unset):
         mutation_mode (None | str | Unset):
+        zones (list[str] | None | Unset): The zones the scene covers, each an id or an exact name. Omitted
+            covers every zone of the rig. The scene starts with nothing in them.
     """
 
     name: str
     description: None | str | Unset = UNSET
     enabled: bool | None | Unset = UNSET
     mutation_mode: None | str | Unset = UNSET
+    zones: list[str] | None | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -50,6 +53,15 @@ class CreateSceneRequest:
         else:
             mutation_mode = self.mutation_mode
 
+        zones: list[str] | None | Unset
+        if isinstance(self.zones, Unset):
+            zones = UNSET
+        elif isinstance(self.zones, list):
+            zones = self.zones
+
+        else:
+            zones = self.zones
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -63,6 +75,8 @@ class CreateSceneRequest:
             field_dict["enabled"] = enabled
         if mutation_mode is not UNSET:
             field_dict["mutation_mode"] = mutation_mode
+        if zones is not UNSET:
+            field_dict["zones"] = zones
 
         return field_dict
 
@@ -98,11 +112,29 @@ class CreateSceneRequest:
 
         mutation_mode = _parse_mutation_mode(d.pop("mutation_mode", UNSET))
 
+        def _parse_zones(data: object) -> list[str] | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, list):
+                    raise TypeError()
+                zones_type_0 = cast(list[str], data)
+
+                return zones_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(list[str] | None | Unset, data)
+
+        zones = _parse_zones(d.pop("zones", UNSET))
+
         create_scene_request = cls(
             name=name,
             description=description,
             enabled=enabled,
             mutation_mode=mutation_mode,
+            zones=zones,
         )
 
         create_scene_request.additional_properties = d

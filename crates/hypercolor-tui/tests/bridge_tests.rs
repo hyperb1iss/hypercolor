@@ -390,3 +390,143 @@ fn test_device_id() -> &'static str {
 fn test_surface_id() -> &'static str {
     "driver:wled:device:00000000-0000-0000-0000-000000000001"
 }
+
+const ZONE_THEATER: &str = "0198c5b6-1111-7000-8000-00000000000b";
+
+/// Answers `/scene` with the Theater zone at 50% for the two bootstrap
+/// reads, then at 80% once the zone events have landed.
+async fn zone_scene_handler(State(state): State<TestState>) -> Json<serde_json::Value> {
+    let call = state.scene.fetch_add(1, Ordering::SeqCst);
+    let brightness = if call <= 1 { 0.5 } else { 0.8 };
+    canonical_json(serde_json::json!({
+        "data": {
+            "id": "0198c5b6-1111-7000-8000-000000000001",
+            "name": "Home",
+            "kind": "named",
+            "is_default": false,
+            "revision": call + 1,
+            "zones": [{
+                "id": ZONE_THEATER,
+                "name": "Theater",
+                "role": "custom",
+                "enabled": true,
+                "brightness": brightness,
+                "members": [],
+                "layers": []
+            }]
+        }
+    }))
+}
+
+async fn zone_burst_ws_handler(ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(|mut socket| async move {
+        let hello = serde_json::json!({
+            "type": "hello",
+            "state": {
+                "running": true,
+                "paused": false,
+                "brightness": 42,
+                "fps": { "target": 60, "delivered": 60.0 },
+                "device_count": 1,
+                "total_leds": 60
+            }
+        });
+        socket
+            .send(Message::Text(hello.to_string().into()))
+            .await
+            .expect("send hello");
+        assert_canonical_subscription(&mut socket).await;
+        let subscribed = serde_json::json!({ "type": "subscribed", "topics": [] });
+        socket
+            .send(Message::Text(subscribed.to_string().into()))
+            .await
+            .expect("send subscription acknowledgment");
+
+        // A held brightness key elsewhere: one event per write.
+        for _ in 0..5 {
+            let event = serde_json::json!({
+                "type": "event",
+                "event": "zone_changed",
+                "data": {
+                    "scene_id": "0198c5b6-1111-7000-8000-000000000001",
+                    "zone_id": ZONE_THEATER,
+                    "role": "custom",
+                    "kind": "updated"
+                }
+            });
+            socket
+                .send(Message::Text(event.to_string().into()))
+                .await
+                .expect("send zone event");
+        }
+        // Hold the socket open so the bridge does not reconnect.
+        while socket.recv().await.is_some() {}
+    })
+}
+
+#[tokio::test]
+async fn zone_changed_bursts_refetch_the_scene_once() {
+    let scene_calls = Arc::new(AtomicUsize::new(0));
+    let state = TestState {
+        status: Arc::new(AtomicUsize::new(0)),
+        scene: Arc::clone(&scene_calls),
+        control_surface: Arc::new(AtomicUsize::new(0)),
+    };
+
+    let router = Router::new()
+        .route("/api/v1/system", get(status_handler))
+        .route("/api/v1/effects", get(effects_handler))
+        .route("/api/v1/devices", get(devices_handler))
+        .route("/api/v1/library/favorites", get(favorites_handler))
+        .route("/api/v1/scene", get(zone_scene_handler))
+        .route("/api/v1/ws", get(zone_burst_ws_handler))
+        .with_state(state);
+
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind test listener");
+    let addr = listener.local_addr().expect("listener addr");
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router)
+            .await
+            .expect("serve test router");
+    });
+
+    let cancel = CancellationToken::new();
+    let (action_tx, mut action_rx) = mpsc::unbounded_channel();
+    let bridge_cancel = cancel.clone();
+    let (_preview_target_tx, preview_target) = watch::channel(PreviewTarget::SceneCanvas);
+    let bridge = tokio::spawn(async move {
+        spawn_data_bridge(
+            "127.0.0.1".to_string(),
+            addr.port(),
+            None,
+            action_tx,
+            preview_target,
+            bridge_cancel,
+        )
+        .await;
+    });
+
+    let brightness = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(Action::ActiveSceneUpdated(scene)) = action_rx.recv().await
+                && let Some(zone) = scene.zones.first()
+                && zone.brightness > 0.6
+            {
+                break zone.brightness;
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for the zone refetch");
+    assert!((brightness - 0.8).abs() < f32::EPSILON);
+
+    // Five events, one refetch, after the two bootstrap reads.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(scene_calls.load(Ordering::SeqCst), 3);
+
+    cancel.cancel();
+    bridge.await.expect("bridge task should join");
+    server.abort();
+}

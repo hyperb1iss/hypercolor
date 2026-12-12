@@ -124,10 +124,13 @@ impl PortableSetupService {
                 paused: power.manually_paused(),
             },
         );
-        let prior = match self.active_projection_receipt(identity.setup_id, bindings)? {
+        let mut prior = match self.active_projection_receipt(identity.setup_id, bindings)? {
             Some(receipt) => Some(receipt.applied.manifest),
             None => self.prior_projection(identity.setup_id)?,
         };
+        if let Some(prior) = &mut prior {
+            super::partition::adopt(prior);
+        }
         let claims = self.state.device_registry.claims_snapshot().await;
         for device in self.state.device_registry.list().await {
             let Some(portable) = projection_bindings.devices.get(&device.info.id).copied() else {

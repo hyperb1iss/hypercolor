@@ -236,8 +236,7 @@ impl WledScanner {
                 supports_brightness: true,
                 has_display: false,
                 display_resolution: None,
-                max_fps: wled_info
-                    .map_or(60, super::backend::WledDeviceInfo::negotiated_target_fps),
+                max_fps: wled_info.map_or(60, super::backend::WledDeviceInfo::target_fps),
                 color_space: hypercolor_types::device::DeviceColorSpace::default(),
                 features: DeviceFeatures::default(),
             },
@@ -479,6 +478,7 @@ async fn enrich_candidate(
 
 #[cfg(test)]
 mod tests {
+    use hypercolor_driver_support::testing::ClosedPort;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -591,9 +591,8 @@ mod tests {
         let not_found = probe_error("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
         assert!(!controller_answered(&not_found.await));
 
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = closed.local_addr().expect("address");
-        drop(closed);
+        let closed = ClosedPort::new().expect("a closed port");
+        let addr = closed.addr();
         assert!(!controller_answered(&http_probe(addr).await));
     }
 

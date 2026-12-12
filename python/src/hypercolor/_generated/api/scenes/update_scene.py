@@ -121,7 +121,8 @@ def sync_detailed(
         if_match (str | Unset):
         body (ReplaceSceneRequest): Whole-document replacement body for `PUT /api/v1/scenes/{id}`.
 
-            Accepts the [`SceneDocument`] a `GET` returned, edited in place. The
+            Accepts the [`SceneDocument`] a `GET` returned, edited in place. A zone
+            left out of `zones` is one the scene stops covering. The
             server-owned fields it echoes are checked rather than written: `id`,
             `kind`, and `is_default` must match the stored scene, and `revision`
             is an optimistic-concurrency precondition with the same meaning as
@@ -162,7 +163,8 @@ def sync(
         if_match (str | Unset):
         body (ReplaceSceneRequest): Whole-document replacement body for `PUT /api/v1/scenes/{id}`.
 
-            Accepts the [`SceneDocument`] a `GET` returned, edited in place. The
+            Accepts the [`SceneDocument`] a `GET` returned, edited in place. A zone
+            left out of `zones` is one the scene stops covering. The
             server-owned fields it echoes are checked rather than written: `id`,
             `kind`, and `is_default` must match the stored scene, and `revision`
             is an optimistic-concurrency precondition with the same meaning as
@@ -198,7 +200,8 @@ async def asyncio_detailed(
         if_match (str | Unset):
         body (ReplaceSceneRequest): Whole-document replacement body for `PUT /api/v1/scenes/{id}`.
 
-            Accepts the [`SceneDocument`] a `GET` returned, edited in place. The
+            Accepts the [`SceneDocument`] a `GET` returned, edited in place. A zone
+            left out of `zones` is one the scene stops covering. The
             server-owned fields it echoes are checked rather than written: `id`,
             `kind`, and `is_default` must match the stored scene, and `revision`
             is an optimistic-concurrency precondition with the same meaning as
@@ -237,7 +240,8 @@ async def asyncio(
         if_match (str | Unset):
         body (ReplaceSceneRequest): Whole-document replacement body for `PUT /api/v1/scenes/{id}`.
 
-            Accepts the [`SceneDocument`] a `GET` returned, edited in place. The
+            Accepts the [`SceneDocument`] a `GET` returned, edited in place. A zone
+            left out of `zones` is one the scene stops covering. The
             server-owned fields it echoes are checked rather than written: `id`,
             `kind`, and `is_default` must match the stored scene, and `revision`
             is an optimistic-concurrency precondition with the same meaning as

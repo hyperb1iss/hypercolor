@@ -319,7 +319,8 @@ fn k70_core_variant_2_is_registered_with_safe_hidapi_transport() {
 
     let protocol = (descriptor.protocol.build)();
     assert_eq!(protocol.name(), "Corsair K70 Core RGB");
-    assert_eq!(protocol.total_leds(), 123);
+    // One color per cell of its 6 by 21 key grid.
+    assert_eq!(protocol.total_leds(), 126);
     assert_eq!(protocol.frame_interval(), Duration::from_millis(33));
     assert_eq!(
         protocol.zones()[0].topology,

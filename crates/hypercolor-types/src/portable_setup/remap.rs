@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, btree_map::Entry};
 use uuid::Uuid;
 
 use super::{PortableLayout, PortableSetupError, PortableSetupV1};
+use crate::scene::UnassignedBehavior;
 
 impl PortableSetupV1 {
     /// Translate physical and logical device identities and their references.
@@ -38,7 +39,14 @@ impl PortableSetupV1 {
             for zone in &mut scene.zones {
                 remap_layout(&mut zone.layout, identities);
                 if let Some(target) = &mut zone.display_target {
+                    let goes_by_device = zone.id == target.zone_id();
                     target.device = mapped(target.device, identities);
+                    if goes_by_device {
+                        let id = std::mem::replace(&mut zone.id, target.zone_id());
+                        if scene.unassigned_behavior == UnassignedBehavior::Fallback(id) {
+                            scene.unassigned_behavior = UnassignedBehavior::Fallback(zone.id);
+                        }
+                    }
                 }
             }
         }

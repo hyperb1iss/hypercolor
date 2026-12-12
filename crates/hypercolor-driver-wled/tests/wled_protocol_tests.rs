@@ -21,8 +21,8 @@ use hypercolor_driver_conformance::{
 use hypercolor_driver_support::MdnsScope;
 use hypercolor_driver_wled::{
     DdpPacket, DdpSequence, E131Packet, E131SequenceTracker, WledBackend, WledColorFormat,
-    WledDeviceInfo, WledLiveReceiverConfig, WledProtocol, WledScanner, WledSegmentInfo,
-    build_ddp_frame, universes_needed,
+    WledDeviceInfo, WledLedOutput, WledLiveReceiverConfig, WledProtocol, WledScanner,
+    WledSegmentInfo, build_ddp_frame, universes_needed,
 };
 use hypercolor_types::device::{
     ConnectionType, DeviceCapabilities, DeviceColorFormat, DeviceError, DeviceFamily,
@@ -926,40 +926,78 @@ fn protocol_default_is_ddp() {
     assert_eq!(WledProtocol::default(), WledProtocol::Ddp);
 }
 
+/// What a strip shows while it is asked is no limit. Taking it for one held a
+/// controller that was idle when it connected to the lowest rate, and it then
+/// reported that rate back on every later connect.
 #[test]
-fn negotiated_target_fps_clamps_reported_value() {
-    let info = test_wled_info(300, false, 75, true);
-    assert_eq!(info.negotiated_target_fps(), 60);
-
-    let info = test_wled_info(300, false, 12, true);
-    assert_eq!(info.negotiated_target_fps(), 15);
-
-    let info = test_wled_info(300, false, 32, true);
-    assert_eq!(info.negotiated_target_fps(), 32);
+fn the_rate_a_strip_reports_does_not_set_the_rate_it_gets() {
+    for reported in [0, 2, 15, 42, 200] {
+        assert_eq!(
+            test_wled_info(207, false, reported, true).target_fps(),
+            60,
+            "reported {reported}"
+        );
+    }
 }
 
 #[test]
-fn negotiated_target_fps_uses_unreported_heuristics() {
-    assert_eq!(
-        test_wled_info(250, false, 0, true).negotiated_target_fps(),
-        40
-    );
-    assert_eq!(
-        test_wled_info(500, false, 0, true).negotiated_target_fps(),
-        30
-    );
-    assert_eq!(
-        test_wled_info(500, false, 0, false).negotiated_target_fps(),
-        40
-    );
-    assert_eq!(
-        test_wled_info(900, false, 0, true).negotiated_target_fps(),
-        25
-    );
-    assert_eq!(
-        test_wled_info(900, false, 0, false).negotiated_target_fps(),
-        35
-    );
+fn a_strip_is_streamed_to_as_fast_as_its_data_lines_go() {
+    let fps = |arch: &str, rgbw: bool, outputs: &[u16]| {
+        let mut info = test_wled_info(outputs.iter().sum(), rgbw, 0, true);
+        info.arch = arch.to_owned();
+        let mut start = 0;
+        info.outputs = Some(
+            outputs
+                .iter()
+                .map(|len| {
+                    let output = WledLedOutput { start, len: *len };
+                    start += len;
+                    output
+                })
+                .collect(),
+        );
+        info.target_fps()
+    };
+
+    assert_eq!(fps("esp32", true, &[88, 26, 63, 30]), 60);
+    assert_eq!(fps("esp32", false, &[900]), 36, "one long line");
+    assert_eq!(fps("esp32", false, &[450, 450]), 60, "two side by side");
+    assert_eq!(fps("esp32", false, &[4000]), 15, "never below the floor");
+    assert_eq!(fps("esp8266", true, &[120, 120]), 50);
+    assert_eq!(fps("esp8266", false, &[600]), 27);
+    assert_eq!(fps("esp8266", false, &[300, 300]), 27, "one after another");
+}
+
+/// Discovery knows the physical outputs. What it hands over may describe them
+/// as one strip, when they leave a gap for one, and a rate worked out from
+/// that would be another.
+#[tokio::test]
+async fn a_connected_device_gets_the_rate_it_was_described_with() {
+    let mut backend = WledBackend::new();
+    backend.set_realtime_http_enabled(false);
+    let mut info = test_wled_info(1000, false, 3, true);
+    info.outputs = Some(vec![
+        WledLedOutput { start: 0, len: 450 },
+        WledLedOutput {
+            start: 550,
+            len: 450,
+        },
+    ]);
+    let described = info.target_fps();
+    assert_eq!(described, 60);
+    assert_eq!(test_wled_info(1000, false, 3, true).target_fps(), 33);
+    let id = DeviceId::new();
+    let ip = "127.0.0.4".parse().expect("valid loopback IP");
+    adopt_test_device(&backend, id, ip, info);
+    let rate = |backend: &WledBackend| {
+        backend
+            .output_policy(&id)
+            .map(hypercolor_driver_api::OutputPolicy::display_fps)
+    };
+
+    assert_eq!(rate(&backend), Some(described), "before it connects");
+    backend.connect(&id).await.expect("connect");
+    assert_eq!(rate(&backend), Some(described), "and after");
 }
 
 // ── WledBackend Lifecycle Tests ────────────────────────────────────────
@@ -1005,7 +1043,7 @@ fn test_discovery(device_id: DeviceId, ip: IpAddr, info: WledDeviceInfo) -> Disc
                 supports_brightness: true,
                 has_display: false,
                 display_resolution: None,
-                max_fps: info.negotiated_target_fps(),
+                max_fps: info.target_fps(),
                 color_space: hypercolor_types::device::DeviceColorSpace::default(),
                 features: DeviceFeatures::default(),
             },
@@ -1457,12 +1495,12 @@ async fn backend_connect_reuses_shared_socket_and_allocates_e131_universes() {
         backend
             .output_policy(&device_a)
             .map(hypercolor_driver_api::OutputPolicy::display_fps),
-        Some(30)
+        Some(60)
     );
     let cadence = backend
         .output_policy(&device_a)
         .expect("connected WLED device should declare an output cadence");
-    assert_eq!(cadence.display_fps(), 30);
+    assert_eq!(cadence.display_fps(), 60);
     assert_eq!(cadence.replay_after(), Some(Duration::from_secs(2)));
 }
 

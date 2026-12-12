@@ -34,7 +34,11 @@ class ApplyEffectResponse:
 
                 Grows when the engine does; the request field does not accept
                 aspirational values.
-            zone (ZoneResource): One authored zone inside the live document (Spec 78 §1.3).
+            zone (ZoneResource): One zone inside a scene document.
+
+                The zone itself is the rig's: its id, name, description, role, color,
+                members, and layout are the same under every scene. Its layers,
+                brightness, and power are what `scene` shows in it.
     """
 
     output: SideEffectOutcome

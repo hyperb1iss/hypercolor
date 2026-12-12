@@ -19,6 +19,7 @@ fn keyboard() -> Arc<HostInputDevice> {
         },
         session_generation: 3,
         device_generation: 7,
+        usb_id: None,
     })
 }
 

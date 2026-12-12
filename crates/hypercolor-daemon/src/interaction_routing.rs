@@ -11,8 +11,8 @@ use hypercolor_core::input::routing::{
     InteractionRouteDiagnosticSource, InteractionRouteRequest, SourceIncarnation,
 };
 use hypercolor_core::input::{
-    DeviceInputHandle, DeviceInputRegistrySnapshot, SourceFreshness, SourceKind, SourceState,
-    SourceStatusHandle,
+    DeviceInputHandle, DeviceInputRegistrySnapshot, KeyContacts, SourceFreshness, SourceKind,
+    SourceState, SourceStatusHandle,
 };
 use hypercolor_types::config::InteractionRoutePolicy;
 
@@ -73,6 +73,7 @@ pub enum AuthoritativeClaimError {
 pub struct InteractionRoutingControl {
     browser_registry: BrowserInputRegistryHandle,
     device_input: DeviceInputHandle,
+    key_contacts: KeyContacts,
     snapshot: Arc<ArcSwap<InteractionRoutingSnapshot>>,
     writer: Arc<Mutex<()>>,
 }
@@ -97,9 +98,11 @@ impl InteractionRoutingControl {
         daemon_policy: InteractionRoutePolicy,
         preview_policy: InteractionRoutePolicy,
     ) -> Self {
+        let device_input = DeviceInputHandle::new();
         Self {
             browser_registry,
-            device_input: DeviceInputHandle::new(),
+            key_contacts: KeyContacts::new(device_input.clone()),
+            device_input,
             snapshot: Arc::new(ArcSwap::from_pointee(InteractionRoutingSnapshot {
                 generation: 1,
                 config_generation,
@@ -119,6 +122,7 @@ impl InteractionRoutingControl {
     /// Route input from this registry of driver-owned devices.
     #[must_use]
     pub fn with_device_input(mut self, device_input: DeviceInputHandle) -> Self {
+        self.key_contacts = KeyContacts::new(device_input.clone());
         self.device_input = device_input;
         self
     }
@@ -135,6 +139,13 @@ impl InteractionRoutingControl {
     #[must_use]
     pub fn device_input(&self) -> &DeviceInputHandle {
         &self.device_input
+    }
+
+    /// Host key presses restated as touches on lit keyboards, published
+    /// through [`Self::device_input`].
+    #[must_use]
+    pub fn key_contacts(&self) -> &KeyContacts {
+        &self.key_contacts
     }
 
     pub fn publish_policies(

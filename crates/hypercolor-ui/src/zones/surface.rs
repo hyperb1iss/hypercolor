@@ -5,6 +5,7 @@
 //! an output of the zone that places it, and the display zones a daemon
 //! lists for older clients are left out. Kept leptos-free for tests.
 
+use hypercolor_types::api::scene::ZoneSceneRef;
 use hypercolor_types::layer::{LayerSource, SceneLayer};
 use hypercolor_types::scene::ZoneRole;
 
@@ -31,6 +32,9 @@ pub struct Surface {
     /// Display label of the layer the zone is known by, the tile caption.
     /// `None` when the zone has no layer of its own.
     pub top_layer: Option<String>,
+    /// The scene the zone shows. Zones may show different scenes, so a
+    /// lock is read from here (see [`super::shown`]).
+    pub scene: Option<ZoneSceneRef>,
 }
 
 /// The primary zone: the `Primary` role, else the first zone.
@@ -72,6 +76,15 @@ pub fn led_zone_count(zones: &[ZoneResource]) -> usize {
         .count()
 }
 
+/// Whether a scene offers a choice of LED zones. Screens do not count. No
+/// per-zone control shows until this holds (Design 73): the sidebar
+/// player's zone row and its "All" label read it through
+/// `ZonesContext::multi_zone`.
+#[must_use]
+pub fn multi_led_zone(zones: &[ZoneResource]) -> bool {
+    led_zone_count(zones) > 1
+}
+
 /// Build the surface list from the active scene's zones, in scene
 /// order. A display zone is a screen's stack, or a view of it, and is no
 /// surface of its own.
@@ -92,6 +105,7 @@ pub fn surfaces_from_zones(zones: &[ZoneResource]) -> Vec<Surface> {
                 .map(|layer| layer.id.to_string())
                 .collect(),
             top_layer: top_layer_label(zone),
+            scene: zone.scene.clone(),
         })
         .collect()
 }

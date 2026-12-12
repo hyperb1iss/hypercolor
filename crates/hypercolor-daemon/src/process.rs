@@ -190,6 +190,7 @@ impl DaemonArgs {
             macos_daemon_session_attestation: None,
             service_status: None,
             credential_authority: None,
+            cpu_scheduling: None,
         }
     }
 }
@@ -301,6 +302,11 @@ pub fn run(extension_installers: &'static [&'static dyn DaemonExtensionInstaller
     // First, before any thread exists, so every thread's panic is recorded
     // and no dependency that saves and restores the hook can drop it.
     crate::panic_hook::install();
+    // Corrects this thread and every thread that already exists (jemalloc
+    // starts its background thread before `main`), ahead of the runtime and
+    // every other thread this process starts, so they all inherit the
+    // result. Reported once tracing is up.
+    let cpu_scheduling = hypercolor_linux_session::correct_cpu_scheduling();
     #[cfg(target_os = "macos")]
     let (mut args, macos_owner_argument) = {
         let matches = DaemonArgs::command().get_matches();
@@ -474,6 +480,7 @@ pub fn run(extension_installers: &'static [&'static dyn DaemonExtensionInstaller
     }
 
     let mut options = args.into_run_options();
+    options.cpu_scheduling = cpu_scheduling;
     // The bind decision in `prepare` needs the authority, and the macOS
     // path calls `prepare` directly rather than through
     // `run_with_extensions`.

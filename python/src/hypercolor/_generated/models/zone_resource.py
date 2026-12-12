@@ -7,6 +7,7 @@ from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 from typing_extensions import Self
 
+from ..models.zone_audio import ZoneAudio
 from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
@@ -16,6 +17,7 @@ if TYPE_CHECKING:
     from ..models.zone_resource_display_target_type_0 import (
         ZoneResourceDisplayTargetType0,
     )
+    from ..models.zone_scene_ref import ZoneSceneRef
     from ..models.zone_view_of import ZoneViewOf
 
 
@@ -24,23 +26,29 @@ T = TypeVar("T", bound="ZoneResource")
 
 @_attrs_define
 class ZoneResource:
-    """One authored zone inside the live document (Spec 78 §1.3).
+    """One zone inside a scene document.
 
-    Attributes:
-        brightness (float):
-        enabled (bool):
-        id (str):
-        layers (list[SceneLayer]): The authored bottom-to-top layer stack. Layers are the real,
-            addressable unit: clients patch the layer id they read here.
-        members (list[ZoneMember]): Device segments assigned to this zone, addressed by membership
-            id (Spec 78 §1.2) — never by device-scoped segment name.
-        name (str):
-        color (None | str | Unset):
-        description (None | str | Unset):
-        display_target (None | Unset | ZoneResourceDisplayTargetType0): Present on Display-role zones only.
-        layout (None | Unset | ZoneLayoutResource):
-        role (str | Unset):
-        view_of (None | Unset | ZoneViewOf):
+    The zone itself is the rig's: its id, name, description, role, color,
+    members, and layout are the same under every scene. Its layers,
+    brightness, and power are what `scene` shows in it.
+
+        Attributes:
+            brightness (float):
+            enabled (bool):
+            id (str):
+            layers (list[SceneLayer]): The authored bottom-to-top layer stack. Layers are the real,
+                addressable unit: clients patch the layer id they read here.
+            members (list[ZoneMember]): Device segments assigned to this zone, addressed by membership
+                id (Spec 78 §1.2) — never by device-scoped segment name.
+            name (str):
+            audio (ZoneAudio | Unset): The audio feed shared by all layers in a zone.
+            color (None | str | Unset):
+            description (None | str | Unset):
+            display_target (None | Unset | ZoneResourceDisplayTargetType0): Present on Display-role zones only.
+            layout (None | Unset | ZoneLayoutResource):
+            role (str | Unset):
+            scene (None | Unset | ZoneSceneRef):
+            view_of (None | Unset | ZoneViewOf):
     """
 
     brightness: float
@@ -49,11 +57,13 @@ class ZoneResource:
     layers: list[SceneLayer]
     members: list[ZoneMember]
     name: str
+    audio: ZoneAudio | Unset = UNSET
     color: None | str | Unset = UNSET
     description: None | str | Unset = UNSET
     display_target: None | Unset | ZoneResourceDisplayTargetType0 = UNSET
     layout: None | Unset | ZoneLayoutResource = UNSET
     role: str | Unset = UNSET
+    scene: None | Unset | ZoneSceneRef = UNSET
     view_of: None | Unset | ZoneViewOf = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -62,6 +72,7 @@ class ZoneResource:
         from ..models.zone_resource_display_target_type_0 import (
             ZoneResourceDisplayTargetType0,
         )
+        from ..models.zone_scene_ref import ZoneSceneRef
         from ..models.zone_view_of import ZoneViewOf
 
         brightness = self.brightness
@@ -81,6 +92,10 @@ class ZoneResource:
             members.append(members_item)
 
         name = self.name
+
+        audio: str | Unset = UNSET
+        if not isinstance(self.audio, Unset):
+            audio = self.audio.value
 
         color: None | str | Unset
         if isinstance(self.color, Unset):
@@ -112,6 +127,14 @@ class ZoneResource:
 
         role = self.role
 
+        scene: dict[str, Any] | None | Unset
+        if isinstance(self.scene, Unset):
+            scene = UNSET
+        elif isinstance(self.scene, ZoneSceneRef):
+            scene = self.scene.to_dict()
+        else:
+            scene = self.scene
+
         view_of: dict[str, Any] | None | Unset
         if isinstance(self.view_of, Unset):
             view_of = UNSET
@@ -132,6 +155,8 @@ class ZoneResource:
                 "name": name,
             }
         )
+        if audio is not UNSET:
+            field_dict["audio"] = audio
         if color is not UNSET:
             field_dict["color"] = color
         if description is not UNSET:
@@ -142,6 +167,8 @@ class ZoneResource:
             field_dict["layout"] = layout
         if role is not UNSET:
             field_dict["role"] = role
+        if scene is not UNSET:
+            field_dict["scene"] = scene
         if view_of is not UNSET:
             field_dict["view_of"] = view_of
 
@@ -155,6 +182,7 @@ class ZoneResource:
         from ..models.zone_resource_display_target_type_0 import (
             ZoneResourceDisplayTargetType0,
         )
+        from ..models.zone_scene_ref import ZoneSceneRef
         from ..models.zone_view_of import ZoneViewOf
 
         d = dict(src_dict)
@@ -179,6 +207,13 @@ class ZoneResource:
             members.append(members_item)
 
         name = d.pop("name")
+
+        _audio = d.pop("audio", UNSET)
+        audio: ZoneAudio | Unset
+        if isinstance(_audio, Unset):
+            audio = UNSET
+        else:
+            audio = ZoneAudio(_audio)
 
         def _parse_color(data: object) -> None | str | Unset:
             if data is None:
@@ -236,6 +271,23 @@ class ZoneResource:
 
         role = d.pop("role", UNSET)
 
+        def _parse_scene(data: object) -> None | Unset | ZoneSceneRef:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                scene_type_0 = ZoneSceneRef.from_dict(data)
+
+                return scene_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(None | Unset | ZoneSceneRef, data)
+
+        scene = _parse_scene(d.pop("scene", UNSET))
+
         def _parse_view_of(data: object) -> None | Unset | ZoneViewOf:
             if data is None:
                 return data
@@ -260,11 +312,13 @@ class ZoneResource:
             layers=layers,
             members=members,
             name=name,
+            audio=audio,
             color=color,
             description=description,
             display_target=display_target,
             layout=layout,
             role=role,
+            scene=scene,
             view_of=view_of,
         )
 

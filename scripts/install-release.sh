@@ -2,9 +2,9 @@
 # install-release.sh — Hypercolor prebuilt binary installer
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/install-release.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/install-release.sh | bash -s -- --version v0.1.0
-#   curl -fsSL https://raw.githubusercontent.com/hyperb1iss/hypercolor/main/scripts/install-release.sh | bash -s -- --uninstall
+#   bash scripts/install-release.sh
+#   bash scripts/install-release.sh --version v0.1.0
+#   bash scripts/install-release.sh --uninstall
 #
 # Environment:
 #   HYPERCOLOR_INSTALL_PREFIX  Override the raw install prefix
@@ -42,6 +42,7 @@ UDEV_RULES_PATH="/etc/udev/rules.d/99-hypercolor.rules"
 INPUT_UDEV_RULES_PATH="/etc/udev/rules.d/70-hypercolor-input.rules"
 
 VERSION=""
+EXPLICIT_VERSION=false
 NO_SERVICE=false
 UNINSTALL=false
 SKIP_CONFIRM=false
@@ -92,6 +93,7 @@ parse_args() {
             --version)
                 [[ $# -lt 2 ]] && fatal "--version requires a tag argument"
                 VERSION="$2"
+                EXPLICIT_VERSION=true
                 shift 2
                 ;;
             --no-service)
@@ -188,13 +190,10 @@ validate_install_topology() {
 
 check_dependencies() {
     local missing=()
-    for cmd in curl; do
+    for cmd in curl python3; do
         command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
     done
     case "$OS" in
-        Linux)
-            command -v python3 >/dev/null 2>&1 || missing+=("python3")
-            ;;
         Darwin)
             command -v tar >/dev/null 2>&1 || missing+=("tar")
             if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1; then
@@ -207,30 +206,15 @@ check_dependencies() {
     fi
 }
 
-sha256_file() {
-    if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | awk '{print tolower($1)}'
+authenticate_file() {
+    local helper
+    helper="$(dirname -- "${BASH_SOURCE[0]}")/release-trust.py"
+    [[ -f "$helper" ]] || fatal "Run the installer from an independently trusted Hypercolor checkout"
+    if [[ "$EXPLICIT_VERSION" == true ]]; then
+        python3 "$helper" --historical verify-download "$VERSION" "$1"
     else
-        shasum -a 256 "$1" | awk '{print tolower($1)}'
+        python3 "$helper" verify-latest "$VERSION" "$1"
     fi
-}
-
-verify_release_artifact() {
-    local file="$1"
-    local checksum_file="$2"
-    local expected actual
-
-    expected="$(awk 'NF { print tolower($1); exit }' "$checksum_file")"
-    [[ -n "$expected" ]] || fatal "Checksum file is empty: ${checksum_file}"
-    [[ "$expected" =~ ^[a-f0-9]{64}$ ]] \
-        || fatal "Invalid SHA256 checksum file: ${checksum_file}"
-
-    actual="$(sha256_file "$file")"
-    if [[ "$actual" != "$expected" ]]; then
-        fatal "Checksum mismatch for $(basename "$file")"
-    fi
-
-    success "Verified SHA256 checksum"
 }
 
 # ─── GitHub API helpers ───────────────────────────────────────────────────────
@@ -267,29 +251,23 @@ download_release_artifact() {
         fatal "Failed to download ${url}"
     fi
 
-    info "Downloading ${tarball}.sha256..."
-    if ! curl -fsSL -o "$RELEASE_CHECKSUM" "${url}.sha256"; then
-        fatal "Failed to download ${url}.sha256"
-    fi
-
-    if [[ ! -s "$RELEASE_ARCHIVE" ]]; then
-        fatal "Downloaded file is empty: ${tarball}"
-    fi
-    if [[ ! -s "$RELEASE_CHECKSUM" ]]; then
-        fatal "Downloaded checksum is empty: ${tarball}.sha256"
-    fi
+    [[ -s "$RELEASE_ARCHIVE" ]] || fatal "Downloaded file is empty: ${tarball}"
+    local digest
+    digest="$(authenticate_file "$RELEASE_ARCHIVE")" || fatal "Could not authenticate ${tarball}"
+    printf '%s  %s\n' "$digest" "$tarball" > "$RELEASE_CHECKSUM"
 
     success "Downloaded release artifact"
 }
 
 download_release_verifier() {
     local url="https://raw.githubusercontent.com/${GITHUB_REPO}/${VERSION}/scripts/verify-release-artifact.sh"
-    RELEASE_VERIFIER="${TMPDIR_INSTALL}/verify-release-artifact.sh"
+    mkdir -p "${TMPDIR_INSTALL}/scripts"
+    RELEASE_VERIFIER="${TMPDIR_INSTALL}/scripts/verify-release-artifact.sh"
     info "Downloading hardened release verifier..."
     if ! curl -fsSL -o "$RELEASE_VERIFIER" "$url"; then
         fatal "Failed to download release verifier from ${url}"
     fi
-    [[ -s "$RELEASE_VERIFIER" ]] || fatal "Downloaded release verifier is empty"
+    authenticate_file "$RELEASE_VERIFIER" > /dev/null || fatal "Could not authenticate the release verifier"
 }
 
 install_release_candidate() {
@@ -346,6 +324,7 @@ do_install() {
     check_dependencies
     setup_tmpdir
     fetch_latest_version
+    [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ]] || fatal "Invalid release tag"
     download_release_artifact
 
     printf "\n"

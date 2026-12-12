@@ -122,6 +122,7 @@ pub(crate) struct OperationDoc {
     summary: &'static str,
     success_status: &'static str,
     alternate_success_status: Option<&'static str>,
+    additional_error_status: Option<&'static str>,
     /// Answers `304 Not Modified` with no body to a matching validator.
     not_modified: bool,
     success: ResponseShape,
@@ -204,6 +205,7 @@ impl OperationDoc {
             summary,
             success_status: "200",
             alternate_success_status: None,
+            additional_error_status: None,
             not_modified: false,
             success: ResponseShape::Enveloped(schema_name::<T>),
             request: None,
@@ -246,8 +248,24 @@ impl OperationDoc {
         self
     }
 
+    pub(crate) fn error_status(mut self, status: &'static str) -> Self {
+        self.additional_error_status = Some(status);
+        self
+    }
+
     /// Document the bodiless `304` a conditional `GET` can get.
     pub(crate) fn not_modified(mut self) -> Self {
+        self.headers.push(
+            ParameterBuilder::new()
+                .name("If-None-Match")
+                .parameter_in(ParameterIn::Header)
+                .required(Required::False)
+                .description(Some(
+                    "A previously returned ETag. A matching image returns 304.",
+                ))
+                .schema(Some(ObjectBuilder::new().schema_type(Type::String)))
+                .build(),
+        );
         self.not_modified = true;
         self
     }
@@ -420,6 +438,9 @@ fn operation(path: &str, document: OperationDoc) -> utoipa::openapi::path::Opera
     ] {
         builder = builder.response(status, with_replay_header(error_response(status), replayed));
     }
+    if let Some(status) = document.additional_error_status {
+        builder = builder.response(status, error_response(status));
+    }
     if replayed {
         // Never recorded, so never replayed: no `Idempotency-Replayed`.
         builder = builder.response("503", keyed_capacity_response());
@@ -539,6 +560,7 @@ fn error_response(status: &str) -> Response {
         "422" => "Validation failed",
         "429" => "Request rate exceeded",
         "500" => "Internal daemon error",
+        "503" => "Service unavailable",
         _ => "Request failed",
     };
     ResponseBuilder::new()

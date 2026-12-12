@@ -115,7 +115,8 @@ pub fn build_huntsman_v2_protocol() -> Box<dyn Protocol> {
             LED_ID_BACKLIGHT,
         )
         .with_init_custom_effect()
-        .with_write_only_frame_uploads(),
+        .with_write_only_frame_uploads()
+        .with_key_matrix(0),
     )
 }
 
@@ -352,6 +353,25 @@ pub fn build_blade_14_2023_protocol() -> Box<dyn Protocol> {
 
 macro_rules! razer_matrix_builder {
     (
+        @protocol
+        $version:expr,
+        $command_set:expr,
+        $matrix_type:expr,
+        ($rows:expr, $cols:expr),
+        $led_id:expr
+    ) => {
+        RazerProtocol::new(
+            $version,
+            $command_set,
+            $matrix_type,
+            ($rows, $cols),
+            $led_id,
+        )
+        .without_device_mode_commands()
+        .with_write_only_frame_uploads()
+        .with_write_only_custom_effect_activation(Duration::ZERO)
+    };
+    (
         $name:ident,
         $version:expr,
         $command_set:expr,
@@ -361,18 +381,33 @@ macro_rules! razer_matrix_builder {
         $(, .$modifier:ident ( $($args:expr),* ) )* $(,)?
     ) => {
         fn $name() -> Box<dyn Protocol> {
-            let protocol = RazerProtocol::new(
-                $version,
-                $command_set,
-                $matrix_type,
-                ($rows, $cols),
-                $led_id,
-            )
-            .without_device_mode_commands()
-            .with_write_only_frame_uploads()
-            .with_write_only_custom_effect_activation(Duration::ZERO);
+            let protocol = razer_matrix_builder!(
+                @protocol $version, $command_set, $matrix_type, ($rows, $cols), $led_id
+            );
             $(let protocol = protocol.$modifier($($args),*);)*
             Box::new(protocol)
+        }
+    };
+}
+
+/// A [`razer_matrix_builder`] shape for keyboards whose LED matrix follows
+/// the key grid. Boards of one shape start their keys in different columns,
+/// so the builder takes the count of columns left of the first key and each
+/// device names its own: `$name::<1>`.
+macro_rules! razer_key_matrix_builder {
+    (
+        $name:ident,
+        $version:expr,
+        $command_set:expr,
+        $matrix_type:expr,
+        ($rows:expr, $cols:expr),
+        $led_id:expr $(,)?
+    ) => {
+        fn $name<const LEADING_COLUMNS: u8>() -> Box<dyn Protocol> {
+            let protocol = razer_matrix_builder!(
+                @protocol $version, $command_set, $matrix_type, ($rows, $cols), $led_id
+            );
+            Box::new(protocol.with_key_matrix(LEADING_COLUMNS))
         }
     };
 }
@@ -580,8 +615,8 @@ razer_matrix_builder!(
     (1, 17),
     LED_ID_ZERO
 );
-razer_matrix_builder!(
-    build_matrix_extended_modern_5x15_backlight_protocol,
+razer_key_matrix_builder!(
+    build_key_matrix_extended_modern_5x15_backlight_protocol,
     RazerProtocolVersion::Modern,
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
@@ -620,8 +655,8 @@ razer_matrix_builder!(
     (4, 6),
     LED_ID_ZERO
 );
-razer_matrix_builder!(
-    build_matrix_extended_modern_6x17_zero_protocol,
+razer_key_matrix_builder!(
+    build_key_matrix_extended_modern_6x17_zero_protocol,
     RazerProtocolVersion::Modern,
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
@@ -644,8 +679,8 @@ razer_matrix_builder!(
     (6, 22),
     LED_ID_BACKLIGHT
 );
-razer_matrix_builder!(
-    build_matrix_extended_modern_8x23_backlight_protocol,
+razer_key_matrix_builder!(
+    build_key_matrix_extended_modern_8x23_backlight_protocol,
     RazerProtocolVersion::Modern,
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
@@ -756,32 +791,32 @@ razer_matrix_builder!(
     (4, 16),
     LED_ID_ZERO
 );
-razer_matrix_builder!(
-    build_matrix_extended_extended_5x15_backlight_protocol,
+razer_key_matrix_builder!(
+    build_key_matrix_extended_extended_5x15_backlight_protocol,
     RazerProtocolVersion::Extended,
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
     (5, 15),
     LED_ID_BACKLIGHT
 );
-razer_matrix_builder!(
-    build_matrix_extended_extended_6x17_backlight_protocol,
+razer_key_matrix_builder!(
+    build_key_matrix_extended_extended_6x17_backlight_protocol,
     RazerProtocolVersion::Extended,
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
     (6, 17),
     LED_ID_BACKLIGHT
 );
-razer_matrix_builder!(
-    build_matrix_extended_extended_6x18_backlight_protocol,
+razer_key_matrix_builder!(
+    build_key_matrix_extended_extended_6x18_backlight_protocol,
     RazerProtocolVersion::Extended,
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
     (6, 18),
     LED_ID_BACKLIGHT
 );
-razer_matrix_builder!(
-    build_matrix_extended_extended_6x19_backlight_protocol,
+razer_key_matrix_builder!(
+    build_key_matrix_extended_extended_6x19_backlight_protocol,
     RazerProtocolVersion::Extended,
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
@@ -796,8 +831,16 @@ razer_matrix_builder!(
     (6, 22),
     LED_ID_BACKLIGHT
 );
-razer_matrix_builder!(
-    build_matrix_extended_extended_9x22_backlight_protocol,
+razer_key_matrix_builder!(
+    build_key_matrix_extended_extended_6x22_backlight_protocol,
+    RazerProtocolVersion::Extended,
+    RazerLightingCommandSet::Extended,
+    RazerMatrixType::Extended,
+    (6, 22),
+    LED_ID_BACKLIGHT
+);
+razer_key_matrix_builder!(
+    build_key_matrix_extended_extended_9x22_backlight_protocol,
     RazerProtocolVersion::Extended,
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
@@ -876,6 +919,14 @@ razer_matrix_builder!(
     (6, 22),
     LED_ID_BACKLIGHT
 );
+razer_key_matrix_builder!(
+    build_key_matrix_standard_extended_6x22_backlight_protocol,
+    RazerProtocolVersion::Extended,
+    RazerLightingCommandSet::Standard,
+    RazerMatrixType::Standard,
+    (6, 22),
+    LED_ID_BACKLIGHT
+);
 razer_matrix_builder!(
     build_matrix_extended_extended_1x12_backlight_protocol,
     RazerProtocolVersion::Extended,
@@ -900,16 +951,16 @@ razer_matrix_builder!(
     (5, 16),
     LED_ID_BACKLIGHT
 );
-razer_matrix_builder!(
-    build_matrix_wireless_6x17_zero_protocol,
+razer_key_matrix_builder!(
+    build_key_matrix_wireless_6x17_zero_protocol,
     RazerProtocolVersion::WirelessKb,
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,
     (6, 17),
     LED_ID_ZERO
 );
-razer_matrix_builder!(
-    build_matrix_wireless_6x22_zero_protocol,
+razer_key_matrix_builder!(
+    build_key_matrix_wireless_6x22_zero_protocol,
     RazerProtocolVersion::WirelessKb,
     RazerLightingCommandSet::Extended,
     RazerMatrixType::Extended,

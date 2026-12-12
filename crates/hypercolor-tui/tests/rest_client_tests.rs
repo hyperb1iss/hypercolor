@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Cursor;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri, header};
@@ -935,26 +936,104 @@ async fn zone_mutations_use_live_scene_routes() {
 }
 
 #[tokio::test]
-async fn activate_and_deactivate_scene_hit_expected_routes() {
+async fn zone_brightness_is_unfenced_and_reports_its_commit() {
+    let router = Router::new().route(
+        "/api/v1/scene/zones/{zone}",
+        patch(
+            |Path(zone): Path<String>, headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(zone, ZONE_B);
+                // A held key sends a run of writes; a fence would refuse
+                // every one after the first.
+                assert!(headers.get(header::IF_MATCH).is_none());
+                assert_eq!(body, json!({"brightness": 0.75}));
+                (
+                    [(header::ETAG, "\"0198c5b6-1111-7000-8000-0000000000ff:43\"")],
+                    canonical_json(json!({"data": {}})),
+                )
+            },
+        ),
+    );
+
+    let fence = client_for(spawn_server(router).await)
+        .set_zone_brightness(ZONE_B, 0.75, Duration::from_secs(5))
+        .await
+        .expect("set zone brightness");
+
+    let fence = fence.expect("the daemon names the commit");
+    assert_eq!(
+        fence.run_epoch.as_deref(),
+        Some("0198c5b6-1111-7000-8000-0000000000ff")
+    );
+    assert_eq!(fence.revision, 43);
+}
+
+#[tokio::test]
+async fn zone_brightness_failure_carries_the_daemon_reason() {
+    let router = Router::new().route(
+        "/api/v1/scene/zones/{zone}",
+        patch(|| async {
+            (
+                StatusCode::NOT_FOUND,
+                canonical_json(json!({
+                    "error": {"code": "not_found", "message": "zone not found", "details": null}
+                })),
+            )
+        }),
+    );
+
+    let error = client_for(spawn_server(router).await)
+        .set_zone_brightness(ZONE_B, 0.5, Duration::from_secs(5))
+        .await
+        .expect_err("a missing zone should fail");
+
+    assert!(error.to_string().contains("zone not found"), "{error}");
+}
+
+#[tokio::test]
+async fn zone_brightness_gives_up_on_a_write_that_never_answers() {
+    let router = Router::new().route(
+        "/api/v1/scene/zones/{zone}",
+        patch(|| async {
+            std::future::pending::<()>().await;
+            canonical_json(json!({"data": {}}))
+        }),
+    );
+
+    let started = std::time::Instant::now();
+    let error = client_for(spawn_server(router).await)
+        .set_zone_brightness(ZONE_B, 0.5, Duration::from_millis(100))
+        .await
+        .expect_err("a write that never answers should time out");
+
+    assert!(error.to_string().contains("timed out"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+#[tokio::test]
+async fn a_scene_and_the_default_are_both_activated() {
+    let activated = Arc::new(Mutex::new(Vec::<String>::new()));
     let router = Router::new()
         .route(
             "/api/v1/scenes/{id}/activate",
             post(
-                |Path(id): Path<String>, Json(body): Json<Value>| async move {
-                    assert_eq!(id, "scene-2");
+                |State(activated): State<Arc<Mutex<Vec<String>>>>,
+                 Path(id): Path<String>,
+                 Json(body): Json<Value>| async move {
                     assert_eq!(body, json!({}));
+                    activated.lock().await.push(id);
                     canonical_json(json!({"data": {}}))
                 },
             ),
         )
-        .route(
-            "/api/v1/scene/deactivate",
-            post(|| async { canonical_json(json!({"data": {}})) }),
-        );
+        .with_state(Arc::clone(&activated));
 
     let client = client_for(spawn_server(router).await);
     client.activate_scene("scene-2").await.expect("activate");
-    client.deactivate_scene().await.expect("deactivate");
+    client
+        .return_to_default_scene()
+        .await
+        .expect("return to Default");
+    assert_eq!(*activated.lock().await, ["scene-2", "default"]);
 }
 
 #[tokio::test]

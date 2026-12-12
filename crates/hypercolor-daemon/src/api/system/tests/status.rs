@@ -1,5 +1,5 @@
 use super::*;
-use hypercolor_types::api::system::{GpuPassTimingsStatus, GpuTransferStatus};
+use hypercolor_types::api::system::EffectHealthStatus;
 
 #[expect(
     clippy::too_many_lines,
@@ -183,7 +183,12 @@ async fn status_includes_latest_frame_surface_stats() {
         )
         .expect("empty manager should accept test capacity");
 
+    // Other tests render in this process. Their producer counters can advance
+    // during the request, while the fixture's session counters stay exact.
+    let snapshot = || effect_health_status(crate::performance::EffectHealthSummary::default());
+    let before = snapshot();
     let response = get_status(State(state)).await;
+    let after = snapshot();
     let body = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("status body should read");
@@ -408,21 +413,19 @@ async fn status_includes_latest_frame_surface_stats() {
         "publication_test"
     );
     assert_eq!(json["data"]["latest_frame"]["output_errors"], 0);
-    let mut expected_effect_health =
-        super::effect_health_status(crate::performance::EffectHealthSummary {
-            errors_total: 1,
-            fallbacks_applied_total: 1,
-            producer_gpu_readback_failures_total: 2,
-        });
-    let mut actual_effect_health: hypercolor_types::api::system::EffectHealthStatus =
-        serde_json::from_value(json["data"]["effect_health"].clone())
-            .expect("effect health must match the shared diagnostic contract");
-    // Parallel GPU tests can complete work between these two snapshots.
-    actual_effect_health.gpu_pass_timings = GpuPassTimingsStatus::default();
-    expected_effect_health.gpu_pass_timings = GpuPassTimingsStatus::default();
-    actual_effect_health.gpu_transfers = GpuTransferStatus::default();
-    expected_effect_health.gpu_transfers = GpuTransferStatus::default();
-    assert_eq!(actual_effect_health, expected_effect_health);
+    let health: EffectHealthStatus = serde_json::from_value(json["data"]["effect_health"].clone())
+        .expect("effect health must match the shared diagnostic contract");
+    assert_eq!(health.errors_total, 1);
+    assert_eq!(health.fallbacks_applied_total, 1);
+    assert_eq!(health.producer_gpu_readback_failures_total, 2);
+    assert!(
+        (before.producer_cpu_frames_total..=after.producer_cpu_frames_total)
+            .contains(&health.producer_cpu_frames_total)
+    );
+    assert!(
+        (before.producer_gpu_frames_total..=after.producer_gpu_frames_total)
+            .contains(&health.producer_gpu_frames_total)
+    );
     assert_eq!(json["data"]["preview_runtime"]["canvas_receivers"], 1);
     assert_eq!(json["data"]["preview_runtime"]["scene_canvas_receivers"], 1);
     assert_eq!(
@@ -504,5 +507,39 @@ async fn status_includes_latest_frame_surface_stats() {
     assert_eq!(
         json["data"]["preview_runtime"]["screen_canvas_demand"]["any_rgba"],
         true
+    );
+}
+
+async fn status_json(state: AppState) -> Value {
+    let response = get_status(State(Arc::new(state))).await;
+    let body = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("status body should read");
+    serde_json::from_slice(&body).expect("status should serialize")
+}
+
+#[tokio::test]
+async fn status_reports_cpu_scheduling_only_where_the_host_reads_it() {
+    // An isolated host has no scheduling to report, so the field is absent.
+    let isolated = status_json(AppState::builder().build()).await;
+    assert!(
+        isolated["data"].get("cpu_scheduling").is_none(),
+        "{}",
+        isolated["data"]
+    );
+
+    let reading = crate::startup::HostCapabilities {
+        cpu_scheduling: || {
+            Some(hypercolor_types::scheduling::CpuScheduling {
+                class: hypercolor_types::scheduling::CpuSchedulingClass::Idle,
+                nice: 5,
+            })
+        },
+        ..crate::startup::HostCapabilities::ISOLATED
+    };
+    let read = status_json(AppState::builder().with_capabilities(reading).build()).await;
+    assert_eq!(
+        read["data"]["cpu_scheduling"],
+        json!({ "class": "idle", "nice": 5 })
     );
 }

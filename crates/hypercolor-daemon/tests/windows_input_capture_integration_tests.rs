@@ -5,6 +5,9 @@
 
 #![cfg(target_os = "windows")]
 
+#[path = "support/rig.rs"]
+mod rig;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -54,6 +57,7 @@ fn host_device(source_id: &'static str, keyboard: bool) -> Arc<HostInputDevice> 
         },
         session_generation: 1,
         device_generation: 1,
+        usb_id: None,
     })
 }
 
@@ -105,6 +109,7 @@ async fn install_effect_with_test_demand_activation(
     scene.transition.duration_ms = 0;
     scene.unassigned_behavior = UnassignedBehavior::Off;
     scene.zones = vec![Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Fixture".to_owned(),
         description: None,
@@ -119,6 +124,9 @@ async fn install_effect_with_test_demand_activation(
         layers_version: 0,
     }];
     let mut scenes = state.scene_manager.snapshot().await;
+    scenes
+        .restore_partition(rig::rig_of(&scene.zones))
+        .expect("fixture zone becomes the rig's");
     scenes.create(scene.clone()).expect("fixture scene creates");
     scenes
         .activate(&scene.id, None)

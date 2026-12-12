@@ -19,7 +19,7 @@ use hypercolor_types::host_input::{
 use hypercolor_worker_retention::{retain_worker, spawn_worker};
 use tracing::{debug, info, trace, warn};
 
-use crate::shared::normalize_evdev_key;
+use crate::shared::{normalize_evdev_key, usb_id_from_input_id};
 use crate::{
     DeviceOpenState, DeviceOpenStatus, EvdevInputConfig, EvdevInputError, EvdevInputResult,
     EvdevWorkerState,
@@ -481,6 +481,10 @@ fn rescan_devices(context: &mut WorkerContext) {
                     capabilities: capabilities.public(),
                     session_generation: context.config.session_generation,
                     device_generation,
+                    usb_id: {
+                        let id = device.input_id();
+                        usb_id_from_input_id(id.bus_type().0, id.vendor(), id.product())
+                    },
                 });
                 info!(
                     device = %descriptor.label,
@@ -893,6 +897,7 @@ mod tests {
             },
             session_generation: 7,
             device_generation: 1,
+            usb_id: None,
         })
     }
 
@@ -1029,6 +1034,7 @@ mod tests {
             capabilities: capabilities.public(),
             session_generation: 7,
             device_generation: 2,
+            usb_id: None,
         });
         let mut pending = PendingEvents::new();
 

@@ -55,7 +55,7 @@ crates/
   hypercolor-pipewire-interop/     # Audited XDG Portal + PipeWire capture boundary (native on Linux, stubs elsewhere)
   hypercolor-linux-gpu-interop/    # Linux GL/Vulkan texture import boundary for Servo frames
   hypercolor-linux-input/          # Linux evdev host keyboard and pointer capture
-  hypercolor-linux-session/        # Linux session/power monitors, systemd notify, procfs, parent-death guard
+  hypercolor-linux-session/        # Linux session/power monitors, systemd notify, procfs, parent-death guard, startup CPU scheduling class
   hypercolor-macos-capture/        # macOS ScreenCaptureKit acquisition and retained frame ownership
   hypercolor-macos-gpu-interop/    # macOS IOSurface/Metal texture import boundary
   hypercolor-macos-input/          # macOS CGEventTap keyboard and pointer capture
@@ -379,7 +379,7 @@ The daemon exposes REST + WebSocket on `:9420` (Axum):
 - `GET /api/v1/effects`: List all effects
 - `POST /api/v1/effects/{id}/apply`: Apply an effect to a scene zone
 - `GET/PATCH /api/v1/scene`: Read or update the live scene
-- `POST /api/v1/scene/deactivate`: Return to the default scene
+- `POST /api/v1/scene/deactivate`: Take the active scene off, or a named scene or some zones, down to the scenes beneath
 - `POST /api/v1/scene/clear`: Clear one zone or the whole live scene
 - `PATCH /api/v1/scene/zones/{zone}/layers/{layer}/controls`: Update live controls
 - `GET /api/v1/devices`: Connected devices
@@ -388,7 +388,7 @@ The daemon exposes REST + WebSocket on `:9420` (Axum):
 - `POST /api/v1/scenes/{id}/activate`: Scene activation
 - `GET/POST /api/v1/layouts`: Spatial layout CRUD
 - `WebSocket /api/v1/ws`: Real-time state (events, canvas frames, metrics, spectrum)
-- **MCP server**: 22 tools, 5 resources, and 4 prompt templates for AI integration
+- **MCP server**: 22 tools, 6 resources, and 4 prompt templates for AI integration
 
 Response envelope: `{ data: T, meta: { api_version, request_id, timestamp } }`.
 

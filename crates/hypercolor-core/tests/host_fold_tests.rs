@@ -17,6 +17,7 @@ fn device(id: &str, keyboard: bool, pointer: bool, generation: u64) -> Arc<HostI
         capabilities: HostInputCapabilities { keyboard, pointer },
         session_generation: 1,
         device_generation: generation,
+        usb_id: None,
     })
 }
 
@@ -429,6 +430,7 @@ fn metadata_refresh_preserves_same_incarnation_pointer_state() {
         capabilities: original.capabilities,
         session_generation: original.session_generation,
         device_generation: original.device_generation,
+        usb_id: None,
     });
     let second = [
         HostInputEvent::DeviceArrived {

@@ -1,5 +1,8 @@
 //! Integration tests for daemon discovery scan scoping.
 
+#[path = "support/rig.rs"]
+mod rig;
+
 #[path = "support/discovery_metadata.rs"]
 mod discovery_metadata;
 
@@ -15,6 +18,7 @@ use hypercolor_core::config::ConfigManager;
 use hypercolor_core::device::{
     BackendManager, DeviceLifecycleManager, DeviceRegistry, UsbProtocolConfigStore,
 };
+use hypercolor_core::scene::screens::screen_zone_id;
 use hypercolor_core::scene::{SceneManager, make_scene};
 use hypercolor_core::spatial::SpatialEngine;
 use hypercolor_daemon::SceneTransactionQueue;
@@ -839,7 +843,7 @@ fn make_runtime_with_registry_and_layout(
         HashMap::new()
     } else {
         HashMap::from([(
-            LayoutAutoExclusionKey::zone(SceneId::DEFAULT, primary_zone_id),
+            LayoutAutoExclusionKey::zone(primary_zone_id),
             excluded_device_ids,
         )])
     };
@@ -1421,7 +1425,8 @@ fn display_surface_zone(name: &str, device_id: DeviceId, layers: Vec<SceneLayer>
     let mut layout = empty_layout();
     layout.id = format!("zone-{name}");
     Zone {
-        id: ZoneId::new(),
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
+        id: screen_zone_id(device_id),
         name: name.to_owned(),
         description: Some(format!("Screen surface for {name}")),
         layers,
@@ -1591,10 +1596,10 @@ async fn complete_sweep_moves_display_zones_off_identities_minted_before_driver_
     ];
     let scene_id = scene.id;
     let legacy_push2_zone_id = scene.zones[0].id;
-    let face_zone_id = scene.zones[1].id;
-    let current_push2_zone_id = scene.zones[2].id;
+    let legacy_lcd_zone_id = scene.zones[1].id;
     let current_lcd_zone_id = scene.zones[3].id;
     let mut manager = SceneManager::with_default_layout(empty_layout());
+    scene.zones.extend(rig::blank_looks(manager.zone_records()));
     manager
         .create(scene)
         .expect("fixture scene should be valid");
@@ -1652,7 +1657,11 @@ async fn complete_sweep_moves_display_zones_off_identities_minted_before_driver_
     let scene = migrated.get(&scene_id).expect("migrated scene");
     assert!(scene.validate().is_ok(), "{:?}", scene.validate());
     assert_eq!(
-        scene.zones.len(),
+        scene
+            .zones
+            .iter()
+            .filter(|zone| zone.role == ZoneRole::Display)
+            .count(),
         2,
         "one display zone per physical display"
     );
@@ -1661,7 +1670,10 @@ async fn complete_sweep_moves_display_zones_off_identities_minted_before_driver_
     let [lcd] = display_zones_targeting(scene, stable_device_id(CURRENT_LCD))[..] else {
         panic!("the LCD should keep exactly one display zone");
     };
-    assert_eq!(lcd.id, face_zone_id, "the zone carrying the face survives");
+    assert_eq!(
+        lcd.id, current_lcd_zone_id,
+        "the zone carrying the face takes the live LCD's id"
+    );
     assert_eq!(
         lcd.layers.iter().map(|layer| layer.id).collect::<Vec<_>>(),
         vec![face_id],
@@ -1680,18 +1692,17 @@ async fn complete_sweep_moves_display_zones_off_identities_minted_before_driver_
         drain_scene_events(&mut events, scene_id),
         vec![
             SceneEventShape::Zone(
-                legacy_push2_zone_id,
+                current_lcd_zone_id,
                 ZoneRole::Display,
                 ZoneChangeKind::Updated
             ),
-            SceneEventShape::Zone(face_zone_id, ZoneRole::Display, ZoneChangeKind::Updated),
             SceneEventShape::Zone(
-                current_push2_zone_id,
+                legacy_push2_zone_id,
                 ZoneRole::Display,
                 ZoneChangeKind::Removed
             ),
             SceneEventShape::Zone(
-                current_lcd_zone_id,
+                legacy_lcd_zone_id,
                 ZoneRole::Display,
                 ZoneChangeKind::Removed
             ),
@@ -2399,6 +2410,14 @@ static LANE_FAILING_DRIVER: DriverDescriptor = DriverDescriptor::new(
     false,
 );
 
+static LANE_NETWORK_DRIVER: DriverDescriptor = DriverDescriptor::new(
+    "lane_network",
+    "Lane Network Discovery",
+    DriverTransportKind::Network,
+    true,
+    false,
+);
+
 /// Discovery driver for lane tests: reports `devices`, optionally waits
 /// for a release first, or fails outright.
 #[derive(Clone)]
@@ -2751,6 +2770,45 @@ async fn a_complete_empty_scan_retires_what_it_did_not_see() {
     assert_eq!(result.vanished_devices, vec![departed.to_string()]);
     assert_eq!(result.scanners[0].status, "ok");
     assert!(result.scanners[0].gaps.is_empty());
+}
+
+#[tokio::test]
+async fn a_live_network_device_rides_out_one_missed_scan() {
+    let temp_dir = tempfile::tempdir().expect("tempdir should be created");
+    let driver = LaneDiscoveryDriver::new(&LANE_NETWORK_DRIVER);
+    let runtime = lane_runtime(&temp_dir, &[&driver]);
+    let strip = track_connected(&runtime, &lane_device(&LANE_NETWORK_DRIVER, "strip")).await;
+
+    let first = scan_lane_target(&runtime, &LANE_NETWORK_DRIVER).await;
+
+    assert!(
+        first.vanished_devices.is_empty(),
+        "one lost probe must not retire a device that is streaming"
+    );
+    assert_eq!(
+        runtime.lifecycle_manager.lock().await.state(strip),
+        Some(DeviceState::Connected)
+    );
+    assert_eq!(
+        runtime
+            .device_registry
+            .get(&strip)
+            .await
+            .map(|tracked| tracked.state),
+        Some(DeviceState::Connected)
+    );
+
+    let second = scan_lane_target(&runtime, &LANE_NETWORK_DRIVER).await;
+
+    assert_eq!(
+        second.vanished_devices,
+        vec![strip.to_string()],
+        "a second miss in a row retires it"
+    );
+    assert_ne!(
+        runtime.lifecycle_manager.lock().await.state(strip),
+        Some(DeviceState::Connected)
+    );
 }
 
 #[tokio::test]

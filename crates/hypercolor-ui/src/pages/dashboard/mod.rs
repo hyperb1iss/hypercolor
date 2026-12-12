@@ -59,16 +59,8 @@ use timeline::{BackpressureBanner, FrameTimelinePanel, LatestFramePanel, PacingP
 
 const HISTORY_SIZE: usize = 60;
 const MIN_PREVIEW_WIDTH: f64 = 360.0;
-// Absolute ceiling, used only as the upper bound of the viewport-adaptive
-// clamp so a 4K display still behaves sensibly. Day-to-day the practical
-// ceiling comes from `max_preview_width()` below.
 const ABSOLUTE_MAX_PREVIEW_WIDTH: f64 = 2400.0;
-// Floor for the adaptive ceiling so the slider never gets tighter than the
-// original hard-coded cap on smaller viewports.
-const MIN_ADAPTIVE_MAX_PREVIEW_WIDTH: f64 = 820.0;
-// Room reserved for sidebar + page padding + resize handle + a usable
-// favorites panel when the preview is pushed to its maximum.
-const PREVIEW_MAX_SIBLING_RESERVE_PX: f64 = 600.0;
+const FAVORITES_AND_HANDLE_WIDTH: f64 = 340.0;
 // Default preview cabinet width and the tallest the hero row gets. The
 // cabinet hugs its picture inside these bounds: a tall source narrows it,
 // a wide source shortens the row, so the picture keeps the source's aspect
@@ -86,16 +78,6 @@ const PRESET_STRIP_ESTIMATE_PX: f64 = 46.0;
 // the old squished layout would otherwise pin the preview at 460px.
 const PREVIEW_WIDTH_STORAGE_KEY: &str = "hc-dashboard-preview-width-v2";
 const DASHBOARD_PREVIEW_FPS_CAP: u32 = 60;
-
-/// Practical upper bound for the draggable preview column: viewport width
-/// minus the reserve for sidebar, padding, handle, and favorites panel.
-/// Falls back to the floor on tiny viewports so the drag never feels more
-/// restrictive than it used to.
-fn max_preview_width() -> f64 {
-    let viewport_width = browser_viewport_width(1920.0);
-    (viewport_width - PREVIEW_MAX_SIBLING_RESERVE_PX)
-        .clamp(MIN_ADAPTIVE_MAX_PREVIEW_WIDTH, ABSOLUTE_MAX_PREVIEW_WIDTH)
-}
 
 /// Reads the viewport's CSS-pixel width, used when fullscreen takes over
 /// and the cabinet spans the entire window.
@@ -151,11 +133,20 @@ pub fn DashboardPage() -> impl IntoView {
     let fullscreenchange_listener: StoredValue<Option<EventHandle>, LocalStorage> =
         StoredValue::new_local(None);
 
-    // Resizable preview column — persisted across reloads.
+    // Measure the row itself so a sidebar resize cannot squeeze Favorites
+    // out of view. Keep the stored width intact while the panes stack.
+    let row = NodeRef::<html::Div>::new();
+    let available = leptos_use_element_size::use_element_size(row).width;
+    let stacked =
+        Memo::new(move |_| available.get() < MIN_PREVIEW_WIDTH + FAVORITES_AND_HANDLE_WIDTH);
+    let max_width = move || {
+        (available.get() - FAVORITES_AND_HANDLE_WIDTH)
+            .clamp(MIN_PREVIEW_WIDTH, ABSOLUTE_MAX_PREVIEW_WIDTH)
+    };
     let (preview_width, set_preview_width) = signal(
         read_stored_width()
             .unwrap_or(DEFAULT_PREVIEW_WIDTH)
-            .clamp(MIN_PREVIEW_WIDTH, max_preview_width()),
+            .clamp(MIN_PREVIEW_WIDTH, ABSOLUTE_MAX_PREVIEW_WIDTH),
     );
     let drag_start_width = StoredValue::new(0.0_f64);
 
@@ -176,8 +167,16 @@ pub fn DashboardPage() -> impl IntoView {
     let hero = Memo::new(move |_| {
         hug_cabinet(
             preview_source.get(),
-            preview_width.get(),
-            HERO_ROW_HEIGHT_PX,
+            if stacked.get() {
+                available.get().max(1.0)
+            } else {
+                preview_width.get().min(max_width())
+            },
+            if stacked.get() {
+                f64::INFINITY
+            } else {
+                HERO_ROW_HEIGHT_PX
+            },
             cabinet_chrome.get(),
             MIN_PREVIEW_WIDTH,
         )
@@ -196,7 +195,7 @@ pub fn DashboardPage() -> impl IntoView {
     });
     let on_drag = Callback::new(move |delta_x: f64| {
         let base = drag_start_width.get_value();
-        let new_w = (base + delta_x).clamp(MIN_PREVIEW_WIDTH, max_preview_width());
+        let new_w = (base + delta_x).clamp(MIN_PREVIEW_WIDTH, max_width());
         set_preview_width.set(new_w);
     });
     let on_drag_end = Callback::new(move |()| {
@@ -453,39 +452,19 @@ pub fn DashboardPage() -> impl IntoView {
 
             <div class="ambient-scroll page-scroll flex-1 min-h-0 overflow-y-auto" style:--ambient-hue=crate::ambient::hue_style()>
                 <div class="p-4 pt-3 md:p-6 md:pt-4 flex flex-col gap-4 min-h-full">
-                    // ── Hero row: preview on the left, favorites on the
-                    // right, draggable splitter between them. Fixed height
-                    // so the stats section below stays visible on load. ──
-                    // Below `md` the splitter row stacks: full-width 16:9
-                    // preview over a fixed-height favorites panel, no drag
-                    // handle. The `!` overrides beat the splitter's inline
-                    // pixel height/width, which only mean anything with a
-                    // horizontal layout to divide.
                     <div
-                        class="flex items-stretch gap-0 shrink-0 max-md:flex-col max-md:gap-3 max-md:h-auto!"
-                        style=move || format!("height: {}px", hero.get().1)
+                        node_ref=row
+                        class="flex items-stretch shrink-0"
+                        class:flex-col=stacked
+                        class:gap-3=stacked
                     >
                         <div
                             node_ref=preview_wrapper_ref
-                            class="dashboard-hero-preview shrink-0 h-full max-md:w-full!"
+                            class="dashboard-hero-preview shrink-0"
                             class:fullscreen-preview=move || fullscreen.get()
                             style=move || {
-                                // Phones stack the hero at full width, so its
-                                // height follows the source's aspect there.
-                                let (width, height) = preview_source.get();
-                                let phone = format!(
-                                    "--hero-source-ratio: {height} / {width}; \
-                                     --hero-chrome: {}px; --hero-chrome-x: {CABINET_BORDER_X_PX}px;",
-                                    cabinet_chrome.get().height
-                                );
-                                if fullscreen.get() {
-                                    // Class drives the positioning; style is
-                                    // still set so the non-fullscreen state
-                                    // cleanly takes over when toggled off.
-                                    phone
-                                } else {
-                                    format!("width: {}px; {phone}", hero.get().0)
-                                }
+                                let (width, height) = hero.get();
+                                format!("width: {width}px; height: {height}px")
                             }
                         >
                             <PreviewCabinet
@@ -497,7 +476,7 @@ pub fn DashboardPage() -> impl IntoView {
                             />
                         </div>
 
-                        <div class="max-md:hidden flex items-stretch h-full">
+                        <div class="flex items-stretch" class:hidden=stacked>
                             <ResizeHandle
                                 on_drag_start=on_drag_start
                                 on_drag=on_drag
@@ -505,7 +484,7 @@ pub fn DashboardPage() -> impl IntoView {
                             />
                         </div>
 
-                        <div class="flex-1 min-w-0 h-full flex flex-col min-h-0 max-md:flex-none max-md:h-72">
+                        <div class="min-w-0 min-h-0 flex flex-col" class:h-72=stacked class:flex-1=move || !stacked.get()>
                             <FavoritesPanel />
                         </div>
                     </div>
@@ -678,6 +657,7 @@ fn LayoutMenu(
                             view! {
                                 <button
                                     type="button"
+                                    aria-pressed=visible.to_string()
                                     class="flex items-center gap-2.5 px-2 py-1.5 rounded-md text-left \
                                            text-[11px] transition-colors hover:bg-surface-hover/40"
                                     on:click=move |_| {

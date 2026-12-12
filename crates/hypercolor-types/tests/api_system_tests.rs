@@ -199,3 +199,53 @@ fn latest_frame_status_from_a_daemon_without_zone_sampling_counters_decodes() {
     assert_eq!(decoded.gpu_sampling_passes, 0);
     assert_eq!(decoded.zone_composition_skips, 0);
 }
+
+#[test]
+fn status_cpu_scheduling_is_optional_and_tolerates_unknown_classes() {
+    use hypercolor_types::scheduling::{CpuScheduling, CpuSchedulingClass};
+
+    let absent = serde_json::to_value(SystemStatus::default()).expect("status serializes");
+    assert!(absent.get("cpu_scheduling").is_none(), "{absent}");
+
+    let status = SystemStatus {
+        cpu_scheduling: Some(CpuScheduling {
+            class: CpuSchedulingClass::Batch,
+            nice: 5,
+        }),
+        ..SystemStatus::default()
+    };
+    let wire = serde_json::to_value(&status).expect("status serializes");
+    assert_eq!(
+        wire["cpu_scheduling"],
+        serde_json::json!({ "class": "batch", "nice": 5 })
+    );
+    let back: SystemStatus = serde_json::from_value(wire).expect("status deserializes");
+    assert_eq!(back.cpu_scheduling, status.cpu_scheduling);
+
+    // A class from a newer daemon reads as unknown instead of failing.
+    let newer: CpuScheduling =
+        serde_json::from_value(serde_json::json!({ "class": "ext", "nice": 0 }))
+            .expect("unknown class deserializes");
+    assert_eq!(newer.class, CpuSchedulingClass::Unknown);
+}
+
+#[test]
+fn cpu_scheduling_classes_name_themselves_and_know_which_yield() {
+    use hypercolor_types::scheduling::CpuSchedulingClass;
+
+    for (class, name, background) in [
+        (CpuSchedulingClass::Normal, "normal", false),
+        (CpuSchedulingClass::Batch, "batch", true),
+        (CpuSchedulingClass::Idle, "idle", true),
+        (CpuSchedulingClass::Realtime, "realtime", false),
+        (CpuSchedulingClass::Unknown, "unknown", false),
+    ] {
+        assert_eq!(class.as_str(), name);
+        assert_eq!(class.to_string(), name);
+        assert_eq!(class.is_background(), background, "{class}");
+        assert_eq!(
+            serde_json::to_value(class).expect("class serializes"),
+            serde_json::json!(name)
+        );
+    }
+}

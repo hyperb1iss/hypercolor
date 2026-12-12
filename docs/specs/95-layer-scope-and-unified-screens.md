@@ -369,16 +369,20 @@ segment: a stored layout mints its own, so the same segment of the same device
 can be held under a different id by each layout. Two rules follow.
 
 - **A wholesale replacement of a zone's outputs carries its scopes across.**
-  When a primary zone that follows the active layout takes a layout whole, or
-  an effect apply does the same, each scope id the new outputs lack is matched
-  through the old output it named: if that device and segment is held exactly
-  once among the outputs being replaced and exactly once among the outputs
-  replacing them, the id is rewritten to the new output's. That is identity,
-  not widening. It needs nothing but the zone, so it holds at startup and in a
-  snapshot-locked scene. If either side holds the segment more than once,
-  nothing says which one the layer means and the id is left alone: it is
-  dormant until its own output returns, so a trip through another layout and
-  back leaves the layer where it was.
+  When a primary zone that follows the active layout takes a layout whole,
+  its LEDs can come back under other ids, cut into other components. A new
+  output takes over from outputs that left when it has only LEDs the scope's
+  outputs had between them, and none that an output outside the scope had.
+  Every such output joins the scope. An id that left goes from the scope when
+  the scope's new outputs take it over in the same way, and stays, dormant,
+  when some of its LEDs went nowhere. An output that is no component has its
+  whole segment, whose length a layout does not say, so only another such
+  output takes it over in full. That is identity, not widening, and it needs
+  nothing but the zone, so it holds at startup and in a snapshot-locked scene.
+  Both halves ask one question, so a trip through another layout and back
+  leaves a scope as it was. The one exception is a scope that was waiting for
+  an output the other layout has: the layer was on it there, and nothing says
+  it should not stay on those LEDs.
 - **An id whose segment is gone stays and goes dormant.** When an output is
   unassigned (`core/src/scene/mod.rs:1016-1043`), when its device is
   forgotten, or when a layout holds no output for its segment, its id stays in
@@ -731,12 +735,9 @@ scene's extent keeps its picture when it does: its base class frame is the
 ground of the scene canvas, in place of black, and each output's box is then
 drawn from its class (§5.9).
 
-**Transitions.** Spec 86 §4.1 blends in LED space when either scene is sampled
-per zone. A zone with more than one class is sampled per class, so it is on
-that path in both directions with no further test. A fade out of per-zone LEDs
-into a single-zone scene samples the incoming zone's own frame and blends that.
-When the incoming frame is on the CPU its colors are in hand, and the sampling
-set resolves with no GPU dispatch, on either compositor backend.
+**Transitions.** Spec 86 §4.1 blends every transition on the LEDs, from the
+incoming scene's own samples. A zone with more than one class is sampled per
+class, so no output passes through a layer outside its scope on the way.
 
 ### 5.5 Framing: one mapping from a layer's source to the zone
 
@@ -978,8 +979,8 @@ Per scene on the GPU backend. "Class" means a class beyond the base.
 | Stabilization | One texture copy per changed class per frame | Skipped when the class's composition key matches (Spec 86 §2.1) |
 | Sampling | One compute pass per class in the existing dispatch | Same encoder, submit, and readback |
 | Area tables | One summed-area scan per class texture whose outputs use area sampling | The scan runs per pass today (`gpu_sampling.rs:1308-1320`) |
-| Scene projection | One projection layer per output, every frame, for any scene with more than one sampling source | A one-zone scene with a class leaves the lone-zone path and starts paying this (`scene_assembly.rs:91-94`; Spec 86 §11.3) |
-| Zone preview | One retained RGBA texture at the zone extent, and one composite of the base class and at most one box per output per frame the preview is due | Only for a zone with more than one class, and only while a subscriber selects that zone |
+| Scene projection | One projection layer per output, for any scene with more than one sampling source, on each frame something reads the scene canvas: a due `canvas` frame or capture, a `scene_canvas` receiver, a scene transition | A one-zone scene with a class leaves the lone-zone path and starts paying this, one layer per scoped output over its base class (Spec 86 §11.3) |
+| Zone preview | One retained RGBA texture at the zone extent, and one composite of the base class and one box per scoped output per frame the preview is due | Only for a zone with more than one class that a subscriber selects |
 | Input | One `LayerPlacement` and one scope set per interactive scoped layer | Rebuilt when the layout or the layer changes |
 
 The class count is the number of distinct effective stacks, at most the number
@@ -1022,17 +1023,35 @@ for people, built from class textures with an explicit overlap order:
   frame per zone and adds one layer per output (`projection.rs:205-254`). It
   takes the output's class frame instead. Each box then shows what its LEDs
   show, in the existing order: LED outputs in zone order, then screens
-  (`projection.rs:63-88`). Where boxes overlap, the later one wins, in the
-  picture only. A lone zone with more than one class lays its base class under
-  the boxes (§5.4).
+  (`projection.rs:63-88`). Within each of those runs, a zone with more than
+  one class draws its base-class boxes first and its scoped boxes after
+  them, so none of its unscoped boxes covers one of its own scoped boxes
+  in that run. Zones still draw in zone order, and screens after every LED
+  output: in a canvas of several zones, a later zone's unscoped LED box
+  lands over an earlier zone's scoped one, and an unscoped screen box over
+  any scoped LED box it overlaps. Otherwise, where boxes overlap, the later
+  one wins, in the picture only.
+  A lone zone with more than one class lays its base class under the boxes
+  (§5.4) and then draws no base-class box at all, LED output or screen: the
+  base already lies under everything. So there, unlike in a canvas of several
+  zones, a scoped LED box shows over an unscoped screen box it overlaps. The
+  picture exists to show the scoped layers, and no screen reads it (§5.10).
 - **Zone preview.** Studio's per-zone preview (Spec 86 §5.2) for a zone with
   more than one class has no single frame that is its picture, so one is
-  composed at the zone's extent: the base class, then every output's box from
-  its own class in the scene canvas's order, LED outputs and then screens, the
-  later box winning. An output of the base class takes its turn like any
-  other, and paints again only where it follows a scoped box it overlaps. The
-  picture is kept in a texture of its own, made only while a subscriber selects
-  that zone, and first shown one frame after the subscription.
+  composed at the zone's extent: the base class everywhere, then the box of
+  every output outside the base class from its own class, LED outputs and
+  then screens, the later box winning among them. An output of the base
+  class draws nothing. Its box drawn over a scoped one would hide the scoped
+  layer from the picture, though the scoped output's LEDs show it, and on a
+  real default zone the large unscoped strips cross every input surface and
+  come later in the layout. A lone zone's scene canvas is the same picture.
+  The picture is kept in a texture of its own, made only on a frame the
+  zone's preview is due for a subscriber that selects it, and its preview
+  lane is kept between those frames. On the GPU a due frame publishes the
+  newest picture whose readback has landed, staged on that frame or an
+  earlier due one, so a new subscriber's first picture trails its first due
+  frame by the readback's latency, and later ones by up to one preview
+  interval.
 
 Both pictures place a box through `LayerPlacement::window`, on both backends.
 The box is turned in normalized units, as the sampler turns the output, so on a
@@ -1140,6 +1159,13 @@ transition's eased progress.
   from black. A screen with no base cuts to the incoming picture: one the
   outgoing scene did not place, or one whose panel changed shape since the base
   was taken.
+- **Scope.** A screen goes with the zone that places it. When a transition
+  moves part of the rig (Spec 86 §4.1), a screen whose zone it leaves out gets
+  no base and shows its zone's frames as if no transition ran. A screen the
+  incoming scene does not place goes with the rig. A screen that leaves the
+  scope partway drops its base and shows its zone's frames, whether its zone
+  was cut out of the fade or the screen moved to one the transition leaves
+  out. One that moves into a zone that fades has no base and does the same.
 - **Interruption.** A transition that interrupts another starts each screen
   from the mix that was on its panel: the new base is the incoming backdrop
   over the old base, at the weight of the picture that screen last published.
@@ -1171,12 +1197,6 @@ on its own, and scope classes then only swap the frame it reads.
 ### 5.11 As built in W2
 
 What W2 measured, and the limits it ships with.
-
-**Builds without `wgpu`.** In a build without the `wgpu` feature, which no
-release artifact is and only CI's CPU test and smoke lanes use, a fade out of a
-scene sampled per zone or per class into a single-zone scene samples the
-flattened crossfade, so an output outside a scope can pass through a scoped
-layer's color on the way.
 
 **Placement.** `layer_placement_tests` holds the property test: over
 random frames, canvas aspects and layer transforms, a source point survives
@@ -1230,6 +1250,25 @@ pixel it draws, at more than 800 ms a frame, before any class exists.
 
 The hardware pass of W2, ten minutes on the evidence rig from a stored scene,
 is not in these numbers.
+
+**Pictures.** W2 first drew a base-class box again wherever it followed a
+scoped box it overlapped. On the owner's rig, where large unscoped strips
+cross the input surfaces and come later in the layout, that painted the
+base back over the scoped overlays: about none of two keyboards' overlays
+showed in the zone preview, 2% of a third and 63% of a fourth, while the
+hardware lit them all. It also cost a compose pass per such box. A
+base-class box now draws nothing in a zone preview or a lone zone's scene
+canvas and goes under the scoped boxes of its zone elsewhere, so each
+picture costs one compose pass per scoped box
+(`scoped_overlays_survive_a_soup_of_later_unscoped_boxes`).
+
+Both pictures were also composed on frames nothing read them on: the
+scene projection on every frame, though no UI surface shows the scene
+canvas of a multi-zone scene, at 1.1 to 1.5 ms a frame on the owner's two
+zones and about 82 outputs, and the zone picture on every frame while a
+subscriber selected the zone, at 0.26 ms. Each is now composed only for a
+frame that reads it (Spec 86 §11.3), and the LEDs are the same bytes
+either way (`pictures_are_composed_only_for_the_frames_that_read_them`).
 
 ---
 

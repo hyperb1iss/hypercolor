@@ -29,13 +29,14 @@ pub(super) fn router() -> OpenApiRouter<Arc<AppState>> {
         .routes(openapi::documented_route(
             "/scene/deactivate",
             axum::routing::post(scene::deactivate_scene),
-            [OperationDoc::post::<
-                hypercolor_types::api::scene::SceneDocument,
-            >(
-                "deactivate_scene",
-                "scenes",
-                "Return to the default scene",
-            )],
+            [
+                OperationDoc::post::<hypercolor_types::api::scene::SceneDocument>(
+                    "deactivate_scene",
+                    "scenes",
+                    "Take a scene off, everywhere or in some zones",
+                )
+                .optional_body::<hypercolor_types::api::scene::DeactivateSceneRequest>(),
+            ],
         ))
         .routes(openapi::documented_route(
             "/scene/clear",
@@ -53,8 +54,13 @@ pub(super) fn router() -> OpenApiRouter<Arc<AppState>> {
         ))
         .routes(openapi::documented_route(
             "/scene/zones",
-            axum::routing::post(scene::create_zone),
+            axum::routing::get(scene::list_zones).post(scene::create_zone),
             [
+                OperationDoc::get_list::<hypercolor_types::api::scene::ZoneSummary>(
+                    "list_live_zones",
+                    "scenes",
+                    "List live scene zones",
+                ),
                 OperationDoc::post::<hypercolor_types::api::scene::ZoneResource>(
                     "create_live_zone",
                     "scenes",
@@ -93,6 +99,20 @@ pub(super) fn router() -> OpenApiRouter<Arc<AppState>> {
                 .fenced()
                 .idempotent(),
             ],
+        ))
+        .routes(openapi::documented_route(
+            "/scene/zones/{zone}/frame",
+            axum::routing::get(crate::api::canvas::get_zone_frame),
+            [OperationDoc::get::<serde_json::Value>(
+                "get_zone_frame",
+                "scenes",
+                "Capture a still image of a live zone",
+            )
+            .query::<crate::api::canvas::CanvasFrameQuery>()
+            .component::<crate::canvas_capture::CanvasImageFormat>()
+            .binary(&["image/jpeg", "image/png"])
+            .not_modified()
+            .error_status("503")],
         ))
         .routes(openapi::documented_route(
             "/scene/zones/{zone}/layout",

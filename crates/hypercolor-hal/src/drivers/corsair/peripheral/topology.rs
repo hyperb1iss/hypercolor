@@ -8,7 +8,7 @@ use super::types::{BragiDeviceConfig, CorsairPeripheralTopology};
 
 #[must_use]
 pub fn zones_for_bragi(config: &BragiDeviceConfig) -> Vec<SegmentInfo> {
-    let led_count = u32::try_from(config.led_count).unwrap_or(u32::MAX);
+    let led_count = u32::try_from(config.frame_len()).unwrap_or(u32::MAX);
     if led_count == 0 || config.topology == CorsairPeripheralTopology::None {
         return Vec::new();
     }

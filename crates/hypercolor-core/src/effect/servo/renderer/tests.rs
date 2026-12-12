@@ -648,7 +648,7 @@ fn init_with_canvas_size_returns_before_servo_session_create_completes() {
 }
 
 #[test]
-fn render_into_uses_placeholder_while_servo_load_is_pending() {
+fn a_page_that_is_still_loading_has_nothing_to_draw() {
     let _lock = SHARED_WORKER_STATE_TEST_LOCK
         .lock()
         .expect("shared worker test lock");
@@ -673,22 +673,24 @@ fn render_into_uses_placeholder_while_servo_load_is_pending() {
     let audio = custom_audio(0.5);
     let interaction = custom_interaction(&[], &[]);
     let input = frame_input_with(1.0 / 30.0, 7, &audio, &interaction, 4, 3);
-    let mut target = Canvas::new(1, 1);
+    let mut target = solid_canvas(1, 1, 9, 9, 9);
     let started_at = Instant::now();
 
     renderer
         .render_into(&input, &mut target)
-        .expect("placeholder render should succeed while Servo load is pending");
+        .expect("a render should succeed while the Servo load is pending");
 
     assert!(started_at.elapsed() < Duration::from_millis(20));
     assert!(renderer.load_task.is_some());
     assert!(renderer.session.is_none());
     assert_eq!(target.width(), 4);
     assert_eq!(target.height(), 3);
-    assert_eq!(target.get_pixel(0, 0), Rgba::new(7, 127, 39, 255));
+    assert_eq!(target.get_pixel(0, 0), Rgba::TRANSPARENT);
+    assert_draws_nothing_yet(&mut renderer, &input);
 
     release_tx.send(()).expect("release create-session");
     wait_for_load_completion(&mut renderer);
+    assert_draws_nothing_yet(&mut renderer, &input);
 
     renderer.destroy();
     unload_rx
@@ -697,6 +699,14 @@ fn render_into_uses_placeholder_while_servo_load_is_pending() {
 
     shutdown_shared_servo_worker().expect("shared worker shutdown should succeed");
     assert!(stopped.load(Ordering::SeqCst));
+}
+
+/// Whatever consumer asks, a page without a frame hands its layer none.
+fn assert_draws_nothing_yet(renderer: &mut ServoRenderer, input: &FrameInput<'_>) {
+    let gpu = renderer.render_output(input).expect("render");
+    assert!(matches!(gpu, EffectRenderOutput::Pending), "{gpu:?}");
+    let cpu = renderer.render_cpu_output(input).expect("render");
+    assert!(matches!(cpu, EffectRenderOutput::Pending), "{cpu:?}");
 }
 
 #[test]
@@ -856,8 +866,9 @@ fn presented_frames_count_only_frames_the_current_page_completed() {
 }
 
 /// A session lost before its first frame ends warming without counting a
-/// load failure, and the renderer falls back to placeholders. Only the
-/// presented-frame count tells that state apart from a rendered page.
+/// load failure, and no frame can follow, so its layer draws nothing from
+/// then on instead of waiting. Only the presented-frame count tells that
+/// state apart from a rendered page.
 #[test]
 fn a_session_lost_before_its_first_frame_presents_nothing() {
     let _lock = SHARED_WORKER_STATE_TEST_LOCK
@@ -894,8 +905,13 @@ fn a_session_lost_before_its_first_frame_presents_nothing() {
     let mut target = Canvas::new(640, 480);
     renderer
         .render_into(&input, &mut target)
-        .expect("a lost session still renders placeholders");
-    assert_eq!(target.get_pixel(0, 0), Rgba::new(7, 0, 39, 255));
+        .expect("a lost session still renders");
+    assert_eq!(target.get_pixel(0, 0), Rgba::TRANSPARENT);
+    let output = renderer.render_output(&input).expect("render");
+    assert!(
+        matches!(output, EffectRenderOutput::Cpu(_)),
+        "nothing is pending: {output:?}"
+    );
 
     renderer.destroy();
     reset_shared_servo_worker_state();
@@ -1540,7 +1556,7 @@ fn frame_payloads_skip_unchanged_input_updates() {
 }
 
 #[test]
-fn render_into_without_completed_frame_fills_placeholder_target() {
+fn render_into_without_completed_frame_draws_nothing() {
     let mut renderer = ServoRenderer::new();
     renderer.initialized = true;
 
@@ -1551,12 +1567,12 @@ fn render_into_without_completed_frame_fills_placeholder_target() {
 
     renderer
         .render_into(&input, &mut target)
-        .expect("placeholder render should succeed");
+        .expect("a render without a frame should succeed");
 
     assert_eq!(target.width(), 4);
     assert_eq!(target.height(), 3);
-    assert_eq!(target.get_pixel(0, 0), Rgba::new(7, 127, 39, 255));
-    assert_eq!(target.get_pixel(3, 2), Rgba::new(7, 127, 39, 255));
+    assert_eq!(target.get_pixel(0, 0), Rgba::TRANSPARENT);
+    assert_eq!(target.get_pixel(3, 2), Rgba::TRANSPARENT);
 }
 
 #[test]
@@ -1572,11 +1588,11 @@ fn render_into_ignores_completed_frame_with_stale_dimensions() {
 
     renderer
         .render_into(&input, &mut target)
-        .expect("placeholder render should succeed");
+        .expect("a render without a frame should succeed");
 
     assert_eq!(target.width(), 4);
     assert_eq!(target.height(), 3);
-    assert_eq!(target.get_pixel(0, 0), Rgba::new(7, 127, 39, 255));
+    assert_eq!(target.get_pixel(0, 0), Rgba::TRANSPARENT);
 }
 
 #[test]

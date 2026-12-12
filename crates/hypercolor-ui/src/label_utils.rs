@@ -28,6 +28,16 @@ fn is_acronym(part: &str) -> bool {
     ) || part.chars().any(|ch| ch.is_ascii_digit())
 }
 
+/// Names in a sentence: "Main", "Main and Desk", "Main, Desk and Shelf".
+#[must_use]
+pub fn join_names(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// Order labels the way people count: runs of digits compare by value,
 /// so "TL LCD 2" sorts before "TL LCD 10", and letters compare without
 /// case. Labels that differ only in case or leading zeros still order

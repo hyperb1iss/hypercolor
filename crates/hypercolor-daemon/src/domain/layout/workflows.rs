@@ -7,6 +7,7 @@ use hypercolor_types::api::layouts::{
     LayoutSummary, PreviewLayoutResponse, UpdateLayoutRequest,
 };
 use hypercolor_types::identity::LayoutId;
+use hypercolor_types::scene::Zone;
 use hypercolor_types::spatial::{Output, SamplingMode, SpatialLayout};
 
 use crate::domain::DomainError;
@@ -480,19 +481,80 @@ impl LayoutContext {
     pub(crate) async fn commit_member_edit_under_guard(
         &self,
         guard: &LayoutUpdateGuard,
-        mut mutation: SceneMutation,
+        mutation: SceneMutation,
         left: &[String],
         placed: &[(usize, Output)],
+    ) -> Result<SceneCommit, DomainError> {
+        self.commit_with_layout_under_guard(guard, mutation, "membership edit", |layout| {
+            apply_member_edit(layout, left, placed);
+        })
+        .await
+    }
+
+    /// Commit the deletion of the rig's last custom zone, writing what the
+    /// primary zone holds into the active layout in the same commit.
+    ///
+    /// The primary zone follows the active layout from this commit on, and
+    /// the layout still describes the rig as it was before it was split. Left
+    /// alone, the next rebuild would put back members and placements the user
+    /// has since changed, and hand the deleted zone's outputs to the primary
+    /// zone. So the layout takes the zone's outputs as they are and no other,
+    /// and the devices it loses are kept out of automatic layout, or the next
+    /// discovery sweep would bring them back. An edit of the stored layout
+    /// that was never applied stays in it; see [`take_followed`].
+    ///
+    /// `mutation` has already deleted `deleted`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::commit_member_edit_under_guard`].
+    pub(crate) async fn commit_followed_zone_under_guard(
+        &self,
+        guard: &LayoutUpdateGuard,
+        mut mutation: SceneMutation,
+        deleted: &Zone,
+    ) -> Result<SceneCommit, DomainError> {
+        let Some(followed) = mutation
+            .scenes()
+            .followed_primary_zone()
+            .map(|zone| zone.layout.clone())
+        else {
+            return self.publication.scenes().commit_mutation(mutation).await;
+        };
+        let current = self.current();
+        let take_zone = |layout: &mut SpatialLayout| take_followed(layout, &current, &followed);
+        let mut next = current.clone();
+        take_zone(&mut next);
+        mutation.realign_primary_layout(&next);
+        let commit = self
+            .commit_with_layout_under_guard(guard, mutation, "zone deletion", take_zone)
+            .await?;
+        let held = [current.zones, deleted.layout.zones.clone()].concat();
+        self.exclusions
+            .reconcile_layout(&current.id, &held, &next.zones)
+            .await;
+        Ok(commit)
+    }
+
+    /// Commit a scene mutation and an edit of the active layout as one: the
+    /// stored entry is persisted first, and the published layout is replaced
+    /// inside the commit.
+    async fn commit_with_layout_under_guard(
+        &self,
+        guard: &LayoutUpdateGuard,
+        mut mutation: SceneMutation,
+        operation: &'static str,
+        edit: impl Fn(&mut SpatialLayout),
     ) -> Result<SceneCommit, DomainError> {
         let current = self.current();
         let layout_id = current.id.clone();
         let stored = self.catalog.entries().read().await.get(&layout_id).cloned();
 
         let mut published = current.clone();
-        apply_member_edit(&mut published, left, placed);
+        edit(&mut published);
         let mut stored_next = stored.clone();
         if let Some(layout) = stored_next.as_mut() {
-            apply_member_edit(layout, left, placed);
+            edit(layout);
         }
 
         let stored_changed = stored_next != stored;
@@ -514,11 +576,7 @@ impl LayoutContext {
                     .await
                     .err()
                     .map(|error| format!("layout store rollback failed: {error}"));
-                return Err(layout_store_persistence_error(
-                    "membership edit",
-                    error,
-                    rollback,
-                ));
+                return Err(layout_store_persistence_error(operation, error, rollback));
             }
         }
 
@@ -875,6 +933,45 @@ impl LayoutContext {
         }
         drop(guard);
         active_layout_error.map_or(Ok(()), Err)
+    }
+}
+
+/// Give a copy of the active layout what the zone that follows it holds.
+///
+/// The published copy takes the zone's outputs as they are. The stored copy
+/// may have edits that were saved and never applied, so an output whose
+/// stored copy is not the published one stays as it was saved, or stays out,
+/// and one that only the stored copy has stays in.
+fn take_followed(layout: &mut SpatialLayout, published: &SpatialLayout, followed: &SpatialLayout) {
+    // LED positions are derived, and a stored output may not carry them.
+    let held = |layout: &SpatialLayout, id: &str| {
+        let output = layout.zones.iter().find(|output| output.id == id);
+        output.cloned().map(|output| Output {
+            led_positions: Vec::new(),
+            ..output
+        })
+    };
+    let mut zones = Vec::new();
+    for output in &followed.zones {
+        let saved = layout.zones.iter().find(|saved| saved.id == output.id);
+        if held(layout, &output.id) == held(published, &output.id) {
+            zones.push(output.clone());
+        } else {
+            zones.extend(saved.cloned());
+        }
+    }
+    let only_saved = |output: &&Output| {
+        held(published, &output.id).is_none() && held(followed, &output.id).is_none()
+    };
+    zones.extend(layout.zones.iter().filter(only_saved).cloned());
+    layout.zones = zones;
+    if layout.default_sampling_mode == published.default_sampling_mode {
+        layout
+            .default_sampling_mode
+            .clone_from(&followed.default_sampling_mode);
+    }
+    if layout.default_edge_behavior == published.default_edge_behavior {
+        layout.default_edge_behavior = followed.default_edge_behavior;
     }
 }
 

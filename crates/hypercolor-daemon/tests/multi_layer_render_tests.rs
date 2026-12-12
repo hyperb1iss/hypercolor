@@ -1,3 +1,6 @@
+#[path = "support/rig.rs"]
+mod rig;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -101,6 +104,7 @@ fn solid_layer(effect_id: EffectId, color: [f32; 4], blend: BlendMode, opacity: 
 
 fn render_zone(name: &str, _effect_id: EffectId, layers: Vec<SceneLayer>) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: name.into(),
         description: None,
@@ -176,6 +180,9 @@ async fn install_scene(state: &mut RenderThreadState, zones: Vec<Zone>) {
     scene.zones = zones;
     scene.unassigned_behavior = UnassignedBehavior::Off;
     let mut scene_manager = state.scene_manager.snapshot().await;
+    scene_manager
+        .restore_partition(rig::rig_of(&scene.zones))
+        .expect("the scene's zones are a rig");
     scene_manager.create(scene.clone()).expect("create scene");
     scene_manager
         .activate(&scene.id, None)
@@ -264,8 +271,8 @@ async fn display_layer_stack_publishes_separately_from_scene_canvas() {
         let registry = state.effect_registry.read().await;
         builtin_effect_id(&registry, "solid_color")
     };
-    let display_zone_id = ZoneId::new();
     let display_device_id = DeviceId::new();
+    let display_zone_id = hypercolor_core::scene::screens::screen_zone_id(display_device_id);
     let zone_canvas_sender = state.event_bus.zone_canvas_sender(display_zone_id);
     let mut zone_canvas_rx = zone_canvas_sender.subscribe();
     let scene_zone = render_zone(

@@ -56,6 +56,7 @@ pub mod scene_tree;
 pub(crate) mod screen;
 pub mod spatial;
 pub mod zone;
+pub mod zone_selector;
 
 use hypercolor_types::controls::RejectedControlChange;
 use hypercolor_types::device::DeviceId;

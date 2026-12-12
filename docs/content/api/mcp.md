@@ -1,6 +1,6 @@
 +++
 title = "MCP server"
-description = "Hypercolor's Model Context Protocol server: 22 tools, 5 resources, 4 prompts over Streamable HTTP. Canonical docs live in Agents."
+description = "Hypercolor's Model Context Protocol server: 22 tools, 6 resources, 4 prompts over Streamable HTTP. Canonical docs live in Agents."
 weight = 80
 +++
 
@@ -17,7 +17,7 @@ shapes, and the prompt templates) lives in the **Agents** section. Start there:
 - [Agents & MCP overview](@/agents/_index.md): MCP vs CLI and the three primitives
 - [MCP setup](@/agents/mcp-setup.md): Claude Code / Desktop / Cursor / Zed config
 - [Tools reference](@/agents/tools-reference.md): all 22 tools, full JSON schema
-- [Resources reference](@/agents/resources-reference.md): the 5 `hypercolor://` resources
+- [Resources reference](@/agents/resources-reference.md): the 6 `hypercolor://` resources
 - [Prompt templates](@/agents/prompt-templates.md): the 4 shipped prompts
   {% </callout> %}
 
@@ -91,7 +91,7 @@ The three MCP primitives map cleanly onto Hypercolor's engine.
 {% <mermaid> %}
 graph TD
 A[MCP client] -->|tools| T[22 tools: set_effect, get_status, capture_canvas, ...]
-A -->|resources| R[5 resources: hypercolor://state, devices, ...]
+A -->|resources| R[6 resources: hypercolor://state, zones, devices, ...]
 A -->|prompts| P[4 prompts: mood_lighting, troubleshoot, setup_automation, openrgb_setup]
 T --> E[Daemon engine + event bus]
 R --> E
@@ -153,15 +153,17 @@ input schemas, defaults, enums, and a worked call plus response for each tool.
 unique case-insensitive name substring. Scene, zone, layer, device, output, and
 display face selectors follow the same deterministic policy. No match or an ambiguous
 substring returns structured candidate details instead of choosing silently.
-Color text keeps its separate CSS and natural-language resolver. Scenes are
-whole-rig configs and zones are flexible canvas partitions; the tools follow
-that vocabulary exactly.
+Color text keeps its separate CSS and natural-language resolver. Zones are
+flexible partitions of the rig and scenes are what they show; the tools follow
+that vocabulary exactly. `activate_scene` and `create_scene` take `zones`, a list
+of zone IDs or exact names, to act on part of the rig.
 
 ### Resources
 
 | URI                    | Updates                           |
 | ---------------------- | --------------------------------- |
 | `hypercolor://state`   | on every state change             |
+| `hypercolor://zones`   | when zones change                 |
 | `hypercolor://devices` | on device connect/disconnect      |
 | `hypercolor://effects` | when effects are added or removed |
 | `hypercolor://scenes`  | when scenes change                |

@@ -15,6 +15,8 @@ mod mdns;
 pub mod network;
 pub mod pairing;
 mod session;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 pub use configured::{ConfiguredDevice, ConfiguredDevices, ResolveDevices};
 pub use credentials::CredentialStore;

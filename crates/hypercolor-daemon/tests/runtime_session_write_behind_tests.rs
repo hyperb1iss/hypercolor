@@ -134,7 +134,7 @@ async fn fixture() -> Fixture {
     let zone_id = scene.zones[0].id;
     let mut mutation = state.scene_manager.begin_mutation().await;
     mutation.update_scene(scene).expect("seed default scene");
-    commit_scene(&state.domains.scene, mutation)
+    Box::pin(commit_scene(&state.domains.scene, mutation))
         .await
         .expect("seed commit");
     // A whole-session save waits, so every test starts from a durable file.
@@ -182,9 +182,9 @@ impl Fixture {
             .expect("runtime state should load")
             .expect("runtime state should exist");
         snapshot
-            .default_scene_zones
-            .iter()
-            .flat_map(|zone| &zone.layers)
+            .default_looks
+            .values()
+            .flat_map(|look| &look.layers)
             .find(|layer| layer.id == self.layer_id)
             .and_then(|layer| match &layer.source {
                 LayerSource::Effect { controls, .. } => controls.get("speed").cloned(),

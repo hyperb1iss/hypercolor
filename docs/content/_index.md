@@ -56,7 +56,7 @@ define LED topologies, and the sampler resolves canvas pixels to physical LEDs w
 configurable interpolation: nearest, bilinear, area average, or Gaussian.
 
 **AI-native from the start.** The daemon exposes a built-in MCP server with 22 tools,
-5 resources, and 4 prompt templates. Claude Code, Cursor, and any MCP-compatible assistant
+6 resources, and 4 prompt templates. Claude Code, Cursor, and any MCP-compatible assistant
 can control your lights directly. See the [MCP server](@/api/mcp.md) docs to get started.
 
 **Rust all the way down.** The daemon, CLI, TUI, tray, and HAL drivers are Rust. The web UI
@@ -112,7 +112,7 @@ Choose your path:
 - [Effects](@/effects/_index.md): The TypeScript SDK, GLSL shaders, native Rust effects,
   the catalog, and publishing.
 - [API](@/api/_index.md): Full REST surface, WebSocket binary frames, CLI reference, and
-  the [MCP server](@/api/mcp.md): 22 tools, 5 resources, and 4 prompt templates.
+  the [MCP server](@/api/mcp.md): 22 tools, 6 resources, and 4 prompt templates.
 - [Hardware](@/hardware/_index.md): Compatibility matrix, USB and SMBus devices, network
   drivers (Hue, Nanoleaf, WLED, Govee), and device quirks.
 - [Troubleshooting](@/troubleshooting/_index.md): Devices not found, audio not reacting,

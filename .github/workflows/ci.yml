@@ -47,7 +47,7 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  RUST_TOOLCHAIN: "1.99.0"
+  RUST_TOOLCHAIN: "1.99.1"
   XCODE_VERSION: "26.5"
   MACOSX_DEPLOYMENT_TARGET: "15.2"
   APT_STEP_TIMEOUT: 35m
@@ -136,6 +136,7 @@ jobs:
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
               - 'deny.toml'
+              - 'scripts/ci-install-ubuntu-deps.sh'
               - 'scripts/cargo-cache-build.*'
               - 'scripts/cargo-cache-cargo-shim.sh'
               - 'scripts/cargo-target-gc.sh'
@@ -267,6 +268,7 @@ jobs:
               - 'packaging/docker/**'
               - 'scripts/tests/docker-smoke.mjs'
               - 'scripts/tests/docker-workflow.test.mjs'
+              - 'scripts/ci-install-ubuntu-deps.sh'
               - '.github/workflows/**'
               - '.github/actions/**'
               - 'scripts/homebrew-formula.mjs'
@@ -278,6 +280,12 @@ jobs:
               - 'scripts/tests/homebrew-formula.test.mjs'
               - 'scripts/tests/macos-ci-coverage.test.mjs'
               - 'scripts/tests/macos-release.test.mjs'
+              - 'scripts/release-trust.py'
+              - 'scripts/tests/release-trust-tests.py'
+              - 'scripts/install-release.sh'
+              - 'scripts/get-hypercolor.sh'
+              - 'packaging/release-digests.tsv'
+              - 'packaging/keys/**'
               - 'scripts/tests/release-workflow.test.mjs'
               - 'scripts/tests/resolve-release-version.test.mjs'
               - 'packaging/homebrew/**'
@@ -307,6 +315,11 @@ jobs:
         run: node --test scripts/tests/macos-ci-coverage.test.mjs
       - name: Test Homebrew formula rendering
         run: node --test scripts/tests/homebrew-formula.test.mjs
+
+      - uses: ./.github/actions/release-openssl
+
+      - name: Test release signatures and bootstrap trust
+        run: python3 scripts/tests/release-trust-tests.py
 
       - name: Test release orchestration
         run: node --test scripts/tests/release-workflow.test.mjs scripts/tests/resolve-release-version.test.mjs scripts/tests/macos-release.test.mjs scripts/tests/release-cache-warm.test.mjs scripts/tests/windows-signing.test.mjs
@@ -352,18 +365,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install system dependencies
-        run: |
-          sudo timeout --kill-after=30s "$APT_STEP_TIMEOUT" apt-get \
-            -o Acquire::Retries="$APT_RETRIES" \
-            -o Acquire::http::Timeout="$APT_HTTP_TIMEOUT" \
-            -o Acquire::https::Timeout="$APT_HTTP_TIMEOUT" \
-            update
-          sudo env DEBIAN_FRONTEND=noninteractive timeout --kill-after=30s "$APT_STEP_TIMEOUT" apt-get \
-            -o Dpkg::Use-Pty=0 \
-            -o Acquire::Retries="$APT_RETRIES" \
-            -o Acquire::http::Timeout="$APT_HTTP_TIMEOUT" \
-            -o Acquire::https::Timeout="$APT_HTTP_TIMEOUT" \
-            install -y --no-install-recommends ${{ env.LINUX_RUST_DEPS }}
+        run: ./scripts/ci-install-ubuntu-deps.sh ${{ env.LINUX_RUST_DEPS }}
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
@@ -484,7 +486,7 @@ jobs:
 
       - name: Install nextest
         if: matrix.lane == 'capabilities'
-        uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-nextest
 
@@ -728,18 +730,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install system dependencies
-        run: |
-          sudo timeout --kill-after=30s "$APT_STEP_TIMEOUT" apt-get \
-            -o Acquire::Retries="$APT_RETRIES" \
-            -o Acquire::http::Timeout="$APT_HTTP_TIMEOUT" \
-            -o Acquire::https::Timeout="$APT_HTTP_TIMEOUT" \
-            update
-          sudo env DEBIAN_FRONTEND=noninteractive timeout --kill-after=30s "$APT_STEP_TIMEOUT" apt-get \
-            -o Dpkg::Use-Pty=0 \
-            -o Acquire::Retries="$APT_RETRIES" \
-            -o Acquire::http::Timeout="$APT_HTTP_TIMEOUT" \
-            -o Acquire::https::Timeout="$APT_HTTP_TIMEOUT" \
-            install -y --no-install-recommends ${{ matrix.suite == 'native' && env.LINUX_DEPS || env.LINUX_RUST_DEPS }}
+        run: ./scripts/ci-install-ubuntu-deps.sh ${{ matrix.suite == 'native' && env.LINUX_DEPS || env.LINUX_RUST_DEPS }}
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
@@ -764,7 +755,7 @@ jobs:
           path: effects/hypercolor
 
       - name: Install nextest
-        uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-nextest
 
@@ -869,19 +860,7 @@ jobs:
       # The rendering smoke tests draw through Mesa's software EGL, so the
       # lane names those packages instead of trusting the runner image.
       - name: Install system dependencies
-        run: |
-          sudo timeout --kill-after=30s "$APT_STEP_TIMEOUT" apt-get \
-            -o Acquire::Retries="$APT_RETRIES" \
-            -o Acquire::http::Timeout="$APT_HTTP_TIMEOUT" \
-            -o Acquire::https::Timeout="$APT_HTTP_TIMEOUT" \
-            update
-          sudo env DEBIAN_FRONTEND=noninteractive timeout --kill-after=30s "$APT_STEP_TIMEOUT" apt-get \
-            -o Dpkg::Use-Pty=0 \
-            -o Acquire::Retries="$APT_RETRIES" \
-            -o Acquire::http::Timeout="$APT_HTTP_TIMEOUT" \
-            -o Acquire::https::Timeout="$APT_HTTP_TIMEOUT" \
-            install -y --no-install-recommends ${{ env.LINUX_RUST_DEPS }} \
-            libegl-mesa0 libgl1-mesa-dri
+        run: ./scripts/ci-install-ubuntu-deps.sh ${{ env.LINUX_RUST_DEPS }} libegl-mesa0 libgl1-mesa-dri
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
@@ -960,7 +939,6 @@ jobs:
         if: needs.changes.outputs.full == 'true'
         run: |
           ./scripts/cargo-cache-build.sh cargo test --locked -p hypercolor-daemon --lib -- --test-threads=1
-          ./scripts/cargo-cache-build.sh cargo test --locked -p hypercolor-daemon --bin hypercolor-daemon -- --test-threads=1
 
       - name: Run daemon Servo doc tests
         if: needs.changes.outputs.full == 'true'
@@ -1056,7 +1034,7 @@ jobs:
           path: effects/hypercolor
 
       - name: Install nextest
-        uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-nextest
 
@@ -1187,7 +1165,7 @@ jobs:
           cache-on-failure: "true"
 
       - name: Install nextest
-        uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-nextest
 
@@ -1245,6 +1223,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - uses: actions/setup-python@v7
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.13'
+
+      - uses: ./.github/actions/release-openssl
+        if: runner.os == 'Windows'
+
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -1260,7 +1246,7 @@ jobs:
           archive-key: dependencies
           cache-on-failure: "true"
 
-      - uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-binstall
 
@@ -1308,6 +1294,8 @@ jobs:
           gh release download $env:FLAT_RELEASE --repo $env:GITHUB_REPOSITORY --pattern "*_x64-setup.exe" --dir (Join-Path $proof "flat") --clobber
           if ($LASTEXITCODE -ne 0) { throw "gh release download $env:FLAT_RELEASE failed with exit code $LASTEXITCODE" }
           $flat = (Get-ChildItem (Join-Path $proof "flat") -Filter "*_x64-setup.exe" | Select-Object -First 1).FullName
+          python scripts/release-trust.py verify-windows-baseline $env:FLAT_RELEASE $flat
+          if ($LASTEXITCODE -ne 0) { throw "Could not authenticate the flat Windows fixture" }
           $openSource = Join-Path $proof "open-source-setup.exe"
           $managed = Join-Path $proof "managed-setup.exe"
           $harness = "./scripts/test-windows-installer-upgrade.ps1"
@@ -1380,7 +1368,7 @@ jobs:
           path: effects/hypercolor
 
       - name: Install nextest
-        uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-nextest
 
@@ -1461,7 +1449,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
@@ -1547,18 +1535,8 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install system dependencies
-        run: |
-          sudo timeout --kill-after=30s "$APT_STEP_TIMEOUT" apt-get \
-            -o Acquire::Retries="$APT_RETRIES" \
-            -o Acquire::http::Timeout="$APT_HTTP_TIMEOUT" \
-            -o Acquire::https::Timeout="$APT_HTTP_TIMEOUT" \
-            update
-          sudo env DEBIAN_FRONTEND=noninteractive timeout --kill-after=30s "$APT_STEP_TIMEOUT" apt-get \
-            -o Dpkg::Use-Pty=0 \
-            -o Acquire::Retries="$APT_RETRIES" \
-            -o Acquire::http::Timeout="$APT_HTTP_TIMEOUT" \
-            -o Acquire::https::Timeout="$APT_HTTP_TIMEOUT" \
-            install -y --no-install-recommends ${{ env.LINUX_RUST_DEPS }}
+        working-directory: .
+        run: ./scripts/ci-install-ubuntu-deps.sh ${{ env.LINUX_RUST_DEPS }}
 
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -1714,7 +1692,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: ../../scripts/cargo-cache-build.sh cargo test --locked
       - name: Install Trunk
-        uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: trunk@0.21.14
       - run: env -u NO_COLOR RUSTC_WRAPPER=sccache trunk build --release
@@ -1750,18 +1728,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install system dependencies
-        run: |
-          sudo timeout --kill-after=30s "$APT_STEP_TIMEOUT" apt-get \
-            -o Acquire::Retries="$APT_RETRIES" \
-            -o Acquire::http::Timeout="$APT_HTTP_TIMEOUT" \
-            -o Acquire::https::Timeout="$APT_HTTP_TIMEOUT" \
-            update
-          sudo env DEBIAN_FRONTEND=noninteractive timeout --kill-after=30s "$APT_STEP_TIMEOUT" apt-get \
-            -o Dpkg::Use-Pty=0 \
-            -o Acquire::Retries="$APT_RETRIES" \
-            -o Acquire::http::Timeout="$APT_HTTP_TIMEOUT" \
-            -o Acquire::https::Timeout="$APT_HTTP_TIMEOUT" \
-            install -y --no-install-recommends ${{ env.LINUX_RUST_DEPS }}
+        run: ./scripts/ci-install-ubuntu-deps.sh ${{ env.LINUX_RUST_DEPS }}
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
@@ -1917,18 +1884,7 @@ jobs:
           path: e2e-stack
 
       - name: Install system dependencies
-        run: |
-          sudo timeout --kill-after=30s "$APT_STEP_TIMEOUT" apt-get \
-            -o Acquire::Retries="$APT_RETRIES" \
-            -o Acquire::http::Timeout="$APT_HTTP_TIMEOUT" \
-            -o Acquire::https::Timeout="$APT_HTTP_TIMEOUT" \
-            update
-          sudo env DEBIAN_FRONTEND=noninteractive timeout --kill-after=30s "$APT_STEP_TIMEOUT" apt-get \
-            -o Dpkg::Use-Pty=0 \
-            -o Acquire::Retries="$APT_RETRIES" \
-            -o Acquire::http::Timeout="$APT_HTTP_TIMEOUT" \
-            -o Acquire::https::Timeout="$APT_HTTP_TIMEOUT" \
-            install -y --no-install-recommends ${{ env.LINUX_RUST_DEPS }}
+        run: ./scripts/ci-install-ubuntu-deps.sh ${{ env.LINUX_RUST_DEPS }}
 
       - uses: actions/setup-node@v7
         with:
@@ -2064,7 +2020,7 @@ jobs:
           save-if: "false"
 
       - name: Install Trunk
-        uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: trunk@0.21.14
 
@@ -2194,6 +2150,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - uses: actions/setup-python@v7
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.13'
+
+      - uses: ./.github/actions/release-openssl
+        if: runner.os == 'Windows'
+
       - name: Qualify macOS runner and SDK
         if: runner.os == 'macOS'
         shell: bash
@@ -2229,7 +2193,7 @@ jobs:
           save-if: "false"
           workspaces: . -> target
 
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
         with:
           tool: cargo-binstall
 
@@ -2449,6 +2413,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "gh release download $($older.Tag) failed with exit code $LASTEXITCODE" }
           $previous = Get-ChildItem $previousDir -Filter "*_x64-setup.exe" | Select-Object -First 1
           if (-not $previous) { throw "$($older.Tag) has no *_x64-setup.exe asset" }
+          python scripts/release-trust.py verify-windows-baseline $older.Tag $previous.FullName
+          if ($LASTEXITCODE -ne 0) { throw "Could not authenticate the prior Windows installer" }
           foreach ($mode in "Interactive", "Silent", "Killed") {
             ./scripts/test-windows-installer-upgrade.ps1 -PreviousInstaller $previous.FullName -CandidateInstaller $candidate.FullName -Mode $mode
           }
@@ -2892,18 +2858,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: Install system dependencies
-        run: |
-          sudo timeout --kill-after=30s "$APT_STEP_TIMEOUT" apt-get \
-            -o Acquire::Retries="$APT_RETRIES" \
-            -o Acquire::http::Timeout="$APT_HTTP_TIMEOUT" \
-            -o Acquire::https::Timeout="$APT_HTTP_TIMEOUT" \
-            update
-          sudo env DEBIAN_FRONTEND=noninteractive timeout --kill-after=30s "$APT_STEP_TIMEOUT" apt-get \
-            -o Dpkg::Use-Pty=0 \
-            -o Acquire::Retries="$APT_RETRIES" \
-            -o Acquire::http::Timeout="$APT_HTTP_TIMEOUT" \
-            -o Acquire::https::Timeout="$APT_HTTP_TIMEOUT" \
-            install -y --no-install-recommends ${{ env.LINUX_DEPS }} librsvg2-bin
+        run: ./scripts/ci-install-ubuntu-deps.sh ${{ env.LINUX_DEPS }} librsvg2-bin
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
@@ -3094,18 +3049,7 @@ jobs:
 
       - name: Install system dependencies (Linux)
         if: runner.os == 'Linux'
-        run: |
-          sudo timeout --kill-after=30s "$APT_STEP_TIMEOUT" apt-get \
-            -o Acquire::Retries="$APT_RETRIES" \
-            -o Acquire::http::Timeout="$APT_HTTP_TIMEOUT" \
-            -o Acquire::https::Timeout="$APT_HTTP_TIMEOUT" \
-            update
-          sudo env DEBIAN_FRONTEND=noninteractive timeout --kill-after=30s "$APT_STEP_TIMEOUT" apt-get \
-            -o Dpkg::Use-Pty=0 \
-            -o Acquire::Retries="$APT_RETRIES" \
-            -o Acquire::http::Timeout="$APT_HTTP_TIMEOUT" \
-            -o Acquire::https::Timeout="$APT_HTTP_TIMEOUT" \
-            install -y --no-install-recommends ${{ env.LINUX_DEPS }} librsvg2-bin
+        run: ./scripts/ci-install-ubuntu-deps.sh ${{ env.LINUX_DEPS }} librsvg2-bin
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
@@ -3291,38 +3235,51 @@ jobs:
       startsWith(github.ref, 'refs/tags/')
     needs: [build-release, build-native-app, sign-windows, release-credentials, rust-check-shared, rust-check-macos, rust-test, rust-test-servo, rust-windows, rust-windows-update-service, windows-installer, rust-windows-gpu, rust-deny, sdk, ui, e2e, web-assets, python, python-generated]
     runs-on: ubuntu-24.04
+    environment: release-signing
     permissions:
       contents: write
       actions: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/download-artifact@v8
+      - uses: ./.github/actions/release-openssl
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: hypercolor-*
           path: release-artifacts/
           merge-multiple: true
+
+      - name: Sign release files
+        env:
+          HYPERCOLOR_RELEASE_SIGNING_KEY: ${{ secrets.HYPERCOLOR_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          files=(scripts/verify-release-artifact.sh)
+          deb_version="${version/-/\~}"
+          published_deb_version="${version/-/.}"
+          for arch in amd64 arm64; do
+            deb="release-artifacts/hypercolor_${deb_version}_${arch}.deb"
+            published_deb="release-artifacts/hypercolor_${published_deb_version}_${arch}.deb"
+            if [[ "$deb" != "$published_deb" ]]; then mv -- "$deb" "$published_deb"; fi
+            files+=("release-artifacts/hypercolor-${version}-linux-${arch}.tar.gz" "$published_deb")
+          done
+          mapfile -d '' -t windows < <(find release-artifacts -type f -name "Hypercolor_${version}_x64-setup.exe" -print0)
+          [[ ${#windows[@]} -eq 1 ]] || { echo "Expected exactly one Windows installer" >&2; exit 1; }
+          files+=("${windows[0]}")
+          scripts/release-trust.py sign "${GITHUB_REF_NAME}" "${files[@]}"
+          for file in "${files[@]}"; do
+            printf '%s\n' "$file" "$file.mldsa65"
+            if [[ "$file" == *.tar.gz ]]; then printf '%s\n' "$file.sha256"; fi
+          done > "$RUNNER_TEMP/native-release-files"
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # Only the end-user distributables. The native-app artifacts also
-          # carry the raw .app bundle tree; an unfiltered find flattens its
-          # hundreds of internal files into individual release assets.
-          # macOS assets never publish here, even when sign-macos happened to
-          # finish first: attach-macos owns them, so Apple's notarization
-          # queue never delays the Linux and Windows release.
-          mapfile -t files < <(find release-artifacts -type f \
-            \( -name '*.tar.gz' -o -name '*.tar.gz.sha256' \
-               -o -name '*.deb' -o -name '*-setup.exe' \) \
-            ! -name '*-macos-*' | sort)
-          if [ "${#files[@]}" -eq 0 ]; then
-            echo "No release artifacts found" >&2
-            exit 1
-          fi
-
+          mapfile -t files < "$RUNNER_TEMP/native-release-files"
           args=(
             "${GITHUB_REF_NAME}"
             --title "Hypercolor ${GITHUB_REF_NAME#v}"
@@ -3361,7 +3318,7 @@ jobs:
       packages: write
     steps:
       - name: Download tested Docker images
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: container-linux-*
           path: container-images
@@ -3404,8 +3361,16 @@ jobs:
               tags+=(--tag "${image}:latest")
             fi
           fi
-          docker buildx imagetools create "${tags[@]}" "${sources[@]}"
+          docker buildx imagetools create "${tags[@]}" "${sources[@]}" --metadata-file index.json
+          digest="$(jq -er '."containerimage.descriptor".digest | select(test("^sha256:[0-9a-f]{64}$"))' index.json)"
+          printf '%s@%s\n' "$image" "$digest" > "hypercolor-${version}.oci.txt"
           docker buildx imagetools inspect "${image}:${version}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: registry-oci
+          path: hypercolor-*.oci.txt
+          if-no-files-found: error
 
   # ── Attach macOS Release Artifacts ─────────────────────────────
   # Apple notarization can hold a submission for hours, so the GitHub
@@ -3420,15 +3385,29 @@ jobs:
       startsWith(github.ref, 'refs/tags/')
     needs: [create-release, sign-macos]
     runs-on: ubuntu-24.04
+    environment: release-signing
     permissions:
       contents: write
       actions: read
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/release-openssl
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: hypercolor-*-macos-*
           path: macos-artifacts/
           merge-multiple: true
+
+      - name: Sign notarized macOS release files
+        env:
+          HYPERCOLOR_RELEASE_SIGNING_KEY: ${{ secrets.HYPERCOLOR_RELEASE_SIGNING_KEY }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          scripts/release-trust.py sign "$GITHUB_REF_NAME" \
+            "macos-artifacts/hypercolor-${version}-macos-arm64.tar.gz" \
+            "macos-artifacts/Hypercolor-${version}-arm64.dmg"
 
       - name: Attach signed macOS artifacts to the release
         env:
@@ -3444,11 +3423,14 @@ jobs:
             "hypercolor-${version}-macos-arm64.tar.gz.sha256"
             "Hypercolor-${version}-arm64.dmg"
             "Hypercolor-${version}-arm64.dmg.notarization.json"
+            "hypercolor-${version}-macos-arm64.tar.gz.mldsa65"
+            "Hypercolor-${version}-arm64.dmg.mldsa65"
           )
           mapfile -t files < <(find macos-artifacts -type f \
             \( -name 'hypercolor-*-macos-*.tar.gz' \
                -o -name 'hypercolor-*-macos-*.tar.gz.sha256' \
-               -o -name '*.dmg' -o -name '*.dmg.notarization.json' \) | sort)
+               -o -name '*.dmg' -o -name '*.dmg.notarization.json' \
+               -o -name '*.tar.gz.mldsa65' -o -name '*.dmg.mldsa65' \) | sort)
           found="$(for file in "${files[@]}"; do basename "${file}"; done | sort)"
           if [[ "${found}" != "$(printf '%s\n' "${expected[@]}" | sort)" ]]; then
             echo "expected exactly the signed Apple silicon macOS artifacts:" >&2
@@ -3463,6 +3445,12 @@ jobs:
           for file in "${files[@]}"; do
             name="$(basename "${file}")"
             if grep -qxF "${name}" <<<"${existing}"; then
+              if [[ "$name" == *.tar.gz || "$name" == *.dmg ]]; then
+                remote_sha="$(gh release view "$GITHUB_REF_NAME" --repo "$REPOSITORY" \
+                  --json assets --jq ".assets[] | select(.name == \"$name\") | .digest")"
+                local_sha="$(sha256sum "$file" | cut -d' ' -f1)"
+                [[ "$remote_sha" == "sha256:$local_sha" ]] || { echo "Published bytes differ for $name" >&2; exit 1; }
+              fi
               echo "keeping published ${name}"
             else
               missing+=("${file}")
@@ -3521,16 +3509,28 @@ jobs:
           if [[ "${GITHUB_REF_NAME}" == *-* ]]; then
             dist_tag="next"
           fi
+          mkdir -p "$RUNNER_TEMP/npm-dist"
           for dir in packages/core packages/create-effect; do
             name="$(jq -r .name "${dir}/package.json")"
             version="$(jq -r .version "${dir}/package.json")"
-            if npm view "${name}@${version}" version >/dev/null 2>&1; then
-              echo "${name}@${version} already published; skipping"
+            [[ "$version" == "${GITHUB_REF_NAME#v}" ]]
+            (cd "$dir" && npm pack --pack-destination "$RUNNER_TEMP/npm-dist")
+            tarball="$RUNNER_TEMP/npm-dist/${name}-${version}.tgz"
+            if existing="$(npm view "${name}@${version}" dist.integrity)" && [[ -n "$existing" ]]; then
+              local_sri="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
+              [[ "$local_sri" == "$existing" ]] || { echo "npm already published different bytes for $name" >&2; exit 1; }
+              echo "${name}@${version} already published with matching integrity"
               continue
             fi
             echo "Publishing ${name}@${version} (tag: ${dist_tag})"
-            (cd "${dir}" && npm publish --access public --tag "${dist_tag}")
+            (cd "${dir}" && npm publish "$tarball" --access public --tag "${dist_tag}")
           done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: registry-npm
+          path: ${{ runner.temp }}/npm-dist/*.tgz
+          if-no-files-found: error
 
   # ── Publish PyPI Package ───────────────────────────────────────
   # Requires a PyPI trusted publisher configured for this repo + workflow.
@@ -3554,6 +3554,66 @@ jobs:
         with:
           packages-dir: dist/
 
+  sign-registry-artifacts:
+    needs: [publish-docker, publish-npm, python-build]
+    if: >-
+      !cancelled() && startsWith(github.ref, 'refs/tags/') &&
+      needs.publish-docker.result == 'success' && needs.publish-npm.result == 'success' &&
+      (needs.python-build.result == 'success' || contains(github.ref_name, '-'))
+    runs-on: ubuntu-24.04
+    environment: release-signing
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/release-openssl
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: registry-*
+          path: registry
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.python-build.result == 'success'
+        with:
+          name: python-dist
+          path: registry
+      - name: Sign exact registry artifacts
+        env:
+          HYPERCOLOR_RELEASE_SIGNING_KEY: ${{ secrets.HYPERCOLOR_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          files=("registry/hypercolor-${version}.oci.txt" "registry/hypercolor-${version}.tgz"
+                 "registry/create-hypercolor-${version}.tgz")
+          if [[ "$version" != *-* ]]; then
+            files+=("registry/hypercolor-${version}-py3-none-any.whl" "registry/hypercolor-${version}.tar.gz")
+          fi
+          scripts/release-trust.py sign "$GITHUB_REF_NAME" "${files[@]}"
+      - name: Attach registry signatures and immutable image reference
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          files=("registry/hypercolor-${version}.oci.txt" registry/*.mldsa65)
+          existing="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name')"
+          for file in "${files[@]}"; do
+            if grep -qxF "${file##*/}" <<< "$existing"; then
+              # Reject an existing signature or reference belonging to different bytes.
+              mkdir -p prior
+              gh release download "$GITHUB_REF_NAME" --pattern "${file##*/}" --dir prior
+              if [[ "$file" == *.mldsa65 ]]; then
+                mv "prior/${file##*/}" "$file"
+                scripts/release-trust.py verify "$GITHUB_REF_NAME" "${file%.mldsa65}"
+              else
+                cmp -- "prior/${file##*/}" "$file"
+              fi
+            else
+              gh release upload "$GITHUB_REF_NAME" "$file"
+            fi
+          done
+
   # ── Update AUR Package ────────────────────────────────────────
   update-aur:
     if: >-
@@ -3566,6 +3626,8 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/release-openssl
 
       - name: Determine version
         id: version
@@ -3585,7 +3647,7 @@ jobs:
               --repo "${{ github.repository }}" \
               --pattern "${tarball}" \
               --dir release-artifacts
-            sha=$(sha256sum "release-artifacts/${tarball}" | cut -d' ' -f1)
+            sha=$(scripts/release-trust.py verify-download "v${VERSION}" "release-artifacts/${tarball}")
             echo "sha256_${platform//-/_}=${sha}" >> "$GITHUB_OUTPUT"
             echo "  ${platform}: ${sha}"
           done
@@ -3674,6 +3736,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - uses: ./.github/actions/release-openssl
+
       - name: Determine version
         id: version
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
@@ -3691,8 +3755,8 @@ jobs:
           mkdir -p release-artifacts
           fetch() {
             gh release download "v${VERSION}" \
-              --repo "${{ github.repository }}" --pattern "$1" --dir release-artifacts
-            sha256sum "release-artifacts/$1" | cut -d' ' -f1
+              --repo "${{ github.repository }}" --pattern "$1" --dir release-artifacts || return 1
+            scripts/release-trust.py verify-download "v${VERSION}" "release-artifacts/$1"
           }
           for platform in linux-amd64 linux-arm64; do
             sha=$(fetch "hypercolor-${VERSION}-${platform}.tar.gz")
@@ -3829,6 +3893,8 @@ jobs:
         with:
           ref: main
 
+      - uses: ./.github/actions/release-openssl
+
       - name: Determine version
         id: version
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
@@ -3847,7 +3913,7 @@ jobs:
               --repo "${{ github.repository }}" \
               --pattern "${tarball}" \
               --dir release-artifacts
-            sha=$(sha256sum "release-artifacts/${tarball}" | cut -d' ' -f1)
+            sha=$(scripts/release-trust.py verify-download "v${VERSION}" "release-artifacts/${tarball}")
             echo "sha256_${platform//-/_}=${sha}" >> "$GITHUB_OUTPUT"
             echo "  ${platform}: ${sha}"
           done
@@ -3880,7 +3946,7 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: cachix/install-nix-action@v31
+      - uses: cachix/install-nix-action@v32
         if: steps.pin.outputs.changed == 'true'
         with:
           extra_nix_config: |
