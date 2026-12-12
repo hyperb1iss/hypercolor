@@ -571,9 +571,6 @@ fn modern_gen1_keepalive_contract_and_idle_replay() {
     };
     nollie8.frame_write_finished(tok, true);
 
-    // Immediately after a confirmed frame, keepalive is suppressed.
-    assert!(nollie8.keepalive_commands().is_empty());
-
     // After going idle past the 100 ms threshold, keepalive replays packet 0 + commit.
     std::thread::sleep(Duration::from_millis(115));
     let ka = nollie8.keepalive_commands();

@@ -328,7 +328,7 @@ mod tests {
     use crate::protocol::Protocol;
 
     #[test]
-    fn keepalive_skips_before_confirmed_frame_and_during_active_stream() {
+    fn keepalive_replays_packet_zero_only_after_confirmation() {
         let protocol = NollieProtocol::new(NollieModel::Nollie8);
         let t0 = Instant::now();
         assert!(keepalive_commands_at(&protocol, t0).is_empty());
@@ -351,12 +351,8 @@ mod tests {
 
         protocol.frame_write_finished(tok, true);
 
-        // Immediately after a confirmed packet-0 write, keepalive is suppressed.
-        let just_now = Instant::now();
-        assert!(keepalive_commands_at(&protocol, just_now).is_empty());
-
         // Once idle threshold elapses, keepalive replays packet 0 + commit (0xFF).
-        let after_idle = just_now + KEEPALIVE_IDLE_THRESHOLD;
+        let after_idle = Instant::now() + KEEPALIVE_IDLE_THRESHOLD;
         let ka = keepalive_commands_at(&protocol, after_idle);
         assert_eq!(ka.len(), 2);
         assert!(ka.iter().all(|c| c.data.len() == GEN1_HID_REPORT_SIZE));

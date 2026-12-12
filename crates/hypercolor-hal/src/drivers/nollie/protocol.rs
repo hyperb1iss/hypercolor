@@ -892,3 +892,29 @@ pub(super) fn command_from_packet(
         ..Default::default()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, Gen1PacketCache, Instant};
+    use crate::drivers::nollie::gen1::KEEPALIVE_IDLE_THRESHOLD;
+
+    #[test]
+    fn gen1_keepalive_is_due_exactly_at_the_idle_threshold() {
+        let mut cache = Gen1PacketCache::new();
+        let packet = [0x42; 63];
+        let token = cache.stage([true; 64], packet, true);
+        let completed = Instant::now();
+        cache.finish(token, true, completed);
+
+        let before = completed + Duration::from_millis(99);
+        let due = completed + Duration::from_millis(100);
+        assert_eq!(
+            cache.due_keepalive_packet0(before, KEEPALIVE_IDLE_THRESHOLD),
+            None
+        );
+        assert_eq!(
+            cache.due_keepalive_packet0(due, KEEPALIVE_IDLE_THRESHOLD),
+            Some(packet)
+        );
+    }
+}
