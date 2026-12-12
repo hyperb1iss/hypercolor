@@ -1787,8 +1787,8 @@ fn select_input_device(
             Err(MonitorUnavailable.into())
         }
         AudioSourceType::Microphone => {
-            let device = find_microphone_input_device(host)?
-                .or_else(|| host.default_input_device())
+            let device = host
+                .default_input_device()
                 .ok_or_else(|| anyhow!("no microphone input device available"))?;
             Ok(SelectedInputDevice::new(device))
         }
@@ -1843,53 +1843,6 @@ fn check_playback_endpoint(direction: cpal::DeviceDirection) -> Result<(), Monit
     } else {
         Err(MonitorUnavailable)
     }
-}
-
-fn find_microphone_input_device(host: &cpal::Host) -> anyhow::Result<Option<cpal::Device>> {
-    find_input_device_matching(host, |name| {
-        !is_monitorish_device_name(name) && !is_serverish_device_name(name)
-    })
-}
-
-fn find_input_device_matching(
-    host: &cpal::Host,
-    predicate: impl Fn(&str) -> bool,
-) -> anyhow::Result<Option<cpal::Device>> {
-    for device in host
-        .input_devices()
-        .context("failed to enumerate input devices")?
-    {
-        let Ok(description) = device.description() else {
-            continue;
-        };
-        let device_name = description.name();
-        if predicate(device_name) {
-            return Ok(Some(device));
-        }
-    }
-
-    Ok(None)
-}
-
-fn is_monitorish_device_name(name: &str) -> bool {
-    let normalized = name.to_ascii_lowercase();
-    ["monitor", "loopback", "what u hear", "stereo mix"]
-        .iter()
-        .any(|needle| normalized.contains(needle))
-}
-
-fn is_serverish_device_name(name: &str) -> bool {
-    let normalized = name.to_ascii_lowercase();
-    [
-        "sound server",
-        "default audio device",
-        "discard all samples",
-        "rate converter plugin",
-        "plugin for channel",
-        "plugin using speex",
-    ]
-    .iter()
-    .any(|needle| normalized.contains(needle))
 }
 
 enum SelectedInputDevice {
@@ -2240,12 +2193,17 @@ fn run_linux_pulse_capture(
     };
     let stream = Rc::new(RefCell::new(stream));
     let buffer_attr = pulse_record_buffer_attr(&spec);
-    let stream_for_callback = Rc::clone(&stream);
+    // The stream owns its callback. A strong reference would keep both
+    // the stream and the audio ring alive after every disconnect.
+    let stream_for_callback = Rc::downgrade(&stream);
     let callback_ring = Arc::clone(&ring);
     stream
         .borrow_mut()
         .set_read_callback(Some(Box::new(move |_bytes_available| {
-            let mut guard = stream_for_callback.borrow_mut();
+            let Some(stream) = stream_for_callback.upgrade() else {
+                return;
+            };
+            let mut guard = stream.borrow_mut();
             loop {
                 match guard.peek() {
                     Ok(pulse::stream::PeekResult::Data(bytes)) => {
@@ -2388,7 +2346,9 @@ fn pulse_record_buffer_attr(spec: &pulse::sample::Spec) -> pulse::def::BufferAtt
 
 #[cfg(target_os = "linux")]
 fn pulse_record_stream_flags() -> pulse::stream::FlagSet {
-    pulse::stream::FlagSet::ADJUST_LATENCY
+    // Let the capture worker reselect a lost source. Server migration
+    // could silently substitute a microphone for the playback monitor.
+    pulse::stream::FlagSet::ADJUST_LATENCY | pulse::stream::FlagSet::DONT_MOVE
 }
 
 #[cfg(target_os = "linux")]
@@ -2795,6 +2755,14 @@ mod tests {
             AudioFailureKind::from_code(AudioFailureKind::LoopbackUnavailable as u8),
             AudioFailureKind::LoopbackUnavailable
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pulse_keeps_the_selected_capture_source() {
+        let flags = pulse_record_stream_flags();
+        assert!(flags.contains(pulse::stream::FlagSet::DONT_MOVE));
+        assert!(flags.contains(pulse::stream::FlagSet::ADJUST_LATENCY));
     }
 
     #[cfg(target_os = "linux")]
