@@ -6,17 +6,17 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::Context;
-use hypercolor_types::scene::{SceneId, ZoneId};
+use hypercolor_types::scene::{ZoneId, ZoneRecord, ZoneRole};
 use hypercolor_types::spatial::Output;
 use serde::{Deserialize, Serialize};
 
-use crate::persistence::serialize_json_pretty;
+use crate::persistence::{serialize_json_pretty, write_atomic};
 
 /// Discovery auto-sync exclusion scope.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LayoutAutoExclusionKey {
     Layout(String),
-    Zone { scene_id: SceneId, zone_id: ZoneId },
+    Zone(ZoneId),
 }
 
 impl LayoutAutoExclusionKey {
@@ -25,14 +25,14 @@ impl LayoutAutoExclusionKey {
     }
 
     #[must_use]
-    pub const fn zone(scene_id: SceneId, zone_id: ZoneId) -> Self {
-        Self::Zone { scene_id, zone_id }
+    pub const fn zone(zone_id: ZoneId) -> Self {
+        Self::Zone(zone_id)
     }
 
     fn sort_key(&self) -> String {
         match self {
             Self::Layout(layout_id) => format!("layout:{layout_id}"),
-            Self::Zone { scene_id, zone_id } => format!("zone:{scene_id}:{zone_id}"),
+            Self::Zone(zone_id) => format!("zone:{zone_id}"),
         }
     }
 }
@@ -41,12 +41,12 @@ impl fmt::Display for LayoutAutoExclusionKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Layout(layout_id) => write!(f, "layout:{layout_id}"),
-            Self::Zone { scene_id, zone_id } => write!(f, "zone:{scene_id}:{zone_id}"),
+            Self::Zone(zone_id) => write!(f, "zone:{zone_id}"),
         }
     }
 }
 
-/// In-memory layout exclusion store keyed by layout or scene-zone scope.
+/// In-memory layout exclusion store keyed by layout or zone.
 pub type LayoutAutoExclusionStore = HashMap<LayoutAutoExclusionKey, HashSet<String>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,8 +56,6 @@ struct PersistedLayoutAutoExclusionEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     layout_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    scene_id: Option<SceneId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     zone_id: Option<ZoneId>,
     #[serde(default)]
     excluded_device_ids: Vec<String>,
@@ -65,12 +63,8 @@ struct PersistedLayoutAutoExclusionEntry {
 
 impl PersistedLayoutAutoExclusionEntry {
     fn key(&self) -> Option<LayoutAutoExclusionKey> {
-        if self.scope.as_deref() == Some("zone") {
-            return Some(LayoutAutoExclusionKey::zone(self.scene_id?, self.zone_id?));
-        }
-
-        if let (Some(scene_id), Some(zone_id)) = (self.scene_id, self.zone_id) {
-            return Some(LayoutAutoExclusionKey::zone(scene_id, zone_id));
+        if self.scope.as_deref() == Some("zone") || self.zone_id.is_some() {
+            return self.zone_id.map(LayoutAutoExclusionKey::zone);
         }
 
         self.layout_id
@@ -84,14 +78,12 @@ impl PersistedLayoutAutoExclusionEntry {
             LayoutAutoExclusionKey::Layout(layout_id) => Self {
                 scope: None,
                 layout_id: Some(layout_id.clone()),
-                scene_id: None,
                 zone_id: None,
                 excluded_device_ids,
             },
-            LayoutAutoExclusionKey::Zone { scene_id, zone_id } => Self {
+            LayoutAutoExclusionKey::Zone(zone_id) => Self {
                 scope: Some("zone".to_owned()),
                 layout_id: None,
-                scene_id: Some(*scene_id),
                 zone_id: Some(*zone_id),
                 excluded_device_ids,
             },
@@ -105,7 +97,10 @@ impl PersistedLayoutAutoExclusionEntry {
 
 /// Load persisted layout auto-exclusions from disk.
 ///
-/// Missing files return an empty store.
+/// Missing files return an empty store. Files from before zones were the
+/// rig's name a scene beside each zone, and a saved scene kept the zone ids
+/// of the scene it was taken from, so one zone can have an entry per scene.
+/// Its exclusions are all of theirs: each device was taken out on purpose.
 pub fn load(path: &Path) -> anyhow::Result<LayoutAutoExclusionStore> {
     if !path.exists() {
         return Ok(HashMap::new());
@@ -125,7 +120,7 @@ pub fn load(path: &Path) -> anyhow::Result<LayoutAutoExclusionStore> {
             )
         })?;
 
-    let mut out = HashMap::with_capacity(entries.len());
+    let mut out = LayoutAutoExclusionStore::with_capacity(entries.len());
     for entry in entries {
         let Some(key) = entry.key() else {
             continue;
@@ -136,11 +131,59 @@ pub fn load(path: &Path) -> anyhow::Result<LayoutAutoExclusionStore> {
             .filter(|device_id| !device_id.trim().is_empty())
             .collect::<HashSet<_>>();
         if !excluded_device_ids.is_empty() {
-            out.insert(key, excluded_device_ids);
+            out.entry(key).or_default().extend(excluded_device_ids);
         }
     }
 
     Ok(out)
+}
+
+/// Move exclusions under a zone the rig does not have to its primary zone,
+/// in the store and in the file at `path`.
+///
+/// Zones used to be each scene's own, and when the rig took one scene's, the
+/// others' ids went out of use. A device stays out of the zone that discovery
+/// adds to, which is the primary one, unless a zone of the rig holds it.
+pub(crate) fn rehome(path: &Path, store: &mut LayoutAutoExclusionStore, zones: &[ZoneRecord]) {
+    let Some(primary) = zones.iter().find(|zone| zone.role == ZoneRole::Primary) else {
+        return;
+    };
+    let orphaned = store
+        .extract_if(|key, _| {
+            matches!(key, LayoutAutoExclusionKey::Zone(id) if zones.iter().all(|zone| zone.id != *id))
+        })
+        .flat_map(|(_, device_ids)| device_ids)
+        .collect::<HashSet<_>>();
+    if orphaned.is_empty() {
+        return;
+    }
+    let held = zones
+        .iter()
+        .flat_map(|zone| &zone.layout.zones)
+        .map(|output| &output.device_id)
+        .collect::<HashSet<_>>();
+    let kept_out = orphaned
+        .into_iter()
+        .filter(|device_id| !held.contains(device_id))
+        .collect::<HashSet<_>>();
+    tracing::info!(
+        zone_id = %primary.id,
+        devices = kept_out.len(),
+        "Moved the devices kept out of zones that are gone to the primary zone"
+    );
+    if !kept_out.is_empty() {
+        store
+            .entry(LayoutAutoExclusionKey::zone(primary.id))
+            .or_default()
+            .extend(kept_out);
+    }
+    if let Err(error) = serialize(store).and_then(|bytes| Ok(write_atomic(path, &bytes)?)) {
+        tracing::warn!(
+            path = %path.display(),
+            %error,
+            "Failed to save the moved layout auto-exclusions"
+        );
+    }
 }
 
 pub(crate) fn serialize(store: &LayoutAutoExclusionStore) -> anyhow::Result<Vec<u8>> {

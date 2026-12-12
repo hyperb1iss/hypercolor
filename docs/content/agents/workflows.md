@@ -128,7 +128,7 @@ An ambiguous substring returns structured candidates rather than selecting one s
 
 ### 5. Prepare it for automation (optional)
 
-The MCP `create_scene` tool creates an empty reusable scene with a seeded Primary zone. It takes a name plus optional description, enabled state, and mutation mode. Creating a scene does not capture the current output. Configure the new scene explicitly, then let an external automation system call `activate_scene` when its own conditions match.
+The MCP `create_scene` tool creates a reusable scene with nothing in its zones yet. It takes a name plus optional description, enabled state, mutation mode, and the `zones` it covers, which is every zone unless you name some. Creating a scene does not capture the current output. Configure the new scene explicitly, then let an external automation system call `activate_scene` when its own conditions match.
 
 ```json
 // create_scene with
@@ -142,7 +142,7 @@ The MCP `create_scene` tool creates an empty reusable scene with a seeded Primar
 ```
 
 {% <callout type="info"> %}
-Scenes are whole-rig configurations, not per-room settings. Flexible canvas partitions inside a scene are zones, covered in the [Studio docs](@/studio/_index.md). To capture the live runtime state exactly, use `hypercolor scenes snapshot "Evening Calm"` through the CLI.
+Zones are flexible partitions of the rig, and a scene is what the zones it covers show. See the [Studio docs](@/studio/_index.md) for both. To capture the live runtime state exactly, use `hypercolor scenes snapshot "Evening Calm"` through the CLI.
 {% </callout> %}
 
 The same loop in the CLI, for an agent that shells out rather than speaking MCP:

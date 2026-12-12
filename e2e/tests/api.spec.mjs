@@ -154,6 +154,10 @@ test.describe("REST API", () => {
       delete replacement.revision;
       replacement.name = updatedSceneName;
       replacement.mutation_mode = "snapshot";
+      // Scene saves accept the read-back route, but only a zone edit can change it.
+      const zone = replacement.zones[0];
+      expect(zone.audio).toBe("rig");
+      zone.audio = "none";
 
       const updatedScene = await readEnvelope(
         await api.put(`/api/v1/scenes/${sceneId}`, {
@@ -162,6 +166,8 @@ test.describe("REST API", () => {
         }),
       );
       expect(updatedScene.name).toBe(updatedSceneName);
+      const saved = await readEnvelope(await api.get(`/api/v1/scenes/${sceneId}`));
+      expect(saved.zones.find((item) => item.id === zone.id)?.audio).toBe("rig");
 
       expect((await api.post("/api/v1/scene/deactivate")).ok()).toBeTruthy();
     } finally {

@@ -14,6 +14,7 @@ use hypercolor_daemon::domain::openrgb_diagnostics::{
     OpenRgbCheckState, OpenRgbEndpointProbe, OpenRgbProbeConfig, OpenRgbProbeOutcome,
     OutputDisabledRoute, openrgb_check, probe_openrgb_endpoints,
 };
+use hypercolor_driver_support::testing::ClosedPort;
 use hypercolor_openrgb_sdk::{
     CLIENT_MAX_PROTOCOL_VERSION, Packet, PacketDecoder, PacketHeader, PacketId,
 };
@@ -154,11 +155,8 @@ async fn the_probe_negotiates_and_counts_controllers() {
 
 #[tokio::test]
 async fn an_unreachable_endpoint_is_a_warning_when_the_driver_is_enabled() {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .await
-        .expect("bind to reserve a closed port");
-    let addr = listener.local_addr().expect("local addr");
-    drop(listener);
+    let closed = ClosedPort::new().expect("reserve a closed port");
+    let addr = closed.addr();
 
     let probes = probe_openrgb_endpoints(&probe_config(vec![addr])).await;
     assert!(matches!(

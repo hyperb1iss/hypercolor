@@ -40,7 +40,7 @@ use hypercolor_types::effect::{
 use hypercolor_types::event::{
     ChangeTrigger, EffectStopReason, HypercolorEvent, SceneChangeReason, ZoneChangeKind,
 };
-use hypercolor_types::layer::LayerSource;
+use hypercolor_types::layer::{LayerSource, SceneLayer};
 use hypercolor_types::scene::{SceneId, Zone};
 use hypercolor_types::spatial::{
     EdgeBehavior, LedTopology, NormalizedPosition, Output, SamplingMode, SpatialLayout,
@@ -65,8 +65,19 @@ fn persisted_runtime_snapshot(state: &AppState) -> runtime_state::RuntimeSession
 }
 
 const INIT_BODY: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#;
-fn effect_controls(zone: &Zone) -> Option<&HashMap<String, ControlValue>> {
-    zone.layers.iter().find_map(|layer| match &layer.source {
+/// What the Default scene shows in the only zone of a saved session.
+fn only_default_look(snapshot: &runtime_state::RuntimeSessionSnapshot) -> &[SceneLayer] {
+    assert_eq!(snapshot.default_looks.len(), 1);
+    snapshot
+        .default_looks
+        .values()
+        .next()
+        .map(|look| look.layers.as_slice())
+        .expect("one look")
+}
+
+fn effect_controls(layers: &[SceneLayer]) -> Option<&HashMap<String, ControlValue>> {
+    layers.iter().find_map(|layer| match &layer.source {
         LayerSource::Effect { controls, .. } => Some(controls),
         _ => None,
     })
@@ -590,6 +601,7 @@ async fn seed_multi_zone_primary_assignment(
     let primary_layout = test_layout("primary-layout", vec![test_device_zone("primary-zone")]);
     let custom_zone = test_device_zone("custom-zone");
     let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&primary_layout);
     mutation
         .upsert_primary_zone(
             metadata,
@@ -1166,7 +1178,10 @@ async fn stateful_scene_tools_persist_named_scenes_and_activation_state() {
     assert_eq!(activate_result["transition_ms"], 250);
 
     let snapshot = persisted_runtime_snapshot(&state);
-    assert_eq!(snapshot.active_scene_id, Some(scene_id.clone()));
+    assert_eq!(
+        snapshot.active_scene_id().map(|id| id.to_string()),
+        Some(scene_id.clone())
+    );
 
     let mut saw_active_scene_event = false;
     while let Ok(timestamped) = events.try_recv() {
@@ -1225,25 +1240,20 @@ async fn stateful_display_face_tool_assigns_and_clears_a_screens_face() {
     );
 
     let assign_snapshot = persisted_runtime_snapshot(&state);
-    assert_eq!(
-        assign_snapshot.active_scene_id,
-        Some(SceneId::DEFAULT.to_string())
-    );
+    assert_eq!(assign_snapshot.active_scene_id(), Some(SceneId::DEFAULT));
     // No zone places this screen, so its face is stored as a display zone
     // and no zone gains an output or a layer for it.
     let stored = assign_snapshot
-        .default_scene_zones
-        .iter()
-        .find(|zone| zone.role == hypercolor_types::scene::ZoneRole::Display)
+        .default_screens
+        .first()
         .expect("the face is stored as a display zone");
     assert_eq!(stored.id.to_string(), assign_result["zone"]["id"]);
     assert_eq!(stored.effect_ids().next(), Some(face.id));
     assert!(
         assign_snapshot
-            .default_scene_zones
-            .iter()
-            .flat_map(|zone| zone.layers.iter())
-            .all(|layer| layer.scope.is_none())
+            .default_looks
+            .values()
+            .all(|look| look.layers.is_empty())
     );
     assert_eq!(assign_result["live_scope"], "scene");
     assert_eq!(assign_result["rendering"], "scene");
@@ -1296,10 +1306,7 @@ async fn stateful_display_face_tool_assigns_and_clears_a_screens_face() {
 
     let clear_snapshot = persisted_runtime_snapshot(&state);
     assert!(
-        clear_snapshot
-            .default_scene_zones
-            .iter()
-            .all(|zone| zone.role != hypercolor_types::scene::ZoneRole::Display),
+        clear_snapshot.default_screens.is_empty(),
         "the stored display zone is removed with its face"
     );
 
@@ -2035,8 +2042,20 @@ async fn stateful_set_effect_rejects_unknown_transition_fields_and_types() {
     }
 }
 
+async fn scene_named(state: &AppState, name: &str) -> hypercolor_types::scene::Scene {
+    state
+        .scene_manager
+        .snapshot()
+        .await
+        .list()
+        .into_iter()
+        .find(|scene| scene.name == name)
+        .cloned()
+        .expect("the scene is stored")
+}
+
 #[tokio::test]
-async fn stateful_set_effect_conflicts_when_snapshot_scene_is_active() {
+async fn stateful_set_effect_opens_the_zone_a_snapshot_scene_owns() {
     let (state, _tmp) = isolated_state_with_tempdir();
     let state = Arc::new(state);
     insert_test_effect(&state, "Aurora").await;
@@ -2063,7 +2082,9 @@ async fn stateful_set_effect_conflicts_when_snapshot_scene_is_active() {
     .await
     .expect("scene activation should succeed");
 
-    let error = execute_tool_with_state(
+    let saved = scene_named(&state, "Focus").await;
+
+    execute_tool_with_state(
         "set_effect",
         &json!({
             "query": "aurora",
@@ -2071,15 +2092,16 @@ async fn stateful_set_effect_conflicts_when_snapshot_scene_is_active() {
         state.as_ref(),
     )
     .await
-    .expect_err("snapshot scenes should reject MCP effect mutation");
+    .expect("an effect goes into a zone a snapshot scene owns");
 
-    match error {
-        ToolError::Conflict(message) => {
-            assert!(message.contains("snapshot mode"));
-            assert_eq!(ToolError::Conflict(message).error_code(), -32000);
-        }
-        other => panic!("expected snapshot conflict, got {other:?}"),
-    }
+    assert_eq!(scene_named(&state, "Focus").await, saved);
+    let manager = state.scene_manager.snapshot().await;
+    let primary = manager
+        .active_scene()
+        .and_then(hypercolor_types::scene::Scene::primary_zone)
+        .expect("the live scene has a primary zone");
+    assert_eq!(primary.layers.len(), 1);
+    assert_eq!(manager.zone_owner(primary.id), Some(SceneId::DEFAULT));
 }
 
 #[tokio::test]
@@ -2124,19 +2146,18 @@ async fn stateful_set_effect_and_clear_zone_sync_scene_runtime_and_events() {
     };
     assert_eq!(active_zone.effect_ids().next(), Some(effect.id));
     assert_eq!(
-        effect_controls(&active_zone).and_then(|controls| controls.get("speed")),
+        effect_controls(&active_zone.layers).and_then(|controls| controls.get("speed")),
         Some(&ControlValue::Float(7.5))
     );
 
     let active_snapshot = persisted_runtime_snapshot(&state);
-    assert_eq!(active_snapshot.default_scene_zones.len(), 1);
+    let active_layers = only_default_look(&active_snapshot);
     assert_eq!(
-        active_snapshot.default_scene_zones[0].effect_ids().next(),
+        active_layers.first().and_then(SceneLayer::effect_id),
         Some(effect.id)
     );
     assert_eq!(
-        effect_controls(&active_snapshot.default_scene_zones[0])
-            .and_then(|controls| controls.get("speed")),
+        effect_controls(active_layers).and_then(|controls| controls.get("speed")),
         Some(&ControlValue::Float(7.5))
     );
 
@@ -2190,8 +2211,7 @@ async fn stateful_set_effect_and_clear_zone_sync_scene_runtime_and_events() {
     assert!(clear_result["revision"].is_number());
 
     let stopped_snapshot = persisted_runtime_snapshot(&state);
-    assert_eq!(stopped_snapshot.default_scene_zones.len(), 1);
-    assert!(stopped_snapshot.default_scene_zones[0].layers.is_empty());
+    assert!(only_default_look(&stopped_snapshot).is_empty());
 
     let cleared_zone = {
         let manager = state.scene_manager.snapshot().await;
@@ -2310,6 +2330,7 @@ async fn seed_scope_rig(state: &Arc<AppState>) -> (EffectMetadata, DeviceId) {
         ],
     );
     let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&layout);
     mutation
         .upsert_primary_zone(
             &base,
@@ -2610,6 +2631,7 @@ async fn add_layer_gathers_a_device_split_into_logical_devices() {
         ],
     );
     let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&layout);
     mutation
         .upsert_primary_zone(
             &base,
@@ -2661,20 +2683,17 @@ async fn add_layer_takes_a_face_only_on_screens_and_refuses_a_screens_view() {
             .find(|(_, surface)| surface.device_id == display_id)
             .map(|(layout_id, _)| layout_id.clone())
             .expect("a registered display is a known screen");
-        let mut scene = mutation
-            .scenes()
-            .active_scene()
-            .cloned()
-            .expect("active scene");
         let mut screen = scope_output("out-lcd", "Pump LCD", &layout_id);
         screen.zone_name = Some(hypercolor_core::spatial::DISPLAY_ZONE_NAME.to_owned());
-        scene
-            .primary_zone_mut()
-            .expect("primary zone")
-            .layout
-            .zones
-            .push(screen);
-        mutation.update_scene(scene).expect("place the screen");
+        let primary = mutation.primary_zone_id().expect("primary zone");
+        mutation
+            .assign_output(
+                SceneId::DEFAULT,
+                primary,
+                screen,
+                hypercolor_core::scene::OutputPlacement::Preserve,
+            )
+            .expect("place the screen");
         hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
             .await
             .expect("the placement should commit");
@@ -2816,19 +2835,16 @@ async fn stateful_set_color_syncs_scene_runtime_state() {
     );
 
     let snapshot = persisted_runtime_snapshot(&state);
-    assert_eq!(snapshot.default_scene_zones.len(), 1);
+    let layers = only_default_look(&snapshot);
     assert_eq!(
-        snapshot.default_scene_zones[0].effect_ids().next(),
+        layers.first().and_then(SceneLayer::effect_id),
         Some(solid_effect.id)
     );
     assert_eq!(
-        effect_controls(&snapshot.default_scene_zones[0])
-            .and_then(|controls| controls.get("brightness")),
+        effect_controls(layers).and_then(|controls| controls.get("brightness")),
         Some(&ControlValue::Float(0.5))
     );
-    match effect_controls(&snapshot.default_scene_zones[0])
-        .and_then(|controls| controls.get("color"))
-    {
+    match effect_controls(layers).and_then(|controls| controls.get("color")) {
         Some(ControlValue::ColorLinear(color)) => {
             assert_eq!(
                 (color.r, color.g, color.b, color.a),
@@ -4240,6 +4256,11 @@ async fn status_and_the_zones_resource_list_the_lighting_zones() {
         [rig.primary_id.as_str(), rig.custom_id.as_str()],
         "lighting zones in scene order, the screen left out"
     );
+    let owner = json!({
+        "id": SceneId::DEFAULT,
+        "name": "Default",
+        "mutation_mode": "live"
+    });
     assert_eq!(
         zones[0],
         json!({
@@ -4249,7 +4270,8 @@ async fn status_and_the_zones_resource_list_the_lighting_zones() {
             "enabled": true,
             "brightness": 100,
             "effect": zones[0]["effect"].clone(),
-            "member_count": 1
+            "member_count": 1,
+            "scene": owner
         })
     );
     assert_eq!(zones[0]["effect"]["name"], "Current");
@@ -4262,7 +4284,8 @@ async fn status_and_the_zones_resource_list_the_lighting_zones() {
             "enabled": false,
             "brightness": 40,
             "effect": null,
-            "member_count": 1
+            "member_count": 1,
+            "scene": owner
         })
     );
 
@@ -4550,5 +4573,114 @@ async fn an_effect_or_color_on_a_zone_switches_it_on_and_wakes_output() {
             !state.output_power.snapshot().sleeping(),
             "{tool} resumes paused output"
         );
+    }
+}
+
+/// A scene made for one zone takes that zone alone, and `zones` is exact
+/// like every `zone` argument: a part of a name is refused with the zone it
+/// probably meant.
+#[tokio::test]
+async fn scenes_are_created_and_activated_for_named_zones() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let theater = hypercolor_daemon::domain::zone::create_zone(
+        &state.domains.scene,
+        hypercolor_daemon::domain::zone::CreateZone {
+            name: "Theater".to_owned(),
+            color: None,
+            fallback_canvas: (640, 480),
+            fence: None,
+        },
+    )
+    .await
+    .expect("the rig should take a second zone")
+    .zone
+    .id;
+    execute_tool_with_state(
+        "create_scene",
+        &json!({ "name": "Movie Night", "zones": ["theater"] }),
+        state.as_ref(),
+    )
+    .await
+    .expect("a scene for one zone should be created");
+    execute_tool_with_state("create_scene", &json!({ "name": "Work" }), state.as_ref())
+        .await
+        .expect("a scene for every zone should be created");
+    let owners = async || {
+        let manager = state.scene_manager.snapshot().await;
+        manager
+            .zone_records()
+            .iter()
+            .map(|zone| {
+                manager
+                    .zone_owner(zone.id)
+                    .and_then(|owner| manager.get(&owner))
+                    .map(|scene| scene.name.clone())
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+    };
+
+    execute_tool_with_state(
+        "activate_scene",
+        &json!({ "name": "Movie Night" }),
+        state.as_ref(),
+    )
+    .await
+    .expect("the scene should activate");
+    assert_eq!(owners().await, ["Default", "Movie Night"]);
+
+    let listed = execute_tool_with_state("list_scenes", &json!({}), state.as_ref())
+        .await
+        .expect("scenes should list");
+    let movie = listed["scenes"]
+        .as_array()
+        .expect("scenes")
+        .iter()
+        .find(|scene| scene["name"] == "Movie Night")
+        .expect("the scene is listed");
+    assert_eq!(movie["covers"], json!([theater]));
+    assert_eq!(movie["active_zones"], json!([theater]));
+
+    execute_tool_with_state(
+        "activate_scene",
+        &json!({ "name": "Work", "zones": [theater.to_string()] }),
+        state.as_ref(),
+    )
+    .await
+    .expect("the scene should activate for one zone");
+    assert_eq!(owners().await, ["Default", "Work"]);
+
+    let refused = execute_tool_with_state(
+        "activate_scene",
+        &json!({ "name": "Work", "zones": ["Main", "theat"] }),
+        state.as_ref(),
+    )
+    .await
+    .expect_err("a part of a name is no zone");
+    let details = refused.details().expect("details");
+    assert_eq!(details["parameter"], "zones");
+    assert_eq!(details["suggestion"], "Theater");
+    assert_eq!(owners().await, ["Default", "Work"], "and nothing changed");
+
+    // Default takes saved scenes off one zone, however many are on, and then
+    // off the rest.
+    for name in ["Movie Night", "Work"] {
+        execute_tool_with_state("activate_scene", &json!({ "name": name }), state.as_ref())
+            .await
+            .expect("the scene should activate");
+    }
+    assert_eq!(owners().await, ["Work", "Work"]);
+    for (arguments, left) in [
+        (
+            json!({ "name": "Default", "zones": ["Theater"] }),
+            ["Work", "Default"],
+        ),
+        (json!({ "name": "Default" }), ["Default", "Default"]),
+    ] {
+        execute_tool_with_state("activate_scene", &arguments, state.as_ref())
+            .await
+            .expect("the Default scene should activate");
+        assert_eq!(owners().await, left);
     }
 }

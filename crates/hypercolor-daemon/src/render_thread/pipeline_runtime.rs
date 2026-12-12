@@ -131,12 +131,18 @@ pub(crate) struct FrameTick {
 #[derive(Debug)]
 pub(crate) struct FrameClockState {
     last_tick: Instant,
+    /// The time every frame takes as the effects and the transitions see it,
+    /// for a test that compares two runs frame by frame.
+    #[cfg(test)]
+    pub(crate) step_for_test: Option<Duration>,
 }
 
 impl Default for FrameClockState {
     fn default() -> Self {
         Self {
             last_tick: Instant::now(),
+            #[cfg(test)]
+            step_for_test: None,
         }
     }
 }
@@ -148,6 +154,8 @@ impl FrameClockState {
 
     pub(crate) fn advance(&mut self, frame_start: Instant) -> FrameTick {
         let frame_interval = frame_start.saturating_duration_since(self.last_tick);
+        #[cfg(test)]
+        let frame_interval = self.step_for_test.unwrap_or(frame_interval);
         self.last_tick = frame_start;
         FrameTick {
             frame_interval_us: micros_u32(frame_interval),
@@ -202,6 +210,8 @@ impl InputReuseState {
         if matches!(skip_decision, SkipDecision::None) {
             self.routes.read_into(state, &mut self.cached_inputs);
         } else {
+            self.cached_inputs.audio.beat_detected = false;
+            self.cached_inputs.audio.onset_detected = false;
             self.cached_inputs.clear_transient_interaction();
             self.cached_inputs.input_availability = self.routes.refresh_interaction_availability();
         }
@@ -445,13 +455,18 @@ impl InputRouteCache {
     }
 
     fn route_latest_into(&mut self, graph: &InputGraphSnapshot, inputs: &mut FrameInputs) {
-        for &route_index in &self.audio_routes {
+        // Last published audio route wins. Only that route may advance
+        // the pulse history, even if another source is publishing silence.
+        for &route_index in self.audio_routes.iter().rev() {
             if let Some(sample) = self.routes[route_index].slot.latest()
                 && let InputData::Audio(snapshot) = sample.as_ref()
             {
-                inputs.audio.clone_from(snapshot);
-                inputs.audio_was_published = true;
+                inputs.latch_audio(snapshot);
+                break;
             }
+        }
+        if !inputs.audio_was_published {
+            inputs.clear_audio();
         }
         for &route_index in &self.media_routes {
             if let Some(sample) = self.routes[route_index].slot.latest()
@@ -508,7 +523,23 @@ fn reset_audio_vector(values: &mut Vec<f32>, len: usize) {
 }
 
 impl FrameInputs {
-    fn prepare_for_sample(&mut self, sensors: Option<Arc<SystemSnapshot>>) {
+    fn latch_audio(&mut self, snapshot: &AudioData) {
+        // A 10 ms analysis window can fall between two render frames.
+        // The pulse only rises on a hit, so its first visible rise retains
+        // that edge even when the latest snapshot already shows the decay.
+        let beat = snapshot.beat_pulse > self.audio.beat_pulse;
+        let onset = snapshot.onset_pulse > self.audio.onset_pulse;
+        self.audio.clone_from(snapshot);
+        if snapshot.beat_pulse > 0.0 {
+            self.audio.beat_detected = beat;
+        }
+        if snapshot.onset_pulse > 0.0 {
+            self.audio.onset_detected = onset;
+        }
+        self.audio_was_published = true;
+    }
+
+    fn clear_audio(&mut self) {
         reset_audio_vector(&mut self.audio.spectrum, SPECTRUM_BINS);
         reset_audio_vector(&mut self.audio.mel_bands, MEL_BANDS);
         reset_audio_vector(&mut self.audio.chromagram, CHROMA_BINS);
@@ -523,6 +554,9 @@ impl FrameInputs {
         self.audio.spectral_flux = 0.0;
         self.audio.onset_detected = false;
         self.audio.onset_pulse = 0.0;
+    }
+
+    fn prepare_for_sample(&mut self, sensors: Option<Arc<SystemSnapshot>>) {
         self.audio_was_published = false;
         self.interaction.keyboard.pressed_keys.clear();
         self.interaction.keyboard.recent_keys.clear();
@@ -1747,36 +1781,24 @@ impl Drop for RenderCaches {
 #[derive(Debug, Default)]
 pub(crate) struct EffectDeltaClock {
     retained_delta: Duration,
-    dependency_key: Option<SceneDependencyKey>,
 }
 
 impl EffectDeltaClock {
-    fn record_retained_frame(&mut self, dependency_key: SceneDependencyKey, frame_delta: Duration) {
-        if self.dependency_key != Some(dependency_key) {
-            self.retained_delta = Duration::ZERO;
-            self.dependency_key = Some(dependency_key);
-        }
+    fn record_retained_frame(&mut self, frame_delta: Duration) {
         self.retained_delta = self.retained_delta.saturating_add(frame_delta);
     }
 
-    fn take_render_delta(
-        &mut self,
-        dependency_key: SceneDependencyKey,
-        frame_delta: Duration,
-    ) -> f32 {
-        let retained_delta = if self.dependency_key == Some(dependency_key) {
-            self.retained_delta
-        } else {
-            Duration::ZERO
-        };
-        self.clear();
-        let render_delta = retained_delta.saturating_add(frame_delta);
-        render_delta.as_secs_f32()
+    /// The time since effects last rendered. A change of scene does not
+    /// forgive the frames skipped before it: an effect that runs on through
+    /// the change would fall behind by them. One that starts with it is owed
+    /// none of them.
+    fn take_render_delta(&mut self, frame_delta: Duration) -> f32 {
+        let retained_delta = std::mem::take(&mut self.retained_delta);
+        retained_delta.saturating_add(frame_delta).as_secs_f32()
     }
 
     fn clear(&mut self) {
         self.retained_delta = Duration::ZERO;
-        self.dependency_key = None;
     }
 }
 
@@ -1939,14 +1961,11 @@ impl ComposeRuntime<'_> {
                 self.sparkleflinger,
             )
         {
-            self.effect_delta_clock
-                .record_retained_frame(dependency_key, frame_delta);
+            self.effect_delta_clock.record_retained_frame(frame_delta);
             return (Ok(retained), true);
         }
 
-        let delta_secs = self
-            .effect_delta_clock
-            .take_render_delta(dependency_key, frame_delta);
+        let delta_secs = self.effect_delta_clock.take_render_delta(frame_delta);
 
         if let Err(error) = self.render_zone_runtime.admit_reconcile(
             scene_snapshot.scene_runtime.resolved_zones.as_ref(),
@@ -1984,8 +2003,12 @@ impl ComposeRuntime<'_> {
             },
         };
         (
-            self.render_zone_runtime
-                .render_scene(context, self.sparkleflinger, zones),
+            self.render_zone_runtime.render_scene_after_skips(
+                frame_delta.as_secs_f32(),
+                context,
+                self.sparkleflinger,
+                zones,
+            ),
             false,
         )
     }
@@ -2724,7 +2747,10 @@ mod tests {
     #[test]
     fn frame_clock_rebase_excludes_paused_wall_time() {
         let start = Instant::now();
-        let mut clock = FrameClockState { last_tick: start };
+        let mut clock = FrameClockState {
+            last_tick: start,
+            step_for_test: None,
+        };
         let resumed_at = start + Duration::from_secs(30);
 
         clock.rebase(resumed_at);
@@ -3010,6 +3036,67 @@ mod tests {
         inputs.prepare_for_sample(None);
         routes.route_latest_into(graph, inputs);
         routes.route_interaction_into(event_bus, inputs);
+    }
+
+    #[test]
+    fn a_silent_route_does_not_retrigger_a_held_kick_from_the_winning_route() {
+        use hypercolor_core::input::audio::AudioInput;
+        use hypercolor_types::audio::{AudioPipelineConfig, AudioSourceType};
+
+        let manager = InputManager::new();
+        for amplitude in [0.0, 0.5] {
+            let mut source = AudioInput::new(&AudioPipelineConfig {
+                source: AudioSourceType::None,
+                ..AudioPipelineConfig::default()
+            });
+            source.start().expect("manual source");
+            source.set_capture_active(true).expect("activate");
+            let samples: Vec<_> = (0..1024_u16)
+                .map(|i| amplitude * (std::f32::consts::TAU * f32::from(i) / 480.0).sin())
+                .collect();
+            source.push_samples(&samples);
+            manager
+                .add_source(ManagedSourceRole::audio(Box::new(source)))
+                .expect("register audio");
+        }
+        manager.sample_sources(1.0 / 60.0);
+        let graph = manager.input_graph_handle().snapshot();
+        let mut routes = InputRouteCache::default();
+        routes.rebuild_routes(&graph);
+        let mut inputs = FrameInputs::silence();
+        for expected in [true, false] {
+            inputs.prepare_for_sample(None);
+            routes.route_latest_into(&graph, &mut inputs);
+            assert!(inputs.audio.beat_pulse > 0.0);
+            assert_eq!(inputs.audio.beat_detected, expected);
+        }
+    }
+
+    #[test]
+    fn render_observes_short_attacks_once_across_skipped_audio_windows() {
+        let mut inputs = FrameInputs::silence();
+        let mut audio = hypercolor_types::audio::AudioData::silence();
+        for (beat, onset, direct, expected) in [
+            (0.95, 0.95, false, (true, true)),
+            (0.95, 0.95, false, (false, false)),
+            (0.45, 0.45, false, (false, false)),
+            (0.25, 0.90, false, (false, true)),
+            (1.00, 1.00, true, (true, true)),
+            (1.00, 1.00, true, (false, false)),
+            (0.00, 0.00, false, (false, false)),
+            (0.00, 0.00, true, (true, true)),
+        ] {
+            inputs.prepare_for_sample(None);
+            audio.beat_pulse = beat;
+            audio.onset_pulse = onset;
+            audio.beat_detected = direct;
+            audio.onset_detected = direct;
+            inputs.latch_audio(&audio);
+            assert_eq!(
+                (inputs.audio.beat_detected, inputs.audio.onset_detected),
+                expected
+            );
+        }
     }
 
     #[test]
@@ -3712,33 +3799,14 @@ mod tests {
     #[test]
     fn retained_canvas_delta_is_applied_to_the_next_effect_render() {
         let mut clock = EffectDeltaClock::default();
-        let key = super::SceneDependencyKey::new(1, 2);
-        clock.record_retained_frame(key, Duration::from_millis(16));
-        clock.record_retained_frame(key, Duration::from_millis(17));
+        clock.record_retained_frame(Duration::from_millis(16));
+        clock.record_retained_frame(Duration::from_millis(17));
 
-        let render_delta = clock.take_render_delta(key, Duration::from_millis(18));
-
+        let render_delta = clock.take_render_delta(Duration::from_millis(18));
         assert!((render_delta - 0.051).abs() < f32::EPSILON);
-        assert_eq!(clock.retained_delta, Duration::ZERO);
-        assert_eq!(clock.dependency_key, None);
-    }
 
-    #[test]
-    fn retained_canvas_delta_does_not_cross_scene_dependencies() {
-        let mut clock = EffectDeltaClock::default();
-        clock.record_retained_frame(
-            super::SceneDependencyKey::new(1, 2),
-            Duration::from_millis(16),
-        );
-
-        let render_delta = clock.take_render_delta(
-            super::SceneDependencyKey::new(2, 3),
-            Duration::from_millis(17),
-        );
-
-        assert!((render_delta - 0.017).abs() < f32::EPSILON);
-        assert_eq!(clock.retained_delta, Duration::ZERO);
-        assert_eq!(clock.dependency_key, None);
+        let next_delta = clock.take_render_delta(Duration::from_millis(16));
+        assert!((next_delta - 0.016).abs() < f32::EPSILON);
     }
 
     /// Publish intervals, in microseconds, of a lane at `target_fps` on a

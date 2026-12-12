@@ -3,6 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use dom_struct::dom_struct;
@@ -86,9 +87,9 @@ impl HTMLStyleElement {
         proto: Option<HandleObject>,
         creator: ElementCreator,
     ) -> DomRoot<HTMLStyleElement> {
-        Node::reflect_node_with_proto(
+        Node::reflect_weak_referenceable_node_with_proto(
             cx,
-            Box::new(HTMLStyleElement::new_inherited(
+            Rc::new(HTMLStyleElement::new_inherited(
                 local_name, prefix, document, creator,
             )),
             document,
@@ -133,9 +134,8 @@ impl HTMLStyleElement {
         // and the style element's child text content, then return. [CSP]
         let doc = self.owner_document();
         let global = &self.owner_global();
-        if global
-            .get_csp_list()
-            .should_elements_inline_type_behavior_be_blocked(
+        if global.call_on_csp_list(|csp_list| {
+            csp_list.should_elements_inline_type_behavior_be_blocked(
                 cx,
                 global,
                 self.upcast(),
@@ -143,7 +143,7 @@ impl HTMLStyleElement {
                 &node.child_text_content().str(),
                 doc.get_current_parser_line(),
             )
-        {
+        }) {
             return;
         }
 

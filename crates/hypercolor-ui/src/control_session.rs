@@ -26,6 +26,7 @@ use leptos_use_fn_debounce_throttle::use_debounce_fn;
 use crate::api::{ApiError, ApiResult, MutationOutcome};
 use crate::async_helpers::spawn_mutation;
 use crate::optimistic_controls::{ControlValueMap, OptimisticControlSession};
+use crate::zones::shown::EditTerms;
 
 /// Future returned by a surface's patch function. Not `Send` — it runs on
 /// the single-threaded WASM executor via `spawn_local`.
@@ -71,6 +72,12 @@ pub struct ControlPatchConfig {
     /// drops the pending batch; the guard performs its own user feedback
     /// (toast, value revert) before returning.
     pub flush_guard: Option<Callback<(), bool>>,
+    /// The scene these edits go to, and whether it takes them. While it does
+    /// not, the session takes none. When the scene locks, or another takes
+    /// its place, everything not yet confirmed is let go and the daemon's
+    /// values come back, and a write already out that is refused for a lock
+    /// says nothing: the controls say why by then.
+    pub terms: Signal<EditTerms>,
 }
 
 /// Handle returned by [`use_control_patch_session`].
@@ -155,6 +162,7 @@ pub fn use_control_patch_session(config: ControlPatchConfig) -> ControlPatchSess
         recover,
         on_committed,
         flush_guard,
+        terms,
     } = config;
 
     let optimistic = OptimisticControlSession::new();
@@ -167,8 +175,23 @@ pub fn use_control_patch_session(config: ControlPatchConfig) -> ControlPatchSess
         move || active.store(false, Ordering::Release)
     });
 
+    let refuses = move || {
+        terms
+            .try_with_untracked(|terms| terms.refusal.is_some())
+            .unwrap_or(false)
+    };
+    Effect::new(move |before: Option<EditTerms>| {
+        let now = terms.get();
+        // Until a scene was read there was nothing to edit.
+        if before.is_some_and(|before| before.scene.is_some() && !before.stand(&now)) {
+            optimistic.let_go();
+            recover.run(());
+        }
+        now
+    });
+
     let flush_core = move || {
-        if !active.load(Ordering::Acquire) {
+        if !active.load(Ordering::Acquire) || refuses() {
             optimistic.clear_pending();
             return;
         }
@@ -225,7 +248,12 @@ pub fn use_control_patch_session(config: ControlPatchConfig) -> ControlPatchSess
                             optimistic.fail_flush();
                             return Ok(());
                         }
-                        if target.get_untracked().as_deref() != Some(batch.target.as_str()) {
+                        // A write let go of has no say in what comes after
+                        // it, however it came out. What waited for it to
+                        // settle goes next.
+                        if optimistic.is_let_go()
+                            || target.get_untracked().as_deref() != Some(batch.target.as_str())
+                        {
                             let Some(next) = next_batch_after_target_change(
                                 optimistic,
                                 target.get_untracked(),
@@ -283,7 +311,9 @@ pub fn use_control_patch_session(config: ControlPatchConfig) -> ControlPatchSess
                     return;
                 }
                 recover.run(());
-                on_error.run(error.to_string());
+                if !refuses() {
+                    on_error.run(error.to_string());
+                }
             },
         );
     };
@@ -291,14 +321,14 @@ pub fn use_control_patch_session(config: ControlPatchConfig) -> ControlPatchSess
     let debounced_flush = use_debounce_fn(flush_core.clone(), debounce_ms);
     let debounced_single_flush = debounced_flush.clone();
     let on_change = Callback::new(move |(name, raw): (String, serde_json::Value)| {
-        let Some(target) = target.get_untracked() else {
+        let Some(target) = target.get_untracked().filter(|_| !refuses()) else {
             return;
         };
         optimistic.admit_raw_update_to(target, set_values, &defs.get_untracked(), &name, &raw);
         debounced_single_flush();
     });
     let on_changes = Callback::new(move |updates: Vec<(String, serde_json::Value)>| {
-        let Some(target) = target.get_untracked() else {
+        let Some(target) = target.get_untracked().filter(|_| !refuses()) else {
             return;
         };
         optimistic.admit_raw_updates_to(target, set_values, &defs.get_untracked(), &updates);

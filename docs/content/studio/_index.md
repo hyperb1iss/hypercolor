@@ -14,20 +14,24 @@ Studio is where you compose your whole rig. It is the web UI's creative workspac
 
 Four nouns compose everything in Studio. Learn these once and the whole workspace clicks into place.
 
-- **Scene**: a whole-rig configuration. Exactly one scene is active at a time, and it owns everything below it. Switching scenes reconfigures your entire setup at once.
-- **Zone**: a partition of a scene. Each zone claims its own device outputs and carries its own layers and its own layout. A fresh scene has one zone, **Main**; a multi-zone scene splits your hardware across several.
+- **Zone**: a partition of your rig. Each zone claims its own device outputs and has its own layout, and stays the same under every scene. A fresh rig has one zone, **Main**; you can split your hardware across several.
+- **Scene**: what your zones show. For each zone it covers, a scene holds the layers, brightness, and power. Switching scenes changes the looks and never moves a device.
 - **Layers**: a zone's inputs, stacked. An effect under a gif, a screen capture, a solid color: each is a layer with its own blend mode, opacity, and transform.
 - **Layout**: a zone's own spatial canvas. Each output the zone claims sits somewhere on it, and Studio samples the composited pixels onto your LEDs.
 
 ```text
-Scene  ── one active config. Owns everything.
- └─ Zone  ── a partition of the scene; one tab in Studio
-     ├─ Layers  ── effects, media, screen capture, color
+Rig
+ └─ Zone  ── a partition of the rig; one tab in Studio
      └─ Layout  ── the zone's spatial canvas
          └─ Output ── one device output, placed on the canvas
+
+Scene  ── what is on
+ └─ Look  ── one per zone the scene covers
+     ├─ Layers  ── effects, media, screen capture, color
+     └─ Brightness and power
 ```
 
-Scenes are whole-rig configs; zones are how you carve that rig into parts. For the precise vocabulary, including the internal Rust type names, see [Vocabulary and naming](@/studio/vocabulary-and-naming.md).
+Zones are how you carve your rig into parts; scenes are what those parts show. For the precise vocabulary, including the internal Rust type names, see [Vocabulary and naming](@/studio/vocabulary-and-naming.md).
 
 ## The workspace
 
@@ -38,7 +42,7 @@ Studio shows one zone at a time. Each LED zone is a tab in the page header, foll
 
 The **composition panel** for the zone's layers slides in over the Stage when you click the now-playing chip.
 
-Every edit commits as you make it. There is no Save button: device moves, canvas edits, and layer changes land in the active scene immediately, and **Undo** (`Ctrl+Z`) takes back device moves, canvas edits, and zone changes one step at a time.
+Every edit commits as you make it. There is no Save button: device moves, canvas edits, and layer changes land immediately, and **Undo** (`Ctrl+Z`) takes back device moves, canvas edits, and zone changes one step at a time.
 
 Studio shares one app-wide active scene, so a change made from the dashboard, another client, or the CLI lands here without a refresh. The tab you have open is also the app's target zone: apply an effect from the Effects page, a favorite, or the command palette and it lands in that zone.
 
@@ -57,7 +61,7 @@ New to Studio? Walk these pages in order.
 - [Layers](@/studio/layers.md): build the layer stack: blend modes, opacity, transform and color, reorder, and per-layer health.
 - [Layouts](@/studio/layouts.md): the zone canvas: placement from the rig, Fit, drag, resize, and rotate, live commit, and undo.
 - [Effects and controls](@/studio/effects-and-controls.md): apply effects to a zone and drive the live control panel inside a layer.
-- [Multi-zone walkthrough](@/studio/multi-zone-walkthrough.md): build a multi-zone scene step by step, from a new scene to a different look in every zone.
+- [Multi-zone walkthrough](@/studio/multi-zone-walkthrough.md): split your rig into zones step by step, with a different look in every zone.
 - [Now playing and transport](@/studio/now-playing-transport.md): the now-playing chip, the sidebar's zone card with its power and brightness, the preview's zone tabs, and pause and resume.
 
 ## Under the hood

@@ -30,6 +30,22 @@ use super::zone_state::{
 };
 
 impl ZoneRuntime {
+    /// Render a scene whose `context` covers the passes skipped before it as
+    /// well as this frame's `frame_secs`. An effect that starts here has only
+    /// this frame to render.
+    pub(crate) fn render_scene_after_skips(
+        &mut self,
+        frame_secs: f32,
+        context: RenderSceneContext<'_>,
+        sparkleflinger: &mut SparkleFlinger,
+        zones: &mut Vec<ZoneColors>,
+    ) -> Result<ZoneResult> {
+        self.effect_starts.begin_pass(frame_secs);
+        let result = self.render_scene(context, sparkleflinger, zones);
+        self.effect_starts.end_pass();
+        result
+    }
+
     pub(crate) fn render_scene(
         &mut self,
         context: RenderSceneContext<'_>,
@@ -224,8 +240,8 @@ impl ZoneRuntime {
 
         let mut rendered_zones = RenderedZonePassOutput::default();
         let render_start = Instant::now();
-        let scene_frame = if let Some(frame) =
-            self.render_passthrough_effect_layer_frame(scene_zone, context.zone_context())?
+        let scene_frame = if let Some(frame) = self
+            .render_passthrough_effect_layer_frame(scene_zone, context.zone_context(scene_zone))?
         {
             frame
         } else {
@@ -233,7 +249,7 @@ impl ZoneRuntime {
                 && sparkleflinger.can_sample_zone_plan(spatial_engine.sampling_plan().as_ref());
             let Some(frame) = self.render_zone_frame(
                 scene_zone,
-                context.zone_context(),
+                context.zone_context(scene_zone),
                 sparkleflinger,
                 ZoneFrameRequirements {
                     requires_cpu_sampling_canvas: !can_keep_zone_gpu_resident,
@@ -355,6 +371,7 @@ impl ZoneRuntime {
                 _ => ZoneSampleSource::Held,
             };
             sampled.push(ZoneSampling {
+                zone_id: Some(zone.id),
                 prepared_zones,
                 source,
             });

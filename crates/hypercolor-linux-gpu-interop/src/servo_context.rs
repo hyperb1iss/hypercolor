@@ -270,6 +270,10 @@ impl RenderingContext for LinuxServoRenderingContext {
     fn connection(&self) -> Option<Connection> {
         Some(self.parent.connection())
     }
+
+    fn adapter(&self) -> Option<surfman::Adapter> {
+        Some(self.parent.device.borrow().adapter())
+    }
 }
 
 struct LinuxServoFramebuffer {

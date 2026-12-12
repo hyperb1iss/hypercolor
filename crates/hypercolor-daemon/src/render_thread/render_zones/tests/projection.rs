@@ -431,6 +431,7 @@ fn full_scene_identity_fast_path_matches_projected_path() {
     output.sampling_mode = Some(SamplingMode::Nearest);
     output.edge_behavior = Some(EdgeBehavior::Clamp);
     let zone = Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Identity".into(),
         description: None,

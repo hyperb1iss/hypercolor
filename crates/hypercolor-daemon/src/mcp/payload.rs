@@ -147,6 +147,7 @@ pub(crate) async fn build_zone_list(state: &AppState) -> Vec<ZoneStatusResult> {
                 name: effect.name,
             }),
             member_count: zone.member_count,
+            scene: zone.scene,
         })
         .collect()
 }

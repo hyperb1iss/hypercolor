@@ -158,13 +158,10 @@ impl ZoneBrightness {
     /// Send every write that is due. Each one is heard out, and given the
     /// pace's time, before the next for its drag goes.
     fn send(self) {
-        let active = self
-            .zones
-            .active_scene
-            .with_untracked(|scene| scene.as_ref().map(|scene| scene.id));
+        let live = self.zones.active_scene.get_untracked();
         while let Some(write) = self
             .drags
-            .try_update(|drags| drags.next_write(active))
+            .try_update(|drags| drags.next_write(live.as_ref()))
             .flatten()
         {
             spawn_local(async move {
@@ -195,6 +192,27 @@ impl ZoneBrightness {
         if let Some(change) = self.zones.studio_zone_change.try_get_value().flatten() {
             let _ = change.try_run(StudioZoneChange::Dragged(step));
         }
+    }
+}
+
+/// What a zone shows and the scene that comes from, in one line:
+/// "Breathing \u{00b7} Evening". A zone that shows the scene the picker
+/// names has no `scene` to add.
+#[must_use]
+pub fn with_scene(shows: String, scene: Option<&str>) -> String {
+    match scene {
+        Some(scene) => format!("{shows} \u{00b7} {scene}"),
+        None => shows,
+    }
+}
+
+/// The scene half of [`with_scene`], a tone quieter than what it follows.
+#[component]
+pub fn SceneSuffix(#[prop(into)] name: Signal<Option<String>>) -> impl IntoView {
+    move || {
+        name.get().map(|name| {
+            view! { <span class="text-fg-tertiary" data-zone-scene="">{format!(" \u{00b7} {name}")}</span> }
+        })
     }
 }
 
@@ -231,6 +249,9 @@ pub fn SidebarZoneSelector() -> impl IntoView {
                 .unwrap_or_else(|| "No effect".to_owned())
         })
     });
+    // The scene the zone shows, when it is not the one the picker names.
+    let scene_name = Memo::new(move |_| zones.other_scene(&value.get()));
+    let shown_label = move || with_scene(effect_label.get(), scene_name.get().as_deref());
     let enabled =
         Memo::new(move |_| selected.with(|zone| zone.as_ref().is_none_or(|zone| zone.enabled)));
     let zone_name = Memo::new(move |_| {
@@ -248,7 +269,7 @@ pub fn SidebarZoneSelector() -> impl IntoView {
                     format!(
                         "Preview zone: {}, {}{}",
                         zone.name,
-                        effect_label.get(),
+                        shown_label(),
                         if zone.enabled { "" } else { ", off" },
                     )
                 },
@@ -291,8 +312,9 @@ pub fn SidebarZoneSelector() -> impl IntoView {
                             <span class="truncate text-[11px] font-medium leading-tight">
                                 {move || zone_name.get()}
                             </span>
-                            <span class="truncate text-[10px] text-fg-secondary" title=move || effect_label.get()>
+                            <span class="truncate text-[10px] text-fg-secondary" title=shown_label>
                                 {move || effect_label.get()}
+                                <SceneSuffix name=scene_name />
                             </span>
                         </span>
                     </span>
@@ -360,5 +382,143 @@ pub fn SidebarZoneSelector() -> impl IntoView {
                 </div>
             </div>
         </div>
+    }
+}
+
+/// A scene assignment describes the stack, never device delivery.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Assignment {
+    pub(crate) enabled: bool,
+    pub(crate) labels: Vec<String>,
+}
+
+impl Assignment {
+    fn record(&mut self, name: &str, paused: bool, enabled: bool) {
+        self.enabled |= !paused && enabled;
+        self.labels.push(if !enabled {
+            format!("{name} (layer off)")
+        } else if paused {
+            format!("{name} (paused)")
+        } else {
+            name.to_owned()
+        });
+    }
+
+    pub(crate) fn label(&self) -> String {
+        format!("Assigned to {}", self.labels.join(", "))
+    }
+}
+
+pub(crate) type Assignments = Memo<std::collections::HashMap<String, Assignment>>;
+
+pub(crate) fn effect_assignments() -> Assignments {
+    let zones = expect_context::<ZonesContext>();
+    let ws = expect_context::<crate::app::WsContext>();
+    Memo::new(move |_| {
+        let paused = ws.output_paused.get();
+        let mut assignments = std::collections::HashMap::<String, Assignment>::new();
+        zones.active_scene.with(|scene| {
+            let Some(scene) = scene else { return };
+            for zone in &scene.zones {
+                if zone.role == hypercolor_types::scene::ZoneRole::Display {
+                    continue;
+                }
+                if let Some(layer) = api::zone_effect_layer(&zone.layers)
+                    && let Some(id) = layer.effect_id()
+                {
+                    let name = crate::zones::surface::zone_display_name(&zone.name, zone.role);
+                    assignments.entry(id.to_string()).or_default().record(
+                        &name,
+                        paused || !zone.enabled,
+                        layer.enabled,
+                    );
+                }
+            }
+        });
+        assignments
+    })
+}
+
+fn target_name(zone: &crate::zones::surface::Surface) -> String {
+    if zone.enabled {
+        zone.name.clone()
+    } else {
+        format!("{} (paused)", zone.name)
+    }
+}
+
+/// Keep the target beside immediate actions, even with the sidebar hidden.
+#[component]
+pub(crate) fn ApplyTarget() -> impl IntoView {
+    let fx = expect_context::<EffectsContext>();
+    let zones = expect_context::<ZonesContext>();
+    let ws = expect_context::<crate::app::WsContext>();
+    let selected = Memo::new(move |_| zones.target_zone());
+    let value = Signal::derive(move || selected.get().map(|zone| zone.id).unwrap_or_default());
+    let options = Signal::derive(move || {
+        zones
+            .led_zones
+            .get()
+            .into_iter()
+            .map(|zone| {
+                let name = target_name(&zone);
+                (zone.id, name)
+            })
+            .collect::<Vec<_>>()
+    });
+    let name = move || selected.with(|zone| zone.as_ref().map(target_name).unwrap_or_default());
+    let brightness = expect_context::<ZoneBrightness>();
+    let detail = move || {
+        let id = value.get();
+        let percent = brightness_percent(brightness.shown(&id));
+        let label = fx.zone_effects.with(|states| {
+            states
+                .iter()
+                .find(|state| state.zone.id == id)
+                .and_then(crate::zones::ZoneEffectState::stack_label)
+                .unwrap_or_else(|| "No effect".to_owned())
+        });
+        format!("{label} · {percent}%")
+    };
+    let zone_paused = move || selected.with(|zone| zone.as_ref().is_some_and(|zone| !zone.enabled));
+    let caption = move || {
+        view! {
+            <span class="flex min-w-0 flex-col">
+                <span class="truncate text-xs font-medium text-fg-primary">{name}</span>
+                <span class="truncate text-[11px] text-fg-secondary">{detail}</span>
+            </span>
+        }
+    };
+    view! {
+        <Show when=move || selected.with(Option::is_some)>
+            <div class="flex items-center gap-2 min-w-0 text-xs text-fg-secondary" data-testid="apply-target">
+                <span class="shrink-0">"Apply to"</span>
+                <div class="flex-1 min-w-0">
+                    <Show when=move || zones.multi_zone.get() fallback=caption>
+                        <SilkSelect
+                            value=value options=options
+                            on_change=Callback::new(move |id: String| zones.focused_zone.set(Some(id)))
+                            aria_label=Signal::derive(move || format!("Apply to {}", name()))
+                            class="bg-surface-overlay border border-edge-subtle px-2 py-1.5 text-fg-primary hover:bg-surface-hover"
+                            fit_options=true
+                        >
+                            {caption()}
+                        </SilkSelect>
+                    </Show>
+                </div>
+                <Show when=move || ws.output_paused.get() || zone_paused()>
+                    <button class="touch-hit relative rounded-md border border-edge-subtle text-status-warning px-2 py-2 hover:bg-surface-hover"
+                        on:click=move |_| {
+                            if ws.output_paused.get_untracked() {
+                                fx.resume_effect();
+                            } else if let Some(zone) = selected.get_untracked() && !zone.enabled {
+                                set_zone_enabled(zones, zone.id, true);
+                            }
+                        }>
+                        {move || if ws.output_paused.get() { "Resume all" } else { "Resume" }}
+                    </button>
+                </Show>
+            </div>
+        </Show>
     }
 }

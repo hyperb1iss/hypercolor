@@ -290,15 +290,10 @@ impl DaemonClient {
         ensure_success(response, &format!("Activate scene failed for {scene_id}")).await
     }
 
-    /// Deactivate the active scene, returning to the ephemeral default.
-    pub async fn deactivate_scene(&self) -> Result<()> {
-        let url = format!("{}/api/v1/scene/deactivate", self.base_url);
-        let response = self
-            .auth_request(self.http.post(&url))
-            .send()
-            .await
-            .context("Failed to deactivate scene")?;
-        ensure_success(response, "Deactivate scene failed").await
+    /// Put the Default scene on, over every saved scene that is on. Taking
+    /// off the active scene would instead show the one beneath it.
+    pub async fn return_to_default_scene(&self) -> Result<()> {
+        self.activate_scene("default").await
     }
 
     /// Update zone metadata (enabled, brightness). Guarded by the scene's

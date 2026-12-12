@@ -148,7 +148,7 @@ async fn read_scenes_with_state(state: &AppState) -> Value {
         .into_iter()
         .filter(|scene| scene.kind != hypercolor_types::scene::SceneKind::Ephemeral)
         .map(|scene| SceneListItem {
-            summary: scene_summary(scene),
+            summary: scene_summary(scene, &scene_manager),
             active: Some(scene.id) == active_scene_id,
         })
         .collect::<Vec<_>>();

@@ -259,6 +259,7 @@ fn abandoned_prepared_zone_resources_preserve_the_installed_generation() {
 pub(super) fn sample_zone(width: u32, height: u32) -> Zone {
     let effect_id = EffectId::from(Uuid::now_v7());
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: "Preview Zone".into(),
         description: None,

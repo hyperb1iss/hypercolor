@@ -56,7 +56,8 @@ fn store_legacy_display_zone(
         .cloned()
         .expect("a scene is always active");
     let zone = hypercolor_types::scene::Zone {
-        id: hypercolor_types::scene::ZoneId::new(),
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
+        id: hypercolor_core::scene::screens::screen_zone_id(target.device_id),
         name: format!("{device_name} Face"),
         description: None,
         layers: vec![hypercolor_types::layer::SceneLayer::from_effect(
@@ -275,6 +276,7 @@ async fn seed_tree_with_layout(state: &Arc<AppState>, layout: SpatialLayout) -> 
         })
         .await;
     let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&layout);
     mutation
         .upsert_primary_zone(
             &metadata,
@@ -1209,7 +1211,7 @@ fn zone_changes(
 }
 
 #[tokio::test]
-async fn patching_a_zone_index_moves_it_through_the_whole_zone_order() {
+async fn patching_a_zone_index_moves_it_through_the_rigs_zones() {
     let (state, _tmp) = isolated_state();
     let app = api::build_router(Arc::clone(&state), None);
     let effect_id = seed_tree(&state).await;
@@ -1235,8 +1237,8 @@ async fn patching_a_zone_index_moves_it_through_the_whole_zone_order() {
         .to_owned();
     assert_eq!(
         zone_order(&document),
-        [primary_id.clone(), panel_id.clone(), desk_id.clone()],
-        "display zones hold slots in the same order as LED zones"
+        [primary_id.clone(), desk_id.clone(), panel_id.clone()],
+        "the rig's zones come first, then the screens"
     );
     let revision = document["data"]["revision"].as_u64().expect("revision");
     let mut events = state.event_bus.subscribe_all();
@@ -1284,12 +1286,12 @@ async fn patching_a_zone_index_moves_it_through_the_whole_zone_order() {
     .await;
     assert_eq!(stale.status(), StatusCode::PRECONDITION_FAILED);
 
-    // An index past the end clamps to the last slot.
+    // An index past the end clamps to the last of the rig's zones.
     let clamped = send(
         &app,
         json_request(
             "PATCH",
-            format!("/api/v1/scene/zones/{primary_id}"),
+            format!("/api/v1/scene/zones/{desk_id}"),
             json!({ "index": 99 }),
         ),
     )
@@ -1299,7 +1301,7 @@ async fn patching_a_zone_index_moves_it_through_the_whole_zone_order() {
     let document = read_document(&app).await;
     assert_eq!(
         zone_order(&document),
-        [desk_id.clone(), panel_id.clone(), primary_id.clone()]
+        [primary_id.clone(), desk_id.clone(), panel_id.clone()]
     );
     let _ = zone_changes(&mut events);
 
@@ -1309,8 +1311,8 @@ async fn patching_a_zone_index_moves_it_through_the_whole_zone_order() {
         if_match(
             json_request(
                 "PATCH",
-                format!("/api/v1/scene/zones/{primary_id}"),
-                json!({ "index": 2 }),
+                format!("/api/v1/scene/zones/{desk_id}"),
+                json!({ "index": 1 }),
             ),
             revision + 2,
         ),
@@ -1322,10 +1324,10 @@ async fn patching_a_zone_index_moves_it_through_the_whole_zone_order() {
         format!("\"{}\"", revision + 2),
         "a no-op move keeps the revision"
     );
-    assert_eq!(body_json(unmoved).await["data"]["id"], primary_id.as_str());
+    assert_eq!(body_json(unmoved).await["data"]["id"], desk_id.as_str());
     let document = read_document(&app).await;
     assert_eq!(document["data"]["revision"], revision + 2);
-    assert_eq!(zone_order(&document), [desk_id, panel_id, primary_id]);
+    assert_eq!(zone_order(&document), [primary_id, desk_id, panel_id]);
     assert!(
         zone_changes(&mut events).is_empty(),
         "a no-op move publishes nothing"
@@ -3956,59 +3958,32 @@ async fn display_zones_are_exempt_from_the_zone_name_rule() {
 }
 
 #[tokio::test]
-async fn a_stored_scene_with_duplicate_zone_names_still_lists_and_patches() {
+async fn zone_audio_changes_are_fenced_and_reject_unknown_routes() {
     let (state, _tmp) = isolated_state();
-    let app = api::build_router(Arc::clone(&state), None);
-    seed_tree(&state).await;
-    let twin = |output: &str| hypercolor_types::scene::Zone {
-        id: ZoneId::new(),
-        name: "Kitchen".to_owned(),
-        description: None,
-        layers: Vec::new(),
-        layout: sample_layout(vec![sample_output(output, None)]),
-        brightness: 1.0,
-        enabled: true,
-        color: None,
-        display_target: None,
-        role: hypercolor_types::scene::ZoneRole::Custom,
-        controls_version: 0,
-        layers_version: 0,
+    let app = api::build_router(state, None);
+    let first = read_document(&app).await;
+    let zone = primary_zone(&first);
+    assert_eq!(zone["audio"], "rig");
+    let uri = format!("/api/v1/scene/zones/{}", zone["id"].as_str().expect("id"));
+    let rev = first["data"]["revision"].as_u64().expect("revision");
+    let patch = |audio: &str| {
+        if_match(
+            json_request("PATCH", uri.clone(), serde_json::json!({"audio": audio})),
+            rev,
+        )
     };
-    let (left, right) = (twin("kitchen-left"), twin("kitchen-right"));
-    let mut mutation = state.scene_manager.begin_mutation().await;
-    let mut scene = mutation
-        .scenes()
-        .active_scene()
-        .cloned()
-        .expect("a scene is always active");
-    scene.zones.extend([left.clone(), right.clone()]);
-    mutation
-        .update_scene(scene)
-        .expect("a scene holding twins is stored as it is");
-    hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
-        .await
-        .expect("the twins should commit");
-
-    let list = list_zones(&app).await;
-    assert_eq!(listed_zone(&list, &left.id.to_string())["name"], "Kitchen");
-    assert_eq!(listed_zone(&list, &right.id.to_string())["name"], "Kitchen");
-
-    let patched = send(
-        &app,
-        json_request(
-            "PATCH",
-            format!("/api/v1/scene/zones/{}", right.id),
-            json!({ "name": "Kitchen", "brightness": 0.5 }),
-        ),
-    )
-    .await;
+    let response = send(&app, patch("none")).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_json(response).await["data"]["audio"], "none");
     assert_eq!(
-        patched.status(),
-        StatusCode::OK,
-        "a patch that keeps a stored twin's name lands"
+        send(&app, patch("rig")).await.status(),
+        StatusCode::PRECONDITION_FAILED
     );
-    let brightness = body_json(patched).await["data"]["brightness"]
-        .as_f64()
-        .expect("brightness");
-    assert!((brightness - 0.5).abs() < 1e-6);
+    assert!(
+        send(&app, patch("unknown"))
+            .await
+            .status()
+            .is_client_error()
+    );
+    assert_eq!(primary_zone(&read_document(&app).await)["audio"], "none");
 }

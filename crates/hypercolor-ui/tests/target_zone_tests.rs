@@ -21,6 +21,7 @@ fn surface(id: &str, role: ZoneRole) -> Surface {
         color: None,
         layer_ids: Vec::new(),
         top_layer: None,
+        scene: None,
     }
 }
 
@@ -145,6 +146,7 @@ fn each_status_names_itself_for_titles_and_screen_readers() {
 
 fn zone_resource(id: ZoneId, devices: &[&str]) -> ZoneResource {
     ZoneResource {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id,
         name: "Keyboard".to_owned(),
         description: None,
@@ -166,6 +168,7 @@ fn zone_resource(id: ZoneId, devices: &[&str]) -> ZoneResource {
         layout: None,
         layers: Vec::new(),
         view_of: None,
+        scene: None,
     }
 }
 

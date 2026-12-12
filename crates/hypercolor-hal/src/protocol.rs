@@ -72,6 +72,13 @@ pub trait Protocol: Send + Sync {
     /// Commands to run before a device disconnects.
     fn shutdown_sequence(&self) -> Vec<ProtocolCommand>;
 
+    /// Whether to send a final black frame before the shutdown sequence.
+    /// Protocols with lazy setup can skip this when a clear would activate
+    /// an idle device.
+    fn clear_on_shutdown(&self) -> bool {
+        true
+    }
+
     /// Encode a device frame into one or more wire-level commands.
     fn encode_frame(&self, colors: &[[u8; 3]]) -> Vec<ProtocolCommand>;
 

@@ -12,7 +12,6 @@ use hypercolor_leptos_ext::prelude::now_ms;
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::effect::ControlDefinition;
 use hypercolor_types::event::LayerHealth;
-use hypercolor_types::scene::{SceneKind, SceneMutationMode};
 use hypercolor_types::sensor::SystemSnapshot;
 use hypercolor_types::spatial::SpatialLayout;
 
@@ -50,8 +49,8 @@ pub mod effect_refresh;
 mod effect_state;
 
 use effect_state::{
-    apply_active_effect_snapshot, apply_active_scene_snapshot, capture_active_effect_state,
-    clear_active_scene_state, effect_error_toast_message, restore_active_effect_state,
+    apply_active_effect_snapshot, capture_active_effect_state, effect_error_toast_message,
+    restore_active_effect_state,
 };
 
 /// Global WebSocket state provided via Leptos context.
@@ -209,12 +208,6 @@ pub struct EffectsContext {
     pub set_active_control_values: WriteSignal<HashMap<String, ControlValue>>,
     pub active_preset_id: ReadSignal<Option<String>>,
     pub set_active_preset_id: WriteSignal<Option<String>>,
-    pub active_scene_name: ReadSignal<Option<String>>,
-    pub set_active_scene_name: WriteSignal<Option<String>>,
-    pub active_scene_kind: ReadSignal<Option<SceneKind>>,
-    pub set_active_scene_kind: WriteSignal<Option<SceneKind>>,
-    pub active_scene_mutation_mode: ReadSignal<Option<SceneMutationMode>>,
-    pub set_active_scene_mutation_mode: WriteSignal<Option<SceneMutationMode>>,
     pub last_effect_error: ReadSignal<Option<EffectErrorHint>>,
     pub set_last_effect_error: WriteSignal<Option<EffectErrorHint>>,
     pub is_playing: ReadSignal<bool>,
@@ -821,10 +814,6 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
     let (active_control_values, set_active_control_values) =
         signal(HashMap::<String, ControlValue>::new());
     let (active_preset_id, set_active_preset_id) = signal(None::<String>);
-    let (active_scene_name, set_active_scene_name) = signal(None::<String>);
-    let (active_scene_kind, set_active_scene_kind) = signal(None::<SceneKind>);
-    let (active_scene_mutation_mode, set_active_scene_mutation_mode) =
-        signal(None::<SceneMutationMode>);
     let (last_effect_error, set_last_effect_error) = signal(None::<EffectErrorHint>);
     let (is_playing, set_is_playing) = signal(false);
     let (favorite_ids, set_favorite_ids) = signal(HashSet::<String>::new());
@@ -855,12 +844,6 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
         set_active_control_values,
         active_preset_id,
         set_active_preset_id,
-        active_scene_name,
-        set_active_scene_name,
-        active_scene_kind,
-        set_active_scene_kind,
-        active_scene_mutation_mode,
-        set_active_scene_mutation_mode,
         last_effect_error,
         set_last_effect_error,
         is_playing,
@@ -1008,14 +991,6 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
             .set(has_active_effect && !ws_ctx.output_paused.get());
     });
 
-    Effect::new(move |_| {
-        if let Some(active_scene) = zones_ctx.active_scene.get() {
-            apply_active_scene_snapshot(&effects_ctx, active_scene);
-        } else {
-            clear_active_scene_state(&effects_ctx);
-        }
-    });
-
     // Keep the detailed active effect state aligned with daemon WS lifecycle
     // events, including externally triggered effect switches/stops.
     Effect::new(move |previous_effect_name: Option<Option<String>>| {
@@ -1063,35 +1038,6 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
             effects_ctx.set_last_effect_error.set(None);
         }
     });
-
-    Effect::new(
-        move |previous_scene_event: Option<Option<SceneEventHint>>| {
-            let current_scene_event = ws_ctx.last_scene_event.get();
-            if previous_scene_event.as_ref() == Some(&current_scene_event) {
-                return current_scene_event;
-            }
-
-            // Fast-path the scene label so the banner flips instantly;
-            // the shared scene resource (crate::zones) is already
-            // refetching off this same event for the structural state.
-            if let Some(scene_event) = current_scene_event.as_ref()
-                && scene_event.event_type == "active_scene_changed"
-                && let (Some(scene_name), Some(scene_kind), Some(scene_mutation_mode)) = (
-                    scene_event.scene_name.clone(),
-                    scene_event.scene_kind,
-                    scene_event.scene_mutation_mode,
-                )
-            {
-                effects_ctx.set_active_scene_name.set(Some(scene_name));
-                effects_ctx.set_active_scene_kind.set(Some(scene_kind));
-                effects_ctx
-                    .set_active_scene_mutation_mode
-                    .set(Some(scene_mutation_mode));
-            }
-
-            current_scene_event
-        },
-    );
 
     // Embedder startup hooks run last: every app-wide context above is
     // available to them, and nothing has rendered yet.

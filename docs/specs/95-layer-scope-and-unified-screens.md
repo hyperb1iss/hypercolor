@@ -369,16 +369,20 @@ segment: a stored layout mints its own, so the same segment of the same device
 can be held under a different id by each layout. Two rules follow.
 
 - **A wholesale replacement of a zone's outputs carries its scopes across.**
-  When a primary zone that follows the active layout takes a layout whole, or
-  an effect apply does the same, each scope id the new outputs lack is matched
-  through the old output it named: if that device and segment is held exactly
-  once among the outputs being replaced and exactly once among the outputs
-  replacing them, the id is rewritten to the new output's. That is identity,
-  not widening. It needs nothing but the zone, so it holds at startup and in a
-  snapshot-locked scene. If either side holds the segment more than once,
-  nothing says which one the layer means and the id is left alone: it is
-  dormant until its own output returns, so a trip through another layout and
-  back leaves the layer where it was.
+  When a primary zone that follows the active layout takes a layout whole,
+  its LEDs can come back under other ids, cut into other components. A new
+  output takes over from outputs that left when it has only LEDs the scope's
+  outputs had between them, and none that an output outside the scope had.
+  Every such output joins the scope. An id that left goes from the scope when
+  the scope's new outputs take it over in the same way, and stays, dormant,
+  when some of its LEDs went nowhere. An output that is no component has its
+  whole segment, whose length a layout does not say, so only another such
+  output takes it over in full. That is identity, not widening, and it needs
+  nothing but the zone, so it holds at startup and in a snapshot-locked scene.
+  Both halves ask one question, so a trip through another layout and back
+  leaves a scope as it was. The one exception is a scope that was waiting for
+  an output the other layout has: the layer was on it there, and nothing says
+  it should not stay on those LEDs.
 - **An id whose segment is gone stays and goes dormant.** When an output is
   unassigned (`core/src/scene/mod.rs:1016-1043`), when its device is
   forgotten, or when a layout holds no output for its segment, its id stays in
@@ -1155,6 +1159,13 @@ transition's eased progress.
   from black. A screen with no base cuts to the incoming picture: one the
   outgoing scene did not place, or one whose panel changed shape since the base
   was taken.
+- **Scope.** A screen goes with the zone that places it. When a transition
+  moves part of the rig (Spec 86 §4.1), a screen whose zone it leaves out gets
+  no base and shows its zone's frames as if no transition ran. A screen the
+  incoming scene does not place goes with the rig. A screen that leaves the
+  scope partway drops its base and shows its zone's frames, whether its zone
+  was cut out of the fade or the screen moved to one the transition leaves
+  out. One that moves into a zone that fades has no base and does the same.
 - **Interruption.** A transition that interrupts another starts each screen
   from the mix that was on its panel: the new base is the incoming backdrop
   over the old base, at the weight of the picture that screen last published.

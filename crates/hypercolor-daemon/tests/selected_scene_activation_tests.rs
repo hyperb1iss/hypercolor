@@ -1,5 +1,9 @@
 #![cfg(feature = "persistence-test-hooks")]
 
+#[path = "support/rig.rs"]
+mod rig;
+
+use hypercolor_daemon::LayoutTransactionRejection;
 use hypercolor_daemon::app_state::AppState;
 use hypercolor_daemon::domain::scene::commit_scene;
 use hypercolor_daemon::domain::scene_activation::{
@@ -402,6 +406,7 @@ async fn selected_context_enforces_media_caps_but_brightness_does_not_activate_m
     }
     expected.scene.zones = vec![zone];
     let mut mutation = state.scene_manager.begin_mutation().await;
+    rig::install_rig(&mut mutation, &expected.scene.zones);
     mutation
         .update_scene(expected.scene.clone())
         .expect("authored scene");
@@ -442,4 +447,40 @@ async fn selected_context_enforces_media_caps_but_brightness_does_not_activate_m
             .copied(),
         old_scene
     );
+}
+
+/// The context stays on when the renderer refuses its layout. The rig goes
+/// back to the layout that is active, and the brightness still lands.
+#[tokio::test]
+async fn a_refused_layout_leaves_the_rig_on_the_active_one() {
+    let (state, _dir, expected, layout) = fixture().await;
+    let active = state.spatial_engine.snapshot().layout().as_ref().clone();
+    let workflow =
+        activate_selected_fields(&state.domains.scene_library, command(&expected, &layout, 7));
+    tokio::pin!(workflow);
+    let outcome = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            tokio::select! {
+                result = &mut workflow => break result.expect("selected activation"),
+                () = tokio::task::yield_now() => {
+                    state
+                        .layout_publication_test_executor()
+                        .reject_next_layout_publication(LayoutTransactionRejection::RendererStopped);
+                }
+            }
+        }
+    })
+    .await
+    .expect("shared locks must not deadlock");
+
+    assert!(outcome.context.is_some());
+    assert!(outcome.layout.expect("layout outcome").publication.is_err());
+    outcome
+        .brightness
+        .expect("brightness outcome")
+        .expect("the brightness is of the scene that is on");
+    let manager = state.scene_manager.snapshot().await;
+    assert_eq!(manager.active_scene_id(), Some(&expected.scene.id));
+    assert_eq!(state.spatial_engine.snapshot().layout().as_ref(), &active);
+    assert_eq!(manager.zone_records()[0].layout.id, active.id);
 }

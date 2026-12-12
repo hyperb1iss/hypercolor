@@ -6,6 +6,11 @@
 // whose sends race a credential revocation goes past it.
 #![recursion_limit = "256"]
 
+// Test support is written against the crate's public name, so unit and
+// integration tests share it.
+#[cfg(test)]
+extern crate self as hypercolor_daemon;
+
 pub mod api;
 pub mod app_state;
 pub mod attachment_profiles;
@@ -73,4 +78,8 @@ pub mod simulators;
 pub(crate) mod software_conflicts;
 pub mod startup;
 pub mod state_history;
+pub mod stored_rig;
+#[cfg(test)]
+#[path = "../tests/support/rig.rs"]
+pub(crate) mod test_rig;
 pub mod zone_layout_preview;

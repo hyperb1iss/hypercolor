@@ -24,16 +24,10 @@ function artifactPath(...parts) {
   return path.join(repoRoot, ...parts);
 }
 
-function cacheRootPath(...parts) {
-  const cacheRoot =
-    process.env.HYPERCOLOR_CACHE_DIR ?? path.join(os.homedir(), ".cache", "hypercolor");
-  return path.join(cacheRoot, ...parts);
-}
-
 function targetPath(...parts) {
   const targetDir = process.env.HYPERCOLOR_E2E_TARGET_DIR ??
     process.env.CARGO_TARGET_DIR ??
-    cacheRootPath("target");
+    artifactPath("target");
   return path.join(targetDir, ...parts);
 }
 

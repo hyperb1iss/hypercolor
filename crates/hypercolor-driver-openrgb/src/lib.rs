@@ -29,7 +29,7 @@ use hypercolor_types::device::{
     DeviceError, DeviceFamily, DeviceFeatures, DeviceFingerprint, DeviceId, DeviceInfo,
     DeviceOrigin, DeviceTopologyHint, DriverCapabilitySet, DriverModuleDescriptor,
     DriverModuleKind, DriverPresentation, DriverTransportDescriptor, DriverTransportKind,
-    FingerprintNamespace, SegmentInfo,
+    FingerprintNamespace, SegmentInfo, SegmentLayoutHint,
 };
 use hypercolor_types::identity::BackendId;
 use serde::{Deserialize, Serialize};
@@ -1058,23 +1058,16 @@ fn fit_frame_to_led_count(colors: &[[u8; 3]], led_count: usize) -> Vec<RgbColor>
 
 /// Describe a controller-side shape change for `disabled_reason`.
 fn shape_changed_reason(previous_led_count: u32, current_led_count: u32) -> String {
+    if previous_led_count == current_led_count {
+        return "zone layout changed; rescan".to_owned();
+    }
     format!("zone shape changed (was {previous_led_count}, now {current_led_count}); rescan")
 }
 
 /// Whether two routes describe different LED shapes.
 fn route_shape_differs(previous: &ControllerRoute, current: &ControllerRoute) -> bool {
     previous.info.capabilities.led_count != current.info.capabilities.led_count
-        || previous.info.segments.len() != current.info.segments.len()
-        || previous
-            .info
-            .segments
-            .iter()
-            .zip(&current.info.segments)
-            .any(|(before, after)| {
-                before.name != after.name
-                    || before.led_count != after.led_count
-                    || before.topology != after.topology
-            })
+        || previous.info.segments != current.info.segments
 }
 
 /// Carry a controller-side shape change into the refreshed route.
@@ -2427,10 +2420,14 @@ fn build_device_info(
 
 fn segment_info(zone: &ControllerZone) -> SegmentInfo {
     let led_count = zone.leds_count;
+    let mut layout_hint = None;
     let topology = match zone.zone_type {
         hypercolor_openrgb_sdk::ZoneType::Single => DeviceTopologyHint::Point,
         hypercolor_openrgb_sdk::ZoneType::Matrix => {
-            if let Some(matrix) = &zone.matrix {
+            if let Some(matrix) = &zone.matrix
+                && let Some(grid) = matrix_layout(matrix, led_count)
+            {
+                layout_hint = Some(grid);
                 DeviceTopologyHint::Matrix {
                     rows: matrix.height,
                     cols: matrix.width,
@@ -2451,8 +2448,41 @@ fn segment_info(zone: &ControllerZone) -> SegmentInfo {
         led_count,
         topology,
         color_format: DeviceColorFormat::Rgb,
-        layout_hint: None,
+        layout_hint,
     }
+}
+
+/// OpenRGB numbers LEDs within a zone. Invert the sparse cell map so
+/// sampling follows physical positions while writes stay in SDK order.
+fn matrix_layout(
+    matrix: &hypercolor_openrgb_sdk::MatrixMap,
+    led_count: u32,
+) -> Option<SegmentLayoutHint> {
+    let cells = matrix.width.checked_mul(matrix.height)?;
+    if led_count == 0 || led_count > cells || usize::try_from(cells).ok()? != matrix.values.len() {
+        return None;
+    }
+    // Size only from counts bounded by the SDK packet. A partial map or a
+    // repeated LED cannot supply one unambiguous coordinate per LED.
+    let mut coordinates = vec![None; usize::try_from(led_count).ok()?];
+    for (cell, &led) in (0..cells).zip(&matrix.values) {
+        if led == u32::MAX {
+            continue;
+        }
+        let position = coordinates.get_mut(usize::try_from(led).ok()?)?;
+        if position
+            .replace((cell % matrix.width, cell / matrix.width))
+            .is_some()
+        {
+            return None;
+        }
+    }
+    let coordinates = coordinates.into_iter().collect::<Option<Vec<_>>>()?;
+    Some(SegmentLayoutHint::custom_grid(
+        matrix.width,
+        matrix.height,
+        &coordinates,
+    ))
 }
 
 /// Resolve a controller's cadence.
@@ -3396,6 +3426,63 @@ mod tests {
                 .disabled_reason
                 .expect("zero-LED controller should be disabled")
                 .contains("zero LEDs")
+        );
+    }
+
+    #[test]
+    fn malformed_maps_never_size_a_grid_from_untrusted_dimensions_or_drop_leds() {
+        for (height, width, values) in [
+            (2, 2, vec![0, 1, 2, 4]),
+            (2, 2, vec![0, 1, 2, 2]),
+            (2, 2, vec![0, 1, u32::MAX, 3]),
+            (2, 3, vec![0, 1, 2, 3]),
+            (0, 0, vec![]),
+            (2, u32::MAX, vec![]),
+        ] {
+            let mut zone = sample_controller().zones.remove(0);
+            zone.zone_type = ZoneType::Matrix;
+            zone.matrix = Some(hypercolor_openrgb_sdk::MatrixMap {
+                height,
+                width,
+                values,
+            });
+            let segment = segment_info(&zone);
+            assert_eq!(
+                segment.topology,
+                DeviceTopologyHint::Matrix { rows: 1, cols: 4 }
+            );
+            assert_eq!(segment.led_count, 4);
+            assert!(segment.layout_hint.is_none());
+        }
+    }
+
+    #[test]
+    fn remapping_keys_with_the_same_dimensions_requires_a_rescan() {
+        let config = OpenRgbConfig {
+            ownership: OpenRgbOwnership {
+                mode: OpenRgbOwnershipMode::OpenRgbOwned,
+                ..OpenRgbOwnership::default()
+            },
+            ..OpenRgbConfig::default()
+        };
+        let route = |values| {
+            let mut controller = sample_controller();
+            controller.zones[0].zone_type = ZoneType::Matrix;
+            controller.zones[0].matrix = Some(hypercolor_openrgb_sdk::MatrixMap {
+                height: 2,
+                width: 2,
+                values,
+            });
+            build_route(default_endpoints()[0], 0, 5, controller, &config)
+        };
+        let before = route(vec![0, 1, 2, 3]);
+        let mut after = route(vec![1, 0, 2, 3]);
+        assert_eq!(before.info.id, after.info.id);
+        apply_shape_change(&before, &mut after);
+        assert!(!after.info.capabilities.supports_direct);
+        assert_eq!(
+            after.disabled_reason.as_deref(),
+            Some("zone layout changed; rescan")
         );
     }
 

@@ -4,24 +4,26 @@ description = "The locked Studio vocabulary, the kill list (never 'rooms', 'All 
 weight = 130
 +++
 
-The Studio vocabulary is locked. A **scene** is a whole-rig config, a **zone** is a partition of that scene, and the primary zone of a fresh scene is called **"Main."** Smart-home language ("rooms," "All Lights," "Lights") never appears in user-facing strings, and a layer's content kind always renders in plain words ("Effect," "Media," "Color"), never as a raw enum name or a UUID. This page is the canonical reference for that vocabulary, the words that are banned, and the small set of rendering rules in `crates/hypercolor-ui/src/zones/surface.rs` that enforce them.
+The Studio vocabulary is locked. A **zone** is a partition of the rig, a **scene** is what the zones show, and the primary zone of a fresh rig is called **"Main."** Smart-home language ("rooms," "All Lights," "Lights") never appears in user-facing strings, and a layer's content kind always renders in plain words ("Effect," "Media," "Color"), never as a raw enum name or a UUID. This page is the canonical reference for that vocabulary, the words that are banned, and the small set of rendering rules in `crates/hypercolor-ui/src/zones/surface.rs` that enforce them.
 
 The internal Rust type names that back these concepts are documented in [Studio architecture](@/studio/architecture.md). They differ from the user-facing words by design; which wire surface spells the concept which way is summarized at the end of this page.
 
 {% <callout type="warning"> %}
-This is not a style preference. The model and its naming were locked by the project owner in design doc 55, and revised in design doc 73, to keep one term per concept across the UI, the API, the TUI, the CLI, and the docs. A new label for an existing concept is a regression, not a synonym.
+This is not a style preference. The model and its naming were locked by the project owner in design doc 55, revised in design doc 73, and revised again when zones moved from the scene to the rig, to keep one term per concept across the UI, the API, the TUI, the CLI, and the docs. A new label for an existing concept is a regression, not a synonym.
 {% </callout> %}
 
 ## The locked model 💜
 
-Five nouns, in a strict containment hierarchy. Everything in Studio is one of these or a property of one of these.
+Five nouns, in two hierarchies that meet at the zone. Everything in Studio is one of these or a property of one of these.
 
 ```text
-Scene  ── top-level object. Exactly one is active. Owns everything.
- └─ Zone  ── a part of a scene. One tab in Studio.
-     ├─ Layer   ── the zone's inputs: an effect, a face, media, screen capture, a web page, a color
+Rig
+ └─ Zone  ── a partition of the rig, the same under every scene. One tab in Studio.
      └─ Layout  ── the zone's OWN spatial canvas; device outputs placed on it
          └─ Output ── one device output / segment, positioned on the canvas
+
+Scene  ── what is on. Covers every zone, or some of them.
+ └─ Layer   ── a zone's inputs: an effect, a face, media, screen capture, a web page, a color
 
 Device ── physical hardware.
  └─ Channel  ── an addressable run on the device.
@@ -30,11 +32,12 @@ Device ── physical hardware.
 
 Consequences of the hierarchy:
 
-- **A scene owns everything.** Pick a scene and you have its zones, their layers, and their device placement. Nothing meaningful exists outside a scene. See [Scenes](@/studio/scenes.md).
+- **The rig owns the zones.** A zone's name, color, devices, and layout are the same under every scene, and changing them changes them everywhere.
+- **A scene owns the looks.** For each zone it covers it holds the layers, brightness, and power. Several scenes can be on at once, each in its own zones. See [Scenes](@/studio/scenes.md).
 - **Each zone owns its own layout.** A zone's layout is its own spatial canvas; switching tabs switches the canvas. See [Layouts](@/studio/layouts.md).
 - **Zones claim outputs; they do not own devices.** A device output lives in exactly one zone at a time, and one device can split its outputs across zones. Moving an output to another zone removes it from the first. See [Device assignment](@/studio/device-assignment.md).
-- **The Main zone is just a zone.** A fresh scene has one, holding your hardware, named "Main." The user can rename it. There is no "All Lights." See [Zones](@/studio/zones.md).
-- **There is no standalone "layouts library" in Studio.** A zone's arrangement is part of its scene. What the user picks is a scene.
+- **The Main zone is just a zone.** A fresh rig has one, holding your hardware, named "Main." The user can rename it. There is no "All Lights." See [Zones](@/studio/zones.md).
+- **There is no standalone "layouts library" in Studio.** A zone's arrangement is part of the zone. What the user picks is a scene.
 
 ## The vocabulary table
 
@@ -42,9 +45,9 @@ The single source of truth for the words. The user-facing term is what the UI, d
 
 | Concept | Always say | Never say |
 | --- | --- | --- |
-| Top-level container, one active | **Scene** | "preset" (for the whole rig), "room," "world" |
-| A partition with its own outputs, layers, and layout | **Zone** | "room," "group," "area" in prose |
-| The primary zone of a fresh scene | **Main** | "All Lights," "Lights," "Primary," "Default zone" |
+| What the zones show, saved and switchable | **Scene** | "preset" (for the whole rig), "room," "world" |
+| A partition of the rig with its own outputs and layout | **Zone** | "room," "group," "area" in prose |
+| The primary zone of a fresh rig | **Main** | "All Lights," "Lights," "Primary," "Default zone" |
 | Hardware no zone claims | **Unassigned** | "Available," "free," "unused" |
 | A device's display, composed on its own | **Screen** (the **Screens** tab) | "zone," "display zone" in user prose |
 | A zone's input | **Layer** | "channel" (channel means something else) |
@@ -55,10 +58,10 @@ The single source of truth for the words. The user-facing term is what the UI, d
 | An addressable run on a device | **Channel** (or **segment**) | "zone" (a channel is not a zone) |
 | What is wired to a channel | **Component** | "attachment" in user-facing text |
 
-The left column tracks design doc 55 §3, the locked source, with the revisions from design doc 73: a fresh scene's primary zone is "Main," hardware in no zone is always "Unassigned," and LCD surfaces are "Screens." When a concept gains a new affordance, the word does not change; only a design doc may revise this table.
+The left column tracks design doc 55 §3, the locked source, with the revisions from design doc 73: a fresh rig's primary zone is "Main," hardware in no zone is always "Unassigned," and LCD surfaces are "Screens." When a concept gains a new affordance, the word does not change; only a design doc may revise this table.
 
 {% <callout type="info" title="A word collision to manage"> %}
-OpenRGB, iCUE, and Razer use "zone" for a hardware region below the device, and the OpenRGB bridge brings that word into Hypercolor's data. Studio never surfaces a vendor's raw "zone": device sub-units are always outputs, channels, or segments, and "zone" means only a scene's partition.
+OpenRGB, iCUE, and Razer use "zone" for a hardware region below the device, and the OpenRGB bridge brings that word into Hypercolor's data. Studio never surfaces a vendor's raw "zone": device sub-units are always outputs, channels, or segments, and "zone" means only a partition of the rig.
 {% </callout> %}
 
 ## The kill list
@@ -67,13 +70,13 @@ These strings are banned from user-facing surfaces. They are smart-home vocabula
 
 - **"Room" / "rooms."** Hypercolor has no concept of a room. The partition is a zone, the spatial surface is a layout. ("Room" was the old `StageLayoutBar` label for the dead layouts-library picker; the picker is gone.)
 - **"All Lights" / "Lights."** The primary zone is "Main." "All Lights" implied a magic everything-bucket that does not exist in the model; every output lives in at most one zone.
-- **"Available."** Hardware in no zone is "Unassigned," in a single-zone scene and a multi-zone scene alike.
+- **"Available."** Hardware in no zone is "Unassigned," with one zone and with several alike.
 - **"Zones & Devices."** The old left-column header. The left column is the device pane, and its sections name themselves: the open zone, Other zones, Unassigned.
 - **"Primary" or "Default zone" (user-facing).** `ZoneRole::Primary` is the internal role of the Main zone. Fresh scenes store the name `"Main"` already, but older persisted scenes may still carry `"Primary"` or `"Default zone"`; either way the UI substitutes **"Main"** before showing it (see the rendering rules below). Neither string reaches the screen as a zone name.
-- Any other smart-home framing: "scenes for the living room," "turn the lights on," "the lighting group." Scenes are whole-rig configs and zones are partitions. Keep the home-automation register out.
+- Any other smart-home framing: "scenes for the living room," "turn the lights on," "the lighting group." Zones are partitions of a rig and scenes are what they show. Keep the home-automation register out.
 
 {% <callout type="danger"> %}
-"Scene" and "zone" are not interchangeable and not smart-home words here. A scene is the entire rig's configuration with exactly one active at a time. A zone is one partition of that scene. Writing "scene" where you mean "zone" (or the reverse) breaks the model for the reader.
+"Scene" and "zone" are not interchangeable and not smart-home words here. A zone is one partition of the rig. A scene is what the zones it covers show. Writing "scene" where you mean "zone" (or the reverse) breaks the model for the reader.
 {% </callout> %}
 
 ## Plain-words rendering rules
@@ -120,7 +123,7 @@ This is the fallback. A layer's caption prefers the user's own name for the laye
 
 ### Unassigned is a section, not a zone
 
-Hardware in no zone shows in the device pane's **Unassigned** section. It has no tab, no layer stack, and no canvas; it carries the scene's policy for unclaimed outputs (off, hold last colors, or follow a zone). Treat it as a place devices wait, not a zone, in both prose and screenshots.
+Hardware in no zone shows in the device pane's **Unassigned** section. It has no tab, no layer stack, and no canvas; it carries the policy for unclaimed outputs (off, hold last colors, or follow a zone). Treat it as a place devices wait, not a zone, in both prose and screenshots.
 
 ## Where the wire agrees with the vocabulary
 
@@ -136,7 +139,7 @@ So when you document a surface, use `zones`, `members`, `layers`, and `revision`
 
 ## Quick reference
 
-- Scene = whole-rig config. Zone = a partition of that scene, one tab in Studio. Primary zone = "Main," never "Primary," "Default zone," or "All Lights."
+- Zone = a partition of the rig, one tab in Studio. Scene = what the zones show. Primary zone = "Main," never "Primary," "Default zone," or "All Lights."
 - Hardware in no zone = "Unassigned," never "Available." LCD surfaces = "Screens."
 - Layer source renders in plain words: Effect, Media, Screen capture, Web page, Color.
 - Never "rooms," never smart-home framing. Scenes and zones are not home-automation nouns.

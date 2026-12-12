@@ -133,19 +133,14 @@ pub struct DashboardLayout {
 }
 
 impl DashboardLayout {
-    /// Ships-by-default arrangement: the Performance strip alone.
-    /// The deep telemetry panels (pipeline, timeline, distribution,
-    /// pacing, reuse, memory, throughput, latest frame) stay one
-    /// toggle away in the layout menu instead of a default wall of
-    /// meters; the half-width pairs keep their old side-by-side shape
-    /// for whoever re-enables them.
+    /// A fresh dashboard shows the preview and Favorites. Telemetry is opt-in.
     pub fn default_layout() -> Self {
         Self {
             panels: PanelId::ALL
                 .into_iter()
                 .map(|id| PanelConfig {
                     id,
-                    visible: matches!(id, PanelId::HeroGauges),
+                    visible: false,
                     width: match id {
                         PanelId::Distribution
                         | PanelId::Pacing

@@ -306,7 +306,7 @@ scripts should prefer the ID. Screens' display zones are left out. An unknown
 zone exits `1` and lists the zones there are.
 
 ```bash
-hypercolor zones list                          # Name, on or off, brightness, effect, members
+hypercolor zones list                          # Name, on or off, brightness, effect, scene, members
 hypercolor zones show Theater
 hypercolor zones off Theater                   # Switch one zone off, keeping its effect
 hypercolor zones on Theater
@@ -319,17 +319,22 @@ the zone the daemon returns.
 
 ### scenes
 
-Scenes are **whole-rig configurations**: an entire lighting setup you can switch
-to in one move. They are not per-room presets, and zones are a separate,
-finer-grained partition of the canvas.
+A scene is what your zones show, saved under a name. Zones are partitions of the
+rig and stay the same under every scene. Activating a scene changes the zones it
+covers and leaves any other zone as it is.
 
 ```bash
 hypercolor scenes list
 hypercolor scenes active
 hypercolor scenes create "Movie Night" --description "Dim and warm"
 hypercolor scenes snapshot "Current Rig" --description "Captured live state"
+hypercolor scenes snapshot "Theater Dim" --zone Theater    # One zone only
 hypercolor scenes activate "Movie Night" --transition 250
-hypercolor scenes deactivate          # Return to the Default scene
+hypercolor scenes activate "Movie Night" --zone Theater    # Leave the rest alone
+hypercolor scenes deactivate                  # Back to the scene beneath it
+hypercolor scenes deactivate --zone Theater   # Hand one zone back
+hypercolor scenes deactivate "Movie Night"    # That scene, in front or not
+hypercolor scenes activate default            # Take every saved scene off
 hypercolor scenes info "Movie Night"
 hypercolor scenes delete "Movie Night" --yes
 ```
@@ -340,10 +345,19 @@ hypercolor scenes delete "Movie Night" --yes
 | --- | --- | --- |
 | `--description <TEXT>` | | Human-readable description. |
 | `--enabled <BOOL>` | `true` | Whether the scene starts enabled. |
-| `--mutation-mode <MODE>` | `live` | `live` lets runtime actions rewrite the scene; `snapshot` freezes it. |
+| `--mutation-mode <MODE>` | `live` | `live` saves what you change while the scene is on into it; `snapshot` freezes it. |
+| `--zone <ZONE>` | every zone | A zone the scene covers, by ID or exact name. Repeat it for more. |
 
-`scenes snapshot` captures the current runtime scene into a new snapshot-mode
-scene. It takes a name and optional `--description`.
+`scenes snapshot` saves what your zones show as a new snapshot-mode scene. It
+takes a name and optional `--description`.
+
+`--zone` also works on `snapshot`, `activate`, and `deactivate`, and can be
+repeated. `activate` refuses a zone the scene does not cover, and leaves every
+zone you do not name as it is, even one the scene is already on in. `deactivate
+--zone` takes the zone from whichever scene it shows, even one that is not on top.
+Give `deactivate` a scene to take only that one off, everywhere or with `--zone`
+in some zones. A script that shares the rig with other controllers should name
+the scene, so it never takes off one that was put on a moment ago.
 
 ## Devices
 

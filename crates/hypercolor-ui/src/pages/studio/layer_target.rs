@@ -32,17 +32,14 @@ use crate::components::layer_panel::scope::{
     outputs_label, zone_target_outputs,
 };
 use crate::components::layer_panel::target_checklist::{TargetChecklist, hang_popover};
-use crate::components::layer_panel::{LayerTargetHost, TargetSubject};
+use crate::components::layer_panel::{LayerTargetHost, TargetSubject, layer_terms, layers_refusal};
 use crate::icons::*;
 use crate::layout_utils;
+use crate::zones::shown::EditTerms;
 
 use super::StudioContext;
 use super::screen_model::{PlacedScreen, StackHome};
 use super::screens::Screens;
-
-/// The viewport width from which the composition panel docks beside the
-/// Stage instead of covering it: Tailwind's `xl`.
-const PANEL_DOCKS_QUERY: &str = "(min-width: 80rem)";
 
 /// An open target editor.
 #[derive(Clone, Debug, PartialEq)]
@@ -63,9 +60,6 @@ pub(crate) struct TargetPick {
     /// Outputs the target names that have left the zone. No box stands
     /// for them, so the pick cannot toggle them, and it keeps them.
     pub kept: Vec<String>,
-    /// The composition panel covered the canvas and stepped aside for the
-    /// pick; it comes back when the pick ends.
-    pub reopen_panel: bool,
 }
 
 /// Everything Studio shares about layer targets.
@@ -142,15 +136,6 @@ pub(crate) fn target_outputs_for(
         });
     }
     outputs
-}
-
-/// Whether the composition panel sits beside the Stage at this width.
-fn panel_docks() -> bool {
-    window()
-        .match_media(PANEL_DOCKS_QUERY)
-        .ok()
-        .flatten()
-        .is_some_and(|query| query.matches())
 }
 
 impl LayerTargets {
@@ -435,19 +420,14 @@ impl LayerTargets {
         }
     }
 
-    /// Carry the editor's draft onto the canvas, where boxes toggle it. A
-    /// panel that covers the canvas steps aside until the pick ends.
-    pub fn begin_pick(self, studio: StudioContext) {
+    /// Carry the editor's draft onto the canvas, where boxes toggle it.
+    pub fn begin_pick(self) {
         let Some(editor) = self.editor.get_untracked() else {
             return;
         };
         self.editor.set(None);
         self.asker.set_value(None);
         self.light(HashSet::new());
-        let reopen_panel = studio.composition_open.get_untracked() && !panel_docks();
-        if reopen_panel {
-            studio.composition_open.set(false);
-        }
         // Boxes toggle outputs, so the pick starts from the outputs the
         // draft names that have a box; the whole zone starts it empty.
         let mut draft = editor.draft;
@@ -464,7 +444,6 @@ impl LayerTargets {
             subject: editor.subject,
             draft,
             kept,
-            reopen_panel,
         }));
     }
 
@@ -474,9 +453,6 @@ impl LayerTargets {
             return;
         };
         self.pick.set(None);
-        if pick.reopen_panel {
-            studio.composition_open.set(true);
-        }
         if apply {
             let mut draft = pick.draft;
             // A layer keeps the outputs it was waiting on; a new one may
@@ -553,6 +529,23 @@ pub(super) fn TargetEditorHost() -> impl IntoView {
         targets.light(if pointed.is_empty() { named } else { pointed });
     });
 
+    // The editor, and a pick on the canvas, choose for a layer of the scene
+    // the zone shows. Both let go when it locks or another takes its place.
+    Effect::new(move |before: Option<(Option<String>, EditTerms)>| {
+        let zone_id = studio.selected_surface_id.get();
+        let terms = zone_id
+            .as_deref()
+            .map(|zone_id| layer_terms(studio.active_scene, zone_id))
+            .unwrap_or_default();
+        let overtaken =
+            before.is_some_and(|(zone, before)| zone == zone_id && !before.stand(&terms));
+        if overtaken || terms.refusal.is_some() {
+            targets.close_editor(studio, false);
+            targets.end_pick(studio, false);
+        }
+        (zone_id, terms)
+    });
+
     Effect::new(move |_| {
         if open.get() && !phone.get_untracked() {
             request_animation_frame(move || {
@@ -594,7 +587,7 @@ pub(super) fn TargetEditorHost() -> impl IntoView {
                     type="button"
                     class="inline-flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-medium text-fg-secondary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary pointer-coarse:min-h-11"
                     title="Click boxes on the canvas to choose outputs"
-                    on:click=move |_| targets.begin_pick(studio)
+                    on:click=move |_| targets.begin_pick()
                 >
                     <Icon icon=LuMousePointerClick width="12px" height="12px" />
                     <span class="truncate">"Pick on canvas"</span>
@@ -882,7 +875,13 @@ pub(crate) fn OutputLayerButton(output_ids: Vec<String>) -> impl IntoView {
                 .get()
                 .is_some_and(|zone_id| ids.with_value(|ids| offers_layer(studio, &zone_id, ids)))
     });
-    const BUTTON: &str = "btn-press mr-1 flex h-7 shrink-0 items-center gap-1 rounded-md border border-edge-subtle px-2 text-[11px] font-medium text-fg-secondary transition-colors hover:border-accent-muted hover:bg-surface-overlay hover:text-fg-primary";
+    let refused = Memo::new(move |_| {
+        if on_screens.get() {
+            return studio.screens.refusal(studio);
+        }
+        layers_refusal(studio.active_scene, &studio.selected_surface_id.get()?)
+    });
+    const BUTTON: &str = "btn-press mr-1 flex h-7 shrink-0 items-center gap-1 rounded-md border border-edge-subtle px-2 text-[11px] font-medium text-fg-secondary transition-colors hover:border-accent-muted hover:bg-surface-overlay hover:text-fg-primary disabled:cursor-not-allowed disabled:opacity-50";
     view! {
         <Show when=move || on_screens.get()>
             <button
@@ -909,7 +908,10 @@ pub(crate) fn OutputLayerButton(output_ids: Vec<String>) -> impl IntoView {
                 type="button"
                 id="output-add-layer"
                 class=BUTTON
-                title="Add a layer that plays on this selection alone"
+                disabled=move || refused.with(Option::is_some)
+                title=move || refused.get().unwrap_or_else(|| {
+                    "Add a layer that plays on this selection alone".to_owned()
+                })
                 aria-label="Add layer to the selection"
                 on:click=move |_| {
                     if on_screens.get_untracked() {

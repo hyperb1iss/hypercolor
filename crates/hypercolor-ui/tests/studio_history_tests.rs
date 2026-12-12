@@ -9,8 +9,8 @@ use hypercolor_ui::api::ApiError;
 use hypercolor_ui::compound_selection::CompoundDepth;
 use hypercolor_ui::layout_history::LayoutEditorSnapshot;
 use hypercolor_ui::pages::studio::history::{
-    DeletedZone, Settled, StudioEdit, StudioJournal, carried_announcement, dropped_step_notice,
-    held_document, held_scene, light_neighbor, members_landed, members_replay_request,
+    DeletedZone, MadeIn, Settled, StudioEdit, StudioJournal, carried_announcement,
+    dropped_step_notice, light_neighbor, members_landed, members_replay_request,
     prepare_members_replay, refuses_step, rename_is_noop, replaced_layer_id, replay_announcement,
     replay_layer_moves, replayable_scope, resolve_deletion, restore_layer_requests, settles_by_key,
     zone_patch_before,
@@ -45,8 +45,8 @@ fn journal_interleaves_membership_and_geometry_and_discards_only_redo_branch() {
         after: Box::new(snapshot()),
     };
     let members = StudioEdit::members(Vec::new());
-    journal.record(layout.clone());
-    journal.record(members.clone());
+    journal.record(layout.clone(), MadeIn::new());
+    journal.record(members.clone(), MadeIn::new());
     assert_eq!(journal.undo_edit(), Some(&members));
     journal.complete(false);
     assert_eq!(journal.undo_edit(), Some(&layout));
@@ -55,7 +55,7 @@ fn journal_interleaves_membership_and_geometry_and_discards_only_redo_branch() {
     assert!(journal.undo_edit().is_none());
     journal.complete(true);
     assert_eq!(journal.redo_edit(), Some(&members));
-    journal.record(layout.clone());
+    journal.record(layout.clone(), MadeIn::new());
     assert!(journal.redo_edit().is_none());
     assert_eq!(journal.undo_edit(), Some(&layout));
 }
@@ -427,14 +427,18 @@ fn a_deletion_is_undoable_once_and_follows_its_zone_to_a_new_id() {
     let zone = &scene.zones[0];
     let old = zone.id.to_string();
     let mut journal = StudioJournal::default();
-    journal.record(StudioEdit::ZonePatched {
-        zone_id: old.clone(),
-        before: PatchZoneRequest::default(),
-        after: PatchZoneRequest::default(),
-    });
-    let deletion = journal.record(StudioEdit::ZoneDeleted(Box::new(DeletedZone::of(
-        zone, 0, 3,
-    ))));
+    journal.record(
+        StudioEdit::ZonePatched {
+            zone_id: old.clone(),
+            before: PatchZoneRequest::default(),
+            after: PatchZoneRequest::default(),
+        },
+        MadeIn::new(),
+    );
+    let deletion = journal.record(
+        StudioEdit::ZoneDeleted(Box::new(DeletedZone::of(zone, 0, 3))),
+        MadeIn::new(),
+    );
     assert_eq!(journal.undoable_deletion(3), Some(deletion));
     assert!(journal.is_latest(deletion));
     assert_eq!(journal.undoable_deletion(4), None);
@@ -476,9 +480,9 @@ fn unresolved(name: &str) -> StudioEdit {
 #[test]
 fn a_replay_settles_its_own_place_whatever_settles_before_it() {
     let mut journal = StudioJournal::default();
-    let held = journal.record(unresolved("the change to Desk"));
+    let held = journal.record(unresolved("the change to Desk"), MadeIn::new());
     let deletion = patched("Deleted");
-    journal.record(deletion.clone());
+    journal.record(deletion.clone(), MadeIn::new());
     // Undo of the newest step starts, and the older held write settles as
     // having done nothing before the undo lands.
     let (replayed, edit) = journal.replayed(false).expect("a step to undo");
@@ -499,9 +503,9 @@ fn an_undo_with_no_answer_keeps_its_step_until_it_settles() {
     let second = patched("Second");
     for landed in [false, true] {
         let mut journal = StudioJournal::default();
-        journal.record(first.clone());
+        journal.record(first.clone(), MadeIn::new());
         let (id, _) = {
-            journal.record(second.clone());
+            journal.record(second.clone(), MadeIn::new());
             journal.replayed(false).expect("a step to undo")
         };
         journal.hold(id, "undoing the change".to_owned());
@@ -531,7 +535,7 @@ fn a_held_redo_survives_new_edits_and_gives_way_to_them_if_it_did_nothing() {
     let first = patched("First");
     let later = patched("Later");
     let mut journal = StudioJournal::default();
-    journal.record(first.clone());
+    journal.record(first.clone(), MadeIn::new());
     journal.complete(false);
     let (id, edit) = journal.replayed(true).expect("a step to redo");
     assert_eq!(edit, &first);
@@ -539,7 +543,7 @@ fn a_held_redo_survives_new_edits_and_gives_way_to_them_if_it_did_nothing() {
     // new edit does not drop it along with the redo branch.
     journal.hold(id, "redoing the change".to_owned());
     assert_eq!(journal.waiting_on(true), Some("redoing the change"));
-    journal.record(later.clone());
+    journal.record(later.clone(), MadeIn::new());
     assert_eq!(journal.edit(id), Some(&unresolved("redoing the change")));
     // It did nothing, and the newer edit took the redo branch it would sit
     // in, so it goes.
@@ -553,10 +557,10 @@ fn a_held_redo_survives_new_edits_and_gives_way_to_them_if_it_did_nothing() {
 fn a_held_undo_that_lands_after_newer_edits_were_undone_redoes_in_order() {
     let (first, held, newer) = (patched("First"), patched("Held"), patched("Newer"));
     let mut journal = StudioJournal::default();
-    journal.record(first.clone());
-    let id = journal.record(held.clone());
+    journal.record(first.clone(), MadeIn::new());
+    let id = journal.record(held.clone(), MadeIn::new());
     journal.hold(id, "undoing the change".to_owned());
-    journal.record(newer.clone());
+    journal.record(newer.clone(), MadeIn::new());
     // Newer is undone while the held undo waits.
     journal.complete(false);
     journal.settle(id, Settled::Unapplied(held.clone()));
@@ -570,9 +574,9 @@ fn a_held_undo_that_lands_after_newer_edits_were_undone_redoes_in_order() {
 fn a_held_step_settles_in_place_and_a_held_write_that_did_nothing_goes() {
     let (first, landed) = (patched("First"), patched("Landed"));
     let mut journal = StudioJournal::default();
-    let gone = journal.record(unresolved("the assignment"));
-    let kept = journal.record(unresolved("the change to Desk"));
-    journal.record(first.clone());
+    let gone = journal.record(unresolved("the assignment"), MadeIn::new());
+    let kept = journal.record(unresolved("the change to Desk"), MadeIn::new());
+    journal.record(first.clone(), MadeIn::new());
     // A new edit's held write never moves the cursor as it settles, so a
     // redo past it need not wait; an undo of it does.
     journal.complete(false);
@@ -838,24 +842,6 @@ fn an_unknown_delete_goes_out_again_under_its_key_only_in_its_own_run() {
 }
 
 #[test]
-fn a_failed_read_is_not_a_switch_to_another_scene() {
-    let desk = scene().id;
-    let other = hypercolor_types::scene::SceneId::new();
-    assert_eq!(
-        held_scene(None, Some(desk)),
-        Some(desk),
-        "a failed read keeps the scene"
-    );
-    assert_eq!(held_scene(Some(desk), Some(desk)), Some(desk));
-    assert_eq!(
-        held_scene(Some(other), Some(desk)),
-        Some(other),
-        "a real switch moves"
-    );
-    assert_eq!(held_scene(None, None), None);
-}
-
-#[test]
 fn a_held_membership_edit_reads_as_landed_only_when_the_scene_holds_it() {
     let scene = scene();
     let zone = &scene.zones[0];
@@ -919,28 +905,6 @@ fn a_held_placement_change_reads_as_landed_only_where_it_put_the_output() {
         .position
         .x = 0.3;
     assert!(members_landed(&placed, &placement));
-}
-
-#[test]
-fn a_failed_scene_read_leaves_studio_on_the_scene_it_last_read() {
-    use leptos::prelude::*;
-    let owner = Owner::new();
-    owner.with(|| {
-        let shared = RwSignal::new(Some(scene()));
-        let read = Memo::new(move |_| shared.get());
-        let held = held_document(read);
-        assert_eq!(held.get().map(|scene| scene.revision), Some(8));
-        // The read failed: no news, so Studio stays where it was (a drag
-        // under way and the selection with it).
-        shared.set(None);
-        assert_eq!(held.get().map(|scene| scene.revision), Some(8));
-        // A real read moves it on.
-        let mut next = scene();
-        next.revision = 9;
-        shared.set(Some(next));
-        assert_eq!(held.get().map(|scene| scene.revision), Some(9));
-    });
-    owner.cleanup();
 }
 
 // ── Layers that follow their outputs, and changes of target ─────────────
@@ -1203,15 +1167,18 @@ fn a_redone_add_takes_the_steps_that_name_its_layer_to_the_new_id() {
     let mut journal = StudioJournal::default();
     let mut made = layer("Clock", [0.2, 0.4, 0.6, 1.0], BlendMode::Alpha, 1.0);
     made.id = layer_id(RIPPLES);
-    journal.record(StudioEdit::LayersAdded {
-        name: "Clock".to_owned(),
-        layers: vec![AddedLayer {
-            zone_id: ZONE_A.to_owned(),
-            layer: made,
-            lands_on: Vec::new(),
-        }],
-    });
-    journal.record(scope_edit(layer_id(RIPPLES)));
+    journal.record(
+        StudioEdit::LayersAdded {
+            name: "Clock".to_owned(),
+            layers: vec![AddedLayer {
+                zone_id: ZONE_A.to_owned(),
+                layer: made,
+                lands_on: Vec::new(),
+            }],
+        },
+        MadeIn::new(),
+    );
+    journal.record(scope_edit(layer_id(RIPPLES)), MadeIn::new());
     assert!(journal.undo_edit().is_some());
     journal.complete(false);
     assert!(journal.undo_edit().is_some());
@@ -1233,7 +1200,7 @@ fn a_redone_add_takes_the_steps_that_name_its_layer_to_the_new_id() {
 #[test]
 fn a_change_of_target_is_one_step_that_undoes_and_redoes() {
     let mut journal = StudioJournal::default();
-    let place = journal.record(scope_edit(layer_id(RIPPLES)));
+    let place = journal.record(scope_edit(layer_id(RIPPLES)), MadeIn::new());
 
     let (id, edit) = journal.replayed(false).expect("one step to undo");
     assert_eq!(id, place);
@@ -1253,11 +1220,14 @@ fn a_change_of_target_is_one_step_that_undoes_and_redoes() {
 #[test]
 fn every_step_that_names_a_layer_follows_it_through_a_replace() {
     let mut journal = StudioJournal::default();
-    journal.record(StudioEdit::Members {
-        changes: vec![keys_move(ZONE_A, ZONE_B)],
-        layer_moves: vec![ripples_carried()],
-    });
-    journal.record(scope_edit(layer_id(RIPPLES)));
+    journal.record(
+        StudioEdit::Members {
+            changes: vec![keys_move(ZONE_A, ZONE_B)],
+            layer_moves: vec![ripples_carried()],
+        },
+        MadeIn::new(),
+    );
+    journal.record(scope_edit(layer_id(RIPPLES)), MadeIn::new());
     let minted = SceneLayerId::new();
 
     // The layer sits in Keyboard after its move; a blend change there
@@ -1357,11 +1327,14 @@ fn undoing_a_change_of_target_names_the_layer() {
 #[test]
 fn a_recreated_zone_takes_its_carried_layers_records_along() {
     let mut journal = StudioJournal::default();
-    journal.record(StudioEdit::Members {
-        changes: vec![keys_move(ZONE_A, ZONE_B)],
-        layer_moves: vec![ripples_carried()],
-    });
-    journal.record(scope_edit(layer_id(RIPPLES)));
+    journal.record(
+        StudioEdit::Members {
+            changes: vec![keys_move(ZONE_A, ZONE_B)],
+            layer_moves: vec![ripples_carried()],
+        },
+        MadeIn::new(),
+    );
+    journal.record(scope_edit(layer_id(RIPPLES)), MadeIn::new());
     let remade = ZoneId::new();
 
     journal.remap_zone(ZONE_B, remade);
@@ -1438,7 +1411,7 @@ fn undoing_a_zones_creation_reverses_the_receipt_of_its_fill() {
 #[test]
 fn redoing_a_zones_creation_carries_the_same_layers_into_the_remade_zone() {
     let mut journal = StudioJournal::default();
-    journal.record(keyboard_zone_created());
+    journal.record(keyboard_zone_created(), MadeIn::new());
     journal.complete(false);
     let remade = ZoneId::new();
 
@@ -1509,13 +1482,13 @@ fn a_change_of_target_follows_its_layer_into_the_zone_it_was_carried_to() {
 
     // Ripples is limited to the keys in Case, then the keys move to
     // Keyboard and take it along.
-    let retargeted_in_case = journal.record(scope_step(ZONE_A, first));
-    let moved = journal.record(carried_by(first));
+    let retargeted_in_case = journal.record(scope_step(ZONE_A, first), MadeIn::new());
+    let moved = journal.record(carried_by(first), MadeIn::new());
 
     // Its target changes again, in Keyboard: the replace mints a new id
     // there, and the step recorded in Case names the same layer.
     journal.remap_layer(ZONE_B, first, second);
-    let retargeted_in_keyboard = journal.record(scope_step(ZONE_B, second));
+    let retargeted_in_keyboard = journal.record(scope_step(ZONE_B, second), MadeIn::new());
     assert_eq!(carried_layer(journal.edit(moved)), second);
     assert_eq!(
         scope_step_layer(journal.edit(retargeted_in_case)),
@@ -1560,8 +1533,8 @@ fn a_replace_leaves_a_layer_of_the_same_id_in_another_zone_alone() {
     let shared = layer_id(RIPPLES);
     let minted = SceneLayerId::new();
     let mut journal = StudioJournal::default();
-    let in_case = journal.record(scope_step(ZONE_A, shared));
-    let in_keyboard = journal.record(scope_step(ZONE_B, shared));
+    let in_case = journal.record(scope_step(ZONE_A, shared), MadeIn::new());
+    let in_keyboard = journal.record(scope_step(ZONE_B, shared), MadeIn::new());
 
     journal.remap_layer(ZONE_B, shared, minted);
 
@@ -1573,17 +1546,20 @@ fn a_replace_leaves_a_layer_of_the_same_id_in_another_zone_alone() {
 fn a_layer_carried_into_a_zone_made_for_it_keeps_its_earlier_steps() {
     let [first, second] = [(); 2].map(|()| SceneLayerId::new());
     let mut journal = StudioJournal::default();
-    let retargeted = journal.record(scope_step(ZONE_A, first));
-    let made = journal.record(StudioEdit::ZoneCreated {
-        zone_id: ZONE_B.to_owned(),
-        name: "Keyboard".to_owned(),
-        color: None,
-        filled: vec![keys_move(ZONE_A, ZONE_B)],
-        layer_moves: vec![LayerMove {
-            layer_id: first,
-            ..ripples_carried()
-        }],
-    });
+    let retargeted = journal.record(scope_step(ZONE_A, first), MadeIn::new());
+    let made = journal.record(
+        StudioEdit::ZoneCreated {
+            zone_id: ZONE_B.to_owned(),
+            name: "Keyboard".to_owned(),
+            color: None,
+            filled: vec![keys_move(ZONE_A, ZONE_B)],
+            layer_moves: vec![LayerMove {
+                layer_id: first,
+                ..ripples_carried()
+            }],
+        },
+        MadeIn::new(),
+    );
 
     journal.remap_layer(ZONE_B, first, second);
 

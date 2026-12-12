@@ -1,9 +1,15 @@
+//! Layouts a client is trying out, before it saves them.
+//!
+//! A zone's layout is the rig's, so a preview is of the zone and not of a
+//! scene: it stays through a scene switch, until its client drops it or the
+//! layout it was made for changes.
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tokio::sync::RwLock;
 
-use hypercolor_types::scene::{SceneId, ZoneId};
+use hypercolor_types::scene::ZoneId;
 use hypercolor_types::spatial::SpatialLayout;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,7 +36,7 @@ struct OwnedLayoutPreview {
 
 #[derive(Debug, Default)]
 pub struct ZoneLayoutPreviewStore {
-    layouts: RwLock<HashMap<(SceneId, ZoneId), OwnedLayoutPreview>>,
+    layouts: RwLock<HashMap<ZoneId, OwnedLayoutPreview>>,
     generation: AtomicU64,
 }
 
@@ -51,67 +57,37 @@ impl ZoneLayoutPreviewStore {
         self.generation.load(Ordering::Acquire)
     }
 
-    pub async fn set(
-        &self,
-        owner: ZoneLayoutPreviewOwner,
-        scene_id: SceneId,
-        zone_id: ZoneId,
-        layout: SpatialLayout,
-    ) {
+    pub async fn set(&self, owner: ZoneLayoutPreviewOwner, zone_id: ZoneId, layout: SpatialLayout) {
         let mut layouts = self.layouts.write().await;
         self.bump_generation();
-        layouts.insert((scene_id, zone_id), OwnedLayoutPreview { owner, layout });
+        layouts.insert(zone_id, OwnedLayoutPreview { owner, layout });
     }
 
-    pub async fn clear(&self, scene_id: SceneId, zone_id: ZoneId) -> bool {
-        let mut layouts = self.layouts.write().await;
-        let removed = layouts.remove(&(scene_id, zone_id)).is_some();
-        if removed {
-            self.bump_generation();
-        }
-        removed
-    }
-
-    pub async fn clear_many<I>(&self, keys: I) -> bool
+    /// Drop the previews of some zones that are still this client's.
+    pub async fn clear_owned_many<I>(&self, owner: ZoneLayoutPreviewOwner, zones: I) -> bool
     where
-        I: IntoIterator<Item = (SceneId, ZoneId)>,
+        I: IntoIterator<Item = ZoneId>,
     {
-        let mut layouts = self.layouts.write().await;
-        let mut removed = false;
-        for key in keys {
-            removed |= layouts.remove(&key).is_some();
-        }
-        if removed {
-            self.bump_generation();
-        }
-        removed
+        let zones = zones.into_iter().collect::<Vec<_>>();
+        self.retain(|zone_id, preview| preview.owner != owner || !zones.contains(&zone_id))
+            .await
     }
 
-    pub async fn clear_owned_many<I>(&self, owner: ZoneLayoutPreviewOwner, keys: I) -> bool
-    where
-        I: IntoIterator<Item = (SceneId, ZoneId)>,
-    {
-        let mut layouts = self.layouts.write().await;
-        let mut removed = false;
-        for key in keys {
-            if layouts
-                .get(&key)
-                .is_some_and(|preview| preview.owner == owner)
-            {
-                layouts.remove(&key);
-                removed = true;
-            }
-        }
-        if removed {
-            self.bump_generation();
-        }
-        removed
+    /// The zones that have a preview.
+    pub(crate) async fn zones(&self) -> Vec<ZoneId> {
+        self.layouts.read().await.keys().copied().collect()
     }
 
-    pub async fn clear_scene(&self, scene_id: SceneId) -> bool {
+    /// Keep the previews of the zones `keep` answers for, as a scene commit
+    /// does for the zones whose layout it leaves alone.
+    pub(crate) async fn retain_zones(&self, keep: impl Fn(ZoneId) -> bool) -> bool {
+        self.retain(|zone_id, _| keep(zone_id)).await
+    }
+
+    async fn retain(&self, keep: impl Fn(ZoneId, &OwnedLayoutPreview) -> bool) -> bool {
         let mut layouts = self.layouts.write().await;
         let previous_len = layouts.len();
-        layouts.retain(|(candidate_scene_id, _), _| *candidate_scene_id != scene_id);
+        layouts.retain(|zone_id, preview| keep(*zone_id, preview));
         let removed = layouts.len() != previous_len;
         if removed {
             self.bump_generation();
@@ -119,41 +95,18 @@ impl ZoneLayoutPreviewStore {
         removed
     }
 
-    pub(crate) async fn clear_at_scene_commit(
-        &self,
-        scenes: &[SceneId],
-        zones: &[(SceneId, ZoneId)],
-    ) -> bool {
-        if scenes.is_empty() && zones.is_empty() {
-            return false;
-        }
-        let mut layouts = self.layouts.write().await;
-        let previous_len = layouts.len();
-        layouts.retain(|(scene_id, zone_id), _| {
-            !scenes.contains(scene_id) && !zones.contains(&(*scene_id, *zone_id))
-        });
-        let removed = layouts.len() != previous_len;
-        if removed {
-            self.bump_generation();
-        }
-        removed
-    }
-
-    pub async fn scene_overrides_with_generation(
-        &self,
-        scene_id: SceneId,
-    ) -> (u64, HashMap<ZoneId, SpatialLayout>) {
+    /// Every previewed layout by its zone, with the generation they are.
+    pub async fn overrides_with_generation(&self) -> (u64, HashMap<ZoneId, SpatialLayout>) {
         let layouts = self.layouts.read().await;
         let overrides = layouts
             .iter()
-            .filter(|((candidate_scene_id, _), _)| *candidate_scene_id == scene_id)
-            .map(|((_, zone_id), preview)| (*zone_id, preview.layout.clone()))
+            .map(|(zone_id, preview)| (*zone_id, preview.layout.clone()))
             .collect();
         (self.generation(), overrides)
     }
 
-    pub async fn scene_overrides(&self, scene_id: SceneId) -> HashMap<ZoneId, SpatialLayout> {
-        self.scene_overrides_with_generation(scene_id).await.1
+    pub async fn overrides(&self) -> HashMap<ZoneId, SpatialLayout> {
+        self.overrides_with_generation().await.1
     }
 
     fn bump_generation(&self) -> u64 {
@@ -181,56 +134,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn store_tracks_scene_overrides_and_generation() {
+    async fn every_change_moves_the_generation_once() {
         let store = ZoneLayoutPreviewStore::default();
-        let scene_id = SceneId::new();
-        let other_scene_id = SceneId::new();
-        let zone_id = ZoneId::new();
-        let other_zone_id = ZoneId::new();
+        let (first, second) = (ZoneId::new(), ZoneId::new());
         let owner = ZoneLayoutPreviewOwner::new();
 
         assert_eq!(store.generation(), 0);
-        store.set(owner, scene_id, zone_id, layout("preview")).await;
-        store
-            .set(owner, other_scene_id, other_zone_id, layout("other"))
-            .await;
-        assert_eq!(store.generation(), 2);
+        store.set(owner, first, layout("first")).await;
+        store.set(owner, second, layout("second")).await;
+        let (generation, overrides) = store.overrides_with_generation().await;
+        assert_eq!(generation, 2);
+        assert_eq!(overrides.len(), 2);
+        assert_eq!(overrides[&first].id, "first");
 
-        let overrides = store.scene_overrides(scene_id).await;
-        assert_eq!(overrides.len(), 1);
-        assert_eq!(
-            overrides.get(&zone_id).map(|layout| layout.id.as_str()),
-            Some("preview")
-        );
-
-        assert!(store.clear(scene_id, zone_id).await);
-        assert_eq!(store.generation(), 3);
-        assert!(store.scene_overrides(scene_id).await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn clear_many_bumps_once_when_any_override_is_removed() {
-        let store = ZoneLayoutPreviewStore::default();
-        let scene_id = SceneId::new();
-        let first_zone_id = ZoneId::new();
-        let second_zone_id = ZoneId::new();
-        let owner = ZoneLayoutPreviewOwner::new();
-
-        store
-            .set(owner, scene_id, first_zone_id, layout("first"))
-            .await;
-        store
-            .set(owner, scene_id, second_zone_id, layout("second"))
-            .await;
-        assert_eq!(store.generation(), 2);
-
-        assert!(
-            store
-                .clear_many([(scene_id, first_zone_id), (scene_id, second_zone_id)])
-                .await
-        );
-        assert_eq!(store.generation(), 3);
-        assert!(!store.clear_many([(scene_id, first_zone_id)]).await);
+        assert!(store.clear_owned_many(owner, [first, second]).await);
+        assert_eq!(store.generation(), 3, "however many previews went");
+        assert!(store.overrides().await.is_empty());
+        assert!(!store.clear_owned_many(owner, [first]).await);
         assert_eq!(store.generation(), 3);
     }
 
@@ -239,48 +159,29 @@ mod tests {
         let store = ZoneLayoutPreviewStore::default();
         let first_owner = ZoneLayoutPreviewOwner::new();
         let second_owner = ZoneLayoutPreviewOwner::new();
-        let scene_id = SceneId::new();
         let zone_id = ZoneId::new();
 
-        store
-            .set(first_owner, scene_id, zone_id, layout("first"))
-            .await;
-        store
-            .set(second_owner, scene_id, zone_id, layout("second"))
-            .await;
+        store.set(first_owner, zone_id, layout("first")).await;
+        store.set(second_owner, zone_id, layout("second")).await;
 
-        assert!(
-            !store
-                .clear_owned_many(first_owner, [(scene_id, zone_id)])
-                .await
-        );
-        assert_eq!(
-            store
-                .scene_overrides(scene_id)
-                .await
-                .get(&zone_id)
-                .map(|layout| layout.id.as_str()),
-            Some("second")
-        );
-        assert!(
-            store
-                .clear_owned_many(second_owner, [(scene_id, zone_id)])
-                .await
-        );
+        assert!(!store.clear_owned_many(first_owner, [zone_id]).await);
+        assert_eq!(store.overrides().await[&zone_id].id, "second");
+        assert!(store.clear_owned_many(second_owner, [zone_id]).await);
     }
 
     #[tokio::test]
-    async fn clearing_a_scene_prevents_preview_revival_after_reactivation() {
+    async fn retaining_zones_drops_the_previews_of_the_others() {
         let store = ZoneLayoutPreviewStore::default();
+        let (kept, dropped) = (ZoneId::new(), ZoneId::new());
         let owner = ZoneLayoutPreviewOwner::new();
-        let scene_a = SceneId::new();
-        let scene_b = SceneId::new();
-        let zone_id = ZoneId::new();
+        store.set(owner, kept, layout("kept")).await;
+        store.set(owner, dropped, layout("dropped")).await;
 
-        store.set(owner, scene_a, zone_id, layout("scene-a")).await;
-        store.set(owner, scene_b, zone_id, layout("scene-b")).await;
-        assert!(store.clear_scene(scene_a).await);
-        assert!(store.scene_overrides(scene_a).await.is_empty());
-        assert_eq!(store.scene_overrides(scene_b).await.len(), 1);
+        assert!(store.retain_zones(|zone_id| zone_id == kept).await);
+        assert_eq!(
+            store.overrides().await.into_keys().collect::<Vec<_>>(),
+            [kept]
+        );
+        assert!(!store.retain_zones(|_| true).await);
     }
 }

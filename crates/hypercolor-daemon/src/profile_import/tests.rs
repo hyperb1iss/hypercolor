@@ -20,7 +20,33 @@ use uuid::Uuid;
 use crate::persistence::AtomicFileWriter;
 use crate::scene_store;
 
-use super::{ProfileImportOutcome, import_profiles};
+use crate::stored_rig::{Access, RigSource, open};
+
+/// Start on a directory that holds `profiles_path` and `scenes_path`, and
+/// return where the profiles were moved to.
+fn import(
+    profiles_path: &Path,
+    scenes_path: &Path,
+    layouts: &HashMap<String, SpatialLayout>,
+    default_layout: &SpatialLayout,
+) -> anyhow::Result<PathBuf> {
+    let directory = profiles_path.parent().expect("a directory");
+    open(
+        &RigSource {
+            scenes: scenes_path,
+            session: &directory.join("state/runtime-state.json"),
+            legacy_session: &directory.join("runtime-state.json"),
+            profiles: profiles_path,
+            layouts,
+            default_layout,
+            effect_ids: &HashMap::new(),
+        },
+        Access::Update,
+    )?;
+    let mut backups = backup_paths(directory);
+    assert_eq!(backups.len(), 1, "the profiles are retired once");
+    Ok(backups.remove(0))
+}
 
 struct SceneStoreFixture {
     path: PathBuf,
@@ -178,13 +204,9 @@ fn import_maps_every_profile_field_and_retires_only_after_durable_save() {
     fs::write(&profiles_path, &source).expect("profiles should write");
 
     let store = SceneStoreFixture::new(scenes_path.clone());
-    let outcome = import_profiles(&profiles_path, store.path(), &layouts, &default_layout)
+    let backup = import(&profiles_path, store.path(), &layouts, &default_layout)
         .expect("profiles should import");
-    let ProfileImportOutcome::Imported { profiles, backup } = outcome else {
-        panic!("profile source should import");
-    };
 
-    assert_eq!(profiles, 1);
     assert!(!profiles_path.exists());
     assert_eq!(fs::read(&backup).expect("backup should read"), source);
     assert!(scenes_path.exists(), "canonical scene store must exist");
@@ -205,7 +227,10 @@ fn import_maps_every_profile_field_and_retires_only_after_durable_save() {
         .iter()
         .find(|zone| zone.role == ZoneRole::Primary)
         .expect("primary zone");
-    assert_eq!(primary.layout, named_layout);
+    assert_eq!(
+        primary.layout, default_layout,
+        "the zone is the rig's, and the layout is applied with the scene"
+    );
     // The imported primary zone is born like any scene's: named Main.
     assert_eq!(primary.name, "Main");
     assert_eq!(primary.layers.len(), 1);
@@ -259,7 +284,7 @@ fn import_accepts_minimal_legacy_profile_and_retires_the_source() {
     );
     let mut store = SceneStoreFixture::new(scenes_path);
 
-    let outcome = import_profiles(
+    let backup = import(
         &profiles_path,
         store.path(),
         &HashMap::new(),
@@ -267,10 +292,6 @@ fn import_accepts_minimal_legacy_profile_and_retires_the_source() {
     )
     .expect("minimal legacy profile should import");
 
-    let ProfileImportOutcome::Imported { profiles, backup } = outcome else {
-        panic!("profile source should import");
-    };
-    assert_eq!(profiles, 1);
     assert!(!profiles_path.exists());
     assert!(backup.exists());
     store = SceneStoreFixture::load(store.path()).expect("scene store should reload");
@@ -279,7 +300,10 @@ fn import_accepts_minimal_legacy_profile_and_retires_the_source() {
         .find(|scene| scene.name == "Desk")
         .expect("minimal profile should become a named scene");
     assert!(scene.description.is_none());
-    assert!(scene.zones.is_empty());
+    let [zone] = scene.zones.as_slice() else {
+        panic!("the rig's one zone: {:?}", scene.zones);
+    };
+    assert!(zone.layers.is_empty(), "the profile left the rig dark");
 }
 
 #[test]
@@ -300,7 +324,7 @@ fn import_is_deterministic_and_crash_replay_preserves_destination_name() {
     );
     let original_source = fs::read(&profiles_path).expect("profiles should read");
 
-    import_profiles(
+    import(
         &profiles_path,
         first_store.path(),
         &HashMap::new(),
@@ -332,40 +356,39 @@ fn import_is_deterministic_and_crash_replay_preserves_destination_name() {
         original_source
     );
 
-    let mut renamed_scenes = first_import.list().cloned().collect::<Vec<_>>();
     let imported_id = imported[0].1;
     assert_eq!(
         imported_id.to_string(),
         "e90412df-df69-54c3-80d3-f0c985802d19"
     );
     assert_eq!(
-        imported[0].2[0].id.to_string(),
-        "5ef516ca-09e6-52bf-9304-b8210ea6e1fd"
+        imported[0].2[0].id, imported[1].2[0].id,
+        "both profiles show on the rig's one zone"
     );
     assert_eq!(
         imported[0].2[0].layers[0].id.to_string(),
         "185a2e55-ac0d-5286-b601-4b2c14ed41f9"
     );
     assert_eq!(
-        imported[0].2[1].id.to_string(),
-        "7e7150bc-f186-5d3e-9f34-e88ee5622d77"
+        imported[0].2[1].id,
+        hypercolor_core::scene::screens::screen_zone_id(DeviceId::from_uuid(Uuid::from_u128(12)))
     );
     assert_eq!(
         imported[0].2[1].layers[0].id.to_string(),
         "ba6da4ba-deba-57a2-88c6-055d380b0d0d"
     );
-    renamed_scenes
-        .iter_mut()
-        .find(|scene| scene.id == imported_id)
-        .expect("imported destination")
-        .name = "Pinned imported name".to_owned();
-    let mut replay_store =
-        SceneStoreFixture::load(&scenes_path).expect("scene store should reload");
-    replay_store.replace_scenes(renamed_scenes);
-    replay_store.write().expect("rename should persist");
-    import_profiles(
+    let mut document: Value =
+        serde_json::from_slice(&fs::read(&scenes_path).expect("scenes should read"))
+            .expect("scenes should parse");
+    document["scenes"][imported_id.to_string()]["name"] = json!("Pinned imported name");
+    fs::write(
+        &scenes_path,
+        serde_json::to_vec(&document).expect("scenes should serialize"),
+    )
+    .expect("rename should persist");
+    import(
         &profiles_path,
-        replay_store.path(),
+        &scenes_path,
         &HashMap::new(),
         &default_layout,
     )
@@ -401,7 +424,7 @@ fn import_preserves_legacy_normalization_and_reserves_default_name() {
     write_profiles(&profiles_path, [("legacy", legacy)]);
     let mut store = SceneStoreFixture::new(scenes_path);
 
-    import_profiles(
+    import(
         &profiles_path,
         store.path(),
         &HashMap::from([(legacy_layout.id.clone(), legacy_layout.clone())]),
@@ -432,7 +455,7 @@ fn import_preserves_legacy_normalization_and_reserves_default_name() {
             .iter()
             .find(|zone| zone.role == ZoneRole::Primary)
             .map(|zone| &zone.layout),
-        Some(&legacy_layout)
+        Some(&default_layout)
     );
 }
 
@@ -460,7 +483,7 @@ fn conversion_failure_leaves_profiles_and_canonical_scenes_untouched() {
     let source = serde_json::to_vec_pretty(&invalid).expect("profile should serialize");
     fs::write(&profiles_path, &source).expect("profiles should write");
 
-    let error = import_profiles(
+    let error = import(
         &profiles_path,
         store.path(),
         &HashMap::new(),
@@ -468,7 +491,7 @@ fn conversion_failure_leaves_profiles_and_canonical_scenes_untouched() {
     )
     .expect_err("empty normalized name should fail conversion");
 
-    assert!(error.to_string().contains("name must not be empty"));
+    assert!(format!("{error:#}").contains("name must not be empty"));
     assert_eq!(
         fs::read(&profiles_path).expect("profiles should read"),
         source
@@ -490,7 +513,7 @@ fn strict_parse_failure_leaves_profiles_untouched() {
     fs::write(&profiles_path, source).expect("profiles should write");
     let store = SceneStoreFixture::new(scenes_path.clone());
 
-    import_profiles(
+    import(
         &profiles_path,
         store.path(),
         &HashMap::new(),
@@ -519,7 +542,7 @@ fn non_durable_scene_write_leaves_profiles_source_untouched() {
     let writer = AtomicFileWriter::new(&scenes_path).expect("atomic writer");
     writer.set_injected_directory_sync_failures(usize::MAX);
 
-    let error = import_profiles(
+    let error = import(
         &profiles_path,
         store.path(),
         &HashMap::new(),
@@ -527,7 +550,7 @@ fn non_durable_scene_write_leaves_profiles_source_untouched() {
     )
     .expect_err("non-durable replacement must fail the import");
 
-    assert!(error.to_string().contains("not durable"));
+    assert!(format!("{error:#}").contains("failed to persist scenes"));
     assert_eq!(
         fs::read(&profiles_path).expect("profiles should read"),
         source
@@ -548,7 +571,7 @@ fn failed_scene_replacement_leaves_profiles_source_untouched() {
     let writer = AtomicFileWriter::new(&scenes_path).expect("atomic writer");
     writer.set_injected_replace_failures(usize::MAX);
 
-    let error = import_profiles(
+    let error = import(
         &profiles_path,
         store.path(),
         &HashMap::new(),
@@ -556,7 +579,7 @@ fn failed_scene_replacement_leaves_profiles_source_untouched() {
     )
     .expect_err("failed replacement must fail the import");
 
-    assert!(error.to_string().contains("did not replace"));
+    assert!(format!("{error:#}").contains("failed to persist scenes"));
     assert_eq!(
         fs::read(&profiles_path).expect("profiles should read"),
         source

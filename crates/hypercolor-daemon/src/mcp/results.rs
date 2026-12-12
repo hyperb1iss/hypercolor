@@ -108,6 +108,10 @@ pub(crate) struct ZoneStatusResult {
     pub(crate) effect: Option<EffectRef>,
     /// How many device outputs the zone holds.
     pub(crate) member_count: usize,
+    /// The scene the zone shows. While its mode is `snapshot`, layer and
+    /// control edits in the zone are refused; power, brightness, and a new
+    /// effect or color always land.
+    pub(crate) scene: Option<hypercolor_types::api::scene::ZoneSceneRef>,
 }
 
 /// The `hypercolor://zones` resource.

@@ -1458,6 +1458,19 @@ pub(super) struct LedFrame {
     pub(super) scale: Vec<f32>,
 }
 
+/// How an LED takes part in a scene transition, as the output that wrote it
+/// last this frame says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum LedFade {
+    /// No zone said. The LED goes with whatever else no zone lights.
+    #[default]
+    Unclaimed,
+    /// It fades from its base.
+    Joins,
+    /// It shows its target as with no transition.
+    StaysOut,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct DeviceStagingBuffer {
     pub(super) output: Vec<[u8; 3]>,
@@ -1469,6 +1482,9 @@ pub(super) struct DeviceStagingBuffer {
     pub(super) has_segmented_write: bool,
     pub(super) required_len: usize,
     pub(super) frame_generation: u64,
+    /// How each written LED takes part in the running scene transition. An
+    /// LED past its end is unclaimed.
+    pub(super) led_fade: Vec<LedFade>,
     /// What the last frame left on the LEDs.
     pub(super) shown: LedFrame,
     /// What the LEDs showed when the running scene transition began.

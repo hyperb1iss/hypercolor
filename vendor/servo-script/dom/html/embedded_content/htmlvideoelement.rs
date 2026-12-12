@@ -17,13 +17,11 @@ use layout_api::{HTMLMediaData, MediaMetadata};
 use net_traits::blob_url_store::UrlWithBlobClaim;
 use net_traits::fetch::fetch_controller::FetchController;
 use net_traits::image_cache::{
-    ImageCache, ImageCacheResult, ImageLoadListener, ImageOrMetadataAvailable, ImageResponse,
-    PendingImageId,
+    ImageCache, ImageCacheResult, ImageOrMetadataAvailable, ImageResponse, PendingImageId,
 };
 use net_traits::request::{CredentialsMode, Destination, RequestBuilder, RequestId};
 use net_traits::{
-    CoreResourceThread, FetchMetadata, FetchResponseMsg, Metadata, NetworkError,
-    ResourceFetchTiming,
+    CoreResourceThread, FetchMetadata, FetchResponseMsg, NetworkError, ResourceFetchTiming,
 };
 use pixels::{Snapshot, SnapshotAlphaMode, SnapshotPixelFormat};
 use script_bindings::cell::DomRefCell;
@@ -282,7 +280,7 @@ impl HTMLVideoElement {
 
         let trusted_node = Trusted::new(self);
         let generation = self.generation_id();
-        let callback = window.register_image_cache_listener(id, move |response, cx| {
+        window.register_image_cache_listener(id, move |response, cx| {
             let element = trusted_node.root();
 
             // Ignore any image response for a previous request that has been discarded.
@@ -291,8 +289,6 @@ impl HTMLVideoElement {
             }
             element.process_image_response(cx, response.response);
         });
-
-        image_cache.add_listener(ImageLoadListener::new(callback, window.pipeline_id(), id));
     }
 
     /// <https://html.spec.whatwg.org/multipage/#poster-frame>
@@ -501,18 +497,18 @@ impl FetchResponseListener for PosterFrameFetchContext {
         request_id: RequestId,
         metadata: Result<FetchMetadata, NetworkError>,
     ) {
+        // A network error is already handled in `notify_pending_response`,
+        // so no need to start the abort procedure.
+        let status_is_bad = metadata
+            .as_ref()
+            .is_ok_and(|fetch_metadata| !fetch_metadata.metadata().status.in_range(200..300));
+
         self.image_cache.notify_pending_response(
             self.id,
-            FetchResponseMsg::ProcessResponse(request_id, metadata.clone()),
+            FetchResponseMsg::ProcessResponse(request_id, metadata),
         );
 
-        let metadata: Option<Metadata> = metadata.ok().map(Into::into);
-
-        let status_is_ok = metadata
-            .as_ref()
-            .is_none_or(|m| m.status.in_range(200..300));
-
-        if !status_is_ok {
+        if status_is_bad {
             self.cancelled = true;
             self.fetch_controller.abort();
         }
@@ -616,7 +612,7 @@ impl LayoutDom<'_, HTMLVideoElement> {
             current_frame,
             metadata,
             poster_or_src_url: if video.htmlmediaelement.show_poster() {
-                video.poster_url.borrow().clone().map(|url| url.url())
+                video.poster_url.borrow().as_ref().map(|url| url.url())
             } else {
                 video.htmlmediaelement.current_src_url()
             },

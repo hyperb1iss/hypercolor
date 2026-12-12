@@ -261,6 +261,10 @@ impl RenderingContext for MacosHardwareRenderingContext {
     fn connection(&self) -> Option<Connection> {
         Some(self.device.borrow().connection())
     }
+
+    fn adapter(&self) -> Option<surfman::Adapter> {
+        Some(self.device.borrow().adapter())
+    }
 }
 
 /// One publish target in the IOSurface ring.

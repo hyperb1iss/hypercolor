@@ -3,15 +3,20 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 use std::cell::{Ref, RefCell, RefMut};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::str;
 
+use cssparser::{
+    AtRuleParser, CowRcStr, DeclarationParser, Delimiter, ParseError, Parser, ParserState,
+    QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, parse_important,
+};
 use devtools_traits::{
     AncestorData, AttrModification, AutoMargins, ComputedNodeLayout, CssDatabaseProperty,
     EventListenerInfo, GetHTMLType, MatchedRule, NodeInfo, NodeStyle, RuleModification,
     StyleSheetInfo, TimelineMarker, TimelineMarkerType,
 };
+use html5ever::local_name;
 use js::context::JSContext;
 use markup5ever::{LocalName, ns};
 use rustc_hash::FxHashMap;
@@ -21,8 +26,9 @@ use script_bindings::root::Dom;
 use servo_base::generic_channel::GenericSender;
 use servo_base::id::PipelineId;
 use servo_config::pref;
-use style::attr::AttrValue;
+use style::properties::{NonCustomPropertyId, PropertyId};
 use style::stylesheets::Origin;
+use style_traits::CssType;
 
 use crate::conversions::Convert;
 use crate::dom::bindings::codegen::Bindings::CSSGroupingRuleBinding::CSSGroupingRuleMethods;
@@ -41,7 +47,6 @@ use crate::dom::bindings::inheritance::Castable;
 use crate::dom::bindings::root::DomRoot;
 use crate::dom::bindings::str::DOMString;
 use crate::dom::bindings::trace::NoTrace;
-use crate::dom::css::cssstyledeclaration::ENABLED_LONGHAND_PROPERTIES;
 use crate::dom::css::cssstylerule::CSSStyleRule;
 use crate::dom::document::AnimationFrameCallback;
 use crate::dom::element::Element;
@@ -171,16 +176,46 @@ pub(crate) fn handle_get_favicon(
 }
 
 pub(crate) fn handle_get_css_database(reply: GenericSender<HashMap<String, CssDatabaseProperty>>) {
-    let database: HashMap<_, _> = ENABLED_LONGHAND_PROPERTIES
-        .iter()
-        .map(|l| {
+    let database: HashMap<_, _> = NonCustomPropertyId::iter()
+        .filter(|id| PropertyId::NonCustom(*id).enabled_for_all_content())
+        .map(|id| {
+            let property = PropertyId::NonCustom(id);
+
+            let supports = [
+                ("color", CssType::COLOR),
+                ("gradient", CssType::GRADIENT),
+                ("timing-function", CssType::TIMING_FUNCTION),
+            ]
+            .into_iter()
+            .filter(|(_, bit)| property.supports_type(*bit))
+            .map(|(name, _)| name.into())
+            .collect();
+
+            let mut keywords = BTreeSet::<&'static str>::new();
+            property.collect_property_completion_keywords(&mut |list| keywords.extend(list));
+            let mut values: Vec<String> =
+                keywords.iter().map(|keyword| (*keyword).into()).collect();
+
+            // firefox replaces this marker with the full color name list on the client
+            // avoiding sending full list of color names for every property
+            if keywords.contains("transparent") {
+                values.insert(0, "COLOR".into());
+            }
+
+            let (is_inherited, subproperties) = match id.longhand_or_shorthand() {
+                Ok(longhand) => (longhand.inherited(), vec![longhand.name().into()]),
+                Err(shorthand) => (
+                    shorthand.longhands().next().is_some_and(|l| l.inherited()),
+                    shorthand.longhands().map(|l| l.name().into()).collect(),
+                ),
+            };
             (
-                l.name().into(),
+                id.name().into(),
                 CssDatabaseProperty {
-                    is_inherited: l.inherited(),
-                    values: vec![], // TODO: Get allowed values for each property
-                    supports: vec![],
-                    subproperties: vec![l.name().into()],
+                    is_inherited,
+                    values,
+                    supports,
+                    subproperties,
                 },
             )
         })
@@ -331,7 +366,7 @@ pub(crate) fn handle_get_children(
                 return false;
             };
             let computed_style = window.GetComputedStyle(cx, elem, None);
-            let display = computed_style.Display();
+            let display = computed_style.Display(cx.no_gc());
             display == "inline"
         })
         .collect();
@@ -364,8 +399,70 @@ pub(crate) fn handle_get_children(
     reply.send(Some(children)).unwrap();
 }
 
+/// cssparser declaration parser; turns each declaration into `NodeStyle`; value keeps its original text and !important goes into priority
+struct NodeStyleParser;
+
+impl<'i> AtRuleParser<'i> for NodeStyleParser {
+    type Prelude = ();
+    type AtRule = NodeStyle;
+    type Error = ();
+}
+
+impl<'i> QualifiedRuleParser<'i> for NodeStyleParser {
+    type Prelude = ();
+    type QualifiedRule = NodeStyle;
+    type Error = ();
+}
+
+impl<'i> RuleBodyItemParser<'i, NodeStyle, ()> for NodeStyleParser {
+    fn parse_declarations(&self) -> bool {
+        true
+    }
+    fn parse_qualified(&self) -> bool {
+        false
+    }
+}
+
+impl<'i> DeclarationParser<'i> for NodeStyleParser {
+    type Declaration = NodeStyle;
+    type Error = ();
+
+    fn parse_value(
+        &mut self,
+        name: CowRcStr<'i>,
+        input: &mut Parser<'i>,
+        _declaration_start: &ParserState,
+    ) -> Result<NodeStyle, ParseError<()>> {
+        let start = input.position();
+        input.parse_until_before(Delimiter::Bang, |i| {
+            while i.next().is_ok() {}
+            Ok::<(), ParseError<()>>(())
+        })?;
+        let value = input.slice_from(start).trim().to_string();
+
+        let priority = if input.try_parse(parse_important).is_ok() {
+            "important".to_string()
+        } else {
+            String::new()
+        };
+        Ok(NodeStyle {
+            name: name.to_string(),
+            value,
+            priority,
+        })
+    }
+}
+
+/// parses a declaration block text into Rules panel entries.
+fn node_styles_from_css_text(text: &str) -> Vec<NodeStyle> {
+    let mut parser = Parser::new(text);
+    RuleBodyParser::new(&mut parser, &mut NodeStyleParser)
+        .filter_map(Result::ok)
+        .collect()
+}
+
 pub(crate) fn handle_get_attribute_style(
-    cx: &mut JSContext,
+    _cx: &mut JSContext,
     state: &DevtoolsState,
     pipeline: PipelineId,
     node_id: &str,
@@ -381,24 +478,11 @@ pub(crate) fn handle_get_attribute_style(
         reply.send(None).unwrap();
         return;
     };
-    let style = elem.Style(cx);
 
-    let msg = (0..style.Length())
-        .map(|i| {
-            let name = style.Item(i);
-            NodeStyle {
-                // This code has to clone the name values, even though
-                // these function actually would only need to borrow,
-                // but the binding generator forces an owned DOMString
-                // in the signature.
-                // It'd be nice to not have to do this here and in the
-                // similar cases below, but I don't see how.
-                value: String::from(style.GetPropertyValue(name.clone())),
-                priority: String::from(style.GetPropertyPriority(name.clone())),
-                name: String::from(name),
-            }
-        })
-        .collect();
+    let style_text = elem
+        .upcast::<Element>()
+        .get_string_attribute(&local_name!("style"));
+    let msg = node_styles_from_css_text(&style_text.str());
 
     reply.send(Some(msg)).unwrap();
 }
@@ -501,7 +585,7 @@ pub(crate) fn handle_get_selectors(
         }
 
         let mut rules = Vec::new();
-        let computed = elem.style()?;
+        let computed = elem.style(cx)?;
 
         if let Some(rule_node) = computed.rules.as_ref() {
             for rn in rule_node.self_and_ancestors() {
@@ -545,18 +629,9 @@ pub(crate) fn handle_get_stylesheet_style(
         let style_rule = find_rule_by_block_id(cx, &list, matched_rule.block_id)?;
         let declaration = style_rule.Style(cx);
 
-        Some(
-            (0..declaration.Length())
-                .map(|i| {
-                    let name = declaration.Item(i);
-                    NodeStyle {
-                        value: String::from(declaration.GetPropertyValue(name.clone())),
-                        priority: String::from(declaration.GetPropertyPriority(name.clone())),
-                        name: String::from(name),
-                    }
-                })
-                .collect(),
-        )
+        Some(node_styles_from_css_text(
+            &declaration.CssText(cx.no_gc()).str(),
+        ))
     })();
 
     reply.send(msg).unwrap();
@@ -580,11 +655,11 @@ pub(crate) fn handle_get_computed_style(
         .expect("This should be an element");
     let computed_style = window.GetComputedStyle(cx, elem, None);
 
-    let msg = (0..computed_style.Length())
+    let msg = (0..computed_style.Length(cx.no_gc()))
         .map(|i| {
-            let name = computed_style.Item(i);
+            let name = computed_style.Item(cx.no_gc(), i);
             NodeStyle {
-                value: String::from(computed_style.GetPropertyValue(name.clone())),
+                value: String::from(computed_style.GetPropertyValue(cx.no_gc(), name.clone())),
                 priority: String::from(computed_style.GetPropertyPriority(name.clone())),
                 name: String::from(name),
             }
@@ -617,27 +692,27 @@ pub(crate) fn handle_get_layout(
     let window = node.owner_window();
     let computed_style = window.GetComputedStyle(cx, element, None);
     let computed_layout = ComputedNodeLayout {
-        display: computed_style.Display().into(),
-        position: computed_style.Position().into(),
-        z_index: computed_style.ZIndex().into(),
-        box_sizing: computed_style.BoxSizing().into(),
-        margin_top: computed_style.MarginTop().into(),
-        margin_right: computed_style.MarginRight().into(),
-        margin_bottom: computed_style.MarginBottom().into(),
-        margin_left: computed_style.MarginLeft().into(),
-        border_top_width: computed_style.BorderTopWidth().into(),
-        border_right_width: computed_style.BorderRightWidth().into(),
-        border_bottom_width: computed_style.BorderBottomWidth().into(),
-        border_left_width: computed_style.BorderLeftWidth().into(),
-        padding_top: computed_style.PaddingTop().into(),
-        padding_right: computed_style.PaddingRight().into(),
-        padding_bottom: computed_style.PaddingBottom().into(),
-        padding_left: computed_style.PaddingLeft().into(),
+        display: computed_style.Display(cx.no_gc()).into(),
+        position: computed_style.Position(cx.no_gc()).into(),
+        z_index: computed_style.ZIndex(cx.no_gc()).into(),
+        box_sizing: computed_style.BoxSizing(cx.no_gc()).into(),
+        margin_top: computed_style.MarginTop(cx.no_gc()).into(),
+        margin_right: computed_style.MarginRight(cx.no_gc()).into(),
+        margin_bottom: computed_style.MarginBottom(cx.no_gc()).into(),
+        margin_left: computed_style.MarginLeft(cx.no_gc()).into(),
+        border_top_width: computed_style.BorderTopWidth(cx.no_gc()).into(),
+        border_right_width: computed_style.BorderRightWidth(cx.no_gc()).into(),
+        border_bottom_width: computed_style.BorderBottomWidth(cx.no_gc()).into(),
+        border_left_width: computed_style.BorderLeftWidth(cx.no_gc()).into(),
+        padding_top: computed_style.PaddingTop(cx.no_gc()).into(),
+        padding_right: computed_style.PaddingRight(cx.no_gc()).into(),
+        padding_bottom: computed_style.PaddingBottom(cx.no_gc()).into(),
+        padding_left: computed_style.PaddingLeft(cx.no_gc()).into(),
         width,
         height,
     };
 
-    let auto_margins = element.determine_auto_margins();
+    let auto_margins = element.determine_auto_margins(cx);
     reply.send(Some((computed_layout, auto_margins))).unwrap();
 }
 
@@ -698,6 +773,50 @@ pub(crate) fn handle_get_xpath(
         .join("");
 
     reply.send(selector).unwrap();
+}
+
+pub(crate) fn handle_get_background_color(
+    cx: &mut JSContext,
+    state: &DevtoolsState,
+    pipeline: PipelineId,
+    node_id: &str,
+    reply: GenericSender<Vec<f32>>,
+) {
+    let Some(node) = state.find_node_by_unique_id(pipeline, node_id) else {
+        return reply.send(vec![255.0, 255.0, 255.0, 1.0]).unwrap();
+    };
+
+    let background_color = node
+        .inclusive_ancestors(ShadowIncluding::Yes)
+        .find_map(|ancestor| {
+            let element = ancestor.downcast::<Element>()?;
+
+            let computed_values = element.style(cx)?;
+
+            let color =
+                computed_values.resolve_color(&computed_values.get_background().background_color);
+
+            if color.is_transparent() {
+                return None;
+            }
+
+            Some(color)
+        });
+
+    let value = background_color
+        .map(|color| {
+            let color = color.into_srgb_legacy();
+
+            vec![
+                (color.components.0 * 255.0).round(),
+                (color.components.1 * 255.0).round(),
+                (color.components.2 * 255.0).round(),
+                color.alpha,
+            ]
+        })
+        .unwrap_or_else(|| vec![255.0, 255.0, 255.0, 1.0]);
+
+    let _ = reply.send(value);
 }
 
 pub(crate) fn handle_get_inner_or_outer_html(
@@ -771,11 +890,9 @@ pub(crate) fn handle_modify_attribute(
     for modification in modifications {
         match modification.new_value {
             Some(string) => {
-                elem.set_attribute(
-                    cx,
-                    &LocalName::from(modification.attribute_name),
-                    AttrValue::String(string),
-                );
+                let name = LocalName::from(modification.attribute_name);
+                let value = elem.parse_attribute(&ns!(), &name, DOMString::from(string));
+                elem.set_attribute(cx, &name, value);
             },
             None => elem.RemoveAttribute(cx, DOMString::from(modification.attribute_name)),
         }
@@ -838,8 +955,8 @@ pub(crate) fn handle_highlight_dom_node(
 }
 
 impl Element {
-    fn determine_auto_margins(&self) -> AutoMargins {
-        let Some(style) = self.style() else {
+    fn determine_auto_margins(&self, cx: &mut JSContext) -> AutoMargins {
+        let Some(style) = self.style(cx) else {
             return AutoMargins::default();
         };
         let margin = style.get_margin();

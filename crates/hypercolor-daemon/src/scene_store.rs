@@ -1,158 +1,265 @@
-//! Persisted named scene store.
+//! The scene store: the rig's LED zones and the named scenes over them.
+//!
+//! Both live in one file, because an edit that moves an output between zones
+//! changes the zones and what scenes show in them, and the two have to land
+//! together.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::Path;
-#[cfg(test)]
-use std::path::PathBuf;
 
 use anyhow::{Context, bail};
-#[cfg(test)]
 use hypercolor_core::scene::SceneManager;
-use hypercolor_types::scene::{Scene, SceneId, SceneKind};
+use hypercolor_types::identity::LayoutId;
+use hypercolor_types::scene::{
+    Scene, SceneId, SceneKind, SceneMutationMode, ScenePriority, TransitionSpec,
+    UnassignedBehavior, Zone, ZoneId, ZoneLook, ZoneRecord,
+};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
-use crate::domain::effect::{EffectIdMigrations, remap_zones};
 use crate::persistence::{
     AdmittedAtomicWrite, AtomicFileWriter, AtomicWriteCommitResult, AtomicWriteOutcome,
     AtomicWriteReservation, PersistenceError, serialize_json_pretty,
 };
 
-/// The scene store schema this build writes.
-///
-/// Schema 3 has the shape of schema 2. The number moved when scene layers
-/// gained an output scope: a build that reads only schema 2 would decode a
-/// scoped layer, drop the scope it does not know, and run the layer on its
-/// whole zone. Refusing the store by version prevents that.
-pub(crate) const SCENE_STORE_SCHEMA_VERSION: u32 = 3;
-/// The oldest scene store schema this build reads. A schema 2 store is
-/// upgraded in memory with no change to its scenes.
+/// The scene store schema this build writes: the rig's LED zones once, and
+/// for each scene a look per zone it covers.
+pub(crate) const SCENE_STORE_SCHEMA_VERSION: u32 = 4;
+/// The oldest scene store schema this build reads. Through schema 3 every
+/// scene held whole zones of its own, and [`crate::stored_rig`] works out
+/// which of them the rig's are. Schemas 2 and 3 have one shape: the number
+/// moved when scene layers gained an output scope, so that a build without
+/// scopes refuses the store instead of dropping them.
 pub(crate) const OLDEST_SCENE_STORE_SCHEMA_VERSION: u32 = 2;
-const SCENE_STORE_SHAPE: &str = r#"{"schema_version":3,"scenes":{...}}"#;
+const SCENE_STORE_SHAPE: &str = r#"{"schema_version":4,"zones":[...],"scenes":{...}}"#;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SceneStoreDocument {
-    schema_version: u32,
-    scenes: HashMap<SceneId, Scene>,
+/// What the store holds, joined: each scene's zones are the rig's, with the
+/// scene's looks.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StoredRig {
+    /// The rig's LED zones, in rig order.
+    pub zones: Vec<ZoneRecord>,
+    /// The named scenes.
+    pub scenes: HashMap<SceneId, Scene>,
 }
 
-impl SceneStoreDocument {
-    fn current(scenes: HashMap<SceneId, Scene>) -> Self {
+impl StoredRig {
+    /// The part of a manager's state the store keeps. The Default scene and
+    /// the stack are the session's.
+    #[must_use]
+    pub fn of(manager: &SceneManager) -> Self {
         Self {
-            schema_version: SCENE_STORE_SCHEMA_VERSION,
-            scenes,
+            zones: manager.zone_records().to_vec(),
+            scenes: manager
+                .list()
+                .into_iter()
+                .filter(|scene| scene.kind == SceneKind::Named && !scene.id.is_default())
+                .map(|scene| (scene.id, scene.clone()))
+                .collect(),
         }
     }
 }
 
-/// The durable document, serialized from borrowed scenes in id order.
-///
-/// A fresh `HashMap` iterates in a fresh random order, so serializing one
-/// would give the same scenes different bytes on every save and defeat the
-/// persistence layer's identical-bytes check. Sorting by id makes equal
-/// scene sets serialize identically.
-#[derive(Serialize)]
-struct SortedSceneStoreDocument<'a> {
+/// The store's file at schema 4. Maps are ordered by id, so the same rig
+/// gives the same bytes and the persistence layer can see that nothing
+/// changed.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SceneStoreDocument {
     schema_version: u32,
-    #[serde(serialize_with = "serialize_scenes_by_id")]
-    scenes: Vec<&'a Scene>,
+    zones: Vec<ZoneRecord>,
+    scenes: BTreeMap<Uuid, StoredScene>,
 }
 
-fn serialize_scenes_by_id<S>(scenes: &[&Scene], serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: serde::Serializer,
-{
-    serializer.collect_map(scenes.iter().map(|scene| (scene.id, *scene)))
+/// A scene as the store keeps it: [`Scene`] with its LED zones reduced to
+/// looks by zone id.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredScene {
+    id: SceneId,
+    name: String,
+    description: Option<String>,
+    looks: BTreeMap<ZoneId, ZoneLook>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    screens: Vec<Zone>,
+    zones_revision: u64,
+    transition: TransitionSpec,
+    priority: ScenePriority,
+    enabled: bool,
+    metadata: HashMap<String, String>,
+    unassigned_behavior: UnassignedBehavior,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout_id: Option<LayoutId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    activation_brightness: Option<f32>,
+    kind: SceneKind,
+    mutation_mode: SceneMutationMode,
 }
 
-/// Named-scene snapshot serialized but not yet ordered against other saves.
+/// The file as it was before schema 4.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ZonedScenesDocument {
+    #[serde(rename = "schema_version")]
+    _schema_version: u32,
+    scenes: HashMap<SceneId, Scene>,
+}
+
+/// A scene's LED zones as looks by zone id, and the display zones it stores.
+pub(crate) fn split_zones(zones: &[Zone]) -> (BTreeMap<ZoneId, ZoneLook>, Vec<Zone>) {
+    let (led, screens): (Vec<_>, Vec<_>) = zones.iter().partition(|zone| zone.is_led_zone());
+    (
+        led.into_iter().map(|zone| (zone.id, zone.look())).collect(),
+        screens.into_iter().cloned().collect(),
+    )
+}
+
+/// The zones of a scene with these looks and display zones, in rig order. A
+/// look for a zone the rig does not have stays behind in `looks`.
+pub(crate) fn joined_zones(
+    rig: &[ZoneRecord],
+    looks: &mut BTreeMap<ZoneId, ZoneLook>,
+    screens: Vec<Zone>,
+) -> Vec<Zone> {
+    rig.iter()
+        .filter_map(|record| Some(record.with_look(looks.remove(&record.id)?)))
+        .chain(screens)
+        .collect()
+}
+
+impl From<Scene> for StoredScene {
+    fn from(scene: Scene) -> Self {
+        let (looks, screens) = split_zones(&scene.zones);
+        Self {
+            id: scene.id,
+            name: scene.name,
+            description: scene.description,
+            looks,
+            screens,
+            zones_revision: scene.zones_revision,
+            transition: scene.transition,
+            priority: scene.priority,
+            enabled: scene.enabled,
+            metadata: scene.metadata,
+            unassigned_behavior: scene.unassigned_behavior,
+            layout_id: scene.layout_id,
+            activation_brightness: scene.activation_brightness,
+            kind: scene.kind,
+            mutation_mode: scene.mutation_mode,
+        }
+    }
+}
+
+impl StoredScene {
+    fn join(mut self, rig: &[ZoneRecord]) -> anyhow::Result<Scene> {
+        let zones = joined_zones(rig, &mut self.looks, self.screens);
+        if let Some(zone_id) = self.looks.keys().next() {
+            bail!(
+                "scene '{}' has a look for zone {zone_id}, which the store does not have",
+                self.name
+            );
+        }
+        Ok(Scene {
+            id: self.id,
+            name: self.name,
+            description: self.description,
+            zones,
+            zones_revision: self.zones_revision,
+            transition: self.transition,
+            priority: self.priority,
+            enabled: self.enabled,
+            metadata: self.metadata,
+            unassigned_behavior: self.unassigned_behavior,
+            layout_id: self.layout_id,
+            activation_brightness: self.activation_brightness,
+            kind: self.kind,
+            mutation_mode: self.mutation_mode,
+        })
+    }
+}
+
+impl From<StoredRig> for SceneStoreDocument {
+    fn from(rig: StoredRig) -> Self {
+        Self {
+            schema_version: SCENE_STORE_SCHEMA_VERSION,
+            zones: rig.zones,
+            scenes: rig
+                .scenes
+                .into_iter()
+                .map(|(id, scene)| (id.0, scene.into()))
+                .collect(),
+        }
+    }
+}
+
+/// A rig serialized but not yet ordered against other saves.
 ///
-/// Serialization needs only the scenes, so callers prepare it before taking
+/// Serialization needs only the rig, so callers prepare it before taking
 /// the lock whose order the reservation records.
 #[derive(Debug)]
 pub(crate) struct PreparedSceneStoreSave {
-    scenes: HashMap<SceneId, Scene>,
+    rig: StoredRig,
     payload: Vec<u8>,
 }
 
-/// Named-scene snapshot reserved at its owning scene-manager boundary.
+/// A rig reserved at its owning scene-manager boundary.
 #[derive(Debug)]
 pub(crate) struct SceneStoreSave {
-    scenes: HashMap<SceneId, Scene>,
+    rig: StoredRig,
     write: AtomicWriteReservation,
     payload: Vec<u8>,
 }
 
 #[derive(Debug)]
 pub(crate) struct AdmittedSceneStoreSave {
-    scenes: HashMap<SceneId, Scene>,
+    rig: StoredRig,
     write: AdmittedAtomicWrite,
 }
 
-/// Read-only projection of durable named scenes.
+/// The store's file as it was found, read without write authority.
 #[derive(Debug)]
 pub struct SceneStoreSnapshot {
+    zones: Option<Vec<ZoneRecord>>,
     scenes: HashMap<SceneId, Scene>,
+    current: bool,
 }
 
-/// JSON-backed named-scene store owned by startup and then `SceneService`.
+/// JSON-backed scene store owned by startup and then `SceneService`.
 #[derive(Debug)]
 pub(crate) struct SceneStore {
     writer: AtomicFileWriter,
-    scenes: HashMap<SceneId, Scene>,
-    normalization_pending: bool,
+    rig: StoredRig,
 }
 
 impl SceneStore {
     pub(crate) fn temporary() -> anyhow::Result<(Self, tempfile::TempDir)> {
         let root = tempfile::tempdir()?;
-        let store = Self::load(&root.path().join("scenes.json"))?;
+        let store = Self::holding(&root.path().join("scenes.json"), StoredRig::default())?;
         Ok((store, root))
     }
 
-    /// Create an empty store rooted at `path`.
-    #[cfg(test)]
-    fn new(path: PathBuf) -> Result<Self, PersistenceError> {
-        let writer = AtomicFileWriter::new(&path)?;
+    /// A store over the file at `path` that holds `rig`. Nothing is written
+    /// until the next save.
+    pub(crate) fn holding(path: &Path, rig: StoredRig) -> Result<Self, PersistenceError> {
         Ok(Self {
-            writer,
-            scenes: HashMap::new(),
-            normalization_pending: false,
+            writer: AtomicFileWriter::new(path)?,
+            rig,
         })
     }
 
-    /// Load an existing store or create an empty one when absent.
-    pub(crate) fn load(path: &Path) -> anyhow::Result<Self> {
-        let writer = AtomicFileWriter::new(path)?;
-        let (scenes, normalization_pending) = load_scenes(path)?;
-        Ok(Self {
-            writer,
-            scenes,
-            normalization_pending,
-        })
-    }
-
-    pub(crate) fn persist_normalization(&mut self) -> anyhow::Result<bool> {
-        if !self.normalization_pending {
-            return Ok(false);
+    /// Write the rig this store holds.
+    pub(crate) fn save(&mut self) -> anyhow::Result<()> {
+        let pending = self.reserve_save(self.rig.clone())?;
+        match self.save_reserved(pending)? {
+            AtomicWriteOutcome::Written => Ok(()),
+            AtomicWriteOutcome::Superseded => bail!("a newer write of the scene store won"),
         }
-        self.save()?;
-        self.normalization_pending = false;
-        Ok(true)
     }
 
-    fn save(&mut self) -> anyhow::Result<()> {
-        let pending = self.reserve_save(self.scenes.values().cloned())?;
-        self.save_reserved(pending).map(|_| ())
-    }
-
-    /// Reserve a named-scene snapshot before releasing its source lock.
-    pub(crate) fn reserve_save<I>(&self, scenes: I) -> Result<SceneStoreSave, PersistenceError>
-    where
-        I: IntoIterator<Item = Scene>,
-    {
-        Ok(PreparedSceneStoreSave::new(scenes)?.with_reservation(self.writer.reserve()))
+    /// Reserve a rig before releasing its source lock.
+    pub(crate) fn reserve_save(&self, rig: StoredRig) -> Result<SceneStoreSave, PersistenceError> {
+        Ok(PreparedSceneStoreSave::new(rig)?.with_reservation(self.writer.reserve()))
     }
 
     /// The coordinator for this store's file, so an owner can reserve
@@ -161,7 +268,7 @@ impl SceneStore {
         self.writer.clone()
     }
 
-    /// Commit a previously reserved snapshot and retain it when it wins.
+    /// Commit a previously reserved rig and retain it when it wins.
     pub(crate) fn save_reserved(
         &mut self,
         pending: SceneStoreSave,
@@ -169,7 +276,7 @@ impl SceneStore {
         self.commit_admitted(pending.admit())
     }
 
-    /// Commit an already admitted snapshot and retain it when it wins.
+    /// Commit an already admitted rig and retain it when it wins.
     ///
     /// Admitting first lets a caller hand the blocking commit to another
     /// thread: if that commit never runs, the admitted payload's drop still
@@ -178,8 +285,13 @@ impl SceneStore {
         &mut self,
         admitted: AdmittedSceneStoreSave,
     ) -> anyhow::Result<AtomicWriteOutcome> {
-        match self.commit_admitted_stage_aware(admitted) {
-            AtomicWriteCommitResult::Superseded => Ok(AtomicWriteOutcome::Superseded),
+        let AdmittedSceneStoreSave { rig, write } = admitted;
+        let previous = std::mem::replace(&mut self.rig, rig);
+        match write.commit_stage_aware() {
+            AtomicWriteCommitResult::Superseded => {
+                self.rig = previous;
+                Ok(AtomicWriteOutcome::Superseded)
+            }
             AtomicWriteCommitResult::DurableWritten => Ok(AtomicWriteOutcome::Written),
             AtomicWriteCommitResult::FailedBeforeReplacement(error)
             | AtomicWriteCommitResult::ReplacementVisibleButNotDurable(error) => {
@@ -188,86 +300,26 @@ impl SceneStore {
         }
     }
 
-    /// Commit a reserved snapshot without collapsing its durability stage.
-    pub(crate) fn save_reserved_stage_aware(
-        &mut self,
-        pending: SceneStoreSave,
-    ) -> AtomicWriteCommitResult {
-        self.commit_admitted_stage_aware(pending.admit())
-    }
-
-    fn commit_admitted_stage_aware(
-        &mut self,
-        admitted: AdmittedSceneStoreSave,
-    ) -> AtomicWriteCommitResult {
-        let AdmittedSceneStoreSave { scenes, write } = admitted;
-        let previous = std::mem::replace(&mut self.scenes, scenes);
-        let outcome = write.commit_stage_aware();
-        if matches!(outcome, AtomicWriteCommitResult::Superseded) {
-            self.scenes = previous;
-        }
-        outcome
-    }
-
     /// Wake a pending retry after a semantic no-op.
     #[cfg(all(test, feature = "persistence-test-hooks"))]
     fn kick_persistence(&self) {
         self.writer.kick();
     }
 
-    #[must_use]
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.scenes.len()
-    }
-
-    #[must_use]
-    #[cfg(all(test, feature = "persistence-test-hooks"))]
-    fn is_empty(&self) -> bool {
-        self.scenes.is_empty()
-    }
-
-    pub(crate) fn list(&self) -> impl Iterator<Item = &Scene> {
-        self.scenes.values()
-    }
-
-    pub(crate) fn replace_named_scenes<I>(&mut self, scenes: I)
-    where
-        I: IntoIterator<Item = Scene>,
-    {
-        self.scenes = named_scenes(scenes);
-    }
-
-    /// Rewrite path-derived effect IDs during the startup import.
-    pub(crate) fn migrate_effect_ids(
-        &mut self,
-        migrations: &EffectIdMigrations,
-    ) -> anyhow::Result<usize> {
-        let mut scenes = self.scenes.clone();
-        let migrated = scenes
-            .values_mut()
-            .map(|scene| remap_zones(&mut scene.zones, migrations))
-            .sum();
-        if migrated == 0 {
-            return Ok(0);
-        }
-
-        let pending = self.reserve_save(scenes.into_values())?;
-        match self.save_reserved(pending)? {
-            AtomicWriteOutcome::Written => Ok(migrated),
-            AtomicWriteOutcome::Superseded => {
-                bail!("effect ID migration was superseded by a newer scene snapshot")
-            }
-        }
-    }
-
-    #[cfg(test)]
-    fn sync_from_manager(&mut self, manager: &SceneManager) {
-        self.replace_named_scenes(manager.list().into_iter().cloned());
+    /// Take over a rig whose save another owner of the file's writer made.
+    pub(crate) fn replace_rig(&mut self, rig: StoredRig) {
+        self.rig = rig;
     }
 }
 
 impl SceneStoreSnapshot {
+    /// The rig's LED zones, or `None` for a store from before schema 4,
+    /// where each scene holds zones of its own.
+    #[must_use]
+    pub fn zones(&self) -> Option<&[ZoneRecord]> {
+        self.zones.as_deref()
+    }
+
     #[must_use]
     pub fn len(&self) -> usize {
         self.scenes.len()
@@ -281,21 +333,34 @@ impl SceneStoreSnapshot {
     pub fn list(&self) -> impl Iterator<Item = &Scene> {
         self.scenes.values()
     }
+
+    /// Whether the file already holds exactly this, as this build writes it.
+    #[must_use]
+    pub(crate) fn is_current(&self) -> bool {
+        self.current
+    }
+
+    pub(crate) fn into_parts(self) -> (Option<Vec<ZoneRecord>>, HashMap<SceneId, Scene>) {
+        (self.zones, self.scenes)
+    }
 }
 
-/// Read and normalize a durable scene snapshot without acquiring write authority.
+/// Read a scene store without acquiring write authority.
+///
+/// # Errors
+///
+/// Refuses a file it cannot read whole: one that does not parse, one a newer
+/// release wrote, and one with a scene that is invalid or shows a zone the
+/// store does not have. A scene left out here would be gone from the file at
+/// the next save, so no part of a store is ever loaded without the rest.
 pub fn load(path: &Path) -> anyhow::Result<SceneStoreSnapshot> {
-    load_scenes(path).map(|(scenes, _)| SceneStoreSnapshot { scenes })
-}
-
-#[cfg(all(test, feature = "persistence-test-hooks"))]
-pub(crate) fn load_for_test(path: &Path) -> anyhow::Result<SceneStore> {
-    SceneStore::load(path)
-}
-
-fn load_scenes(path: &Path) -> anyhow::Result<(HashMap<SceneId, Scene>, bool)> {
+    let nothing = |current| SceneStoreSnapshot {
+        zones: None,
+        scenes: HashMap::new(),
+        current,
+    };
     if !path.exists() {
-        return Ok((HashMap::new(), false));
+        return Ok(nothing(true));
     }
 
     let raw = fs::read_to_string(path)
@@ -303,9 +368,47 @@ fn load_scenes(path: &Path) -> anyhow::Result<(HashMap<SceneId, Scene>, bool)> {
     let original = serde_json::from_str::<serde_json::Value>(&raw)
         .with_context(|| format!("failed to parse scenes at {}", path.display()))?;
     if original.as_object().is_some_and(serde_json::Map::is_empty) {
-        return Ok((HashMap::new(), true));
+        return Ok(nothing(false));
     }
-    let Some(schema_version) = original
+    let schema_version = declared_schema(&original)?;
+    let parse = || format!("failed to parse scenes at {}", path.display());
+    let validate = || format!("failed to validate scenes at {}", path.display());
+    if schema_version < u64::from(SCENE_STORE_SCHEMA_VERSION) {
+        let mut scenes = serde_json::from_value::<ZonedScenesDocument>(original)
+            .with_context(parse)?
+            .scenes;
+        normalize_scenes(&mut scenes).with_context(validate)?;
+        return Ok(SceneStoreSnapshot {
+            zones: None,
+            scenes,
+            current: false,
+        });
+    }
+
+    let document =
+        serde_json::from_value::<SceneStoreDocument>(original.clone()).with_context(parse)?;
+    let zones = document.zones;
+    let mut scenes = document
+        .scenes
+        .into_iter()
+        .map(|(id, scene)| Ok((SceneId(id), scene.join(&zones)?)))
+        .collect::<anyhow::Result<HashMap<_, _>>>()
+        .with_context(validate)?;
+    normalize_scenes(&mut scenes).with_context(validate)?;
+    let normalized = serde_json::to_value(SceneStoreDocument::from(StoredRig {
+        zones: zones.clone(),
+        scenes: scenes.clone(),
+    }))
+    .context("failed to serialize normalized scene store")?;
+    Ok(SceneStoreSnapshot {
+        zones: Some(zones),
+        scenes,
+        current: normalized == original,
+    })
+}
+
+fn declared_schema(document: &serde_json::Value) -> anyhow::Result<u64> {
+    let Some(schema_version) = document
         .as_object()
         .and_then(|document| document.get("schema_version"))
         .and_then(serde_json::Value::as_u64)
@@ -333,14 +436,7 @@ fn load_scenes(path: &Path) -> anyhow::Result<(HashMap<SceneId, Scene>, bool)> {
              zones/layers schema before restarting. The original file was not modified"
         );
     }
-    let mut scenes = serde_json::from_value::<SceneStoreDocument>(original.clone())
-        .with_context(|| format!("failed to parse scenes at {}", path.display()))?
-        .scenes;
-    normalize_scenes(&mut scenes)
-        .with_context(|| format!("failed to validate scenes at {}", path.display()))?;
-    let normalized = serde_json::to_value(SceneStoreDocument::current(scenes.clone()))
-        .context("failed to serialize normalized scene store")?;
-    Ok((scenes, normalized != original))
+    Ok(schema_version)
 }
 
 fn normalize_scenes(scenes: &mut HashMap<SceneId, Scene>) -> anyhow::Result<()> {
@@ -372,30 +468,22 @@ fn normalize_scenes(scenes: &mut HashMap<SceneId, Scene>) -> anyhow::Result<()> 
 }
 
 impl PreparedSceneStoreSave {
-    /// Serialize the named scenes in `scenes`, skipping the default scene.
-    pub(crate) fn new<I>(scenes: I) -> Result<Self, PersistenceError>
-    where
-        I: IntoIterator<Item = Scene>,
-    {
-        let scenes = named_scenes(scenes);
-        let mut sorted = scenes.values().collect::<Vec<_>>();
-        sorted.sort_unstable_by_key(|scene| scene.id.0);
-        let payload = serialize_json_pretty(&SortedSceneStoreDocument {
-            schema_version: SCENE_STORE_SCHEMA_VERSION,
-            scenes: sorted,
-        })
-        .map_err(|source| PersistenceError::SerializeSnapshot {
-            subject: "named scenes",
-            source,
-        })?;
-        Ok(Self { scenes, payload })
+    pub(crate) fn new(rig: StoredRig) -> Result<Self, PersistenceError> {
+        let payload =
+            serialize_json_pretty(&SceneStoreDocument::from(rig.clone())).map_err(|source| {
+                PersistenceError::SerializeSnapshot {
+                    subject: "scenes",
+                    source,
+                }
+            })?;
+        Ok(Self { rig, payload })
     }
 
-    /// Bind this snapshot to the generation that orders it against every
-    /// other save of the store's file.
+    /// Bind this rig to the generation that orders it against every other
+    /// save of the store's file.
     pub(crate) fn with_reservation(self, write: AtomicWriteReservation) -> SceneStoreSave {
         SceneStoreSave {
-            scenes: self.scenes,
+            rig: self.rig,
             write,
             payload: self.payload,
         }
@@ -405,7 +493,7 @@ impl PreparedSceneStoreSave {
 impl SceneStoreSave {
     pub(crate) fn admit(self) -> AdmittedSceneStoreSave {
         AdmittedSceneStoreSave {
-            scenes: self.scenes,
+            rig: self.rig,
             write: self.write.admit(self.payload),
         }
     }
@@ -415,381 +503,101 @@ impl AdmittedSceneStoreSave {
     pub(crate) fn commit_and_wait_durable_or_shutdown(
         self,
         shutdown: &crate::persistence::PersistenceShutdown,
-    ) -> (
-        HashMap<SceneId, Scene>,
-        crate::persistence::AtomicWriteWaitOutcome,
-    ) {
+    ) -> (StoredRig, crate::persistence::AtomicWriteWaitOutcome) {
         (
-            self.scenes,
+            self.rig,
             self.write.commit_and_wait_durable_or_shutdown(shutdown),
         )
     }
 
-    pub(crate) fn commit_stage_aware(self) -> (HashMap<SceneId, Scene>, AtomicWriteCommitResult) {
-        (self.scenes, self.write.commit_stage_aware())
-    }
-}
-
-fn named_scenes<I>(scenes: I) -> HashMap<SceneId, Scene>
-where
-    I: IntoIterator<Item = Scene>,
-{
-    scenes
-        .into_iter()
-        .filter(|scene| scene.kind == SceneKind::Named && !scene.id.is_default())
-        .map(|scene| (scene.id, scene))
-        .collect()
-}
-
-impl From<SceneStoreSave> for AdmittedSceneStoreSave {
-    fn from(pending: SceneStoreSave) -> Self {
-        pending.admit()
+    pub(crate) fn commit_stage_aware(self) -> (StoredRig, AtomicWriteCommitResult) {
+        (self.rig, self.write.commit_stage_aware())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::path::Path;
     #[cfg(feature = "persistence-test-hooks")]
     use std::time::Duration;
 
-    use hypercolor_core::scene::{SceneManager, make_scene};
-    use hypercolor_types::effect::EffectId;
-    use hypercolor_types::layer::{SceneLayer, SceneLayerId};
-    use hypercolor_types::scene::{SceneId, SceneKind, SceneMutationMode};
+    use hypercolor_core::scene::make_scene;
+    use hypercolor_types::scene::Scene;
     use tempfile::TempDir;
 
-    #[cfg(feature = "persistence-test-hooks")]
-    use crate::persistence::AtomicFileWriter;
-    use crate::persistence::{AtomicWriteCommitResult, AtomicWriteOutcome};
+    use crate::persistence::AtomicWriteOutcome;
 
-    use super::SceneStore;
+    use super::{SceneStore, StoredRig, load};
+
+    fn holding(scene: Scene) -> StoredRig {
+        StoredRig {
+            zones: Vec::new(),
+            scenes: HashMap::from([(scene.id, scene)]),
+        }
+    }
+
+    fn names(path: &Path) -> Vec<String> {
+        load(path)
+            .expect("scene store should load")
+            .list()
+            .map(|scene| scene.name.clone())
+            .collect()
+    }
 
     #[test]
-    fn rejects_an_overtaken_snapshot() {
+    fn an_overtaken_save_loses_and_is_not_retained() {
         let tempdir = TempDir::new().expect("tempdir");
         let path = tempdir.path().join("scenes.json");
-        let mut store = SceneStore::new(path.clone()).expect("scene store");
-        let older_save = store
-            .reserve_save([make_scene("Older")])
-            .expect("reserve older scene snapshot");
+        let mut store = SceneStore::holding(&path, StoredRig::default()).expect("scene store");
+        let older = store
+            .reserve_save(holding(make_scene("Older")))
+            .expect("reserve older rig");
+        let newer = holding(make_scene("Newer"));
         let newer_save = store
-            .reserve_save([make_scene("Newer")])
-            .expect("reserve newer scene snapshot");
+            .reserve_save(newer.clone())
+            .expect("reserve newer rig");
 
         assert_eq!(
-            store
-                .save_reserved(newer_save)
-                .expect("save newer scene snapshot"),
+            store.save_reserved(newer_save).expect("save newer rig"),
             AtomicWriteOutcome::Written
         );
         assert_eq!(
-            store
-                .save_reserved(older_save)
-                .expect("reject older scene snapshot"),
+            store.save_reserved(older).expect("reject older rig"),
             AtomicWriteOutcome::Superseded
         );
 
-        let loaded = SceneStore::load(&path).expect("scene store should reload");
-        let names = loaded
-            .list()
-            .map(|scene| scene.name.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(names, vec!["Newer"]);
-    }
-
-    #[test]
-    fn stage_aware_save_restores_state_when_superseded() {
-        let tempdir = TempDir::new().expect("tempdir");
-        let path = tempdir.path().join("scenes.json");
-        let mut store = SceneStore::new(path).expect("scene store");
-        let older_save = store
-            .reserve_save([make_scene("Older")])
-            .expect("reserve older scene snapshot");
-        let newer_save = store
-            .reserve_save([make_scene("Newer")])
-            .expect("reserve newer scene snapshot");
-
-        assert!(matches!(
-            store.save_reserved_stage_aware(newer_save),
-            AtomicWriteCommitResult::DurableWritten
-        ));
-        assert!(matches!(
-            store.save_reserved_stage_aware(older_save),
-            AtomicWriteCommitResult::Superseded
-        ));
-        assert_eq!(
-            store
-                .list()
-                .map(|scene| scene.name.as_str())
-                .collect::<Vec<_>>(),
-            vec!["Newer"]
-        );
-    }
-
-    #[test]
-    fn load_normalizes_in_memory_without_writing_until_startup_admits_it() {
-        let tempdir = TempDir::new().expect("tempdir");
-        let path = tempdir.path().join("scenes.json");
-        let mut scene = make_scene("Focus");
-        scene.name = "  Focus  ".to_owned();
-        scene.description = Some("  Quiet work  ".to_owned());
-        let raw = serde_json::to_vec_pretty(&serde_json::json!({
-            "schema_version": 2,
-            "scenes": { scene.id.to_string(): scene },
-        }))
-        .expect("scene document should serialize");
-        std::fs::write(&path, &raw).expect("scene document should write");
-
-        let mut store = SceneStore::load(&path).expect("scene store should load");
-        let loaded = store.list().next().expect("normalized scene");
-        assert_eq!(loaded.name, "Focus");
-        assert_eq!(loaded.description.as_deref(), Some("Quiet work"));
-        assert_eq!(
-            std::fs::read(&path).expect("scene document should read"),
-            raw,
-            "read admission must never acquire write authority"
-        );
-
-        assert!(
-            store
-                .persist_normalization()
-                .expect("startup should persist normalization")
-        );
-        let persisted = std::fs::read_to_string(path).expect("normalized document should read");
-        assert!(!persisted.contains("  Focus  "));
-        assert!(!persisted.contains("  Quiet work  "));
-    }
-
-    #[test]
-    fn startup_persists_empty_unversioned_store_as_the_current_schema() {
-        let tempdir = TempDir::new().expect("tempdir");
-        let path = tempdir.path().join("scenes.json");
-        std::fs::write(&path, "{}").expect("legacy scene store should write");
-
-        let mut store = SceneStore::load(&path).expect("empty legacy scene store should load");
-
-        assert!(store.scenes.is_empty());
-        assert_eq!(
-            std::fs::read_to_string(&path).expect("legacy payload should remain readable"),
-            "{}",
-            "read admission must never acquire write authority"
-        );
-        assert!(
-            store
-                .persist_normalization()
-                .expect("startup should persist the versioned envelope")
-        );
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(
-                &std::fs::read_to_string(&path).expect("payload should remain readable")
-            )
-            .expect("payload should parse"),
-            serde_json::json!({"schema_version": 3, "scenes": {}})
-        );
-        assert!(
-            !store
-                .persist_normalization()
-                .expect("persisted store should no longer need normalization")
-        );
-    }
-
-    fn scoped_scene(name: &str) -> hypercolor_types::scene::Scene {
-        let mut scene = SceneManager::with_default()
-            .get(&SceneId::DEFAULT)
-            .cloned()
-            .expect("default scene should exist");
-        scene.id = SceneId::new();
-        scene.name = name.to_owned();
-        scene.kind = SceneKind::Named;
-        scene.mutation_mode = SceneMutationMode::Live;
-        let mut layer = SceneLayer::from_effect(
-            SceneLayerId::new(),
-            EffectId::new(uuid::Uuid::now_v7()),
-            HashMap::new(),
-            HashMap::new(),
-            None,
-        );
-        layer.scope = Some(hypercolor_types::layer::LayerScope {
-            outputs: vec!["usb:keyboard-main".to_owned()],
-        });
-        scene.zones[0].layers = vec![layer];
-        scene
-    }
-
-    /// The whole acceptance rule of the v0.9.0 scene store reader: it read
-    /// schema 2 and refused every other version before decoding a scene.
-    fn v0_9_0_accepts(document: &serde_json::Value) -> bool {
-        document
-            .get("schema_version")
-            .and_then(serde_json::Value::as_u64)
-            == Some(2)
-    }
-
-    #[test]
-    fn a_schema_2_store_upgrades_in_memory_and_startup_persists_schema_3() {
-        let tempdir = TempDir::new().expect("tempdir");
-        let path = tempdir.path().join("scenes.json");
-        let scene = make_scene("Focus");
-        let raw = serde_json::to_vec_pretty(&serde_json::json!({
-            "schema_version": 2,
-            "scenes": { scene.id.to_string(): scene },
-        }))
-        .expect("scene document should serialize");
-        std::fs::write(&path, &raw).expect("scene document should write");
-        assert!(v0_9_0_accepts(
-            &serde_json::from_slice(&raw).expect("schema 2 document")
-        ));
-
-        let mut store = SceneStore::load(&path).expect("a schema 2 store loads");
-        assert_eq!(store.list().collect::<Vec<_>>(), vec![&scene]);
-        assert_eq!(
-            std::fs::read(&path).expect("scene document should read"),
-            raw,
-            "the upgrade happens in memory"
-        );
-
-        assert!(
-            store
-                .persist_normalization()
-                .expect("startup should persist the new schema")
-        );
-        let persisted: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).expect("persisted document should read"))
-                .expect("persisted document should parse");
-        assert_eq!(persisted["schema_version"], 3);
-        assert_eq!(
-            persisted["scenes"],
-            serde_json::json!({ scene.id.to_string(): scene }),
-            "the scenes are written back exactly as they were read"
-        );
-        assert!(
-            !v0_9_0_accepts(&persisted),
-            "a build from before the schema moved refuses the store"
-        );
-    }
-
-    #[test]
-    fn a_scoped_layer_round_trips_and_the_store_that_holds_it_is_schema_3() {
-        let tempdir = TempDir::new().expect("tempdir");
-        let path = tempdir.path().join("scenes.json");
-        let scene = scoped_scene("Keyboard ripples");
-        let mut store = SceneStore::new(path.clone()).expect("scene store");
-        store.replace_named_scenes([scene.clone()]);
-        store.save().expect("scoped scene should persist");
-        drop(store);
-
-        let written: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).expect("scene document should read"))
-                .expect("scene document should parse");
-        assert_eq!(written["schema_version"], 3);
-        assert!(
-            !v0_9_0_accepts(&written),
-            "a build that would drop the scope must not read the store"
-        );
-
-        let mut reopened = SceneStore::load(&path).expect("scene store should reopen");
-        assert_eq!(reopened.list().collect::<Vec<_>>(), vec![&scene]);
-        assert!(
-            !reopened
-                .persist_normalization()
-                .expect("a current store needs no rewrite")
-        );
-    }
-
-    #[test]
-    fn sync_from_manager_filters_default_scene() {
-        let tempdir = TempDir::new().expect("tempdir");
-        let mut manager = SceneManager::with_default();
-        let named_scene = make_scene("Relax");
-        let named_scene_id = named_scene.id;
-        manager.create(named_scene).expect("scene should create");
-        let mut store =
-            SceneStore::new(tempdir.path().join("scenes.json")).expect("scene store should open");
-
-        store.sync_from_manager(&manager);
-
-        assert_eq!(store.len(), 1);
-        assert_eq!(
-            store.list().next().map(|scene| scene.id),
-            Some(named_scene_id)
-        );
-        assert!(store.list().all(|scene| scene.id != SceneId::DEFAULT));
+        assert_eq!(names(&path), ["Newer"]);
+        assert_eq!(store.rig, newer);
     }
 
     #[cfg(feature = "persistence-test-hooks")]
     #[test]
-    fn failed_delete_keeps_live_state_and_does_not_resurrect() {
+    fn a_failed_delete_keeps_live_state_and_does_not_resurrect() {
+        use crate::persistence::AtomicFileWriter;
+
         let tempdir = TempDir::new().expect("tempdir");
         let path = tempdir.path().join("scenes.json");
-        let mut store = SceneStore::new(path.clone()).expect("scene store");
-        store.replace_named_scenes([make_scene("Ephemeral")]);
+        let mut store =
+            SceneStore::holding(&path, holding(make_scene("Ephemeral"))).expect("scene store");
         store.save().expect("seed scene store");
         let writer = AtomicFileWriter::new(&path).expect("atomic writer");
         writer.set_injected_replace_failures(usize::MAX);
         let pending = store
-            .reserve_save(std::iter::empty())
+            .reserve_save(StoredRig::default())
             .expect("reserve scene deletion");
 
         assert!(store.save_reserved(pending).is_err());
-        assert!(store.is_empty(), "live scene state remains authoritative");
+        assert!(
+            store.rig.scenes.is_empty(),
+            "live scene state remains authoritative"
+        );
 
         writer.set_injected_replace_failures(0);
         store.kick_persistence();
         writer
             .flush(Duration::from_secs(5))
             .expect("scene deletion should converge");
-        assert!(
-            SceneStore::load(&path)
-                .expect("reload scene store")
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn scene_effect_id_migration_rewrites_the_durable_store() {
-        let temp = TempDir::new().expect("tempdir");
-        let path = temp.path().join("scenes.json");
-        let legacy_id = EffectId::new(uuid::Uuid::now_v7());
-        let canonical_id = EffectId::new(uuid::Uuid::now_v7());
-        let mut scene = SceneManager::with_default()
-            .get(&SceneId::DEFAULT)
-            .cloned()
-            .expect("default scene should exist");
-        scene.id = SceneId::new();
-        scene.name = "Migrated scene".to_owned();
-        scene.kind = SceneKind::Named;
-        scene.mutation_mode = SceneMutationMode::Live;
-        scene.zones[0].layers = vec![SceneLayer::from_effect(
-            SceneLayerId::new(),
-            legacy_id,
-            HashMap::new(),
-            HashMap::new(),
-            None,
-        )];
-
-        let mut store = SceneStore::new(path.clone()).expect("store should open");
-        store.replace_named_scenes([scene]);
-        store.save().expect("legacy scene should persist");
-        assert_eq!(
-            store
-                .migrate_effect_ids(&HashMap::from([(legacy_id, canonical_id)]))
-                .expect("migration should persist"),
-            1
-        );
-        drop(store);
-
-        let reopened = SceneStore::load(&path).expect("scene store should reopen");
-        let effect_ids = reopened
-            .list()
-            .flat_map(|scene| &scene.zones)
-            .flat_map(hypercolor_types::scene::Zone::effect_ids)
-            .collect::<Vec<_>>();
-        assert_eq!(effect_ids, vec![canonical_id]);
-        assert!(
-            !std::fs::read_to_string(path)
-                .expect("scene file should read")
-                .contains(&legacy_id.to_string())
-        );
+        assert!(names(&path).is_empty());
     }
 }

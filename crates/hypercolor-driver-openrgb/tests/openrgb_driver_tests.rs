@@ -217,6 +217,141 @@ async fn driver_discovers_connects_and_writes_through_sdk_bridge() {
 }
 
 #[tokio::test]
+async fn sparse_keyboard_uses_physical_keys_but_streams_in_led_order_and_restores_mode() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("listen");
+    let config = OpenRgbConfig {
+        endpoints: vec![listener.local_addr().expect("test endpoint")],
+        ownership: OpenRgbOwnership {
+            mode: OpenRgbOwnershipMode::OpenRgbOwned,
+            ..OpenRgbOwnership::default()
+        },
+        teardown_policy: OpenRgbTeardownPolicy::RestorePreviousOrLeave,
+        ..OpenRgbConfig::default()
+    };
+    let server = tokio::spawn(async move {
+        let mut active = 1;
+        let mut update = None;
+        loop {
+            let (mut stream, _) = listener.accept().await.expect("OpenRGB connection");
+            let mut decoder = PacketDecoder::new();
+            while let Some(packet) = read_next_packet(&mut stream, &mut decoder).await {
+                match packet.header.packet_id {
+                    PacketId::UpdateMode => {
+                        let mode = &packet.payload[4..8];
+                        if active == 0 {
+                            assert_eq!(mode, &1_u32.to_le_bytes());
+                            return update.expect("keyboard frame before restore");
+                        }
+                        assert_eq!(mode, &0_u32.to_le_bytes());
+                        active = 0;
+                    }
+                    PacketId::UpdateLeds => {
+                        assert_eq!(active, 0);
+                        assert!(update.replace(packet.payload).is_none());
+                    }
+                    id => {
+                        answer_standard_client_packet(
+                            &mut stream,
+                            id,
+                            &packet,
+                            &sparse_keyboard_v5(active),
+                        )
+                        .await;
+                    }
+                }
+            }
+        }
+    });
+    let entry = config_entry(&config);
+    let view = DriverConfigView {
+        driver_id: DESCRIPTOR.id,
+        entry: &entry,
+    };
+    let module = OpenRgbDriverModule;
+    let backend = module
+        .build(NullHost.driver_context(DESCRIPTOR.id), view)
+        .expect("backend");
+    let devices = discover_and_adopt(&module, &backend, &NullHost, view).await;
+    let info = &devices[0].info;
+    assert_eq!(info.family.id(), "openrgb-keyboard");
+    assert_eq!(info.capabilities.led_count, 4);
+    assert_eq!(
+        info.segments[0].layout_hint,
+        Some(hypercolor_types::device::SegmentLayoutHint::custom_grid(
+            3,
+            2,
+            &[(2, 0), (0, 1), (0, 0), (1, 1)]
+        ))
+    );
+    backend
+        .connect(&info.id)
+        .await
+        .expect("keyboard connection");
+    let sink = backend.frame_sink(&info.id).expect("keyboard sink");
+    let log = Arc::new(DeliveryLog::default());
+    let frame = log.frame(info.id, 1, vec![[1, 0, 0], [0, 2, 0], [0, 0, 3], [4; 3]]);
+    let Submission::Settled(receipt) = sink.submit(frame).await else {
+        panic!("keyboard frame should settle");
+    };
+    assert_written(&receipt);
+    backend.disconnect(&info.id).await.expect("restore mode");
+    let update = tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .expect("restore packet")
+        .expect("keyboard server");
+    assert_eq!(
+        &update[4..],
+        &[4, 0, 1, 0, 0, 0, 0, 2, 0, 0, 0, 0, 3, 0, 4, 4, 4, 0]
+    );
+    assert!(
+        sink.write_direct(info.id, Arc::new(vec![[0; 3]; 4]))
+            .await
+            .is_err()
+    );
+}
+
+// Synthetic SDK controller with four keys and two holes, independent of any
+// particular manufacturer's matrix, firmware or USB detector.
+fn sparse_keyboard_v5(active: i32) -> Vec<u8> {
+    let mut body = Vec::new();
+    push_u32(&mut body, 0);
+    push_i32(&mut body, 5);
+    for field in ["TKL", "Acme", "Keyboard", "1.0", "KEYS", "hidraw2"] {
+        push_str(&mut body, field);
+    }
+    push_u16(&mut body, 2);
+    push_i32(&mut body, active);
+    push_mode_with_brightness(&mut body, 100);
+    push_restore_mode(&mut body);
+    push_u16(&mut body, 1);
+    push_str(&mut body, "Keys");
+    push_i32(&mut body, 2);
+    for _ in 0..3 {
+        push_u32(&mut body, 4);
+    }
+    push_u16(&mut body, 32);
+    for word in [2, 3, 2, u32::MAX, 0, 1, 3, u32::MAX] {
+        push_u32(&mut body, word);
+    }
+    push_u16(&mut body, 0);
+    push_u32(&mut body, 0);
+    push_u16(&mut body, 4);
+    for key in 0..4 {
+        push_str(&mut body, &format!("Key {key}"));
+        push_u32(&mut body, key);
+    }
+    push_u16(&mut body, 4);
+    body.extend_from_slice(&[0; 16]);
+    push_u16(&mut body, 0);
+    push_u32(&mut body, 0);
+    let size = u32::try_from(body.len()).expect("fixture size");
+    body[..4].copy_from_slice(&size.to_le_bytes());
+    body
+}
+
+#[tokio::test]
 async fn endpoint_reconnects_with_bounded_backoff_after_socket_close() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await

@@ -4,6 +4,8 @@
 //! The spatial engine maps effect canvas pixels to physical LED positions,
 //! bridging beautiful pixels and physical photons.
 
+use std::ops::Range;
+
 use serde::{Deserialize, Serialize};
 
 // ── NormalizedPosition ──────────────────────────────────────────────────────
@@ -424,6 +426,42 @@ pub struct Output {
     /// strip against the rest of the setup.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brightness: Option<f32>,
+}
+
+impl Output {
+    /// The run of LEDs this output has on its device segment, when it is one
+    /// of the components that share the segment. Any other output has the
+    /// whole segment.
+    #[must_use]
+    pub fn led_run(&self) -> Option<Range<u32>> {
+        let component = self.attachment.as_ref()?;
+        let (start, reserved) = (component.led_start?, component.led_count?);
+        // Frames carry what the topology samples, whatever was reserved.
+        let count = match self.topology.led_count() {
+            0 => reserved,
+            sampled => sampled,
+        };
+        Some(start..start.saturating_add(count))
+    }
+
+    /// Whether this output and `other` are of one device segment.
+    #[must_use]
+    pub fn shares_segment(&self, other: &Self) -> bool {
+        self.device_id == other.device_id && self.zone_name == other.zone_name
+    }
+
+    /// Whether this output and `other` have an LED in common.
+    ///
+    /// Output ids say nothing about it: every layout mints its own, so one
+    /// LED can be in two outputs, each of another layout.
+    #[must_use]
+    pub fn shares_leds(&self, other: &Self) -> bool {
+        self.shares_segment(other)
+            && match (self.led_run(), other.led_run()) {
+                (Some(left), Some(right)) => left.start < right.end && right.start < left.end,
+                _ => true,
+            }
+    }
 }
 
 fn default_scale() -> f32 {

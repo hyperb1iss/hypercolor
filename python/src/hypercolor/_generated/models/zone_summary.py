@@ -11,6 +11,7 @@ from ..types import UNSET, Unset
 
 if TYPE_CHECKING:
     from ..models.zone_effect_summary import ZoneEffectSummary
+    from ..models.zone_scene_ref import ZoneSceneRef
 
 
 T = TypeVar("T", bound="ZoneSummary")
@@ -32,6 +33,7 @@ class ZoneSummary:
             color (None | str | Unset):
             effect (None | Unset | ZoneEffectSummary):
             role (str | Unset):
+            scene (None | Unset | ZoneSceneRef):
     """
 
     brightness: float
@@ -42,10 +44,12 @@ class ZoneSummary:
     color: None | str | Unset = UNSET
     effect: None | Unset | ZoneEffectSummary = UNSET
     role: str | Unset = UNSET
+    scene: None | Unset | ZoneSceneRef = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.zone_effect_summary import ZoneEffectSummary
+        from ..models.zone_scene_ref import ZoneSceneRef
 
         brightness = self.brightness
 
@@ -73,6 +77,14 @@ class ZoneSummary:
 
         role = self.role
 
+        scene: dict[str, Any] | None | Unset
+        if isinstance(self.scene, Unset):
+            scene = UNSET
+        elif isinstance(self.scene, ZoneSceneRef):
+            scene = self.scene.to_dict()
+        else:
+            scene = self.scene
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -90,12 +102,15 @@ class ZoneSummary:
             field_dict["effect"] = effect
         if role is not UNSET:
             field_dict["role"] = role
+        if scene is not UNSET:
+            field_dict["scene"] = scene
 
         return field_dict
 
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.zone_effect_summary import ZoneEffectSummary
+        from ..models.zone_scene_ref import ZoneSceneRef
 
         d = dict(src_dict)
         brightness = d.pop("brightness")
@@ -136,6 +151,23 @@ class ZoneSummary:
 
         role = d.pop("role", UNSET)
 
+        def _parse_scene(data: object) -> None | Unset | ZoneSceneRef:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                scene_type_0 = ZoneSceneRef.from_dict(data)
+
+                return scene_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(None | Unset | ZoneSceneRef, data)
+
+        scene = _parse_scene(d.pop("scene", UNSET))
+
         zone_summary = cls(
             brightness=brightness,
             enabled=enabled,
@@ -145,6 +177,7 @@ class ZoneSummary:
             color=color,
             effect=effect,
             role=role,
+            scene=scene,
         )
 
         zone_summary.additional_properties = d

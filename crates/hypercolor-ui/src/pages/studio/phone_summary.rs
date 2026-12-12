@@ -37,6 +37,7 @@ use crate::components::layer_panel::scope::{
     Target, TargetOutput, TargetWords, is_screen_layer, target_words,
 };
 use crate::components::layer_panel::target_checklist::TargetChecklist;
+use crate::components::locked_edits::LockNote;
 use crate::components::page_header::{HeaderToolbar, HeaderTrailing, PageAccent, PageHeader};
 use crate::components::scene_picker::ScenePicker;
 use crate::components::section_label::{LabelSize, LabelTone, label_class};
@@ -46,6 +47,7 @@ use crate::effect_search::IndexedEffect;
 use crate::icons::*;
 use crate::style_utils::category_accent_rgb;
 use crate::toasts;
+use crate::zones::shown::{EditTerms, SceneEdit};
 use crate::zones::surface::{Surface, apply_zone_id, layer_label};
 use crate::zones::{ZoneEffectState, ZonesContext};
 use hypercolor_leptos_ext::events::Input;
@@ -516,6 +518,10 @@ fn ZoneCard(
         }
     });
     let target_zone_id = StoredValue::new(zone.id.clone());
+    let layer_refusal = Memo::new({
+        let zone_id = zone.id.clone();
+        move |_| zones_ctx.refusal(SceneEdit::Layers, &zone_id)
+    });
     let zone_id = zone.id.clone();
     let enabled = zone.enabled;
     let effect_label = state.display_label();
@@ -526,6 +532,8 @@ fn ZoneCard(
     let power_title = format!("Turn {} {}", zone.name, if enabled { "off" } else { "on" });
     let change_label = format!("Change the effect on {}", zone.name);
     let pick_zone = zone.clone();
+    let shown_id = zone.id.clone();
+    let scene_name = Memo::new(move |_| zones_ctx.other_scene(&shown_id));
 
     view! {
         <article
@@ -573,9 +581,23 @@ fn ZoneCard(
                     <span class="block truncate text-sm font-medium text-fg-primary">
                         {effect_label.unwrap_or_else(|| "No effect".to_owned())}
                     </span>
-                    {(!category.is_empty()).then(|| view! {
-                        <span class="block truncate text-[11px] capitalize text-fg-tertiary">{category.clone()}</span>
-                    })}
+                    // What sort of effect it is, then the scene it comes
+                    // from when that is not the one the picker names.
+                    {move || {
+                        let scene = scene_name.get();
+                        (!category.is_empty() || scene.is_some()).then(|| view! {
+                            <span class="block truncate text-[11px] text-fg-tertiary">
+                                <span class="capitalize">{category.clone()}</span>
+                                {scene.map(|scene| {
+                                    if category.is_empty() {
+                                        scene
+                                    } else {
+                                        format!(" \u{00b7} {scene}")
+                                    }
+                                })}
+                            </span>
+                        })
+                    }}
                 </span>
                 <span class="flex shrink-0 items-center gap-1 text-xs font-medium text-accent">
                     "Change"
@@ -610,7 +632,7 @@ fn ZoneCard(
                                         </span>
                                         <button
                                             type="button"
-                                            class="inline-flex min-h-9 min-w-0 max-w-[60%] shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium btn-press"
+                                            class="inline-flex min-h-9 min-w-0 max-w-[60%] shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-medium btn-press disabled:cursor-not-allowed disabled:opacity-60"
                                             class=("border-edge-subtle", !dormant)
                                             class=("bg-surface-overlay", !dormant)
                                             class=("text-fg-secondary", !dormant)
@@ -619,6 +641,8 @@ fn ZoneCard(
                                             class=("text-status-warning", dormant)
                                             aria-haspopup="dialog"
                                             aria-label=chip_label
+                                            disabled=move || layer_refusal.with(Option::is_some)
+                                            title=move || layer_refusal.get()
                                             on:click=move |_| on_target.run(edited.clone())
                                         >
                                             {if dormant {
@@ -637,6 +661,7 @@ fn ZoneCard(
                             }
                         />
                     </ul>
+                    <LockNote refusal=layer_refusal />
                 </div>
             </Show>
         </article>
@@ -685,6 +710,17 @@ fn LayerTargetSheet(layer: EditedLayer, on_close: Callback<()>) -> impl IntoView
     }));
     let (saving, set_saving) = signal(false);
     let title = layer.with_value(|layer| format!("{} applies to", layer.name));
+    // The sheet chooses for a layer of the scene the zone shows. It closes
+    // when that locks or another takes its place.
+    Effect::new(move |opened: Option<EditTerms>| {
+        let zone_id = layer.with_value(|layer| layer.zone_id.clone());
+        let now = zones_ctx.terms(SceneEdit::Layers, &zone_id);
+        let opened = opened.unwrap_or_else(|| now.clone());
+        if !opened.stand(&now) {
+            on_close.run(());
+        }
+        opened
+    });
 
     let done = move |_| {
         let target = draft.get_untracked();

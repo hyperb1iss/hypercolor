@@ -96,6 +96,7 @@ fn the_document_names_the_run_its_revision_belongs_to() {
 #[test]
 fn a_scene_read_is_still_its_own_replacement_body() {
     let mut payload = representative_document();
+    payload["zones"][0]["audio"] = json!("none");
     payload["run_epoch"] = json!("0b6f2b57-6e0c-4d7c-9a51-7c1d1f0e2a10");
     let document: SceneDocument = serde_json::from_value(payload).expect("document decodes");
 
@@ -105,6 +106,10 @@ fn a_scene_read_is_still_its_own_replacement_body() {
     assert_eq!(
         echoed.run_epoch.as_deref(),
         Some("0b6f2b57-6e0c-4d7c-9a51-7c1d1f0e2a10")
+    );
+    assert_eq!(
+        echoed.zones[0].audio,
+        hypercolor_types::scene::ZoneAudio::None
     );
     assert_eq!(ReplaceSceneRequest::from(&document), echoed);
 }

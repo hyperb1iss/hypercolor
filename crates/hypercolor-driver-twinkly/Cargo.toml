@@ -28,4 +28,5 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+hypercolor-driver-support = { workspace = true, features = ["testing"] }
 hypercolor-driver-conformance = { workspace = true }

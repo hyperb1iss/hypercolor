@@ -5,6 +5,7 @@
 //! an output of the zone that places it, and the display zones a daemon
 //! lists for older clients are left out. Kept leptos-free for tests.
 
+use hypercolor_types::api::scene::ZoneSceneRef;
 use hypercolor_types::layer::{LayerSource, SceneLayer};
 use hypercolor_types::scene::ZoneRole;
 
@@ -31,6 +32,9 @@ pub struct Surface {
     /// Display label of the layer the zone is known by, the tile caption.
     /// `None` when the zone has no layer of its own.
     pub top_layer: Option<String>,
+    /// The scene the zone shows. Zones may show different scenes, so a
+    /// lock is read from here (see [`super::shown`]).
+    pub scene: Option<ZoneSceneRef>,
 }
 
 /// The primary zone: the `Primary` role, else the first zone.
@@ -101,6 +105,7 @@ pub fn surfaces_from_zones(zones: &[ZoneResource]) -> Vec<Surface> {
                 .map(|layer| layer.id.to_string())
                 .collect(),
             top_layer: top_layer_label(zone),
+            scene: zone.scene.clone(),
         })
         .collect()
 }

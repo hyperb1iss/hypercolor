@@ -16,7 +16,7 @@ use hypercolor_core::scene::{SceneManager, make_scene};
 use hypercolor_driver_api::DeviceBackend;
 use hypercolor_types::config::RenderAccelerationMode;
 use hypercolor_types::device::DeviceId;
-use hypercolor_types::event::{FrameData, SceneChangeReason};
+use hypercolor_types::event::FrameData;
 use hypercolor_types::layer::LayerScope;
 use hypercolor_types::scene::{Scene, TransitionSpec, UnassignedBehavior};
 use tokio::sync::{Mutex, watch};
@@ -37,6 +37,8 @@ use crate::render_thread::pipeline_runtime::PipelineRuntime;
 use crate::render_thread::sparkleflinger::MediaTextureSourceKey;
 use crate::render_thread::{CanvasDims, RenderThreadState};
 
+mod scoped_transitions;
+
 const CANVAS: (u32, u32) = (320, 200);
 /// The render loop's pacing at 60 fps, so deferred GPU samples land the way
 /// they do live.
@@ -54,6 +56,8 @@ struct SteppedPipeline {
     state: RenderThreadState,
     /// Boxed so the futures that hold the pipeline stay small.
     runtime: Box<PipelineRuntime>,
+    /// The scenes a test moves between, each put on with the rig it brings.
+    scenes: HashMap<SceneId, Scene>,
     /// The harness reads each published frame off the frame lane without a
     /// receiver, so it holds output demand to keep the pipeline rendering
     /// whether or not a case attaches a device.
@@ -95,14 +99,11 @@ impl SteppedPipeline {
         );
         let state = render_state(backend_manager, mode);
         let mut mutation = state.scene_manager.begin_mutation().await;
-        for scene in scenes {
-            mutation
-                .create_scene(scene)
-                .expect("test scene should be created");
-        }
-        mutation
-            .activate(active_scene_id, None, SceneChangeReason::UserActivate)
-            .expect("test scene should activate");
+        let active = scenes
+            .iter()
+            .find(|scene| scene.id == active_scene_id)
+            .expect("the active scene is one of the test's");
+        crate::test_rig::show_scene(&mut mutation, active);
         state
             .scene_manager
             .commit_mutation(mutation)
@@ -113,15 +114,14 @@ impl SteppedPipeline {
         Some(Self {
             state,
             runtime,
+            scenes: scenes.into_iter().map(|scene| (scene.id, scene)).collect(),
             _output_demand: output_demand,
         })
     }
 
     async fn activate(&self, scene_id: SceneId) {
         let mut mutation = self.state.scene_manager.begin_mutation().await;
-        mutation
-            .activate(scene_id, None, SceneChangeReason::UserActivate)
-            .expect("test scene should activate");
+        crate::test_rig::show_scene(&mut mutation, &self.scenes[&scene_id]);
         self.state
             .scene_manager
             .commit_mutation(mutation)
@@ -129,17 +129,24 @@ impl SteppedPipeline {
             .expect("scene activation should commit");
     }
 
-    /// Replace a stored scene's definition, the live scene's included.
-    async fn update_scene(&self, scene: Scene) {
+    /// Replace the live scene's definition.
+    async fn update_scene(&mut self, scene: Scene) {
         let mut mutation = self.state.scene_manager.begin_mutation().await;
-        mutation
-            .update_scene(scene)
-            .expect("test scene should update");
+        crate::test_rig::write_scene(&mut mutation, &scene);
+        self.scenes.insert(scene.id, scene);
         self.state
             .scene_manager
             .commit_mutation(mutation)
             .await
             .expect("scene update should commit");
+    }
+
+    /// Delay new LED samples without changing any already in flight.
+    fn withhold_readback_polls(&mut self, polls: u32) {
+        self.runtime
+            .render
+            .sparkleflinger
+            .withhold_readback_polls_for_test(polls);
     }
 
     fn zone_runtime(&mut self) -> &mut ZoneRuntime {
@@ -823,13 +830,13 @@ async fn an_interrupting_fade_never_heads_for_the_scene_it_interrupted() {
     );
 
     // The next scene interrupts while every LED sample is in flight.
-    let withheld = WithheldReadbackPolls::hold(3);
+    pipeline.withhold_readback_polls(3);
     pipeline.activate(interrupting.id).await;
     let mut held = Vec::new();
     for _ in 0..4 {
         held.push(zone_led(&pipeline.frame().await, "zone_red"));
     }
-    drop(withheld);
+    pipeline.withhold_readback_polls(0);
     // Each frame holds the colors the interrupted fade left, or has set
     // off toward the interrupting scene's blue. A blend toward the
     // interrupted scene's green leaves blue at nothing.
@@ -897,6 +904,7 @@ fn furthest_green(transition: &TransitionSpec, since: Instant) -> u8 {
         },
         progress: transition.easing.apply(elapsed.min(1.0)),
         color_interpolation: transition.color_interpolation.clone(),
+        scope: hypercolor_core::scene::TransitionScope::WholeRig,
     }
     .blend(BLUE, GREEN)[1]
         .saturating_add(2)
@@ -983,8 +991,8 @@ impl FadeRig {
         Some(rig)
     }
 
-    /// Store another scene, red on `shared` alone.
-    async fn add_scene(&self, name: &str, duration_ms: u64) -> Scene {
+    /// Author another scene, red on `shared` alone.
+    fn add_scene(&mut self, name: &str, duration_ms: u64) -> Scene {
         let solid_id = builtin_effect_id(&builtin_registry(), "solid_color");
         let mut scene = make_scene(name);
         scene.unassigned_behavior = UnassignedBehavior::Off;
@@ -993,16 +1001,7 @@ impl FadeRig {
             solid_zone(name, solid_id, RED, vec![led_output("shared", 1)]),
             solid_zone("Elsewhere", solid_id, RED, vec![led_output("elsewhere", 1)]),
         ];
-        let mut mutation = self.pipeline.state.scene_manager.begin_mutation().await;
-        mutation
-            .create_scene(scene.clone())
-            .expect("the scene should be created");
-        self.pipeline
-            .state
-            .scene_manager
-            .commit_mutation(mutation)
-            .await
-            .expect("the scene should commit");
+        self.pipeline.scenes.insert(scene.id, scene.clone());
         scene
     }
 
@@ -1109,9 +1108,10 @@ async fn a_fade_holds_until_the_incoming_scene_has_colors() {
         let incoming = rig.incoming.clone();
         let mut waited_since = Instant::now();
         if unsampled == Unsampled::InFlight {
-            let _withheld = WithheldReadbackPolls::hold(4);
+            rig.pipeline.withhold_readback_polls(4);
             rig.activate(&[]).await;
             rig.pipeline.frame().await;
+            rig.pipeline.withhold_readback_polls(0);
         } else {
             if unsampled == Unsampled::StandIn {
                 set_standing_in(&mut rig.pipeline, &incoming.zones, true);
@@ -1474,7 +1474,7 @@ async fn a_cut_out_of_a_fade_never_shows_the_abandoned_scene() {
             let Some(mut rig) = FadeRig::start(mode, (3, 3), |_| {}).await else {
                 return;
             };
-            let cut = rig.add_scene("Cut", 0).await;
+            let cut = rig.add_scene("Cut", 0);
             rig.activate(&[]).await;
             rig.step_until("the fade under way", |rig| rig.shows("joining")[1] > 0)
                 .await;
@@ -1512,7 +1512,7 @@ async fn an_interrupting_fade_holds_what_the_leds_show() {
         else {
             return;
         };
-        let interrupting = rig.add_scene("Interrupting", 1600).await;
+        let interrupting = rig.add_scene("Interrupting", 1600);
         let incoming = rig.incoming.clone();
         rig.activate(if waiting { &incoming.zones } else { &[] })
             .await;
@@ -1603,7 +1603,7 @@ async fn a_late_readback_of_the_outgoing_scene_does_not_start_the_fade() {
         // The outgoing scene's last readback, of a shade not sampled before,
         // lands a few frames late, and the incoming scene's own a few frames
         // after it.
-        let late = WithheldReadbackPolls::hold(1);
+        pipeline.withhold_readback_polls(1);
         for zone in &outgoing.zones {
             pipeline.zone_runtime().inject_effect_layer_frame_for_test(
                 zone.layers[1].id,
@@ -1611,9 +1611,9 @@ async fn a_late_readback_of_the_outgoing_scene_does_not_start_the_fade() {
             );
         }
         pipeline.frame().await;
-        drop(late);
+        pipeline.withhold_readback_polls(0);
         pipeline.activate(incoming.id).await;
-        let later = WithheldReadbackPolls::hold(24);
+        pipeline.withhold_readback_polls(24);
         let mut started = Instant::now();
         let mut shown = Vec::new();
         for _ in 0..600 {
@@ -1631,7 +1631,7 @@ async fn a_late_readback_of_the_outgoing_scene_does_not_start_the_fade() {
                 break;
             }
         }
-        drop(later);
+        pipeline.withhold_readback_polls(0);
         pipeline
             .frame_where("the incoming scene lit", |frame| {
                 zone_led(frame, "shared") == Some(GREEN)
@@ -2820,17 +2820,6 @@ fn frame_summary(frame: &FrameData) -> String {
 /// slots.
 #[tokio::test]
 async fn slow_gpu_readbacks_keep_multi_zone_leds_following_the_scene() {
-    use crate::render_thread::sparkleflinger::SAMPLE_READBACK_WITHHELD_POLLS;
-    use std::sync::atomic::Ordering;
-
-    /// Resets the knob even when an assertion fails.
-    struct WithheldPolls;
-    impl Drop for WithheldPolls {
-        fn drop(&mut self) {
-            SAMPLE_READBACK_WITHHELD_POLLS.store(0, Ordering::Relaxed);
-        }
-    }
-
     let registry = builtin_registry();
     let solid_id = builtin_effect_id(&registry, "solid_color");
     let mut first = make_scene("Red And Blue");
@@ -2851,8 +2840,7 @@ async fn slow_gpu_readbacks_keep_multi_zone_leds_following_the_scene() {
     else {
         return;
     };
-    let _withheld = WithheldPolls;
-    SAMPLE_READBACK_WITHHELD_POLLS.store(4, Ordering::Relaxed);
+    pipeline.withhold_readback_polls(4);
     let shows = |red: [u8; 3], blue: [u8; 3]| {
         move |frame: &FrameData| {
             zone_leds(frame, "zone_red") == Some(vec![red])
@@ -2959,25 +2947,6 @@ impl DeviceBackend for RecordingBackend {
             .expect("recorded writes lock should not be poisoned")
             .push((*id, colors.to_vec()));
         Ok(())
-    }
-}
-
-/// Keeps the first polls of every LED readback not ready, the way a GPU
-/// that has not finished the sample yet does, until dropped.
-struct WithheldReadbackPolls;
-
-impl WithheldReadbackPolls {
-    fn hold(polls: u32) -> Self {
-        crate::render_thread::sparkleflinger::SAMPLE_READBACK_WITHHELD_POLLS
-            .store(polls, std::sync::atomic::Ordering::Relaxed);
-        Self
-    }
-}
-
-impl Drop for WithheldReadbackPolls {
-    fn drop(&mut self) {
-        crate::render_thread::sparkleflinger::SAMPLE_READBACK_WITHHELD_POLLS
-            .store(0, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -3125,7 +3094,7 @@ async fn run_shape_change(
     }
     let writes_before = backend.write_count();
 
-    let _withheld = WithheldReadbackPolls::hold(conditions.withheld_polls);
+    pipeline.withhold_readback_polls(conditions.withheld_polls);
     if edits_live_scene {
         pipeline.update_scene(after).await;
     } else {

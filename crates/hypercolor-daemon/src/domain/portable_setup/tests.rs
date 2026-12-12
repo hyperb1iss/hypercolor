@@ -18,6 +18,7 @@ mod cross_authority;
 mod fingerprint;
 mod offline_native;
 mod output_reconnect;
+mod partition;
 mod recovery;
 mod runtime_preferences;
 mod unavailable_faces;
@@ -326,7 +327,7 @@ async fn stale_revision_and_invalid_graph_make_no_restore_intent() {
 }
 
 #[tokio::test]
-async fn no_active_scene_still_publishes_the_configured_canvas() {
+async fn a_setup_without_an_active_scene_shows_the_default_one() {
     let fixture = Fixture::new("local");
     let id = Uuid::now_v7();
     let empty = fixture.empty(id).await;
@@ -345,6 +346,9 @@ async fn no_active_scene_still_publishes_the_configured_canvas() {
     let layout = fixture.state.domains.layout.current();
     assert_eq!((layout.canvas_width, layout.canvas_height), (960, 540));
     assert_eq!(fixture.config.get().daemon.canvas_width, 960);
+    // Nothing is beneath the Default scene, so it is what shows when a setup
+    // names no other.
+    desired.selection.active_scene_id = Some(SceneId::DEFAULT);
     assert_eq!(fixture.empty(id).await.manifest, desired);
 }
 
@@ -488,7 +492,7 @@ async fn held_power_transition_does_not_invert_runtime_snapshot_admission() {
 #[tokio::test]
 async fn missing_display_is_inert_and_survives_export_and_service_recreation() {
     use hypercolor_types::portable_setup::{PortableDevice, PortableDisplayTarget};
-    use hypercolor_types::scene::{SceneKind, ZoneId, ZoneRole};
+    use hypercolor_types::scene::{SceneKind, ZoneRole};
 
     let fixture = Fixture::new("local");
     let id = Uuid::now_v7();
@@ -513,15 +517,16 @@ async fn missing_display_is_inert_and_survives_export_and_service_recreation() {
     scene.kind = SceneKind::Named;
     scene.name = "Panel scene".into();
     let mut zone = scene.zones[0].clone();
-    zone.id = ZoneId::new();
     zone.name = "Offline display".into();
     zone.role = ZoneRole::Display;
-    zone.display_target = Some(PortableDisplayTarget {
+    let target = PortableDisplayTarget {
         device: display,
         blend_mode: hypercolor_types::layer::BlendMode::Alpha,
         opacity: 1.0,
-    });
-    scene.zones.push(zone.clone());
+    };
+    zone.id = target.zone_id();
+    zone.display_target = Some(target);
+    scene.zones.push(zone);
     desired.scenes.insert(scene_id, scene);
     desired.selection.active_scene_id = Some(SceneId(scene_id));
     let report = fixture
@@ -540,7 +545,7 @@ async fn missing_display_is_inert_and_survives_export_and_service_recreation() {
             .expect("selected scene")
             .zones
             .iter()
-            .any(|value| value.id == zone.id),
+            .any(|zone| zone.role == ZoneRole::Display),
         "unknown hardware must not receive a guessed native target"
     );
     let recreated =
@@ -611,13 +616,14 @@ async fn interrupted_restore_recovery(resource_inclusive: bool) {
         .0;
     let scene = expected.scenes.get_mut(&scene_id).expect("authored scene");
     let mut display_zone = scene.zones[0].clone();
-    display_zone.id = hypercolor_types::scene::ZoneId::new();
     display_zone.role = hypercolor_types::scene::ZoneRole::Display;
-    display_zone.display_target = Some(hypercolor_types::portable_setup::PortableDisplayTarget {
+    let target = hypercolor_types::portable_setup::PortableDisplayTarget {
         device: offline_display,
         blend_mode: hypercolor_types::layer::BlendMode::Alpha,
         opacity: 1.0,
-    });
+    };
+    display_zone.id = target.zone_id();
+    display_zone.display_target = Some(target);
     scene.zones.push(display_zone);
     let request = options(empty.revision);
     let retry_request = request.clone();

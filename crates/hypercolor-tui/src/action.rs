@@ -77,7 +77,7 @@ pub enum Action {
     /// Activate a saved scene by ID.
     ActivateScene(String),
     /// Return to the ephemeral default scene.
-    DeactivateScene,
+    ReturnToDefaultScene,
     /// Toggle the scene picker modal.
     ToggleScenePicker,
     /// Move the zone focus (apply/edit target) forward or backward.

@@ -152,6 +152,7 @@ windows = { version = "0.62", default-features = false, features = [
 servo = { workspace = true, features = ["baked-in-resources", "js_jit", "no-wgl"], optional = true }
 
 [dev-dependencies]
+hypercolor-driver-support = { workspace = true, features = ["testing"] }
 hypercolor-persistence = { workspace = true, features = ["persistence-test-hooks"] }
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }

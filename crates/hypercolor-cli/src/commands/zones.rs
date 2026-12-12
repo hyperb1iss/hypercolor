@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use clap::{ArgGroup, Args, Subcommand};
 use hypercolor_types::api::envelope::ListResponse;
 use hypercolor_types::api::scene::{PatchZoneRequest, ZoneListResponse, ZoneResource, ZoneSummary};
-use hypercolor_types::scene::ZoneRole;
+use hypercolor_types::scene::{ZoneId, ZoneRole};
 
 use super::brightness::brightness_percent;
 use crate::client::DaemonClient;
@@ -83,8 +83,9 @@ pub async fn find_zone(client: &DaemonClient, query: &str) -> Result<ZoneSummary
 }
 
 /// Pick the lighting zone `query` names, by the rules the MCP tools that
-/// gained a `zone` use: an exact ID, or an exact name compared
-/// case-insensitively with both sides trimmed. A part of a name is never
+/// gained a `zone` use: an ID in any spelling, or an exact name compared
+/// case-insensitively with both sides trimmed. What parses as an ID is never
+/// read as a name. A part of a name is never
 /// enough, so a stored command cannot drift to another zone after a rename;
 /// when it is a unique part of one name, the error suggests that zone.
 /// Display zones are never picked: each screen has one, and several share a
@@ -102,27 +103,24 @@ pub fn resolve_zone<'a>(query: &str, zones: &'a [ZoneSummary]) -> Result<&'a Zon
         .iter()
         .partition(|zone| zone.role != ZoneRole::Display);
 
-    if let Some(zone) = lighting
-        .iter()
-        .copied()
-        .find(|zone| zone.id.to_string() == trimmed)
-    {
+    let id = trimmed.parse().ok().map(ZoneId);
+    if let Some(zone) = lighting.iter().copied().find(|zone| Some(zone.id) == id) {
         return Ok(zone);
     }
     let named = lighting
         .iter()
         .copied()
-        .filter(|zone| name_key(&zone.name) == key)
+        .filter(|zone| id.is_none() && name_key(&zone.name) == key)
         .collect::<Vec<_>>();
     match named.as_slice() {
         [zone] => return Ok(*zone),
         [] => {}
         many => bail!("Zone '{trimmed}' is ambiguous: {}", zone_names(many)),
     }
-    if let Some(screen) = screens
-        .iter()
-        .find(|zone| zone.id.to_string() == trimmed || name_key(&zone.name) == key)
-    {
+    if let Some(screen) = screens.iter().find(|zone| match id {
+        Some(id) => zone.id == id,
+        None => name_key(&zone.name) == key,
+    }) {
         bail!(
             "'{}' is a screen's display zone, not a lighting zone",
             screen.name
@@ -131,7 +129,7 @@ pub fn resolve_zone<'a>(query: &str, zones: &'a [ZoneSummary]) -> Result<&'a Zon
     if lighting.is_empty() {
         bail!("No zone matches '{trimmed}'; the live scene has no lighting zones");
     }
-    let partial = if key.is_empty() {
+    let partial = if key.is_empty() || id.is_some() {
         Vec::new()
     } else {
         lighting
@@ -180,7 +178,7 @@ async fn execute_list(client: &DaemonClient, ctx: &OutputContext) -> Result<()> 
             }
         }
         OutputFormat::Table => {
-            let headers = ["Zone", "Power", "Brightness", "Effect", "Members"];
+            let headers = ["Zone", "Power", "Brightness", "Effect", "Scene", "Members"];
             let rows: Vec<Vec<String>> = zones
                 .items
                 .iter()
@@ -196,6 +194,9 @@ async fn execute_list(client: &DaemonClient, ctx: &OutputContext) -> Result<()> 
                             || ctx.painter.muted("none"),
                             |effect| effect.name.clone(),
                         ),
+                        zone.scene
+                            .as_ref()
+                            .map_or_else(String::new, |scene| scene.name.clone()),
                         ctx.painter.number(&zone.member_count.to_string()),
                     ]
                 })

@@ -1620,6 +1620,7 @@ mod tests {
 
     fn render_zone(id: ZoneId, effect_id: EffectId) -> Zone {
         Zone {
+            audio: hypercolor_types::scene::ZoneAudio::Rig,
             id,
             name: "Desk".into(),
             description: None,

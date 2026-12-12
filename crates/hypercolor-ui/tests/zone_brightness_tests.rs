@@ -38,7 +38,7 @@ fn at(revision: u64) -> Option<Fence> {
 
 /// The write that goes out now, which must be there.
 fn send(drags: &mut BrightnessDrags, scene: &SceneDocument) -> BrightnessWrite {
-    drags.next_write(Some(scene.id)).expect("a write is due")
+    drags.next_write(Some(scene)).expect("a write is due")
 }
 
 fn step(scene: &SceneDocument, zone_id: &str, from: f32, to: f32) -> BrightnessStep {
@@ -74,7 +74,7 @@ fn a_drag_has_one_write_out_and_the_newest_value_goes_next() {
     // lights on the older one, so these wait, and only the last is kept.
     drags.input(&read, THEATER, 0.6);
     drags.input(&read, THEATER, 0.4);
-    assert_eq!(drags.next_write(Some(read.id)), None);
+    assert_eq!(drags.next_write(Some(&read)), None);
     assert_eq!(drags.let_go(Some(THEATER)), []);
 
     assert_eq!(drags.answered(&first, at(2)), None, "0.4 is still to come");
@@ -84,7 +84,7 @@ fn a_drag_has_one_write_out_and_the_newest_value_goes_next() {
         drags.answered(&last, at(3)),
         Some(step(&read, THEATER, 0.8, 0.4))
     );
-    assert_eq!(drags.next_write(Some(read.id)), None);
+    assert_eq!(drags.next_write(Some(&read)), None);
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn a_drag_stays_in_the_scene_it_was_made_in() {
     assert_eq!(drags.shown(&movie, THEATER), 0.2);
     drags.input(&movie, THEATER, 0.3);
     assert_eq!(
-        drags.next_write(Some(movie.id)),
+        drags.next_write(Some(&movie)),
         None,
         "one write out for a zone, whichever scene made it"
     );
@@ -178,11 +178,45 @@ fn a_drag_stays_in_the_scene_it_was_made_in() {
     // Evening's waiting 0.4 is not written into Movie.
     let new = send(&mut drags, &movie);
     assert_eq!((new.scene_id, new.value), (movie.id, 0.3));
-    assert_eq!(drags.next_write(Some(movie.id)), None);
+    assert_eq!(drags.next_write(Some(&movie)), None);
     assert_eq!(
         drags.answered(&new, at(7)),
         Some(step(&movie, THEATER, 0.2, 0.3))
     );
+}
+
+#[test]
+fn a_drag_goes_by_the_scene_its_own_zone_shows() {
+    // Movie Night is on top, in the theater. The desk shows what `desk` says.
+    let read = |revision, desk: &str| {
+        let mut read = scene(MOVIE, revision, 0.9, 0.8);
+        for (zone, shows) in read.zones.iter_mut().zip([desk, MOVIE]) {
+            zone.scene = Some(
+                serde_json::from_value(serde_json::json!({ "id": shows, "name": "Scene" }))
+                    .expect("valid scene reference"),
+            );
+        }
+        read
+    };
+    let evening = read(1, EVENING);
+    let mut drags = BrightnessDrags::default();
+    drags.input(&evening, DESK, 0.3);
+    drags.let_go(Some(DESK));
+
+    // Evening comes off the desk before its value went out. The scene on top
+    // is the same, and the value is still not Default's.
+    let mut default = read(2, "00000000-0000-0000-0000-000000000000");
+    default.zones[0].brightness = 1.0;
+    assert_eq!(drags.shown(&default, DESK), 1.0);
+    assert_eq!(drags.next_write(Some(&default)), None);
+
+    // A scene that goes on in the theater alone leaves the desk's drag be.
+    drags.input(&evening, DESK, 0.3);
+    let mut elsewhere = read(2, EVENING);
+    elsewhere.id = default.zones[0].scene.as_ref().expect("a scene").id;
+    assert_eq!(drags.shown(&elsewhere, DESK), 0.3);
+    let write = send(&mut drags, &elsewhere);
+    assert_eq!(write.scene_id.to_string(), EVENING);
 }
 
 #[test]
@@ -234,7 +268,7 @@ fn a_write_refused_under_the_thumb_ends_the_drag_with_no_step() {
     // nothing more can fail.
     drags.input(&read, THEATER, 0.35);
     assert_eq!(drags.shown(&read, THEATER), 0.35);
-    assert_eq!(drags.next_write(Some(read.id)), None);
+    assert_eq!(drags.next_write(Some(&read)), None);
 
     assert_eq!(drags.let_go(Some(THEATER)), []);
     assert_eq!(drags.shown(&read, THEATER), 0.8);
@@ -259,7 +293,7 @@ fn a_write_refused_after_letting_go_drops_what_waited_behind_it() {
     drags.let_go(Some(THEATER));
     assert_eq!(drags.answered(&write, None), None);
     assert_eq!(drags.shown(&read, THEATER), 0.8);
-    assert_eq!(drags.next_write(Some(read.id)), None);
+    assert_eq!(drags.next_write(Some(&read)), None);
 }
 
 #[test]
@@ -358,7 +392,7 @@ fn hold_an_arrow_key(said_after: u64) -> (Vec<BrightnessStep>, Vec<(u64, f32)>) 
         if now == REPEATS.end {
             steps.extend(drags.key_up(Some("ArrowLeft"), Some(THEATER)));
         }
-        while let Some(write) = drags.next_write(Some(read.id)) {
+        while let Some(write) = drags.next_write(Some(&read)) {
             assert_eq!(out, None, "two writes out at once");
             let latency = [12, 90, 30, 160][sent.len() % 4];
             sent.push((now, write.value));

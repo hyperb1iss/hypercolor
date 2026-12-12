@@ -55,7 +55,6 @@ use hypercolor_core::input::{
     InputData, InputManager, InteractionSource, ManagedSource, ManagedSourceRole, ScreenSource,
     ScreenSourceRole, SensorSource, SourceRoleBinding, SourceStatusHandle, SourceStatusRegistry,
 };
-use hypercolor_core::scene::SceneManager;
 use hypercolor_core::spatial::SpatialEngine;
 use hypercolor_driver_api::InstallationId;
 use hypercolor_driver_support::CredentialStore;
@@ -89,7 +88,6 @@ use crate::output_power::OutputPower;
 use crate::performance::PerformanceTracker;
 use crate::playlist_runtime::PlaylistRuntimeState;
 use crate::preview_runtime::PreviewRuntime;
-use crate::scene_store::SceneStore;
 use crate::scene_transactions::SceneTransactionQueue;
 use crate::simulators::{SimulatedDisplayBackend, SimulatedDisplayRuntime, SimulatedDisplayStore};
 use crate::zone_layout_preview::ZoneLayoutPreviewStore;
@@ -430,70 +428,43 @@ impl DaemonState {
         let layouts_path = ConfigManager::data_dir().join("layouts.json");
         let layout_auto_exclusions_path =
             ConfigManager::data_dir().join("layout-auto-exclusions.json");
-        let layout_resources = crate::domain::layout::LayoutContextResources::load(
+        let mut layout_resources = crate::domain::layout::LayoutContextResources::load(
             layouts_path,
             layout_auto_exclusions_path,
             &default_layout,
         );
 
-        // ── Scene Manager / Store ──────────────────────────────────────
-        let scenes_path = ConfigManager::data_dir().join("scenes.json");
-        let profiles_path = ConfigManager::data_dir().join("profiles.json");
+        // ── Scene Manager / Store / Runtime Session ────────────────────
+        // An interrupted setup restore owns both files until it has run.
+        let scenes_path = data_dir.join("scenes.json");
+        let runtime_state_path = state_dir.join("runtime-state.json");
+        let rig = crate::stored_rig::open(
+            &crate::stored_rig::RigSource {
+                scenes: &scenes_path,
+                session: &runtime_state_path,
+                legacy_session: &data_dir.join("runtime-state.json"),
+                profiles: &data_dir.join("profiles.json"),
+                layouts: layout_resources.catalog(),
+                default_layout: &default_layout,
+                effect_ids: &effect_id_migrations,
+            },
+            if portable_restore_pending {
+                crate::stored_rig::Access::ReadOnly
+            } else {
+                crate::stored_rig::Access::Update
+            },
+        )?;
         if !portable_restore_pending {
-            match crate::profile_import::import_profiles(
-                &profiles_path,
-                &scenes_path,
-                layout_resources.catalog(),
-                &default_layout,
-            )
-            .context("failed to import legacy profiles")?
-            {
-                crate::profile_import::ProfileImportOutcome::NoSource => {}
-                crate::profile_import::ProfileImportOutcome::Imported { profiles, backup } => {
-                    info!(profiles, backup = %backup.display(), "Imported legacy profiles as scenes");
-                }
-            }
-        }
-        // Read after the legacy import, which writes this store, and before
-        // the load, which never creates it. A failed probe counts as present
-        // so a first-run seed can never land on an existing install.
-        let scene_store_absent = !scenes_path.try_exists().unwrap_or(true);
-        let mut scene_store_inner = SceneStore::load(&scenes_path)
-            .with_context(|| format!("failed to load scenes from {}", scenes_path.display()))?;
-        if !portable_restore_pending
-            && scene_store_inner
-                .persist_normalization()
-                .context("failed to persist normalized scene store")?
-        {
-            info!(
-                path = %scenes_path.display(),
-                "Persisted normalized scene store"
-            );
-        }
-        let migrated_scene_effect_ids = scene_store_inner
-            .migrate_effect_ids(&effect_id_migrations)
-            .context("failed to migrate persisted scene effect IDs")?;
-        if migrated_scene_effect_ids > 0 {
-            info!(
-                migrated = migrated_scene_effect_ids,
-                path = %scenes_path.display(),
-                "Migrated persisted scene effect IDs"
-            );
-        }
-        let mut scene_manager_inner = SceneManager::with_default_layout(default_layout.clone());
-        for scene in scene_store_inner.list().cloned() {
-            if let Err(error) = scene_manager_inner.create(scene) {
-                warn!(%error, "Failed to install persisted named scene");
-            }
+            layout_resources.rehome_exclusions(rig.manager.zone_records());
         }
         // A fresh run: a new epoch, so no fence from an earlier run passes,
         // and revisions that start at the clock.
         let scene_run = crate::domain::scene_run::SceneRun::from_clock();
         let scene_revision_start = scene_run.start_revision();
         let scene_manager = crate::domain::scene::SceneService::new(
-            scene_manager_inner,
+            rig.manager,
             Arc::clone(&event_bus),
-            scene_store_inner,
+            rig.store,
             Arc::clone(&zone_layout_previews),
             scene_run,
         );
@@ -734,61 +705,6 @@ impl DaemonState {
         let simulated_display_runtime = Arc::new(RwLock::new(SimulatedDisplayRuntime::new()));
         info!("Simulated display store ready");
 
-        // ── Runtime Session Store ───────────────────────────────────
-        let runtime_state_path = state_dir.join("runtime-state.json");
-        // Only a session that never existed at either path is fresh; an
-        // unreadable one is an existing install whose state failed to load.
-        let mut runtime_session_absent = false;
-        let mut startup_runtime_snapshot = match crate::runtime_state::load_migrated(
-            &data_dir.join("runtime-state.json"),
-            &runtime_state_path,
-        ) {
-            Ok((snapshot, migration)) => {
-                info!(
-                    path = %runtime_state_path.display(),
-                    ?migration,
-                    "Runtime session store ready"
-                );
-                runtime_session_absent = snapshot.is_none()
-                    && matches!(
-                        migration,
-                        crate::path_migration::MigrationOutcome::FreshInstall
-                    );
-                snapshot
-            }
-            // A session a newer release wrote is intact, and this daemon
-            // would replace it with its own at the next save. Refusing to
-            // start is the only way to leave it for the release that can
-            // read it, the same answer a newer scene store gets.
-            Err(error @ crate::runtime_state::RuntimeSessionError::UnsupportedSchema { .. }) => {
-                return Err(anyhow::Error::new(error).context(format!(
-                    "failed to load the runtime session from {}",
-                    runtime_state_path.display()
-                )));
-            }
-            // A damaged session costs one restore and never a startup.
-            Err(error) => {
-                warn!(
-                    path = %runtime_state_path.display(),
-                    %error,
-                    "Failed to load runtime session snapshot"
-                );
-                None
-            }
-        };
-        if let Some(snapshot) = startup_runtime_snapshot.as_mut() {
-            let migrated = snapshot.migrate_effect_ids(&effect_id_migrations);
-            if migrated > 0 {
-                crate::runtime_state::save(&runtime_state_path, snapshot)
-                    .context("failed to migrate runtime session effect IDs")?;
-                info!(
-                    migrated,
-                    path = %runtime_state_path.display(),
-                    "Migrated runtime session effect IDs"
-                );
-            }
-        }
-
         let device_aliases_path = state_dir.join(crate::device_aliases::DEVICE_ALIASES_FILE);
         let startup_device_aliases = match crate::device_aliases::load_migrated(
             &data_dir.join(crate::device_aliases::DEVICE_ALIASES_FILE),
@@ -832,7 +748,7 @@ impl DaemonState {
         let library_absent = !library_path.try_exists().unwrap_or(true);
         // Any one of these stores proves an earlier run, so an upgrade that
         // never wrote its library still gets no seeded favorites.
-        let fresh_install = runtime_session_absent && scene_store_absent && library_absent;
+        let fresh_install = rig.fresh && library_absent;
         info!(fresh_install, "First-run defaults eligibility resolved");
         let (library_store, library_identity) =
             open_persisted_library_store_with_effect_id_migrations(
@@ -1010,7 +926,9 @@ impl DaemonState {
             runtime_state_path,
             device_aliases_path,
             startup_device_aliases: Some(startup_device_aliases),
-            startup_runtime_snapshot,
+            startup_runtime_snapshot: rig.session,
+            startup_shown_zone: rig.shown_zone,
+            startup_replaces_old_session: rig.replaces_old_session,
             portable_setup: None,
             portable_binding_task: None,
             fresh_install,

@@ -24,6 +24,7 @@ toml = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
+hypercolor-driver-support = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]

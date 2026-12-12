@@ -4,9 +4,8 @@ use std::sync::Arc;
 
 use hypercolor_core::effect::RescanReport;
 use hypercolor_types::effect::EffectId;
-use hypercolor_types::layer::LayerSource;
+use hypercolor_types::layer::{LayerSource, SceneLayer};
 use hypercolor_types::library::{EffectPlaylist, PlaylistItemTarget};
-use hypercolor_types::scene::Zone;
 use tokio::sync::{OwnedMutexGuard, OwnedRwLockWriteGuard, RwLock};
 
 use super::{EffectContext, EffectRegistryPublication, EffectRegistryUpdate, InstalledEffect};
@@ -86,10 +85,12 @@ pub(crate) fn remap_effect_id(effect_id: &mut EffectId, migrations: &EffectIdMig
     true
 }
 
-pub(crate) fn remap_zones(zones: &mut [Zone], migrations: &EffectIdMigrations) -> usize {
-    zones
-        .iter_mut()
-        .flat_map(|zone| &mut zone.layers)
+pub(crate) fn remap_layers<'a>(
+    layers: impl IntoIterator<Item = &'a mut SceneLayer>,
+    migrations: &EffectIdMigrations,
+) -> usize {
+    layers
+        .into_iter()
         .map(|layer| match &mut layer.source {
             LayerSource::Effect { effect_id, .. } => {
                 usize::from(remap_effect_id(effect_id, migrations))

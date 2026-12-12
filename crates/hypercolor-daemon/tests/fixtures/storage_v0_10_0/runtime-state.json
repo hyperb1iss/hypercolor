@@ -1,0 +1,315 @@
+{
+  "schema_version": 1,
+  "active_scene_id": "01a24f01-fd7c-7463-aa94-66e530529233",
+  "default_scene_zones": [
+    {
+      "id": "01a24f01-fd7c-7463-aa94-66d5ad86b7e5",
+      "name": "Main",
+      "description": "The scene's main zone.",
+      "layers": [
+        {
+          "id": "01a24f01-fd7c-7463-aa94-66d6e8a7d1c2",
+          "source": {
+            "type": "effect",
+            "effect_id": "01a24f01-fd7c-7463-aa94-66cf2ce40c8d",
+            "controls": {
+              "speed": {
+                "kind": "float",
+                "value": 0.5
+              }
+            }
+          },
+          "blend": "replace",
+          "opacity": 1.0,
+          "transform": {
+            "anchor": {
+              "x": 0.5,
+              "y": 0.5
+            },
+            "scale": [
+              1.0,
+              1.0
+            ],
+            "rotation": 0.0,
+            "fit": "cover"
+          },
+          "adjust": {
+            "brightness": 1.0,
+            "saturation": 1.0,
+            "hue_shift": 0.0,
+            "tint": [
+              1.0,
+              1.0,
+              1.0,
+              1.0
+            ],
+            "tint_strength": 0.0,
+            "contrast": 0.0
+          },
+          "enabled": true
+        }
+      ],
+      "layout": {
+        "id": "layout-demo",
+        "name": "Demo Layout",
+        "description": null,
+        "canvas_width": 640,
+        "canvas_height": 480,
+        "zones": [
+          {
+            "id": "auto-demo-keyboard-keys",
+            "name": "auto-demo-keyboard-keys",
+            "device_id": "usb:demo-keyboard",
+            "zone_name": "Keys",
+            "position": {
+              "x": 0.25,
+              "y": 0.75
+            },
+            "size": {
+              "x": 0.25,
+              "y": 0.125
+            },
+            "rotation": 0.0,
+            "scale": 1.0,
+            "display_order": 0,
+            "orientation": null,
+            "topology": {
+              "type": "strip",
+              "count": 16,
+              "direction": "left_to_right"
+            },
+            "sampling_mode": null,
+            "edge_behavior": null,
+            "shape": null,
+            "shape_preset": null,
+            "attachment": null
+          },
+          {
+            "id": "auto-demo-mouse-logo",
+            "name": "auto-demo-mouse-logo",
+            "device_id": "usb:demo-mouse",
+            "zone_name": "Logo",
+            "position": {
+              "x": 0.75,
+              "y": 0.75
+            },
+            "size": {
+              "x": 0.25,
+              "y": 0.125
+            },
+            "rotation": 0.0,
+            "scale": 1.0,
+            "display_order": 0,
+            "orientation": null,
+            "topology": {
+              "type": "strip",
+              "count": 16,
+              "direction": "left_to_right"
+            },
+            "sampling_mode": null,
+            "edge_behavior": null,
+            "shape": null,
+            "shape_preset": null,
+            "attachment": null
+          },
+          {
+            "id": "attachment-demo_hub-channel_1-0-0",
+            "name": "attachment-demo_hub-channel_1-0-0",
+            "device_id": "usb:demo-hub",
+            "zone_name": "channel-1",
+            "position": {
+              "x": 0.25,
+              "y": 0.25
+            },
+            "size": {
+              "x": 0.25,
+              "y": 0.125
+            },
+            "rotation": 0.0,
+            "scale": 1.0,
+            "display_order": 0,
+            "orientation": null,
+            "topology": {
+              "type": "strip",
+              "count": 16,
+              "direction": "left_to_right"
+            },
+            "sampling_mode": null,
+            "edge_behavior": null,
+            "shape": null,
+            "shape_preset": null,
+            "attachment": {
+              "template_id": "demo-fan",
+              "slot_id": "channel-1",
+              "instance": 0,
+              "led_start": 0,
+              "led_count": 16,
+              "led_mapping": null
+            }
+          },
+          {
+            "id": "attachment-demo_hub-channel_1-0-1",
+            "name": "attachment-demo_hub-channel_1-0-1",
+            "device_id": "usb:demo-hub",
+            "zone_name": "channel-1",
+            "position": {
+              "x": 0.5,
+              "y": 0.25
+            },
+            "size": {
+              "x": 0.25,
+              "y": 0.125
+            },
+            "rotation": 0.0,
+            "scale": 1.0,
+            "display_order": 0,
+            "orientation": null,
+            "topology": {
+              "type": "strip",
+              "count": 16,
+              "direction": "left_to_right"
+            },
+            "sampling_mode": null,
+            "edge_behavior": null,
+            "shape": null,
+            "shape_preset": null,
+            "attachment": {
+              "template_id": "demo-fan",
+              "slot_id": "channel-1",
+              "instance": 1,
+              "led_start": 16,
+              "led_count": 16,
+              "led_mapping": null
+            }
+          },
+          {
+            "id": "auto-demo-shelf-main",
+            "name": "auto-demo-shelf-main",
+            "device_id": "wled:demo-shelf",
+            "zone_name": "Main",
+            "position": {
+              "x": 0.5,
+              "y": 0.125
+            },
+            "size": {
+              "x": 0.25,
+              "y": 0.125
+            },
+            "rotation": 0.0,
+            "scale": 1.0,
+            "display_order": 0,
+            "orientation": null,
+            "topology": {
+              "type": "strip",
+              "count": 16,
+              "direction": "left_to_right"
+            },
+            "sampling_mode": null,
+            "edge_behavior": null,
+            "shape": null,
+            "shape_preset": null,
+            "attachment": null
+          }
+        ],
+        "default_sampling_mode": {
+          "type": "bilinear"
+        },
+        "default_edge_behavior": "clamp",
+        "version": 1
+      },
+      "brightness": 1.0,
+      "enabled": true,
+      "color": null,
+      "role": "primary",
+      "controls_version": 1,
+      "layers_version": 1
+    },
+    {
+      "id": "4ff26c1b-5cc2-5ccf-8abc-92a4ef1d91ea",
+      "name": "Demo Desk Screen Face",
+      "description": "Display face for Demo Desk Screen",
+      "layers": [
+        {
+          "id": "01a24f01-fd7c-7463-aa94-66d72906d9da",
+          "source": {
+            "type": "effect",
+            "effect_id": "01a24f01-fd7c-7463-aa94-66d3e3922dda",
+            "controls": {
+              "speed": {
+                "kind": "float",
+                "value": 1.0
+              }
+            }
+          },
+          "blend": "replace",
+          "opacity": 1.0,
+          "transform": {
+            "anchor": {
+              "x": 0.5,
+              "y": 0.5
+            },
+            "scale": [
+              1.0,
+              1.0
+            ],
+            "rotation": 0.0,
+            "fit": "cover"
+          },
+          "adjust": {
+            "brightness": 1.0,
+            "saturation": 1.0,
+            "hue_shift": 0.0,
+            "tint": [
+              1.0,
+              1.0,
+              1.0,
+              1.0
+            ],
+            "tint_strength": 0.0,
+            "contrast": 0.0
+          },
+          "enabled": true
+        }
+      ],
+      "layout": {
+        "id": "display-face:01a24f01-fd7c-7463-aa94-66d483c4fed0",
+        "name": "Demo Desk Screen Display Face",
+        "description": "Native-resolution face canvas for Demo Desk Screen",
+        "canvas_width": 480,
+        "canvas_height": 480,
+        "zones": [],
+        "default_sampling_mode": {
+          "type": "bilinear"
+        },
+        "default_edge_behavior": "clamp",
+        "version": 1
+      },
+      "brightness": 1.0,
+      "enabled": true,
+      "color": null,
+      "display_target": {
+        "device_id": "01a24f01-fd7c-7463-aa94-66d483c4fed0"
+      },
+      "role": "display",
+      "controls_version": 1,
+      "layers_version": 2
+    }
+  ],
+  "default_scene_settings": {
+    "description": "Auto-managed default scene.",
+    "transition": {
+      "duration_ms": 1000,
+      "easing": "Linear",
+      "color_interpolation": "Oklab"
+    },
+    "priority": 0,
+    "enabled": true,
+    "metadata": {},
+    "unassigned_behavior": "off",
+    "layout_id": null,
+    "activation_brightness": null,
+    "mutation_mode": "live"
+  },
+  "active_layout_id": "layout-demo",
+  "manual_paused": false
+}

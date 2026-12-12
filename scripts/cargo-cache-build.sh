@@ -248,9 +248,21 @@ cleanup_locks() {
 prune_stale_turbojpeg_cmake_cache() {
   [ -d "$TARGET_DIR" ] || return 0
 
-  local cache_path cached_compiler expected_compiler stale_root
+  local cache_path cached_compiler expected_compiler stale_root component
   expected_compiler="${CC:-}"
-  while IFS= read -r -d '' cache_path; do
+  # Native and cross profiles can appear in both Cargo and trybuild targets.
+  # Globs can follow links, so reject any linked component before reading or pruning.
+  for cache_path in \
+    "$TARGET_DIR"/*/build/turbojpeg-sys-*/out/build/CMakeCache.txt \
+    "$TARGET_DIR"/*/*/build/turbojpeg-sys-*/out/build/CMakeCache.txt \
+    "$TARGET_DIR"/tests/trybuild/*/build/turbojpeg-sys-*/out/build/CMakeCache.txt \
+    "$TARGET_DIR"/tests/trybuild/*/*/build/turbojpeg-sys-*/out/build/CMakeCache.txt; do
+    [ -f "$cache_path" ] || continue
+    component="$cache_path"
+    while [ "$component" != "$TARGET_DIR" ]; do
+      [ ! -L "$component" ] || continue 2
+      component="${component%/*}"
+    done
     cached_compiler="$(sed -nE 's/^CMAKE_C_COMPILER:[^=]+=(.*)$/\1/p' "$cache_path" | head -n 1)"
     if grep -Eq '^(CMAKE_INSTALL_PREFIX:PATH=/opt/libjpeg-turbo|ENABLE_SHARED:BOOL=ON|REQUIRE_SIMD:BOOL=OFF)$' "$cache_path" \
       || { [ -n "$expected_compiler" ] \
@@ -260,7 +272,7 @@ prune_stale_turbojpeg_cmake_cache() {
       echo "[cargo-cache] pruning stale turbojpeg CMake cache: $stale_root"
       rm -rf "$stale_root"
     fi
-  done < <(find "$TARGET_DIR" -path '*/build/turbojpeg-sys-*/out/build/CMakeCache.txt' -print0)
+  done
 }
 
 # Cargo never evicts incremental session caches, and every worktree path,
@@ -645,7 +657,6 @@ fi
 
 acquire_target_build_lock
 trap 'cleanup_locks' EXIT
-prune_stale_turbojpeg_cmake_cache
 prune_stale_incremental_dirs || true
 
 SCCACHE_BIN="$(command -v sccache || true)"

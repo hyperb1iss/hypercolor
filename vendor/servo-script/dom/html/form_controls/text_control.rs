@@ -7,8 +7,9 @@
 //!
 //! <https://html.spec.whatwg.org/multipage/#textFieldSelection>
 
-use std::cell::{Ref, RefMut};
+use std::cell::Ref;
 
+use atomic_refcell::{AtomicRef, AtomicRefMut};
 use embedder_traits::EditingAction;
 use js::context::JSContext;
 use layout_api::QueryMsg;
@@ -34,8 +35,8 @@ use crate::dom::{Element, Event};
 
 pub(crate) trait TextControlElement {
     fn as_element(&self) -> &Element;
-    fn text_input<'a>(&'a self) -> Ref<'a, TextInput<EmbedderClipboardProvider>>;
-    fn text_input_mut<'a>(&'a self) -> RefMut<'a, TextInput<EmbedderClipboardProvider>>;
+    fn text_input<'a>(&'a self) -> AtomicRef<'a, TextInput<EmbedderClipboardProvider>>;
+    fn text_input_mut<'a>(&'a self) -> AtomicRefMut<'a, TextInput<EmbedderClipboardProvider>>;
     fn selection_api_applies(&self) -> bool;
     fn has_selectable_text(&self) -> bool;
     fn has_uncollapsed_selection(&self) -> bool;
@@ -47,7 +48,7 @@ pub(crate) trait TextControlElement {
     }
     fn placeholder_text<'a>(&'a self) -> Ref<'a, TracedDOMString>;
     fn value_text(&self) -> DOMString;
-    fn read_only_or_disabled(&self) -> bool;
+    fn is_read_only_or_disabled(&self) -> bool;
     fn handle_text_content_changed(&self, cx: &mut JSContext);
     fn handle_key_reaction(&self, cx: &mut JSContext, action: KeyReaction);
 

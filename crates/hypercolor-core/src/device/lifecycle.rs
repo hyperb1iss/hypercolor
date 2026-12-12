@@ -53,12 +53,23 @@ pub enum LifecycleAction {
     CancelReconnect { device_id: DeviceId },
 }
 
+/// What a complete scan's miss did to a device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiscoveryMiss {
+    /// The device is live and had a miss to spare, so it stays as it is.
+    Tolerated,
+    /// The device is gone; these actions retire it.
+    Retired(Vec<LifecycleAction>),
+}
+
 struct ManagedDevice {
     state_machine: DeviceStateMachine,
     backend_id: String,
     layout_device_id: String,
     identifier: DeviceIdentifier,
     connect_behavior: DiscoveryConnectBehavior,
+    /// Complete scans in a row that did not see the device.
+    missed_scans: u32,
 }
 
 /// Pure lifecycle coordinator for discovered devices.
@@ -202,6 +213,7 @@ impl DeviceLifecycleManager {
                     layout_device_id: layout_device_id.clone(),
                     identifier,
                     connect_behavior,
+                    missed_scans: 0,
                 }
             });
 
@@ -484,6 +496,36 @@ impl DeviceLifecycleManager {
         }
 
         Ok(actions)
+    }
+
+    /// Record that a scan saw a device, which starts its misses over.
+    ///
+    /// Only a scanner's report counts. Reconciling a device that is already
+    /// tracked goes through [`Self::on_discovered_with_behavior`] and leaves
+    /// the count alone, so a layout edit cannot hide a device that left.
+    pub fn on_discovery_seen(&mut self, device_id: DeviceId) {
+        if let Some(managed) = self.devices.get_mut(&device_id) {
+            managed.missed_scans = 0;
+        }
+    }
+
+    /// Handle a complete scan that did not see a device.
+    ///
+    /// A live device (renderable or reconnecting) rides out `tolerated`
+    /// misses in a row, and the next one retires it as
+    /// [`Self::on_device_vanished`] would. A device that is not live retires
+    /// on its first miss. [`Self::on_discovery_seen`] starts the count over.
+    pub fn on_discovery_miss(&mut self, device_id: DeviceId, tolerated: u32) -> DiscoveryMiss {
+        let Some(managed) = self.devices.get_mut(&device_id) else {
+            return DiscoveryMiss::Retired(Vec::new());
+        };
+        let state = managed.state_machine.state();
+        let live = state.is_renderable() || *state == DeviceState::Reconnecting;
+        if live && managed.missed_scans < tolerated {
+            managed.missed_scans += 1;
+            return DiscoveryMiss::Tolerated;
+        }
+        DiscoveryMiss::Retired(self.on_device_vanished(device_id))
     }
 
     /// Handle disappearance from discovery scan or hot-unplug event.

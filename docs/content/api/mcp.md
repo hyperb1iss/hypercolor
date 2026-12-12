@@ -153,9 +153,10 @@ input schemas, defaults, enums, and a worked call plus response for each tool.
 unique case-insensitive name substring. Scene, zone, layer, device, output, and
 display face selectors follow the same deterministic policy. No match or an ambiguous
 substring returns structured candidate details instead of choosing silently.
-Color text keeps its separate CSS and natural-language resolver. Scenes are
-whole-rig configs and zones are flexible canvas partitions; the tools follow
-that vocabulary exactly.
+Color text keeps its separate CSS and natural-language resolver. Zones are
+flexible partitions of the rig and scenes are what they show; the tools follow
+that vocabulary exactly. `activate_scene` and `create_scene` take `zones`, a list
+of zone IDs or exact names, to act on part of the rig.
 
 ### Resources
 

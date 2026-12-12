@@ -32,21 +32,21 @@ uniform float iAudioLevel;
 uniform float iAudioBass;
 uniform float iAudioMid;
 uniform float iAudioTreble;
-uniform float iAudioBeat;
-uniform float iAudioBeatPulse;
 uniform float iAudioMomentum;
 uniform float iAudioSwell;
-uniform float iAudioHarmonicHue;
 uniform float iAudioChordMood;
-uniform float iAudioOnsetPulse;
 uniform float iAudioBrightness;
 uniform float iAudioSpectralFlux;
-uniform float iAudioTempo;
 uniform vec3 iAudioFluxBands;
 
 // State uniforms (managed in TypeScript frame hook)
 uniform vec2 iSmoothMouse;
 uniform float iAudioTime;
+uniform float iHarmonicTurns;
+uniform float iPupilRadius;
+uniform float iTrebleArc;
+uniform float iRingPhase;
+uniform float iRipplePhase;
 uniform float iBeatRotation;
 uniform float iBeatZoom;
 uniform float iRadialFlow;
@@ -74,9 +74,9 @@ float hueDistance(float a, float b) {
 
 float ledSafeHue(float hue) {
     hue = fract(hue);
-    float warmDanger = 1.0 - smoothstep(0.04, 0.12, hueDistance(hue, 0.16));
-    float coolTarget = fract(0.58 + hue * 0.35);
-    return fract(mix(hue, coolTarget, warmDanger * 0.55));
+    // Pull yellow toward amber without folding the wheel back on itself.
+    float warm = 1.0 - smoothstep(0.0, 0.16, hueDistance(hue, 0.16));
+    return hue - warm * 0.09;
 }
 
 float maxChannel(vec3 color) {
@@ -345,7 +345,7 @@ vec3 getRubyCurrent(float g, float l, float t) {
     vec3 magenta = vec3(0.84, 0.0, 0.66);
     vec3 cobalt = vec3(0.0, 0.28, 0.84);
 
-    float sweep = smoothstep(0.05, 0.95, fract(g + iAudioHarmonicHue * 0.3 + t * 0.02));
+    float sweep = smoothstep(0.05, 0.95, fract(g + sin(iHarmonicTurns * TAU) * 0.08 + t * 0.02));
     vec3 base = mix(ruby, cobalt, sweep);
     base = mix(base, magenta, 0.28 + iAudioMid * 0.18);
     base += cobalt * clamp(iAudioBass * 0.15 + iAudioFluxBands.y * 0.08, 0.0, 0.18);
@@ -355,18 +355,18 @@ vec3 getRubyCurrent(float g, float l, float t) {
 
 vec3 getHarmonic(float g, float l, float t) {
     float roughness = iAudioSpectralFlux * 0.7;
-    float baseHue = ledSafeHue(iAudioHarmonicHue + sin(t * 0.07 + g * TAU * 1.5) * (0.015 + roughness * 0.025));
+    float baseHue = iHarmonicTurns + sin(t * 0.07 + g * TAU * 1.5) * (0.015 + roughness * 0.025);
     float hueSpread = 0.2 + roughness * 0.12 + iAudioFluxBands.y * 0.04;
     float hueDrift = (g - 0.5) * hueSpread + sin(g * TAU * 2.0 + t * 0.11) * (0.025 + roughness * 0.03);
     float primaryHue = ledSafeHue(baseHue + hueDrift);
-    float fifthHue = ledSafeHue(baseHue + 0.18 + iAudioChordMood * 0.04);
+    float fifthHue = ledSafeHue(baseHue + 1.0 / 12.0 + iAudioChordMood * 0.04);
     float complementHue = ledSafeHue(primaryHue + 0.5 + iAudioFluxBands.z * 0.05);
 
     float sat = 0.88 + iBeatFlashOnset * 0.08 + iAudioFluxBands.y * 0.06;
     sat *= 0.96 + abs(iAudioChordMood) * 0.04;
     sat = clamp(sat, 0.84, 1.0);
 
-    float val = 0.24 + l * 0.12 + iAudioBrightness * 0.07;
+    float val = 0.34 + l * 0.12 + iAudioBrightness * 0.07;
     val += iBeatFlashOnset * 0.06;
     val = clamp(val, 0.18, 0.6);
 
@@ -375,7 +375,7 @@ vec3 getHarmonic(float g, float l, float t) {
     vec3 complement = hsv2rgb(vec3(complementHue, 0.92, val * 0.78));
 
     float bandMix = smoothstep(0.08, 0.92, fract(g * (1.0 + roughness * 0.22) + t * 0.01));
-    float accentMix = clamp(0.18 + iAudioFluxBands.z * 0.18 + abs(iAudioChordMood) * 0.08, 0.12, 0.4);
+    float accentMix = 0.075 + iAudioFluxBands.z * 0.1 + abs(iAudioChordMood) * 0.04;
 
     vec3 col = mix(primary, fifth, bandMix);
     col = mix(col, complement, accentMix);
@@ -391,14 +391,12 @@ vec3 getHarmonic(float g, float l, float t) {
 vec3 getSchemeColor(float g, float l, float t) {
     // Harmonic mode: keep the musical mapping, but anchor it in cooler LED-safe undertones.
     if (iColorScheme == 3) {
-        // Cheap cool anchor standing in for the former MidnightFlux + Aurora
-        // double evaluation — it only carries ~24% of the final mix.
         float anchorWave = sin(t * 0.4 + g * 3.0) * 0.5 + 0.5;
         vec3 anchor = mix(vec3(0.45, 0.14, 0.72), vec3(0.06, 0.34, 0.62), anchorWave);
         anchor = mix(anchor, vec3(0.1, 0.5, 0.42), 0.35 + iAudioFluxBands.y * 0.15);
         anchor *= 0.38 + l * 0.32;
         vec3 harmonic = getHarmonic(g, l, t);
-        return limitWhitenessRatio(mix(anchor, harmonic, 0.76), 0.24, 0.34);
+        return limitWhitenessRatio(mix(anchor, harmonic, 0.84), 0.24, 0.34);
     }
     if (iColorScheme == 2) return getGoldBlue(g, l, t);
     if (iColorScheme == 1) return getCyberpunk(g, l, t);
@@ -414,6 +412,11 @@ vec3 getSchemeColor(float g, float l, float t) {
     if (iColorScheme == 13) return getCircuitJade(g, l, t);
     if (iColorScheme == 14) return getOrchidSignal(g, l, t);
     if (iColorScheme == 15) return getRubyCurrent(g, l, t);
+    if (iColorScheme == 16) {
+        vec3 violet = vec3(0.45, 0.025, 0.98);
+        vec3 cyan = vec3(0.02, 0.95, 0.87);
+        return mix(violet, cyan, smoothstep(0.48, 0.86, g)) * (0.55 + l * 0.2);
+    }
     return getSolarStorm(g, l, t);
 }
 
@@ -463,7 +466,8 @@ void mainImage(out vec4 outColor, vec2 fragCoord) {
     float e = pow(baseX, -sign(m.x));
     float se = e * -ySign;
 
-    vec2 uv = (fragCoord - 0.5 * R) / R.y * iScale * z;
+    vec2 screen = (fragCoord - 0.5 * R) / R.y;
+    vec2 uv = screen * iScale * z;
     uv /= iBeatZoom;
 
     // Sub-bass displacement - whole screen moves on deep bass hits
@@ -486,7 +490,7 @@ void mainImage(out vec4 outColor, vec2 fragCoord) {
     float angle = atan(uv.y, uv.x);
 
     // Spiral twist driven by flow velocity
-    float spiralTwist = iRadialFlow * 0.18 / (rawL + 0.45);
+    float spiralTwist = 2.4 * sin(iRadialFlow * 0.075) / (rawL + 0.45);
     float flowAngle = angle + spiralTwist;
 
     // Radial warp varies with angle - breaks circular symmetry
@@ -499,7 +503,7 @@ void mainImage(out vec4 outColor, vec2 fragCoord) {
 
     // Additional folding based on audio
     float beatMix = pow(clamp(iBeatFlash * 0.01, 0.0, 1.0), 0.8);
-    float foldStrength = 0.12 + iAudioMomentum * 0.18 + iAudioOnsetPulse * (0.04 + beatMix * 0.4);
+    float foldStrength = 0.12 + iAudioMomentum * 0.18 + iAudioMid * 0.075;
     mat2 foldMat = mat2(1.0, foldStrength, foldStrength * -0.6, 1.0);
     vec2 foldUV = foldMat * uv;
     float x = foldUV.x;
@@ -536,12 +540,10 @@ void mainImage(out vec4 outColor, vec2 fragCoord) {
     float flowDrive = clamp(iFlowDrive, 0.0, 4.5);
     float beatFlash = clamp(iBeatFlashOnset, 0.0, 1.6);
 
-    // Use onset pulse for crisp beat response
-    float beatPush = (0.05 + iAudioOnsetPulse * (0.15 + beatMix * 0.95) + iAudioBass * 0.22) * (0.35 + flowDrive);
     float accent = clamp(iColorAccent, 0.45, 2.4);
     float accentNorm = saturate((accent - 0.45) / 1.95);
 
-    float paletteShift = iAudioOnsetPulse * (0.02 + beatMix * 0.12) + iAudioMomentum * 0.08 + iAudioHarmonicHue * 0.02;
+    float paletteShift = iAudioMomentum * 0.08;
     // Use gFlowed for streaming color bands
     vec3 rgb = getSchemeColor(fract(gFlowed + paletteShift), l * (1.0 + bassEnergy * 0.3), t + iAudioMid * 0.4);
     rgb = preserveSaturation(rgb, 0.2 + accentNorm * 0.28 + fluxEnergy * 0.18);
@@ -571,7 +573,7 @@ void mainImage(out vec4 outColor, vec2 fragCoord) {
     rgb = limitWhitenessRatio(rgb, mix(0.4, 0.3, accentNorm), 0.78);
 
     float bandSharp = clamp(iBandSharpness, 0.25, 3.6);
-    float w = (0.025 + iAudioOnsetPulse * (0.02 + beatMix * 0.14) + iAudioFluxBands.x * 0.08) * bandSharp;
+    float w = (0.035 + beatFlash * 0.027 + iAudioFluxBands.x * 0.028) * bandSharp;
     float d = 0.18 + iAudioSwell * 0.35 + iAudioFluxBands.y * 0.35 + flowDrive * 0.06;
 
     vec3 c = vec3(0.0);
@@ -579,7 +581,7 @@ void mainImage(out vec4 outColor, vec2 fragCoord) {
     c = max(c, gm(rgb, (x * x) + (y * y), t, w, d, true));
 
     // Ribbon responds to treble flux
-    float ribbon = sin(atan(y, x) * 2.0 + t * (1.0 + trebleEnergy * 0.5));
+    float ribbon = sin(atan(y, x) * 2.0 + t + iBeatRotation);
     vec3 ribbonColor = mix(rgb, rgbSecondary, 0.68);
     c += ribbonColor * ribbon * 0.06 * (trebleEnergy + iAudioFluxBands.z * 0.35);
 
@@ -602,7 +604,7 @@ void mainImage(out vec4 outColor, vec2 fragCoord) {
     float turbulence = 7.0 + roughness * 5.0 + texture * 5.5;
     float particleNoise = sin(particleAngle * turbulence + t * 1.2 + particleRadius * 6.0);
     float streakWidth = mix(0.42, 0.04, texture);
-    float particleMask = smoothstep(streakWidth, 0.0, abs(fract(particleNoise) - 0.5));
+    float particleMask = 1.0 - smoothstep(0.0, max(0.001, streakWidth), abs(fract(particleNoise) - 0.5));
     particleMask *= smoothstep(0.0, 0.8, 1.0 - particleRadius);
     particleMask *= mix(0.25, 1.1, texture);
     particleMask *= smoothstep(0.0, 1.0, streakPhase * (0.4 + texture * 0.9));
@@ -620,11 +622,10 @@ void mainImage(out vec4 outColor, vec2 fragCoord) {
     c += particleColor * particleMask * particleEnergy;
 
     // Outward beat rings triggered by onset detection
-    float tempo = max(iAudioTempo / 60.0, 0.5);
-    float ringPhase = fract(t * tempo * 0.1 + iAudioBeat * 0.5);
+    float ringPhase = iRingPhase;
     float ringRadius = ringPhase * (1.2 + flowDrive * 0.4);
-    float ringWidth = 0.018 + iAudioOnsetPulse * (0.015 + beatMix * 0.08);
-    float ring = smoothstep(ringWidth, 0.0, abs(l - ringRadius));
+    float ringWidth = 0.018 + beatFlash * 0.04;
+    float ring = 1.0 - smoothstep(0.0, ringWidth, abs(l - ringRadius));
     vec3 ringColor = mix(
         mix(rgbSecondary, rgbCounter, 0.4),
         mix(rgb, rgbSecondary, ringPhase),
@@ -636,9 +637,9 @@ void mainImage(out vec4 outColor, vec2 fragCoord) {
     float coreWidth = 0.08 + corePulse * 0.07;
     float core = exp(-pow(uv.x * corePulse, 2.0) / max(coreWidth, 0.05)) * exp(-l * 0.8);
     float coreBeat = iCoreEnergy;
-    vec2 flowUv = uv * mat2(0.8, -0.6, 0.6, 0.8) + vec2(flowDrive * t * 0.2, t * (0.15 + beatPush * 0.05 + tempo * 0.02));
-    float vascular = sin(flowUv.x * (8.0 + corePulse * 2.0) + t * (0.9 + iAudioFluxBands.x)) *
-        sin(flowUv.y * (6.0 + iAudioFluxBands.y * 5.0) - t * (0.4 + flowDrive * 0.2));
+    vec2 flowUv = uv * mat2(0.8, -0.6, 0.6, 0.8) + vec2(iRadialFlow * 0.2, t * 0.18);
+    float vascular = sin(flowUv.x * (8.0 + corePulse * 2.0) + t * 0.9 + iAudioFluxBands.x) *
+        sin(flowUv.y * (6.0 + iAudioFluxBands.y * 5.0) - (t * 0.4 + iRadialFlow * 0.2));
     float vascularMask = smoothstep(-0.3, 0.6, vascular);
     vec3 coreColor = mix(
         rgbCounter,
@@ -650,10 +651,8 @@ void mainImage(out vec4 outColor, vec2 fragCoord) {
 
     // Iris ripples driven by mid-frequency flux
     float irisFrequency = 5.5 + irisStrength * 7.5 + iAudioFluxBands.x * 5.0;
-    float irisFlowOffset = iRadialFlow * 0.8 + flowDrive * 0.6 + iBeatZoom * 0.2;
-    float irisTemporal = 0.35 + flowDrive * 0.6 + iAudioFluxBands.y * 0.8 + iAudioOnsetPulse * (0.04 + beatMix * 0.9);
     float irisAngleWarp = sin(angle * 3.0 + iRadialFlow * 0.4) * 0.15;
-    float irisWave = sin((l + irisFlowOffset + irisAngleWarp + beatPush) * irisFrequency - t * irisTemporal - iBeatRotation * 0.35);
+    float irisWave = sin((l + irisAngleWarp) * irisFrequency + iRipplePhase - iBeatRotation * 0.35);
     float irisMask = smoothstep(0.15, 0.96, abs(irisWave));
     float irisFeather = exp(-abs(irisWave) * (2.0 + irisStrength));
     vec3 irisColor = mix(rgb, rgbSecondary, 0.55 + iAudioFluxBands.y * 0.12);
@@ -675,7 +674,8 @@ void mainImage(out vec4 outColor, vec2 fragCoord) {
     float aberration = (0.002 + flowDrive * 0.001) + iAudioFluxBands.z * 0.002 + iAudioBrightness * 0.001;
     vec3 fringe = rgb / audioBoost;
     vec3 aberrated = vec3(fringe.r + aberration, c.g, fringe.b - aberration);
-    c = mix(c, aberrated, 0.25 + iAudioFluxBands.z * 0.3);
+    float edgeLight = mix(0.16, 1.0, smoothstep(0.02, 0.32, maxChannel(c)));
+    c = mix(c, aberrated, edgeLight * (0.25 + iAudioFluxBands.z * 0.3));
 
     float contrast = mix(0.92, 1.7, accentNorm);
     float pivot = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -683,8 +683,8 @@ void mainImage(out vec4 outColor, vec2 fragCoord) {
     c = preserveSaturation(c, 0.24 + accentNorm * 0.46 + fluxEnergy * 0.16);
 
     vec2 fabricUv = uv * (0.65 + iScale * 0.2);
-    float weaveA = sin(dot(fabricUv, vec2(1.7, -1.2)) + t * (0.4 + midEnergy * 0.6));
-    float weaveB = sin(dot(fabricUv, vec2(-2.3, 1.15)) - t * (0.35 + trebleEnergy * 0.5));
+    float weaveA = sin(dot(fabricUv, vec2(1.7, -1.2)) + t * 0.4 + iBeatRotation);
+    float weaveB = sin(dot(fabricUv, vec2(-2.3, 1.15)) - t * 0.35 - iRadialFlow * 0.25);
     float weave = (weaveA + weaveB) * 0.5;
     float weaveAA = max(fwidth(weaveA), fwidth(weaveB));
     float weaveMask = smoothstep(-0.25 - weaveAA * 3.0, 0.25 + weaveAA * 3.0, weave);
@@ -696,7 +696,7 @@ void mainImage(out vec4 outColor, vec2 fragCoord) {
     float weaveMix = texture * (0.1 + energyMix * 0.4);
     c = mix(c, weaveColor * (0.6 + energyMix * 0.6), weaveMix * weaveMask);
 
-    float microSheen = sin(dot(uv, vec2(3.2, -2.7)) - t * (0.6 + trebleEnergy * 0.4));
+    float microSheen = sin(dot(uv, vec2(3.2, -2.7)) - t * 0.6 - iRadialFlow * 0.2);
     float microAA = fwidth(microSheen);
     microSheen = smoothstep(-0.18 - microAA * 2.0, 0.18 + microAA * 2.0, microSheen) - 0.5;
     vec3 sheenColor = mix(rgbSecondary, rgbCounter, 0.4);
@@ -712,6 +712,20 @@ void mainImage(out vec4 outColor, vec2 fragCoord) {
     c += glowColor * glow * (0.08 + glowNorm * 0.62);
 
     c = preserveSaturation(c, saturate(fluxEnergy + iAudioMomentum * 0.4 + accentNorm * 0.35));
+    // Keep the pupil centered as the folds move behind it.
+    float radius = length(screen);
+    float edge = max(fwidth(radius), 0.002);
+    float pupil = radius - iPupilRadius;
+    vec3 rimColor = iColorScheme == 16 ? vec3(0.02, 0.95, 0.87) : mix(rgbSecondary, rgb, 0.3);
+    float rim = 1.0 - smoothstep(0.0, 0.014 + edge, abs(pupil));
+    c = mix(c, rimColor * (1.2 + beatFlash * 1.6), rim);
+    c *= smoothstep(-edge, edge, pupil);
+
+    // The treble cuts a short, rotating arc without disturbing the pupil.
+    float arc = smoothstep(0.5, 0.95, cos(angle + iBeatRotation));
+    float cut = 1.0 - smoothstep(0.006, 0.015 + edge, abs(radius - 0.34));
+    c += rgbCounter * iTrebleArc * arc * cut * (1.0 + beatMix);
+
     // Limit luminance and re-saturate for RGB hardware
     float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
     float clampLuma = min(luma, 0.34 + accentNorm * 0.14 + glowNorm * 0.04);
@@ -720,7 +734,7 @@ void mainImage(out vec4 outColor, vec2 fragCoord) {
     }
     c = preserveSaturation(c, 0.4 + accentNorm * 0.3 + energyMix * 0.18);
     c = compressPeak(c, 0.88);
-    float vignette = smoothstep(1.35, 0.2, length(uv));
+    float vignette = 1.0 - smoothstep(0.2, 1.35, l);
     c *= mix(0.65, 1.0, vignette);
     c = compressPeak(c, 0.92);
     c = limitWhitenessRatio(c, mix(0.3, 0.18, accentNorm), 0.56);

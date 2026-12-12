@@ -1010,26 +1010,30 @@ async fn zone_brightness_gives_up_on_a_write_that_never_answers() {
 }
 
 #[tokio::test]
-async fn activate_and_deactivate_scene_hit_expected_routes() {
+async fn a_scene_and_the_default_are_both_activated() {
+    let activated = Arc::new(Mutex::new(Vec::<String>::new()));
     let router = Router::new()
         .route(
             "/api/v1/scenes/{id}/activate",
             post(
-                |Path(id): Path<String>, Json(body): Json<Value>| async move {
-                    assert_eq!(id, "scene-2");
+                |State(activated): State<Arc<Mutex<Vec<String>>>>,
+                 Path(id): Path<String>,
+                 Json(body): Json<Value>| async move {
                     assert_eq!(body, json!({}));
+                    activated.lock().await.push(id);
                     canonical_json(json!({"data": {}}))
                 },
             ),
         )
-        .route(
-            "/api/v1/scene/deactivate",
-            post(|| async { canonical_json(json!({"data": {}})) }),
-        );
+        .with_state(Arc::clone(&activated));
 
     let client = client_for(spawn_server(router).await);
     client.activate_scene("scene-2").await.expect("activate");
-    client.deactivate_scene().await.expect("deactivate");
+    client
+        .return_to_default_scene()
+        .await
+        .expect("return to Default");
+    assert_eq!(*activated.lock().await, ["scene-2", "default"]);
 }
 
 #[tokio::test]

@@ -662,6 +662,20 @@ def device_fingerprint(detail: dict) -> str | None:
     return None
 
 
+def warn_split_rig(api: Api) -> None:
+    """Say so when the layout will not reach the LEDs.
+
+    Zones belong to the rig. While there is one lighting zone it takes its outputs from
+    the active layout; once there are several, each keeps its own, whatever layout a
+    scene names.
+    """
+    custom = [z["name"] for z in api("GET", "/scene")["data"]["zones"] if z["role"] == "custom"]
+    if custom:
+        print(f"  ! the rig is split into zones ({', '.join(custom)} besides the primary one), and each keeps its own "
+              f"outputs: applying this layout moves none of them. Delete the other zones first, or place the "
+              f"case in a zone through POST /scene/members/edit")
+
+
 def resolve_zone_size_keys(api: Api, rig: dict, sizes: dict[str, dict[str, int]]) -> dict[str, dict[str, int]]:
     """Key the rig's zone_sizes by the fingerprint the daemon reports, when it can.
 
@@ -813,13 +827,11 @@ def main() -> None:
         applied = api("POST", f"/layouts/{layout_id}/apply", {})["data"]
         print(f"  re-applied active layout: applied={applied['applied']}")
 
-    # 4. scene (create or update by name), one primary zone holding every output
+    # 4. scene (create or update by name): a look for the primary zone, over the layout
     scene_id = resolve_by_name(api, "scenes", rig["name"], receipt.get("scene_id")) or api("POST", "/scenes", {"name": rig["name"], "description": description})["data"]["id"]
     scene = api("GET", f"/scenes/{scene_id}")["data"]
-    members = [{"id": z["id"], "device_id": z["device_id"], "segment": z["zone_name"], "name": z["name"]} for z in zones]
-    placements = [{"member": z["id"], "position": z["position"], "size": z["size"], "rotation": z["rotation"],
-                   "scale": 1.0, "topology": z["topology"]} for z in zones]
-    primary = scene["zones"][0]
+    primary = next(z for z in api("GET", "/scene")["data"]["zones"] if z["role"] == "primary")
+    primary = next((z for z in scene["zones"] if z["id"] == primary["id"]), {"id": primary["id"], "name": primary["name"]})
     layers = primary.get("layers") or [{"source": {"type": "effect", "effect_id": rig.get("effect_id", "08d75535-1bd9-48e1-a970-2ef5406bf561"), "controls": {}},
                                         "blend": "replace", "opacity": 1.0, "enabled": True}]
     replace = {
@@ -828,12 +840,12 @@ def main() -> None:
         "activation_brightness": scene.get("activation_brightness"), "transition": scene["transition"],
         "priority": scene["priority"], "enabled": True,
         "metadata": {"case": case["id"], "view": rig.get("view", "standard")}, "mutation_mode": scene["mutation_mode"],
-        "zones": [{"id": primary["id"], "name": "Case", "description": "Every case-mounted output", "role": "primary",
-                   "enabled": True, "brightness": 1.0, "members": members, "layout": {"placements": placements},
+        "zones": [{"id": primary["id"], "name": primary["name"], "enabled": True, "brightness": 1.0,
                    "layers": [{k: v for k, v in layer.items() if k in ("id", "name", "source", "blend", "opacity", "transform", "adjust", "bindings", "enabled")} for layer in layers]}],
     }
     saved = api("PUT", f"/scenes/{scene_id}", replace)["data"]
-    print(f"  scene {saved['id']} '{saved['name']}' layout_id={saved.get('layout_id')} members={len(saved['zones'][0]['members'])}")
+    print(f"  scene {saved['id']} '{saved['name']}' layout_id={saved.get('layout_id')} zone={saved['zones'][0]['name']}")
+    warn_split_rig(api)
     (out / "receipt.json").write_text(json.dumps({"layout_id": layout_id, "scene_id": saved["id"]}, indent=1))
 
     # 5. bridge zone sizes, so a daemon reinstall or OpenRGB restart keeps the hub's LED counts

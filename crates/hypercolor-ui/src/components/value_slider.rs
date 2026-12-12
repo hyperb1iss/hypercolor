@@ -15,6 +15,7 @@ use hypercolor_leptos_ext::prelude::{TimeoutHandle, set_timeout};
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
+use crate::components::locked_edits::while_mounted;
 use crate::icons::LuRotateCcw;
 
 /// How many steps Shift with an arrow key takes.
@@ -184,6 +185,8 @@ pub fn ValueSlider(
     label_class: &'static str,
 ) -> impl IntoView {
     let accent_rgb = accent_rgb.unwrap_or_else(|| ACCENT_RGB.to_owned());
+    let on_input = on_input.map(while_mounted);
+    let on_commit = on_commit.map(while_mounted);
     let home = default.map(|default| range.hold(default));
 
     // What the slider shows: its owner's value, or one the owner has not

@@ -11,6 +11,7 @@ use leptos::prelude::*;
 use leptos_icons::Icon;
 
 use crate::app::CapabilitiesContext;
+use crate::components::layer_panel::layers_refusal;
 use crate::components::zone_tabs::{ZoneDot, focus_soon};
 use crate::icons::*;
 use crate::pointer_gesture::listener_element;
@@ -176,6 +177,12 @@ pub(crate) fn MoveMenuHost() -> impl IntoView {
                     format!("Add layer to {label}")
                 }
             })
+        })
+    });
+    let layer_refusal = Memo::new(move |_| {
+        menu.with(|anchor| match &anchor.as_ref()?.payload()?.origin {
+            Origin::Zone(zone_id) => layers_refusal(studio.active_scene, zone_id),
+            Origin::Unassigned => None,
         })
     });
     let add_layer = move || {
@@ -344,6 +351,8 @@ pub(crate) fn MoveMenuHost() -> impl IntoView {
                                 type="button"
                                 role="menuitem"
                                 class=ITEM_CLASS
+                                disabled=move || layer_refusal.with(Option::is_some)
+                                title=move || layer_refusal.get()
                                 on:click=move |_| add_layer()
                             >
                                 <span class="flex shrink-0 text-accent">

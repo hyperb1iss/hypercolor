@@ -35,6 +35,7 @@ fn output(id: &str) -> Output {
 
 fn zone(brightness: f32, outputs: &[&str]) -> Zone {
     Zone {
+        audio: hypercolor_types::scene::ZoneAudio::Rig,
         id: ZoneId::new(),
         name: outputs.join("+"),
         description: None,
@@ -75,6 +76,7 @@ fn runtime(
             eased_progress,
             ..SceneTransitionSnapshot::default()
         }),
+        arrived_transition: None,
         resolved_zones: zones.to_vec().into(),
         resolved_zones_revision: revision,
         zone_layout_preview_generation: 0,

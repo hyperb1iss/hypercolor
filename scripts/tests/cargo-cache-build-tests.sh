@@ -104,6 +104,11 @@ cat >"$SANDBOX/bin/read-loop" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 [ -z "${READ_LOOP_PID_FILE:-}" ] || printf '%s\n' "$$" >"$READ_LOOP_PID_FILE"
+# The first terminal read must already belong to this job.
+if [ -t 0 ]; then
+  read -r group foreground < <(ps -o pgid=,tpgid= -p "$$")
+  test "$group" = "$foreground"
+fi
 [ -z "${READ_LOOP_READY:-}" ] || : >"$READ_LOOP_READY"
 printf 'loop-ready\n'
 while IFS= read -r value; do
@@ -163,6 +168,31 @@ run_wrapper() {
     PATH="$SANDBOX/bin:$PATH" \
     "$WRAPPER" "$@" >/dev/null
 }
+
+# TurboJPEG caches live under Cargo profiles. A nested copy in an unrelated
+# dependency's output and a path through a symlink must both stay untouched.
+jpeg_target="$SANDBOX/jpeg target"
+jpeg_cache=build/turbojpeg-sys-bad/out/build/CMakeCache.txt
+for profile in debug custom-triple/preview tests/trybuild/debug tests/trybuild/triple/debug \
+  debug/build/foreign/out/debug "$SANDBOX/outside"; do
+  root="$jpeg_target/$profile"
+  if [[ "$profile" = /* ]]; then root="$profile"; fi
+  mkdir -p "$root/${jpeg_cache%/*}"
+  echo 'ENABLE_SHARED:BOOL=ON' >"$root/$jpeg_cache"
+done
+ln -s "$SANDBOX/outside" "$jpeg_target/linked"
+mkdir -p "$jpeg_target/debug/build/turbojpeg-sys-valid/out/build"
+echo 'ENABLE_SHARED:BOOL=OFF' >"$jpeg_target/debug/build/turbojpeg-sys-valid/out/build/CMakeCache.txt"
+mkdir -p "$jpeg_target/debug/build/turbojpeg-sys-link/out/build"
+ln -s "$SANDBOX/outside/$jpeg_cache" "$jpeg_target/debug/build/turbojpeg-sys-link/out/build/CMakeCache.txt"
+CARGO_TARGET_DIR="$jpeg_target" run_wrapper jpeg cargo check
+for profile in debug custom-triple/preview tests/trybuild/debug tests/trybuild/triple/debug; do
+  [[ ! -d "$jpeg_target/$profile/build/turbojpeg-sys-bad" ]]
+done
+[[ -f "$jpeg_target/debug/build/foreign/out/debug/$jpeg_cache" ]]
+[[ -f "$SANDBOX/outside/$jpeg_cache" ]]
+[[ -f "$jpeg_target/debug/build/turbojpeg-sys-valid/out/build/CMakeCache.txt" ]]
+[[ -L "$jpeg_target/debug/build/turbojpeg-sys-link/out/build/CMakeCache.txt" ]]
 
 run_refresh_wrapper() {
   local cache_name="$1"

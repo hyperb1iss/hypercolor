@@ -276,7 +276,13 @@ async fn a_scene_read_can_be_put_back_with_edits() {
 
     let reread = read_scene(&app, &scene_id).await;
     assert_eq!(reread["name"], "Round Trip, Edited");
-    assert_eq!(reread["zones"], document["zones"], "zones survive the trip");
+    for zone in document["zones"].as_array_mut().expect("zones") {
+        zone["scene"]["name"] = reread["name"].clone();
+    }
+    assert_eq!(
+        reread["zones"], document["zones"],
+        "zones survive the trip, naming the scene by its new name"
+    );
 }
 
 #[tokio::test]

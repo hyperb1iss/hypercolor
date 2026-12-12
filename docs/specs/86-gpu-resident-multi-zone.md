@@ -384,19 +384,54 @@ output (§4.3): black under `Off`, the color it shows under `Hold`. Under
 zone outright from the first color other than black that the zone gives it
 once the fade moves. While the zone gives it only black, it fades to that.
 
+**The scope.** A transition plan says which part of the rig it moves
+(`TransitionScope`, `hypercolor-core/src/scene/transition.rs`): the whole rig,
+or the zones whose owning scene changes and, when the scene that speaks for the
+rig changes too, whatever belongs to no zone. Everything else shows exactly
+what it would with no transition running, while the clock waits as much as
+while it runs.
+
+- The router decides by the LED, from the output that wrote it last, so a
+  device two zones share fades only where it should. An LED of a zone in the
+  scope that renders nothing is written as an unassigned output or not at all;
+  it still belongs to its zone, and fades out.
+- An unassigned output takes part with the rig, or with the zone it follows
+  under `Fallback`: that zone's picture is what it shows.
+- The clock waits for layers and samples of the zones in the scope alone, and
+  only those zones hold their LEDs while they load.
+- LED samples in flight at the switch are kept when the transition leaves a
+  zone out. The zones left out take their colors from them, and nothing else
+  does. A switch without a fade keeps them the same way. A lone zone that is
+  left out is sampled from a texture even when its pixels are on the CPU,
+  because a sample taken on the CPU would reach its LEDs a frame sooner than
+  the ones before and after the transition.
+- The plan lists every zone whose last change of hands was a fade
+  (`TransitionPlan::fades`), the ones earlier plans brought included. The clock
+  moves those it has not finished, so a transition that interrupts another
+  takes over what the other was still moving, and one that came and went
+  between two frames is not lost.
+- A zone that changes hands without a fade is off that list, whichever plan
+  brought it, and shows its own colors from the next sample. So does whatever
+  belongs to no zone when it is the primary zone. The rest of the fade goes on.
+
 **The published frame** shows the same fade by output id
 (`render_thread/led_transition.rs`). The scene's own latest colors are kept
 beside it: the router is sent them, and a frame with nothing fresh to sample
 holds them and not the blend, so a fade never turns back while a live edit of
-the incoming scene loads. A cut to another scene drops them with the fade. An
-output only the outgoing scene has is not in the published frame.
+the incoming scene loads. An output that is cut out of the fade holds what it
+shows until it is sampled, never the colors it was on its way to. An output
+only the outgoing scene has is not in the published frame.
 
 The preview's canvas crossfade starts from the last picture of the outgoing
 scene. A scene kept on the GPU composes that picture only for frames that
 read it (§5.1), so the base is the picture the last such frame composed of
 the same scene, which a watched scene composed at most one preview interval
 before the transition; a scene nothing watched has none, and its crossfade
-starts from the incoming scene's own first frame. LEDs never read it.
+starts from the incoming scene's own first frame. When the transition leaves
+part of the picture alone, the canvas is the live one, and the old picture
+fades out over it in the boxes of the outputs that change hands. Where boxes
+overlap, the zone on top decides, each pixel fades once, and old pixels of a
+zone that goes on are never shown. LEDs never read it.
 
 ### 4.2 Retained scenes
 

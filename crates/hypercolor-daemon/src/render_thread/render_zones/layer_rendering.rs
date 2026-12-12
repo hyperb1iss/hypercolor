@@ -852,12 +852,15 @@ impl ZoneRuntime {
             device_surfaces: device_surfaces.as_ref(),
             ..context.inputs.sources()
         };
+        let delta_secs = self
+            .effect_starts
+            .layer_secs(zone.id, layer, context.inputs.delta_secs);
         match self
             .effect_pool
             .render_layer_output(
                 zone,
                 layer,
-                context.inputs.delta_secs,
+                delta_secs,
                 context.inputs.audio,
                 context.inputs.interaction,
                 context.inputs.screen,
@@ -890,11 +893,14 @@ impl ZoneRuntime {
             device_surfaces: device_surfaces.as_ref(),
             ..context.inputs.sources()
         };
+        let delta_secs = self
+            .effect_starts
+            .layer_secs(zone.id, layer, context.inputs.delta_secs);
         self.effect_pool
             .advance_layer_output(
                 zone,
                 layer,
-                context.inputs.delta_secs,
+                delta_secs,
                 context.inputs.audio,
                 context.inputs.interaction,
                 context.inputs.screen,

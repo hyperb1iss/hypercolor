@@ -1799,7 +1799,7 @@ fn imported_scene_frame_snapshots_upright_for_zone_sampling() {
     });
 
     let snapshot = sparkleflinger
-        .sampleable_imported_frame(&imported)
+        .sampleable_frame(&imported)
         .expect("the imported frame should compose")
         .expect("the GPU compositor should snapshot the imported frame");
     let ProducerFrame::GpuTexture(snapshot) = snapshot else {

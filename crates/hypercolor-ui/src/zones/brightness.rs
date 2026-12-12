@@ -4,8 +4,9 @@
 //! one write on the wire: a newer value waits, replacing any older one that
 //! waits, and goes out when the write before it is answered, so the daemon
 //! takes a drag's values in the order they were made. Each drag is a value
-//! of its own, kept by scene and zone until its write is answered, so no
-//! other drag and no scene switch can take its place or its answer.
+//! of its own, kept by zone and by the scene the zone shows until its write
+//! is answered, so no other drag and no scene switch can take its place or
+//! its answer. Another scene going on elsewhere leaves it alone.
 //!
 //! The daemon answers a write with the scene revision it landed at. A
 //! slider shows its drag until a scene read at that revision or a later one
@@ -20,6 +21,7 @@
 use hypercolor_types::api::scene::SceneDocument;
 use hypercolor_types::scene::SceneId;
 
+use super::shown::look_scene;
 use crate::api::Fence;
 
 /// Brightness as a slider and its readout show it: a whole percent.
@@ -70,6 +72,7 @@ pub fn key_id(key: String, code: String) -> String {
 /// The one step a finished drag took, in the scene it was made in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BrightnessStep {
+    /// The scene the zone showed.
     pub scene_id: SceneId,
     pub zone_id: String,
     /// The brightness the drag began from.
@@ -175,10 +178,11 @@ impl BrightnessDrags {
     /// What a slider on `zone_id` shows.
     #[must_use]
     pub fn shown(&self, scene: &SceneDocument, zone_id: &str) -> f32 {
+        let shows = look_scene(scene, zone_id);
         if let Some(drag) = self
             .drags
             .iter()
-            .find(|drag| drag.is(scene.id, zone_id) && !drag.seen_by(scene))
+            .find(|drag| drag.is(shows, zone_id) && !drag.seen_by(scene))
         {
             return drag.value;
         }
@@ -192,10 +196,11 @@ impl BrightnessDrags {
     /// A slider on `zone_id` moved to `value`. It carries on a drag there
     /// that is not finished, and otherwise begins one from what it showed.
     pub fn input(&mut self, scene: &SceneDocument, zone_id: &str, value: f32) {
+        let shows = look_scene(scene, zone_id);
         if let Some(drag) = self
             .drags
             .iter_mut()
-            .find(|drag| drag.is(scene.id, zone_id) && drag.finished_at().is_none())
+            .find(|drag| drag.is(shows, zone_id) && drag.finished_at().is_none())
         {
             drag.value = value;
             drag.held = true;
@@ -203,9 +208,9 @@ impl BrightnessDrags {
         }
         let origin = self.shown(scene, zone_id);
         self.drags
-            .retain(|drag| !drag.is(scene.id, zone_id) && !drag.seen_by(scene));
+            .retain(|drag| !drag.is(shows, zone_id) && !drag.seen_by(scene));
         self.drags.push(Drag {
-            scene_id: scene.id,
+            scene_id: shows,
             zone_id: zone_id.to_owned(),
             origin,
             value,
@@ -214,12 +219,13 @@ impl BrightnessDrags {
         });
     }
 
-    /// The next write to send while the scene `active` is live; send until
-    /// there is none. A write goes to the live scene's zone, so a drag of
-    /// another scene sends nothing more, and goes once it has no write out.
-    pub fn next_write(&mut self, active: Option<SceneId>) -> Option<BrightnessWrite> {
+    /// The next write to send with the rig as `live` has it; send until there
+    /// is none. A write goes to the scene the zone shows, so a drag made in
+    /// another sends nothing more, and goes once it has no write out.
+    pub fn next_write(&mut self, live: Option<&SceneDocument>) -> Option<BrightnessWrite> {
         self.drags.retain(|drag| {
-            drag.wire == Wire::Out || active.is_none_or(|active| active == drag.scene_id)
+            drag.wire == Wire::Out
+                || live.is_none_or(|live| look_scene(live, &drag.zone_id) == drag.scene_id)
         });
         // Scenes copied from one another share zone ids, so a write out for
         // the zone counts whichever scene it was made in.

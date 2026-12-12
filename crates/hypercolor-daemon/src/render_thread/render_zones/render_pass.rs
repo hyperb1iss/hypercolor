@@ -213,7 +213,7 @@ impl ZoneRuntime {
         let key = ZoneClassKey::base(zone.id);
         let mut frame = self.render_zone_frame(
             zone,
-            context.zone_context(),
+            context.zone_context(zone),
             sparkleflinger,
             ZoneFrameRequirements {
                 requires_cpu_sampling_canvas: !gpu_resident,
@@ -230,7 +230,7 @@ impl ZoneRuntime {
             let requires_cpu_sampling_canvas = !sparkleflinger.supports_gpu_output_frames();
             frame = self.render_zone_frame(
                 zone,
-                context.zone_context(),
+                context.zone_context(zone),
                 sparkleflinger,
                 ZoneFrameRequirements {
                     requires_cpu_sampling_canvas,
@@ -329,7 +329,7 @@ impl ZoneRuntime {
             requires_published_surface: false,
             reuse_unchanged_composition: gpu_resident,
         };
-        let zone_context = context.zone_context();
+        let zone_context = context.zone_context(zone);
         let mut rendered =
             self.render_layer_frames(zone, zone_context, sparkleflinger, requirements)?;
         // Layers that were all still loading get one more poll, as a zone
@@ -721,7 +721,7 @@ impl ZoneRuntime {
                 context.dependency_key,
             ) {
                 let render_start = Instant::now();
-                self.advance_direct_zone_effects(zone, context.zone_context())?;
+                self.advance_direct_zone_effects(zone, context.zone_context(zone))?;
                 output.record_render_elapsed(render_start);
                 output
                     .rendered_zones
@@ -732,7 +732,7 @@ impl ZoneRuntime {
             let render_start = Instant::now();
             let Some(frame) = self.render_direct_zone_frame(
                 zone,
-                context.zone_context(),
+                context.zone_context(zone),
                 sparkleflinger,
                 &mut output.producer_full_frame_copy,
             )?
