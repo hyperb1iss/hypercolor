@@ -1389,7 +1389,11 @@ fn iris_closes_its_pupil_on_analyzed_kicks() -> Outcome {
         Err(skipped) => return skipped,
     };
     let mut run = ServoRun::start(&catalog_metadata(&root, "iris.html"));
-    run.wait_until_ready();
+    // The compositor can present a blank surface while the shader warms up.
+    // Start the PCM clock only once Iris is visible under silence.
+    run.render_until("Iris under silence", |tick| {
+        tick.fresh && is_drawn(&tick.frame)
+    });
     let positions = generate_positions(&LedTopology::Strip {
         count: 160,
         direction: StripDirection::LeftToRight,
@@ -1429,6 +1433,11 @@ fn iris_closes_its_pupil_on_analyzed_kicks() -> Outcome {
         let dark = |color: &&[u8; 3]| color.iter().all(|&channel| channel < LIT_CHANNEL_THRESHOLD);
         let width =
             left.iter().rev().take_while(dark).count() + right.iter().take_while(dark).count();
+        assert!(
+            width < strip.len(),
+            "Iris went dark at tick {index}: {}",
+            describe_frame(&tick.frame)
+        );
         frames.push((index, width));
     }
     run.assert_no_console_errors();
