@@ -1,3 +1,5 @@
+mod support;
+
 use std::fs;
 
 #[cfg(unix)]
@@ -15,10 +17,7 @@ fn acquire(directory: &std::path::Path) -> ExclusiveDirectory {
 
 #[test]
 fn replacement_overwrites_destination_and_consumes_source() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let source = directory.path().join("source.tmp");
     let destination = directory.path().join("state.json");
     fs::write(&source, b"new").expect("write source");
@@ -32,10 +31,7 @@ fn replacement_overwrites_destination_and_consumes_source() {
 
 #[test]
 fn failed_replacement_preserves_existing_destination() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let source = directory.path().join("missing.tmp");
     let destination = directory.path().join("state.json");
     fs::write(&destination, b"old").expect("write destination");
@@ -47,10 +43,7 @@ fn failed_replacement_preserves_existing_destination() {
 
 #[test]
 fn rename_replacing_swaps_the_destination_and_consumes_the_source() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let source = directory.path().join("source.tmp");
     let destination = directory.path().join("state.json");
     fs::write(&source, b"new").expect("write source");
@@ -64,10 +57,7 @@ fn rename_replacing_swaps_the_destination_and_consumes_the_source() {
 
 #[test]
 fn a_failed_rename_replacing_leaves_the_destination_alone() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let destination = directory.path().join("state.json");
     fs::write(&destination, b"old").expect("write destination");
 
@@ -79,10 +69,7 @@ fn a_failed_rename_replacing_leaves_the_destination_alone() {
 
 #[test]
 fn compatibility_entry_point_includes_the_durability_contract() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let source = directory.path().join("source.tmp");
     let destination = directory.path().join("state.json");
     fs::write(&source, b"new").expect("write source");
@@ -95,10 +82,7 @@ fn compatibility_entry_point_includes_the_durability_contract() {
 #[cfg(unix)]
 #[test]
 fn relative_symlink_replacement_switches_one_active_entry() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let units = directory.path().join("units");
     fs::create_dir(&units).expect("create units directory");
     fs::create_dir(units.join("old")).expect("create old unit");
@@ -129,10 +113,7 @@ fn relative_symlink_replacement_switches_one_active_entry() {
 #[cfg(unix)]
 #[test]
 fn symlink_replacement_rejects_targets_outside_the_install_root() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let authority = acquire(directory.path());
 
     for target in ["", "/tmp/unit", "../unit", "units/../unit", "./unit"] {
@@ -146,10 +127,7 @@ fn symlink_replacement_rejects_targets_outside_the_install_root() {
 #[cfg(unix)]
 #[test]
 fn symlink_replacement_preserves_an_unexpected_regular_destination() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let active = directory.path().join("active");
     fs::write(&active, b"unexpected").expect("write unexpected destination");
     let authority = acquire(directory.path());
@@ -167,10 +145,7 @@ fn symlink_replacement_preserves_an_unexpected_regular_destination() {
 #[cfg(unix)]
 #[test]
 fn durable_removal_handles_files_links_and_missing_entries() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let file = directory.path().join("launcher");
     let link = directory.path().join("active");
     fs::write(&file, b"launcher").expect("write launcher");
@@ -197,10 +172,7 @@ fn durable_removal_handles_files_links_and_missing_entries() {
 #[cfg(unix)]
 #[test]
 fn durable_removal_refuses_directories() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     fs::create_dir(directory.path().join("unit")).expect("create nested directory");
     let authority = acquire(directory.path());
 
@@ -213,10 +185,7 @@ fn durable_removal_refuses_directories() {
 #[cfg(unix)]
 #[test]
 fn directory_authority_is_exclusive() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let authority = acquire(directory.path());
 
     assert!(
@@ -236,10 +205,7 @@ fn directory_authority_is_exclusive() {
 #[cfg(unix)]
 #[test]
 fn directory_authority_refuses_to_mutate_its_lock_entry() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     fs::write(directory.path().join("replacement"), b"replacement").expect("write replacement");
     let authority = acquire(directory.path());
 
@@ -260,10 +226,7 @@ fn directory_authority_refuses_to_mutate_its_lock_entry() {
 #[cfg(unix)]
 #[test]
 fn directory_authority_survives_parent_path_replacement() {
-    let root = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let root = support::temporary_directory();
     let current = root.path().join("current");
     let original = root.path().join("original");
     fs::create_dir(&current).expect("create governed directory");
@@ -287,10 +250,7 @@ fn directory_authority_survives_parent_path_replacement() {
 
 #[test]
 fn directory_source_cannot_replace_a_regular_destination() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let source = directory.path().join("source.dir");
     let destination = directory.path().join("state.json");
     fs::create_dir(&source).expect("create directory source");
@@ -304,10 +264,7 @@ fn directory_source_cannot_replace_a_regular_destination() {
 
 #[test]
 fn replacement_into_a_missing_parent_preserves_the_source() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let source = directory.path().join("source.tmp");
     let destination = directory.path().join("missing").join("state.json");
     fs::write(&source, b"new").expect("write source");
@@ -328,10 +285,7 @@ fn unopenable_parent_fails_before_the_destination_changes() {
         return;
     }
 
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let parent = directory.path().join("parent");
     fs::create_dir(&parent).expect("create parent");
     let source = directory.path().join("source.tmp");
@@ -350,10 +304,7 @@ fn unopenable_parent_fails_before_the_destination_changes() {
 
 #[test]
 fn a_regular_file_opens_for_sync() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let path = directory.path().join("state.json");
     fs::write(&path, b"state").expect("write file");
 
@@ -363,10 +314,7 @@ fn a_regular_file_opens_for_sync() {
 
 #[test]
 fn a_directory_is_refused_for_sync() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
 
     open_regular_no_follow_for_sync(directory.path()).expect_err("a directory is not a file");
 }
@@ -374,10 +322,7 @@ fn a_directory_is_refused_for_sync() {
 #[cfg(unix)]
 #[test]
 fn a_final_symlink_is_refused_for_sync() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let target = directory.path().join("target.json");
     let link = directory.path().join("state.json");
     fs::write(&target, b"state").expect("write target");
@@ -389,10 +334,7 @@ fn a_final_symlink_is_refused_for_sync() {
 #[cfg(unix)]
 #[test]
 fn a_fifo_is_refused_for_sync_without_waiting_for_a_writer() {
-    let directory = tempfile::Builder::new()
-        .prefix("platform-fs-")
-        .tempdir_in(".")
-        .expect("temporary directory");
+    let directory = support::temporary_directory();
     let fifo = directory.path().join("state.json");
     let made = std::process::Command::new("mkfifo")
         .arg(&fifo)
