@@ -104,6 +104,11 @@ cat >"$SANDBOX/bin/read-loop" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 [ -z "${READ_LOOP_PID_FILE:-}" ] || printf '%s\n' "$$" >"$READ_LOOP_PID_FILE"
+# The first terminal read must already belong to this job.
+if [ -t 0 ]; then
+  read -r group foreground < <(ps -o pgid=,tpgid= -p "$$")
+  test "$group" = "$foreground"
+fi
 [ -z "${READ_LOOP_READY:-}" ] || : >"$READ_LOOP_READY"
 printf 'loop-ready\n'
 while IFS= read -r value; do
