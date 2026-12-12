@@ -660,6 +660,8 @@ fn bench_canvas_handoff(c: &mut Criterion) {
 }
 
 fn bench_backend_routing(c: &mut Criterion) {
+    let runtime = tokio::runtime::Runtime::new().expect("benchmark runtime should initialize");
+    let _guard = runtime.enter();
     let mut group = c.benchmark_group("core_backend_routing");
     group.throughput(Throughput::Elements(120));
 
