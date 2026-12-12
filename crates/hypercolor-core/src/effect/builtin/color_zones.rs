@@ -178,30 +178,27 @@ impl EffectRenderer for ColorZonesRenderer {
         let height = input.canvas_height.max(1) as f32;
         let (rows, cols) = self.grid_dimensions();
 
-        for y in 0..input.canvas_height {
+        canvas.fill_with(|x, y| {
             let ny = (y as f32 + 0.5) / height;
-            for x in 0..input.canvas_width {
-                let nx = (x as f32 + 0.5) / width;
+            let nx = (x as f32 + 0.5) / width;
+            let rgba = if self.blend <= f32::EPSILON {
+                // Hard zone boundaries.
+                let col = ((nx * f32::from(cols)).floor() as u8).min(cols - 1);
+                let row = ((ny * f32::from(rows)).floor() as u8).min(rows - 1);
+                let color = self.zone_color(usize::from(row), usize::from(col), cols);
+                LinearRgba::new(color[0], color[1], color[2], color[3])
+            } else {
+                self.sample_blended(nx, ny, rows, cols)
+            };
 
-                let rgba = if self.blend <= f32::EPSILON {
-                    // Hard zone boundaries.
-                    let col = ((nx * f32::from(cols)).floor() as u8).min(cols - 1);
-                    let row = ((ny * f32::from(rows)).floor() as u8).min(rows - 1);
-                    let color = self.zone_color(usize::from(row), usize::from(col), cols);
-                    LinearRgba::new(color[0], color[1], color[2], color[3])
-                } else {
-                    self.sample_blended(nx, ny, rows, cols)
-                };
-
-                let output = LinearRgba::new(
-                    rgba.r * self.brightness,
-                    rgba.g * self.brightness,
-                    rgba.b * self.brightness,
-                    rgba.a,
-                );
-                canvas.set_pixel(x, y, output.to_encoded());
-            }
-        }
+            let output = LinearRgba::new(
+                rgba.r * self.brightness,
+                rgba.g * self.brightness,
+                rgba.b * self.brightness,
+                rgba.a,
+            );
+            output.to_encoded()
+        });
 
         Ok(())
     }
