@@ -120,10 +120,12 @@ test("Studio rejected control edits restore the canonical value without remounti
 test("Studio advanced layer edits keep the disclosure open and preserve scrolling", async ({ page }) => {
   const fixture = await openControls(page);
   const disclosure = fixture.inspector.locator("article details");
-  await disclosure.locator("summary").click();
+  const summary = disclosure.locator("summary");
+  await summary.click();
   const scaleY = disclosure.locator('div:has(> label:text-is("Scale Y")) > input[type="range"]');
   await scaleY.scrollIntoViewIfNeeded();
   await expect.poll(async () => Number(await scaleY.inputValue())).toBe(1);
+  const initialHeight = (await summary.boundingBox()).height;
   const beforeScroll = await scrollState(scaleY);
   expect(beforeScroll.some((offset) => offset > 100)).toBe(true);
   const beforeReads = fixture.reads.length;
@@ -139,6 +141,8 @@ test("Studio advanced layer edits keep the disclosure open and preserve scrollin
   expect(fixture.scene.zones[1].layers[0].id).toBe(replacementId(43));
   await expect(disclosure).toHaveAttribute("open", "");
   await expect.poll(async () => Number(await scaleY.inputValue())).toBe(1.5);
+  await expect(summary.locator("[data-layer-reset]")).toBeVisible();
+  expect((await summary.boundingBox()).height).toBe(initialHeight);
   expect(await scrollState(scaleY)).toEqual(beforeScroll);
   expect(fixture.reads.slice(beforeReads).filter((path) => path === `/api/v1/effects/${EFFECT}`)).toEqual([]);
   expect(fixture.unexpectedWrites).toEqual([]);
