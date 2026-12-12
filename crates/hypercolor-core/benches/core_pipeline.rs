@@ -144,15 +144,12 @@ fn patterned_canvas(width: u32, height: u32) -> Canvas {
     let height_span = height.saturating_sub(1).max(1);
     let diagonal_span = width_span + height_span;
 
-    for y in 0..height {
-        for x in 0..width {
-            let red = u8::try_from((x * 255) / width_span).expect("red channel fits in u8");
-            let green = u8::try_from((y * 255) / height_span).expect("green channel fits in u8");
-            let blue =
-                u8::try_from(((x + y) * 255) / diagonal_span).expect("blue channel fits in u8");
-            canvas.set_pixel(x, y, Rgba::new(red, green, blue, 255));
-        }
-    }
+    canvas.fill_with(|x, y| {
+        let red = u8::try_from((x * 255) / width_span).expect("red channel fits in u8");
+        let green = u8::try_from((y * 255) / height_span).expect("green channel fits in u8");
+        let blue = u8::try_from(((x + y) * 255) / diagonal_span).expect("blue channel fits in u8");
+        Rgba::new(red, green, blue, 255)
+    });
 
     canvas
 }
