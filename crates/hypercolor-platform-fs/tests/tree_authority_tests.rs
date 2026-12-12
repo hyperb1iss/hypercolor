@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod socket;
+
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Cursor, Read as _};
@@ -47,30 +49,6 @@ fn write_file(directory: &DirectoryAuthority, name: &str, mode: u32, contents: &
             &mut Cursor::new(contents),
         )
         .expect("create regular file");
-}
-
-/// Create a socket filesystem entry at `path`.
-///
-/// A deep fixture path can exceed the `sockaddr_un` limit, so the socket is
-/// bound at the shorter workspace root on the same filesystem and its inode
-/// renamed into the fixture when the direct bind cannot address the path.
-fn create_socket_entry(path: &std::path::Path) {
-    if std::os::unix::net::UnixListener::bind(path).is_ok() {
-        return;
-    }
-    let crate_dir = std::env::current_dir().expect("test working directory");
-    let workspace_root = crate_dir
-        .parent()
-        .and_then(Path::parent)
-        .expect("crate should live under the workspace root");
-    let staging = tempfile::Builder::new()
-        .prefix(".socket-")
-        .tempdir_in(workspace_root)
-        .expect("short socket staging directory");
-    let staged = staging.path().join("s");
-    let _listener =
-        std::os::unix::net::UnixListener::bind(&staged).expect("bind staged socket entry");
-    fs::rename(&staged, path).expect("move socket entry into the fixture");
 }
 
 #[test]
@@ -604,7 +582,7 @@ fn metadata_and_regular_open_reject_hardlinks_and_special_files() {
         directory.path().join("hardlink"),
     )
     .expect("create hardlink");
-    create_socket_entry(&directory.path().join("socket"));
+    socket::create_socket_entry(&directory.path().join("socket"));
 
     let hardlink = root
         .entry_metadata(Path::new("hardlink"))
@@ -957,7 +935,7 @@ fn cleanup_rejects_hardlinks_and_special_members() {
     let special = root
         .create_private_staging_directory(Path::new(".hypercolor-stage-special"))
         .expect("create special staging directory");
-    create_socket_entry(&directory.path().join(".hypercolor-stage-special/socket"));
+    socket::create_socket_entry(&directory.path().join(".hypercolor-stage-special/socket"));
     special
         .remove()
         .expect_err("cleanup must reject special files");
