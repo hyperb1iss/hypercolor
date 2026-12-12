@@ -741,6 +741,51 @@ fn audio_status_backend_tracks_committed_configuration() {
 }
 
 #[test]
+fn silent_audio_accepts_demand_without_starting_a_session() {
+    let manager = InputManager::new();
+    let input = AudioInput::new(&manual_input_config());
+    let handle = input.source_status_handle().expect("audio status");
+    manager
+        .add_source(ManagedSourceRole::audio(Box::new(input)))
+        .expect("register silent source");
+    manager.start_all().expect("start before demand arrives");
+
+    manager.set_audio_capture_active(true).expect("arm demand");
+    let silent = handle.snapshot();
+    assert!(silent.demanded);
+    assert!(!silent.configured);
+    assert_eq!(silent.session_generation, 0);
+    assert_eq!(silent.resource_count, 0);
+    let generation = manager.source_graph_generation();
+    manager.set_audio_capture_active(true).expect("same demand");
+    assert_eq!(manager.source_graph_generation(), generation);
+
+    let mut replacement = manager
+        .plan_audio_runtime_config(
+            true,
+            &AudioPipelineConfig::default(),
+            "active",
+            silent.demanded,
+        )
+        .expect("plan configured source")
+        .prepare_with_synthetic_capture_for_testing()
+        .expect("stage synthetic capture")
+        .into_source_swap();
+    manager
+        .commit_source_swap(&mut replacement)
+        .expect("commit configured source")
+        .retire();
+    let registry = manager.source_status_registry().snapshot();
+    let active = &registry.statuses()[0];
+    assert!(active.configured && active.demanded);
+    assert!(active.session_generation > 0);
+    manager
+        .set_audio_capture_active(false)
+        .expect("drop demand");
+    assert!(!manager.source_status_registry().snapshot().statuses()[0].demanded);
+}
+
+#[test]
 fn failed_audio_reconfiguration_preserves_committed_backend() {
     let initial = manual_input_config();
     let input = AudioInput::new(&initial);

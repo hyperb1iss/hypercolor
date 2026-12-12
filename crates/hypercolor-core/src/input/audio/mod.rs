@@ -1344,20 +1344,17 @@ impl AudioInput {
 
     fn set_capture_active_state(&mut self, active: bool) -> anyhow::Result<()> {
         let previous = self.capture_active;
-        self.status.set_policy(
-            !matches!(self.config.source, AudioSourceType::None),
-            true,
-            active,
-        )?;
-        if previous == active {
-            if active && self.running && self.capture.is_none() {
-                self.start_capture_stream()?;
-            }
+        let configured = !matches!(self.config.source, AudioSourceType::None);
+        self.status.set_policy(configured, true, active)?;
+        // Silent sources can be demanded, but cannot own a capture session.
+        if !self.running || (active && !configured) {
+            self.capture_active = active;
             return Ok(());
         }
-
-        if !self.running {
-            self.capture_active = active;
+        if previous == active {
+            if active && self.capture.is_none() {
+                self.start_capture_stream()?;
+            }
             return Ok(());
         }
 
@@ -1365,11 +1362,7 @@ impl AudioInput {
             let status = self.status.begin_session()?;
             if let Err(error) = self.start_capture_stream() {
                 self.status.stop();
-                self.status.set_policy(
-                    !matches!(self.config.source, AudioSourceType::None),
-                    true,
-                    previous,
-                )?;
+                self.status.set_policy(configured, true, previous)?;
                 self.drop_capture_stream("capture activation rolled back");
                 return Err(error);
             }
