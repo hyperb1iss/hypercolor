@@ -59,9 +59,9 @@ Without MCP or the CLI, the REST equivalents are `POST /api/v1/effects/install`
   full brightness before the spatial sampler maps it onto LED positions. Detail
   finer than the LED spacing disappears on hardware, and output brightness
   applies after the capture.
-- **`fresh: false`** (the CLI warns; REST sends `X-Canvas-Fresh: 0`) means nothing
-  rendered during the wait, so the image is the last frame published. A burst
-  stops at the first stale frame.
+- **`fresh: false`** means no new full-size frame arrived. The CLI warns and
+  REST sends `X-Canvas-Fresh: 0`. A burst ends with the last available
+  preview, which can be smaller than the canvas.
 - **Identical frames across a burst usually mean the script threw** inside its
   animation callback: one uncaught error ends the `requestAnimationFrame` chain.
   The console has the error.

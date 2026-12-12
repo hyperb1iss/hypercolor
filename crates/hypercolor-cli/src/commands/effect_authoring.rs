@@ -190,9 +190,7 @@ pub async fn execute_capture(
                 ));
             }
             if captured.iter().any(|frame| !frame.fresh) {
-                ctx.warning(
-                    "Nothing rendered during the capture; this is the last frame published",
-                );
+                ctx.warning("No new full-size frame arrived. Showing the last available preview.");
             }
         }
     }

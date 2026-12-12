@@ -41,7 +41,7 @@ Read-only:
 - `get_sensor_data` (`label` optional): CPU, GPU, memory, raw component temperatures
 - `diagnose` (no arguments): canonical checks, summary counts, captured status snapshot
 - `openrgb_status` (no arguments): host installation, SDK probes, permissions, ownership, and native-first coverage
-- `capture_canvas` (`frames` 1-8 default 1, `interval_ms` default 250, `width` default 320, `format` one of `jpeg`, `png`): the composed canvas as image content blocks, one per frame, plus frame metadata. `fresh: false` means nothing rendered during the wait
+- `capture_canvas` (`frames` 1-8 default 1, `interval_ms` default 250, `width` default 320, `format` one of `jpeg`, `png`): the composed canvas as image content blocks, one per frame, plus frame metadata. `fresh: false` means no new full-size frame arrived during the wait
 - `get_effect_console` (`after`, `limit` default 100, `effect`, `level` one of `debug`, `log`, `warn`, `error`): what HTML effect pages printed, including uncaught script errors with lines in the author's file, after a cursor
 
 Mutating, not destructive:

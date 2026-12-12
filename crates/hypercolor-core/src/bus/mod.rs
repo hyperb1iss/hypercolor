@@ -281,33 +281,24 @@ pub struct CanvasFrame {
     /// Canvas height in pixels.
     pub height: u32,
     surface: PublishedSurface,
+    reduced_preview: bool,
 }
 
 impl CanvasFrame {
     /// Creates an empty frame payload.
     #[must_use]
     pub fn empty() -> Self {
-        let surface = PublishedSurface::empty();
-        Self {
-            frame_number: 0,
-            timestamp_ms: 0,
-            width: 0,
-            height: 0,
-            surface,
-        }
+        Self::from_surface(PublishedSurface::empty())
     }
 
     /// Snapshot a canvas for transport.
     #[must_use]
     pub fn from_canvas(canvas: &Canvas, frame_number: u32, timestamp_ms: u32) -> Self {
-        let surface = PublishedSurface::from_canvas(canvas, frame_number, timestamp_ms);
-        Self {
+        Self::from_surface(PublishedSurface::from_canvas(
+            canvas,
             frame_number,
             timestamp_ms,
-            width: canvas.width(),
-            height: canvas.height(),
-            surface,
-        }
+        ))
     }
 
     /// Publish an existing immutable surface without rebuilding its RGBA storage.
@@ -319,7 +310,23 @@ impl CanvasFrame {
             width: surface.width(),
             height: surface.height(),
             surface,
+            reduced_preview: false,
         }
+    }
+
+    /// Record whether this preview was reduced from the render canvas.
+    /// A readback can finish after a viewer requests a different size.
+    #[must_use]
+    pub fn with_canvas_extent(mut self, width: u32, height: u32) -> Self {
+        self.reduced_preview =
+            self.width > 0 && self.height > 0 && (self.width < width || self.height < height);
+        self
+    }
+
+    /// Whether the preview contains fewer pixels than the render canvas.
+    #[must_use]
+    pub const fn is_reduced_preview(&self) -> bool {
+        self.reduced_preview
     }
 
     /// Consume a canvas without cloning its RGBA backing buffer.
@@ -337,16 +344,7 @@ impl CanvasFrame {
     ) -> (Self, bool) {
         let (surface, copied) =
             PublishedSurface::from_owned_canvas_with_copy_info(canvas, frame_number, timestamp_ms);
-        (
-            Self {
-                frame_number,
-                timestamp_ms,
-                width: surface.width(),
-                height: surface.height(),
-                surface,
-            },
-            copied,
-        )
+        (Self::from_surface(surface), copied)
     }
 
     /// Immutable published surface backing this frame.

@@ -300,7 +300,7 @@ A quiet console does not mean the effect looks right. Capture a short burst to j
 }
 ```
 
-The canvas is the full-brightness image before LED sampling. A frame with `fresh: false` means nothing rendered during the wait, so the effect is not drawing at all; the burst stops there.
+The canvas is the full-brightness image before LED sampling. If no new full-size frame arrives, the burst ends with the last available preview marked `fresh: false`. A smaller preview can still show a running effect.
 
 ### 5. Tune without a reload
 

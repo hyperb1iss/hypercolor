@@ -76,6 +76,49 @@ async fn capture_waits_for_a_frame_rendered_after_the_request() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn capture_skips_reduced_readbacks_already_in_flight() {
+    let (bus, runtime) = runtime();
+    let capture = capture_canvas(
+        &runtime,
+        CanvasCaptureRequest::single(CanvasImageFormat::Png),
+    );
+    let publish = async {
+        // The capture is polled first and registers full-resolution demand.
+        assert!(runtime.tracked_canvas_demand().any_full_resolution);
+        bus.canvas_lane()
+            .send_replace(solid_frame(4, 2, MAGENTA, 1).with_canvas_extent(8, 4));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        bus.canvas_lane()
+            .send_replace(solid_frame(8, 4, MAGENTA, 2).with_canvas_extent(8, 4));
+    };
+    let (frames, ()) = tokio::join!(biased; capture, publish);
+    let frames = frames.expect("native capture");
+    assert_eq!(frames.len(), 1);
+    assert!(frames[0].fresh);
+    assert_eq!(frames[0].frame_number, 2);
+    assert_eq!((frames[0].source_width, frames[0].source_height), (8, 4));
+}
+
+#[tokio::test(start_paused = true)]
+async fn reduced_preview_is_only_a_stale_fallback_if_rendering_stops() {
+    let (bus, runtime) = runtime();
+    let request = CanvasCaptureRequest {
+        frames: 2,
+        ..CanvasCaptureRequest::single(CanvasImageFormat::Png)
+    };
+    let capture = capture_canvas(&runtime, request);
+    let publish = async {
+        bus.canvas_lane()
+            .send_replace(solid_frame(4, 2, MAGENTA, 1).with_canvas_extent(8, 4));
+    };
+    let (frames, ()) = tokio::join!(biased; capture, publish);
+    let frames = frames.expect("stale fallback");
+    assert_eq!(frames.len(), 1);
+    assert!(!frames[0].fresh);
+    assert_eq!((frames[0].width, frames[0].height), (4, 2));
+}
+
+#[tokio::test(start_paused = true)]
 async fn capture_falls_back_to_the_last_frame_when_rendering_is_quiet() {
     let (bus, runtime) = runtime();
     // The last frame the render thread published before it went quiet.

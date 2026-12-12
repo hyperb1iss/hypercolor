@@ -304,7 +304,10 @@ pub(crate) fn publish_frame_updates(
                 tracked_canvas_receivers,
                 state.preview_runtime.tracked_canvas_demand().max_fps,
             );
-            state.event_bus.canvas_lane().send_replace(canvas_frame);
+            state.event_bus.canvas_lane().send_replace(
+                canvas_frame
+                    .with_canvas_extent(state.canvas_dims.width(), state.canvas_dims.height()),
+            );
         }
     }
     state
