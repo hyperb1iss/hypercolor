@@ -50,7 +50,7 @@ packets or direct per-physical-channel NOS2 packets.
 Bliss provided the official `~/dev/nolliecontroller` source tree. That source supersedes earlier community-only assumptions in this spec:
 
 - NOS2 HID devices use VID `0x16D5` with direct 1024-byte per-physical-channel packets, not the grouped `0x40` Gen-2 format used by VID `0x3061`.
-- CDC variants exist for Nollie1 (`0x16D5:0x2A01`) and Nollie8 (`0x16D5:0x2A08`) using 64-byte serial writes at 115200 8N1.
+- Nollie1 (`0x16D5:0x2A01`) uses CDC serial. The Nollie 8 OS2_1 (`0x16D5:0x2A08`) exposes both CDC and HID. Hypercolor sends lighting commands on HID interface 2.
 - Discontinued devices under VID `0x16D1`, VID `0x16D2`, and VID `0x16D3` are supported with their official 65-byte packet formats.
 - PID `0x16D2:0x1617` and `0x16D2:0x1618` are Nollie L1/L2 v1.2 in the official source, not Nollie 28/12 rev B/C.
 - `0x16D5:0x1F01` remains ambiguous: existing Hypercolor support treats it as PrismRGB Prism 8, while the NOS2 source also identifies it as Nollie 8 v2. Without a reliable runtime discriminator, the registry keeps the existing Prism 8 descriptor.
@@ -92,7 +92,7 @@ logical product when the same PID is reused across VIDs.
 | Nollie 16 v3 NOS2               | `0x16D5`                | `0x4716`, `0x2A16`     | HID             | 0         | 16 x 256               | GRB    |
 | Nollie 32 NOS2                  | `0x16D5`                | `0x4714`, `0x2A32`     | HID             | 0         | 20 x 256 + cables      | GRB    |
 | Nollie 1 CDC                    | `0x16D5`                | `0x2A01`               | CDC serial      | 1         | 1 x 630                | GRB    |
-| Nollie 8 CDC                    | `0x16D5`                | `0x2A08`               | CDC serial      | 1         | 8 x 126                | GRB    |
+| Nollie 8 OS2_1                  | `0x16D5`                | `0x2A08`               | HID             | 2         | 8 x 126                | GRB    |
 | Nollie Matrix                   | `0x16D3`                | `0x0001`               | HID             | 2         | 1 x 256                | RGB    |
 | Legacy Nollie 8 / 16 / 28 rows  | `0x16D1`                | `0x1612`, `0x1613`, `0x1615`-`0x1618` | HID | 2 | model-specific | RGB    |
 | Legacy Nollie 2 / TT            | `0x16D1`                | `0x1619`, `0x1620`     | HID             | 2         | 2 x 512                | RGB    |
@@ -142,10 +142,10 @@ channel addressing are selected by `NollieModel::protocol_kind()`.
 
 | Kind             | Devices                                           | Transport / size                       | Frame carrier                                      |
 | ---------------- | ------------------------------------------------- | -------------------------------------- | -------------------------------------------------- |
-| Modern Gen-1     | Nollie1, Nollie 8 v2, Prism 8                     | HID, 65 bytes                          | 21-LED packets, optional `[0x00, 0xFF]` commit     |
+| Modern Gen-1     | Nollie1, Nollie 8 v2 and OS2_1, Prism 8           | HID, 65 bytes                          | 21-LED packets, optional `[0x00, 0xFF]` commit     |
 | Dense Gen-1      | Nollie 28/12, Matrix, v1.2 8/16/L1/L2             | HID, 65 bytes                          | Dense 21-LED packets, model-specific commit        |
 | Legacy header    | VID `0x16D1` discontinued boards                  | HID, 65 bytes                          | 20-LED packets with a 5-byte legacy header         |
-| CDC serial       | Nollie1 CDC, Nollie8 CDC                          | Serial, 64 bytes at 115200 8N1         | 21-LED blocks plus `0xFF` show packet              |
+| CDC serial       | Nollie1 CDC                                       | Serial, 64 bytes at 115200 8N1         | 21-LED blocks plus `0xFF` show packet              |
 | Gen-2 grouped    | VID `0x3061` Nollie16v3 and Nollie32              | HID, 1024 color / 513 settings bytes   | V2 `[0x40]` groups or Nollie32 V1 standalone rows  |
 | NOS2 HID         | VID `0x16D5` Nollie16v3/Nollie32 firmware 2.x     | HID, 1024 bytes                        | Direct per-physical-channel packets                |
 | Stream65         | Nollie4, Nollie8 Youth                            | HID, 65 bytes                          | `0x86` count config plus 20-LED channel stream     |
@@ -154,7 +154,7 @@ channel addressing are selected by `NollieModel::protocol_kind()`.
 
 Color order is model-specific:
 
-- GRB: Nollie1, Nollie 8 v2, Prism 8, CDC variants, Gen-2 grouped, NOS2 HID, Stream65, and Nollie32 cable rows.
+- GRB: Modern Gen-1, Nollie1 CDC, Gen-2 grouped, NOS2 HID, Stream65, and Nollie32 cable rows.
 - RGB: Nollie 28/12, Matrix, v1.2 L1/L2/8/16 rows, and VID `0x16D1` legacy header boards.
 
 Brightness scaling is `1.00` for all Nollie-branded SKUs. Prism 8 keeps its existing
@@ -195,7 +195,7 @@ steady-state output:
 
 ### 4.1 Modern Gen-1 HID
 
-Modern Gen-1 covers Nollie1, Nollie 8 v2, and Prism 8. Packets are 65-byte HID
+Nollie 8 v2 and OS2_1 use the same encoder. Packets are 65-byte HID
 reports with report ID `0x00`, a packet ID at offset 1, and up to 21 LEDs of color
 data at offset 2.
 
@@ -210,6 +210,17 @@ Modern Gen-1 init sends firmware query `[0x00, 0xFC, 0x01]`, channel-count query
 `[0x00, 0xFC, 0x03]`, and hardware static-effect packet `[0x00, 0xFE, 0x02, ...]`.
 The current implementation preserves raw responses but does not parse firmware,
 channel-count, or voltage telemetry into protocol state.
+
+The first frame writes every packet. After a successful write, the encoder
+skips packets that stayed black. A packet that turns black goes out once to
+clear its LEDs. A failed or unconfirmed write forces a full frame next time.
+The eight-channel models still send a commit on every frame.
+
+On OS2_1, the controller returns to its onboard effect after about 500 ms
+without color data. A commit alone cannot keep it in direct mode. Every
+200 ms the driver replays the last confirmed packet 0, followed by a commit
+on eight-channel models. It skips the replay if it sent packet 0 within
+the past 100 ms or has yet to confirm a frame.
 
 Shutdown re-emits the hardware static effect and hardware mode (`0xFE 0x01`).
 Nollie1 also sends a final `[0x00, 0xFF]` commit during shutdown because normal
@@ -244,7 +255,7 @@ legacy Nollie 28/12 use marker `0` and no shutdown commit.
 
 ### 4.4 CDC Serial
 
-Nollie1 CDC (`0x16D5:0x2A01`) and Nollie8 CDC (`0x16D5:0x2A08`) stream 64-byte
+Nollie1 CDC (`0x16D5:0x2A01`) streams 64-byte
 serial blocks at 115200 8N1. Byte 0 is the packet ID, bytes 1..63 hold up to
 21 GRB LEDs, and a final 64-byte packet with byte 0 set to `0xFF` shows the frame.
 

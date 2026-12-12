@@ -1,4 +1,5 @@
 use hypercolor_hal::attachment_profile::effective_attachment_slots;
+use hypercolor_hal::database::ProtocolDatabase;
 use hypercolor_types::attachment::ComponentBinding;
 use hypercolor_types::device::{
     ConnectionType, DeviceCapabilities, DeviceColorFormat, DeviceFamily, DeviceId, DeviceInfo,
@@ -107,6 +108,46 @@ fn prism_s_dual_slot_profiles_keep_gpu_after_atx() {
         .expect("gpu slot should exist");
 
     assert_eq!(gpu.led_start, 120);
+}
+
+#[test]
+fn nollie8_os2_1_channels_accept_fan_attachments() {
+    use hypercolor_types::attachment::ComponentCategory;
+
+    let descriptor = ProtocolDatabase::lookup(0x16D5, 0x2A08).expect("Nollie 8 OS2_1");
+    let protocol = (descriptor.protocol.build)();
+    let info = DeviceInfo {
+        id: DeviceId::new(),
+        name: descriptor.name.to_owned(),
+        vendor: descriptor.family.vendor_name().to_owned(),
+        family: descriptor.family.clone(),
+        model: None,
+        connection_type: ConnectionType::Usb,
+        origin: DeviceOrigin::native(descriptor.driver_id(), "usb", ConnectionType::Usb)
+            .with_protocol_id(descriptor.protocol.id),
+        segments: protocol.zones(),
+        capabilities: protocol.capabilities(),
+        firmware_version: None,
+    };
+
+    let slots = effective_attachment_slots(&info, &[]);
+    assert_eq!(slots.len(), 8);
+    for slot in slots {
+        assert_eq!(slot.led_count, 126);
+        for category in [
+            ComponentCategory::Strip,
+            ComponentCategory::Fan,
+            ComponentCategory::Aio,
+            ComponentCategory::Heatsink,
+            ComponentCategory::Ring,
+        ] {
+            assert!(
+                slot.suggested_categories.contains(&category),
+                "{} should offer {category:?}",
+                slot.id
+            );
+        }
+    }
 }
 
 #[test]
