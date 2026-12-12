@@ -110,10 +110,19 @@ fn install_signal_handlers() {
 fn install_signal_handlers() {}
 
 #[cfg(unix)]
-fn configure_child(command: &mut Command, _process_group: &ProcessGroup) {
+fn configure_child(command: &mut Command, process_group: &ProcessGroup) {
     command.process_group(0);
+    let tty_fd = process_group.tty_fd;
+    // The child's group exists before pre_exec. Give it the terminal while
+    // SIGTTOU is still ignored, before an early read can stop it with SIGTTIN.
+    // Only async-signal-safe calls are allowed between fork and exec.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
+            if let Some(fd) = tty_fd {
+                if tcsetpgrp(fd, getpgrp()) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
             signal(SIGHUP, SIG_DFL);
             signal(SIGINT, SIG_DFL);
             signal(SIGTERM, SIG_DFL);
@@ -313,6 +322,7 @@ fn run_locked(mut args: env::ArgsOs) -> io::Result<i32> {
     let child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
+            foreground(process_group.tty_fd, process_group.caller);
             remove_lease(&lease_path)?;
             return Err(error);
         }
@@ -320,7 +330,6 @@ fn run_locked(mut args: env::ArgsOs) -> io::Result<i32> {
     let child_pid = child.id();
     let child_group = child_pid;
     fs::write(&lease_path, format!("{child_group}\n"))?;
-    foreground(process_group.tty_fd, child_group);
     let (code, _forwarded_signal) = wait_for_child(child_pid, child_group, &process_group)?;
     foreground(process_group.tty_fd, process_group.caller);
     if !process_group_active(child_group) {
