@@ -43,8 +43,15 @@ test("cold Settings link focuses Discovery once after delayed configuration", as
   await expect(discovery).toHaveCount(0);
   ready();
   await expect(discovery).toBeFocused();
-  await expect.poll(async () => (await discovery.boundingBox())?.y).toBeLessThan(160);
-  expect((await discovery.boundingBox()).y).toBeGreaterThanOrEqual(88);
+  await page.evaluate(() => document.fonts.ready);
+  const position = await discovery.evaluate((section) => ({
+    section: section.getBoundingClientRect().top,
+    title: section.querySelector("h2").getBoundingClientRect().top,
+    toolbarBottom: section.closest(".page-scroll").getBoundingClientRect().top,
+  }));
+  expect(position.section).toBeLessThan(160);
+  expect(position.section).toBeGreaterThanOrEqual(88);
+  expect(position.title).toBeGreaterThanOrEqual(position.toolbarBottom);
   const toggle = page.getByRole("switch", { name: "Session Awareness" });
   await toggle.focus();
   await toggle.press("Space");
@@ -81,7 +88,33 @@ test("Settings waits for all writes, rolls back refusals and retries the same va
 });
 
 test("phone audio meters keep their usable width and settings controls have names", async ({ page }) => {
+  // Include the long install URL even when this build omits the bridge.
+  const driver = {
+    descriptor: {
+      id: "openrgb", display_name: "OpenRGB Fallback", module_kind: "bridge",
+      transports: [{ kind: "bridge", availability: { status: "available" } }],
+      capabilities: {
+        config: true, discovery: true, pairing: false, output_backend: true,
+        protocol_catalog: false, runtime_cache: false, credentials: false,
+        presentation: true, controls: false,
+      },
+      api_schema_version: 3, config_version: 1, default_enabled: false,
+    },
+    presentation: { label: "OpenRGB Fallback" }, enabled: false, config_key: "drivers.openrgb",
+  };
+  const note = "Install the rules from https://gitlab.com/CalcProgrammer1/OpenRGB/-/raw/release_candidate_1.0rc3.1/60-openrgb.rules";
+  await page.route("**/api/v1/drivers", (route) => route.fulfill({
+    json: envelope({ items: [driver], total: 1 }),
+  }));
+  await page.route("**/api/v1/system/openrgb", (route) => route.fulfill({
+    json: envelope({
+      compiled: true, enabled: false, platform: "linux", bridge_config: { enabled: false },
+      install_hints: [{ command: "sudo apt install openrgb", note }],
+      probes: [], permission_checks: [], coverage: [], output_disabled_count: 0,
+    }),
+  }));
   await settings(page, "/settings");
+  await expect(page.getByText(note)).toBeVisible();
   for (const width of [320, 390, 767, 768, 1023, 1024, 1279, 1280, 1440]) {
     await page.setViewportSize({ width, height: 800 });
     const meters = page.getByRole("meter");

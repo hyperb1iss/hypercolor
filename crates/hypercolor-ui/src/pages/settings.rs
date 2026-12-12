@@ -312,7 +312,9 @@ pub fn SettingsPage() -> impl IntoView {
                 target.set_tab_index(-1);
                 let _ = target.focus();
             }
-            scroll_into_view_start(&el);
+            // Open directly on the requested section. Smooth scrolling here
+            // targets stale coordinates if fonts or capture notices reflow.
+            el.scroll_into_view();
         }
     });
 
@@ -484,7 +486,7 @@ pub fn SettingsPage() -> impl IntoView {
             </PageHeader>
 
             // Scrollable content
-            <div class="ambient-scroll page-scroll flex-1 overflow-y-auto scroll-smooth" style:--ambient-hue=crate::ambient::hue_style()>
+            <div class="ambient-scroll page-scroll flex-1 overflow-y-auto scroll-pt-4" style:--ambient-hue=crate::ambient::hue_style()>
                 // Loading skeleton
                 {move || {
                     if !config_loaded.get() {
