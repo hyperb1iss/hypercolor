@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::rc::Rc;
+
 use dom_struct::dom_struct;
 use html5ever::{LocalName, Prefix, local_name, ns};
 use js::context::JSContext;
@@ -19,9 +21,10 @@ use stylo_dom::ElementState;
 use crate::dom::bindings::codegen::Bindings::HTMLOrSVGOrMathMLElementBinding::FocusOptions;
 use crate::dom::bindings::codegen::Bindings::MathMLElementBinding::MathMLElementMethods;
 use crate::dom::bindings::inheritance::Castable;
-use crate::dom::bindings::root::{DomRoot, LayoutDom};
+use crate::dom::bindings::root::{DomRoot, LayoutDom, MutNullableDom};
 use crate::dom::document::Document;
 use crate::dom::document::focus::FocusableArea;
+use crate::dom::domstringmap::DOMStringMap;
 use crate::dom::element::attributes::storage::AttrRef;
 use crate::dom::element::{AttributeMutation, Element};
 use crate::dom::node::focus::FocusTrigger;
@@ -32,6 +35,7 @@ use crate::dom::window::scrolling_box::{ScrollAxisState, ScrollRequirement};
 #[dom_struct]
 pub(crate) struct MathMLElement {
     element: Element,
+    dataset: MutNullableDom<DOMStringMap>,
 }
 
 /// <https://w3c.github.io/mathml-core/#dom-mathmlelement>
@@ -49,6 +53,7 @@ impl MathMLElement {
                 prefix,
                 document,
             ),
+            dataset: Default::default(),
         }
     }
 
@@ -59,9 +64,9 @@ impl MathMLElement {
         document: &Document,
         proto: Option<HandleObject>,
     ) -> DomRoot<MathMLElement> {
-        Node::reflect_node_with_proto(
+        Node::reflect_weak_referenceable_node_with_proto(
             cx,
-            Box::new(MathMLElement::new_inherited(tag_name, prefix, document)),
+            Rc::new(MathMLElement::new_inherited(tag_name, prefix, document)),
             document,
             proto,
         )
@@ -236,6 +241,12 @@ impl<'dom> LayoutDom<'dom, MathMLElement> {
 
 impl MathMLElementMethods<crate::DomTypeHolder> for MathMLElement {
     global_event_handlers!();
+
+    /// <https://html.spec.whatwg.org/multipage/#dom-dataset>
+    fn Dataset(&self, cx: &mut JSContext) -> DomRoot<DOMStringMap> {
+        self.dataset
+            .or_init(|| DOMStringMap::new(cx, self.upcast()))
+    }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-noncedelement-nonce>
     fn Nonce(&self) -> DOMString {

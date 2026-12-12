@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.88.0"
 name = "servo-script"
-version = "0.8.0"
+version = "0.9.0"
 authors = ["The Servo Project Developers"]
 build = "build.rs"
 publish = true
@@ -71,7 +71,6 @@ webgpu = [
 ]
 webxr = [
     "webgl",
-    "gamepad",
     "webxr-api",
     "script_bindings/webxr",
 ]
@@ -103,7 +102,7 @@ version = "0.23.0"
 version = "2.11"
 
 [dependencies.brotli]
-version = "8.0.3"
+version = "9.1.1"
 optional = true
 
 [dependencies.buf-read-ext]
@@ -115,10 +114,6 @@ features = ["serde"]
 
 [dependencies.chardetng]
 version = "1.0"
-
-[dependencies.chrono]
-version = "0.4"
-features = ["serde"]
 
 [dependencies.content-security-policy]
 version = "0.9"
@@ -139,20 +134,20 @@ features = ["serde"]
 version = "0.3"
 
 [dependencies.deny_public_fields]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-deny-public-fields"
 
 [dependencies.devtools_traits]
-version = "=0.8.0"
+version = "=0.9.0"
 optional = true
 package = "servo-devtools-traits"
 
 [dependencies.dom_struct]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-dom-struct"
 
 [dependencies.embedder_traits]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-embedder-traits"
 
 [dependencies.encoding_rs]
@@ -166,11 +161,11 @@ version = "0.22"
 version = "1.1"
 
 [dependencies.fonts]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-fonts"
 
 [dependencies.fonts_traits]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-fonts-traits"
 
 [dependencies.glow]
@@ -192,7 +187,7 @@ version = "1.4"
 version = "1.9"
 
 [dependencies.hyper_serde]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-hyper-serde"
 
 [dependencies.icu_locale_core]
@@ -208,8 +203,11 @@ version = "0.23"
 [dependencies.itertools]
 version = "0.15"
 
+[dependencies.jiff]
+version = "1.0.0"
+
 [dependencies.js]
-version = "=0.26.13"
+version = "=0.28.0"
 features = [
     "intl",
     "libz-sys",
@@ -218,7 +216,7 @@ default-features = false
 package = "mozjs"
 
 [dependencies.jstraceable_derive]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-jstraceable-derive"
 
 [dependencies.keyboard-types]
@@ -229,7 +227,7 @@ features = [
 ]
 
 [dependencies.layout_api]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-layout-api"
 
 [dependencies.libc]
@@ -239,7 +237,7 @@ version = "0.2"
 version = "0.4.32"
 
 [dependencies.malloc_size_of]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-malloc-size-of"
 
 [dependencies.malloc_size_of_derive]
@@ -249,11 +247,11 @@ version = "0.1"
 version = "0.40"
 
 [dependencies.media]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-media-thread"
 
 [dependencies.metrics]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-metrics"
 
 [dependencies.mime]
@@ -263,7 +261,7 @@ version = "0.3.13"
 version = "2.0.5"
 
 [dependencies.net_traits]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-net-traits"
 
 [dependencies.nom-rfc8288]
@@ -276,7 +274,7 @@ version = "0.2"
 version = "1.17.0"
 
 [dependencies.paint_api]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-paint-api"
 
 [dependencies.parking_lot]
@@ -291,7 +289,7 @@ version = "0.14"
 features = ["macros"]
 
 [dependencies.pixels]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-pixels"
 
 [dependencies.postcard]
@@ -300,7 +298,7 @@ features = ["use-std"]
 default-features = false
 
 [dependencies.profile_traits]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-profile-traits"
 
 [dependencies.rand]
@@ -310,30 +308,30 @@ version = "0.10"
 version = "1.12"
 
 [dependencies.resvg]
-version = "0.48.1"
+version = "0.50.0"
 
 [dependencies.rustc-hash]
 version = "2.1.2"
 
 [dependencies.script_bindings]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-script-bindings"
 
 [dependencies.script_traits]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-script-traits"
 
 [dependencies.script_webcrypto]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-script-webcrypto"
 
 [dependencies.script_webgpu]
-version = "=0.8.0"
+version = "=0.9.0"
 optional = true
 package = "servo-script-webgpu"
 
 [dependencies.selectors]
-version = "0.42.0"
+version = "0.43.0"
 
 [dependencies.serde]
 version = "1.0.228"
@@ -344,38 +342,38 @@ version = "1.0"
 features = ["preserve_order"]
 
 [dependencies.servo-background-hang-monitor-api]
-version = "=0.8.0"
+version = "=0.9.0"
 
 [dependencies.servo-base]
-version = "=0.8.0"
+version = "=0.9.0"
 
 [dependencies.servo-bluetooth-traits]
-version = "=0.8.0"
+version = "=0.9.0"
 optional = true
 
 [dependencies.servo-canvas-traits]
-version = "=0.8.0"
+version = "=0.9.0"
 
 [dependencies.servo-config]
-version = "=0.8.0"
+version = "=0.9.0"
 
 [dependencies.servo-constellation-traits]
-version = "=0.8.0"
+version = "=0.9.0"
 
 [dependencies.servo-geometry]
-version = "=0.8.0"
+version = "=0.9.0"
 
 [dependencies.servo-media]
-version = "=0.8.0"
+version = "=0.9.0"
 
 [dependencies.servo-tracing]
-version = "=0.8.0"
+version = "=0.9.0"
 
 [dependencies.servo-url]
-version = "=0.8.0"
+version = "=0.9.0"
 
 [dependencies.servo-webvtt]
-version = "=0.8.0"
+version = "=0.9.0"
 
 [dependencies.servo_arc]
 version = "0.6.0"
@@ -388,7 +386,7 @@ features = [
 ]
 
 [dependencies.storage_traits]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-storage-traits"
 
 [dependencies.strum]
@@ -396,19 +394,19 @@ version = "0.28"
 features = ["derive"]
 
 [dependencies.stylo]
-version = "0.23.0"
+version = "0.25.0"
 
 [dependencies.stylo_atoms]
-version = "0.23.0"
+version = "0.25.0"
 
 [dependencies.stylo_dom]
-version = "0.23.0"
+version = "0.25.0"
 
 [dependencies.stylo_malloc_size_of]
-version = "0.23.0"
+version = "0.25.0"
 
 [dependencies.stylo_traits]
-version = "0.23.0"
+version = "0.25.0"
 
 [dependencies.swapper]
 version = "0.1"
@@ -430,7 +428,7 @@ features = [
 package = "time"
 
 [dependencies.timers]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-timers"
 
 [dependencies.tracing]
@@ -464,7 +462,7 @@ version = "0.3.0"
 version = "0.54.0"
 
 [dependencies.webgpu_traits]
-version = "=0.8.0"
+version = "=0.9.0"
 optional = true
 package = "servo-webgpu-traits"
 
@@ -472,7 +470,7 @@ package = "servo-webgpu-traits"
 version = "0.70"
 
 [dependencies.webxr-api]
-version = "=0.8.0"
+version = "=0.9.0"
 optional = true
 package = "servo-webxr-api"
 
@@ -480,7 +478,7 @@ package = "servo-webxr-api"
 version = "0.40"
 
 [dependencies.xpath]
-version = "=0.8.0"
+version = "=0.9.0"
 package = "servo-xpath"
 
 [target.'cfg(not(target_os = "ios"))'.dependencies.mozangle]

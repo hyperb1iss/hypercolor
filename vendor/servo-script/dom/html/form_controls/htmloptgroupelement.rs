@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+use std::rc::Rc;
+
 use dom_struct::dom_struct;
 use html5ever::{LocalName, Prefix, local_name};
 use js::context::JSContext;
@@ -20,6 +22,7 @@ use crate::dom::element::{AttributeMutation, Element};
 use crate::dom::html::htmlelement::HTMLElement;
 use crate::dom::html::htmloptionelement::HTMLOptionElement;
 use crate::dom::html::htmlselectelement::HTMLSelectElement;
+use crate::dom::iterators::ShadowIncluding;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{BindContext, Node, UnbindContext};
 use crate::dom::validation::Validatable;
@@ -54,9 +57,9 @@ impl HTMLOptGroupElement {
         document: &Document,
         proto: Option<HandleObject>,
     ) -> DomRoot<HTMLOptGroupElement> {
-        Node::reflect_node_with_proto(
+        Node::reflect_weak_referenceable_node_with_proto(
             cx,
-            Box::new(HTMLOptGroupElement::new_inherited(
+            Rc::new(HTMLOptGroupElement::new_inherited(
                 local_name, prefix, document,
             )),
             document,
@@ -70,6 +73,29 @@ impl HTMLOptGroupElement {
                 .validity_state(cx)
                 .perform_validation_and_update(cx, ValidationFlags::all());
         }
+    }
+
+    /// Like the [option element nearest ancestor select](https://html.spec.whatwg.org/multipage/#option-element-nearest-ancestor-select),
+    /// but an ancestor optgroup also means there is none.
+    pub(crate) fn nearest_ancestor_select(&self) -> Option<DomRoot<HTMLSelectElement>> {
+        for ancestor in self.upcast::<Node>().ancestors() {
+            let Some(element) = ancestor.downcast::<Element>() else {
+                continue;
+            };
+            if matches!(
+                element.local_name(),
+                &local_name!("datalist") |
+                    &local_name!("hr") |
+                    &local_name!("option") |
+                    &local_name!("optgroup")
+            ) {
+                return None;
+            }
+            if let Some(select) = DomRoot::downcast::<HTMLSelectElement>(ancestor) {
+                return Some(select);
+            }
+        }
+        None
     }
 
     fn owner_select_element(&self) -> Option<DomRoot<HTMLSelectElement>> {
@@ -108,24 +134,13 @@ impl VirtualMethods for HTMLOptGroupElement {
             .unwrap()
             .attribute_mutated(cx, attr, mutation);
         if attr.local_name() == &local_name!("disabled") {
-            let disabled_state = match mutation {
-                AttributeMutation::Set(None) => true,
-                AttributeMutation::Set(Some(_)) => {
-                    // Option group was already disabled.
-                    return;
-                },
-                AttributeMutation::Removed => false,
-            };
-            let element = self.upcast::<Element>();
-            element.set_disabled_state(cx.no_gc(), disabled_state);
-            element.set_enabled_state(cx.no_gc(), !disabled_state);
-
-            let options = element
+            let options = self
                 .upcast::<Node>()
-                .children()
+                .traverse_preorder(ShadowIncluding::No)
                 .filter_map(DomRoot::downcast::<HTMLOptionElement>);
+            // The disabledness of descendant option elements might have changed.
             for option in options {
-                option.update_disabled_state(cx.no_gc());
+                option.upcast::<Element>().invalidate_disabled_state(cx);
             }
         }
     }
