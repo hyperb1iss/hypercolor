@@ -24,7 +24,7 @@ leptos-use-element-visibility = "0.20"
 leptos-use-event-listener = "0.20"
 leptos-use-fn-debounce-throttle = "0.20"
 leptos-use-intersection-observer = "0.20"
-gloo-net = { version = "0.7", features = ["http"] }
+gloo-net = { version = "0.8", features = ["http"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
