@@ -29,7 +29,29 @@ fn publish_preinterned(pending: &mut PendingEvents, key: &Arc<str>, code: &Arc<s
     region.change()
 }
 
-#[test]
+const CONTRACT: &str = "preinterned_neutral_event_delivery_does_not_allocate";
+
+// The counter is process-wide. Run on the main thread so libtest cannot
+// allocate a result-channel waiter during delivery. Keep nextest discovery.
+fn main() {
+    let has_flag = |flag: &str| std::env::args_os().skip(1).any(|arg| arg == flag);
+    if has_flag("--list") {
+        if !has_flag("--ignored") {
+            println!("{CONTRACT}: test");
+        }
+        return;
+    }
+
+    let control = Region::new(GLOBAL);
+    drop(black_box(vec![0_u8; 4096]));
+    let stats = control.change();
+    assert_eq!(stats.allocations, 1);
+    assert_eq!(stats.deallocations, 1);
+
+    preinterned_neutral_event_delivery_does_not_allocate();
+    println!("test {CONTRACT} ... ok");
+}
+
 fn preinterned_neutral_event_delivery_does_not_allocate() {
     let key: Arc<str> = Arc::from("a");
     let code: Arc<str> = Arc::from("windows:set1:none:1e");

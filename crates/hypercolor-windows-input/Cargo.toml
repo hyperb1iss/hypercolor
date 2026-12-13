@@ -37,3 +37,8 @@ windows = { version = "0.62", default-features = false, features = [
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_UI_WindowsAndMessaging",
 ] }
+
+[[test]]
+name = "alloc_contract_tests"
+path = "tests/alloc_contract_tests.rs"
+harness = false
