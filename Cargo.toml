@@ -85,7 +85,7 @@ serde_ignored = "0.1.14"
 serde_path_to_error = "0.1"
 # jsonschema (0.58 through 0.60) enables serde_json/float_roundtrip globally.
 # That feature changes f32 REST decoding before domain validation.
-jsonschema = { version = "=0.61.1", default-features = false }
+jsonschema = { version = "=0.61.2", default-features = false }
 toml = "1.1"
 base64 = "0.23"
 chrono = { version = "0.4.45", default-features = false, features = ["std", "serde", "clock"] }
@@ -212,9 +212,9 @@ reqwest = { version = "0.13", features = ["json", "query"] }
 zerocopy = { version = "0.8", features = ["derive"] }
 
 # Network / device backends
-if-addrs = "0.15.0"
-mdns-sd = "0.21"
-mach2 = "0.7"
+if-addrs = "0.16.0"
+mdns-sd = "0.22"
+mach2 = "0.8"
 nusb = { version = "0.2.7", features = ["tokio"] }
 zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
 
@@ -246,7 +246,7 @@ crossterm = "0.29"
 dpi = "0.1"
 opaline = { version = "0.4", features = ["global-state", "owo-colors", "widgets", "discovery"] }
 tachyonfx = "0.25"
-ratatui-image = { version = "11", default-features = false, features = ["crossterm", "image-defaults"] }
+ratatui-image = { version = "12", default-features = false, features = ["crossterm", "image-defaults"] }
 tokio-tungstenite = "0.30"
 open = "5"
 
