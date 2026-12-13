@@ -20,12 +20,10 @@ mod screen;
 mod screen_stubs;
 #[cfg(all(target_os = "windows", feature = "servo-context"))]
 mod servo_context;
-#[cfg(all(target_os = "windows", feature = "servo-window"))]
+#[cfg(all(target_os = "windows", feature = "servo-context"))]
 mod servo_platform;
-#[cfg(all(not(target_os = "windows"), feature = "servo-window"))]
+#[cfg(all(not(target_os = "windows"), feature = "servo-context"))]
 mod servo_platform_stub;
-#[cfg(all(target_os = "windows", feature = "servo-window"))]
-mod servo_window;
 #[cfg(not(target_os = "windows"))]
 mod stubs;
 #[cfg(target_os = "windows")]
@@ -37,12 +35,10 @@ pub use screen::*;
 pub use screen_stubs::*;
 #[cfg(all(target_os = "windows", feature = "servo-context"))]
 pub use servo_context::*;
-#[cfg(all(target_os = "windows", feature = "servo-window"))]
+#[cfg(all(target_os = "windows", feature = "servo-context"))]
 pub use servo_platform::{WindowsServoPlatform, servo_render_platform};
-#[cfg(all(not(target_os = "windows"), feature = "servo-window"))]
+#[cfg(all(not(target_os = "windows"), feature = "servo-context"))]
 pub use servo_platform_stub::servo_render_platform;
-#[cfg(all(target_os = "windows", feature = "servo-window"))]
-pub use servo_window::hidden_window_rendering_context;
 #[cfg(not(target_os = "windows"))]
 pub use stubs::*;
 #[cfg(target_os = "windows")]

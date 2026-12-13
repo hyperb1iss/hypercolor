@@ -87,14 +87,20 @@ pub struct WindowsServoNativeFrame {
     pub sync_us: u64,
 }
 
-/// Windows Servo rendering context backed by an FBO render target published
-/// into a ring of D3D11 shared textures.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Output {
+    Readback,
+    Shared,
+}
+
+/// Windowless ANGLE context backed by a GL framebuffer.
 ///
-/// Servo renders into one stable GL framebuffer. `present` blits that
+/// CPU sessions read pixels directly. For GPU import, `present` blits the
 /// framebuffer into the next available ring slot and fences the copy;
 /// `native_frame` hands out the newest slot whose fence has signaled so the
 /// Vulkan consumer never races in-flight GL writes.
 pub struct WindowsAngleRenderingContext {
+    output: Output,
     size: Cell<PhysicalSize<u32>>,
     gleam_gl: Rc<dyn Gl>,
     glow_gl: Arc<glow::Context>,
@@ -110,6 +116,19 @@ impl WindowsAngleRenderingContext {
         width: u32,
         height: u32,
         adapter_identity: Option<WindowsDxgiAdapterIdentity>,
+    ) -> Result<Self> {
+        Self::create(width, height, adapter_identity, Output::Shared)
+    }
+
+    pub(crate) fn readback(width: u32, height: u32) -> Result<Self> {
+        Self::create(width, height, None, Output::Readback)
+    }
+
+    fn create(
+        width: u32,
+        height: u32,
+        adapter_identity: Option<WindowsDxgiAdapterIdentity>,
+        output: Output,
     ) -> Result<Self> {
         let size = validate_size(width, height)?;
         ensure_angle_dlls_loaded().map_err(|message| WindowsGpuInteropError::ServoContext {
@@ -148,18 +167,11 @@ impl WindowsAngleRenderingContext {
             let gleam_gl = load_gleam_gl(&device, &context, connection.gl_api());
             let glow_gl = load_glow_gl(&device, &context);
 
-            let native_device = device.native_device();
-            // SAFETY: native_device.d3d11_device is an owned AddRef returned by Surfman.
-            let d3d11 = unsafe {
-                WindowsD3d11Device::from_owned_raw_d3d11_device(
-                    native_device.d3d11_device.cast::<c_void>(),
-                )?
-            };
             let framebuffer = WindowsServoFramebuffer::new(
                 Rc::clone(&gleam_gl),
                 &device,
                 &mut context,
-                &d3d11,
+                output,
                 size,
                 1,
                 1,
@@ -179,6 +191,7 @@ impl WindowsAngleRenderingContext {
         };
 
         Ok(Self {
+            output,
             size: Cell::new(size),
             gleam_gl,
             glow_gl: Arc::new(glow_gl),
@@ -209,13 +222,6 @@ impl WindowsAngleRenderingContext {
             .map_err(context_error("make context current for resize"))?;
         let device = self.device.borrow();
         let mut context = self.context.borrow_mut();
-        let native_device = device.native_device();
-        // SAFETY: native_device.d3d11_device is an owned AddRef returned by Surfman.
-        let d3d11 = unsafe {
-            WindowsD3d11Device::from_owned_raw_d3d11_device(
-                native_device.d3d11_device.cast::<c_void>(),
-            )?
-        };
         let (next_generation, next_ring_epoch) =
             self.framebuffer
                 .borrow()
@@ -230,7 +236,7 @@ impl WindowsAngleRenderingContext {
             Rc::clone(&self.gleam_gl),
             &device,
             &mut context,
-            &d3d11,
+            self.output,
             size,
             next_generation,
             next_ring_epoch,
@@ -330,6 +336,9 @@ impl RenderingContext for WindowsAngleRenderingContext {
     }
 
     fn present(&self) {
+        if self.output == Output::Readback {
+            return;
+        }
         // Publish the render target into the next ring slot. The blit is
         // fenced (not glFinish-ed); `native_frame` only hands out slots whose
         // fences have signaled.
@@ -437,7 +446,7 @@ impl WindowsServoFramebuffer {
         gl: Rc<dyn Gl>,
         device: &Device,
         context: &mut Context,
-        d3d11: &WindowsD3d11Device,
+        output: Output,
         size: PhysicalSize<u32>,
         next_generation: u64,
         ring_epoch: u64,
@@ -448,25 +457,20 @@ impl WindowsServoFramebuffer {
             render_framebuffer_id: 0,
             render_texture_id: 0,
             depth_stencil_renderbuffer_id: 0,
-            slots: Vec::with_capacity(WINDOWS_SERVO_RING_SLOTS),
+            slots: Vec::new(),
             next_slot: 0,
             last_ready_slot: None,
             next_generation,
             ring_epoch,
         };
-        if let Err(error) = framebuffer.init(device, context, d3d11) {
+        if let Err(error) = framebuffer.init(device, context, output) {
             framebuffer.destroy(device, context);
             return Err(error);
         }
         Ok(framebuffer)
     }
 
-    fn init(
-        &mut self,
-        device: &Device,
-        context: &mut Context,
-        d3d11: &WindowsD3d11Device,
-    ) -> Result<()> {
+    fn init(&mut self, device: &Device, context: &mut Context, output: Output) -> Result<()> {
         let gl = Rc::clone(&self.gl);
         let gl = gl.as_ref();
         let size = self.size;
@@ -538,9 +542,19 @@ impl WindowsServoFramebuffer {
             return Err(WindowsGpuInteropError::GlFramebufferIncomplete { status });
         }
 
-        for _ in 0..WINDOWS_SERVO_RING_SLOTS {
-            let slot = create_ring_slot(gl, device, context, d3d11, size)?;
-            self.slots.push(slot);
+        if output == Output::Shared {
+            let native_device = device.native_device();
+            // SAFETY: Surfman returns an owned AddRef for the context's D3D11 device.
+            let d3d11 = unsafe {
+                WindowsD3d11Device::from_owned_raw_d3d11_device(
+                    native_device.d3d11_device.cast::<c_void>(),
+                )?
+            };
+            self.slots.reserve_exact(WINDOWS_SERVO_RING_SLOTS);
+            for _ in 0..WINDOWS_SERVO_RING_SLOTS {
+                self.slots
+                    .push(create_ring_slot(gl, device, context, &d3d11, size)?);
+            }
         }
 
         gl.bind_texture(gl::TEXTURE_2D, 0);
@@ -645,6 +659,9 @@ impl WindowsServoFramebuffer {
 
     /// Returns the newest ring slot whose blit has completed.
     fn acquire_native_frame(&mut self) -> Result<WindowsServoNativeFrame> {
+        if self.slots.is_empty() {
+            return Err(WindowsGpuInteropError::MissingWindowsAngleContext);
+        }
         // First-frame case: nothing has ever been published, so blit the
         // current render target before looking for a completed slot.
         if self.slots.iter().all(|slot| slot.content_generation == 0) {

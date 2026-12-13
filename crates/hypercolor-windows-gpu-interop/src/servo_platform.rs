@@ -1,6 +1,5 @@
-//! [`ServoRenderPlatform`] for Windows: a hidden-window context for CPU
-//! readback and, with `servo-context`, an ANGLE context publishing into a
-//! D3D11 shared-texture ring for GPU import.
+//! Servo on Windows renders to an ANGLE framebuffer. GPU import also
+//! publishes to a D3D11 shared-texture ring.
 
 use std::rc::Rc;
 
@@ -9,7 +8,7 @@ use hypercolor_gpu_frame::servo::{
 };
 use servo::RenderingContext;
 
-use crate::servo_window::hidden_window_rendering_context;
+use crate::WindowsAngleRenderingContext;
 
 /// Build the Windows Servo platform.
 #[must_use]
@@ -31,10 +30,11 @@ impl ServoRenderPlatform for WindowsServoPlatform {
         width: u32,
         height: u32,
     ) -> anyhow::Result<Option<Rc<dyn RenderingContext>>> {
-        hidden_window_rendering_context(width, height).map(Some)
+        Ok(Some(Rc::new(WindowsAngleRenderingContext::readback(
+            width, height,
+        )?)))
     }
 
-    #[cfg(feature = "servo-context")]
     fn create_gpu_import_session(
         &mut self,
         width: u32,
@@ -43,19 +43,8 @@ impl ServoRenderPlatform for WindowsServoPlatform {
     ) -> anyhow::Result<ServoGpuImportSession> {
         gpu_import::create_session(width, height, adapter)
     }
-
-    #[cfg(not(feature = "servo-context"))]
-    fn create_gpu_import_session(
-        &mut self,
-        _width: u32,
-        _height: u32,
-        _adapter: Option<ServoGpuAdapterIdentity>,
-    ) -> anyhow::Result<ServoGpuImportSession> {
-        anyhow::bail!("Windows Servo GPU import support is not compiled in")
-    }
 }
 
-#[cfg(feature = "servo-context")]
 mod gpu_import {
     use std::rc::Rc;
 
