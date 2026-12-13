@@ -16,8 +16,8 @@ use hypercolor_core::bus::{
 use hypercolor_core::effect::EffectRegistry;
 use hypercolor_core::input::screen::PixelExtent;
 use hypercolor_core::input::screen::planner::{
-    ScreenExtentRequest, ScreenNativeExecutionPolicy, ScreenPublicationExecutorRequest,
-    ScreenPublicationKind,
+    ScreenExtentRequest, ScreenHdrPolicy, ScreenNativeExecutionPolicy,
+    ScreenPublicationExecutorRequest, ScreenPublicationKind,
 };
 use hypercolor_core::input::{
     BrowserConnectionIncarnation, BrowserInputChildKey, BrowserInputHandle, BrowserPreviewId,
@@ -344,6 +344,12 @@ fn websocket_input_demand_leases_follow_subscription_lifetime(policy: ScreenNati
     let mixed_branches = demands.screen_branches();
     if binds_cpu {
         assert_eq!(mixed_branches.len(), 2);
+        assert!(mixed_branches.iter().all(|branch| {
+            matches!(
+                branch.request().processing_profile().hdr(),
+                ScreenHdrPolicy::ToneMap(_)
+            )
+        }));
         assert!(mixed_branches.iter().all(|branch| {
             branch.request().executor() == &ScreenPublicationExecutorRequest::Cpu
         }));

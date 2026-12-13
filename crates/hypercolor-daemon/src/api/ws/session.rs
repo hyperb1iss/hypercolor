@@ -32,8 +32,7 @@ use uuid::Uuid;
 
 use hypercolor_core::input::screen::consumer::PixelExtent;
 use hypercolor_core::input::screen::planner::{
-    ScreenAspectPolicy, ScreenExtentRequest, ScreenProcessingProfile, ScreenPublicationKind,
-    ScreenSourceSelector, ScreenUpscalePolicy,
+    ScreenExtentRequest, ScreenPublicationKind, ScreenUpscalePolicy,
 };
 use hypercolor_core::input::{
     BrowserConnectionIncarnation, BrowserInputAttachment, BrowserInputChildKey, BrowserInputHandle,
@@ -920,7 +919,7 @@ impl WsInputDemandLeases {
                     NonZeroU32::new(screen_canvas.height),
                     ScreenUpscalePolicy::Never,
                 );
-                branches.push(screen_branch_demand(
+                branches.push(InputScreenBranchRequest::processed(
                     ScreenPublicationKind::Surface,
                     extent_request,
                     canvas_hz,
@@ -933,7 +932,7 @@ impl WsInputDemandLeases {
                     NonZeroU32::new(self.screen_base_extent.height()),
                     ScreenUpscalePolicy::Never,
                 );
-                branches.push(screen_branch_demand(
+                branches.push(InputScreenBranchRequest::processed(
                     ScreenPublicationKind::Zones {
                         columns: self.screen_grid_cols,
                         rows: self.screen_grid_rows,
@@ -1072,23 +1071,6 @@ pub(super) struct ProjectedInputDemand {
     sensors: Option<InputPublicationDemand>,
     #[cfg(test)]
     screen_requested_extent: Option<PixelExtent>,
-}
-
-/// One browser screen request, bound to an executor by the demand registry
-/// under the screen source's native execution policy.
-fn screen_branch_demand(
-    kind: ScreenPublicationKind,
-    extent: ScreenExtentRequest,
-    requested_hz: NonZeroU32,
-) -> InputScreenBranchRequest {
-    InputScreenBranchRequest::new(
-        ScreenSourceSelector::Configured,
-        kind,
-        extent,
-        ScreenAspectPolicy::Contain,
-        Arc::new(ScreenProcessingProfile::default()),
-        requested_hz,
-    )
 }
 
 /// A stable server-assigned identity for one WebSocket connection lifetime.

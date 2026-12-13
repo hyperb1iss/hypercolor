@@ -1,10 +1,13 @@
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use hypercolor_core::bus::ScreenZonesFrame;
 use hypercolor_core::input::ScreenBranchPublication;
-use hypercolor_core::input::screen::consumer::{PixelExtent, ScreenBranchPayload};
+use hypercolor_core::input::screen::consumer::{PixelExtent, ScreenBranchPayload, SectorGrid};
 
 use super::RenderThreadState;
+use super::input_publication::InputPublicationDemandHandle;
+use super::pipeline_runtime::FrameInputs;
 
 /// Latest exact zones publication with the source geometry of its branch.
 #[derive(Clone, Debug)]
@@ -20,7 +23,8 @@ pub(crate) struct ScreenZonesSnapshot {
 /// when colors actually change.
 pub(crate) fn publish_screen_zones(
     state: &RenderThreadState,
-    zones: Option<&ScreenZonesSnapshot>,
+    inputs: &FrameInputs,
+    demands: &InputPublicationDemandHandle,
     frame_number: u32,
     timestamp_ms: u32,
 ) {
@@ -28,9 +32,27 @@ pub(crate) fn publish_screen_zones(
         return;
     }
 
-    let frame = zones
-        .and_then(|snapshot| screen_zones_frame(snapshot, frame_number, timestamp_ms))
-        .unwrap_or_default();
+    let frame = if let Some(grid) = demands.native_zone_grid() {
+        inputs
+            .screen_publication
+            .as_ref()
+            .zip(inputs.screen_descriptor.as_ref())
+            .and_then(|(publication, descriptor)| {
+                reduced_screen_zones(
+                    publication,
+                    descriptor.source_extent(),
+                    grid,
+                    frame_number,
+                    timestamp_ms,
+                )
+            })
+    } else {
+        inputs
+            .screen_zones
+            .as_ref()
+            .and_then(|snapshot| screen_zones_frame(snapshot, frame_number, timestamp_ms))
+    }
+    .unwrap_or_default();
 
     state
         .event_bus
@@ -43,6 +65,36 @@ pub(crate) fn publish_screen_zones(
                 true
             }
         });
+}
+
+/// The native executor returns one tone-mapped surface shared by the effect
+/// and its watchers. Sample that reduction, keeping the source dimensions
+/// in the transport header.
+fn reduced_screen_zones(
+    publication: &ScreenBranchPublication,
+    source_extent: PixelExtent,
+    (columns, rows): (NonZeroU32, NonZeroU32),
+    frame_number: u32,
+    timestamp_ms: u32,
+) -> Option<ScreenZonesFrame> {
+    let canvas = publication.surface_canvas()?;
+    let grid = SectorGrid::try_compute(
+        canvas.as_rgba_bytes(),
+        canvas.width(),
+        canvas.height(),
+        columns.get(),
+        rows.get(),
+    )?;
+    Some(ScreenZonesFrame {
+        frame_number,
+        timestamp_ms,
+        source_width: source_extent.width(),
+        source_height: source_extent.height(),
+        grid_cols: columns.get(),
+        grid_rows: rows.get(),
+        letterbox: [0; 4],
+        colors: Arc::new(grid.colors().to_vec()),
+    })
 }
 
 /// Project one exact zones publication onto the wire frame.

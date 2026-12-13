@@ -698,7 +698,8 @@ fn passive_screen_demand_binds_to_the_authoritative_renderer_target() {
     );
     let _authority = demands.register(
         InputPublicationConsumer::Authoritative,
-        InputPublicationDemand::default().with_screen_renderer_target(Some(&target)),
+        InputPublicationDemand::default()
+            .with_screen_renderer_target(Some(&target), extent(1_280, 720)),
     );
 
     let branches = demands.screen_branches();
@@ -708,6 +709,51 @@ fn passive_screen_demand_binds_to_the_authoritative_renderer_target() {
         branches[0].request().executor(),
         ScreenPublicationExecutorRequest::SourceNativeRequired(bound) if bound.id() == target.id()
     ));
+}
+
+#[test]
+fn native_streams_share_the_current_renderer_surface_at_the_highest_requested_rate() {
+    let target = observation_target(42);
+    let demands = InputPublicationDemandHandle::new(ScreenNativeExecutionPolicy::Required);
+    let authority = demands.register(
+        InputPublicationConsumer::Authoritative,
+        InputPublicationDemand::default()
+            .with_screen_renderer_target(Some(&target), extent(640, 480)),
+    );
+    let columns = NonZeroU32::new(8).expect("nonzero columns");
+    let rows = NonZeroU32::new(6).expect("nonzero rows");
+    let zones = super::InputScreenBranchRequest::processed(
+        ScreenPublicationKind::Zones { columns, rows },
+        ScreenExtentRequest::Native,
+        NonZeroU32::new(30).expect("nonzero cadence"),
+    );
+    let canvas = demands.register(
+        InputPublicationConsumer::PassiveStream,
+        InputPublicationDemand::default().with_screen(15, extent(160, 120)),
+    );
+    let grid = demands.register(
+        InputPublicationConsumer::PassiveStream,
+        InputPublicationDemand::default().with_renderer_screen_requests([zones]),
+    );
+
+    let branches = demands.screen_branches();
+    assert_eq!(branches.len(), 1);
+    assert_eq!(branches[0].requested_hz().get(), 30);
+    assert_eq!(branches[0].request().kind(), ScreenPublicationKind::Surface);
+    assert_eq!(branch_extent(&branches[0]), extent(640, 480));
+    assert_eq!(demands.native_zone_grid(), Some((columns, rows)));
+    drop(canvas);
+    authority.update(
+        InputPublicationDemand::default()
+            .with_screen_renderer_target(Some(&target), extent(800, 600)),
+    );
+    assert_eq!(
+        branch_extent(&demands.screen_branches()[0]),
+        extent(800, 600)
+    );
+    drop(grid);
+    assert!(demands.screen_branches().is_empty());
+    assert_eq!(demands.native_zone_grid(), None);
 }
 
 #[test]

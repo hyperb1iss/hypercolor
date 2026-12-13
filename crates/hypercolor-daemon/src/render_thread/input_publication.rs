@@ -74,7 +74,7 @@ pub struct InputPublicationDemand {
     network: u32,
     sensors: u32,
     screen_renderer_execution: ScreenRendererExecutionState,
-    screen_renderer_target: Option<ScreenNativeExecutionTarget>,
+    screen_renderer_target: Option<(ScreenNativeExecutionTarget, PixelExtent)>,
     /// Screen requests without an explicit executor. The registry binds
     /// them at snapshot time under the screen source's native execution
     /// policy: to the authoritative renderer target when native execution
@@ -123,6 +123,18 @@ impl InputScreenBranchRequest {
             NonZeroU32::new(requested_extent.height()),
             ScreenUpscalePolicy::Never,
         );
+        Some(Self::processed(
+            ScreenPublicationKind::Surface,
+            extent,
+            requested_hz,
+        ))
+    }
+
+    pub(crate) fn processed(
+        kind: ScreenPublicationKind,
+        extent: ScreenExtentRequest,
+        requested_hz: NonZeroU32,
+    ) -> Self {
         // The default profile rejects HDR sources outright, which makes an
         // HDR-configured capture stream permanently unresolvable. Enabling
         // the spec 76 BT.2390 tone map here is what admits HDR sources at
@@ -136,14 +148,14 @@ impl InputScreenBranchRequest {
             )),
             ..ScreenProcessingProfileConfig::default()
         });
-        Some(Self::new(
+        Self::new(
             ScreenSourceSelector::Configured,
-            ScreenPublicationKind::Surface,
+            kind,
             extent,
             ScreenAspectPolicy::Contain,
             Arc::new(profile),
             requested_hz,
-        ))
+        )
     }
 
     pub(crate) fn bind(
@@ -389,8 +401,9 @@ impl InputPublicationDemand {
     pub(crate) fn with_screen_renderer_target(
         mut self,
         target: Option<&ScreenNativeExecutionTarget>,
+        extent: PixelExtent,
     ) -> Self {
-        self.screen_renderer_target = target.cloned();
+        self.screen_renderer_target = target.cloned().map(|target| (target, extent));
         self
     }
 
@@ -471,6 +484,7 @@ struct InputPublicationDemandSnapshot {
     entries: Arc<[InputPublicationDemandEntry]>,
     cadence: InputPublicationCadence,
     screen_branches: Arc<[RegisteredScreenBranchDemand]>,
+    native_zone_grid: Option<(NonZeroU32, NonZeroU32)>,
     revision: InputPublicationDemandRevision,
     screen_renderer_execution: ScreenRendererExecutionState,
 }
@@ -486,6 +500,8 @@ impl InputPublicationDemandSnapshot {
             .iter()
             .find(|entry| entry.consumer == InputPublicationConsumer::Authoritative)
             .and_then(|entry| entry.demand.screen_renderer_target.as_ref());
+        let mut native_zone_grid = None;
+        let mut native_stream_hz = 0;
         let mut resolved_screens = Vec::new();
         for entry in &entries {
             cadence.merge_demand(&entry.demand);
@@ -499,7 +515,17 @@ impl InputPublicationDemandSnapshot {
             );
             match policy {
                 ScreenNativeExecutionPolicy::Required => {
-                    if let Some(target) = renderer_target {
+                    // A native executor produces surfaces only. Both streams
+                    // read the renderer's reduced canvas. The relay resizes it
+                    // for each viewer, and the grid samples it before encoding.
+                    if entry.consumer == InputPublicationConsumer::PassiveStream {
+                        for request in &*entry.demand.renderer_screen {
+                            native_stream_hz = native_stream_hz.max(request.requested_hz.get());
+                            if let ScreenPublicationKind::Zones { columns, rows } = request.kind {
+                                native_zone_grid = Some((columns, rows));
+                            }
+                        }
+                    } else if let Some((target, _)) = renderer_target {
                         resolved_screens.extend(entry.demand.renderer_screen.iter().cloned().map(
                             |request| ResolvedInputScreenDemand {
                                 screen: request.bind_native_required(target),
@@ -515,6 +541,13 @@ impl InputPublicationDemandSnapshot {
                     ));
                 }
             }
+        }
+        if let Some((target, extent)) = renderer_target
+            && let Some(request) = InputScreenBranchRequest::surface(native_stream_hz, *extent)
+        {
+            resolved_screens.push(ResolvedInputScreenDemand {
+                screen: request.bind_native_required(target),
+            });
         }
         cadence = cadence.with_source(
             SourceKind::Screen,
@@ -538,6 +571,7 @@ impl InputPublicationDemandSnapshot {
             entries: entries.into(),
             cadence,
             screen_branches: screen_branches.into(),
+            native_zone_grid,
             revision,
             screen_renderer_execution,
         }
@@ -758,6 +792,10 @@ impl InputPublicationDemandHandle {
     #[must_use]
     pub fn screen_branches(&self) -> Arc<[RegisteredScreenBranchDemand]> {
         Arc::clone(&self.snapshot().screen_branches)
+    }
+
+    pub(super) fn native_zone_grid(&self) -> Option<(NonZeroU32, NonZeroU32)> {
+        self.registry.latest.load().native_zone_grid
     }
 
     /// Read the monotonic revision of the immutable demand snapshot.

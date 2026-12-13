@@ -1698,7 +1698,7 @@ fn authoritative_input_demand(
         demand = demand.with_source(SourceKind::Sensors, BACKGROUND_INPUT_HZ);
     }
     demand = demand
-        .with_screen_renderer_target(screen_target)
+        .with_screen_renderer_target(screen_target, screen_extent)
         .with_screen_renderer_execution(screen_native.renderer_execution_state());
     AuthoritativeInputDemand {
         demand,
@@ -3598,7 +3598,7 @@ mod tests {
                 screen_extent,
                 ScreenPublicationExecutorRequest::SourceNative(target.clone()),
             )
-            .with_screen_renderer_target(Some(&target));
+            .with_screen_renderer_target(Some(&target), screen_extent);
         assert!(
             preferred
                 .demand
@@ -3620,7 +3620,7 @@ mod tests {
                 ScreenPublicationExecutorRequest::SourceNativeRequired(target.clone()),
             )
             .with_screen_renderer_execution(ScreenRendererExecutionState::NativeReady(target.id()))
-            .with_screen_renderer_target(Some(&target));
+            .with_screen_renderer_target(Some(&target), screen_extent);
 
         assert!(authoritative.demand.same_publication_request(&expected));
         assert_eq!(

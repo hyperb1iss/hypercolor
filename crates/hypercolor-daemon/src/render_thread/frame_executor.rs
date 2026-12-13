@@ -6,7 +6,7 @@ use tracing::{debug, info, warn};
 use hypercolor_core::bus::{CanvasFrame, DisplayZoneFrame};
 use hypercolor_core::device::BackendManager;
 use hypercolor_core::input::screen::PixelExtent;
-use hypercolor_types::canvas::{Canvas, Rgba};
+use hypercolor_types::canvas::{Canvas, PublishedSurface, Rgba};
 use hypercolor_types::event::FrameTiming;
 use hypercolor_types::event::{FrameData, HypercolorEvent, Severity};
 use hypercolor_types::session::OffOutputBehavior;
@@ -834,7 +834,8 @@ pub(crate) async fn execute_frame(
     }
     super::screen_canvas::publish_screen_zones(
         state,
-        inputs.screen_zones.as_ref(),
+        inputs,
+        &frame_loop.input_demands,
         frame_num_u32,
         u64_to_u32(scene_snapshot.elapsed_ms),
     );
@@ -866,6 +867,23 @@ pub(crate) async fn execute_frame(
                 canvas: sampling_canvas,
                 frame_surface: sampling_surface,
                 preview_surface,
+                screen_preview_surface: if screen_canvas_preview_due
+                    && scene_snapshot.effect_demand.effect_running
+                {
+                    inputs
+                        .screen_publication
+                        .as_ref()
+                        .and_then(|publication| publication.surface_canvas())
+                        .map(|canvas| {
+                            PublishedSurface::from_owned_canvas(
+                                canvas,
+                                frame_num_u32,
+                                u64_to_u32(scene_snapshot.elapsed_ms),
+                            )
+                        })
+                } else {
+                    None
+                },
                 web_viewport_preview_surface: render_stage.web_viewport_preview,
                 effect_running: scene_snapshot.effect_demand.effect_running,
                 screen_capture_active: scene_snapshot.effect_demand.screen_capture_active,
