@@ -937,7 +937,7 @@ pub struct ScreenBranchPublication {
     freshness_deadline: Instant,
     health: ScreenPublicationHealth,
     storage: ScreenPublicationStorage,
-    _retirement_charge: Arc<ScreenRetirementCharge>,
+    retirement_charge: Arc<ScreenRetirementCharge>,
 }
 
 impl ScreenBranchPublication {
@@ -960,7 +960,7 @@ impl ScreenBranchPublication {
             freshness_deadline: now,
             health: ScreenPublicationHealth::Recovering,
             storage: ScreenPublicationStorage::try_new(descriptor)?,
-            _retirement_charge: retirement_charge,
+            retirement_charge,
         })
     }
 
@@ -1082,7 +1082,7 @@ impl ScreenBranchPublication {
                 colorimetry: descriptor_colorimetry(descriptor),
                 surface,
             },
-            _retirement_charge: Arc::clone(&self._retirement_charge),
+            retirement_charge: Arc::clone(&self.retirement_charge),
         })
     }
 
