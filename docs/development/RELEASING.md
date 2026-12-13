@@ -183,6 +183,27 @@ Compare the public PEM against the [published fingerprint](https://hypercolor.li
 before a release. See [release verification](../../SECURITY.md#release-verification)
 for the signed statement and installer policy.
 
+### First signed release
+
+Bundling the public key turns on signature checks even for an explicit
+v0.10.0 install. Before merging the key, download the three v0.10.0
+archives and Windows installer from the release. Extract the tagged
+`scripts/verify-release-artifact.sh` from the authenticated v0.10.0 tree.
+Compare all five filenames and SHA-256 digests with the v0.10.0 rows in
+`packaging/release-digests.tsv`. Stop on any difference.
+
+Sign those five files for v0.10.0 with `scripts/release-trust.py sign`
+and upload only the detached signatures to that release. Leave the tag
+and original files in place. Set `repo` to the checkout containing the
+new public key. From the directory with the five inputs, use Bash to
+verify the published signatures.
+
+```sh
+python3 "$repo/scripts/release-trust.py" verify-latest v0.10.0 \
+  hypercolor-0.10.0-{linux-amd64,linux-arm64,macos-arm64}.tar.gz \
+  Hypercolor_0.10.0_x64-setup.exe verify-release-artifact.sh
+```
+
 ### Provisioning the Apple credentials
 
 Only the Account Holder can create a Developer ID certificate. Everything
