@@ -1,0 +1,54 @@
+name: Release Signing Selftest
+
+# Only the protected verify-release tag runs this workflow. The release
+# source supplies the public key, never code that runs with the private key.
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "Full commit SHA at the tip of main"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    name: Verify release signing key
+    if: github.ref == 'refs/tags/verify-release'
+    environment: release-signing
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Read the public key from the release source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ inputs.source }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/tags/verify-release ]]
+          [[ "$SOURCE" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected a full commit SHA" >&2; exit 1; }
+          main=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$SOURCE" != "$main" ]]; then
+            echo "Release source no longer matches main" >&2
+            exit 1
+          fi
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/contents/packaging/keys/release-ml-dsa-65.pem?ref=$SOURCE" \
+            > "$RUNNER_TEMP/public.pem"
+
+      - uses: ./.github/actions/release-openssl
+
+      - name: Sign and verify a disposable probe
+        env:
+          HYPERCOLOR_RELEASE_PUBLIC_KEY: ${{ runner.temp }}/public.pem
+          HYPERCOLOR_RELEASE_SIGNING_KEY: ${{ secrets.HYPERCOLOR_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          printf 'Hypercolor release key check\n' > "$RUNNER_TEMP/signing-probe"
+          scripts/release-trust.py sign v0.0.0-selftest "$RUNNER_TEMP/signing-probe"

@@ -142,6 +142,64 @@ class ReleaseTrust(unittest.TestCase):
         archive.write_text("changed")
         install(False)
 
+    def test_signing_selftest_uses_only_the_public_key_at_the_tip_of_main(self):
+        workflow = (ROOT / ".github/workflows/release-signing-selftest.yml").read_text()
+
+        def step(name, **env):
+            body = workflow.split(f"      - name: {name}\n")[1].split("\n      - ")[0]
+            shell = textwrap.dedent(body.split("        run: |\n")[1])
+            return subprocess.run(
+                ["bash", "-c", shell],
+                cwd=ROOT,
+                env={
+                    "PATH": f"{self.root}:{os.environ['PATH']}",
+                    "RUNNER_TEMP": str(self.root),
+                    **env,
+                },
+                capture_output=True,
+                check=False,
+            )
+
+        sha = "a" * 40
+        gh = self.root / "gh"
+        gh.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in\n'
+            "  'api repos/owner/repo/git/ref/heads/main --jq .object.sha') echo " + sha + " ;;\n"
+            "  *'repos/owner/repo/contents/packaging/keys/release-ml-dsa-65.pem?ref=" + sha + "') "
+            'cat "$RUNNER_TEMP/public.pem.fixture" ;;\n'
+            "  *) exit 99 ;;\n"
+            "esac\n"
+        )
+        gh.chmod(0o755)
+        public = self.root / "public.pem"
+        self.key.rename(self.root / "public.pem.fixture")
+        read = "Read the public key from the release source"
+        ref = "refs/tags/verify-release"
+        for source, tag, ok in [
+            ("b" * 40, ref, False),
+            ("main", ref, False),
+            (sha, "refs/heads/verify-release", False),
+            (sha, ref, True),
+        ]:
+            result = step(read, SOURCE=source, GITHUB_REF=tag, GITHUB_REPOSITORY="owner/repo")
+            self.assertEqual(result.returncode == 0, ok, result.stderr)
+            self.assertEqual(public.exists(), ok)
+
+        for private, ok in [
+            ("", False),
+            ("malformed", False),
+            (self.generate("ML-DSA-65", self.root / "other.pem"), False),
+            (self.private, True),
+        ]:
+            result = step(
+                "Sign and verify a disposable probe",
+                HYPERCOLOR_RELEASE_PUBLIC_KEY=str(public),
+                HYPERCOLOR_RELEASE_SIGNING_KEY=private,
+            )
+            self.assertEqual(result.returncode == 0, ok, result.stderr)
+            self.assertNotIn(b"BEGIN PRIVATE KEY", result.stdout + result.stderr)
+
     def test_prerelease_signing_stages_only_authenticated_distributables(self):
         tag = "v1.2.3-rc.1"
         checkout = self.root / "checkout"

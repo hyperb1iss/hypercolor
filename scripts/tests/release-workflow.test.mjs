@@ -169,3 +169,54 @@ test('dispatch resumes the prepared tag and refuses a moved tag', () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('the signing tag is never the previous version or the starting point for release notes', () => {
+  for (const version of ['0.11.0', '0.11.0-rc.1']) {
+    const result = validateVersion(['v0.10.0', 'verify-release'], version);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.outputs.from_ref, 'v0.10.0');
+  }
+});
+
+test('a release requires a successful signing job on the pinned tag for this source', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'hypercolor-release-key-'));
+  try {
+    writeFileSync(path.join(root, 'git'), `#!/bin/sh
+case "$*" in
+  'rev-parse HEAD') echo source ;;
+  'rev-parse --verify refs/tags/verify-release^{commit}') echo signer ;;
+  *) exit 99 ;;
+esac
+`, { mode: 0o755 });
+    writeFileSync(path.join(root, 'gh'), `#!/bin/sh
+case "$*" in
+  'api -X POST '*'actions/workflows/release-signing-selftest.yml/dispatches -f ref=verify-release -f inputs[source]=source --jq .workflow_run_id') echo "$RUN_ID" ;;
+  'run watch 42 --exit-status') exit "$WATCH_STATUS" ;;
+  'run view 42 --json headSha,jobs') echo "$RUN" ;;
+  *) exit 99 ;;
+esac
+`, { mode: 0o755 });
+    const name = 'Require a working release signing key';
+    assert.ok(workflow.indexOf(name) < workflow.indexOf('Stamp release version'));
+    assert.doesNotMatch(workflow, /HYPERCOLOR_RELEASE_SIGNING_KEY/);
+    for (const [id, watch, headSha, conclusion, passes] of [
+      ['42', 0, 'signer', 'success', true],
+      ['', 0, 'signer', 'success', false],
+      ['42', 1, 'signer', 'success', false],
+      ['42', 0, 'other', 'success', false],
+      ['42', 0, 'signer', 'skipped', false],
+    ]) {
+      const result = spawnSync('bash', ['-c', stepScript(name)], {
+        encoding: 'utf8',
+        env: {
+          PATH: `${root}:${process.env.PATH}`, GITHUB_REPOSITORY: 'owner/repo', RUN_ID: id,
+          WATCH_STATUS: String(watch),
+          RUN: JSON.stringify({ headSha, jobs: [{ name: 'Verify release signing key', conclusion }] }),
+        },
+      });
+      assert.equal(result.status === 0, passes, `${id}/${watch}/${headSha}/${conclusion}: ${result.stderr}`);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
