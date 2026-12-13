@@ -150,6 +150,7 @@ impl GpuSparkleFlinger {
             pending_preview_map: None,
             ready_preview_surface: None,
             sampling_latch: SamplingReadbackLatch::default(),
+            screen_input: None,
             output_generation: 0,
             producer_content_generation: 0,
             cached_sample_result: None,

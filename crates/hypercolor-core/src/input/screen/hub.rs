@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
 use arc_swap::{ArcSwap, ArcSwapOption};
-use hypercolor_types::canvas::Canvas;
+use hypercolor_types::canvas::{Canvas, PublishedSurface};
 use thiserror::Error;
 use tokio::sync::watch;
 
@@ -619,6 +619,11 @@ enum ScreenStoredGpuPayloadKind {
 
 #[derive(Debug)]
 enum ScreenPublicationStorage {
+    ReducedSurface {
+        extent: PixelExtent,
+        colorimetry: ScreenPublicationColorimetry,
+        surface: PublishedSurface,
+    },
     CpuSurface {
         extent: PixelExtent,
         pixel_format: CapturePixelFormat,
@@ -740,13 +745,13 @@ impl ScreenPublicationStorage {
     fn surface_pixels_mut(&mut self) -> Option<&mut [u8]> {
         match self {
             Self::CpuSurface { pixels, .. } => Some(pixels),
-            Self::GpuSurface { .. } | Self::Zones { .. } => None,
+            Self::ReducedSurface { .. } | Self::GpuSurface { .. } | Self::Zones { .. } => None,
         }
     }
 
     fn zone_colors_mut(&mut self) -> Option<&mut [[u8; 3]]> {
         match self {
-            Self::CpuSurface { .. } | Self::GpuSurface { .. } => None,
+            Self::ReducedSurface { .. } | Self::CpuSurface { .. } | Self::GpuSurface { .. } => None,
             Self::Zones { colors, .. } => Some(colors),
         }
     }
@@ -810,13 +815,25 @@ impl ScreenPublicationStorage {
 
     fn residency(&self) -> ScreenPublicationResidency {
         match self {
-            Self::CpuSurface { .. } | Self::Zones { .. } => ScreenPublicationResidency::Cpu,
+            Self::ReducedSurface { .. } | Self::CpuSurface { .. } | Self::Zones { .. } => {
+                ScreenPublicationResidency::Cpu
+            }
             Self::GpuSurface { api, .. } => ScreenPublicationResidency::PlatformGpu(api.clone()),
         }
     }
 
     fn view(&self) -> ScreenBranchPayload<'_> {
         match self {
+            Self::ReducedSurface {
+                extent,
+                colorimetry,
+                surface,
+            } => ScreenBranchPayload::Surface(ScreenSurfacePayload {
+                extent: *extent,
+                pixel_format: CapturePixelFormat::Rgba8,
+                colorimetry: *colorimetry,
+                pixels: surface.rgba_bytes(),
+            }),
             Self::CpuSurface {
                 extent,
                 pixel_format,
@@ -1029,12 +1046,53 @@ impl ScreenBranchPublication {
         self.storage.view()
     }
 
-    /// Materialize a CPU surface payload as an RGBA8 canvas.
+    /// Pair a renderer's completed RGBA8 output with the exact native frame
+    /// that produced it. The derived view shares the output pool slot and can
+    /// outlive the imported texture without keeping capture storage alive.
     ///
-    /// GPU-resident and zone payloads return `None`; CPU renderers that need
-    /// pixels read only what the exact CPU executor published.
+    /// Returns `None` for a different source, extent or output encoding.
+    #[must_use]
+    pub fn with_reduced_surface(
+        &self,
+        descriptor: &ResolvedScreenPublicationDescriptor,
+        surface: PublishedSurface,
+    ) -> Option<Self> {
+        let extent = descriptor.geometry().output_extent();
+        if !matches!(self.storage, ScreenPublicationStorage::GpuSurface { .. })
+            || self.source_epoch() != descriptor.source_epoch()
+            || descriptor.kind() != ScreenPublicationKind::Surface
+            || descriptor.physical().target_pixel_format() != CapturePixelFormat::Rgba8
+            || (extent.width(), extent.height()) != (surface.width(), surface.height())
+        {
+            return None;
+        }
+        Some(Self {
+            descriptor_identity: self.descriptor_identity,
+            committed_plan_generation: self.committed_plan_generation,
+            worker_plan_generation: self.worker_plan_generation,
+            source_epoch: self.source_epoch.clone(),
+            native_sequence: self.native_sequence,
+            branch_sequence: self.branch_sequence,
+            captured_at: self.captured_at,
+            published_at: self.published_at,
+            freshness_deadline: self.freshness_deadline,
+            health: self.health,
+            storage: ScreenPublicationStorage::ReducedSurface {
+                extent,
+                colorimetry: descriptor_colorimetry(descriptor),
+                surface,
+            },
+            _retirement_charge: Arc::clone(&self._retirement_charge),
+        })
+    }
+
+    /// Borrow a completed GPU reduction as a shared canvas or copy an
+    /// ordinary CPU surface. Unresolved native and zone payloads have no canvas.
     #[must_use]
     pub fn surface_canvas(&self) -> Option<Canvas> {
+        if let ScreenPublicationStorage::ReducedSurface { surface, .. } = &self.storage {
+            return Some(Canvas::from_published_surface(surface));
+        }
         match self.payload() {
             ScreenBranchPayload::Surface(surface) => surface.to_rgba_canvas(),
             ScreenBranchPayload::GpuSurface(_)

@@ -1289,6 +1289,14 @@ diagnostic budget, and is dropped after protocol, device-output, or diagnostic
 delivery. No readback result may select an importer, mutate capture state, feed a
 later capture or composition pass, or provide a production recovery path.
 
+Effects that read pixels and screen preview subscribers share one asynchronous
+transfer of the completed RGBA8 reduction at the requested output extent. The
+renderer stages that texture in a bounded pool and polls for completion without
+waiting. Every reader sees the same immutable result with the original capture
+timestamp and freshness deadline. A plan change or source invalidation discards
+both pending and completed results. Direct GPU passthrough needs no transfer.
+The capture IOSurface stays on the GPU throughout.
+
 ### 11.4 Native reduction
 
 The source IOSurface feeds the exact publication DAG:

@@ -191,6 +191,7 @@ impl GpuSparkleFlinger {
     }
 
     pub(crate) fn release_native_screen_caches(&mut self) {
+        self.screen_input = None;
         self.release_native_screen_bind_groups();
         if let Some(bridge) = self.screen_bridge.as_mut() {
             bridge.release_caches();

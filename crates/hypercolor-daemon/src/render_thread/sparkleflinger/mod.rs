@@ -965,6 +965,43 @@ impl SparkleFlinger {
     }
 
     #[cfg(feature = "wgpu")]
+    pub(crate) fn prepare_screen_pixels(
+        &mut self,
+        inputs: &mut super::pipeline_runtime::FrameInputs,
+        demanded: bool,
+        passthrough: Option<&GpuTextureFrame>,
+    ) {
+        use hypercolor_core::input::screen::consumer::ScreenBranchPayload;
+        let SparkleFlingerBackend::Gpu { gpu, .. } = &mut self.backend else {
+            return;
+        };
+        let Some((publication, descriptor)) = inputs
+            .screen_publication
+            .as_ref()
+            .zip(inputs.screen_descriptor.as_ref())
+            .filter(|(source, _)| {
+                demanded
+                    && matches!(
+                        source.payload(),
+                        ScreenBranchPayload::NativeWork(_) | ScreenBranchPayload::GpuSurface(_)
+                    )
+            })
+        else {
+            gpu.discard_screen_input();
+            return;
+        };
+        inputs.screen_publication = match gpu.screen_pixels(publication, descriptor, passthrough) {
+            Ok(ready) => ready,
+            Err(error) => {
+                gpu.discard_screen_input();
+                tracing::warn!(%error, "screen effect input transfer failed");
+                None
+            }
+        };
+        inputs.screen_starting = inputs.screen_publication.is_none();
+    }
+
+    #[cfg(feature = "wgpu")]
     pub(crate) fn copy_screen_publication(
         &mut self,
         publication: &std::sync::Arc<ScreenBranchPublication>,
