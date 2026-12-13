@@ -608,7 +608,7 @@ jobs:
         run: >-
           ./scripts/cargo-cache-build.sh
           cargo nextest run --locked
-          -p hypercolor-daemon --no-default-features --features wgpu --lib
+          -p hypercolor-daemon --no-default-features --features screen-capture --lib
           -E 'test(/api::system::tests::(input_source_status|macos_)/)'
 
       - name: Run macOS screen effect transfer fixture
@@ -616,7 +616,7 @@ jobs:
         run: >-
           ./scripts/cargo-cache-build.sh
           cargo nextest run --locked --no-tests=fail
-          -p hypercolor-daemon --no-default-features --features wgpu --lib
+          -p hypercolor-daemon --no-default-features --features screen-capture --lib
           -E 'test(screen_input_transfers_the_metal_reduction_once_and_fences_replacement)'
 
       # The app bundle platform's swaps, clones and full syncs run for real

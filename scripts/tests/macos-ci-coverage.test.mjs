@@ -42,6 +42,13 @@ test('workspace artifacts and capability fixtures run in separate lanes', () => 
   assert.equal(condition('Verify macOS signing secret transport'), undefined);
 });
 
+test('the Metal transfer fixture builds the native capture module and must match', () => {
+  const step = steps.get('Run macOS screen effect transfer fixture');
+  assert.match(step, /--features screen-capture --lib/);
+  assert.match(step, /--no-tests=fail/);
+  assert.match(step, /test\(screen_input_transfers_the_metal_reduction_once_and_fences_replacement\)/);
+});
+
 test('cache ownership and restored target directories agree across lanes', () => {
   const target = 'rust-check-macos-${{ matrix.lane }}';
   assert.ok(job.includes(`CARGO_TARGET_DIR: \${{ github.workspace }}/.cache/hypercolor/target/${target}`));
