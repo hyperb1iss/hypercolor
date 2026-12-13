@@ -1624,9 +1624,10 @@ rather than a JSON envelope. Use `png` for exact pixel values.
 Captures never upscale past the canvas size. The response carries
 `X-Canvas-Frame-Number`, `X-Canvas-Timestamp-Ms`, `X-Canvas-Width`,
 `X-Canvas-Height`, `X-Canvas-Source-Width`, and `X-Canvas-Source-Height`.
-`X-Canvas-Fresh: 0` means nothing rendered during the wait and the image is the
-last frame published before rendering went quiet. When the newest published
-canvas is empty, as before anything has rendered, the route answers `503`.
+The capture waits for a full resolution frame even if a smaller preview
+arrives first. If the wait expires with only an old frame or a reduced
+preview available, the response returns that image with `X-Canvas-Fresh: 0`.
+An empty canvas returns `503` until the first frame arrives.
 
 ```bash
 curl -s 'http://127.0.0.1:9420/api/v1/canvas/frame?format=png&width=320' -o canvas.png

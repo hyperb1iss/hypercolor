@@ -572,7 +572,7 @@ Response (structured content):
 }
 ```
 
-The images themselves arrive as MCP `image` content blocks, one per frame, in the same order as `frames`. A frame's `timestamp_ms` counts milliseconds since the daemon started, unlike the console's epoch timestamps. Each frame waits up to 1.5 seconds for a newly rendered canvas. A frame with `fresh: false` is the last one published before rendering went quiet, which usually means nothing is drawing, and a burst stops at the first stale frame, so it can return fewer frames than requested. When no canvas has been rendered at all, the call returns a state conflict (`-32000`) asking you to apply an effect first.
+The images themselves arrive as MCP `image` content blocks, one per frame, in the same order as `frames`. A frame's `timestamp_ms` counts milliseconds since the daemon started, unlike the console's epoch timestamps. Each frame waits up to 1.5 seconds for a newly rendered canvas. If no new full-size frame arrives, the burst ends with the latest available preview marked `fresh: false`. The preview can be smaller than the canvas and the burst can be shorter than requested. When no canvas has been rendered at all, the call returns a state conflict (`-32000`) asking you to apply an effect first.
 
 ---
 

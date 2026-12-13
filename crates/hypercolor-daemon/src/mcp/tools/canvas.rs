@@ -24,7 +24,7 @@ pub(super) fn build_capture_canvas() -> ToolDefinition {
     ToolDefinition {
         name: "capture_canvas".into(),
         title: "Capture Canvas".into(),
-        description: "Look at what Hypercolor is rendering right now. Returns the composed effect canvas as images, one per frame, plus frame metadata. Use frames above 1 with interval_ms to judge motion and speed. The canvas is what effects draw at full brightness before LED sampling; the physical LEDs show a sampled, brightness-scaled version of it. A frame with fresh=false is the last one published before rendering went quiet, so nothing is currently drawing.".into(),
+        description: "Look at what Hypercolor is rendering right now. Returns the composed effect canvas as images, one per frame, plus frame metadata. Use frames above 1 with interval_ms to judge motion and speed. The canvas is what effects draw at full brightness before LED sampling; the physical LEDs show a sampled, brightness-scaled version of it. If no new full-size frame arrives, the last available preview has fresh=false and ends the burst.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {

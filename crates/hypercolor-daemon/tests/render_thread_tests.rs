@@ -4133,35 +4133,20 @@ async fn gpu_gaussian_zone_reaches_scene_consumers_that_arrive_late() {
              the Bilinear zone; last (left, right) was {last_preview:?}"
         );
 
-        // A frame published at the preview's smaller size can still be the
-        // newest when the capture subscribes, so capture until one arrives
-        // at the canvas's own size.
         let native = (state.canvas_dims.width(), state.canvas_dims.height());
-        let capture = tokio::time::timeout(WAIT_DEADLINE, async {
-            loop {
-                let capture = capture_canvas(
-                    &state.preview_runtime,
-                    CanvasCaptureRequest {
-                        frames: 1,
-                        interval: Duration::ZERO,
-                        width: 0,
-                        height: 0,
-                        format: CanvasImageFormat::Png,
-                    },
-                )
-                .await
-                .expect("canvas capture should succeed while the scene runs");
-                if capture
-                    .first()
-                    .is_some_and(|frame| (frame.source_width, frame.source_height) == native)
-                {
-                    break capture;
-                }
-            }
-        })
+        let capture = capture_canvas(
+            &state.preview_runtime,
+            CanvasCaptureRequest::single(CanvasImageFormat::Png),
+        )
         .await
-        .unwrap_or_else(|_| panic!("{phase}: no canvas capture arrived at {native:?}"));
+        .expect("canvas capture should succeed while the scene runs");
         let captured = capture.first().expect("capture should return a frame");
+        assert!(captured.fresh, "{phase}: expected a new canvas frame");
+        assert_eq!(
+            (captured.source_width, captured.source_height),
+            native,
+            "{phase}"
+        );
         assert_eq!(
             (
                 captured_pixel(captured, 80, 100),

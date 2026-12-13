@@ -32,8 +32,8 @@ pub struct CanvasFrameQuery {
 /// `GET /api/v1/canvas/frame` — one still of the composed effect canvas.
 ///
 /// Waits briefly for a frame rendered after the request so the image reflects
-/// the current scene. `X-Canvas-Fresh: 0` marks a fallback to the last frame
-/// published before rendering went quiet.
+/// the current scene. `X-Canvas-Fresh: 0` marks the latest available preview
+/// when no new full-size frame arrived in time.
 pub async fn get_canvas_frame(
     State(state): State<Arc<AppState>>,
     ApiQuery(query): ApiQuery<CanvasFrameQuery>,

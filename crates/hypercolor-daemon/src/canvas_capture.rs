@@ -134,9 +134,8 @@ pub struct CapturedCanvasFrame {
     pub source_width: u32,
     /// Canvas height the frame was rendered at.
     pub source_height: u32,
-    /// Whether the render thread published this frame after the capture
-    /// began. A stale frame is the last one published before the render
-    /// thread went quiet, which usually means nothing is rendering.
+    /// Whether a full-size frame arrived after the capture began. If the
+    /// renderer goes quiet the last available preview can be stale.
     pub fresh: bool,
     /// Encoding of [`Self::bytes`].
     pub format: CanvasImageFormat,
@@ -251,7 +250,8 @@ pub(crate) async fn capture_zone(
 /// A capture of an idle daemon wakes a parked render loop. The first frame
 /// after that wake still composes producer output requested before the
 /// park, so the capture waits for the frame after it, which is rendered
-/// from the capture's own request.
+/// from the capture's own request. A smaller preview already in flight
+/// when the capture subscribed can also arrive during this wait.
 async fn next_frame(
     preview: &PreviewRuntime,
     receiver: &mut PreviewFrameReceiver,
@@ -262,7 +262,11 @@ async fn next_frame(
         let changed = tokio::time::timeout_at(deadline, receiver.changed()).await;
         let frame = receiver.borrow_and_update().clone();
         if !matches!(changed, Ok(Ok(()))) {
-            return (frame, published);
+            let fresh = published && !frame.is_reduced_preview();
+            return (frame, fresh);
+        }
+        if frame.is_reduced_preview() {
+            continue;
         }
         published = true;
         if !preview.is_render_resume_frame(frame.frame_number) {
