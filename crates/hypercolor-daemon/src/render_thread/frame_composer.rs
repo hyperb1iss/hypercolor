@@ -639,20 +639,15 @@ impl ComposeContext<'_> {
     fn latch_screen_frame(&mut self) -> Option<ProducedFrame> {
         #[cfg(feature = "wgpu")]
         let native_submitted = {
-            use super::sparkleflinger::gpu::NativeScreenCopyOutcome;
             let outcome = self.inputs.screen_publication.as_ref().map(|publication| {
                 self.compose
                     .sparkleflinger
                     .copy_screen_publication_outcome(publication)
             });
-            let frame = match &outcome {
-                Some(NativeScreenCopyOutcome::Copied(frame)) => Some(frame),
-                _ => None,
-            };
             self.compose.sparkleflinger.prepare_screen_pixels(
                 self.inputs,
-                frame.is_some() && self.state.event_bus.screen_zones_receiver_count() > 0,
-                frame,
+                self.state.event_bus.screen_zones_receiver_count() > 0,
+                outcome.as_ref(),
             );
             outcome.is_some_and(|outcome| {
                 apply_native_screen_copy_outcome(self.compose.screen_queue, outcome)

@@ -7,7 +7,7 @@ use anyhow::{Result, ensure};
 use hypercolor_core::input::screen::consumer::ScreenBranchPublication;
 use hypercolor_core::input::screen::planner::ResolvedScreenPublicationDescriptor;
 
-use super::{GpuSparkleFlinger, GpuTextureFrame, NativeScreenCopyOutcome, SamplingReadbackLatch};
+use super::{GpuSparkleFlinger, NativeScreenCopyOutcome, SamplingReadbackLatch};
 
 pub(super) struct ScreenInput {
     latch: SamplingReadbackLatch,
@@ -45,62 +45,63 @@ impl GpuSparkleFlinger {
         &mut self,
         publication: &Arc<ScreenBranchPublication>,
         descriptor: &ResolvedScreenPublicationDescriptor,
-        passthrough: Option<&GpuTextureFrame>,
+        passthrough: Option<&NativeScreenCopyOutcome>,
     ) -> Result<Option<Arc<ScreenBranchPublication>>> {
-        let extent = descriptor.geometry().output_extent();
-        if !self
+        if matches!(
+            passthrough,
+            Some(
+                NativeScreenCopyOutcome::Invalidated(_)
+                    | NativeScreenCopyOutcome::Unavailable(_)
+                    | NativeScreenCopyOutcome::Ignored
+            )
+        ) {
+            self.discard_screen_input();
+            return Ok(None);
+        }
+        if self
             .screen_input
             .as_ref()
-            .is_some_and(|input| input.matches(publication))
+            .is_some_and(|input| !input.matches(publication))
         {
-            self.screen_input = Some(ScreenInput {
-                latch: SamplingReadbackLatch::for_screen_input(
-                    &self.device,
-                    self.max_buffer_size,
-                    extent.width(),
-                    extent.height(),
-                )?,
-                pending: None,
-                ready: None,
-            });
+            self.discard_screen_input();
         }
-        let input = self
-            .screen_input
-            .as_mut()
-            .expect("screen input has been prepared");
-        input.poll(&self.device, descriptor);
-        // A static desktop can stop delivering new frames. The hub owns
-        // invalidation, so keep the last good frame with its original age.
-        let ready = input.ready.clone();
-        if input.pending.is_some()
-            || ready
-                .as_ref()
-                .is_some_and(|frame| frame.branch_sequence() == publication.branch_sequence())
-        {
-            return Ok(ready);
+        let mut ready = None;
+        if let Some(input) = self.screen_input.as_mut() {
+            input.poll(&self.device, descriptor);
+            // A static desktop can stop delivering new frames. The hub owns
+            // invalidation, so keep the last good frame with its original age.
+            ready.clone_from(&input.ready);
+            if input.pending.is_some()
+                || ready
+                    .as_ref()
+                    .is_some_and(|frame| frame.branch_sequence() == publication.branch_sequence())
+            {
+                return Ok(ready);
+            }
         }
 
-        // A passthrough scene already imported the same publication for GPU
-        // composition. Active zones instead need the platform bridge here.
+        // Passthrough already attempted this import. Reuse the entire outcome
+        // so a transient stall keeps the last good pixels without a retry.
         let imported;
-        let frame = if let Some(frame) = passthrough {
-            frame
+        let outcome = if let Some(outcome) = passthrough {
+            outcome
         } else {
             imported = self.copy_screen_publication(publication);
-            match &imported {
-                NativeScreenCopyOutcome::Copied(frame) => frame,
-                NativeScreenCopyOutcome::Deferred(error)
-                | NativeScreenCopyOutcome::Failed(error) => {
-                    tracing::debug!(%error, "screen effect input not ready");
-                    return Ok(ready);
-                }
-                NativeScreenCopyOutcome::Invalidated(error)
-                | NativeScreenCopyOutcome::Unavailable(error) => {
-                    anyhow::bail!("native screen input invalidated: {error}");
-                }
-                NativeScreenCopyOutcome::Ignored => return Ok(None),
-            }
+            &imported
         };
+        let frame = match outcome {
+            NativeScreenCopyOutcome::Copied(frame) => frame,
+            NativeScreenCopyOutcome::Deferred(error) | NativeScreenCopyOutcome::Failed(error) => {
+                tracing::debug!(%error, "screen effect input not ready");
+                return Ok(ready);
+            }
+            NativeScreenCopyOutcome::Invalidated(error)
+            | NativeScreenCopyOutcome::Unavailable(error) => {
+                anyhow::bail!("native screen input invalidated: {error}");
+            }
+            NativeScreenCopyOutcome::Ignored => return Ok(None),
+        };
+        let extent = descriptor.geometry().output_extent();
         ensure!(
             (frame.width, frame.height) == (extent.width(), extent.height())
                 && frame.texture.format() == wgpu::TextureFormat::Rgba8Unorm
@@ -110,9 +111,18 @@ impl GpuSparkleFlinger {
                     .contains(wgpu::TextureUsages::COPY_SRC),
             "expected a copyable RGBA8 screen reduction at the exact output extent"
         );
-        let Some(input) = self.screen_input.as_mut() else {
-            // Native execution was rebuilt during import.
-            return Ok(None);
+        let input = match &mut self.screen_input {
+            Some(input) => input,
+            slot @ None => slot.insert(ScreenInput {
+                latch: SamplingReadbackLatch::for_screen_input(
+                    &self.device,
+                    self.max_buffer_size,
+                    extent.width(),
+                    extent.height(),
+                )?,
+                pending: None,
+                ready: None,
+            }),
         };
         let encoder = self
             .device
@@ -139,8 +149,71 @@ impl GpuSparkleFlinger {
 
 #[cfg(test)]
 mod tests {
+    use super::super::scoped_gpu_allocation_attempts_for_test;
     use super::super::tests::gpu_test_compositor;
-    use super::SamplingReadbackLatch;
+    use super::{Arc, NativeScreenCopyOutcome, SamplingReadbackLatch, ScreenInput};
+    use hypercolor_core::input::screen::consumer::{PixelExtent, SyntheticScreenPublisher};
+
+    #[test]
+    fn screen_input_stalls_before_the_first_copy_allocate_nothing() {
+        let Some(mut gpu) = gpu_test_compositor() else {
+            return;
+        };
+        let mut source =
+            SyntheticScreenPublisher::surface(PixelExtent::new(2, 2).expect("valid extent"));
+        let publication = source.publish_rgba(&[33; 16]);
+        let before = scoped_gpu_allocation_attempts_for_test();
+        for outcome in [
+            NativeScreenCopyOutcome::Deferred(anyhow::anyhow!("fence")),
+            NativeScreenCopyOutcome::Failed(anyhow::anyhow!("copy")),
+            NativeScreenCopyOutcome::Invalidated(anyhow::anyhow!("fenced target")),
+            NativeScreenCopyOutcome::Unavailable(anyhow::anyhow!("lost device")),
+        ] {
+            assert!(
+                gpu.screen_pixels(&publication, source.descriptor(), Some(&outcome))
+                    .expect("passthrough owns the copy outcome")
+                    .is_none()
+            );
+            assert!(gpu.screen_input.is_none());
+        }
+        assert_eq!(scoped_gpu_allocation_attempts_for_test(), before);
+    }
+
+    #[test]
+    fn screen_input_idle_zones_keep_the_last_reduction_only_on_transient_failure() {
+        let Some(mut gpu) = gpu_test_compositor() else {
+            return;
+        };
+        let mut source =
+            SyntheticScreenPublisher::surface(PixelExtent::new(2, 2).expect("valid extent"));
+        let previous = source.publish_rgba(&[33; 16]);
+        let publication = source.publish_rgba(&[44; 16]);
+        gpu.screen_input = Some(ScreenInput {
+            latch: SamplingReadbackLatch::for_screen_input(&gpu.device, gpu.max_buffer_size, 2, 2)
+                .expect("screen transfer"),
+            pending: None,
+            ready: Some(Arc::clone(&previous)),
+        });
+        let before = scoped_gpu_allocation_attempts_for_test();
+        for outcome in [
+            NativeScreenCopyOutcome::Deferred(anyhow::anyhow!("fence")),
+            NativeScreenCopyOutcome::Failed(anyhow::anyhow!("copy")),
+        ] {
+            let retained = gpu
+                .screen_pixels(&publication, source.descriptor(), Some(&outcome))
+                .expect("passthrough stall")
+                .expect("last good reduction");
+            assert!(Arc::ptr_eq(&retained, &previous));
+        }
+        let invalidated = NativeScreenCopyOutcome::Invalidated(anyhow::anyhow!("fenced target"));
+        assert!(
+            gpu.screen_pixels(&previous, source.descriptor(), Some(&invalidated))
+                .expect("passthrough invalidation")
+                .is_none()
+        );
+        assert!(gpu.screen_input.is_none());
+        assert_eq!(scoped_gpu_allocation_attempts_for_test(), before);
+    }
 
     #[test]
     fn screen_input_maps_padded_rows_independently_of_the_scene() {

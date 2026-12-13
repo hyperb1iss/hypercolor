@@ -969,7 +969,7 @@ impl SparkleFlinger {
         &mut self,
         inputs: &mut super::pipeline_runtime::FrameInputs,
         demanded: bool,
-        passthrough: Option<&GpuTextureFrame>,
+        passthrough: Option<&gpu::NativeScreenCopyOutcome>,
     ) {
         use hypercolor_core::input::screen::consumer::ScreenBranchPayload;
         let SparkleFlingerBackend::Gpu { gpu, .. } = &mut self.backend else {
