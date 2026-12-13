@@ -12,16 +12,21 @@ fn screen_zone_color_buffer_rejects_impossible_capacity() {
 
 #[test]
 fn native_zones_use_the_reduced_pixels_and_report_original_source_geometry() {
-    use hypercolor_core::input::screen::consumer::{PixelExtent, SyntheticScreenPublisher};
+    use hypercolor_core::input::screen::consumer::{
+        PixelExtent, PixelRect, SyntheticScreenPublisher,
+    };
     use std::num::NonZeroU32;
     let mut publisher =
-        SyntheticScreenPublisher::surface(PixelExtent::new(4, 1).expect("nonempty"));
-    let frame = publisher.publish_rgba(&[
+        SyntheticScreenPublisher::surface(PixelExtent::new(4, 3).expect("nonempty"));
+    let mut pixels = [0, 0, 0, 255].repeat(12);
+    pixels[16..32].copy_from_slice(&[
         255, 0, 0, 255, 255, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 255,
     ]);
+    let frame = publisher.publish_rgba(&pixels);
     let zones = super::reduced_screen_zones(
         &frame,
         PixelExtent::new(4112, 2658).expect("nonempty"),
+        PixelRect::new(0, 1, 4, 1).expect("content between two black bars"),
         (NonZeroU32::new(2).expect("two columns"), NonZeroU32::MIN),
         91,
         240,

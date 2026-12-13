@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use hypercolor_core::bus::ScreenZonesFrame;
 use hypercolor_core::input::ScreenBranchPublication;
-use hypercolor_core::input::screen::consumer::{PixelExtent, ScreenBranchPayload, SectorGrid};
+use hypercolor_core::input::screen::consumer::{
+    PixelExtent, PixelRect, ScreenBranchPayload, SectorGrid,
+};
 
 use super::RenderThreadState;
 use super::input_publication::InputPublicationDemandHandle;
@@ -38,9 +40,19 @@ pub(crate) fn publish_screen_zones(
             .as_ref()
             .zip(inputs.screen_descriptor.as_ref())
             .and_then(|(publication, descriptor)| {
+                let geometry = descriptor.geometry();
+                let content = geometry.content_extent();
+                let region = PixelRect::new(
+                    geometry.content_x(),
+                    geometry.content_y(),
+                    content.width(),
+                    content.height(),
+                )
+                .ok()?;
                 reduced_screen_zones(
                     publication,
                     descriptor.source_extent(),
+                    region,
                     grid,
                     frame_number,
                     timestamp_ms,
@@ -73,15 +85,16 @@ pub(crate) fn publish_screen_zones(
 fn reduced_screen_zones(
     publication: &ScreenBranchPublication,
     source_extent: PixelExtent,
+    region: PixelRect,
     (columns, rows): (NonZeroU32, NonZeroU32),
     frame_number: u32,
     timestamp_ms: u32,
 ) -> Option<ScreenZonesFrame> {
     let canvas = publication.surface_canvas()?;
-    let grid = SectorGrid::try_compute(
+    let grid = SectorGrid::try_compute_region(
         canvas.as_rgba_bytes(),
-        canvas.width(),
-        canvas.height(),
+        PixelExtent::new(canvas.width(), canvas.height()).ok()?,
+        region,
         columns.get(),
         rows.get(),
     )?;
