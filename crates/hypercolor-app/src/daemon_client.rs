@@ -3,7 +3,7 @@
 //! Manages the connection to Hypercolor daemons, including mDNS discovery,
 //! server switching, REST bootstrap, and WebSocket subscriptions.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -25,6 +25,7 @@ use hypercolor_types::server::{DiscoveredServer, ServerIdentity};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, error, info, warn};
+use url::Url;
 
 use crate::state::{
     AppState, DaemonMessage, EffectInfo, SceneInfo, ServerEntry, StateUpdate, TrayCommand,
@@ -41,8 +42,6 @@ const SUBSCRIPTION_TIMEOUT: Duration = Duration::from_secs(5);
 /// all. A slider drag elsewhere sends a zone event per tick; the menu needs
 /// the state the burst lands on, not every step of it.
 const ZONES_REFRESH_COALESCE: Duration = Duration::from_millis(150);
-const DEFAULT_HOST: &str = "localhost";
-const DEFAULT_PORT: u16 = 9420;
 
 /// Fetch the daemon's registered driver modules (`GET /api/v1/drivers`).
 ///
@@ -107,6 +106,7 @@ pub async fn fetch_device_summaries(
 pub struct DaemonClient {
     base_url: String,
     ws_url: String,
+    explicit_target: bool,
     active_server_id: Option<String>,
     active_api_key: Option<String>,
     known_servers: Vec<ServerEntry>,
@@ -130,13 +130,30 @@ impl DaemonClient {
         tx: mpsc::Sender<DaemonMessage>,
         cmd_rx: tokio::sync::mpsc::UnboundedReceiver<TrayCommand>,
     ) -> Self {
+        Self::with_target(
+            tx,
+            cmd_rx,
+            std::env::var(crate::DAEMON_URL_ENV).ok().as_deref(),
+            load_server_api_keys(),
+        )
+    }
+
+    fn with_target(
+        tx: mpsc::Sender<DaemonMessage>,
+        cmd_rx: tokio::sync::mpsc::UnboundedReceiver<TrayCommand>,
+        target: Option<&str>,
+        stored_api_keys: Vec<StoredServerApiKey>,
+    ) -> Self {
+        let url = Url::parse(target.unwrap_or(crate::DEFAULT_DAEMON_URL))
+            .expect("HYPERCOLOR_URL must be a valid URL");
         Self {
-            base_url: build_base_url(DEFAULT_HOST, DEFAULT_PORT),
-            ws_url: build_ws_url(DEFAULT_HOST, DEFAULT_PORT, None),
+            base_url: url.origin().ascii_serialization(),
+            ws_url: build_ws_url(&url, None),
+            explicit_target: target.is_some(),
             active_server_id: None,
             active_api_key: None,
             known_servers: Vec::new(),
-            stored_api_keys: load_server_api_keys(),
+            stored_api_keys,
             tx,
             cmd_rx,
             http: reqwest::Client::builder()
@@ -645,7 +662,12 @@ impl DaemonClient {
                 tokio::task::spawn_blocking(move || open_web_ui(&url));
                 false
             }
-            TrayCommand::SwitchServer(index) => self.switch_server(index),
+            TrayCommand::SwitchServer(index) => {
+                if index < self.known_servers.len() {
+                    self.explicit_target = false;
+                }
+                self.switch_server(index)
+            }
             TrayCommand::RefreshServers => self.refresh_servers(false).await,
             TrayCommand::Quit => false,
         }
@@ -673,36 +695,51 @@ impl DaemonClient {
 
     async fn refresh_servers(&mut self, allow_auto_switch: bool) -> bool {
         match discover_servers(DISCOVERY_TIMEOUT).await {
-            Ok(servers) => {
-                self.known_servers = servers
-                    .into_iter()
-                    .map(|server| {
-                        let has_api_key = self.api_key_for_server(&server).is_some();
-                        ServerEntry {
-                            server,
-                            has_api_key,
-                        }
-                    })
-                    .collect();
-
-                let mut reconnect = false;
-
-                if let Some(active_id) = self.active_server_id.clone()
-                    && let Some(index) = self.find_server_index(&active_id)
-                {
-                    reconnect = self.switch_server(index);
-                } else if allow_auto_switch && self.known_servers.len() == 1 {
-                    reconnect = self.switch_server(0);
-                }
-
-                self.send_servers_updated();
-                reconnect
-            }
+            Ok(servers) => self.apply_discovery(servers, allow_auto_switch),
             Err(error) => {
                 debug!("Failed to refresh Hypercolor servers: {error}");
                 false
             }
         }
+    }
+
+    fn apply_discovery(&mut self, servers: Vec<DiscoveredServer>, allow_auto_switch: bool) -> bool {
+        self.known_servers = servers
+            .into_iter()
+            .map(|server| {
+                let has_api_key = self.api_key_for_server(&server).is_some();
+                ServerEntry {
+                    server,
+                    has_api_key,
+                }
+            })
+            .collect();
+
+        let reconnect = self
+            .discovery_selection(allow_auto_switch)
+            .is_some_and(|index| self.switch_server(index));
+        self.send_servers_updated();
+        reconnect
+    }
+
+    fn discovery_selection(&self, allow_auto_switch: bool) -> Option<usize> {
+        // An explicit daemon can use its stored credential, but neither a
+        // lone advertisement nor a matching instance ID may move the tray.
+        if self.explicit_target {
+            return self.known_servers.iter().position(|entry| {
+                entry.has_api_key
+                    && self
+                        .active_server_id
+                        .as_ref()
+                        .is_none_or(|id| *id == entry.server.identity.instance_id)
+                    && discovered_url(&entry.server).origin().ascii_serialization() == self.base_url
+            });
+        }
+
+        self.active_server_id
+            .as_deref()
+            .and_then(|id| self.find_server_index(id))
+            .or_else(|| (allow_auto_switch && self.known_servers.len() == 1).then_some(0))
     }
 
     fn send_servers_updated(&self) {
@@ -722,10 +759,10 @@ impl DaemonClient {
             return false;
         };
 
-        let host = entry.server.host.to_string();
+        let url = discovered_url(&entry.server);
         let api_key = self.api_key_for_server(&entry.server).map(str::to_owned);
-        let next_base = build_base_url(&host, entry.server.port);
-        let next_ws = build_ws_url(&host, entry.server.port, api_key.as_deref());
+        let next_base = url.origin().ascii_serialization();
+        let next_ws = build_ws_url(&url, api_key.as_deref());
         let changed = self.base_url != next_base
             || self.ws_url != next_ws
             || self.active_server_id.as_deref() != Some(entry.server.identity.instance_id.as_str());
@@ -872,12 +909,15 @@ pub fn api_key_for_server<'a>(
         .map(|credential| credential.api_key.as_str())
 }
 
-fn build_base_url(host: &str, port: u16) -> String {
-    format!("http://{host}:{port}")
+fn discovered_url(server: &DiscoveredServer) -> Url {
+    let address = SocketAddr::new(server.host, server.port);
+    Url::parse(&format!("http://{address}")).expect("a socket address is a valid authority")
 }
 
-fn build_ws_url(host: &str, port: u16, api_key: Option<&str>) -> String {
-    let base = format!("ws://{host}:{port}/api/v1/ws");
+fn build_ws_url(url: &Url, api_key: Option<&str>) -> String {
+    let base = crate::supervisor::daemon_events_socket_url(url)
+        .expect("the daemon URL must use HTTP or HTTPS")
+        .to_string();
     api_key.map_or(base.clone(), |key| {
         format!("{base}?token={}", percent_encode(key))
     })
@@ -947,3 +987,6 @@ mod subscription_tests {
         assert!(error.to_string().contains("timed out"));
     }
 }
+
+#[cfg(test)]
+mod target_tests;
