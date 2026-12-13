@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use anyhow::Error;
+use hypercolor_hal::protocol::{ProtocolError, ResponseStatus};
 use hypercolor_hal::transport::TransportError;
 use hypercolor_types::device::{DeviceError, DeviceId};
 
@@ -17,6 +18,25 @@ pub(super) fn map_hal_transport_error(
     operation: DeviceTransportOperation,
     error: &Error,
 ) -> DeviceError {
+    // Stop retries for this connect. A fresh scan may still rediscover the
+    // device, so the USB backend remembers panels that cannot reopen.
+    let refused = error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<ProtocolError>(),
+            Some(
+                ProtocolError::DeviceError {
+                    status: ResponseStatus::Unsupported
+                } | ProtocolError::UnsafeToReopen { .. }
+            )
+        )
+    });
+    if refused && matches!(operation, DeviceTransportOperation::Connect) {
+        return DeviceError::Unsupported {
+            backend: backend_id.to_owned(),
+            operation: "this device model",
+        };
+    }
+
     let transport_error = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<TransportError>());

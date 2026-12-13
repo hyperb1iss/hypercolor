@@ -82,6 +82,9 @@ static PROTOCOL_DESCRIPTORS: LazyLock<Vec<DriverProtocolDescriptor>> = LazyLock:
             .then_with(|| left.protocol_id.cmp(&right.protocol_id))
             .then_with(|| left.product_id.cmp(&right.product_id))
     });
+    // Descriptors that differ only in which units they match (a firmware or
+    // release predicate) are one protocol to anyone reading the catalog.
+    descriptors.dedup();
     descriptors
 });
 

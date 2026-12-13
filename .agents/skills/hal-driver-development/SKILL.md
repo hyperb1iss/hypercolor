@@ -104,6 +104,7 @@ Provided methods worth overriding:
 - `keepalive()` → returns `Option<ProtocolKeepalive>` (commands + interval) for devices that need periodic traffic to stay in direct mode
 - `keepalive_commands()` → resolves the command sequence for a keepalive tick (override for stateful keepalives)
 - `response_timeout()` → budget for commands expecting a reply (default 1s)
+- `connect_timeout()` → how long the whole connect may take. HAL devices get a 5 second budget by default, so an init sequence that waits on the device longer than that (a listen, a reply from a panel that is still booting) is cancelled partway unless the protocol returns its own
 - `encode_display_frame(&self, jpeg_data: &[u8]) -> Option<Vec<ProtocolCommand>>` — pixel display frame encoding (Corsair LCD, Push 2)
 - `encode_display_frame_into(&self, jpeg_data, commands) -> Option<()>` — buffer-reusing variant
 - `encode_display_payload_into(&self, payload: DisplayFramePayload<'_>, commands) -> Option<()>` — format dispatch; the default routes `DisplayFrameFormat::Jpeg` to `encode_display_frame_into` and rejects `Rgb`
@@ -112,19 +113,22 @@ Provided methods worth overriding:
 
 ## ProtocolError and ProtocolResponse
 
-`ProtocolError` has exactly four variants and every one of them is a struct
-variant. There is no unit variant and no `InternalError`:
+Each `ProtocolError` variant has named fields.
 
 ```rust
 ProtocolError::CrcMismatch { expected: u8, actual: u8 }
 ProtocolError::MalformedResponse { detail: String }
 ProtocolError::DeviceError { status: ResponseStatus }
+ProtocolError::UnsafeToReopen { model: &'static str }
 ProtocolError::EncodingError { detail: String }
 ```
 
-`ResponseStatus` is `Ok | Busy | Failed | Timeout | Unsupported`. Return
-`Unsupported` for a response marker the protocol does not recognize; there is no
-`Unknown` variant.
+Use `ProtocolError::UnsafeToReopen` only when the device positively
+identifies a model that can stop working if opened again. The USB backend
+remembers that fingerprint until the daemon exits. An unsupported model
+that is safe to probe again gets `DeviceError { status: ResponseStatus::Unsupported }`.
+
+`ResponseStatus` is `Ok | Busy | Failed | Timeout | Unsupported | Unsolicited`.
 
 `ProtocolResponse` has no impl block, so there are no constructors. Build it as a
 struct literal:
@@ -150,6 +154,13 @@ ProtocolCommand {
     transfer_type: TransferType, // Primary | Bulk | HidReport
 }
 ```
+
+Use `ProtocolCommand::listen(settle, timeout)` to wait for a report before
+writing anything. Silence lets the next command run. The actor can retry
+`Busy` and `Timeout` responses, including errors with those statuses.
+A silent retry can therefore let the next command run. Every other
+`parse_response` error stops the batch. Thermalright firmware 4.07 uses
+`UnsafeToReopen` when a streaming panel announces itself.
 
 `transfer_type` tells the transport _how_ to send — some devices mix HID feature reports for commands with bulk transfers for color data (Corsair LINK), or feature reports for commands with output reports for colors (Lian Li).
 

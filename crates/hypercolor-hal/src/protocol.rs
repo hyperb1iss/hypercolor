@@ -69,6 +69,17 @@ pub trait Protocol: Send + Sync {
     /// Commands to run when a device is first connected.
     fn init_sequence(&self) -> Vec<ProtocolCommand>;
 
+    /// How long connecting may take, when [`Protocol::init_sequence`] needs
+    /// more than the lifecycle's default connect budget.
+    ///
+    /// `None`, the default, keeps that budget. An init sequence that waits
+    /// on the device (a listen before the first write, a reply from a panel
+    /// that is still booting) returns the time it can take, so the connect
+    /// is not cancelled partway through it.
+    fn connect_timeout(&self) -> Option<Duration> {
+        None
+    }
+
     /// Commands to run before a device disconnects.
     fn shutdown_sequence(&self) -> Vec<ProtocolCommand>;
 
@@ -260,7 +271,8 @@ pub enum TransferType {
 /// One transport-ready command produced by a protocol encoder.
 #[derive(Debug, Clone)]
 pub struct ProtocolCommand {
-    /// Raw command bytes.
+    /// Raw command bytes. A command that expects a response and carries no
+    /// bytes only reads; see [`ProtocolCommand::listen`].
     pub data: Vec<u8>,
 
     /// Whether the caller should read a response after sending.
@@ -293,6 +305,34 @@ impl Default for ProtocolCommand {
 }
 
 impl ProtocolCommand {
+    /// A command that sends nothing: wait `settle`, then read one report for
+    /// up to `timeout`. A device that stays quiet completes it.
+    ///
+    /// A report goes to [`Protocol::parse_response`]. The actor may retry
+    /// `Busy` and `Timeout`, including errors with those statuses. Silence on
+    /// a retry lets the next command run. Every other parse error ends the
+    /// batch before any subsequent command is written.
+    #[must_use]
+    pub fn listen(settle: Duration, timeout: Duration) -> Self {
+        Self {
+            expects_response: true,
+            response_delay: settle,
+            response: ResponsePlan {
+                timeout: Some(timeout),
+                tolerance: ResponseTolerance::Optional,
+                ..ResponsePlan::default()
+            },
+            ..Self::default()
+        }
+    }
+
+    /// Whether this command reads without writing: it expects a response
+    /// and has no bytes to send.
+    #[must_use]
+    pub fn is_listen(&self) -> bool {
+        self.expects_response && self.data.is_empty()
+    }
+
     /// Read `count` response reports instead of one.
     #[must_use]
     pub const fn with_response_count(mut self, count: u8) -> Self {
@@ -535,6 +575,14 @@ pub enum ProtocolError {
     DeviceError {
         /// Device status.
         status: ResponseStatus,
+    },
+
+    /// The device identified a model that can stop working on a second
+    /// open. The USB backend must remember its fingerprint across scans.
+    #[error("{model} cannot be safely reopened")]
+    UnsafeToReopen {
+        /// Model identified by the device's reply.
+        model: &'static str,
     },
 
     /// Input frame cannot be encoded under protocol limits.
