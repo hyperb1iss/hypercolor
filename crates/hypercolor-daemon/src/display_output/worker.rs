@@ -66,29 +66,33 @@ pub(super) struct DisplayWorkerHandle {
     pub config_signature: DisplayWorkerConfigSignature,
 }
 
-#[derive(Clone)]
-enum PendingDisplayFrame {
-    Fresh(DisplayWorkerFrameSet),
+enum DisplayWake {
+    Fresh,
     StaticHold,
 }
 
-impl PendingDisplayFrame {
-    fn fresh(frames: DisplayWorkerFrameSet) -> Self {
-        Self::Fresh(frames)
-    }
-
-    const fn static_hold() -> Self {
-        Self::StaticHold
-    }
-
-    const fn force_send(&self) -> bool {
-        !matches!(self, Self::Fresh(_))
-    }
-
-    fn into_frames(self) -> Option<DisplayWorkerFrameSet> {
-        match self {
-            Self::Fresh(frames) => Some(frames),
-            Self::StaticHold => None,
+impl DisplayWake {
+    async fn at_deadline(
+        mut self,
+        rx: &mut watch::Receiver<Option<DisplayWorkerFrameSet>>,
+        deadline: Instant,
+    ) -> Result<Option<DisplayWorkerFrameSet>, watch::error::RecvError> {
+        while Instant::now() < deadline {
+            tokio::select! {
+                changed = rx.changed() => {
+                    changed?;
+                    self = Self::Fresh;
+                }
+                () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => break,
+            }
+        }
+        // The timer can win alongside an unread update. Take one snapshot
+        // here so the worker only clones the frame it will actually use.
+        let latest = rx.borrow_and_update();
+        if matches!(self, Self::Fresh) || latest.has_changed() {
+            Ok(latest.clone())
+        } else {
+            Ok(None)
         }
     }
 }
@@ -448,7 +452,7 @@ async fn run_display_worker(
             return;
         }
     };
-    let mut pending = None::<PendingDisplayFrame>;
+    let mut pending = None;
     let mut delivered_frame_number = 0_u64;
     let mut last_delivered_payload = None::<Arc<OwnedDisplayFramePayload>>;
     let mut last_delivered_preview_jpeg = None::<Arc<Vec<u8>>>;
@@ -456,7 +460,7 @@ async fn run_display_worker(
     // Until it has, nothing is skipped: the panel may still be lit.
     let mut dark_delivered = false;
 
-    'worker: loop {
+    loop {
         if pending.is_none() {
             if let Some(wake_deadline) = next_hold_refresh_at {
                 tokio::select! {
@@ -464,7 +468,7 @@ async fn run_display_worker(
                         if changed.is_err() {
                             break;
                         }
-                        pending = rx.borrow_and_update().clone().map(PendingDisplayFrame::fresh);
+                        pending = Some(DisplayWake::Fresh);
                     }
                     changed = power_state.changed() => {
                         if changed.is_err() {
@@ -474,7 +478,7 @@ async fn run_display_worker(
                     }
                         () = tokio::time::sleep_until(tokio::time::Instant::from_std(wake_deadline)) => {
                         if should_refresh_static_hold(&power_state) && last_delivered_payload.is_some() {
-                            pending = Some(PendingDisplayFrame::static_hold());
+                            pending = Some(DisplayWake::StaticHold);
                         }
                     }
                 }
@@ -484,7 +488,7 @@ async fn run_display_worker(
                         if changed.is_err() {
                             break;
                         }
-                        pending = rx.borrow_and_update().clone().map(PendingDisplayFrame::fresh);
+                        pending = Some(DisplayWake::Fresh);
                     }
                     changed = power_state.changed() => {
                         if changed.is_err() {
@@ -502,31 +506,14 @@ async fn run_display_worker(
             continue;
         }
 
-        if send_interval.is_some() {
-            while Instant::now() < next_send_at {
-                tokio::select! {
-                    changed = rx.changed() => {
-                        if changed.is_err() {
-                            break 'worker;
-                        }
-                        pending = rx.borrow_and_update().clone().map(PendingDisplayFrame::fresh);
-                        if pending.is_none() {
-                            continue 'worker;
-                        }
-                    }
-                    () = tokio::time::sleep_until(tokio::time::Instant::from_std(next_send_at)) => {
-                        break;
-                    }
-                }
-            }
-        }
-
-        let Some(pending_frame) = pending.take() else {
+        let Some(wake) = pending.take() else {
             continue;
         };
-        let force_send = pending_frame.force_send();
+        let Ok(frames) = wake.at_deadline(&mut rx, next_send_at).await else {
+            break;
+        };
 
-        let Some(frames) = pending_frame.into_frames() else {
+        let Some(frames) = frames else {
             if let Some(payload) = last_delivered_payload.as_ref() {
                 if let Some(preview_jpeg) =
                     preview_jpeg_for_payload(payload, last_delivered_preview_jpeg.clone())
@@ -561,7 +548,7 @@ async fn run_display_worker(
         let input_matches = last_delivered_input
             .as_ref()
             .is_some_and(|previous| previous.matches(&frames, &target));
-        if zero_brightness_output && !force_send && dark_delivered {
+        if zero_brightness_output && dark_delivered {
             trace!(
                 device = %target.name,
                 backend_id = %backend_key,
@@ -571,7 +558,7 @@ async fn run_display_worker(
             );
             continue;
         }
-        if input_matches && !force_send && (!zero_brightness_output || dark_delivered) {
+        if input_matches && (!zero_brightness_output || dark_delivered) {
             trace!(
                 device = %target.name,
                 backend_id = %backend_key,
@@ -581,39 +568,6 @@ async fn run_display_worker(
             );
             continue;
         }
-        if force_send
-            && (input_matches || zero_brightness_output)
-            && (!zero_brightness_output || dark_delivered)
-            && let Some(payload) = last_delivered_payload.as_ref()
-        {
-            if let Some(preview_jpeg) =
-                preview_jpeg_for_payload(payload, last_delivered_preview_jpeg.clone())
-            {
-                publish_display_frame_snapshot(
-                    &display_frames,
-                    device_id,
-                    &target.geometry,
-                    preview_jpeg,
-                )
-                .await;
-            }
-            record_display_write_attempt(&display_frames).await;
-            let write_result = output_lane.write(Arc::clone(payload)).await;
-            if let Err(error) = write_result {
-                record_display_write_failure(&display_frames).await;
-                maybe_warn_display_error(&mut last_warned_at, &target, &error);
-                continue;
-            }
-            record_display_write_success(&display_frames).await;
-            next_hold_refresh_at = static_hold_refresh_deadline(
-                &power_state,
-                last_delivered_payload.is_some(),
-                static_hold_refresh_interval,
-            );
-            delivered_frame_number = delivered_frame_number.saturating_add(1);
-            continue;
-        }
-
         let encode_source = frames.source.clone();
         let geometry = target.geometry;
         let brightness = target.brightness;
@@ -955,4 +909,42 @@ fn maybe_warn_display_error<E: std::fmt::Display + ?Sized>(
         error = %error,
         "failed to push automatic display frame"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn direct(frame: &Arc<DisplayZoneFrame>) -> DisplayWorkerFrameSet {
+        DisplayWorkerFrameSet {
+            source: DisplayWorkerFrameSource::Direct(Arc::clone(frame)),
+        }
+    }
+
+    #[tokio::test]
+    async fn paced_write_samples_the_latest_frame_even_when_the_deadline_is_ready() {
+        let first = Arc::new(DisplayZoneFrame::Canvas(CanvasFrame::empty()));
+        let latest = Arc::new(DisplayZoneFrame::Canvas(CanvasFrame::empty()));
+        for wake in [DisplayWake::Fresh, DisplayWake::StaticHold] {
+            let (tx, mut rx) = watch::channel(Some(direct(&first)));
+            let deadline = Instant::now();
+            tx.send_replace(Some(direct(&latest)));
+            let frame = wake
+                .at_deadline(&mut rx, deadline)
+                .await
+                .expect("open worker");
+            let Some(DisplayWorkerFrameSet {
+                source: DisplayWorkerFrameSource::Direct(source),
+            }) = frame
+            else {
+                panic!("expected the latest direct frame");
+            };
+            assert!(Arc::ptr_eq(&source, &latest));
+            assert!(!rx.has_changed().expect("open worker"));
+            assert!(matches!(
+                DisplayWake::StaticHold.at_deadline(&mut rx, deadline).await,
+                Ok(None)
+            ));
+        }
+    }
 }

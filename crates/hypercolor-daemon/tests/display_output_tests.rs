@@ -3963,10 +3963,14 @@ async fn automatic_display_output_uses_latest_pending_frame_for_paced_writes() {
     )]);
 
     let mut backend_manager = BackendManager::new();
-    backend_manager.register_backend(Arc::new(RecordingDisplayBackend::new(
-        device_id,
-        Arc::clone(&display_writes),
-    )));
+    // Hold the first write after the backend records red. The dispatcher can
+    // keep publishing while the worker waits for the write to finish.
+    let completions = Arc::new(Mutex::new(Vec::new()));
+    let first_write = completions.lock().await;
+    backend_manager.register_backend(Arc::new(
+        RecordingDisplayBackend::new(device_id, Arc::clone(&display_writes))
+            .with_timestamps(Arc::clone(&completions)),
+    ));
     backend_manager
         .connect_device("usb", device_id, "corsair:test-display")
         .await
@@ -4019,9 +4023,17 @@ async fn automatic_display_output_uses_latest_pending_frame_for_paced_writes() {
         &event_bus,
         &placement,
         device_id,
-        CanvasFrame::from_canvas(&green, 2, 32),
+        CanvasFrame::from_owned_canvas(green.clone(), 2, 32),
     );
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    // The canvas and the backdrop lane each own one reference. Wait for
+    // dispatch to take green, then for blue to displace every pending copy.
+    timeout(DISPLAY_TEST_TIMEOUT, async {
+        while green.shared_ref_count() <= 2 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("green should reach the dispatcher");
     publish_screen_backdrop(
         &event_bus,
         &placement,
@@ -4029,8 +4041,17 @@ async fn automatic_display_output_uses_latest_pending_frame_for_paced_writes() {
         CanvasFrame::from_canvas(&blue, 3, 48),
     );
 
+    timeout(DISPLAY_TEST_TIMEOUT, async {
+        while green.is_shared() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("blue should replace pending green before red completes");
+    drop(first_write);
+
     let writes = wait_for_display_write_count(&display_writes, 2).await;
-    let second_image = decode_jpeg(writes.last().expect("expected second paced display frame"));
+    let second_image = decode_jpeg(&writes[1]);
     let second_pixel = second_image.get_pixel(second_image.width() / 2, second_image.height() / 2);
     assert!(
         second_pixel[2] > 200,
