@@ -20,6 +20,7 @@ pub mod ids {
     pub const SETTINGS: &str = "settings";
     pub const PAUSE_OUTPUT: &str = "pause_output";
     pub const RESUME_OUTPUT: &str = "resume_output";
+    pub const DEFAULT_SERVER: &str = "default_server";
     pub const REFRESH_SERVERS: &str = "refresh_servers";
     pub const STOP_EFFECT: &str = "stop_effect";
     pub const RETRY_DAEMON: &str = "retry_daemon";
@@ -64,6 +65,7 @@ pub enum MenuAction {
     ExportDiagnostics,
     Settings,
     SetPaused(bool),
+    UseDefaultServer,
     RefreshServers,
     StopEffect,
     RetryDaemon,
@@ -204,6 +206,7 @@ pub fn action_for_menu_id(id: &str) -> Option<MenuAction> {
         ids::SETTINGS => Some(MenuAction::Settings),
         ids::PAUSE_OUTPUT => Some(MenuAction::SetPaused(true)),
         ids::RESUME_OUTPUT => Some(MenuAction::SetPaused(false)),
+        ids::DEFAULT_SERVER => Some(MenuAction::UseDefaultServer),
         ids::REFRESH_SERVERS => Some(MenuAction::RefreshServers),
         ids::STOP_EFFECT => Some(MenuAction::StopEffect),
         ids::RETRY_DAEMON => Some(MenuAction::RetryDaemon),
@@ -441,6 +444,12 @@ fn servers_submenu(state: &AppState) -> MenuEntry {
         })
         .collect::<Vec<_>>();
 
+    let label = if state.connected && state.active_server.is_none() {
+        "● Default Server"
+    } else {
+        "Default Server"
+    };
+    entries.insert(0, item(ids::DEFAULT_SERVER, label, true));
     entries.push(MenuEntry::Separator);
     entries.push(item(ids::REFRESH_SERVERS, "Refresh Servers", true));
 
@@ -535,5 +544,5 @@ fn item(id: impl Into<String>, label: impl Into<String>, enabled: bool) -> MenuE
 }
 
 fn should_show_servers_menu(state: &AppState) -> bool {
-    state.servers.len() > 1
+    !state.servers.is_empty()
 }

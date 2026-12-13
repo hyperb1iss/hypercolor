@@ -172,7 +172,10 @@ fn start_daemon_client<R: Runtime>(app: &AppHandle<R>) {
         .set_command_sender(command_tx);
 
     tauri::async_runtime::spawn(async move {
-        DaemonClient::new(message_tx, command_rx).run().await;
+        match DaemonClient::new(message_tx) {
+            Ok(mut client) => client.run(command_rx).await,
+            Err(error) => tracing::error!(%error, "Cannot start the tray client"),
+        }
     });
 
     start_message_pump(app.clone(), message_rx);

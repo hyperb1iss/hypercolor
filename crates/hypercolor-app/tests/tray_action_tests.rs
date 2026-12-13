@@ -71,6 +71,10 @@ fn daemon_actions_resolve_to_daemon_client_commands() {
         ActionTarget::DaemonCommand(TrayCommand::ActivateScene("movie".to_owned()))
     );
     assert_eq!(
+        actions::target_for_action(&MenuAction::UseDefaultServer),
+        ActionTarget::DaemonCommand(TrayCommand::UseDefaultServer)
+    );
+    assert_eq!(
         actions::target_for_action(&MenuAction::SwitchServer(1)),
         ActionTarget::DaemonCommand(TrayCommand::SwitchServer(1))
     );

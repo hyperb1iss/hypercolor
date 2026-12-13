@@ -36,6 +36,7 @@ pub fn target_for_action(action: &MenuAction) -> ActionTarget {
         MenuAction::SetPaused(paused) => {
             ActionTarget::DaemonCommand(TrayCommand::SetPaused(*paused))
         }
+        MenuAction::UseDefaultServer => ActionTarget::DaemonCommand(TrayCommand::UseDefaultServer),
         MenuAction::RefreshServers => ActionTarget::DaemonCommand(TrayCommand::RefreshServers),
         MenuAction::StopEffect => ActionTarget::DaemonCommand(TrayCommand::StopEffect),
         MenuAction::ApplyEffect(id) => {

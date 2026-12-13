@@ -82,7 +82,8 @@ impl AppState {
                 self.server_identity = None;
                 self.active_server = None;
             }
-            DaemonMessage::ServersUpdated(servers) => {
+            DaemonMessage::ServersUpdated { servers, active } => {
+                self.active_server = active;
                 self.servers = servers;
             }
             DaemonMessage::StateUpdate(update) => self.apply_state_update(update),
@@ -260,7 +261,10 @@ pub enum DaemonMessage {
     /// Connection to the daemon was lost.
     Disconnected,
     /// The set of discoverable servers changed.
-    ServersUpdated(Vec<ServerEntry>),
+    ServersUpdated {
+        servers: Vec<ServerEntry>,
+        active: Option<usize>,
+    },
     /// Incremental state update from a WebSocket event.
     StateUpdate(StateUpdate),
 }
@@ -322,6 +326,8 @@ pub enum TrayCommand {
     OpenWebUi,
     /// Switch the active daemon connection.
     SwitchServer(usize),
+    /// Return to the server configured for this app.
+    UseDefaultServer,
     /// Refresh the list of discoverable daemons.
     RefreshServers,
     /// Quit the desktop app.

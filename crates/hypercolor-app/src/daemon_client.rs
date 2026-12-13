@@ -22,8 +22,9 @@ use hypercolor_types::api::scenes::{SceneListResponse, SceneSummary};
 use hypercolor_types::api::system::{SystemResource, SystemStatus};
 use hypercolor_types::scene::ZoneRole;
 use hypercolor_types::server::{DiscoveredServer, ServerIdentity};
-use tokio_tungstenite::connect_async;
+use tokio::sync::mpsc::UnboundedReceiver;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use tracing::{debug, error, info, warn};
 use url::Url;
 
@@ -102,17 +103,18 @@ pub async fn fetch_device_summaries(
     }
 }
 
+type EventSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
 /// Manages communication with the Hypercolor daemon.
 pub struct DaemonClient {
     base_url: String,
-    ws_url: String,
-    explicit_target: bool,
+    app_url: String,
+    app_peer: Option<DiscoveredServer>,
     active_server_id: Option<String>,
     active_api_key: Option<String>,
     known_servers: Vec<ServerEntry>,
     stored_api_keys: Vec<StoredServerApiKey>,
     tx: mpsc::Sender<DaemonMessage>,
-    cmd_rx: tokio::sync::mpsc::UnboundedReceiver<TrayCommand>,
     http: reqwest::Client,
     /// When the zone list refetch that answers pending zone events runs.
     zones_refresh_at: Option<tokio::time::Instant>,
@@ -121,86 +123,108 @@ pub struct DaemonClient {
 }
 
 impl DaemonClient {
-    /// Create a new daemon client.
+    /// Create a tray client for the same daemon the app supervises.
     ///
-    /// `tx` sends [`DaemonMessage`]s to the tray UI thread.
-    /// `cmd_rx` receives [`TrayCommand`]s from the tray UI thread.
-    #[must_use]
-    pub fn new(
-        tx: mpsc::Sender<DaemonMessage>,
-        cmd_rx: tokio::sync::mpsc::UnboundedReceiver<TrayCommand>,
-    ) -> Self {
-        Self::with_target(
-            tx,
-            cmd_rx,
-            std::env::var(crate::DAEMON_URL_ENV).ok().as_deref(),
-            load_server_api_keys(),
-        )
+    /// # Errors
+    ///
+    /// Returns an error when the configured endpoint cannot serve the daemon API.
+    pub fn new(tx: mpsc::Sender<DaemonMessage>) -> anyhow::Result<Self> {
+        Self::with_target(tx, &crate::daemon_base_url(), load_server_api_keys())
     }
 
     fn with_target(
         tx: mpsc::Sender<DaemonMessage>,
-        cmd_rx: tokio::sync::mpsc::UnboundedReceiver<TrayCommand>,
-        target: Option<&str>,
+        target: &str,
         stored_api_keys: Vec<StoredServerApiKey>,
-    ) -> Self {
-        let url = Url::parse(target.unwrap_or(crate::DEFAULT_DAEMON_URL))
-            .expect("HYPERCOLOR_URL must be a valid URL");
-        Self {
-            base_url: url.origin().ascii_serialization(),
-            ws_url: build_ws_url(&url, None),
-            explicit_target: target.is_some(),
+    ) -> anyhow::Result<Self> {
+        let url = Url::parse(target)?;
+        anyhow::ensure!(
+            matches!(url.scheme(), "http" | "https"),
+            "HYPERCOLOR_URL must use HTTP or HTTPS"
+        );
+        let app_url = url.origin().ascii_serialization();
+        Ok(Self {
+            base_url: app_url.clone(),
+            app_url,
+            app_peer: None,
             active_server_id: None,
             active_api_key: None,
             known_servers: Vec::new(),
             stored_api_keys,
             tx,
-            cmd_rx,
-            http: reqwest::Client::builder()
-                .timeout(HTTP_TIMEOUT)
-                .build()
-                .expect("failed to build reqwest client"),
+            http: reqwest::Client::builder().timeout(HTTP_TIMEOUT).build()?,
             zones_refresh_at: None,
             zones: ZoneTracker::default(),
-        }
+        })
     }
 
-    /// Run the client forever, reconnecting as needed.
-    pub async fn run(&mut self) {
-        let _ = self.refresh_servers(true).await;
+    /// Watch the selected daemon until the tray quits.
+    pub async fn run(&mut self, mut commands: UnboundedReceiver<TrayCommand>) {
+        self.refresh_servers().await;
+        self.run_connections(&mut commands).await;
+    }
 
+    async fn run_connections(&mut self, commands: &mut UnboundedReceiver<TrayCommand>) {
+        let mut retry = tokio::time::Instant::now();
         loop {
-            match self.connect_and_watch().await {
-                Ok(should_quit) => {
-                    if should_quit {
-                        info!("Daemon client shutting down");
-                        return;
+            // A server choice can interrupt a pending handshake or retry.
+            // Never replay lighting commands queued for an earlier connection.
+            let connection = tokio::select! {
+                biased;
+                command = commands.recv() => {
+                    match command {
+                        None | Some(TrayCommand::Quit) => return,
+                        Some(command @ (TrayCommand::SwitchServer(_)
+                            | TrayCommand::UseDefaultServer
+                            | TrayCommand::RefreshServers)) => {
+                            if self.handle_command(command).await {
+                                retry = tokio::time::Instant::now();
+                            }
+                        }
+                        Some(_) => {}
                     }
-                    warn!("Daemon connection closed; reconnecting in 5s");
+                    continue;
                 }
+                result = async {
+                    tokio::time::sleep_until(retry).await;
+                    self.connect().await
+                } => result,
+            };
+            let result = match connection {
+                Ok(socket) => self.watch(socket, commands).await,
+                Err(error) => Err(error),
+            };
+            let _ = self.tx.send(DaemonMessage::Disconnected);
+            match result {
+                Ok(true) => return,
+                Ok(false) => retry = tokio::time::Instant::now(),
                 Err(error) => {
                     debug!("Daemon connection failed: {error}; retrying in 5s");
+                    retry = tokio::time::Instant::now() + RECONNECT_INTERVAL;
                 }
             }
-
-            let _ = self.tx.send(DaemonMessage::Disconnected);
-            tokio::time::sleep(RECONNECT_INTERVAL).await;
         }
     }
 
-    /// Attempt to connect to the daemon and watch for events.
-    async fn connect_and_watch(&mut self) -> anyhow::Result<bool> {
-        let (ws_stream, _) = connect_async(&self.ws_url).await?;
-        let (mut ws_write, mut ws_read) = ws_stream.split();
+    fn ws_url(&self) -> anyhow::Result<String> {
+        let base = crate::supervisor::daemon_events_socket_url(&Url::parse(&self.base_url)?)
+            .ok_or_else(|| anyhow::anyhow!("unsupported daemon URL"))?;
+        Ok(match &self.active_api_key {
+            Some(key) => format!("{base}?token={}", percent_encode(key)),
+            None => base.to_string(),
+        })
+    }
 
+    async fn connect(&mut self) -> anyhow::Result<EventSocket> {
+        let (mut socket, _) = connect_async(self.ws_url()?).await?;
         let subscribe_msg = serde_json::json!({
             "type": "subscribe",
             "topics": [{ "topic": "events" }]
         });
-        ws_write
+        socket
             .send(Message::Text(subscribe_msg.to_string().into()))
             .await?;
-        wait_for_subscription_ack(&mut ws_read, SUBSCRIPTION_TIMEOUT).await?;
+        wait_for_subscription_ack(&mut socket, SUBSCRIPTION_TIMEOUT).await?;
 
         let state = self.fetch_initial_state().await?;
         if let (Some(expected_id), Some(server)) = (&self.active_server_id, &state.server_identity)
@@ -220,7 +244,14 @@ impl DaemonClient {
         self.send_connected(state);
 
         info!("Connected to daemon WebSocket");
+        Ok(socket)
+    }
 
+    async fn watch(
+        &mut self,
+        mut socket: EventSocket,
+        commands: &mut UnboundedReceiver<TrayCommand>,
+    ) -> anyhow::Result<bool> {
         loop {
             let zones_due = self.zones_refresh_at;
             tokio::select! {
@@ -233,26 +264,20 @@ impl DaemonClient {
                     self.zones_refresh_at = None;
                     self.refresh_zones().await;
                 }
-                ws_msg = ws_read.next() => {
+                ws_msg = socket.next() => {
                     match ws_msg {
                         Some(Ok(Message::Text(text))) => {
                             self.handle_ws_message(&text).await?;
                         }
                         Some(Ok(Message::Ping(payload))) => {
-                            let _ = ws_write.send(Message::Pong(payload)).await;
+                            let _ = socket.send(Message::Pong(payload)).await;
                         }
-                        Some(Ok(Message::Close(_))) | None => {
-                            info!("WebSocket connection closed");
-                            return Ok(false);
-                        }
-                        Some(Err(error)) => {
-                            warn!("WebSocket error: {error}");
-                            return Ok(false);
-                        }
+                        Some(Ok(Message::Close(_))) | None => anyhow::bail!("WebSocket connection closed"),
+                        Some(Err(error)) => return Err(error.into()),
                         _ => {}
                     }
                 }
-                cmd = self.cmd_rx.recv() => {
+                cmd = commands.recv() => {
                     match cmd {
                         Some(TrayCommand::Quit) | None => return Ok(true),
                         Some(command) => {
@@ -362,7 +387,7 @@ impl DaemonClient {
             scenes,
             server_identity: Some(server_identity.clone()),
             servers: self.known_servers.clone(),
-            active_server: self.find_server_index(&server_identity.instance_id),
+            active_server: self.active_peer_index(),
         };
         // The zone list names the primary zone's effect with its id, which
         // the status's bare effect name cannot.
@@ -662,13 +687,9 @@ impl DaemonClient {
                 tokio::task::spawn_blocking(move || open_web_ui(&url));
                 false
             }
-            TrayCommand::SwitchServer(index) => {
-                if index < self.known_servers.len() {
-                    self.explicit_target = false;
-                }
-                self.switch_server(index)
-            }
-            TrayCommand::RefreshServers => self.refresh_servers(false).await,
+            TrayCommand::SwitchServer(index) => self.switch_server(index),
+            TrayCommand::UseDefaultServer => self.use_default_server(),
+            TrayCommand::RefreshServers => self.refresh_servers().await,
             TrayCommand::Quit => false,
         }
     }
@@ -693,9 +714,9 @@ impl DaemonClient {
         }
     }
 
-    async fn refresh_servers(&mut self, allow_auto_switch: bool) -> bool {
+    async fn refresh_servers(&mut self) -> bool {
         match discover_servers(DISCOVERY_TIMEOUT).await {
-            Ok(servers) => self.apply_discovery(servers, allow_auto_switch),
+            Ok(servers) => self.apply_discovery(servers),
             Err(error) => {
                 debug!("Failed to refresh Hypercolor servers: {error}");
                 false
@@ -703,74 +724,96 @@ impl DaemonClient {
         }
     }
 
-    fn apply_discovery(&mut self, servers: Vec<DiscoveredServer>, allow_auto_switch: bool) -> bool {
-        self.known_servers = servers
-            .into_iter()
-            .map(|server| {
+    fn apply_discovery(&mut self, servers: Vec<DiscoveredServer>) -> bool {
+        let selected = self
+            .active_peer_index()
+            .map(|index| self.known_servers[index].clone());
+        self.known_servers.clear();
+        let mut advertised = None;
+        let mut conflicting = false;
+        for server in servers {
+            if discovered_origin(&server) == self.app_url {
+                // Discovery already deduplicates instance IDs. Two entries
+                // for one endpoint therefore claim different identities.
+                conflicting |= advertised.replace(server).is_some();
+            } else {
                 let has_api_key = self.api_key_for_server(&server).is_some();
-                ServerEntry {
+                self.known_servers.push(ServerEntry {
                     server,
                     has_api_key,
-                }
-            })
-            .collect();
+                });
+            }
+        }
 
-        let reconnect = self
-            .discovery_selection(allow_auto_switch)
-            .is_some_and(|index| self.switch_server(index));
-        self.send_servers_updated();
+        let at_default = self.base_url == self.app_url;
+        if let Some(server) = advertised {
+            let identity_matches = !at_default
+                || self
+                    .active_server_id
+                    .as_ref()
+                    .is_none_or(|id| *id == server.identity.instance_id);
+            self.app_peer =
+                (!conflicting && identity_matches && self.api_key_for_server(&server).is_some())
+                    .then_some(server);
+        }
+
+        // Keep a vanished peer selectable until the user leaves it. The
+        // default server must remain reachable even after an empty scan.
+        if let Some(selected) = selected
+            && self.active_peer_index().is_none()
+        {
+            self.known_servers.push(selected);
+        }
+        let reconnect = at_default && self.use_default_server();
+        let _ = self.tx.send(DaemonMessage::ServersUpdated {
+            servers: self.known_servers.clone(),
+            active: self.active_peer_index(),
+        });
         reconnect
     }
 
-    fn discovery_selection(&self, allow_auto_switch: bool) -> Option<usize> {
-        // An explicit daemon can use its stored credential, but neither a
-        // lone advertisement nor a matching instance ID may move the tray.
-        if self.explicit_target {
-            return self.known_servers.iter().position(|entry| {
-                entry.has_api_key
-                    && self
-                        .active_server_id
-                        .as_ref()
-                        .is_none_or(|id| *id == entry.server.identity.instance_id)
-                    && discovered_url(&entry.server).origin().ascii_serialization() == self.base_url
-            });
+    fn active_peer_index(&self) -> Option<usize> {
+        self.known_servers.iter().position(|entry| {
+            Some(&entry.server.identity.instance_id) == self.active_server_id.as_ref()
+                && discovered_origin(&entry.server) == self.base_url
+        })
+    }
+
+    fn use_default_server(&mut self) -> bool {
+        if self.base_url == self.app_url && self.app_peer.is_none() {
+            // Keep checking the connected identity, but stop sending its
+            // credential as soon as a conflicting advertisement arrives.
+            return self.active_api_key.take().is_some();
         }
-
-        self.active_server_id
-            .as_deref()
-            .and_then(|id| self.find_server_index(id))
-            .or_else(|| (allow_auto_switch && self.known_servers.len() == 1).then_some(0))
-    }
-
-    fn send_servers_updated(&self) {
-        let _ = self
-            .tx
-            .send(DaemonMessage::ServersUpdated(self.known_servers.clone()));
-    }
-
-    fn find_server_index(&self, instance_id: &str) -> Option<usize> {
-        self.known_servers
-            .iter()
-            .position(|entry| entry.server.identity.instance_id == instance_id)
+        let id = self
+            .app_peer
+            .as_ref()
+            .map(|server| server.identity.instance_id.clone());
+        let key = self
+            .app_peer
+            .as_ref()
+            .and_then(|server| self.api_key_for_server(server))
+            .map(str::to_owned);
+        self.set_target(self.app_url.clone(), id, key)
     }
 
     fn switch_server(&mut self, index: usize) -> bool {
         let Some(entry) = self.known_servers.get(index) else {
             return false;
         };
+        self.set_target(
+            discovered_origin(&entry.server),
+            Some(entry.server.identity.instance_id.clone()),
+            self.api_key_for_server(&entry.server).map(str::to_owned),
+        )
+    }
 
-        let url = discovered_url(&entry.server);
-        let api_key = self.api_key_for_server(&entry.server).map(str::to_owned);
-        let next_base = url.origin().ascii_serialization();
-        let next_ws = build_ws_url(&url, api_key.as_deref());
-        let changed = self.base_url != next_base
-            || self.ws_url != next_ws
-            || self.active_server_id.as_deref() != Some(entry.server.identity.instance_id.as_str());
-
-        self.base_url = next_base;
-        self.ws_url = next_ws;
-        self.active_server_id = Some(entry.server.identity.instance_id.clone());
-        self.active_api_key = api_key;
+    fn set_target(&mut self, base: String, id: Option<String>, key: Option<String>) -> bool {
+        let changed =
+            self.base_url != base || self.active_server_id != id || self.active_api_key != key;
+        self.base_url = base;
+        self.active_server_id = id;
+        self.active_api_key = key;
         changed
     }
 
@@ -909,18 +952,12 @@ pub fn api_key_for_server<'a>(
         .map(|credential| credential.api_key.as_str())
 }
 
-fn discovered_url(server: &DiscoveredServer) -> Url {
+fn discovered_origin(server: &DiscoveredServer) -> String {
     let address = SocketAddr::new(server.host, server.port);
-    Url::parse(&format!("http://{address}")).expect("a socket address is a valid authority")
-}
-
-fn build_ws_url(url: &Url, api_key: Option<&str>) -> String {
-    let base = crate::supervisor::daemon_events_socket_url(url)
-        .expect("the daemon URL must use HTTP or HTTPS")
-        .to_string();
-    api_key.map_or(base.clone(), |key| {
-        format!("{base}?token={}", percent_encode(key))
-    })
+    Url::parse(&format!("http://{address}"))
+        .expect("a socket address is a valid authority")
+        .origin()
+        .ascii_serialization()
 }
 
 fn percent_encode(input: &str) -> String {
