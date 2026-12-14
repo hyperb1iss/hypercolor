@@ -252,6 +252,18 @@ pub(in crate::input::screen::macos) fn publish_macos_native_exact_with_telemetry
                     .advance_deadline(route.next_publish_at, published_at)?;
             }
             Err(ScreenPublicationHubError::PublicationPressure { .. }) => {}
+            // A plan swap can retire these routes between binding and submission.
+            Err(
+                ScreenPublicationHubError::WorkerAuthorityStale { .. }
+                | ScreenPublicationHubError::PublisherStale { .. }
+                | ScreenPublicationHubError::BranchRetired { .. },
+            ) => {
+                telemetry.stale_frames.fetch_add(1, Ordering::Relaxed);
+                return Ok(MacosExactDelivery {
+                    stale: true,
+                    ..delivery
+                });
+            }
             Err(error) => return Err(error.into()),
         }
     }

@@ -1653,6 +1653,9 @@ impl ScreenCommittedState {
 
     /// Bind a publisher from this exact immutable authority snapshot.
     ///
+    /// Native targets belong to the current source runtime. The branch
+    /// generation used for metadata can predate that runtime.
+    ///
     /// # Errors
     ///
     /// Rejects branches absent from the snapshot and substituted worker
@@ -1663,6 +1666,12 @@ impl ScreenCommittedState {
         descriptor: &ResolvedScreenPublicationDescriptor,
         binding: &ScreenWorkerBinding,
     ) -> Result<ScreenBranchPublisher, ScreenPublicationHubError> {
+        if matches!(
+            descriptor.executor(),
+            ScreenPublicationExecutor::SourceNative(_)
+        ) {
+            return self.publisher_for_runtime(descriptor, binding);
+        }
         let branch = self.branch(descriptor).cloned().ok_or_else(|| {
             ScreenPublicationHubError::BranchMissing {
                 descriptor: Arc::new(descriptor.clone()),
@@ -1673,10 +1682,7 @@ impl ScreenCommittedState {
                 descriptor: Arc::new(descriptor.clone()),
             });
         }
-        Ok(ScreenBranchPublisher {
-            branch: branch.entry,
-            binding: branch.binding,
-        })
+        Ok(ScreenBranchPublisher::new(branch, binding))
     }
 
     pub(crate) fn publisher_for_runtime(
@@ -1701,10 +1707,7 @@ impl ScreenCommittedState {
                 descriptor: Arc::new(descriptor.clone()),
             });
         }
-        Ok(ScreenBranchPublisher {
-            branch: branch.entry,
-            binding: branch.binding,
-        })
+        Ok(ScreenBranchPublisher::new(branch, runtime_binding))
     }
 
     fn branch(
@@ -1717,14 +1720,29 @@ impl ScreenCommittedState {
             .and_then(|index| self.branches.get(index))
     }
 
-    fn contains_authority(
+    fn validate_authority(
         &self,
         entry: &Arc<ScreenBranchEntry>,
         binding: &ScreenWorkerBinding,
-    ) -> bool {
-        self.branch(&entry.descriptor).is_some_and(|current| {
+        native_runtime: Option<&ScreenWorkerBinding>,
+    ) -> Result<(), ScreenPublicationHubError> {
+        if !self.branch(&entry.descriptor).is_some_and(|current| {
             Arc::ptr_eq(&current.entry, entry) && current.binding.is_same(binding)
-        })
+        }) {
+            return Err(ScreenPublicationHubError::PublisherStale {
+                expected: self.plan.generation(),
+                observed: binding.plan_generation(),
+            });
+        }
+        if let Some(worker) = native_runtime
+            && !self.owns_runtime_binding(worker)
+        {
+            return Err(ScreenPublicationHubError::WorkerAuthorityStale {
+                expected: self.plan.generation(),
+                observed: worker.plan_generation(),
+            });
+        }
+        Ok(())
     }
 
     fn contains_entry(&self, entry: &Arc<ScreenBranchEntry>) -> bool {
@@ -2041,7 +2059,7 @@ impl ScreenPublicationHub {
         payload: ScreenBranchPayload<'_>,
         metadata: &ScreenPublicationMetadata,
     ) -> Result<PreparedScreenPublication, ScreenPublicationHubError> {
-        validate_payload(&publisher.branch.descriptor, &publisher.binding, payload)?;
+        validate_payload(&publisher.branch.descriptor, publisher.binding(), payload)?;
         validate_metadata(&publisher.branch, &publisher.binding, metadata)?;
         let mut prepared = self.reserve_publication(publisher, metadata)?;
         let publication_storage = prepared.publication_mut()?;
@@ -2061,12 +2079,12 @@ impl ScreenPublicationHub {
                 descriptor: Arc::new(publisher.branch.descriptor.clone()),
             });
         }
-        if !state.contains_authority(&publisher.branch, &publisher.binding) {
-            return Err(ScreenPublicationHubError::PublisherStale {
-                expected: state.plan.generation(),
-                observed: publisher.binding.plan_generation(),
-            });
-        }
+        state.validate_authority(
+            &publisher.branch,
+            &publisher.binding,
+            publisher.native_runtime.as_ref(),
+        )?;
+
         let mut reserved = None;
         for (slot_index, slot) in runtime.slots.iter_mut().enumerate() {
             let Some(mut publication) = slot.take() else {
@@ -2090,6 +2108,7 @@ impl ScreenPublicationHub {
             let reserved = PreparedScreenPublication {
                 branch: Arc::clone(&publisher.branch),
                 binding: publisher.binding.clone(),
+                native_runtime: publisher.native_runtime.clone(),
                 slot_index,
                 publication: Some(publication),
                 metadata: metadata.clone(),
@@ -2108,6 +2127,7 @@ impl ScreenPublicationHub {
         Ok(PreparedScreenPublication {
             branch: Arc::clone(&publisher.branch),
             binding: publisher.binding.clone(),
+            native_runtime: publisher.native_runtime.clone(),
             slot_index,
             publication: Some(publication),
             metadata: metadata.clone(),
@@ -2213,13 +2233,12 @@ impl ScreenPublicationHub {
     ) -> Result<(), ScreenPublicationHubError> {
         let runtime = publisher.branch.lock_runtime();
         let state = self.state.load_full();
-        if !state.contains_authority(&publisher.branch, &publisher.binding) {
-            drop(runtime);
-            return Err(ScreenPublicationHubError::PublisherStale {
-                expected: state.plan.generation(),
-                observed: publisher.binding.plan_generation(),
-            });
-        }
+        state.validate_authority(
+            &publisher.branch,
+            &publisher.binding,
+            publisher.native_runtime.as_ref(),
+        )?;
+
         if publisher.branch.is_retired() {
             drop(runtime);
             return Err(ScreenPublicationHubError::BranchRetired {
@@ -2438,12 +2457,11 @@ fn preflight_publication(
     prepared: &PreparedScreenPublication,
 ) -> Result<(), ScreenPublicationHubError> {
     let runtime = prepared.branch.lock_runtime();
-    if !state.contains_authority(&prepared.branch, &prepared.binding) {
-        return Err(ScreenPublicationHubError::PublisherStale {
-            expected: state.plan.generation(),
-            observed: prepared.binding.plan_generation(),
-        });
-    }
+    state.validate_authority(
+        &prepared.branch,
+        &prepared.binding,
+        prepared.native_runtime.as_ref(),
+    )?;
     if prepared.branch.is_retired() {
         return Err(ScreenPublicationHubError::BranchRetired {
             descriptor: Arc::new(prepared.branch.descriptor.clone()),
@@ -2708,25 +2726,41 @@ impl ScreenBranchLease {
 pub struct ScreenBranchPublisher {
     branch: Arc<ScreenBranchEntry>,
     binding: ScreenWorkerBinding,
+    // A retained branch keeps its metadata generation, but the current
+    // worker prepares fresh native targets for every route it serves.
+    native_runtime: Option<ScreenWorkerBinding>,
 }
 
 impl ScreenBranchPublisher {
+    fn new(branch: ScreenCommittedBranch, worker: &ScreenWorkerBinding) -> Self {
+        let native_runtime = matches!(
+            branch.entry.descriptor.executor(),
+            ScreenPublicationExecutor::SourceNative(_)
+        )
+        .then(|| worker.clone());
+        Self {
+            branch: branch.entry,
+            binding: branch.binding,
+            native_runtime,
+        }
+    }
+
     /// Exact descriptor this capability may publish.
     #[must_use]
     pub fn descriptor(&self) -> &ResolvedScreenPublicationDescriptor {
         &self.branch.descriptor
     }
 
-    /// Worker plan generation that issued this capability.
+    /// Branch generation to use in publication metadata.
     #[must_use]
     pub fn plan_generation(&self) -> ScreenPlanGeneration {
         self.binding.plan_generation()
     }
 
-    /// Exact worker authority retained by this publisher.
+    /// Worker that owns the resources for this publisher.
     #[must_use]
     pub fn binding(&self) -> &ScreenWorkerBinding {
-        &self.binding
+        self.native_runtime.as_ref().unwrap_or(&self.binding)
     }
 
     /// Release superseded GPU payloads no reader still retains.
@@ -2745,6 +2779,7 @@ impl ScreenBranchPublisher {
 pub struct PreparedScreenPublication {
     branch: Arc<ScreenBranchEntry>,
     binding: ScreenWorkerBinding,
+    native_runtime: Option<ScreenWorkerBinding>,
     slot_index: usize,
     publication: Option<Arc<ScreenBranchPublication>>,
     metadata: ScreenPublicationMetadata,
