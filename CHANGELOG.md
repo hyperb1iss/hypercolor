@@ -5,6 +5,65 @@ All notable changes to Hypercolor will be documented here.
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - 2026-12-14
+
+Zones now belong to the rig, so a scene can cover some zones and leave the rest alone, and several scenes can be on at once. Every surface follows: REST, MCP, CLI, TUI, tray and web UI can now act on a single zone. The release also adds keyboard-driven touch effects, reworks audio analysis, and signs installers and packages with ML-DSA-65.
+
+### Added
+
+- ✨ Give the rig its own **durable zones**. The scene manager now owns each zone's id, name, color, members and layout, and a scene covers some or all of them. Several scenes can be on at once, and each zone shows the highest one that covers it. Fades move only the zones that change hands (7c48343)
+- ✨ Choose, save, rename, delete, and take off scenes zone by zone from the web UI scene picker and phone player. Locks follow the zone, and Studio undo still works after a scene switch (699f9fd)
+- ✨ Address one zone by id or exact name from every remote verb. The MCP tools `set_effect`, `set_color`, `set_brightness`, and `set_output_power` take an optional `zone`. A new `hypercolor://zones` resource lists the zones. The CLI adds `--zone` and a `hypercolor zones list|show|on|off|set` command (ad6de2d)
+- ✨ Control power and brightness per zone in the TUI, tray, sidebar, and Studio (612edc1, e02b00e)
+- ✨ Let a zone opt out of rig audio. The choice survives scene changes and restores and is exposed in Studio and the typed API (80f14e2)
+- ✨ Land host key presses as touch contacts on per-key RGB keyboards, placed with a new `key_layout` grid. Razer boards and the Corsair K70 Core RGB declare key matrices (df4485f, 1fe0833)
+- ✨ Add input effects **Fracture**, **Interference**, **Overdrive**, **Stir**, **Echo Loop**, and **Interlock**, plus an SDK contact-sheet harness for input effects (de1082b, 65627c5, 5d8fb6b, 0dd6aff)
+- ✨ Clock audio analysis by sample, separate pitch from attacks, and have the Iris effect follow stable pitches (64dd688, f98a82a)
+- ✨ Serve conditional still images for live zones with a content `ETag`, so camera clients can read a zone without holding a WebSocket open (c14ff38)
+- ✨ Split multi-output WLED controllers into one segment per output (71168b2)
+- ✨ Drive the onboard logo on the ASUS B850-F WiFi7 NEO, place OpenRGB-bridged keys using the reported matrix, and listen before the handshake on Thermalright firmware 4.07 (ee69c66, d17eba2, 3a34124)
+
+### Changed
+
+- 🔄 On Linux, move the daemon from `SCHED_IDLE` or `SCHED_BATCH` to `SCHED_OTHER` at startup and apply the change to every existing thread. System status reports the class in an optional `cpu_scheduling` field (abf8254)
+- 🔄 Activating the **Default** scene now takes saved scenes off (7c48343)
+- 🔄 Prefer the hybrid `X25519MLKEM768` key exchange in native engine TLS clients, with a fallback to classical groups (890c59b)
+- 🔄 Update Servo to 0.9 and pin the Rust toolchain to 1.99.1 to pick up the FFI bool miscompile fix (f6db863, f2e6462)
+- 🔄 Wait for a scene to load, then fade every light into it (d82fc4a)
+
+### Fixed
+
+- 🐛 Fix zone brightness, zone listing, and zone names in scenes (8247464)
+- 🐛 Fix screen capture so native pixels reach effects and previews, previews stay live when screen effects join, and macOS returns screen buffers after GPU completion (72f279a, 47937e1, 41f7f4d, 90c5215)
+- 🐛 Fix audio capture so it listens to playback without falling back to a microphone, honors the default input, and keeps short attacks and offbeats through quiet windows (43f3717, 805a667, 532687c)
+- 🐛 Fix Nollie 8 OS2_1 so it is driven over HID interface 2 and accepts fan templates on its channels (ac49128, 26a4cb0)
+- 🐛 Cover the third Corsair K70 Core RGB id and pin every key to its LED (0250255)
+- 🐛 Keep resized strips across rediscovery, recover attachment wiring when controller outputs change, and keep a live network device through one missed scan (8bc754f, 64a8bc2, 542f2de)
+- 🐛 Stream multipart uploads into the media library (ad33358)
+- 🐛 Read Servo pixels on Windows without a native window, and keep elevated support setup out of the user profile (007268d, 8ca53bb)
+
+### Security
+
+- 🔒 Authenticate installers and packages with **ML-DSA-65** signatures bound to tag, name, and digest. Historical artifact digests are frozen in `packaging/release-digests.tsv` so existing installs can cross the signing transition (83cc9ab, fe11092)
+- 🔒 Bump `serde_json` to 1.0.157 for RUSTSEC-2026-0650 (stack overflow while parsing untrusted input) and RUSTSEC-2026-0649. Record RUSTSEC-2026-0620 for `curve25519-dalek` 4 under `webrtc-dtls` as not affecting the x-only path Hypercolor uses (598ee6e, e858e55)
+
+### Breaking Changes
+
+- **Storage migration**: the first start migrates `scenes.json` to schema 4 and `runtime-state.json` to schema 2 and keeps both originals as `*.pre-durable-zones.bak`. Release 0.10 refuses the new files (7c48343)
+  - To downgrade, restore both `.bak` copies before starting 0.10
+- **`PUT /scenes/{id}` no longer creates or edits zones**, and it refuses a live document that shows more than one scene (7c48343)
+  - Manage zones through the zone endpoints. Scene create, snapshot, activate, and deactivate requests take zones by id or exact name
+- **MCP and CLI zone names must match exactly** (case and surrounding whitespace ignored). A partial name is refused with a suggestion (ad6de2d)
+  - The three older tools that accepted a unique partial name still accept one
+
+### Metrics
+
+- Total Commits: 103
+- Files Changed: 1102
+- Insertions: +91,205
+- Deletions: -21,492
+<!-- -------------------------------------------------------------- -->
+
 ## [0.10.0] - 2026-11-26
 
 Add six new lighting drivers (LIFX, Twinkly, WiZ, Yeelight, Adalight, and a generic sACN/Art-Net/DDP pixel driver), native NZXT, Wooting, Thermalright, and more Razer and Corsair hardware, and transactional Windows and macOS installers with update services. Every REST collection route now answers with `ListResponse`, and drivers now share bounded I/O, a session table, and a single delivery-receipt contract.
