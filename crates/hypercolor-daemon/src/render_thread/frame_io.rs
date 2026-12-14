@@ -29,6 +29,7 @@ pub(crate) struct FramePublicationSurfaces {
     pub(crate) canvas: Option<Canvas>,
     pub(crate) frame_surface: Option<PublishedSurface>,
     pub(crate) preview_surface: Option<PublishedSurface>,
+    pub(crate) screen_preview_surface: Option<PublishedSurface>,
     pub(crate) web_viewport_preview_surface: Option<PublishedSurface>,
     pub(crate) effect_running: bool,
     pub(crate) screen_capture_active: bool,
@@ -51,7 +52,7 @@ impl FramePublicationSurfaces {
                 .as_ref()
                 .or(self.frame_surface.as_ref())
         } else {
-            self.preview_surface.as_ref()
+            self.screen_preview_surface.as_ref()
         }
     }
 
@@ -319,8 +320,6 @@ pub(crate) fn publish_frame_updates(
             let current = state.event_bus.screen_canvas_lane().borrow();
             let changed = if let Some(surface) = screen_preview_surface.as_ref() {
                 should_publish_surface_frame(&current, surface)
-            } else if surfaces.active_effect_surface_pending() {
-                false
             } else {
                 should_publish_canvas_frame(&current, &CanvasFrame::empty())
             };
@@ -924,6 +923,7 @@ mod tests {
                     canvas: None,
                     frame_surface: None,
                     preview_surface: None,
+                    screen_preview_surface: None,
                     web_viewport_preview_surface: None,
                     effect_running: true,
                     screen_capture_active: false,
@@ -957,6 +957,7 @@ mod tests {
                     canvas: None,
                     frame_surface: None,
                     preview_surface: None,
+                    screen_preview_surface: None,
                     web_viewport_preview_surface: None,
                     effect_running: true,
                     screen_capture_active: false,
@@ -1111,6 +1112,7 @@ mod tests {
                     canvas: None,
                     frame_surface: None,
                     preview_surface: None,
+                    screen_preview_surface: None,
                     web_viewport_preview_surface: None,
                     effect_running: true,
                     screen_capture_active: false,
@@ -1161,6 +1163,7 @@ mod tests {
                     canvas: None,
                     frame_surface: Some(surface),
                     preview_surface: None,
+                    screen_preview_surface: None,
                     web_viewport_preview_surface: None,
                     effect_running: true,
                     screen_capture_active: false,
@@ -1207,6 +1210,7 @@ mod tests {
                     canvas: None,
                     frame_surface: Some(surface),
                     preview_surface: None,
+                    screen_preview_surface: None,
                     web_viewport_preview_surface: None,
                     effect_running: true,
                     screen_capture_active: false,
@@ -1234,6 +1238,7 @@ mod tests {
                     canvas: None,
                     frame_surface: None,
                     preview_surface: None,
+                    screen_preview_surface: None,
                     web_viewport_preview_surface: None,
                     effect_running: true,
                     screen_capture_active: false,
@@ -1280,6 +1285,7 @@ mod tests {
                     canvas: None,
                     frame_surface: Some(surface),
                     preview_surface: None,
+                    screen_preview_surface: None,
                     web_viewport_preview_surface: None,
                     effect_running: true,
                     screen_capture_active: false,
@@ -1307,6 +1313,7 @@ mod tests {
                     canvas: None,
                     frame_surface: None,
                     preview_surface: None,
+                    screen_preview_surface: None,
                     web_viewport_preview_surface: None,
                     effect_running: true,
                     screen_capture_active: false,
@@ -1360,6 +1367,7 @@ mod tests {
                     canvas: None,
                     frame_surface: Some(first_surface),
                     preview_surface: None,
+                    screen_preview_surface: None,
                     web_viewport_preview_surface: None,
                     effect_running: true,
                     screen_capture_active: false,
@@ -1398,6 +1406,7 @@ mod tests {
                         100,
                     )),
                     preview_surface: None,
+                    screen_preview_surface: None,
                     web_viewport_preview_surface: None,
                     effect_running: true,
                     screen_capture_active: false,
@@ -1440,6 +1449,7 @@ mod tests {
                     canvas: None,
                     frame_surface: Some(third_surface),
                     preview_surface: None,
+                    screen_preview_surface: None,
                     web_viewport_preview_surface: None,
                     effect_running: true,
                     screen_capture_active: false,
@@ -1493,6 +1503,7 @@ mod tests {
             canvas: None,
             frame_surface: Some(frame_surface),
             preview_surface: Some(preview_surface.clone()),
+            screen_preview_surface: None,
             web_viewport_preview_surface: None,
             effect_running: false,
             screen_capture_active: true,
@@ -1515,6 +1526,7 @@ mod tests {
             canvas: None,
             frame_surface: Some(frame_surface.clone()),
             preview_surface: None,
+            screen_preview_surface: None,
             web_viewport_preview_surface: None,
             effect_running: false,
             screen_capture_active: true,
@@ -1531,20 +1543,34 @@ mod tests {
     }
 
     #[test]
-    fn screen_watch_surface_skips_frame_surface_when_effect_is_running() {
+    fn screen_watch_never_publishes_a_composed_preview_as_capture() {
         let frame_surface = PublishedSurface::from_owned_canvas(Canvas::new(4, 4), 2, 32);
         let surfaces = FramePublicationSurfaces {
             canvas: None,
             frame_surface: Some(frame_surface),
-            preview_surface: None,
+            preview_surface: Some(PublishedSurface::from_owned_canvas(
+                Canvas::new(4, 4),
+                3,
+                48,
+            )),
+            screen_preview_surface: None,
             web_viewport_preview_surface: None,
             effect_running: true,
             screen_capture_active: true,
         };
 
-        assert!(
-            surfaces.screen_watch_surface().is_none(),
-            "an active effect never exposes its composed frame as the screen watch"
+        assert!(surfaces.screen_watch_surface().is_none());
+        let capture = PublishedSurface::from_owned_canvas(Canvas::new(4, 4), 4, 64);
+        let active = FramePublicationSurfaces {
+            screen_preview_surface: Some(capture.clone()),
+            ..surfaces
+        };
+        assert_eq!(
+            active
+                .screen_watch_surface()
+                .expect("capture has a surface")
+                .storage_identity(),
+            capture.storage_identity()
         );
     }
 }

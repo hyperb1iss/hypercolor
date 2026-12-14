@@ -147,7 +147,7 @@ impl PixelRect {
         self.extent
     }
 
-    fn fits_within(self, extent: PixelExtent) -> bool {
+    pub(super) fn fits_within(self, extent: PixelExtent) -> bool {
         self.x
             .checked_add(self.extent.width)
             .is_some_and(|right| right <= extent.width)

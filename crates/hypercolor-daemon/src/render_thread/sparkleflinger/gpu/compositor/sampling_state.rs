@@ -217,7 +217,7 @@ impl GpuSparkleFlinger {
         encoder: Option<wgpu::CommandEncoder>,
         native_screen_leases: Vec<NativeScreenTextureLease>,
     ) -> Result<ComposedFrameSet> {
-        self.resolve_pending_sampling_readback();
+        self.sampling_latch.resolve(&self.device);
         let latched = self
             .sampling_latch
             .latched
@@ -230,14 +230,16 @@ impl GpuSparkleFlinger {
             None => gpu_composed_without_surfaces(),
         })
     }
+}
 
+impl SamplingReadbackLatch {
     /// Polls the in-flight sampling readback without blocking and moves it
     /// into the latch once its buffer map has completed.
-    fn resolve_pending_sampling_readback(&mut self) {
-        let Some(pending) = self.sampling_latch.pending.take() else {
+    pub(in crate::render_thread::sparkleflinger::gpu) fn resolve(&mut self, device: &wgpu::Device) {
+        let Some(pending) = self.pending.take() else {
             return;
         };
-        match self.device.poll(wgpu::PollType::Wait {
+        match device.poll(wgpu::PollType::Wait {
             submission_index: Some(pending.submission_index.clone()),
             timeout: Some(Duration::ZERO),
         }) {
@@ -248,7 +250,7 @@ impl GpuSparkleFlinger {
                 return;
             }
         }
-        if let Err(error) = self.device.poll(wgpu::PollType::Poll) {
+        if let Err(error) = device.poll(wgpu::PollType::Poll) {
             tracing::debug!(%error, "GPU sampling latch callback poll failed");
             self.unmap_sampling_readback_slot(pending.slot);
             return;
@@ -256,7 +258,7 @@ impl GpuSparkleFlinger {
         match pending.receiver.try_recv() {
             Ok(Ok(())) => {}
             Err(TryRecvError::Empty) => {
-                self.sampling_latch.pending = Some(pending);
+                self.pending = Some(pending);
                 return;
             }
             Ok(Err(error)) => {
@@ -276,7 +278,7 @@ impl GpuSparkleFlinger {
             #[cfg(test)]
             last_readback_bytes,
             ..
-        } = &mut self.sampling_latch;
+        } = self;
         let Some(buffers) = buffers.as_mut() else {
             return;
         };
@@ -308,7 +310,9 @@ impl GpuSparkleFlinger {
             }
         }
     }
+}
 
+impl GpuSparkleFlinger {
     /// Encodes a full-canvas copy of the current output texture, submits it
     /// together with any pending compose work, and begins the asynchronous
     /// buffer map that the next compose resolves.
@@ -381,22 +385,41 @@ impl GpuSparkleFlinger {
         };
 
         self.ensure_sampling_readback_buffers(width, height)?;
-        let mut encoder = encoder.unwrap_or_else(|| {
+        let encoder = encoder.unwrap_or_else(|| {
             self.device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("SparkleFlinger GPU sampling readback"),
                 })
         });
+        let submission_index =
+            self.sampling_latch
+                .stage_texture(&self.queue, encoder, &source_texture, generation);
+        self.finish_pending_uploads(submission_index.clone());
+        self.retire_native_screen_leases(submission_index.clone(), native_screen_leases);
+        self.release_retired_uniform_slots();
+        Ok(())
+    }
+}
+
+impl SamplingReadbackLatch {
+    pub(in crate::render_thread::sparkleflinger::gpu) fn stage_texture(
+        &mut self,
+        queue: &wgpu::Queue,
+        mut encoder: wgpu::CommandEncoder,
+        source_texture: &wgpu::Texture,
+        generation: u64,
+    ) -> wgpu::SubmissionIndex {
+        debug_assert!(self.pending.is_none());
         let buffers = self
-            .sampling_latch
             .buffers
             .as_mut()
             .expect("sampling readback buffers should exist after allocation");
+        let (width, height) = (buffers.width, buffers.height);
         let slot = buffers.next_slot;
         buffers.next_slot = (slot + 1) % SAMPLING_READBACK_SLOT_COUNT;
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &source_texture,
+                texture: source_texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -413,28 +436,27 @@ impl GpuSparkleFlinger {
         );
         let used_bytes = u64::from(buffers.padded_bytes_per_row).saturating_mul(u64::from(height));
         let readback = buffers.readbacks[slot].clone();
-        let submission_index = self.queue.submit(Some(encoder.finish()));
-        self.finish_pending_uploads(submission_index.clone());
-        self.retire_native_screen_leases(submission_index.clone(), native_screen_leases);
-        self.release_retired_uniform_slots();
+        let submission_index = queue.submit(Some(encoder.finish()));
         let (sender, receiver) = mpsc::channel::<std::result::Result<(), wgpu::BufferAsyncError>>();
         readback
             .slice(..used_bytes)
             .map_async(wgpu::MapMode::Read, move |result| {
                 let _ = sender.send(result);
             });
-        self.sampling_latch.pending = Some(PendingSamplingReadback {
+        self.pending = Some(PendingSamplingReadback {
             width,
             height,
             output_generation: generation,
             slot,
             used_bytes,
-            submission_index,
+            submission_index: submission_index.clone(),
             receiver,
         });
-        Ok(())
+        submission_index
     }
+}
 
+impl GpuSparkleFlinger {
     fn submit_sampling_encoder(
         &mut self,
         encoder: Option<wgpu::CommandEncoder>,
@@ -514,7 +536,8 @@ impl GpuSparkleFlinger {
         &mut self,
     ) {
         if let Some(pending) = self.sampling_latch.pending.take() {
-            self.unmap_sampling_readback_slot(pending.slot);
+            self.sampling_latch
+                .unmap_sampling_readback_slot(pending.slot);
         }
     }
 
@@ -523,10 +546,40 @@ impl GpuSparkleFlinger {
         self.sampling_latch.latched = None;
         self.sampling_latch.buffers = None;
     }
+}
 
+impl SamplingReadbackLatch {
     fn unmap_sampling_readback_slot(&mut self, slot: usize) {
-        if let Some(buffers) = self.sampling_latch.buffers.as_ref() {
+        if let Some(buffers) = self.buffers.as_ref() {
             buffers.readbacks[slot].unmap();
         }
+    }
+
+    pub(in crate::render_thread::sparkleflinger::gpu) fn for_screen_input(
+        device: &wgpu::Device,
+        max_buffer_size: u64,
+        width: u32,
+        height: u32,
+    ) -> Result<Self> {
+        Ok(Self {
+            buffers: Some(SamplingReadbackBuffers::try_new(
+                device,
+                max_buffer_size,
+                width,
+                height,
+                false,
+            )?),
+            ..Self::default()
+        })
+    }
+
+    pub(in crate::render_thread::sparkleflinger::gpu) fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(in crate::render_thread::sparkleflinger::gpu) fn take_surface(
+        &mut self,
+    ) -> Option<PublishedSurface> {
+        self.latched.take().map(|ready| ready.surface)
     }
 }

@@ -11,7 +11,7 @@ use hypercolor_types::canvas::{Rgb, linear_to_srgb_u8, srgb_u8_to_linear};
 use rayon::prelude::*;
 use thiserror::Error;
 
-use super::CaptureTransferFunction;
+use super::{CaptureTransferFunction, PixelExtent, PixelRect};
 
 #[cfg(test)]
 mod tests;
@@ -339,6 +339,21 @@ impl SectorGrid {
             .then_some(grid)
     }
 
+    /// Sample a fitted content rectangle in a tightly packed RGBA8 frame.
+    /// Rows keep the original frame stride, so padding needs no separate copy.
+    #[must_use]
+    pub fn try_compute_region(
+        frame: &[u8],
+        extent: PixelExtent,
+        region: PixelRect,
+        cols: u32,
+        rows: u32,
+    ) -> Option<Self> {
+        let mut grid = Self::try_with_capacity(cols, rows)?;
+        grid.try_update_region(frame, extent, region, cols, rows)
+            .then_some(grid)
+    }
+
     /// Reserve reusable storage for at most `cols * rows` sectors.
     #[must_use]
     pub fn try_with_capacity(cols: u32, rows: u32) -> Option<Self> {
@@ -359,6 +374,25 @@ impl SectorGrid {
         cols: u32,
         rows: u32,
     ) -> bool {
+        let Ok(region) = PixelRect::new(0, 0, width, height) else {
+            return false;
+        };
+        self.try_update_region(frame, region.extent(), region, cols, rows)
+    }
+
+    fn try_update_region(
+        &mut self,
+        frame: &[u8],
+        extent: PixelExtent,
+        region: PixelRect,
+        cols: u32,
+        rows: u32,
+    ) -> bool {
+        if !region.fits_within(extent) {
+            return false;
+        }
+        let width = extent.width();
+        let height = extent.height();
         let cols = cols.max(1);
         let rows = rows.max(1);
         let Some(total_sectors) = checked_sector_count(cols, rows) else {
@@ -376,11 +410,7 @@ impl SectorGrid {
         else {
             return false;
         };
-        if width == 0
-            || height == 0
-            || frame.len() < expected_len
-            || self.colors.capacity() < total_sectors
-        {
+        if frame.len() < expected_len || self.colors.capacity() < total_sectors {
             return false;
         }
 
@@ -405,10 +435,16 @@ impl SectorGrid {
                         .expect("sector row is bounded by a u32 grid extent");
                     let c = u32::try_from(cell_index % cols_usize)
                         .expect("sector column is bounded by a u32 grid extent");
-                    let (y_start, y_end) = proportional_bounds(r, rows, height);
-                    let (x_start, x_end) = proportional_bounds(c, cols, width);
-                    let (sum_r, sum_g, sum_b, count) =
-                        accumulate_region(frame, stride, x_start, x_end, y_start, y_end);
+                    let (y_start, y_end) = proportional_bounds(r, rows, region.extent().height());
+                    let (x_start, x_end) = proportional_bounds(c, cols, region.extent().width());
+                    let (sum_r, sum_g, sum_b, count) = accumulate_region(
+                        frame,
+                        stride,
+                        region.x() + x_start,
+                        region.x() + x_end,
+                        region.y() + y_start,
+                        region.y() + y_end,
+                    );
 
                     #[expect(
                         clippy::cast_precision_loss,

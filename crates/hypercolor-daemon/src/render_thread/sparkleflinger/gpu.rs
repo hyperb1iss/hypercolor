@@ -36,6 +36,7 @@ mod projected;
 mod readback;
 mod runtime;
 mod sampler;
+mod screen_input;
 mod screen_upload;
 mod snapshot;
 mod source;
@@ -279,6 +280,7 @@ pub(crate) struct GpuSparkleFlinger {
     pending_preview_map: Option<PendingPreviewMap>,
     ready_preview_surface: Option<PublishedSurface>,
     sampling_latch: SamplingReadbackLatch,
+    screen_input: Option<screen_input::ScreenInput>,
     output_generation: u64,
     producer_content_generation: u64,
     cached_sample_result: Option<CachedSampleResult>,

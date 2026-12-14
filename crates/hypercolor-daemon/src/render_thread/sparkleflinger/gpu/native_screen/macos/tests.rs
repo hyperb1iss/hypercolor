@@ -557,6 +557,7 @@ fn equal_native_physical_descriptors_share_the_reduction_target() {
 }
 
 struct MacosPublishedSurfaceFixture {
+    descriptor: hypercolor_core::input::screen::ResolvedScreenPublicationDescriptor,
     publication: Arc<ScreenBranchPublication>,
     coordinator: ScreenByteAdmissionCoordinator,
 }
@@ -786,9 +787,52 @@ fn publish_macos_screen_fixture(
         .read()
         .expect("native lease branch retains its publication");
     MacosPublishedSurfaceFixture {
+        descriptor,
         publication,
         coordinator,
     }
+}
+
+#[test]
+fn screen_input_transfers_the_metal_reduction_once_and_fences_replacement() {
+    let Some(mut gpu) = gpu_test_compositor() else {
+        return;
+    };
+    let first = publish_macos_screen_fixture(&mut gpu, NonZeroU64::MIN);
+    let read = |gpu: &mut GpuSparkleFlinger, fixture: &MacosPublishedSurfaceFixture| {
+        gpu.screen_pixels(&fixture.publication, &fixture.descriptor, None)
+            .expect("native reduction is copyable")
+    };
+    assert!(read(&mut gpu, &first).is_none());
+    gpu.device
+        .poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        })
+        .expect("screen reduction and transfer complete");
+    let pixels = read(&mut gpu, &first).expect("reduced frame for effects");
+    let canvas = pixels.surface_canvas().expect("CPU effect input");
+    assert_eq!(
+        canvas.width(),
+        first.descriptor.geometry().output_extent().width()
+    );
+    assert!(
+        canvas
+            .as_rgba_bytes()
+            .chunks_exact(4)
+            .any(|pixel| pixel[0] > pixel[1] && pixel[1] > pixel[2])
+    );
+    assert!(Arc::ptr_eq(
+        &pixels,
+        &read(&mut gpu, &first).expect("same frame shared")
+    ));
+    let replacement = publish_macos_screen_fixture(&mut gpu, NonZeroU64::MIN);
+    assert!(
+        read(&mut gpu, &replacement).is_none(),
+        "a new descriptor cannot show earlier pixels"
+    );
+    gpu.release_native_screen_caches();
+    assert!(gpu.screen_input.is_none());
 }
 
 #[test]

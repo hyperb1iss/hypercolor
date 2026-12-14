@@ -568,6 +568,50 @@ fn gpu_owner_drop_can_reenter_while_other_publishers_take_the_runtime_lock() {
 }
 
 #[test]
+fn reduced_effect_pixels_share_storage_without_pinning_the_native_capture() {
+    use hypercolor_types::canvas::{Canvas, PublishedSurface};
+
+    let policy = ScreenPublicationSlotPolicy::try_new(NonZeroU32::MIN, 1)
+        .expect("two publication slots are valid");
+    let fixture = Fixture::new(policy);
+    let publisher = fixture.publisher();
+    let (owner, receipt) = publish_gpu(&fixture, &publisher, 1);
+    let native = receipt.publication();
+    assert!(native.surface_canvas().is_none());
+    let wrong_size = PublishedSurface::from_owned_canvas(Canvas::new(1, 1), 0, 0);
+    assert!(
+        native
+            .with_reduced_surface(&fixture.descriptor, wrong_size)
+            .is_none()
+    );
+    let pixels = PublishedSurface::from_owned_canvas(Canvas::from_rgba(&[72; 16], 2, 2), 0, 0);
+    let view = native
+        .with_reduced_surface(&fixture.descriptor, pixels.clone())
+        .expect("completed exact reduction");
+    assert_eq!(view.native_sequence(), native.native_sequence());
+    assert_eq!(view.branch_sequence(), native.branch_sequence());
+    assert_eq!(view.freshness_deadline(), native.freshness_deadline());
+    assert_eq!(view.descriptor_identity(), native.descriptor_identity());
+    assert!(
+        view.with_reduced_surface(&fixture.descriptor, pixels.clone())
+            .is_none()
+    );
+    drop(receipt);
+    let _ = publish_gpu(&fixture, &publisher, 2);
+    assert_eq!(publisher.reap_releasable_gpu_payloads(), 1);
+    assert!(owner.upgrade().is_none());
+    let canvas = view.surface_canvas().expect("effect can see the reduction");
+    assert_eq!(
+        canvas.as_rgba_bytes().as_ptr(),
+        pixels.rgba_bytes().as_ptr()
+    );
+    let ScreenBranchPayload::Surface(surface) = view.payload() else {
+        panic!("expected pixels")
+    };
+    assert_eq!(surface.pixels(), &[72; 16]);
+}
+
+#[test]
 fn superseded_gpu_payloads_reap_while_publication_slots_remain_pooled() {
     let policy = ScreenPublicationSlotPolicy::try_new(NonZeroU32::MIN, 1)
         .expect("two publication slots are valid");

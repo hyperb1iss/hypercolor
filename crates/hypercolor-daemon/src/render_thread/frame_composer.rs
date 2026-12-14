@@ -239,6 +239,13 @@ impl ComposeContext<'_> {
             return self.compose_idle_frame_set(stage_start);
         }
 
+        #[cfg(feature = "wgpu")]
+        self.compose.sparkleflinger.prepare_screen_pixels(
+            self.inputs,
+            self.scene_snapshot.effect_demand.screen_capture_active,
+            None,
+        );
+
         let producer_start = Instant::now();
         let registry = {
             let registry = self.state.effect_registry.read().await;
@@ -630,25 +637,24 @@ impl ComposeContext<'_> {
     }
 
     fn latch_screen_frame(&mut self) -> Option<ProducedFrame> {
+        #[cfg(feature = "wgpu")]
         let native_submitted = {
-            #[cfg(feature = "wgpu")]
-            {
-                self.inputs
-                    .screen_publication
-                    .as_ref()
-                    .is_some_and(|publication| {
-                        let outcome = self
-                            .compose
-                            .sparkleflinger
-                            .copy_screen_publication_outcome(publication);
-                        apply_native_screen_copy_outcome(self.compose.screen_queue, outcome)
-                    })
-            }
-            #[cfg(not(feature = "wgpu"))]
-            {
-                false
-            }
+            let outcome = self.inputs.screen_publication.as_ref().map(|publication| {
+                self.compose
+                    .sparkleflinger
+                    .copy_screen_publication_outcome(publication)
+            });
+            self.compose.sparkleflinger.prepare_screen_pixels(
+                self.inputs,
+                self.state.event_bus.screen_zones_receiver_count() > 0,
+                outcome.as_ref(),
+            );
+            outcome.is_some_and(|outcome| {
+                apply_native_screen_copy_outcome(self.compose.screen_queue, outcome)
+            })
         };
+        #[cfg(not(feature = "wgpu"))]
+        let native_submitted = false;
         if !native_submitted
             && let Some(publication) = self
                 .inputs

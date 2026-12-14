@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use hypercolor_core::input::screen::consumer::{
-    CaptureConfig, ColorTuning, MAX_REPRESENTABLE_CAPTURE_FPS, PixelExtent,
+    CaptureConfig, ColorTuning, MAX_REPRESENTABLE_CAPTURE_FPS, PixelExtent, PixelRect,
     ScreenAnalysisResourcePlan, ScreenCaptureInput,
 };
 use hypercolor_core::input::screen::sector::{
@@ -98,6 +98,22 @@ fn letterbox_frame(width: u32, height: u32, bar_rows: u32, content_color: [u8; 3
 }
 
 // ── SectorGrid: Solid Color ──────────────────────────────────────────────
+
+#[test]
+fn sector_grid_fitted_content_uses_the_original_stride_and_rejects_overflow() {
+    let extent = PixelExtent::new(6, 4).expect("valid extent");
+    let mut frame = letterbox_frame(6, 4, 1, [255, 0, 0]);
+    for pixel in [6, 11, 12, 17] {
+        frame[pixel * 4..pixel * 4 + 3].copy_from_slice(&[0, 255, 0]);
+    }
+    let sample = |x| {
+        let rect = PixelRect::new(x, 1, 4, 2).expect("valid rectangle");
+        SectorGrid::try_compute_region(&frame, extent, rect, 2, 2)
+    };
+    assert_eq!(sample(1).expect("fitted grid").colors(), &[[255, 0, 0]; 4]);
+    assert!(sample(3).is_none());
+    assert!(sample(u32::MAX).is_none());
+}
 
 #[test]
 fn sector_grid_solid_red_all_sectors_red() {

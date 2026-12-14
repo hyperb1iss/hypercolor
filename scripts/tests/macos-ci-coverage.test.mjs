@@ -35,10 +35,18 @@ test('workspace artifacts and capability fixtures run in separate lanes', () => 
     'Install nextest', 'Clippy macOS interop', 'Clippy macOS capture fixtures',
     'Clippy macOS host input and ownership', 'Run macOS interop fixtures',
     'Run macOS capture fixtures', 'Run macOS host input and ownership fixtures',
-    'Run macOS status API fixtures', 'Run macOS app bundle install fixtures',
+    'Run macOS status API fixtures', 'Run macOS screen effect transfer fixture',
+    'Run macOS app bundle install fixtures',
   ]) assert.equal(condition(name), "matrix.lane == 'capabilities'");
   assert.equal(condition('Qualify macOS runner and SDK'), undefined);
   assert.equal(condition('Verify macOS signing secret transport'), undefined);
+});
+
+test('the Metal transfer fixture builds the native capture module and must match', () => {
+  const step = steps.get('Run macOS screen effect transfer fixture');
+  assert.match(step, /--features screen-capture --lib/);
+  assert.match(step, /--no-tests=fail/);
+  assert.match(step, /test\(screen_input_transfers_the_metal_reduction_once_and_fences_replacement\)/);
 });
 
 test('cache ownership and restored target directories agree across lanes', () => {
