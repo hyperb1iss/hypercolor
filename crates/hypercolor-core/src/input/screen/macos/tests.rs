@@ -261,7 +261,7 @@ fn worker_invalidation_is_atomic_across_branches_and_stale_safe() {
     )
     .expect("zone demand resolves")
     .expect("configured source owns zone demand");
-    let descriptors = commit_cpu_runtimes(
+    let descriptors = commit_exact_runtimes(
         &mut builder,
         &exact,
         &source,
@@ -755,12 +755,12 @@ fn commit_cpu_runtime(
     resolved: ResolvedScreenBranchDemand,
     runtimes: &mut Vec<MacosExactRuntime>,
 ) -> ResolvedScreenPublicationDescriptor {
-    commit_cpu_runtimes(builder, exact, source, [resolved], runtimes)
+    commit_exact_runtimes(builder, exact, source, [resolved], runtimes)
         .pop()
         .expect("single-demand fixture commits one descriptor")
 }
 
-fn commit_cpu_runtimes(
+fn commit_exact_runtimes(
     builder: &mut ScreenPlanBuilder,
     exact: &MacosExactPublicationShared,
     source: &MacosPublicationSource,
@@ -785,24 +785,24 @@ fn commit_cpu_runtimes(
             graph,
             ScreenAdmissionCapacity::new(u64::MAX, u64::MAX),
         )
-        .expect("macOS CPU candidate plan prepares");
+        .expect("macOS candidate plan prepares");
     let ticket = preparing
         .worker_ticket(&source.epoch.source_id)
         .expect("macOS source owns the candidate worker");
-    let (token, runtime) = prepare_macos_exact_runtime(ticket, Some(source), exact)
-        .expect("macOS CPU runtime prepares");
-    let (runtime, owned_source) = runtime.expect("CPU plan owns a runtime");
+    let (token, runtime) =
+        prepare_macos_exact_runtime(ticket, Some(source), exact).expect("macOS runtime prepares");
+    let (runtime, owned_source) = runtime.expect("macOS plan owns a runtime");
     exact.register_test_owned_source(ExactBoxList::boxed_node(owned_source));
     runtimes.push(runtime);
     preparing
         .acknowledge(token)
-        .expect("macOS CPU worker token matches candidate");
+        .expect("macOS worker token matches candidate");
     let armed = preparing
         .arm(builder.current().generation(), revision, graph)
-        .unwrap_or_else(|failure| panic!("macOS CPU plan arms: {}", failure.error()));
+        .unwrap_or_else(|failure| panic!("macOS plan arms: {}", failure.error()));
     let committed = builder
         .commit(armed, revision, graph)
-        .unwrap_or_else(|failure| panic!("macOS CPU plan commits: {}", failure.error()));
+        .unwrap_or_else(|failure| panic!("macOS plan commits: {}", failure.error()));
     let (_, retirement) = committed.into_parts();
     drop(retirement);
     descriptors
@@ -1365,7 +1365,7 @@ fn macos_transition_inheritance_skips_matching_routes_without_curve_state() {
     let managed = resolve_macos_publication_branch(&sdr_source, &cpu_demand(managed_profile))
         .expect("managed SDR branch resolves")
         .expect("configured source owns managed SDR branch");
-    let sdr_descriptors = commit_cpu_runtimes(
+    let sdr_descriptors = commit_exact_runtimes(
         &mut builder,
         &exact,
         &sdr_source,
@@ -1710,7 +1710,7 @@ fn macos_publication_samples_once_and_suppresses_both_scene_cut_paths() {
     )
     .expect("SDR Zones branch resolves")
     .expect("configured source owns SDR Zones branch");
-    let sdr_descriptors = commit_cpu_runtimes(
+    let sdr_descriptors = commit_exact_runtimes(
         &mut builder,
         &exact,
         &sdr_source,
@@ -1752,7 +1752,7 @@ fn macos_publication_samples_once_and_suppresses_both_scene_cut_paths() {
     )
     .expect("HDR Zones branch resolves")
     .expect("configured source owns HDR Zones branch");
-    let hdr_descriptors = commit_cpu_runtimes(
+    let hdr_descriptors = commit_exact_runtimes(
         &mut builder,
         &exact,
         &hdr_source,
@@ -1915,6 +1915,104 @@ fn publish_native_fixture(
         .read()
         .expect("native branch has a publication");
     (publication, telemetry)
+}
+
+#[test]
+fn retained_native_preview_uses_the_new_runtime_when_an_effect_joins() {
+    let mut builder = ScreenPlanBuilder::new();
+    let hub = builder.publication_hub();
+    let exact = MacosExactPublicationShared::default();
+    exact.install_hub(Arc::clone(&hub));
+    let mut runtimes = Vec::new();
+    let mut frame = frame();
+    let source = source(&frame);
+    exact.install_test_source(Some(source.clone()));
+    let target =
+        target().with_color_capabilities(CpuReductionExecutor::supported_color_capabilities());
+    let resolve = |request| {
+        resolve_macos_publication_branch(&source, &request)
+            .expect("native demand resolves")
+            .expect("configured source owns native demand")
+    };
+    let preview = resolve(reduced_native_demand(&target));
+    let effect = resolve(native_demand(&target));
+    let publish = |frame: &Arc<MacosCaptureFrame>, runtimes: &mut [MacosExactRuntime]| {
+        let now = Instant::now();
+        publish_macos_native_exact(
+            frame,
+            now,
+            now + fixture_clock_headroom(),
+            &source,
+            &exact,
+            runtimes,
+        )
+        .expect("native frame publishes");
+    };
+
+    commit_exact_runtimes(
+        &mut builder,
+        &exact,
+        &source,
+        [preview.clone()],
+        &mut runtimes,
+    );
+    publish(&frame, &mut runtimes);
+    let lease = hub
+        .lease(preview.descriptor())
+        .expect("preview has a reader");
+    let first = lease.read().expect("preview published before the switch");
+    let publisher = runtimes[0].native_routes[0]
+        .publisher
+        .as_ref()
+        .expect("bound preview");
+    let now = Instant::now();
+    let metadata = ScreenPublicationMetadata::try_new(
+        source.epoch.clone(),
+        publisher.plan_generation(),
+        NonZeroU64::new(2).expect("next sequence"),
+        now,
+        now,
+        now + fixture_clock_headroom(),
+        ScreenPublicationHealth::Healthy,
+    )
+    .expect("valid native intent");
+    let pending = hub
+        .prepare_publication(publisher, first.payload(), &metadata)
+        .expect("old runtime can reserve before the switch");
+
+    commit_exact_runtimes(
+        &mut builder,
+        &exact,
+        &source,
+        [preview, effect.clone()],
+        &mut runtimes,
+    );
+    assert!(matches!(
+        hub.finalize_publication(pending),
+        Err(ScreenPublicationHubError::WorkerAuthorityStale { .. })
+    ));
+    assert!(Arc::ptr_eq(
+        &first,
+        &lease.read().expect("last good preview survives the switch")
+    ));
+    Arc::make_mut(&mut frame).sequence += 1;
+    publish(&frame, &mut runtimes);
+    let second = lease.read().expect("preview stays live after the switch");
+    assert_eq!(second.native_sequence().get(), 2);
+    assert_eq!(
+        second.worker_plan_generation(),
+        first.worker_plan_generation()
+    );
+    let joined = hub
+        .lease(effect.descriptor())
+        .expect("effect has a reader")
+        .read()
+        .expect("effect publishes alongside preview");
+    assert_eq!(joined.native_sequence(), second.native_sequence());
+    assert_ne!(
+        joined.worker_plan_generation(),
+        second.worker_plan_generation()
+    );
 }
 
 #[test]
