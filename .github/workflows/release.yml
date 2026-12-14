@@ -118,7 +118,27 @@ jobs:
             echo "No trusted main or release-tag CI run exists for source ${commit}" >&2
             exit 1
           fi
-          gh run watch "${run_id}" --exit-status
+          # Fetch only the run. Watching every job exhausts the token on long builds.
+          echo "Waiting for $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run_id"
+          failures=0
+          while true; do
+            if state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" \
+              --jq '"\(.status):\(.conclusion // "")"'); then
+              failures=0
+              case "$state" in
+                completed:success) break ;;
+                queued:|requested:|waiting:|pending:|in_progress:) ;;
+                *) echo "Source CI did not pass ($state)" >&2; exit 1 ;;
+              esac
+            else
+              failures=$((failures + 1))
+              if (( failures >= 3 )); then
+                echo "Could not read source CI run $run_id" >&2
+                exit 1
+              fi
+            fi
+            sleep 30
+          done
 
       - name: Validate release version
         id: version
