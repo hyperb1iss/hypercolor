@@ -35,8 +35,9 @@ use hypercolor_core::input::screen::consumer::{
 };
 use hypercolor_core::input::screen::implementer::{
     CaptureColorimetry, CaptureGeometry, CapturePixelFormat, CaptureRotation, CpuReductionExecutor,
-    PhysicalOrigin, ScreenBranchPayload, ScreenPublicationColorimetry, ScreenPublicationHealth,
-    ScreenPublicationMetadata, ScreenSurfacePayload, ScreenWorkerExactLedgerBuilder, SourceScale,
+    PhysicalOrigin, ScreenBranchPayload, ScreenBranchPublisher, ScreenPublicationColorimetry,
+    ScreenPublicationHealth, ScreenPublicationMetadata, ScreenSurfacePayload,
+    ScreenWorkerExactLedgerBuilder, SourceScale,
 };
 #[cfg(all(target_os = "macos", feature = "wgpu"))]
 use hypercolor_core::input::screen::implementer::{
@@ -995,11 +996,11 @@ impl ExactScreenSource {
                 .lock()
                 .expect("exact screen allocation lock");
             for allocation in allocations.iter() {
-                let metadata_for = |descriptor: &ResolvedScreenPublicationDescriptor| {
+                let metadata_for = |publisher: &ScreenBranchPublisher| {
                     let now = std::time::Instant::now();
                     ScreenPublicationMetadata::try_new(
-                        descriptor.source_epoch().clone(),
-                        allocation.binding.plan_generation(),
+                        publisher.descriptor().source_epoch().clone(),
+                        publisher.plan_generation(),
                         std::num::NonZeroU64::new(sequence)
                             .expect("exact screen sequence starts at one"),
                         now,
@@ -1031,7 +1032,7 @@ impl ExactScreenSource {
                     let _ = hub.publish(
                         &publisher,
                         ScreenBranchPayload::NativeWork(payload),
-                        &metadata_for(&branch.descriptor),
+                        &metadata_for(&publisher),
                     );
                 }
                 for descriptor in &allocation.descriptors {
@@ -1053,7 +1054,7 @@ impl ExactScreenSource {
                     let _ = hub.publish(
                         &publisher,
                         ScreenBranchPayload::Surface(payload),
-                        &metadata_for(descriptor),
+                        &metadata_for(&publisher),
                     );
                 }
             }

@@ -2688,7 +2688,10 @@ fn publish_windows_gpu_outcome(
             super::ScreenPublicationHubError::WorkerAuthorityStale { .. }
             | super::ScreenPublicationHubError::PublisherStale { .. }
             | super::ScreenPublicationHubError::BranchRetired { .. },
-        ) => Ok(GpuSurfacePublicationDisposition::Retry),
+        ) => {
+            tracing::debug!("discarded a GPU frame during a screen plan change");
+            Ok(GpuSurfacePublicationDisposition::Retry)
+        }
         Err(super::ScreenPublicationHubError::PublicationPressure { .. }) => {
             defer_windows_gpu_route_retry(route, published_at)?;
             Ok(GpuSurfacePublicationDisposition::Retry)

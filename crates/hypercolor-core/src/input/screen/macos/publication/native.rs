@@ -257,7 +257,13 @@ pub(in crate::input::screen::macos) fn publish_macos_native_exact_with_telemetry
                 ScreenPublicationHubError::WorkerAuthorityStale { .. }
                 | ScreenPublicationHubError::PublisherStale { .. }
                 | ScreenPublicationHubError::BranchRetired { .. },
-            ) => break,
+            ) => {
+                telemetry.stale_frames.fetch_add(1, Ordering::Relaxed);
+                return Ok(MacosExactDelivery {
+                    stale: true,
+                    ..delivery
+                });
+            }
             Err(error) => return Err(error.into()),
         }
     }

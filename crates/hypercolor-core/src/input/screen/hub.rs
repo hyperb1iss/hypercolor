@@ -1653,6 +1653,9 @@ impl ScreenCommittedState {
 
     /// Bind a publisher from this exact immutable authority snapshot.
     ///
+    /// Native targets belong to the current source runtime. The branch
+    /// generation used for metadata can predate that runtime.
+    ///
     /// # Errors
     ///
     /// Rejects branches absent from the snapshot and substituted worker
@@ -1663,6 +1666,12 @@ impl ScreenCommittedState {
         descriptor: &ResolvedScreenPublicationDescriptor,
         binding: &ScreenWorkerBinding,
     ) -> Result<ScreenBranchPublisher, ScreenPublicationHubError> {
+        if matches!(
+            descriptor.executor(),
+            ScreenPublicationExecutor::SourceNative(_)
+        ) {
+            return self.publisher_for_runtime(descriptor, binding);
+        }
         let branch = self.branch(descriptor).cloned().ok_or_else(|| {
             ScreenPublicationHubError::BranchMissing {
                 descriptor: Arc::new(descriptor.clone()),
@@ -2050,14 +2059,7 @@ impl ScreenPublicationHub {
         payload: ScreenBranchPayload<'_>,
         metadata: &ScreenPublicationMetadata,
     ) -> Result<PreparedScreenPublication, ScreenPublicationHubError> {
-        validate_payload(
-            &publisher.branch.descriptor,
-            publisher
-                .native_runtime
-                .as_ref()
-                .unwrap_or(&publisher.binding),
-            payload,
-        )?;
+        validate_payload(&publisher.branch.descriptor, publisher.binding(), payload)?;
         validate_metadata(&publisher.branch, &publisher.binding, metadata)?;
         let mut prepared = self.reserve_publication(publisher, metadata)?;
         let publication_storage = prepared.publication_mut()?;
@@ -2749,16 +2751,16 @@ impl ScreenBranchPublisher {
         &self.branch.descriptor
     }
 
-    /// Worker plan generation that issued this capability.
+    /// Branch generation to use in publication metadata.
     #[must_use]
     pub fn plan_generation(&self) -> ScreenPlanGeneration {
         self.binding.plan_generation()
     }
 
-    /// Exact worker authority retained by this publisher.
+    /// Worker that owns the resources for this publisher.
     #[must_use]
     pub fn binding(&self) -> &ScreenWorkerBinding {
-        &self.binding
+        self.native_runtime.as_ref().unwrap_or(&self.binding)
     }
 
     /// Release superseded GPU payloads no reader still retains.

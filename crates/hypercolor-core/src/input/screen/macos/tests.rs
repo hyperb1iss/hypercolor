@@ -1961,9 +1961,8 @@ fn retained_native_preview_uses_the_new_runtime_when_an_effect_joins() {
         .lease(preview.descriptor())
         .expect("preview has a reader");
     let first = lease.read().expect("preview published before the switch");
-    let publisher = runtimes[0].native_routes[0]
-        .publisher
-        .as_ref()
+    let publisher = hub
+        .publisher(preview.descriptor(), &runtimes[0].binding)
         .expect("bound preview");
     let now = Instant::now();
     let metadata = ScreenPublicationMetadata::try_new(
@@ -1977,20 +1976,33 @@ fn retained_native_preview_uses_the_new_runtime_when_an_effect_joins() {
     )
     .expect("valid native intent");
     let pending = hub
-        .prepare_publication(publisher, first.payload(), &metadata)
+        .prepare_publication(&publisher, first.payload(), &metadata)
         .expect("old runtime can reserve before the switch");
 
     commit_exact_runtimes(
         &mut builder,
         &exact,
         &source,
-        [preview, effect.clone()],
+        [preview.clone(), effect.clone()],
         &mut runtimes,
     );
     assert!(matches!(
         hub.finalize_publication(pending),
         Err(ScreenPublicationHubError::WorkerAuthorityStale { .. })
     ));
+    assert!(matches!(
+        hub.prepare_publication(&publisher, first.payload(), &metadata),
+        Err(ScreenPublicationHubError::WorkerAuthorityStale { .. })
+    ));
+    assert!(matches!(
+        hub.report_delivery_health(&publisher, ScreenPublicationHealth::Failed),
+        Err(ScreenPublicationHubError::WorkerAuthorityStale { .. })
+    ));
+    let current = hub
+        .publisher(preview.descriptor(), &runtimes[1].binding)
+        .expect("replacement owns the retained native route");
+    assert!(current.binding().is_same(&runtimes[1].binding));
+    assert_eq!(current.plan_generation(), first.worker_plan_generation());
     assert!(Arc::ptr_eq(
         &first,
         &lease.read().expect("last good preview survives the switch")
@@ -2012,6 +2024,16 @@ fn retained_native_preview_uses_the_new_runtime_when_an_effect_joins() {
     assert_ne!(
         joined.worker_plan_generation(),
         second.worker_plan_generation()
+    );
+
+    commit_exact_runtimes(&mut builder, &exact, &source, [preview], &mut runtimes);
+    Arc::make_mut(&mut frame).sequence += 1;
+    publish(&frame, &mut runtimes);
+    let third = lease.read().expect("preview survives effect removal");
+    assert_eq!(third.native_sequence().get(), 3);
+    assert_eq!(
+        third.worker_plan_generation(),
+        first.worker_plan_generation()
     );
 }
 
