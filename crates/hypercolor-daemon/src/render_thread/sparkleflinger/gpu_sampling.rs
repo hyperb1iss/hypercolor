@@ -161,6 +161,7 @@ struct UploadedGpuSamplingPlan {
 
 struct CachedGpuSamplingBindGroup {
     source: GpuSampleSource,
+    source_view: wgpu::TextureView,
     pass_index: usize,
     buffer_generation: u64,
     area_generation: u64,
@@ -438,9 +439,11 @@ impl GpuSampleSource {
     /// Whether a cache entry for this source should survive a dispatch that
     /// reads `current`. Retained textures come and go with their zones, so
     /// their entries live only while a dispatch still reads them.
-    fn retained_by(self, current: &[GpuSamplePass<'_>]) -> bool {
+    fn retained_by(self, view: &wgpu::TextureView, current: &[GpuSamplePass<'_>]) -> bool {
         match self {
-            Self::Texture(_) => current.iter().any(|pass| pass.source == self),
+            Self::Texture(_) => current
+                .iter()
+                .any(|pass| pass.source == self && pass.view == view),
             Self::Front | Self::Back | Self::Diagnostic => true,
         }
     }
@@ -1572,6 +1575,7 @@ impl GpuSpatialSampler {
     ) -> wgpu::BindGroup {
         if let Some(cached) = self.cached_bind_groups.iter().find(|cached| {
             cached.source == source
+                && cached.source_view == *source_view
                 && cached.pass_index == pass_index
                 && cached.buffer_generation == self.buffer_generation
                 && cached.area_generation == self.area_generation
@@ -1616,6 +1620,7 @@ impl GpuSpatialSampler {
         });
         self.cached_bind_groups.push(CachedGpuSamplingBindGroup {
             source,
+            source_view: source_view.clone(),
             pass_index,
             buffer_generation: self.buffer_generation,
             area_generation: self.area_generation,
@@ -1628,21 +1633,20 @@ impl GpuSpatialSampler {
         bind_group
     }
 
-    /// Drop cached bind groups for retained textures this dispatch no longer
-    /// reads at the same pass, so zone snapshots that were replaced or
-    /// removed release their views.
+    /// A native import can issue a new view over the same storage. Retire
+    /// the old binding when the submission's owner changes with that view.
     fn retain_bind_groups_for(&mut self, passes: &[GpuSamplePass<'_>]) {
         self.cached_bind_groups
             .retain(|cached| match cached.source {
-                GpuSampleSource::Texture(_) => passes
-                    .get(cached.pass_index)
-                    .is_some_and(|pass| pass.source == cached.source),
+                GpuSampleSource::Texture(_) => passes.get(cached.pass_index).is_some_and(|pass| {
+                    pass.source == cached.source && pass.view == &cached.source_view
+                }),
                 GpuSampleSource::Front | GpuSampleSource::Back | GpuSampleSource::Diagnostic => {
                     true
                 }
             });
         for resources in &mut self.area_resources {
-            resources.retain_bind_groups(|source| source.retained_by(passes));
+            resources.retain_bind_groups(|source, view| source.retained_by(view, passes));
         }
     }
 
@@ -1662,7 +1666,7 @@ impl GpuSpatialSampler {
         self.cached_bind_groups
             .retain(|cached| retained_texture(cached.source));
         for resources in &mut self.area_resources {
-            resources.retain_bind_groups(retained_texture);
+            resources.retain_bind_groups(|source, _| retained_texture(source));
         }
     }
 
