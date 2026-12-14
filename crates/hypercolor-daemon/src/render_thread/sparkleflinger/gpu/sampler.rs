@@ -5,7 +5,7 @@ use anyhow::Result;
 use hypercolor_core::spatial::PreparedZonePlan;
 use hypercolor_types::event::ZoneColors;
 
-use crate::render_thread::producer_queue::GpuTextureFrame;
+use crate::render_thread::producer_queue::{GpuTextureFrame, NativeScreenTextureLease};
 use crate::render_thread::sparkleflinger::gpu_sampling::{
     GpuSamplePass, GpuSampleSource, GpuSamplingPlan, GpuSamplingPlanKey, GpuSamplingPreparation,
     PendingGpuSampleReadback,
@@ -18,6 +18,15 @@ use super::{FrameInFlight, GpuCompositorOutputSurface, GpuSparkleFlinger};
 pub(crate) struct ZoneTextureSample {
     pub(crate) frame: GpuTextureFrame,
     pub(crate) prepared_zones: Arc<[PreparedZonePlan]>,
+}
+
+/// Zone textures can alias capture buffers independently of the composed frame.
+pub(super) fn zone_texture_leases(
+    textures: &[ZoneTextureSample],
+) -> impl Iterator<Item = NativeScreenTextureLease> {
+    textures
+        .iter()
+        .filter_map(|texture| texture.frame.native_screen_lease.clone())
 }
 
 /// What a sample read: the compositor's output at one generation, possibly
@@ -285,12 +294,14 @@ impl GpuSparkleFlinger {
             .clone()
             .or(previous_submission)
         {
-            if let Some(frame) = frame_in_flight.as_mut() {
-                self.retire_native_screen_leases(
-                    submission_index.clone(),
-                    frame.take_native_screen_leases(),
-                );
+            let mut leases = frame_in_flight
+                .as_mut()
+                .map(FrameInFlight::take_native_screen_leases)
+                .unwrap_or_default();
+            if sampling_dispatch.submission_index.is_some() {
+                leases.extend(zone_texture_leases(textures));
             }
+            self.retire_native_screen_leases(submission_index.clone(), leases);
             if let Some(pending_preview_readback) = frame_in_flight
                 .as_mut()
                 .and_then(FrameInFlight::take_preview_readback)
@@ -436,6 +447,9 @@ impl GpuSparkleFlinger {
             zones,
             None,
         )?;
+        if let Some(submission) = dispatch.submission_index {
+            self.retire_native_screen_leases(submission, zone_texture_leases(textures).collect());
+        }
         if dispatch.queue_saturated {
             return Ok(GpuZoneSamplingDispatch::Saturated);
         }
