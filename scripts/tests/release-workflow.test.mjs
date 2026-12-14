@@ -98,30 +98,45 @@ esac
     writeFileSync(path.join(root, 'gh'), `#!/bin/sh
 case "$*" in
   'run list --workflow ci.yml --commit source-commit '*) printf '%s\\n' "$RELEASE_TEST_RUNS" ;;
-  'run watch 42 --exit-status') exit "$RELEASE_TEST_WATCH_STATUS" ;;
+  'api repos/owner/hypercolor/actions/runs/42 --jq '*)
+    response=$(head -n 1 "$RESPONSES")
+    tail -n +2 "$RESPONSES" > "$RESPONSES.next" && mv "$RESPONSES.next" "$RESPONSES"
+    case "$response" in
+      error) exit 1 ;;
+      *) echo "$response" ;;
+    esac ;;
   *) echo "Unexpected gh invocation: $*" >&2; exit 99 ;;
 esac
 `, { mode: 0o755 });
-    for (const [ref, event, tagCommit, watchStatus, passes] of [
-      ['main', 'push', '', '0', true],
-      ['v0.5.2', 'workflow_dispatch', 'source-commit', '0', true],
-      ['v0.5.2', 'push', 'source-commit', '0', true],
-      ['main', 'workflow_dispatch', '', '0', false],
-      ['feature', 'workflow_dispatch', '', '0', false],
-      ['v0.5.2', 'workflow_dispatch', 'different-commit', '0', false],
-      ['v0.5.2', 'pull_request', 'source-commit', '0', false],
-      ['v0.5.2', 'workflow_dispatch', 'source-commit', '1', false],
-      ['main', 'push', '', '1', false],
+    writeFileSync(path.join(root, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const responses = path.join(root, 'responses');
+    for (const [ref, event, tagCommit, states, passes] of [
+      ['main', 'push', '', 'completed:success', true],
+      ['v0.5.2', 'workflow_dispatch', 'source-commit', 'completed:success', true],
+      ['v0.5.2', 'push', 'source-commit', 'completed:success', true],
+      ['main', 'workflow_dispatch', '', 'completed:success', false],
+      ['feature', 'workflow_dispatch', '', 'completed:success', false],
+      ['v0.5.2', 'workflow_dispatch', 'different-commit', 'completed:success', false],
+      ['v0.5.2', 'pull_request', 'source-commit', 'completed:success', false],
+      ['v0.5.2', 'workflow_dispatch', 'source-commit', 'completed:failure', false],
+      ['main', 'push', '', 'completed:failure', false],
+      ['main', 'push', '', 'error error queued: in_progress: error error completed:success', true],
+      ['main', 'push', '', 'in_progress: error completed:cancelled', false],
+      ['main', 'push', '', 'completed:skipped', false],
+      ['main', 'push', '', 'completed:', false],
+      ['main', 'push', '', 'error error error completed:success', false],
     ]) {
+      writeFileSync(responses, states.split(' ').join('\n') + '\n');
       const result = spawnSync('bash', ['-c', stepScript('Require passing CI for the release source')], {
-        encoding: 'utf8',
+        encoding: 'utf8', timeout: 3000,
         env: {
           ...process.env, PATH: `${root}:${process.env.PATH}`,
           RELEASE_TEST_RUNS: `42\t${ref}\t${event}`, RELEASE_TEST_TAG_COMMIT: tagCommit,
-          RELEASE_TEST_WATCH_STATUS: watchStatus,
+          GITHUB_SERVER_URL: 'https://github.com', GITHUB_REPOSITORY: 'owner/hypercolor', RESPONSES: responses,
         },
       });
-      assert.equal(result.status === 0, passes, `${ref}/${event}/${tagCommit}/${watchStatus}: ${result.stderr}`);
+      assert.ifError(result.error);
+      assert.equal(result.status === 0, passes, `${ref}/${event}/${tagCommit}/${states}: ${result.stderr}`);
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
