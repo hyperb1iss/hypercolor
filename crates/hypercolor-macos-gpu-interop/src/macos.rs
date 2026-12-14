@@ -521,20 +521,17 @@ struct CachedIosurfaceWrap {
     allocation_id: ImportedFrameAllocationId,
     texture: Arc<wgpu::Texture>,
     view: Arc<wgpu::TextureView>,
-    capture_owner: Option<MacosCaptureCacheOwner>,
+    admission: Option<MacosCaptureAdmission>,
 }
 
 #[derive(Clone)]
-pub(crate) struct MacosCaptureCacheOwner {
+pub(crate) struct MacosCaptureAdmission {
     _owner: Arc<dyn Send + Sync>,
 }
 
-impl MacosCaptureCacheOwner {
+impl MacosCaptureAdmission {
     #[cfg(any(test, feature = "screen-capture"))]
-    pub(crate) fn new<T>(owner: Arc<T>) -> Self
-    where
-        T: Send + Sync + 'static,
-    {
+    pub(crate) fn new(owner: Arc<dyn Send + Sync>) -> Self {
         Self { _owner: owner }
     }
 }
@@ -655,7 +652,7 @@ impl MacosIosurfaceImporter {
         resource_generation: u64,
         plane: usize,
         source_pixel_format: u32,
-        capture_owner: Option<&MacosCaptureCacheOwner>,
+        admission: Option<&MacosCaptureAdmission>,
     ) -> Result<ImportedEffectFrame> {
         validate_iosurface_shape(self.descriptor, iosurface, plane)?;
         validate_iosurface_format(iosurface, source_pixel_format)?;
@@ -689,9 +686,7 @@ impl MacosIosurfaceImporter {
             metal_registry_id: self.metal_registry_id,
         };
         if let Some(cached) = self.wraps.get_mut(&cache_key) {
-            if let Some(capture_owner) = capture_owner {
-                cached.capture_owner = Some(capture_owner.clone());
-            }
+            cached.admission = admission.cloned();
             return Ok(ImportedEffectFrame {
                 width: self.descriptor.width,
                 height: self.descriptor.height,
@@ -775,7 +770,7 @@ impl MacosIosurfaceImporter {
                 ),
                 texture: Arc::clone(&texture),
                 view: Arc::clone(&view),
-                capture_owner: capture_owner.cloned(),
+                admission: admission.cloned(),
             },
         );
 
@@ -1398,10 +1393,10 @@ mod tests {
     }
 
     #[test]
-    fn capture_cache_owner_lives_until_explicit_cache_clear() {
+    fn capture_admission_lives_until_explicit_cache_clear() {
         let external = Arc::new(());
         let retained = Arc::downgrade(&external);
-        let mut cache = HashMap::from([(1_u8, MacosCaptureCacheOwner::new(external))]);
+        let mut cache = HashMap::from([(1_u8, MacosCaptureAdmission::new(external))]);
 
         assert!(retained.upgrade().is_some());
         cache.clear();
@@ -1409,15 +1404,15 @@ mod tests {
     }
 
     #[test]
-    fn cache_reimport_replaces_owner_without_losing_live_ownership() {
+    fn cache_reimport_replaces_the_allocation_charge() {
         let first = Arc::new(());
         let first_retained = Arc::downgrade(&first);
         let second = Arc::new(());
         let second_retained = Arc::downgrade(&second);
-        let mut cached = MacosCaptureCacheOwner::new(first);
+        let mut cached = MacosCaptureAdmission::new(first);
 
         assert_eq!(Arc::strong_count(&cached._owner), 1);
-        cached = MacosCaptureCacheOwner::new(second);
+        cached = MacosCaptureAdmission::new(second);
 
         assert!(first_retained.upgrade().is_none());
         assert!(second_retained.upgrade().is_some());

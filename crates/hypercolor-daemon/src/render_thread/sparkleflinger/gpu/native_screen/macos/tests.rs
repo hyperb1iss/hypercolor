@@ -866,6 +866,7 @@ fn macos_texture_lease_retains_exclusive_shared_and_capture_admissions() {
         .downgrade()
         .upgrade()
         .expect("fixture capture remains retained");
+    let sample = Arc::downgrade(&capture);
     let imported = bridge
         .interop
         .import_frame(&compositor.device, 7, capture)
@@ -882,7 +883,12 @@ fn macos_texture_lease_retains_exclusive_shared_and_capture_admissions() {
     assert!(retained_bytes > 0);
     drop(fixture.publication);
     assert!(fixture.coordinator.snapshot().reserved_bytes() > 0);
+    let cached = lease.cache_lease();
+    assert!(sample.upgrade().is_some());
     drop(lease);
+    assert!(sample.upgrade().is_none());
+    assert!(fixture.coordinator.snapshot().reserved_bytes() > 0);
+    drop(cached);
     assert_eq!(fixture.coordinator.snapshot().reserved_bytes(), 0);
 }
 

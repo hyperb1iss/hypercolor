@@ -228,7 +228,7 @@ pub struct MacosCaptureSurface {
     owner: Arc<MacosRetainedPixelBuffer>,
     delivery_metadata: Option<MacosDeliveredFrameMetadata>,
     #[cfg(any(target_os = "macos", feature = "capture-fixtures"))]
-    _admission_lifetime: Option<Arc<dyn Send + Sync>>,
+    admission_lifetime: Option<Arc<dyn Send + Sync>>,
 }
 
 /// Borrowed native handles for handing a retained capture surface to audited
@@ -458,7 +458,7 @@ impl MacosCaptureSurface {
                 planes: None,
             }),
             delivery_metadata: None,
-            _admission_lifetime: None,
+            admission_lifetime: None,
         })
     }
 
@@ -486,7 +486,7 @@ impl MacosCaptureSurface {
                 planes: Some(planes.into()),
             }),
             delivery_metadata: None,
-            _admission_lifetime: None,
+            admission_lifetime: None,
         })
     }
 
@@ -529,13 +529,21 @@ impl MacosCaptureSurface {
             allocation_bytes,
             owner: Arc::new(MacosRetainedPixelBuffer::Native { pixel_buffer }),
             delivery_metadata,
-            _admission_lifetime: admission_lifetime,
+            admission_lifetime,
         })
     }
 
     #[must_use]
     pub const fn delivery_metadata(&self) -> Option<MacosDeliveredFrameMetadata> {
         self.delivery_metadata
+    }
+
+    /// Retain the allocation charge for an IOSurface wrapper without holding
+    /// the producer's pixel buffer. In-flight work must retain the frame too.
+    #[cfg(any(target_os = "macos", feature = "capture-fixtures"))]
+    #[must_use]
+    pub fn admission_lifetime(&self) -> Option<Arc<dyn Send + Sync>> {
+        self.admission_lifetime.clone()
     }
 
     pub fn retained_owner_count(&self) -> usize {
@@ -1265,4 +1273,20 @@ pub enum MacosCaptureError {
     },
     #[error(transparent)]
     Geometry(#[from] MacosGeometryError),
+}
+
+#[cfg(all(test, feature = "capture-fixtures"))]
+#[test]
+fn cached_admission_does_not_retain_the_sample() {
+    let mut surface = MacosCaptureSurface::new_fixture(7, 64, 1).expect("valid fixture");
+    let buffer = Arc::downgrade(&surface.owner);
+    let charge = Arc::new(());
+    let retained = Arc::downgrade(&charge);
+    surface.admission_lifetime = Some(charge);
+    let cached = surface.admission_lifetime();
+    drop(surface);
+    assert!(buffer.upgrade().is_none());
+    assert!(retained.upgrade().is_some());
+    drop(cached);
+    assert!(retained.upgrade().is_none());
 }

@@ -32,7 +32,7 @@ use hypercolor_windows_capture::GpuSurfacePublication;
 use super::super::{GpuSparkleFlinger, NEXT_GPU_TEXTURE_STORAGE_ID, NEXT_SCREEN_TARGET_ID};
 use super::{InstalledNativeScreen, NativeScreenBridge, NativeScreenCopyOutcome};
 use crate::render_thread::producer_queue::{
-    GpuTextureFrame, GpuTextureFrameOrigin, NativeScreenCacheRetention, NativeScreenTextureLease,
+    GpuTextureFrame, GpuTextureFrameOrigin, NativeScreenTextureLease,
 };
 
 pub(super) struct WindowsScreenBridge {
@@ -411,7 +411,7 @@ impl WindowsScreenHost {
             native_screen_lease: Some(NativeScreenTextureLease::new(
                 (copy, capture_lifetime),
                 target_lifetime,
-                NativeScreenCacheRetention::TargetLifetime,
+                None,
             )),
         }))
     }

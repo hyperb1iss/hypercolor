@@ -1254,7 +1254,7 @@ lands. The fixture oracle may diagnose the failure, but production remains
 native-unavailable and cannot satisfy the first-class Intel claim until the GPU
 mechanism passes.
 
-Imported textures are cached by the complete storage identity:
+Direct imports use the complete storage identity as the cache key:
 
 ```text
 capture session generation
@@ -1269,6 +1269,10 @@ capture session generation
 
 Frame sequence is content identity, not storage identity. Reusing an IOSurface
 for a later frame reuses the wrapper while advancing content sequence.
+The wrapper and any cached bind groups retain the allocation charge. Only
+live frames and pending GPU submissions retain the sample. Core Video manages
+its own texture cache. Each CVMetalTexture stays with its frame through GPU
+completion so idle wrappers cannot exhaust the producer queue.
 
 ### 11.3 Synchronization
 

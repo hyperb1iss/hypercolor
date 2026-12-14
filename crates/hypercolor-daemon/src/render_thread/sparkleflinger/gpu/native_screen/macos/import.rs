@@ -11,24 +11,13 @@ use super::model::PreparedMacosScreenTarget;
 use super::reduction;
 use super::{MacosScreenBridge, MacosScreenHost};
 use crate::render_thread::producer_queue::{
-    GpuTextureFrame, GpuTextureFrameOrigin, NativeScreenCacheRetention, NativeScreenTextureLease,
+    GpuTextureFrame, GpuTextureFrameOrigin, NativeScreenTextureLease,
 };
 use crate::render_thread::sparkleflinger::gpu::GpuSparkleFlinger;
 use crate::render_thread::sparkleflinger::gpu::native_screen::NativeScreenCopyOutcome;
 
-/// Everything an imported IOSurface texture aliases and must outlive.
-struct MacosScreenLeaseOwner {
-    _imported: ImportedMacosScreenFrame,
-    _capture_owner: PlatformGpuSurfaceOwner<MacosCaptureFrame>,
-    _target_owner: PlatformGpuSurfaceOwner<PreparedMacosScreenTarget>,
-    _shared_target_lifetime: Option<ScreenResourceLifetime>,
-    _capture_lifetime: ScreenResourceLifetime,
-}
-
-/// Build the lease for one imported macOS screen texture.
-///
-/// The texture aliases the IOSurface directly, so cached bind groups keep
-/// the whole lease alive rather than just the target allocation.
+/// Keep the sample through GPU completion. Cached bind groups retain the
+/// target and its allocation charges without holding a producer queue slot.
 pub(crate) fn macos_screen_lease(
     imported: ImportedMacosScreenFrame,
     capture_owner: PlatformGpuSurfaceOwner<MacosCaptureFrame>,
@@ -37,16 +26,16 @@ pub(crate) fn macos_screen_lease(
     shared_target_lifetime: Option<ScreenResourceLifetime>,
     capture_lifetime: ScreenResourceLifetime,
 ) -> NativeScreenTextureLease {
+    let admission = imported.capture().surface.admission_lifetime();
     NativeScreenTextureLease::new(
-        MacosScreenLeaseOwner {
-            _imported: imported,
-            _capture_owner: capture_owner,
-            _target_owner: target_owner,
-            _shared_target_lifetime: shared_target_lifetime,
-            _capture_lifetime: capture_lifetime,
-        },
+        (imported, capture_owner),
         target_lifetime,
-        NativeScreenCacheRetention::FullLease,
+        Some(Arc::new((
+            target_owner,
+            shared_target_lifetime,
+            capture_lifetime,
+            admission,
+        ))),
     )
 }
 
@@ -137,11 +126,11 @@ impl MacosScreenHost {
         let content_generation = imported.content_sequence();
         let submission_lease = macos_screen_lease(
             imported.clone(),
-            capture_owner.clone(),
+            capture_owner,
             target_owner.clone(),
-            target_lifetime.clone(),
-            shared_target_lifetime.clone(),
-            capture_lifetime.clone(),
+            target_lifetime,
+            shared_target_lifetime,
+            capture_lifetime,
         );
         let resolved = if requires_work {
             gpu.flush_pending_output_submission()?;
@@ -178,14 +167,7 @@ impl MacosScreenHost {
             texture: resolved.texture,
             view: resolved.view,
             immutable_lease: None,
-            native_screen_lease: Some(macos_screen_lease(
-                imported,
-                capture_owner,
-                target_owner,
-                target_lifetime,
-                shared_target_lifetime,
-                capture_lifetime,
-            )),
+            native_screen_lease: Some(submission_lease),
         }))
     }
 }
