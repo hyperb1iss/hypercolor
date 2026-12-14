@@ -617,7 +617,7 @@ jobs:
           ./scripts/cargo-cache-build.sh
           cargo nextest run --locked --no-tests=fail
           -p hypercolor-daemon --no-default-features --features screen-capture --lib
-          -E 'test(screen_input_transfers_the_metal_reduction_once_and_fences_replacement)'
+          -E 'test(screen_input_transfers_the_metal_reduction_once_and_fences_replacement) | test(macos_texture_lease_retains_exclusive_shared_and_capture_admissions)'
 
       # The app bundle platform's swaps, clones and full syncs run for real
       # on the runner's APFS temporary directory.

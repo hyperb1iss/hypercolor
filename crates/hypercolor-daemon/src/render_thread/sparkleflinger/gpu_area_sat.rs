@@ -37,7 +37,7 @@ pub(super) struct GpuAreaResources {
     horizontal_sums: GpuAreaHierarchy,
     vertical_sums: GpuAreaHierarchy,
     params: wgpu::Buffer,
-    bind_groups: Vec<(GpuSampleSource, wgpu::BindGroup)>,
+    bind_groups: Vec<(GpuSampleSource, wgpu::TextureView, wgpu::BindGroup)>,
 }
 
 struct GpuAreaHierarchy {
@@ -363,8 +363,12 @@ impl GpuAreaResources {
         self.bind_groups.clear();
     }
 
-    pub(super) fn retain_bind_groups(&mut self, keep: impl Fn(GpuSampleSource) -> bool) {
-        self.bind_groups.retain(|(source, _)| keep(*source));
+    pub(super) fn retain_bind_groups(
+        &mut self,
+        keep: impl Fn(GpuSampleSource, &wgpu::TextureView) -> bool,
+    ) {
+        self.bind_groups
+            .retain(|(source, view, _)| keep(*source, view));
     }
 
     fn bind_group(
@@ -374,10 +378,10 @@ impl GpuAreaResources {
         source: GpuSampleSource,
         source_view: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
-        if let Some((_, bind_group)) = self
+        if let Some((_, _, bind_group)) = self
             .bind_groups
             .iter()
-            .find(|(cached, _)| *cached == source)
+            .find(|(cached, view, _)| *cached == source && view == source_view)
         {
             return bind_group.clone();
         }
@@ -395,7 +399,8 @@ impl GpuAreaResources {
                 buffer_entry(4, &self.params),
             ],
         });
-        self.bind_groups.push((source, bind_group.clone()));
+        self.bind_groups
+            .push((source, source_view.clone(), bind_group.clone()));
         bind_group
     }
 }

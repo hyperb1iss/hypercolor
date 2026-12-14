@@ -491,8 +491,9 @@ transaction, launchd and Homebrew service files, `scripts/get-hypercolor.sh`,
 
 #### Implementation
 
-- Retain the capture owner in direct wgpu, Core Video, and native Metal cache
-  entries.
+- Retain the IOSurface allocation charge in direct wgpu and native Metal
+  caches. Release the sample and its Core Video wrappers after GPU completion
+  so ScreenCaptureKit can recycle the pixel buffer.
 - Add one `clear_capture_caches()` operation for all screen-specific caches.
 - Clear caches on route retirement and before Metal recovery.
 

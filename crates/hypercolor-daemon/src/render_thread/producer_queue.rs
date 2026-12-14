@@ -86,27 +86,6 @@ pub(crate) struct GpuTextureFrame {
 #[derive(Debug)]
 pub(crate) struct GpuTextureFrameLease;
 
-/// How much of a native screen lease a cached bind group must keep alive.
-///
-/// Backends whose imported texture stays valid for as long as the target
-/// allocation lives (DXGI copies into a daemon-owned texture) retain only
-/// the target lifetime. Backends whose texture aliases a native surface
-/// (IOSurface imports) retain the whole lease, owner included.
-#[cfg(feature = "wgpu")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum NativeScreenCacheRetention {
-    #[allow(
-        dead_code,
-        reason = "selected by screen bridges whose copies land in daemon-owned textures"
-    )]
-    TargetLifetime,
-    #[allow(
-        dead_code,
-        reason = "selected by screen bridges whose textures alias native surfaces"
-    )]
-    FullLease,
-}
-
 /// Platform resources a native screen texture must outlive.
 ///
 /// The owner is opaque: each screen bridge packs whatever native handles,
@@ -115,9 +94,8 @@ pub(crate) enum NativeScreenCacheRetention {
 #[cfg(feature = "wgpu")]
 #[derive(Clone)]
 pub(crate) struct NativeScreenTextureLease {
-    owner: Arc<dyn Any + Send + Sync>,
-    target_lifetime: ScreenResourceLifetime,
-    cache_retention: NativeScreenCacheRetention,
+    _submission: Arc<dyn Any + Send + Sync>,
+    cache: NativeScreenCacheLease,
 }
 
 #[cfg(feature = "wgpu")]
@@ -127,25 +105,21 @@ impl NativeScreenTextureLease {
         reason = "constructed by the platform screen bridges; targets without one carry the seam unused"
     )]
     pub(crate) fn new(
-        owner: impl Any + Send + Sync,
+        submission: impl Any + Send + Sync,
         target_lifetime: ScreenResourceLifetime,
-        cache_retention: NativeScreenCacheRetention,
+        cache_owner: Option<Arc<dyn Any + Send + Sync>>,
     ) -> Self {
         Self {
-            owner: Arc::new(owner),
-            target_lifetime,
-            cache_retention,
+            _submission: Arc::new(submission),
+            cache: NativeScreenCacheLease {
+                _owner: cache_owner,
+                _target_lifetime: target_lifetime,
+            },
         }
     }
 
-    fn cache_lease(&self) -> NativeScreenCacheLease {
-        NativeScreenCacheLease {
-            _owner: match self.cache_retention {
-                NativeScreenCacheRetention::TargetLifetime => None,
-                NativeScreenCacheRetention::FullLease => Some(Arc::clone(&self.owner)),
-            },
-            _target_lifetime: self.target_lifetime.clone(),
-        }
+    pub(crate) fn cache_lease(&self) -> NativeScreenCacheLease {
+        self.cache.clone()
     }
 }
 
@@ -154,7 +128,7 @@ impl std::fmt::Debug for NativeScreenTextureLease {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("NativeScreenTextureLease")
-            .field("cache_retention", &self.cache_retention)
+            .field("cache", &self.cache)
             .finish_non_exhaustive()
     }
 }

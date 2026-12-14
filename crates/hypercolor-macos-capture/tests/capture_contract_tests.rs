@@ -768,6 +768,7 @@ fn summed_plane_lengths_must_fit_the_iosurface_allocation() {
 fn decoded_frames_keep_the_pixel_buffer_owner_alive() {
     let frame = decode_frame(&mut MacosFrameDecoder::new(1), complete_sample());
     let surface = frame.surface.clone();
+    assert!(frame.surface.admission_lifetime().is_none());
     assert_eq!(frame.surface.retained_owner_count(), 2);
     assert_eq!(surface.fixture_id(), Some(99));
     drop(frame);

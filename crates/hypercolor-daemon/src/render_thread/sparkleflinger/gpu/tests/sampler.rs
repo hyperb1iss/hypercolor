@@ -1893,6 +1893,35 @@ fn gpu_output_sample_matches_only_the_texture_plans_it_was_taken_with() {
 }
 
 #[test]
+fn gpu_zone_texture_reimport_rebinds_a_new_view_of_the_same_storage() {
+    let Some(mut compositor) = super::gpu_test_compositor() else {
+        return;
+    };
+    for mode in [
+        SamplingMode::Nearest,
+        SamplingMode::AreaAverage {
+            radius_x: 1.0,
+            radius_y: 1.0,
+        },
+    ] {
+        let engine = SpatialEngine::new(zone_texture_layout("case", 4, 4, mode, 4));
+        for generation in 1_u8..=3 {
+            let canvas = patterned_canvas_with_size(4, 4, generation * 40);
+            let mut frame =
+                uploaded_zone_texture(&compositor, &canvas, TEST_ZONE_TEXTURE_STORAGE_BASE);
+            frame.content_generation = u64::from(generation);
+            let textures = [ZoneTextureSample {
+                frame,
+                prepared_zones: engine.sampling_plan(),
+            }];
+            let sampled = sample_zone_textures(&mut compositor, &textures);
+            assert_eq!(sampled, engine.sample(&canvas));
+            assert_eq!(compositor.spatial_sampler.cached_bind_group_count(), 1);
+        }
+    }
+}
+
+#[test]
 fn gpu_zone_texture_samples_cache_by_content_generation() {
     let Some(mut compositor) = super::gpu_test_compositor() else {
         return;

@@ -47,6 +47,7 @@ test('the Metal transfer fixture builds the native capture module and must match
   assert.match(step, /--features screen-capture --lib/);
   assert.match(step, /--no-tests=fail/);
   assert.match(step, /test\(screen_input_transfers_the_metal_reduction_once_and_fences_replacement\)/);
+  assert.match(step, /test\(macos_texture_lease_retains_exclusive_shared_and_capture_admissions\)/);
 });
 
 test('cache ownership and restored target directories agree across lanes', () => {

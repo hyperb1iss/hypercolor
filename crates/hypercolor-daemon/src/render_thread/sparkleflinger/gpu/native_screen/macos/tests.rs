@@ -102,6 +102,7 @@ use crate::render_thread::producer_queue::GpuTextureFrameOrigin;
 use crate::render_thread::producer_queue::{GpuTextureFrame, ProducerFrame};
 use crate::render_thread::sparkleflinger::gpu::GpuSparkleFlinger;
 use crate::render_thread::sparkleflinger::gpu::MediaTextureSourceKey;
+use crate::render_thread::sparkleflinger::gpu::sampler::{ZoneTextureSample, zone_texture_leases};
 use crate::render_thread::sparkleflinger::gpu::tests::{
     full_preview_request, gpu_test_compositor, patterned_canvas, resolve_preview_surface_blocking,
     sampling_layout, solid_canvas,
@@ -866,10 +867,13 @@ fn macos_texture_lease_retains_exclusive_shared_and_capture_admissions() {
         .downgrade()
         .upgrade()
         .expect("fixture capture remains retained");
+    let sample = Arc::downgrade(&capture);
     let imported = bridge
         .interop
         .import_frame(&compositor.device, 7, capture)
         .expect("lease fixture imports");
+    let texture = imported.texture().expect("BGRA texture").as_ref().clone();
+    let view = imported.view().expect("BGRA view").as_ref().clone();
     let lease = macos_screen_lease(
         imported,
         capture_owner,
@@ -882,7 +886,28 @@ fn macos_texture_lease_retains_exclusive_shared_and_capture_admissions() {
     assert!(retained_bytes > 0);
     drop(fixture.publication);
     assert!(fixture.coordinator.snapshot().reserved_bytes() > 0);
-    drop(lease);
+    let cached = lease.cache_lease();
+    let textures = [ZoneTextureSample {
+        frame: GpuTextureFrame {
+            width: 4,
+            height: 3,
+            storage_id: 1,
+            content_generation: 1,
+            origin: GpuTextureFrameOrigin::ProducerTexture,
+            texture,
+            view,
+            immutable_lease: None,
+            native_screen_lease: Some(lease),
+        },
+        prepared_zones: Arc::from([]),
+    }];
+    let submitted = zone_texture_leases(&textures).collect::<Vec<_>>();
+    drop(textures);
+    assert!(sample.upgrade().is_some());
+    drop(submitted);
+    assert!(sample.upgrade().is_none());
+    assert!(fixture.coordinator.snapshot().reserved_bytes() > 0);
+    drop(cached);
     assert_eq!(fixture.coordinator.snapshot().reserved_bytes(), 0);
 }
 

@@ -11,13 +11,12 @@ use hypercolor_macos_capture::{
 #[cfg(target_arch = "x86_64")]
 use hypercolor_macos_gpu_interop::{
     FrameOrigin, ImportedFrameFormat, MacosIosurfaceImportDescriptor, MacosIosurfaceImporter,
-    MacosScreenImporterCandidate, create_bgra_iosurface, qualify_macos_system_default_metal_device,
-    write_bgra_pixels,
+    create_bgra_iosurface, qualify_macos_system_default_metal_device, write_bgra_pixels,
 };
 use hypercolor_macos_gpu_interop::{
     MacosMetalStorageMode, MacosNativeLetterboxFill, MacosNativeReducer,
     MacosNativeReductionDescriptor, MacosNativeReductionError, MacosNativeReductionFilter,
-    MacosNativeTargetFormat, MacosScreenBridge,
+    MacosNativeTargetFormat, MacosScreenBridge, MacosScreenImporterCandidate,
 };
 
 const WIDTH: u32 = 4;
@@ -36,10 +35,20 @@ fn bridge_imports_and_caches_complete_capture_storage_identity() -> Result<(), S
 
     let frame = Arc::new(capture_frame()?);
     let first = bridge
-        .import_bgra_frame(&wgpu.device, 11, Arc::clone(&frame))
+        .import_frame_via_candidate_for_test(
+            MacosScreenImporterCandidate::DirectIosurface,
+            &wgpu.device,
+            11,
+            Arc::clone(&frame),
+        )
         .map_err(|error| error.to_string())?;
     let second = bridge
-        .import_bgra_frame(&wgpu.device, 11, Arc::clone(&frame))
+        .import_frame_via_candidate_for_test(
+            MacosScreenImporterCandidate::DirectIosurface,
+            &wgpu.device,
+            11,
+            Arc::clone(&frame),
+        )
         .map_err(|error| error.to_string())?;
 
     assert_eq!(first.content_sequence(), 0);
@@ -88,7 +97,12 @@ fn bridge_imports_and_caches_complete_capture_storage_identity() -> Result<(), S
     );
 
     let next_resource = bridge
-        .import_bgra_frame(&wgpu.device, 12, Arc::clone(&frame))
+        .import_frame_via_candidate_for_test(
+            MacosScreenImporterCandidate::DirectIosurface,
+            &wgpu.device,
+            12,
+            Arc::clone(&frame),
+        )
         .map_err(|error| error.to_string())?;
     let next_texture = next_resource
         .texture()
@@ -96,12 +110,39 @@ fn bridge_imports_and_caches_complete_capture_storage_identity() -> Result<(), S
     assert!(!Arc::ptr_eq(first_texture, next_texture));
     assert_eq!(bridge.cached_wrap_count(), 2);
 
+    let sample = Arc::downgrade(&frame);
     drop(frame);
-    assert_eq!(Arc::strong_count(first.capture()), 5);
-    bridge.clear_capture_caches();
-    assert_eq!(bridge.cached_wrap_count(), 0);
     assert_eq!(Arc::strong_count(first.capture()), 3);
     assert_eq!(first.capture().surface.retained_owner_count(), 1);
+    drop((first, second, next_resource));
+    assert!(sample.upgrade().is_none());
+    assert_eq!(bridge.cached_wrap_count(), 2);
+    bridge.clear_capture_caches();
+    assert_eq!(bridge.cached_wrap_count(), 0);
+    Ok(())
+}
+
+#[test]
+fn core_video_imports_return_samples_beyond_one_capture_queue() -> Result<(), String> {
+    let wgpu = WgpuFixture::new()?;
+    let bridge = MacosScreenBridge::new(&wgpu.device).map_err(|error| error.to_string())?;
+    for _ in 0..16 {
+        let frame = Arc::new(capture_frame()?);
+        let sample = Arc::downgrade(&frame);
+        let imported = bridge
+            .import_frame_via_candidate_for_test(
+                MacosScreenImporterCandidate::CoreVideoTextureCache,
+                &wgpu.device,
+                11,
+                frame,
+            )
+            .map_err(|error| error.to_string())?;
+        assert!(imported.planes()[0].uses_core_video_texture_cache());
+        assert!(sample.upgrade().is_some());
+        drop(imported);
+        assert!(sample.upgrade().is_none());
+        assert_eq!(bridge.cached_wrap_count(), 0);
+    }
     Ok(())
 }
 
@@ -305,6 +346,7 @@ fn every_native_format_matches_the_scalar_source_oracle() -> Result<(), String> 
             &planes,
             u64::try_from(index + 1).map_err(|error| error.to_string())?,
         )?);
+        let sample = Arc::downgrade(&frame);
         let expected = scalar_rgba8(&frame)?;
         let imported = bridge
             .import_frame(&wgpu.device, 17, frame)
@@ -341,6 +383,11 @@ fn every_native_format_matches_the_scalar_source_oracle() -> Result<(), String> 
             extent.width,
             extent.height,
         )?;
+        drop(imported);
+        assert!(
+            sample.upgrade().is_none(),
+            "{format:?} cache pinned the sample"
+        );
         let tolerance = match format {
             MacosCapturePixelFormat::Yuv420VideoRange
             | MacosCapturePixelFormat::Yuv420FullRange
