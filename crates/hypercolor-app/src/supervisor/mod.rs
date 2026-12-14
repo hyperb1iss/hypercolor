@@ -1305,8 +1305,7 @@ async fn watch_daemon_session(
     }
 }
 
-#[cfg(target_os = "macos")]
-fn daemon_events_socket_url(base: &Url) -> Option<Url> {
+pub(crate) fn daemon_events_socket_url(base: &Url) -> Option<Url> {
     let mut url = base.join("/api/v1/ws").ok()?;
     let scheme = match url.scheme() {
         "http" => "ws",

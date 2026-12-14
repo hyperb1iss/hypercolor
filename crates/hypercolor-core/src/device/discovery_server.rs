@@ -1,7 +1,7 @@
 //! Hypercolor server discovery over mDNS/DNS-SD.
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -167,10 +167,8 @@ async fn probe_server(
 }
 
 fn system_probe_url(host: IpAddr, port: u16, api_base: &str) -> String {
-    format!(
-        "http://{host}:{port}{}/system",
-        normalize_api_base(api_base)
-    )
+    let address = SocketAddr::new(host, port);
+    format!("http://{address}{}/system", normalize_api_base(api_base))
 }
 
 fn normalize_api_base(api_base: &str) -> String {
@@ -218,6 +216,15 @@ mod tests {
     use hypercolor_types::api::system::SystemResource;
 
     use super::system_probe_url;
+
+    #[test]
+    fn system_probe_brackets_ipv6_addresses() {
+        let host = "2001:db8::1".parse().expect("IPv6 host");
+        assert_eq!(
+            system_probe_url(host, 19420, "/api/v1"),
+            "http://[2001:db8::1]:19420/api/v1/system"
+        );
+    }
 
     #[test]
     fn system_probe_uses_the_unified_resource_and_identity_projection() {

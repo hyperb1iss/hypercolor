@@ -83,6 +83,27 @@ fn disconnected_menu_contains_app_actions() {
 }
 
 #[test]
+fn one_peer_offers_a_way_there_and_back_even_when_disconnected() {
+    let mut state = connected_state();
+    state.servers.truncate(1);
+    state.active_server = None;
+    let entries = menu_model(&state);
+    let servers = find_submenu(&entries, "Servers");
+    assert_item(servers, ids::DEFAULT_SERVER, "● Default Server", true);
+    assert_item(servers, "server:0", "desk-pc (127.0.0.1)", true);
+    assert_eq!(
+        action_for_menu_id(ids::DEFAULT_SERVER),
+        Some(MenuAction::UseDefaultServer)
+    );
+
+    state.connected = false;
+    let entries = menu_model(&state);
+    let servers = find_submenu(&entries, "Servers");
+    assert_item(servers, ids::DEFAULT_SERVER, "Default Server", true);
+    assert_item(servers, ids::REFRESH_SERVERS, "Refresh Servers", true);
+}
+
+#[test]
 fn connected_menu_contains_dynamic_entries() {
     let entries = menu_model(&connected_state());
 
