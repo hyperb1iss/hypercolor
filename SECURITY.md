@@ -65,9 +65,9 @@ OpenSSL 3.5 or newer on PATH. The installer and `scripts/release-trust.py`
 are part of the trust boundary. An administrator can provision the ML-DSA-65
 SubjectPublicKeyInfo public key at `/etc/hypercolor/release-ml-dsa-65.pem`
 or point `HYPERCOLOR_RELEASE_PUBLIC_KEY` to a trusted PEM file. The checkout
-can also carry the approved key at `packaging/keys/release-ml-dsa-65.pem`.
-Obtain the key or confirm its fingerprint through an independent trusted
-channel. Keep the trust material outside the download directory.
+carries the approved key at `packaging/keys/release-ml-dsa-65.pem`.
+Compare its [SHA-256 fingerprint](https://hypercolor.lighting/keys/hypercolor-oss-release-ml-dsa-65.txt)
+before use. Keep the trust material outside the download directory.
 
 For a direct Windows installer, Debian package, macOS disk image or binary
 archive, download the file and its matching `.mldsa65` from the release.
@@ -83,16 +83,18 @@ both the archive and the tagged verifier before executing either. Supplying a
 tag also pins the version. Automatic selection trusts GitHub to identify the
 latest tag and cannot detect replay of an older signed release.
 
-Releases through v0.10.0 predate these signatures. With no public key
+Releases through v0.10.0 originally shipped without signatures. The v0.10.0
+archives, Windows installer and tagged verifier have frozen digests in this
+checkout. A configured key always requires a signature for user installs,
+including explicit historical versions. With no public key
 configured, the default installer accepts only the newest stable tag already
 frozen in `packaging/release-digests.tsv` (v0.10.0). It rejects an older
 latest response or an unknown release. An explicit historical version uses
 the archive and verifier digests for that tag. These pins come from the published
 GitHub release asset records and the verifier in the corresponding Git tag.
 The transactional bootstrap supports v0.4.0 and later. Windows upgrade tests
-use frozen digests for pre-signature fixture installers. A configured key
-always requires a signature on the user install path. Existing installations can
-upgrade through their original package manager.
+use frozen digests for pre-signature fixture installers. Existing
+installations can upgrade through their original package manager.
 
 ### Release signing
 

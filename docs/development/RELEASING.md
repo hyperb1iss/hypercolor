@@ -18,6 +18,7 @@ What the Release workflow does, in order:
 
 1. **Validates** the version: semver shape, strictly above the latest tag,
    not already tagged, and not already published on npm or PyPI.
+   Both previews and live releases must then pass the signing check below.
 2. **Stamps** every version-bearing file via `scripts/set-version.ts`
    (`just set-version <v>` locally):
    - `Cargo.toml` `[workspace.package]`: every workspace crate inherits it
@@ -162,6 +163,46 @@ and both artifact lanes succeed.
 | `APPLE_API_ISSUER`           | repo secret                | App Store Connect issuer ID (a UUID shown above the key list)                                                                                                                                             |
 | `APPLE_API_KEY_CONTENT`      | repo secret                | the full text of the `AuthKey_<id>.p8` file, including the BEGIN and END lines                                                                                                                            |
 | Windows signing              | repo variables, optional   | seven variables plus the `windows-signing` environment, all listed under [Windows signing](#windows-signing) with how to provision them                                                                   |
+
+### Release signing check
+
+The protected `verify-release` tag pins the reviewed signing workflow and
+tools. The Release workflow dispatches that tag with the full commit ID of
+`main`. The signing job reads only the public key from that commit, signs a
+disposable file and verifies it. A skipped job, a different signer commit or
+a mismatched key stops the release before any version changes.
+
+Keep the PKCS#8 private PEM in `HYPERCOLOR_RELEASE_SIGNING_KEY` in the
+`release-signing` environment. Restrict deployments to release tags and
+the verifier tag. Protect the tags against updates and deletion, and
+reserve the verifier name so a branch cannot shadow it. To change the
+verifier, review the new code, pin a fresh protected tag and update both
+workflows to use that name.
+
+Compare the public PEM against the [published fingerprint](https://hypercolor.lighting/keys/hypercolor-oss-release-ml-dsa-65.txt)
+before a release. See [release verification](../../SECURITY.md#release-verification)
+for the signed statement and installer policy.
+
+### First signed release
+
+Bundling the public key turns on signature checks even for an explicit
+v0.10.0 install. Before merging the key, download the three v0.10.0
+archives and Windows installer from the release. Extract the tagged
+`scripts/verify-release-artifact.sh` from the authenticated v0.10.0 tree.
+Compare all five filenames and SHA-256 digests with the v0.10.0 rows in
+`packaging/release-digests.tsv`. Stop on any difference.
+
+Sign those five files for v0.10.0 with `scripts/release-trust.py sign`
+and upload only the detached signatures to that release. Leave the tag
+and original files in place. Set `repo` to the checkout containing the
+new public key. From the directory with the five inputs, use Bash to
+verify the published signatures.
+
+```sh
+python3 "$repo/scripts/release-trust.py" verify-latest v0.10.0 \
+  hypercolor-0.10.0-{linux-amd64,linux-arm64,macos-arm64}.tar.gz \
+  Hypercolor_0.10.0_x64-setup.exe verify-release-artifact.sh
+```
 
 ### Provisioning the Apple credentials
 

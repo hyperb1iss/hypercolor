@@ -1,7 +1,7 @@
 name: Release
 
 # Fully automated release cut. Given a version, this workflow:
-#   1. validates it (semver, monotonic, not already tagged or published),
+#   1. validates the version and proves the signing key at verify-release,
 #   2. stamps every version-bearing file (scripts/set-version.ts),
 #   3. refreshes Cargo/bun/uv lockfiles,
 #   4. generates the changelog entry and release notes with git-iris,
@@ -12,6 +12,7 @@ name: Release
 # never trigger `on: push` workflows — ci.yml's tag lane accepts both the
 # push and workflow_dispatch events for that reason.
 #
+# The protected verify-release tag must point to the audited signing selftest.
 # Required secrets: ANTHROPIC_API_KEY (git-iris release notes).
 # Optional repo variable: GIT_IRIS_MODEL to override the default model.
 
@@ -30,6 +31,7 @@ on:
 permissions:
   contents: write
   actions: write
+  checks: read # gh run watch reads check annotations
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -138,7 +140,7 @@ jobs:
 
           last_tag="$(git -c versionsort.suffix=-alpha \
             -c versionsort.suffix=-beta -c versionsort.suffix=-rc \
-            -c versionsort.suffix= tag --list 'v*' --sort=-v:refname | head -n1)"
+            -c versionsort.suffix= tag --list 'v[0-9]*' --sort=-v:refname | head -n1)"
           if [[ -n "${last_tag}" ]]; then
             previous="${last_tag#v}"
             highest="$(printf '%s\n%s\n' "${previous}" "${version}" | sort -V | tail -n1)"
@@ -188,7 +190,7 @@ jobs:
           # stable release, its own candidates included; starting from its
           # last candidate would leave them nearly empty.
           if [[ "${prerelease}" == false ]]; then
-            last_stable="$(git tag --list 'v*' --sort=-v:refname \
+            last_stable="$(git tag --list 'v[0-9]*' --sort=-v:refname \
               | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)"
             if [[ -n "${last_stable}" ]]; then
               from_ref="${last_stable}"
@@ -204,6 +206,26 @@ jobs:
             echo "prerelease=${prerelease}"
             echo "from_ref=${from_ref}"
           } >>"$GITHUB_OUTPUT"
+
+      # The private key stays in the tag-only release-signing environment.
+      # Both previews and live cuts must prove the pair before stamping.
+      - name: Require a working release signing key
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source=$(git rev-parse HEAD)
+          signer=$(git rev-parse --verify 'refs/tags/verify-release^{commit}')
+          run_id=$(gh api -X POST -H 'X-GitHub-Api-Version: 2026-03-10' \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/release-signing-selftest.yml/dispatches" \
+            -f ref=verify-release -f "inputs[source]=$source" --jq '.workflow_run_id')
+          [[ "$run_id" =~ ^[1-9][0-9]*$ ]] || { echo "Missing signing selftest run ID" >&2; exit 1; }
+          gh run watch "$run_id" --exit-status
+          # A run containing only skipped jobs can still report success.
+          gh run view "$run_id" --json headSha,jobs | jq -e --arg signer "$signer" '
+            .headSha == $signer and
+            any(.jobs[]; .name == "Verify release signing key" and .conclusion == "success")
+          '
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         with:
