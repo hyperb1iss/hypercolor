@@ -1,0 +1,31 @@
+name: Video Probe (temporary)
+
+on:
+  push:
+    branches: [nova/native-video]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Video decode / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-26, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install ffmpeg
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Report Media Foundation
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Get-WindowsFeature Server-Media-Foundation | Format-List Name, InstallState
+          Get-ChildItem C:\Windows\System32\mfplat.dll, C:\Windows\System32\mfreadwrite.dll, C:\Windows\System32\msmpeg2vdec.dll -ErrorAction Continue | Format-Table Name, Length
+      - name: Test
+        run: cargo test --locked -p hypercolor-video-decode -- --nocapture --test-threads=1
