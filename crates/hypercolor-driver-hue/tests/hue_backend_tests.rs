@@ -630,6 +630,46 @@ async fn paced_lights_send_the_latest_frame_at_the_bridge_budget() -> TestResult
 }
 
 #[tokio::test]
+async fn paced_only_frame_waiting_for_one_lamp_reports_its_retry_deadline() -> TestResult {
+    let rig = connected_room().await?;
+    let sink = rig.backend.frame_sink(&rig.id).expect("sink");
+    rig.backend.write_colors(&rig.id, &[[255; 3]; 3]).await?;
+    assert_eq!(rig.room.drain().len(), 3);
+
+    // Only the white light changes. Refuse it once, leaving the two
+    // acknowledged siblings cached and no other work for the next frame.
+    rig.room.state.store(2, Ordering::Release);
+    let colors = Arc::new(vec![[0; 3], [255; 3], [255; 3]]);
+    let mut frame = Frame::direct(rig.id, Arc::clone(&colors));
+    let declined = frame.wait_for_receipt();
+    let before = std::time::Instant::now();
+    let _ = sink.submit(frame).await;
+    assert!(matches!(
+        declined.received().await.expect("declined").result(),
+        DeliveryResult::Written {
+            peer: Some(hypercolor_driver_api::PeerDisposition::Declined),
+            ..
+        }
+    ));
+    let after = std::time::Instant::now();
+    assert_eq!(rig.room.drain().len(), 1);
+
+    let mut frame = Frame::direct(rig.id, colors);
+    let deferred = frame.wait_for_receipt();
+    let _ = sink.submit(frame).await;
+    let receipt = deferred.received().await.expect("deferred");
+    let backoff = Duration::from_secs(1);
+    assert!(matches!(
+        receipt.result(),
+        DeliveryResult::NotWritten(SkipReason::Deferred { retry_at })
+            if (before + backoff..=after + backoff).contains(retry_at)
+    ));
+    assert!(rig.room.drain().is_empty());
+    rig.backend.disconnect(&rig.id).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn paced_lights_isolate_a_missing_lamp_and_cache_acknowledged_warnings() -> TestResult {
     let rig = connected_room().await?;
     rig.room.state.store(3, Ordering::Release);

@@ -175,6 +175,7 @@ pub(crate) async fn run(
         let mut remaining = n;
         let mut failure = None;
         let mut partial = false;
+        let mut retry_at: Option<Instant> = None;
         while remaining > 0 {
             let i = cursor % n;
             let light = &job.lights[i];
@@ -183,10 +184,10 @@ pub(crate) async fn run(
                 super::backend::scale_color(colors[i], job.brightness),
                 white_kelvin,
             );
-            if retries
-                .get(&light.id)
-                .is_some_and(|(at, _)| *at > Instant::now())
+            if let Some(&(at, _)) = retries.get(&light.id)
+                && at > Instant::now()
             {
+                retry_at = Some(retry_at.map_or(at, |earliest| earliest.min(at)));
                 partial = true;
             } else if last.get(&light.id) != Some(&body) {
                 sleep_until(next).await;
@@ -230,7 +231,16 @@ pub(crate) async fn run(
             cursor = (i + 1) % n;
             remaining -= 1;
         }
-        if partial && let Progress::Sending(tx, 0) = job.progress {
+        // Only a complete pass can prove that backoff alone prevented I/O.
+        // Breaking early means a newer frame took this one's place.
+        if remaining == 0
+            && let Some(at) = retry_at
+            && let Progress::Waiting(attempt) = job.progress
+        {
+            attempt.skip(SkipReason::Deferred {
+                retry_at: at.into_std(),
+            });
+        } else if partial && let Progress::Sending(tx, 0) = job.progress {
             if let Some(error) = failure {
                 tx.failed_transient(error);
             } else {
