@@ -375,6 +375,8 @@ pub(crate) struct ZoneControlResult {
 pub(crate) struct InspectZoneResult {
     /// Session releases made by this zone or affecting its current members.
     pub(crate) released_devices: Vec<String>,
+    /// Admission is blocked while these controllers await driver cleanup.
+    pub(crate) pending_devices: Vec<String>,
     pub(crate) run_epoch: String,
     pub(crate) revision: u64,
     pub(crate) zone: ZoneResource,

@@ -204,6 +204,8 @@ A handoff covers the whole controller. Hypercolor refuses release when the contr
 
 The result names the `zone`, the requested `owner`, and `global_output`. Check `changed_devices` for physical device IDs affected by this call and `released_devices` for the current list. A release confirms only that Hypercolor stepped aside. The vendor app may still need to reconnect or set a look.
 
+If a controller fails to disconnect or times out, the tool returns a conflict with the affected IDs. Call `inspect_zone` to see which controllers finished. Retry with `owner: "vendor"` on the original zone to finish the handoff. Hypercolor keeps automatic reconnects off while a release is pending.
+
 Call the tool with `owner: "hypercolor"` on the original zone to reclaim the controllers. Global pause stays in effect. Restarting the daemon ends the handoff.
 
 ### set_output_power
@@ -233,7 +235,7 @@ Read the members, layout, layers, control values, and scene owner of one lightin
 
 The result pairs `zone` with `run_epoch` and `revision`. Both `zone.brightness` and `global_output.brightness` range from 0 to 1. Check `global_output.power` before reporting a zone as lit.
 
-The `selected_outputs` list holds the resolved member IDs. Without a filter it includes every member. Each `delivery` entry names a device and the selected outputs it serves. Compare completion, failure and decline counts across samples with the same queue generation. The sample time (`sampled_at_ms`, Unix milliseconds) is independent of the scene revision. The counters cover the whole device and cannot confirm a lamp changed. Members without a sampled queue appear in `unobserved_outputs`. Check `released_devices` for the physical IDs Hypercolor has handed back to their own apps for this daemon run.
+The `selected_outputs` list holds the resolved member IDs. Without a filter it includes every member. Each `delivery` entry names a device and the selected outputs it serves. Compare completion, failure and decline counts across samples with the same queue generation. The sample time (`sampled_at_ms`, Unix milliseconds) is independent of the scene revision. The counters cover the whole device and cannot confirm a lamp changed. Members without a sampled queue appear in `unobserved_outputs`. Check `released_devices` for the physical IDs Hypercolor has handed back to their own apps for this daemon run. Controllers still waiting for a confirmed disconnect appear separately in `pending_devices`.
 
 ### get_devices
 

@@ -351,7 +351,7 @@ pub(crate) async fn adopt_discovered_device(
     })
 }
 
-pub(super) async fn disconnect_backend_device(
+pub(crate) async fn disconnect_backend_device(
     runtime: &DiscoveryRuntime,
     backend_id: &str,
     device_id: DeviceId,

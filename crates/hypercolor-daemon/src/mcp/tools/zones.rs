@@ -160,13 +160,14 @@ pub(super) async fn handle_inspect_zone_with_state(
     };
     let metrics = state.device_metrics.load();
     let (delivery, unobserved_outputs) = delivery_for_outputs(&zone, &selected_outputs, &metrics);
-    let released_devices = state
+    let (released_devices, pending_devices) = state
         .domains
         .layout
-        .released_devices(&state.domains.devices.discovery_runtime(), &zone)
+        .release_status(&state.domains.devices.discovery_runtime(), &zone)
         .await;
     serialize_result(InspectZoneResult {
         released_devices,
+        pending_devices,
         run_epoch: document.run_epoch,
         revision: document.revision,
         zone,

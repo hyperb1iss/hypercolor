@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use hypercolor_types::api::scene::{SceneDocument, ZoneResource};
 use hypercolor_types::device::{
-    ConnectionType, DeviceId, DeviceInfo, DeviceState, DriverTransportKind,
+    ConnectionType, DeviceError, DeviceId, DeviceInfo, DeviceState, DriverTransportKind,
 };
 use hypercolor_types::event::{DisconnectReason, HypercolorEvent};
 use hypercolor_types::scene::ZoneId;
@@ -15,9 +15,21 @@ use super::{DomainError, LayoutContext};
 use crate::discovery::DiscoveryRuntime;
 use crate::logical_devices::{LogicalDevice, LogicalDeviceKind};
 
+#[derive(Clone)]
+struct PendingClose {
+    backend: String,
+    was_connected: bool,
+}
+
+#[derive(Clone)]
+struct Release {
+    origin: ZoneId,
+    pending: Option<PendingClose>,
+}
+
 #[derive(Default)]
 pub(super) struct ZoneControl {
-    released: Mutex<HashMap<DeviceId, ZoneId>>,
+    released: Mutex<HashMap<DeviceId, Release>>,
     opening: Mutex<HashMap<DeviceId, usize>>,
     workflow: tokio::sync::Mutex<()>,
 }
@@ -43,7 +55,7 @@ impl ZoneControl {
         self.opening.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn released(&self) -> MutexGuard<'_, HashMap<DeviceId, ZoneId>> {
+    fn released(&self) -> MutexGuard<'_, HashMap<DeviceId, Release>> {
         self.released.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -62,22 +74,32 @@ impl LayoutContext {
         Some(ConnectionLease(Arc::clone(&self.control), id))
     }
 
-    pub(crate) async fn released_devices(
+    pub(crate) async fn release_status(
         &self,
         runtime: &DiscoveryRuntime,
         zone: &ZoneResource,
-    ) -> Vec<String> {
+    ) -> (Vec<String>, Vec<String>) {
         let logical = runtime.logical_devices.read().await;
-        let released = self.control.released();
-        sorted_ids(released.iter().filter_map(|(&id, &origin)| {
-            (origin == zone.id
+        let mut complete = Vec::new();
+        let mut pending = Vec::new();
+        for (&id, release) in self.control.released().iter() {
+            if release.origin == zone.id
                 || zone.members.iter().any(|m| {
                     logical
                         .get(&m.device_id)
                         .is_some_and(|entry| entry.physical_device_id == id)
-                }))
-            .then_some(id)
-        }))
+                })
+            {
+                if release.pending.is_some() {
+                    pending.push(id.to_string());
+                } else {
+                    complete.push(id.to_string());
+                }
+            }
+        }
+        complete.sort_unstable();
+        pending.sort_unstable();
+        (complete, pending)
     }
 
     pub(crate) async fn set_zone_control(
@@ -92,13 +114,14 @@ impl LayoutContext {
         // Finish revocation even if the MCP caller disconnects.
         crate::audit_log::spawn_attributed(async move {
             let _guard = layout.control.workflow.lock().await;
-            let mut connected = HashSet::new();
-            let targets = if release {
-                layout
-                    .release_targets(&runtime, &document, &zone, &mut connected)
-                    .await?
+            let (targets, pending) = if release {
+                let pending = layout.release_targets(&runtime, &document, &zone).await?;
+                (pending.keys().copied().collect(), pending)
             } else {
-                layout.reclaim_targets(&runtime, &document, &zone).await?
+                (
+                    layout.reclaim_targets(&runtime, &document, &zone).await?,
+                    HashMap::new(),
+                )
             };
             layout
                 .publication
@@ -116,11 +139,19 @@ impl LayoutContext {
                         ));
                     }
                     let mut released = layout.control.released();
-                    for &id in &targets {
-                        if release {
-                            released.insert(id, zone.id);
-                        } else {
-                            released.remove(&id);
+                    if release {
+                        for (&id, close) in &pending {
+                            released.insert(
+                                id,
+                                Release {
+                                    origin: zone.id,
+                                    pending: Some(close.clone()),
+                                },
+                            );
+                        }
+                    } else {
+                        for id in &targets {
+                            released.remove(id);
                         }
                     }
                     Ok(())
@@ -130,12 +161,48 @@ impl LayoutContext {
             let power = output.output_power_snapshot();
             let globally_released = power.session_release_active()
                 || power.output_override == crate::output_power::OutputOverride::Stopped;
-            if !targets.is_empty() && (release || !globally_released) {
+            if !pending.is_empty() {
+                layout.finish_handoff(&runtime, &targets, pending).await?;
+            } else if !targets.is_empty() && !globally_released {
                 layout
                     .sync_connectivity(runtime.clone(), Some(targets))
                     .await;
             }
-            for id in connected {
+            Ok((changed, layout.release_status(&runtime, &zone).await.0))
+        })
+        .await
+        .map_err(|error| DomainError::Internal(error.into()))?
+    }
+
+    async fn finish_handoff(
+        &self,
+        runtime: &DiscoveryRuntime,
+        targets: &HashSet<DeviceId>,
+        pending: HashMap<DeviceId, PendingClose>,
+    ) -> Result<(), DomainError> {
+        let backends = pending.into_iter().map(|(id, p)| (id, p.backend)).collect();
+        let results = self
+            .convergence
+            .sync_connectivity_workflow(runtime, Some(targets), Some(backends))
+            .await;
+        let mut failures = Vec::new();
+        for (id, result) in results {
+            if let Err(error) = result
+                && !matches!(
+                    error.downcast_ref::<DeviceError>(),
+                    Some(DeviceError::Disconnected { .. })
+                )
+            {
+                tracing::warn!(%id, %error, "controller handoff cleanup incomplete");
+                failures.push(format!("{id} ({error})"));
+                continue;
+            }
+            let closed = self
+                .control
+                .released()
+                .get_mut(&id)
+                .and_then(|entry| entry.pending.take());
+            if closed.is_some_and(|p| p.was_connected) {
                 runtime
                     .event_bus
                     .publish(HypercolorEvent::DeviceDisconnected {
@@ -144,10 +211,15 @@ impl LayoutContext {
                         will_retry: false,
                     });
             }
-            Ok((changed, layout.released_devices(&runtime, &zone).await))
-        })
-        .await
-        .map_err(|error| DomainError::Internal(error.into()))?
+        }
+        if failures.is_empty() {
+            return Ok(());
+        }
+        failures.sort_unstable();
+        Err(DomainError::conflict(format!(
+            "Handoff cleanup pending for {}. Retry with owner=vendor",
+            failures.join(", ")
+        )))
     }
 
     async fn reclaim_targets(
@@ -159,7 +231,7 @@ impl LayoutContext {
         let logical = runtime.logical_devices.read().await.clone();
         let released = self.control.released().clone();
         let mut targets = HashSet::new();
-        for (id, origin) in released {
+        for (id, Release { origin, .. }) in released {
             let mut current = document.zones.iter().filter(|z| {
                 z.members.iter().any(|m| {
                     logical
@@ -190,10 +262,16 @@ impl LayoutContext {
         runtime: &DiscoveryRuntime,
         document: &SceneDocument,
         zone: &ZoneResource,
-        connected: &mut HashSet<DeviceId>,
-    ) -> Result<HashSet<DeviceId>, DomainError> {
+    ) -> Result<HashMap<DeviceId, PendingClose>, DomainError> {
         let logical = runtime.logical_devices.read().await.clone();
-        let mut targets = HashSet::new();
+        let mut pending = HashMap::new();
+        for (&id, prior) in self.control.released().iter() {
+            if prior.origin == zone.id
+                && let Some(close) = &prior.pending
+            {
+                pending.insert(id, close.clone());
+            }
+        }
         for tracked in runtime.device_registry.list().await {
             let info = &tracked.info;
             let id = info.id;
@@ -243,12 +321,15 @@ impl LayoutContext {
                     info.name
                 )));
             }
-            if tracked.state.is_renderable() {
-                connected.insert(id);
-            }
-            targets.insert(id);
+            pending.insert(
+                id,
+                PendingClose {
+                    backend: info.output_backend_id().to_ascii_lowercase(),
+                    was_connected: tracked.state.is_renderable(),
+                },
+            );
         }
-        Ok(targets)
+        Ok(pending)
     }
 }
 

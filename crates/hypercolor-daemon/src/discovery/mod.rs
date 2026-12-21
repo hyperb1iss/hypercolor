@@ -49,7 +49,7 @@ pub use coverage::{
 };
 pub(crate) use device_helpers::{
     adopt_discovered_device, apply_persisted_device_settings, desired_connect_behavior,
-    sync_registry_state,
+    disconnect_backend_device, sync_registry_state,
 };
 pub use hypercolor_types::api::devices::{DiscoveryScanResult, DiscoveryScannerResult};
 pub use lanes::TargetLanes;

@@ -4935,8 +4935,26 @@ async fn snapshot_and_named_deactivation_preserve_newer_scenes() {
     assert_eq!(current["zone"]["scene"]["name"], "Default");
 }
 
+struct LampSession;
+
+impl hypercolor_driver_support::DeviceSession for LampSession {
+    type Facts = ();
+
+    fn submit(
+        &mut self,
+        frame: hypercolor_driver_api::Frame,
+    ) -> impl Future<Output = hypercolor_driver_api::Submission> {
+        let (_, attempt) = frame.into_parts();
+        std::future::ready(attempt.start().written().into())
+    }
+}
+
 #[derive(Default)]
 struct LampBackend {
+    sessions: hypercolor_driver_support::SessionTable<LampSession>,
+    fail_close: std::sync::atomic::AtomicBool,
+    delay_open: std::sync::atomic::AtomicBool,
+    allow_open: Arc<tokio::sync::Notify>,
     trace: std::sync::Mutex<Vec<&'static str>>,
     pause_refresh: std::sync::atomic::AtomicBool,
     refreshing: tokio::sync::Notify,
@@ -4974,18 +4992,48 @@ impl hypercolor_driver_api::DeviceBackend for LampBackend {
         Ok(None)
     }
 
-    async fn connect(&self, _: &DeviceId) -> Result<(), hypercolor_types::device::DeviceError> {
-        self.trace.lock().expect("trace").push("connect");
-        Ok(())
+    fn supports_temporary_direct_control(&self, _: &DeviceInfo) -> bool {
+        true
     }
 
-    async fn disconnect(&self, _: &DeviceId) -> Result<(), hypercolor_types::device::DeviceError> {
+    async fn connect(&self, id: &DeviceId) -> Result<(), hypercolor_types::device::DeviceError> {
+        self.trace.lock().expect("trace").push("connect");
+        let device = *id;
+        let delayed = self
+            .delay_open
+            .swap(false, std::sync::atomic::Ordering::AcqRel);
+        let allow_open = Arc::clone(&self.allow_open);
+        self.sessions
+            .open(id, move || async move {
+                if delayed {
+                    allow_open.notified().await;
+                }
+                Ok(hypercolor_driver_support::Session::new(
+                    device,
+                    (),
+                    LampSession,
+                ))
+            })
+            .await
+    }
+
+    async fn disconnect(&self, id: &DeviceId) -> Result<(), hypercolor_types::device::DeviceError> {
+        if self
+            .fail_close
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            return Err(hypercolor_types::device::DeviceError::write(
+                *id,
+                "close rejected",
+            ));
+        }
+        self.sessions.close(id).await?;
         self.trace.lock().expect("trace").push("disconnect");
         Ok(())
     }
 
     async fn retire(&self) -> Result<(), hypercolor_types::device::DeviceError> {
-        Ok(())
+        self.sessions.retire().await
     }
 
     async fn write_colors(
@@ -5304,4 +5352,167 @@ async fn set_zone_control_cannot_release_between_pairing_open_and_publication() 
         *lamp.trace.lock().expect("trace"),
         ["connect", "disconnect"]
     );
+}
+
+#[tokio::test]
+async fn set_zone_control_retries_failed_cleanup_before_announcing_release() {
+    let (state, _dir) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let (lamp, id, _) = seed_handoff_rig(&state, &["Main"]).await;
+    let runtime = state.driver_host().discovery_runtime();
+    assert!(
+        hypercolor_daemon::discovery::activate_pairable_device(&runtime, id, "mock")
+            .await
+            .expect("pair")
+    );
+    let mut events = state.event_bus.subscribe_all();
+    let mut disconnected = || {
+        let mut count = 0;
+        while let Ok(event) = events.try_recv() {
+            if let HypercolorEvent::DeviceDisconnected { device_id, .. } = event.event
+                && device_id == id.to_string()
+            {
+                count += 1;
+            }
+        }
+        count
+    };
+    let doc = hypercolor_daemon::domain::scene_tree::read_document(&state.domains.scene_tree)
+        .await
+        .expect("zone");
+    let zone = doc.zones[0].id;
+    lamp.fail_close
+        .store(true, std::sync::atomic::Ordering::Release);
+    let error = execute_tool_with_state(
+        "set_zone_control",
+        &json!({"zone":zone,"owner":"vendor"}),
+        &state,
+    )
+    .await
+    .expect_err("failed cleanup");
+    assert!(error.to_string().contains(&id.to_string()), "{error}");
+    let status = execute_tool_with_state("inspect_zone", &json!({"zone":zone}), &state)
+        .await
+        .expect("inspect pending");
+    assert_eq!(status["pending_devices"], json!([id]));
+    assert_eq!(status["released_devices"], json!([]));
+    assert_eq!(disconnected(), 0);
+    assert!(
+        !hypercolor_daemon::discovery::activate_pairable_device(&runtime, id, "mock")
+            .await
+            .expect("blocked")
+    );
+    assert_eq!(
+        set_control(&state, "vendor").await["released_devices"],
+        json!([id])
+    );
+    assert_eq!(disconnected(), 1);
+    assert_eq!(
+        set_control(&state, "vendor").await["changed_devices"],
+        json!([])
+    );
+    assert_eq!(disconnected(), 0);
+    assert_eq!(
+        *lamp.trace.lock().expect("trace"),
+        ["connect", "disconnect"]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn set_zone_control_waits_for_the_driver_after_identify_times_out() {
+    use tower::ServiceExt;
+
+    let (state, _dir) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let (lamp, id, _) = seed_handoff_rig(&state, &["Main"]).await;
+    let doc = hypercolor_daemon::domain::scene_tree::read_document(&state.domains.scene_tree)
+        .await
+        .expect("zone");
+    let zone = doc.zones[0].id;
+    lamp.delay_open
+        .store(true, std::sync::atomic::Ordering::Release);
+    let request = axum::http::Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/devices/{id}/identify"))
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(r#"{"duration_ms":1}"#))
+        .expect("identify request");
+    let response = api::build_router(Arc::clone(&state), None)
+        .oneshot(request)
+        .await
+        .expect("identify");
+    assert_eq!(response.status(), axum::http::StatusCode::CONFLICT);
+    assert_eq!(*lamp.trace.lock().expect("trace"), ["connect"]);
+    // The HTTP caller timed out but the SessionTable still owns the open.
+    let error = execute_tool_with_state(
+        "set_zone_control",
+        &json!({"zone":zone,"owner":"vendor"}),
+        &state,
+    )
+    .await
+    .expect_err("open still running");
+    assert!(error.to_string().contains("pending"), "{error}");
+    let status = execute_tool_with_state("inspect_zone", &json!({"zone":zone}), &state)
+        .await
+        .expect("inspect");
+    assert_eq!(status["pending_devices"], json!([id]));
+    assert_eq!(status["released_devices"], json!([]));
+    lamp.allow_open.notify_one();
+    assert_eq!(
+        set_control(&state, "vendor").await["released_devices"],
+        json!([id])
+    );
+    assert!(!lamp.sessions.is_open(&id));
+    let status = execute_tool_with_state("inspect_zone", &json!({"zone":zone}), &state)
+        .await
+        .expect("inspect");
+    assert_eq!(status["pending_devices"], json!([]));
+}
+
+#[tokio::test]
+async fn set_zone_control_can_reclaim_after_cleanup_failed() {
+    let (state, _dir) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let (lamp, id, _) = seed_handoff_rig(&state, &["Main"]).await;
+    let runtime = state.driver_host().discovery_runtime();
+    assert!(
+        hypercolor_daemon::discovery::activate_pairable_device(&runtime, id, "mock")
+            .await
+            .expect("pair")
+    );
+    let doc = hypercolor_daemon::domain::scene_tree::read_document(&state.domains.scene_tree)
+        .await
+        .expect("zone");
+    let zone = doc.zones[0].id;
+    lamp.fail_close
+        .store(true, std::sync::atomic::Ordering::Release);
+    execute_tool_with_state(
+        "set_zone_control",
+        &json!({"zone":zone,"owner":"vendor"}),
+        &state,
+    )
+    .await
+    .expect_err("close failed");
+    assert_eq!(
+        state.device_registry.get(&id).await.expect("lamp").state,
+        hypercolor_types::device::DeviceState::Known
+    );
+    assert_eq!(
+        set_control(&state, "hypercolor").await["changed_devices"],
+        json!([id])
+    );
+    assert!(
+        state
+            .device_registry
+            .get(&id)
+            .await
+            .expect("lamp")
+            .state
+            .is_renderable()
+    );
+    let status = execute_tool_with_state("inspect_zone", &json!({"zone":zone}), &state)
+        .await
+        .expect("inspect");
+    assert_eq!(status["pending_devices"], json!([]));
+    assert_eq!(status["released_devices"], json!([]));
 }
