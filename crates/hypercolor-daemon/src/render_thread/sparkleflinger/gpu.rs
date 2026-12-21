@@ -42,9 +42,6 @@ mod snapshot;
 mod source;
 mod submission;
 mod telemetry;
-pub(crate) use telemetry::submit;
-#[cfg(test)]
-pub(crate) use telemetry::thread_submissions;
 pub(crate) mod timing;
 mod zone_preview;
 
@@ -86,6 +83,9 @@ use screen_upload::{
 };
 use source::{CachedSourceUpload, SourceCopyBindGroupCache};
 use submission::FrameInFlight;
+pub(crate) use telemetry::submit;
+#[cfg(test)]
+pub(crate) use telemetry::thread_submissions;
 pub(crate) use telemetry::{GpuReadbackKind, gpu_transfer_telemetry_snapshot, record_gpu_readback};
 pub(crate) use telemetry::{GpuSparkleFlingerTelemetrySnapshot, record_gpu_display_finalize_latch};
 use zone_preview::GpuZonePreviewLane;
@@ -351,13 +351,28 @@ pub(crate) struct GpuCompositorSurfaceSet {
     screen_layer_host_allocation_count: usize,
 }
 
-/// One-shot staging buffers that must stay alive until the encoder that
-/// references them is submitted.
+/// Uniform spills live until submission. Source uploads return to this
+/// surface set only after their copy has completed and the buffer remaps.
 #[derive(Default)]
 struct PendingUploadBuffers {
     buffers: Vec<wgpu::Buffer>,
+    source_pool: Option<SourceUploadPool>,
     #[cfg(test)]
     creation_count: usize,
+}
+
+struct SourceUploadPool {
+    recycle: std::sync::mpsc::SyncSender<wgpu::Buffer>,
+    ready: std::sync::mpsc::Receiver<wgpu::Buffer>,
+}
+
+impl Default for SourceUploadPool {
+    fn default() -> Self {
+        // Retain two overlays for each of two frames in flight. Bursts can
+        // use more uploads without waiting or growing the idle pool.
+        let (recycle, ready) = std::sync::mpsc::sync_channel(4);
+        Self { recycle, ready }
+    }
 }
 
 impl PendingUploadBuffers {

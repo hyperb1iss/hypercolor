@@ -29,24 +29,40 @@ pub(super) fn create_buffer_with_contents(
     let align_mask = wgpu::COPY_BUFFER_ALIGNMENT - 1;
     let size = ((contents.len() as wgpu::BufferAddress).saturating_add(align_mask) & !align_mask)
         .max(wgpu::COPY_BUFFER_ALIGNMENT);
-    #[cfg(test)]
-    let usage = if test_failure_due() {
-        // No usage is a validation error, so the device stays alive and the
-        // buffer comes back invalid, the way an out-of-memory buffer does.
-        wgpu::BufferUsages::empty()
-    } else {
-        usage
-    };
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size,
-        usage,
-        mapped_at_creation: true,
+    initialize_mapped_buffer(device, label, size, usage, None, |mapped| {
+        mapped.slice(..contents.len()).copy_from_slice(contents);
+    })
+}
+
+/// A recycled buffer can lose its mapping on device loss even after its
+/// callback succeeded. Check the mapping on both paths before encoding.
+pub(super) fn initialize_mapped_buffer(
+    device: &wgpu::Device,
+    label: &str,
+    size: wgpu::BufferAddress,
+    usage: wgpu::BufferUsages,
+    recycled: Option<wgpu::Buffer>,
+    write: impl FnOnce(&mut wgpu::BufferViewMut),
+) -> Result<wgpu::Buffer> {
+    let buffer = recycled.unwrap_or_else(|| {
+        #[cfg(test)]
+        let usage = if test_failure_due() {
+            // An invalid buffer simulates a failed allocation on a live device.
+            wgpu::BufferUsages::empty()
+        } else {
+            usage
+        };
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage,
+            mapped_at_creation: true,
+        })
     });
     let Ok(mut mapped) = buffer.slice(..).get_mapped_range_mut() else {
         bail!("GPU could not create the {label} buffer");
     };
-    mapped.slice(..contents.len()).copy_from_slice(contents);
+    write(&mut mapped);
     drop(mapped);
     buffer.unmap();
     Ok(buffer)
@@ -74,8 +90,8 @@ fn test_failure_due() -> bool {
     }
 }
 
-/// Let `succeeding` more `create_buffer_with_contents` calls on this thread
-/// succeed, then hand back one invalid buffer, the way an allocation that
+/// Let `succeeding` more mapped allocations on this thread succeed,
+/// then hand back one invalid buffer, the way an allocation that
 /// ran out of memory does.
 #[cfg(test)]
 pub(super) fn fail_buffer_with_contents_after_for_test(succeeding: u32) {

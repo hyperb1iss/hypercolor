@@ -2482,11 +2482,8 @@ fn composed_frames_without_consumers_release_upload_staging() {
 
 #[test]
 fn static_base_with_animated_overlay_releases_upload_staging() {
-    // The base canvas never changes, so its front upload is cached and
-    // skipped; the overlay changes every frame and uploads through
-    // create_buffer_with_contents, whose mapped-at-creation staging waits in
-    // the queue's pending writes. Compose params stay byte-identical, so
-    // the uniform ring is not written either.
+    // Only the changing overlay needs a fresh upload. The base and
+    // compose parameters stay cached across frames.
     let base = patterned_canvas(7);
     let base_keepalive = base.clone();
     assert!(base.is_shared());
