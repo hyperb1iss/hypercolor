@@ -494,9 +494,17 @@ pub(crate) async fn execute_frame(
     };
     // Only frames that render count toward preview cadence: sleep and idle
     // polls returned above.
+    let elapsed_us = scene_snapshot.elapsed_us;
+    // A stepped pipeline advances previews on the same clock as its effects.
+    #[cfg(test)]
+    let elapsed_us = frame_loop.clock.step_for_test.map_or(elapsed_us, |_| {
+        scene_snapshot
+            .frame_token
+            .saturating_mul(u64::from(frame_interval_us))
+    });
     frame_loop
         .publication_cadence
-        .begin_render_frame(scene_snapshot.elapsed_us);
+        .begin_render_frame(elapsed_us);
     if entering_idle {
         // The idle loop publishes nothing after this frame, so a preview the
         // cadence skipped here would keep the last live picture for good.

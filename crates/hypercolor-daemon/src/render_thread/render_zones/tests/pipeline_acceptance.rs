@@ -323,6 +323,7 @@ async fn the_scene_canvas_is_composed_only_for_a_frame_that_reads_it() {
     else {
         return;
     };
+    pipeline.runtime.frame_loop.clock.step_for_test = Some(Duration::from_micros(16_667));
     let lit = |frame: &FrameData| {
         zone_leds(frame, "zone_red") == Some(vec![[255, 0, 0]])
             && zone_leds(frame, "zone_blue") == Some(vec![[0, 0, 255]])
@@ -392,9 +393,9 @@ async fn the_scene_canvas_is_composed_only_for_a_frame_that_reads_it() {
         );
         due_frames += usize::from(passes == 3);
     }
-    assert!(
-        (1..12).contains(&due_frames),
-        "a 15 fps preview is due on some frames of a 60 fps loop, not {due_frames} of 12"
+    assert_eq!(
+        due_frames, 3,
+        "a 15 fps preview is due every fourth frame of a 60 fps loop"
     );
     drop(canvas);
 
