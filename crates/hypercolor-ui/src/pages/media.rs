@@ -554,10 +554,11 @@ fn MediaDetail(
                     let download_name = asset.name.clone();
                     let type_text = asset.mime_type.clone();
                     let size_text = format_bytes(asset.byte_len);
-                    let frames_text = asset
-                        .frame_count
-                        .map(|count| count.to_string())
-                        .unwrap_or_else(|| "single".to_owned());
+                    let frames_text = match asset.frame_count {
+                        Some(count) => count.to_string(),
+                        None if kind == "video" => "—".to_owned(),
+                        None => "single".to_owned(),
+                    };
                     let hash_text = asset
                         .hash_sha256
                         .get(..12)
