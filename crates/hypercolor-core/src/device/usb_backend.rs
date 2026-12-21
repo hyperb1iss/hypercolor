@@ -14,7 +14,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use hypercolor_driver_api::{
     BackendInfo, ConnectExecution, DeviceBackend, DeviceDeliveryAck, DeviceDeliveryId,
     DeviceDeliveryObserver, DeviceDisplaySink, DeviceFrameSink, DeviceInputSink,
-    DeviceLifecyclePolicy, DiscoveredDevice, Frame, MailboxFrame, OutputPolicy, Submission,
+    DeviceLifecyclePolicy, DiscoveredDevice, Frame, OutputPolicy, Submission,
 };
 use hypercolor_driver_support::{DeviceSession, Session, SessionTable};
 use hypercolor_hal::database::{DeviceDescriptor, TransportType};
@@ -272,7 +272,7 @@ struct UsbDevice {
     transport_name: &'static str,
     target_fps: Option<u32>,
     resolved_led_count: usize,
-    frame_tx: watch::Sender<Option<Arc<MailboxFrame>>>,
+    frame_tx: watch::Sender<Option<PendingFrame>>,
     display_tx: watch::Sender<Option<Arc<UsbDisplayPayload>>>,
     command_tx: mpsc::UnboundedSender<UsbDeviceCommand>,
     actor_task: Option<JoinHandle<()>>,
@@ -325,7 +325,7 @@ impl UsbDevice {
 
     /// Post a frame for the actor, replacing any it has not claimed.
     fn post_frame(&self, frame: Frame) {
-        let frame = Arc::new(MailboxFrame::new(frame));
+        let frame = PendingFrame::new(frame);
         if let Some(previous) = self.frame_tx.send_replace(Some(frame)) {
             previous.supersede();
         }
@@ -539,9 +539,38 @@ impl Drop for UsbDevice {
     }
 }
 
+// The outer watch Option signals shutdown. Claiming a frame empties
+// only this slot so the mailbox never pins an already delivered buffer.
+struct PendingFrame(StdMutex<Option<Frame>>);
+
+impl PendingFrame {
+    fn new(frame: Frame) -> Self {
+        Self(StdMutex::new(Some(frame)))
+    }
+
+    fn claim(&self) -> Option<Frame> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    fn supersede(self) {
+        if let Some(frame) = self.claim() {
+            frame
+                .into_parts()
+                .1
+                .skip(hypercolor_driver_api::SkipReason::Superseded);
+        }
+    }
+
+    fn reject(self, error: DeviceError) {
+        if let Some(frame) = self.claim() {
+            frame.into_parts().1.reject(error);
+        }
+    }
+}
+
 struct UsbFrameSink {
     device_id: DeviceId,
-    frame_tx: watch::Sender<Option<Arc<MailboxFrame>>>,
+    frame_tx: watch::Sender<Option<PendingFrame>>,
     active: Arc<AtomicBool>,
     lifecycle_gate: Arc<StdMutex<()>>,
     last_async_error: Arc<StdMutex<Option<DeviceError>>>,
@@ -557,22 +586,21 @@ impl DeviceFrameSink for UsbFrameSink {
     /// waits for that, which is how a slow device pushes back on its queue.
     async fn submit(&self, mut frame: Frame) -> Submission {
         let receipt = frame.wait_for_receipt();
-        let frame = Arc::new(MailboxFrame::new(frame));
-        if let Err(error) = self.publish(Arc::clone(&frame)) {
-            frame.reject(error);
-        }
+        let frame = PendingFrame::new(frame);
+        self.publish(frame);
         receipt.settled().await
     }
 }
 
 impl UsbFrameSink {
-    fn publish(&self, payload: Arc<MailboxFrame>) -> Result<(), DeviceError> {
-        let _gate = lock_lifecycle_gate(&self.lifecycle_gate);
-        self.ensure_ready()?;
-        if let Some(previous) = self.frame_tx.send_replace(Some(payload)) {
+    fn publish(&self, payload: PendingFrame) {
+        let gate = lock_lifecycle_gate(&self.lifecycle_gate);
+        if let Err(error) = self.ensure_ready() {
+            drop(gate);
+            payload.reject(error);
+        } else if let Some(previous) = self.frame_tx.send_replace(Some(payload)) {
             previous.supersede();
         }
-        Ok(())
     }
 
     fn ensure_ready(&self) -> Result<(), DeviceError> {
@@ -1341,7 +1369,7 @@ impl UsbBackend {
             "USB connect resolved protocol topology"
         );
         let target_fps = fps_from_frame_interval(protocol.frame_interval());
-        let (frame_tx, frame_rx) = watch::channel(None::<Arc<MailboxFrame>>);
+        let (frame_tx, frame_rx) = watch::channel(None::<PendingFrame>);
         let (display_tx, display_rx) = watch::channel(None::<Arc<UsbDisplayPayload>>);
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let active = Arc::new(AtomicBool::new(true));
