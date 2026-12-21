@@ -20,7 +20,6 @@ windows-capture-fixtures = []
 macos-native-fixtures = []
 macos-capture-fixtures = ["hypercolor-macos-capture/capture-fixtures"]
 media-lottie = ["dep:rlottie"]
-media-video = ["dep:gstreamer", "dep:gstreamer-app", "dep:gstreamer-video"]
 servo = [
     "dep:base",
     "dep:servo",
@@ -71,6 +70,7 @@ hypercolor-persistence = { workspace = true }
 # to "nothing to report" elsewhere, so the sensor sampler stays neutral.
 hypercolor-windows-telemetry = { workspace = true }
 hypercolor-worker-retention = { workspace = true }
+hypercolor-video-decode = { workspace = true }
 hypercolor-linux-gpu-interop = { workspace = true, optional = true }
 hypercolor-macos-gpu-interop = { workspace = true, optional = true }
 hypercolor-windows-gpu-interop = { workspace = true, optional = true }
@@ -110,9 +110,6 @@ png = { workspace = true }
 base64 = { workspace = true }
 fast_image_resize = { workspace = true }
 rlottie = { workspace = true, optional = true }
-gstreamer = { workspace = true, optional = true }
-gstreamer-app = { workspace = true, optional = true }
-gstreamer-video = { workspace = true, optional = true }
 base = { workspace = true, optional = true }
 wgpu = { workspace = true, optional = true }
 dpi = { workspace = true, optional = true }

@@ -323,7 +323,6 @@ impl Player {
         }
     }
 
-    #[cfg(feature = "media-video")]
     pub(super) fn failed(error: MediaProducerError) -> Self {
         Self {
             shared: Arc::new(Shared {

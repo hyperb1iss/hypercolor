@@ -4,9 +4,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use gif::{Encoder, Frame, Repeat};
-#[cfg(feature = "media-video")]
-use hypercolor_core::asset::AssetTypeHint;
-use hypercolor_core::asset::{AssetLibrary, AssetUploadOptions};
+use hypercolor_core::asset::{AssetLibrary, AssetTypeHint, AssetUploadOptions, StreamUrlPolicy};
 use hypercolor_core::bus::DisplayZoneViewport;
 use hypercolor_core::effect::builtin::register_builtin_effects;
 use hypercolor_core::effect::{EffectRegistry, InputSourceAvailability};
