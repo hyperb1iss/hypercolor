@@ -25,17 +25,42 @@ use hypercolor_types::scene::ZoneRole;
 use strum::VariantNames;
 
 use crate::mcp::control_payload::admit_raw_controls;
-use crate::mcp::results::{EffectCatalogItem, EffectCatalogResult};
+use crate::mcp::results::{ApplyEffectResult, EffectCatalogItem, EffectCatalogResult};
 use crate::mcp::selector::{SelectorCandidate, SelectorError};
 use crate::resource_summary::effect_summary_with_details;
 
 // ── Tool Definitions ──────────────────────────────────────────────────────
 
+fn zone_brightness_schema() -> Value {
+    json!({
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 100,
+        "description": "Set this zone's brightness (0-100) in the same change"
+    })
+}
+
+fn zone_power_schema() -> Value {
+    json!({
+        "type": "boolean",
+        "description": "Switch the zone on or off in the same change",
+        "default": true
+    })
+}
+
+fn fraction(value: &Value) -> Option<f32> {
+    // The input schema admits only integer percentages from 0 through 100.
+    value
+        .as_u64()
+        .and_then(|number| u8::try_from(number).ok())
+        .map(|percent| f32::from(percent) / 100.0)
+}
+
 pub(super) fn build_set_effect() -> ToolDefinition {
     ToolDefinition {
         name: "set_effect".into(),
         title: "Set Lighting Effect".into(),
-        description: "Replace one zone's whole-zone layers with one lighting effect: the zone named by `zone`, or the primary zone when it is omitted. Like turning a light on with an effect, it switches that zone on and resumes paused output. Layers limited to some of the zone's outputs stay on top. The selector accepts an exact effect ID, exact name, or unique name substring. Use list_effects first if unsure what's available.".into(),
+        description: "Replace one zone's whole-zone layers with one lighting effect: the zone named by `zone`, or the primary zone when it is omitted. The zone switches on by default. Naming a zone preserves global pause. Omitting it resumes global output unless enabled is false. Layers limited to some of the zone's outputs stay on top. The selector accepts an exact effect ID, exact name, or unique name substring. Use list_effects first if unsure what's available.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -47,6 +72,8 @@ pub(super) fn build_set_effect() -> ToolDefinition {
                     "type": "string",
                     "description": "Zone ID, or its exact name in any case, as get_status or hypercolor://zones lists it. Defaults to the primary zone."
                 },
+                "brightness": zone_brightness_schema(),
+                "enabled": zone_power_schema(),
                 "controls": {
                     "type": "object",
                     "description": "Optional effect parameter overrides as key-value pairs",
@@ -68,7 +95,7 @@ pub(super) fn build_set_effect() -> ToolDefinition {
             "required": ["query"],
             "additionalProperties": false
         }),
-        output_schema: output_schema::<ApplyEffectResponse>(),
+        output_schema: output_schema::<ApplyEffectResult>(),
         read_only: false,
         destructive: true,
         idempotent: false,
@@ -94,12 +121,7 @@ pub(super) fn build_add_layer() -> ToolDefinition {
                     "type": "string",
                     "description": "Zone ID, exact name, or unique name substring. Defaults to the primary zone."
                 },
-                "outputs": {
-                    "type": "array",
-                    "description": "Limit the layer to these outputs of the zone. Each entry is an output's ID or name, or a device's ID or name for every output of that device the zone holds. Omit to apply the layer to the whole zone.",
-                    "items": { "type": "string" },
-                    "minItems": 1
-                },
+                "outputs": outputs_schema(),
                 "blend": {
                     "type": "string",
                     "enum": blend_modes,
@@ -180,7 +202,7 @@ pub(super) fn build_set_color() -> ToolDefinition {
     ToolDefinition {
         name: "set_color".into(),
         title: "Set Solid Color".into(),
-        description: "Set a solid color on one zone: the zone named by `zone`, or the primary zone when it is omitted. Like turning a light on with a color, it switches that zone on and resumes paused output. Accepts CSS color names ('coral', 'dodgerblue'), hex codes ('#ff6ac1'), RGB values ('rgb(255, 106, 193)'), HSL values ('hsl(330, 100%, 71%)'), or natural language descriptions ('warm sunset orange', 'deep ocean blue').".into(),
+        description: "Set a solid color on one zone: the zone named by `zone`, or the primary zone when it is omitted. The zone switches on by default. Naming a zone preserves global pause. Omitting it resumes global output unless enabled is false. Accepts CSS color names ('coral', 'dodgerblue'), hex codes ('#ff6ac1'), RGB values ('rgb(255, 106, 193)'), HSL values ('hsl(330, 100%, 71%)'), or natural language descriptions ('warm sunset orange', 'deep ocean blue').".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -192,9 +214,11 @@ pub(super) fn build_set_color() -> ToolDefinition {
                     "type": "string",
                     "description": "Zone ID, or its exact name in any case, as get_status or hypercolor://zones lists it. Defaults to the primary zone."
                 },
+                "zone_brightness": zone_brightness_schema(),
+                "enabled": zone_power_schema(),
                 "brightness": {
                     "type": "integer",
-                    "description": "Optional brightness override (0-100)",
+                    "description": "Solid Color effect intensity (0-100), independent of zone_brightness",
                     "minimum": 0,
                     "maximum": 100
                 }
@@ -202,7 +226,7 @@ pub(super) fn build_set_color() -> ToolDefinition {
             "required": ["color"],
             "additionalProperties": false
         }),
-        output_schema: output_schema::<ApplyEffectResponse>(),
+        output_schema: output_schema::<ApplyEffectResult>(),
         read_only: false,
         destructive: true,
         idempotent: false,
@@ -242,6 +266,8 @@ pub(super) async fn handle_set_effect_with_state(
             controls: normalized_controls,
             preset_id: None,
             target_zone,
+            brightness: fraction(&params["brightness"]),
+            enabled: params["enabled"].as_bool(),
             fence: None,
             transition: RequestedTransition::cut(),
             wake_output: true,
@@ -251,7 +277,7 @@ pub(super) async fn handle_set_effect_with_state(
     )
     .await?;
 
-    serialize_apply_response(applied)
+    serialize_apply_response(applied, state, target_zone.is_some())
 }
 
 pub(super) async fn handle_add_layer_with_state(
@@ -420,19 +446,7 @@ pub(super) async fn handle_set_color_with_state(
         .await
         .ok_or_else(|| ToolError::Internal("solid color effect is not registered".into()))?;
 
-    let brightness = if let Some(brightness_u64) = params.get("brightness").and_then(Value::as_u64)
-    {
-        if brightness_u64 > 100 {
-            return Err(ToolError::InvalidParam {
-                param: "brightness".into(),
-                reason: "must be between 0 and 100".into(),
-            });
-        }
-        let brightness_u16 = u16::try_from(brightness_u64).unwrap_or(100);
-        Some(f32::from(brightness_u16) / 100.0)
-    } else {
-        None
-    };
+    let brightness = fraction(&params["brightness"]);
     let mut controls = HashMap::from([(
         "color".to_owned(),
         ControlValue::linear_color([
@@ -458,6 +472,8 @@ pub(super) async fn handle_set_color_with_state(
             controls,
             preset_id: None,
             target_zone,
+            brightness: fraction(&params["zone_brightness"]),
+            enabled: params["enabled"].as_bool(),
             fence: None,
             transition: RequestedTransition::cut(),
             wake_output: true,
@@ -467,7 +483,7 @@ pub(super) async fn handle_set_color_with_state(
     )
     .await?;
 
-    serialize_apply_response(applied)
+    serialize_apply_response(applied, state, target_zone.is_some())
 }
 
 /// Decode the `controls` argument through the effect's control schema.
@@ -513,8 +529,17 @@ struct ScopeTarget {
     outputs: Vec<String>,
 }
 
+pub(super) fn outputs_schema() -> Value {
+    json!({
+        "type": "array",
+        "description": "Output IDs or names in this zone. A device ID or name selects all its outputs here. Omit for the whole zone.",
+        "items": { "type": "string" },
+        "minItems": 1
+    })
+}
+
 /// Resolve the `outputs` argument to the scope it names within `zone`.
-async fn resolve_scope(
+pub(super) async fn resolve_scope(
     state: &AppState,
     zone: &ZoneResource,
     queries: &[Value],
@@ -666,10 +691,16 @@ fn parse_transition(value: Option<&Value>) -> Result<(), ToolError> {
 
 fn serialize_apply_response(
     applied: crate::domain::effect::EffectApplied,
+    state: &AppState,
+    scoped: bool,
 ) -> Result<Value, ToolError> {
-    serialize_result(ApplyEffectResponse {
-        zone: crate::domain::scene_tree::zone_resource(&applied.zone, applied.scene),
-        transition: TransitionType::Cut,
-        output: applied.output,
+    serialize_result(ApplyEffectResult {
+        applied: ApplyEffectResponse {
+            zone: crate::domain::scene_tree::zone_resource(&applied.zone, applied.scene),
+            transition: TransitionType::Cut,
+            output: applied.output,
+        },
+        global_state: scoped
+            .then(|| crate::domain::output::get_output(&state.domains.output).power),
     })
 }

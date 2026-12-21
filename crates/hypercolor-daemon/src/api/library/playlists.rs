@@ -497,6 +497,8 @@ async fn play_item(
             target_zone: None,
             fence: None,
             transition: crate::domain::effect::RequestedTransition::cut(),
+            brightness: None,
+            enabled: None,
             wake_output: false,
             unattended,
         },

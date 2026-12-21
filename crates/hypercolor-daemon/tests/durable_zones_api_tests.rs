@@ -1687,3 +1687,197 @@ async fn a_scene_is_taken_off_by_name_and_no_other_is() {
     }
     assert_eq!(shows().await, ["Studio", "Movie"]);
 }
+
+#[tokio::test]
+async fn a_zone_apply_commits_one_level_power_and_effect_without_waking_other_zones() {
+    let (home, theater) = Home::with_theater().await;
+    home.effect("Aurora").await;
+    home.ok(Method::PATCH, "/api/v1/output", json!({"power": "paused"}))
+        .await;
+    let primary = home.primary().await;
+    let before = home.zone(&primary).await;
+    let mut events = home.state.event_bus.subscribe_all();
+    let applied = home
+        .post(
+            "/api/v1/effects/Aurora/apply",
+            json!({
+                "zone": theater, "brightness": 0.25, "enabled": false,
+            }),
+        )
+        .await;
+    assert_eq!(applied["zone"]["enabled"], false);
+    assert_eq!(applied["zone"]["brightness"], 0.25);
+    assert_eq!(applied["zone"]["layers"][0]["source"]["type"], "effect");
+    assert_eq!(home.zone(&theater).await, applied["zone"]);
+    assert_eq!(
+        seen(&mut events),
+        [Seen::Zone(theater.clone(), ZoneChangeKind::Updated)]
+    );
+    let (status, _) = home
+        .call(
+            Method::POST,
+            "/api/v1/effects/Aurora/apply",
+            json!({"zone": theater, "brightness": 1.1, "enabled": true}),
+        )
+        .await;
+    assert!(status.is_client_error());
+    assert_eq!(home.zone(&theater).await, applied["zone"]);
+    assert!(seen(&mut events).is_empty());
+    home.apply("Aurora", &theater).await;
+    assert_eq!(home.zone(&theater).await["enabled"], true);
+    assert_eq!(home.zone(&primary).await, before);
+    assert_eq!(home.get("/api/v1/output").await["power"], "paused");
+    home.post("/api/v1/effects/Aurora/apply", json!({})).await;
+    assert_eq!(home.get("/api/v1/output").await["power"], "running");
+}
+
+#[tokio::test]
+async fn compose_previews_a_palette_and_effect_then_saves_without_switching() {
+    let (home, theater) = Home::with_theater().await;
+    let primary = home.primary().await;
+    let effect = home.effect("Aurora").await;
+    let before = home.get("/api/v1/scene").await;
+    let mut recipe = json!({
+        "name": "Dusk", "palette": {"fill": "#4400cc"},
+        "zones": [{"zone": primary, "role": "fill", "brightness": 50},
+                  {"zone": "Theater", "effect": "Aurora", "enabled": true}]
+    });
+    let plan = hypercolor_daemon::mcp::tools::execute_tool_with_state(
+        "compose_scene",
+        &recipe,
+        &home.state,
+    )
+    .await
+    .expect("agent preview");
+    assert_eq!(plan["preview"], true);
+    assert!(plan.get("scene_id").is_none());
+    assert_eq!(plan["zones"][0]["color"], "#4400cc");
+    assert_eq!(plan["zones"][1]["id"], theater);
+    assert_eq!(plan["zones"][1]["effect"], "Aurora");
+    assert_eq!(home.get("/api/v1/scene").await, before);
+    assert_eq!(home.get("/api/v1/scenes").await["total"], 0);
+
+    recipe["preview"] = json!(false);
+    recipe["revision"] = plan["revision"].clone();
+    recipe["run_epoch"] = plan["run_epoch"].clone();
+    let saved = home.post("/api/v1/scenes/compose", recipe).await;
+    assert_eq!(saved["zones"], plan["zones"]);
+    assert_eq!(home.get("/api/v1/scene").await["zones"], before["zones"]);
+    let id = text(&saved["scene_id"]);
+    home.post(&format!("/api/v1/scenes/{id}/activate"), json!({}))
+        .await;
+    let key = home.zone(&primary).await;
+    assert_eq!(key["brightness"], 0.5);
+    assert_eq!(key["layers"][0]["source"]["type"], "color_fill");
+    assert_eq!(
+        home.zone(&theater).await["layers"][0]["source"]["effect_id"],
+        effect.to_string()
+    );
+    home.post("/api/v1/scene/deactivate", json!({"scene": id}))
+        .await;
+    assert_eq!(home.get("/api/v1/scene").await["zones"], before["zones"]);
+}
+
+#[tokio::test]
+async fn compose_rejects_stale_or_invalid_targets_without_partial_scenes() {
+    let (home, theater) = Home::with_theater().await;
+    let uri = "/api/v1/scenes/compose";
+    let mut recipe = json!({"name": "Dusk", "zones": [{"zone":"Theater", "color":"#ff5500"}]});
+    let plan = home.post(uri, recipe.clone()).await;
+    home.create_zone("Hall").await;
+    recipe["preview"] = json!(false);
+    recipe["revision"] = plan["revision"].clone();
+    recipe["run_epoch"] = plan["run_epoch"].clone();
+    let (status, _) = home.call(Method::POST, uri, recipe).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED);
+    let before = home.get("/api/v1/scene").await;
+    for zones in [
+        json!([]),
+        json!([{"zone":"Theater"}, {"zone":theater}]),
+        json!([{"zone":"Theater"}, {"zone":"Ha"}]),
+        json!([{"zone":"Theater"}, {"zone":"Hall", "role":"missing"}]),
+        json!([{"zone":"Hall", "brightness":101}]),
+        json!([{"zone":"Theater", "color":"#feeffee"}]),
+        json!([{"zone":"Theater", "effect":"Missing"}]),
+        json!([{"zone":"Theater", "effect":"Missing", "color":"#abc"}]),
+    ] {
+        let (status, _) = home
+            .call(
+                Method::POST,
+                uri,
+                json!({"name":"Oops","preview":false,"zones":zones}),
+            )
+            .await;
+        assert!(status.is_client_error(), "{zones} answered {status}");
+    }
+    assert_eq!(home.get("/api/v1/scene").await, before);
+    assert_eq!(home.get("/api/v1/scenes").await["total"], 0);
+}
+
+#[tokio::test]
+async fn scene_lifecycle_honors_the_live_fence_and_leaves_rig_settings_under_a_look() {
+    let (home, _) = Home::with_theater().await;
+    let primary = home.primary().await;
+    let saved = home
+        .post(
+            "/api/v1/scenes/compose",
+            json!({
+                "name": "Dinner", "preview": false,
+                "zones": [{"zone":primary, "color":"#e35"}]
+            }),
+        )
+        .await;
+    let id = text(&saved["scene_id"]);
+    let scene_uri = format!("/api/v1/scenes/{id}");
+    let activate_uri = format!("{scene_uri}/activate");
+    assert!(home.get(&scene_uri).await["layout_id"].is_null());
+    home.ok(
+        Method::PATCH,
+        "/api/v1/scene",
+        json!({"unassigned_behavior":"hold"}),
+    )
+    .await;
+    let before = home.get("/api/v1/scene").await;
+    for (method, uri, body) in [
+        (Method::POST, &*activate_uri, json!({})),
+        (
+            Method::POST,
+            "/api/v1/scene/deactivate",
+            json!({"scene": id}),
+        ),
+        (Method::DELETE, &*scene_uri, Value::Null),
+    ] {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(http::header::CONTENT_TYPE, "application/json")
+            .header(
+                http::header::IF_MATCH,
+                format!("\"{}:{}\"", text(&saved["run_epoch"]), saved["revision"]),
+            )
+            .body(if body.is_null() {
+                Body::empty()
+            } else {
+                Body::from(body.to_string())
+            })
+            .expect("request");
+        assert_eq!(
+            home.app
+                .clone()
+                .oneshot(request)
+                .await
+                .expect("response")
+                .status(),
+            StatusCode::PRECONDITION_FAILED,
+            "{uri}"
+        );
+        assert_eq!(home.get("/api/v1/scene").await, before);
+    }
+    home.post(&activate_uri, json!({})).await;
+    let live = home.get("/api/v1/scene").await;
+    assert_eq!(live["unassigned_behavior"], "hold");
+    assert_eq!(live["layout_id"], before["layout_id"]);
+    assert_eq!(live["id"], id);
+    home.ok(Method::DELETE, &scene_uri, Value::Null).await;
+    assert_eq!(home.get("/api/v1/scene").await["zones"], before["zones"]);
+}

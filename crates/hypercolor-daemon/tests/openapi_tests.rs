@@ -494,15 +494,15 @@ fn runtime_document_exactly_matches_the_spec_78_target_manifest() {
     let live = documented_operations(&document);
     let target = target_operations();
 
-    assert_eq!(target.len(), 134, "target operation count drifted");
-    assert_eq!(live.len(), 134, "live operation count has not converged");
+    assert_eq!(target.len(), 135, "target operation count drifted");
+    assert_eq!(live.len(), 135, "live operation count has not converged");
     assert_eq!(
         target
             .iter()
             .map(|(_, path)| path)
             .collect::<BTreeSet<_>>()
             .len(),
-        97,
+        98,
         "target path count drifted"
     );
     assert_eq!(
@@ -510,7 +510,7 @@ fn runtime_document_exactly_matches_the_spec_78_target_manifest() {
             .map(|(_, path)| path)
             .collect::<BTreeSet<_>>()
             .len(),
-        97,
+        98,
         "live path count has not converged"
     );
     assert_eq!(
@@ -606,7 +606,7 @@ fn runtime_document_has_complete_operation_contracts() {
         }
     }
 
-    assert_eq!(operation_ids.len(), 134);
+    assert_eq!(operation_ids.len(), 135);
     let schemas = &document["components"]["schemas"];
     assert!(schemas["Vec"].is_null());
     assert!(schemas["ListResponse"].is_null());

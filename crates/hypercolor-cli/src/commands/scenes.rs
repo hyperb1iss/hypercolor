@@ -4,8 +4,8 @@ use anyhow::Result;
 use clap::{ArgAction, Args, Subcommand, ValueEnum};
 use hypercolor_types::api::scene::{DeactivateSceneRequest, SceneDocument};
 use hypercolor_types::api::scenes::{
-    ActivateSceneRequest, ActivateSceneResponse, CreateSceneRequest, DeleteSceneResponse,
-    SceneListResponse, SceneSummary, SnapshotSceneRequest,
+    ActivateSceneRequest, ActivateSceneResponse, ComposeSceneRequest, ComposedScene,
+    CreateSceneRequest, DeleteSceneResponse, SceneListResponse, SceneSummary, SnapshotSceneRequest,
 };
 use hypercolor_types::scene::{SceneKind, SceneMutationMode};
 
@@ -26,6 +26,14 @@ pub enum SceneCommand {
     List,
     /// Show the currently active scene.
     Active,
+    /// Preview a multi-zone scene from a JSON recipe. Saving never starts playback.
+    Compose {
+        /// Path to a JSON recipe with a name, zones and optional palette.
+        recipe: std::path::PathBuf,
+        /// Save a new scene. Without this flag, only preview the result.
+        #[arg(long)]
+        save: bool,
+    },
     /// Create a new scene.
     Create(SceneCreateArgs),
     /// Save what the zones show as a new scene.
@@ -151,6 +159,39 @@ pub struct SceneInfoArgs {
 /// Returns an error if the daemon is unreachable or the scene is not found.
 pub async fn execute(args: &ScenesArgs, client: &DaemonClient, ctx: &OutputContext) -> Result<()> {
     match &args.command {
+        SceneCommand::Compose { recipe, save } => {
+            let mut body: ComposeSceneRequest =
+                serde_json::from_slice(&tokio::fs::read(recipe).await?)?;
+            body.preview = !save;
+            let response: ComposedScene = client.post("/scenes/compose", &body).await?;
+            match ctx.format {
+                OutputFormat::Json => ctx.print_json(&response)?,
+                OutputFormat::Plain | OutputFormat::Table => {
+                    if let Some(id) = &response.scene_id {
+                        ctx.success(&format!("Saved {} ({id})", response.name));
+                    } else {
+                        ctx.info(&format!("Preview of {}", response.name));
+                    }
+                    let rows = response
+                        .zones
+                        .into_iter()
+                        .map(|zone| {
+                            vec![
+                                zone.name,
+                                zone.member_count.to_string(),
+                                zone.effect
+                                    .or(zone.color)
+                                    .unwrap_or_else(|| "Current layers".to_owned()),
+                                format!("{}%", zone.brightness),
+                                ctx.painter.yesno(zone.enabled),
+                            ]
+                        })
+                        .collect::<Vec<_>>();
+                    ctx.print_table(&["Zone", "Outputs", "Content", "Level", "On"], &rows);
+                }
+            }
+            Ok(())
+        }
         SceneCommand::List => execute_list(client, ctx).await,
         SceneCommand::Active => execute_active(client, ctx).await,
         SceneCommand::Create(create_args) => execute_create(create_args, client, ctx).await,

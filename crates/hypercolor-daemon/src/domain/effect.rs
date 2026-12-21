@@ -234,6 +234,35 @@ impl EffectContext {
         metadata
     }
 
+    pub(super) async fn lighting_effect(
+        &self,
+        query: &str,
+    ) -> Result<(EffectId, String), DomainError> {
+        let registry = self.registry.read().await;
+        let query = query.trim();
+        let wanted = query.parse::<uuid::Uuid>().ok().map(EffectId::new);
+        let mut matches = registry.iter().filter(|(id, entry)| {
+            if let Some(wanted) = wanted {
+                **id == wanted
+            } else {
+                entry.metadata.name.eq_ignore_ascii_case(query)
+            }
+        });
+        let Some((id, entry)) = matches.next() else {
+            return Err(DomainError::validation_field(
+                "effect",
+                format!("Unknown effect '{query}'"),
+            ));
+        };
+        if matches.next().is_some() || entry.metadata.category == EffectCategory::Display {
+            return Err(DomainError::validation_field(
+                "effect",
+                "name one lighting effect by its exact name or ID",
+            ));
+        }
+        Ok((*id, entry.metadata.name.clone()))
+    }
+
     /// Resolve an effect by canonical id or catalog lookup name.
     pub async fn resolve_metadata(&self, id_or_name: &str) -> Option<EffectMetadata> {
         let registry = self.registry.read().await;
@@ -919,6 +948,10 @@ pub struct ApplyEffect {
     /// Which zone to load into. `None` targets the primary zone, which
     /// is created when the active scene has none.
     pub target_zone: Option<ZoneId>,
+    /// Set the zone level in the same scene revision as the new content.
+    pub brightness: Option<f32>,
+    /// An explicit false stages the effect with the zone off.
+    pub enabled: Option<bool>,
     /// The scene fence the caller observed, when guarded.
     pub fence: Option<SceneFence>,
     /// The requested transition.
@@ -982,6 +1015,15 @@ pub async fn apply_effect(
     command: ApplyEffect,
     meta: MutationContext,
 ) -> Result<EffectApplied, DomainError> {
+    if command
+        .brightness
+        .is_some_and(|value| !(0.0..=1.0).contains(&value))
+    {
+        return Err(DomainError::validation_field(
+            "brightness",
+            "expected a value from 0 to 1",
+        ));
+    }
     let transition = command.transition.resolve()?;
     let admitted = ctx
         .admit_resolved_controls(command.effect, &command.controls)
@@ -1062,6 +1104,21 @@ pub async fn apply_effect(
         (zone, zone_change)
     };
 
+    let zone = if command.brightness.is_some() || command.enabled == Some(false) {
+        mutation
+            .update_zone_meta(
+                scene_id,
+                zone.id,
+                hypercolor_core::scene::ZoneMetaPatch {
+                    brightness: command.brightness,
+                    enabled: command.enabled,
+                    ..Default::default()
+                },
+            )
+            .map_err(|error| DomainError::validation(format!("Cannot set zone level: {error:?}")))?
+    } else {
+        zone
+    };
     let effect = effect_ref(&metadata);
     let scene = mutation.zone_scene(&zone);
 
@@ -1069,7 +1126,10 @@ pub async fn apply_effect(
 
     // Every refusal above returns before this point, so nothing the
     // caller can get rejected for has woken output (Spec 78 §2.3).
-    let output = if command.wake_output && !ctx.output.wake_for_effect_start().await {
+    // Waking the master also wakes every other enabled zone. Only an
+    // unscoped playback gesture is allowed to restart the whole rig.
+    let wake_master = command.wake_output && command.target_zone.is_none() && zone.enabled;
+    let output = if wake_master && !ctx.output.wake_for_effect_start().await {
         SideEffectOutcome::failed("output did not resume; patch /output to retry")
     } else {
         SideEffectOutcome::applied()

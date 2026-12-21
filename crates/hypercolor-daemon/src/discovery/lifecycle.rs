@@ -173,6 +173,9 @@ pub async fn activate_pairable_device(
         return Ok(false);
     }
 
+    let Some(_control) = runtime.layout.connection_lease(device_id) else {
+        return Ok(false);
+    };
     connect_backend_device_with_timeout(runtime, backend_id, device_id, &layout_device_id).await?;
 
     if let Err(error) = refresh_connected_device_info(runtime, backend_id, device_id).await {
@@ -417,6 +420,11 @@ pub(crate) async fn execute_fenced_lifecycle_actions(
                 backend_id,
                 layout_device_id,
             } => {
+                let Some(_control) = runtime.layout.connection_lease(device_id) else {
+                    let mut lifecycle = runtime.lifecycle_manager.lock().await;
+                    let _ = lifecycle.on_connect_abandoned(device_id);
+                    continue;
+                };
                 let fence = fence
                     .as_ref()
                     .filter(|fence| fence.device_id() == device_id);
@@ -958,6 +966,9 @@ fn spawn_reconnect_task(runtime: &DiscoveryRuntime, device_id: DeviceId, delay: 
             .expect("reconnect task map lock poisoned")
             .remove(&device_id);
 
+        let Some(_control) = runtime_for_task.layout.connection_lease(device_id) else {
+            return;
+        };
         let connect_action = {
             let mut lifecycle = runtime_for_task.lifecycle_manager.lock().await;
             lifecycle.on_reconnect_attempt(device_id)

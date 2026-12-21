@@ -1982,10 +1982,12 @@ layer-stack replacement performs, never a second code path.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `brightness` | number (float) or null | no | Zone brightness, from 0 to 1. Omit to preserve its current brightness. At most 1. |
 | `controls` | map of [`ControlValue`](@/api/rest-schemas.md#ControlValue) or null | no |  |
+| `enabled` | boolean or null | no | Set false to prepare the new effect with this zone switched off. |
 | `preset_id` | [`PresetId`](@/api/rest-schemas.md#PresetId) or null | no |  |
 | `transition` | [`TransitionType`](@/api/rest-schemas.md#TransitionType) or null | no |  |
-| `zone` | string or null | no | Target zone; omitted means the primary zone, created if the scene has none. |
+| `zone` | string or null | no | A specific zone never resumes globally paused output. Omit to start playback on the primary zone, creating it when the scene has none. |
 
 Unknown fields are rejected.
 
@@ -3023,6 +3025,75 @@ Used by [`POST /api/v1/scene/zones/{zone}/members`](@/api/rest.md#assign_live_zo
 Unknown fields are rejected.
 
 Used by [`POST /api/v1/scene/clear`](@/api/rest.md#clear_scene) request.
+
+<div class="schema-anchor" id="ComposeSceneRequest"></div>
+
+### ComposeSceneRequest
+
+Design a scene off the live stack. A preview never adds a library entry.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | yes |  |
+| `palette` | map of string | no | Hex colors by fixture role, for example key, fill and accent. |
+| `preview` | boolean | no | Omit or set true to inspect the result before saving. |
+| `revision` | integer (int64) or null | no | Bind a save to the daemon run and revision returned by the preview. |
+| `run_epoch` | string or null | no |  |
+| `zones` | array of [`ComposeZone`](@/api/rest-schemas.md#ComposeZone) | yes |  |
+
+Unknown fields are rejected.
+
+Used by [`POST /api/v1/scenes/compose`](@/api/rest.md#compose_scene) request.
+
+<div class="schema-anchor" id="ComposeZone"></div>
+
+### ComposeZone
+
+A zone can keep its content or take one role, color or effect.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `brightness` | integer (int32) or null | no | At most 100. |
+| `color` | string or null | no |  |
+| `effect` | string or null | no |  |
+| `enabled` | boolean or null | no |  |
+| `role` | string or null | no |  |
+| `zone` | string | yes |  |
+
+Unknown fields are rejected.
+
+<div class="schema-anchor" id="ComposedScene"></div>
+
+### ComposedScene
+
+Resolved targets. Only a save returns a scene id for activation.
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `name` | string | yes |
+| `preview` | boolean | yes |
+| `revision` | integer (int64) | yes |
+| `run_epoch` | string | yes |
+| `scene_id` | string or null | no |
+| `zones` | array of [`ComposedZone`](@/api/rest-schemas.md#ComposedZone) | yes |
+
+Used by [`POST /api/v1/scenes/compose`](@/api/rest.md#compose_scene) response.
+
+<div class="schema-anchor" id="ComposedZone"></div>
+
+### ComposedZone
+
+The resolved state and number of outputs a scene would address.
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `brightness` | integer (int32) | yes |
+| `color` | string or null | no |
+| `effect` | string or null | no |
+| `enabled` | boolean | yes |
+| `id` | string | yes |
+| `member_count` | integer | yes |
+| `name` | string | yes |
 
 <div class="schema-anchor" id="CreateLayerRequest"></div>
 

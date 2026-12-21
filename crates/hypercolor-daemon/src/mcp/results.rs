@@ -352,3 +352,54 @@ pub(crate) struct DisplayDeviceResult {
     pub(crate) height: u32,
     pub(crate) circular: bool,
 }
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct ApplyEffectResult {
+    #[serde(flatten)]
+    pub(crate) applied: hypercolor_types::api::scene::ApplyEffectResponse,
+    /// Global power observed after a zone-scoped change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) global_state: Option<hypercolor_types::api::output::OutputPowerMode>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct ZoneControlResult {
+    pub(crate) zone: ZoneRef,
+    pub(crate) owner: String,
+    pub(crate) changed_devices: Vec<String>,
+    pub(crate) released_devices: Vec<String>,
+    pub(crate) global_output: hypercolor_types::api::output::OutputResource,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct InspectZoneResult {
+    /// Session releases made by this zone or affecting its current members.
+    pub(crate) released_devices: Vec<String>,
+    pub(crate) run_epoch: String,
+    pub(crate) revision: u64,
+    pub(crate) zone: ZoneResource,
+    pub(crate) global_output: hypercolor_types::api::output::OutputResource,
+    /// Member IDs an add_layer call would target with these output selectors.
+    pub(crate) selected_outputs: Vec<String>,
+    /// Time of the device sample, independent of the scene revision.
+    pub(crate) sampled_at_ms: Option<i64>,
+    pub(crate) delivery: Vec<ZoneDelivery>,
+    /// Selected members with no matching device queue in the sample.
+    pub(crate) unobserved_outputs: Vec<String>,
+}
+
+/// Device-wide counters. A queue can serve several zones. Completion measures
+/// transport activity and cannot confirm a particular lamp's physical state.
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct ZoneDelivery {
+    pub(crate) device_id: String,
+    pub(crate) backend_id: String,
+    pub(crate) outputs: Vec<String>,
+    pub(crate) queue_generation: u64,
+    pub(crate) worker_finished: bool,
+    pub(crate) transport_completed: u64,
+    pub(crate) transport_failed: u64,
+    pub(crate) transport_declined: u64,
+    pub(crate) last_sent_ago_ms: Option<u64>,
+    pub(crate) last_error: Option<String>,
+}

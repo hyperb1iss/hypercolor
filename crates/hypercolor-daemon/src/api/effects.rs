@@ -292,6 +292,8 @@ pub async fn apply_effect(
             target_zone: request.zone,
             fence,
             transition,
+            brightness: request.brightness,
+            enabled: request.enabled,
             wake_output: true,
             unattended: false,
         },

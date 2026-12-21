@@ -2,6 +2,7 @@
 
 mod auto_layout;
 mod catalog;
+mod control;
 mod convergence;
 mod exclusions;
 pub(crate) mod portable;
@@ -55,6 +56,7 @@ use self::catalog::{
     LayoutCatalog, LayoutCatalogBindingMigration, LayoutCatalogBindingPublication,
     PersistedLayoutCatalogBindingMigration,
 };
+pub(crate) use self::control::ConnectionLease;
 use self::convergence::LayoutConvergence;
 use self::exclusions::{
     LayoutExclusions, LayoutExclusionsBindingMigration, LayoutExclusionsBindingPublication,
@@ -460,6 +462,7 @@ impl LayoutContextResources {
 
 #[derive(Clone)]
 pub struct LayoutContext {
+    control: Arc<control::ZoneControl>,
     catalog: LayoutCatalog,
     exclusions: LayoutExclusions,
     publication: LayoutPublication,
@@ -502,6 +505,7 @@ impl LayoutContext {
             Arc::clone(&events),
         );
         Self {
+            control: Arc::default(),
             catalog,
             exclusions,
             publication,
@@ -819,6 +823,9 @@ impl LayoutContext {
         physical_id: DeviceId,
         layout_device_id: &str,
     ) -> bool {
+        if self.is_released(physical_id) {
+            return false;
+        }
         self.convergence
             .active_layout_targets_enabled_device(runtime, physical_id, layout_device_id)
             .await

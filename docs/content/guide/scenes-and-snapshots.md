@@ -127,6 +127,73 @@ The CLI's global `--profile` flag is unrelated. It selects a daemon connection
 profile from `cli.toml`, so scripts can switch between local and remote
 Hypercolor instances. Lighting state is stored only as scenes.
 
+## Preview a look across rooms
+
+Say you want to dim the Studio and turn the Theater walls violet. Put this
+recipe in `dusk.json`. Use the exact names or IDs of your zones.
+
+```json
+{
+  "name": "Dusk",
+  "palette": { "fill": "#6935cf" },
+  "zones": [
+    { "zone": "Studio", "brightness": 35 },
+    { "zone": "Theater", "role": "fill", "brightness": 18, "enabled": true }
+  ]
+}
+```
+
+```bash
+hypercolor scenes compose dusk.json
+hypercolor scenes compose dusk.json --save
+hypercolor scenes activate Dusk
+hypercolor scenes deactivate Dusk
+```
+
+The first command shows the zones and levels. The second saves a snapshot.
+The lights change only on activation. Taking Dusk off by name leaves a newer
+scene in place. If the master is paused, it stays paused.
+
+Each zone takes at most one of `role`, `color` (RGB hex), or `effect` (an exact
+name or ID). Without one, the zone keeps its current layers. A replacement
+leaves layers scoped to individual outputs in place. Brightness runs from 0 to
+100. Omitting `enabled` keeps the zone's current power setting.
+
+Agents can send the recipe to [compose_scene](@/agents/tools-reference.md#compose-scene)
+or `POST /api/v1/scenes/compose`. To save the preview, send the same recipe
+with `preview: false` and copy both `run_epoch` and `revision` from the response.
+If the scene changed, preview again. Activate the returned `scene_id` separately.
+
+## Include Home Assistant lights
+
+For a room with both a Hypercolor zone and ordinary lamps, assign the zone
+light to its Home Assistant area and label each lamp by role. Give each bulb
+one controller. Label a native copy of a Hypercolor light `hypercolor_owned`
+and reserve `role_path` for passage lights you want left alone.
+
+Try this in Home Assistant's action editor with your own area ID.
+
+```yaml
+action: hypercolor.apply_look
+data:
+  look: ember
+  area_id: [studio]
+  mode: mixed
+  preview: true
+```
+
+Check the target list before setting `preview` to `false`. For a temporary
+look, add `remember_as: dinner` and `restore_after: 1800`. After 30 minutes
+Home Assistant restores lights it could track that nobody changed in the
+meantime. A restart clears timers and saved states. Save a Hypercolor scene
+for layered effects or custom controls.
+
+The [Home Assistant integration](https://github.com/hyperb1iss/hypercolor-hass)
+includes the role list and example scripts for Assist. For an always-on setup,
+run a [daemon](@/guide/docker.md) on a host that stays awake and connect it
+alongside your desktop in Home Assistant. Put each controller on one host.
+Home Assistant can select zones from both by area or floor.
+
 ## External automation
 
 Hypercolor does not include a scheduler or trigger engine. An external system
@@ -149,6 +216,7 @@ The scene collection exposes these operations:
 GET    /api/v1/scenes
 POST   /api/v1/scenes
 POST   /api/v1/scenes/snapshot
+POST   /api/v1/scenes/compose
 GET    /api/v1/scenes/{id}
 PUT    /api/v1/scenes/{id}
 DELETE /api/v1/scenes/{id}

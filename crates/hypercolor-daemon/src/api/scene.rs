@@ -87,6 +87,10 @@ pub async fn patch_scene(
 /// `POST /api/v1/scene/deactivate`: take a scene off, everywhere or in some
 /// zones.
 pub async fn deactivate_scene(State(state): State<Arc<AppState>>, request: Request) -> Response {
+    let fence = match parse_if_match(request.headers()) {
+        Ok(expected) => expected,
+        Err(error) => return error.into_response(),
+    };
     let request = match deactivate_request(request).await {
         Ok(request) => request,
         Err(error) => return error.into_response(),
@@ -102,7 +106,11 @@ pub async fn deactivate_scene(State(state): State<Arc<AppState>>, request: Reque
         Ok(zones) => zones,
         Err(error) => return error.into_response(),
     };
-    let command = DeactivateScene { scene_id, zones };
+    let command = DeactivateScene {
+        fence,
+        scene_id,
+        zones,
+    };
     if let Err(error) =
         crate::domain::scene::deactivate_scene(&state.domains.scene_library, command).await
     {

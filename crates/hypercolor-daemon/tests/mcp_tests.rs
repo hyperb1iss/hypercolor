@@ -858,7 +858,7 @@ async fn mcp_http_tools_list_and_call_return_structured_results() {
     let tools = list_payload["result"]["tools"]
         .as_array()
         .expect("tools list array");
-    assert_eq!(tools.len(), 22);
+    assert_eq!(tools.len(), 27);
     assert!(tools.iter().all(|tool| tool["outputSchema"].is_object()));
     assert!(tools.iter().any(|tool| tool["name"] == "set_display_face"));
 
@@ -1364,7 +1364,9 @@ fn set_effect_advertises_only_the_closed_cut_transition() {
     assert_eq!(
         declared,
         vec![
+            "brightness".to_owned(),
             "controls".to_owned(),
+            "enabled".to_owned(),
             "query".to_owned(),
             "transition".to_owned(),
             "zone".to_owned()
@@ -2907,7 +2909,7 @@ async fn read_only_tool_results_match_their_declared_schemas() {
 #[test]
 fn tool_definitions_have_valid_schemas() {
     let tools = build_tool_definitions();
-    assert_eq!(tools.len(), 22);
+    assert_eq!(tools.len(), 27);
     assert!(
         tools
             .iter()
@@ -3125,11 +3127,18 @@ fn tool_annotations_report_what_each_tool_actually_does() {
     for name in [
         "set_brightness",
         "set_output_power",
+        "set_zone_control",
         "adjust_controls",
         "create_scene",
+        "compose_scene",
+        "snapshot_scene",
+        "deactivate_scene",
         "add_layer",
     ] {
-        let expected_idempotent = !matches!(name, "create_scene" | "add_layer");
+        let expected_idempotent = !matches!(
+            name,
+            "create_scene" | "compose_scene" | "snapshot_scene" | "add_layer"
+        );
         assert_eq!(
             annotation(name),
             (false, false, expected_idempotent),
@@ -3394,9 +3403,9 @@ fn prompt_definitions_and_messages_are_valid() {
     assert!(!encoded.contains("hypercolor://profiles"));
     assert!(encoded.contains("does not schedule or trigger scenes"));
     assert!(encoded.contains("create_scene"));
-    assert!(encoded.contains("Activate that scene"));
-    assert!(encoded.contains("call set_effect once"));
-    assert!(encoded.contains("adjust_controls"));
+    assert!(encoded.contains("compose_scene"));
+    assert!(encoded.contains("snapshot_scene"));
+    assert!(encoded.contains("deactivate_scene"));
     assert!(encoded.contains("does not capture the current output"));
 }
 
@@ -3952,7 +3961,6 @@ fn zone_is_an_optional_argument_on_every_zone_verb() {
             "{name} keeps working without a zone"
         );
     }
-    assert_eq!(tools.len(), 22, "zones add arguments, not tools");
 }
 
 #[tokio::test]
@@ -4541,7 +4549,7 @@ async fn concurrent_zone_brightness_calls_report_serialized_predecessors() {
 }
 
 #[tokio::test]
-async fn an_effect_or_color_on_a_zone_switches_it_on_and_wakes_output() {
+async fn a_scoped_effect_or_color_switches_on_only_its_zone() {
     let (state, _tmp) = isolated_state_with_tempdir();
     let state = Arc::new(state);
     let rig = seed_zone_rig(&state).await;
@@ -4570,8 +4578,8 @@ async fn an_effect_or_color_on_a_zone_switches_it_on_and_wakes_output() {
             "{tool} switches the zone on"
         );
         assert!(
-            !state.output_power.snapshot().sleeping(),
-            "{tool} resumes paused output"
+            state.output_power.snapshot().sleeping(),
+            "{tool} must preserve the master pause"
         );
     }
 }
@@ -4683,4 +4691,592 @@ async fn scenes_are_created_and_activated_for_named_zones() {
             .expect("the Default scene should activate");
         assert_eq!(owners().await, left);
     }
+}
+
+#[tokio::test]
+async fn inspect_zone_previews_layer_targets_and_limits_delivery_to_selected_members() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let (base, keyboard) = seed_scope_rig(&state).await;
+    let document = hypercolor_daemon::domain::scene_tree::read_document(&state.domains.scene_tree)
+        .await
+        .expect("rig should read");
+    let zone = &document.zones[0];
+    let preview = execute_tool_with_state(
+        "inspect_zone",
+        &json!({"zone":zone.id,"outputs":["Desk Keyboard", KEYS]}),
+        &state,
+    )
+    .await
+    .expect("the same device and output selectors as add_layer");
+    assert_eq!(preview["revision"], document.revision);
+    assert_eq!(preview["run_epoch"], document.run_epoch);
+    assert_eq!(
+        preview["zone"]["layers"][0]["source"]["effect_id"],
+        base.id.to_string()
+    );
+    assert_eq!(preview["zone"]["members"], json!(zone.members));
+    assert_eq!(preview["selected_outputs"], json!([KEYS, LOGO]));
+    assert_eq!(preview["unobserved_outputs"], json!([KEYS, LOGO]));
+    assert_eq!(preview["delivery"], json!([]));
+    assert!(preview["sampled_at_ms"].is_null());
+
+    let layout_id = &zone
+        .members
+        .iter()
+        .find(|member| member.id.0 == KEYS)
+        .expect("keyboard keys")
+        .device_id;
+    state.device_metrics.store(Arc::new(
+        serde_json::from_value(json!({
+            "taken_at_ms": 456,
+            "items": [{
+                "id": keyboard, "backend_id": "usb", "mapped_layout_ids": [layout_id],
+                "uses_frame_sink": true, "worker_finished": false, "queue_generation": 7,
+                "fps_sent": 3, "fps_queued": 4, "fps_actual": 3, "fps_target": 60,
+                "payload_bps_estimate": 100, "avg_latency_ms": 1, "avg_queue_wait_ms": 0,
+                "avg_write_ms": 1, "frames_received": 4, "frames_sent": 3,
+                "frames_suppressed": 0, "frames_dropped": 0, "errors_total": 1,
+                "write_failure_warnings_total": 1, "last_sequence": 4, "transport_completed": 3,
+                "transport_failed": 1, "last_error": "device offline", "last_sent_ago_ms": 220
+            }]
+        }))
+        .expect("device output sample"),
+    ));
+    let report = execute_tool_with_state(
+        "inspect_zone",
+        &json!({"zone":zone.name,"outputs":[LOGO,STRIP]}),
+        &state,
+    )
+    .await
+    .expect("inspect two outputs");
+    assert_eq!(report["sampled_at_ms"], 456);
+    assert_eq!(report["unobserved_outputs"], json!([STRIP]));
+    assert_eq!(
+        report["delivery"],
+        json!([{
+            "device_id": keyboard, "backend_id":"usb", "outputs":[LOGO],
+            "queue_generation":7, "worker_finished":false,
+            "transport_completed":3, "transport_failed":1, "transport_declined":0,
+            "last_sent_ago_ms":220, "last_error":"device offline"
+        }])
+    );
+    for params in [
+        json!({}),
+        json!({"zone":zone.id,"outputs":[]}),
+        json!({"zone":zone.id,"outputs":["no such lamp"]}),
+    ] {
+        execute_tool_with_state("inspect_zone", &params, &state)
+            .await
+            .expect_err("invalid target");
+    }
+    let after = hypercolor_daemon::domain::scene_tree::read_document(&state.domains.scene_tree)
+        .await
+        .expect("rig should read");
+    assert_eq!(after, document);
+}
+
+#[tokio::test]
+async fn zone_content_power_and_level_commit_in_one_revision() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let rig = seed_zone_rig(&state).await;
+    execute_tool_with_state("set_output_power", &json!({"state":"paused"}), &state)
+        .await
+        .expect("pause global output");
+    let inspect = async || {
+        execute_tool_with_state("inspect_zone", &json!({"zone":rig.custom_id}), &state)
+            .await
+            .expect("the zone should read")
+    };
+    let before = inspect().await;
+    for (tool, args) in [
+        (
+            "set_effect",
+            json!({"query":"Aurora","zone":"Custom","brightness":101}),
+        ),
+        (
+            "set_color",
+            json!({"color":"red","zone":"Custom","zone_brightness":-1}),
+        ),
+    ] {
+        execute_tool_with_state(tool, &args, &state)
+            .await
+            .expect_err("invalid level");
+    }
+    assert_eq!(inspect().await, before);
+    for (tool, args, expected) in [
+        (
+            "set_effect",
+            json!({"query":"Aurora","zone":"Custom","brightness":25,"enabled":false}),
+            0.25,
+        ),
+        (
+            "set_color",
+            json!({"color":"red","zone":"Custom","zone_brightness":50,"brightness":75,"enabled":true}),
+            0.5,
+        ),
+    ] {
+        let revision = inspect().await["revision"].as_u64().expect("revision");
+        let applied = execute_tool_with_state(tool, &args, &state)
+            .await
+            .expect("atomic apply");
+        let current = inspect().await;
+        assert_eq!(current["revision"], revision + 1);
+        assert_eq!(applied["zone"], current["zone"]);
+        assert_eq!(applied["zone"]["brightness"], expected);
+        assert_eq!(applied["zone"]["enabled"], args["enabled"]);
+        assert_eq!(applied["global_state"], "paused");
+        assert_eq!(current["global_output"]["power"], "paused");
+    }
+}
+
+#[tokio::test]
+async fn snapshot_and_named_deactivation_preserve_newer_scenes() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let rig = seed_zone_rig(&state).await;
+    execute_tool_with_state(
+        "set_effect",
+        &json!({"zone":"Custom","query":"Aurora"}),
+        &state,
+    )
+    .await
+    .expect("light the second zone");
+    let saved = execute_tool_with_state(
+        "snapshot_scene",
+        &json!({"name":"Reading","zones":["Custom"],"description":"Desk lamp"}),
+        &state,
+    )
+    .await
+    .expect("snapshot one zone");
+    assert_eq!(saved["covers"], json!([rig.custom_id]));
+    assert_eq!(saved["active_zones"], json!([]));
+    assert_eq!(saved["mutation_mode"], "snapshot");
+    assert_eq!(saved["description"], "Desk lamp");
+    execute_tool_with_state(
+        "create_scene",
+        &json!({"name":"Newer","zones":["Custom"]}),
+        &state,
+    )
+    .await
+    .expect("create second scene");
+    for name in ["Reading", "Newer"] {
+        execute_tool_with_state("activate_scene", &json!({"name":name}), &state)
+            .await
+            .expect("stack scenes");
+    }
+    for args in [
+        json!({}),
+        json!({"name":"Read"}),
+        json!({"name":"Newer","zones":["cust"]}),
+        json!({"name":"Reading","zones":[]}),
+        json!({"name":"Default"}),
+    ] {
+        execute_tool_with_state("deactivate_scene", &args, &state)
+            .await
+            .expect_err("require an exact target");
+    }
+    for name in [saved["id"].clone(), json!("Reading")] {
+        let result = execute_tool_with_state(
+            "deactivate_scene",
+            &json!({"name":name,"zones":[rig.custom_id]}),
+            &state,
+        )
+        .await
+        .expect("take off only Reading, even when repeated");
+        assert!(
+            result["zones"]
+                .as_array()
+                .expect("zones")
+                .iter()
+                .any(|zone| zone["id"] == rig.custom_id && zone["scene"]["name"] == "Newer")
+        );
+    }
+    execute_tool_with_state("deactivate_scene", &json!({"name":"newer"}), &state)
+        .await
+        .expect("remove the top scene");
+    assert_eq!(
+        zone_effect_name(&state, &rig.custom_id).await.as_deref(),
+        Some("Aurora")
+    );
+    assert_eq!(
+        zone_effect_name(&state, &rig.primary_id).await.as_deref(),
+        Some("Current")
+    );
+    let current = execute_tool_with_state("inspect_zone", &json!({"zone":"Custom"}), &state)
+        .await
+        .expect("read previous owner");
+    assert_eq!(current["zone"]["scene"]["name"], "Default");
+}
+
+#[derive(Default)]
+struct LampBackend {
+    trace: std::sync::Mutex<Vec<&'static str>>,
+    pause_refresh: std::sync::atomic::AtomicBool,
+    refreshing: tokio::sync::Notify,
+    resume: tokio::sync::Notify,
+}
+
+#[async_trait::async_trait]
+impl hypercolor_driver_api::DeviceBackend for LampBackend {
+    fn info(&self) -> hypercolor_driver_api::BackendInfo {
+        hypercolor_driver_api::BackendInfo {
+            id: "mock".into(),
+            name: "Lamp".into(),
+            description: "Lamp fixture".into(),
+        }
+    }
+
+    fn adopt_device(
+        &self,
+        _: &hypercolor_driver_api::DiscoveredDevice,
+    ) -> Result<(), hypercolor_types::device::DeviceError> {
+        Ok(())
+    }
+
+    async fn connected_device_info(
+        &self,
+        _: &DeviceId,
+    ) -> Result<Option<DeviceInfo>, hypercolor_types::device::DeviceError> {
+        if self
+            .pause_refresh
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            self.refreshing.notify_one();
+            self.resume.notified().await;
+        }
+        Ok(None)
+    }
+
+    async fn connect(&self, _: &DeviceId) -> Result<(), hypercolor_types::device::DeviceError> {
+        self.trace.lock().expect("trace").push("connect");
+        Ok(())
+    }
+
+    async fn disconnect(&self, _: &DeviceId) -> Result<(), hypercolor_types::device::DeviceError> {
+        self.trace.lock().expect("trace").push("disconnect");
+        Ok(())
+    }
+
+    async fn retire(&self) -> Result<(), hypercolor_types::device::DeviceError> {
+        Ok(())
+    }
+
+    async fn write_colors(
+        &self,
+        _: &DeviceId,
+        _: &[[u8; 3]],
+    ) -> Result<(), hypercolor_types::device::DeviceError> {
+        Ok(())
+    }
+}
+
+async fn seed_handoff_rig(
+    state: &Arc<AppState>,
+    segments: &[&str],
+) -> (Arc<LampBackend>, DeviceId, Output) {
+    let base = insert_test_effect(state, "Current").await;
+    let lamp = Arc::new(LampBackend::default());
+    state
+        .backend_manager
+        .lock()
+        .await
+        .register_backend(lamp.clone());
+    let id = DeviceId::new();
+    let info = DeviceInfo {
+        id,
+        name: "Reading light".into(),
+        vendor: "Mock".into(),
+        family: DeviceFamily::named("mock"),
+        model: None,
+        connection_type: ConnectionType::Network,
+        origin: DeviceOrigin::native("mock", "mock", ConnectionType::Network),
+        segments: segments
+            .iter()
+            .map(|name| SegmentInfo {
+                name: (*name).into(),
+                led_count: 1,
+                topology: DeviceTopologyHint::Strip,
+                color_format: DeviceColorFormat::Rgb,
+                layout_hint: None,
+            })
+            .collect(),
+        firmware_version: None,
+        capabilities: DeviceCapabilities::default(),
+    };
+    state.device_registry.add(info.clone()).await;
+    let fingerprint = state.device_registry.fingerprint_for_id(&id).await;
+    let canonical = DeviceLifecycleManager::canonical_layout_device_id(&info, fingerprint.as_ref());
+    let mut light = scope_output("lamp", "Reading light", &canonical);
+    light.zone_name = Some(segments[0].into());
+    let (_, usb) = insert_test_led_device(state, "Keyboard").await;
+    let layout = test_layout(
+        "desk",
+        vec![light.clone(), scope_output("keyboard", "Keyboard", &usb)],
+    );
+    let mut mutation = state.scene_manager.begin_mutation().await;
+    mutation.realign_primary_layout(&layout);
+    mutation
+        .upsert_primary_zone(
+            &base,
+            HashMap::new(),
+            None,
+            layout,
+            ChangeTrigger::System,
+            None,
+        )
+        .expect("seed room");
+    hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
+        .await
+        .expect("commit room");
+    (lamp, id, light)
+}
+
+async fn set_control(state: &AppState, owner: &str) -> Value {
+    let doc = hypercolor_daemon::domain::scene_tree::read_document(&state.domains.scene_tree)
+        .await
+        .expect("zone");
+    let zone = doc
+        .zones
+        .iter()
+        .find(|z| z.role == hypercolor_types::scene::ZoneRole::Primary)
+        .expect("primary");
+    execute_tool_with_state(
+        "set_zone_control",
+        &json!({"zone":zone.id, "owner":owner}),
+        state,
+    )
+    .await
+    .expect("handoff")
+}
+
+#[tokio::test]
+async fn set_zone_control_releases_and_reclaims_only_network_sessions() {
+    let (state, _dir) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let (lamp, id, _) = seed_handoff_rig(&state, &["Main"]).await;
+    let release = set_control(&state, "vendor").await;
+    assert_eq!(release["released_devices"], json!([id]));
+    assert_eq!(release["changed_devices"], json!([id]));
+    assert_eq!(
+        set_control(&state, "vendor").await["changed_devices"],
+        json!([])
+    );
+    assert_eq!(
+        set_control(&state, "hypercolor").await["changed_devices"],
+        json!([id])
+    );
+    assert_eq!(*lamp.trace.lock().expect("trace"), ["connect"]);
+    let released = set_control(&state, "vendor").await;
+    assert_eq!(released["released_devices"], json!([id]));
+    assert_eq!(
+        *lamp.trace.lock().expect("trace"),
+        ["connect", "disconnect"]
+    );
+    let inspected = execute_tool_with_state(
+        "inspect_zone",
+        &json!({"zone":release["zone"]["id"]}),
+        &state,
+    )
+    .await
+    .expect("inspect");
+    assert_eq!(inspected["released_devices"], json!([id]));
+    assert!(
+        state
+            .device_registry
+            .get(&id)
+            .await
+            .expect("lamp")
+            .user_settings
+            .enabled
+    );
+    let claimed = set_control(&state, "hypercolor").await;
+    assert_eq!(claimed["released_devices"], json!([]));
+    assert_eq!(
+        *lamp.trace.lock().expect("trace"),
+        ["connect", "disconnect", "connect"]
+    );
+    state
+        .device_registry
+        .update_user_settings(&id, None, Some(false), None, None)
+        .await
+        .expect("disable");
+    assert_eq!(
+        set_control(&state, "vendor").await["changed_devices"],
+        json!([])
+    );
+    assert_eq!(
+        set_control(&state, "hypercolor").await["changed_devices"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn set_zone_control_rejects_partial_and_shared_controllers() {
+    let (state, _dir) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let (lamp, _, mut output) = seed_handoff_rig(&state, &["Main", "Other"]).await;
+    let doc = hypercolor_daemon::domain::scene_tree::read_document(&state.domains.scene_tree)
+        .await
+        .expect("zone");
+    let zone = doc.zones[0].id;
+    let release = json!({"zone":zone,"owner":"vendor"});
+    assert_schema_refusal_preserves_state(
+        &state,
+        "set_zone_control",
+        json!({"zone":zone,"owner":"auto"}),
+        "owner",
+    )
+    .await;
+    execute_tool_with_state("set_zone_control", &release, &state)
+        .await
+        .expect_err("partial controller");
+    output.id = "other".into();
+    output.zone_name = Some("Other".into());
+    let mut mutation = state.scene_manager.begin_mutation().await;
+    let custom = mutation
+        .create_zone(SceneId::DEFAULT, "Other".into(), None, (320, 200))
+        .expect("other zone");
+    mutation
+        .assign_output(SceneId::DEFAULT, custom, output, OutputPlacement::AutoGrid)
+        .expect("assign");
+    hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
+        .await
+        .expect("commit");
+    execute_tool_with_state("set_zone_control", &release, &state)
+        .await
+        .expect_err("shared controller");
+    assert_eq!(
+        set_control(&state, "hypercolor").await["changed_devices"],
+        json!([])
+    );
+    assert!(lamp.trace.lock().expect("trace").is_empty());
+}
+
+#[tokio::test]
+async fn set_zone_control_tracks_moved_controllers_and_reclaims_while_offline() {
+    let (state, _dir) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let (lamp, id, output) = seed_handoff_rig(&state, &["Main"]).await;
+    set_control(&state, "vendor").await;
+    let mut mutation = state.scene_manager.begin_mutation().await;
+    let custom = mutation
+        .create_zone(SceneId::DEFAULT, "Other".into(), None, (320, 200))
+        .expect("other zone");
+    mutation
+        .assign_output(SceneId::DEFAULT, custom, output, OutputPlacement::AutoGrid)
+        .expect("move");
+    hypercolor_daemon::domain::scene::commit_scene(&state.domains.scene, mutation)
+        .await
+        .expect("commit");
+    let moved = execute_tool_with_state("inspect_zone", &json!({"zone":"Other"}), &state)
+        .await
+        .expect("inspect");
+    assert_eq!(moved["released_devices"], json!([id]));
+    state.device_registry.remove(&id).await.expect("offline");
+    assert_eq!(
+        set_control(&state, "hypercolor").await["changed_devices"],
+        json!([id])
+    );
+    assert_eq!(
+        set_control(&state, "hypercolor").await["changed_devices"],
+        json!([])
+    );
+    assert!(lamp.trace.lock().expect("trace").is_empty());
+}
+
+#[tokio::test]
+async fn set_zone_control_preserves_disabled_and_busy_controllers() {
+    let (state, _dir) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let (lamp, id, _) = seed_handoff_rig(&state, &["Main"]).await;
+    let doc = hypercolor_daemon::domain::scene_tree::read_document(&state.domains.scene_tree)
+        .await
+        .expect("zone");
+    let direct = state
+        .backend_manager
+        .lock()
+        .await
+        .begin_direct_control("mock", id);
+    execute_tool_with_state(
+        "set_zone_control",
+        &json!({"zone":doc.zones[0].id,"owner":"vendor"}),
+        &state,
+    )
+    .await
+    .expect_err("busy device");
+    drop(direct);
+    assert_eq!(
+        set_control(&state, "vendor").await["changed_devices"],
+        json!([id])
+    );
+    state
+        .device_registry
+        .update_user_settings(&id, None, Some(false), None, None)
+        .await
+        .expect("disable while released");
+    assert_eq!(
+        set_control(&state, "hypercolor").await["changed_devices"],
+        json!([id])
+    );
+    assert!(lamp.trace.lock().expect("trace").is_empty());
+    assert!(
+        !state
+            .device_registry
+            .get(&id)
+            .await
+            .expect("lamp")
+            .user_settings
+            .enabled
+    );
+}
+
+#[tokio::test]
+async fn set_zone_control_cannot_release_between_pairing_open_and_publication() {
+    use hypercolor_daemon::discovery::activate_pairable_device;
+    let (state, _dir) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let (lamp, id, _) = seed_handoff_rig(&state, &["Main"]).await;
+    lamp.pause_refresh
+        .store(true, std::sync::atomic::Ordering::Release);
+    let runtime = state.driver_host().discovery_runtime();
+    let pairing = tokio::spawn(async move { activate_pairable_device(&runtime, id, "mock").await });
+    tokio::time::timeout(Duration::from_secs(5), lamp.refreshing.notified())
+        .await
+        .expect("backend opened, lifecycle still known");
+    let doc = hypercolor_daemon::domain::scene_tree::read_document(&state.domains.scene_tree)
+        .await
+        .expect("zone");
+    let error = execute_tool_with_state(
+        "set_zone_control",
+        &json!({"zone":doc.zones[0].id,"owner":"vendor"}),
+        &state,
+    )
+    .await
+    .expect_err("pair in progress");
+    assert!(error.to_string().contains("connecting"), "{error}");
+    lamp.resume.notify_one();
+    assert!(pairing.await.expect("join").expect("paired"));
+    assert_eq!(
+        set_control(&state, "vendor").await["changed_devices"],
+        json!([id])
+    );
+    let runtime = state.driver_host().discovery_runtime();
+    assert!(
+        !activate_pairable_device(&runtime, id, "mock")
+            .await
+            .expect("released")
+    );
+    #[cfg(feature = "persistence-test-hooks")]
+    state
+        .domains
+        .layout
+        .test_workflows()
+        .sync_connectivity(runtime, Some(std::collections::HashSet::from([id])))
+        .await;
+    assert_eq!(
+        *lamp.trace.lock().expect("trace"),
+        ["connect", "disconnect"]
+    );
 }

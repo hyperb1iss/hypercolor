@@ -98,9 +98,22 @@ impl SelectorError {
 /// Precedence is exact serialized id, exact case-insensitive name, then a
 /// unique case-insensitive name substring. Unnamed candidates participate only
 /// in the id stage.
-pub fn resolve<T>(
+pub fn resolve<T>(query: &str, candidates: Vec<SelectorCandidate<T>>) -> Result<T, SelectorError> {
+    resolve_candidate(query, candidates, true)
+}
+
+/// Resolve an explicit target without widening it to a partial name.
+pub(super) fn resolve_exact<T>(
+    query: &str,
+    candidates: Vec<SelectorCandidate<T>>,
+) -> Result<T, SelectorError> {
+    resolve_candidate(query, candidates, false)
+}
+
+fn resolve_candidate<T>(
     query: &str,
     mut candidates: Vec<SelectorCandidate<T>>,
+    allow_partial: bool,
 ) -> Result<T, SelectorError> {
     let query = query.trim().to_owned();
     candidates.sort_by(|left, right| compare_details(&left.detail, &right.detail));
@@ -122,7 +135,7 @@ pub fn resolve<T>(
         return result;
     }
 
-    let substring_matches = if lowercase_query.is_empty() {
+    let substring_matches = if !allow_partial || lowercase_query.is_empty() {
         Vec::new()
     } else {
         matching_indices(&candidates, |candidate| {

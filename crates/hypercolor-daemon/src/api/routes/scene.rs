@@ -35,7 +35,8 @@ pub(super) fn router() -> OpenApiRouter<Arc<AppState>> {
                     "scenes",
                     "Take a scene off, everywhere or in some zones",
                 )
-                .optional_body::<hypercolor_types::api::scene::DeactivateSceneRequest>(),
+                .optional_body::<hypercolor_types::api::scene::DeactivateSceneRequest>()
+                .fenced(),
             ],
         ))
         .routes(openapi::documented_route(

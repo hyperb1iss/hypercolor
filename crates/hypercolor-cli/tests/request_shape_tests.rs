@@ -2234,3 +2234,41 @@ async fn effects_install_uploads_the_file_and_applies_it_by_id() -> Result<()> {
     assert!(report["activated"].is_object());
     Ok(())
 }
+
+#[tokio::test]
+async fn scenes_compose_requires_an_explicit_save_even_when_the_recipe_disables_preview()
+-> Result<()> {
+    async fn compose(
+        State(body): State<SharedBody>,
+        Json(request): Json<serde_json::Value>,
+    ) -> Json<serde_json::Value> {
+        *body.lock().await = Some(request.clone());
+        Json(serde_json::json!({"data": {
+            "name": "Dusk", "preview": request["preview"], "zones": [],
+            "revision": 8, "run_epoch": "test"
+        }}))
+    }
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("look.json");
+    std::fs::write(
+        &path,
+        r##"{"name":"Dusk","preview":false,"palette":{"fill":"#7733aa"},"zones":[{"zone":"Studio","role":"fill"}]}"##,
+    )?;
+    let captured = Arc::new(Mutex::new(None));
+    let router = Router::new()
+        .route("/api/v1/scenes/compose", post(compose))
+        .with_state(Arc::clone(&captured));
+    let (port, shutdown_tx, task) = spawn_server(router).await?;
+    let mut args = vec!["scenes", "compose", path.to_str().context("UTF-8 fixture")?];
+    for preview in [true, false] {
+        run_hyper(port, &args).await?;
+        let body = captured.lock().await.take().context("missing recipe")?;
+        assert_eq!(body["preview"], preview);
+        assert_eq!(body["zones"][0]["role"], "fill");
+        assert_eq!(body["palette"]["fill"], "#7733aa");
+        args.push("--save");
+    }
+    let _ = shutdown_tx.send(());
+    task.await?;
+    Ok(())
+}

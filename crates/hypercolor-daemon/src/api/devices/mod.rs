@@ -1209,7 +1209,7 @@ async fn run_identify_flash(
     on_frame: Vec<[u8; 3]>,
     duration: Duration,
     disconnect_after_identify: bool,
-    direct_control: DirectControlGuard,
+    direct_control: IdentifyControl,
 ) {
     if on_frame.is_empty() {
         return;
@@ -1295,7 +1295,7 @@ async fn run_identify_flash(
         }
     }
 
-    drop(direct_control);
+    drop(direct_control.direct);
 
     let power = output_power.snapshot();
     if power.sleeping() {
@@ -1401,13 +1401,23 @@ async fn write_identify_frame(
     Ok(())
 }
 
+struct IdentifyControl {
+    direct: DirectControlGuard,
+    _lease: crate::domain::layout::ConnectionLease,
+}
+
 async fn prepare_identify_backend(
     state: &Arc<AppState>,
     device_id: DeviceId,
     info: &DeviceInfo,
     device_state: DeviceState,
     backend_id: &str,
-) -> Result<(BackendIo, bool, DirectControlGuard), DomainError> {
+) -> Result<(BackendIo, bool, IdentifyControl), DomainError> {
+    let control = state
+        .domains
+        .layout
+        .connection_lease(device_id)
+        .ok_or_else(|| DomainError::conflict("Reclaim the controller before identifying it"))?;
     if !device_state.is_renderable()
         && let Some(reason) = inventory::bridge_output_disabled_reason(state, device_id, info).await
     {
@@ -1508,7 +1518,14 @@ async fn prepare_identify_backend(
         .await
         .begin_direct_control(backend_id, device_id);
 
-    Ok((direct_backend, disconnect_after_identify, direct_control))
+    Ok((
+        direct_backend,
+        disconnect_after_identify,
+        IdentifyControl {
+            direct: direct_control,
+            _lease: control,
+        },
+    ))
 }
 
 /// The identify responses echo the requested color back as uppercase

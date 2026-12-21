@@ -26,6 +26,18 @@ pub(super) fn router() -> OpenApiRouter<Arc<AppState>> {
             ],
         ))
         .routes(openapi::documented_route(
+            "/scenes/compose",
+            axum::routing::post(scenes::compose_scene),
+            [
+                OperationDoc::post::<hypercolor_types::api::scenes::ComposedScene>(
+                    "compose_scene",
+                    "scenes",
+                    "Preview or save a coordinated look without switching scenes",
+                )
+                .body::<hypercolor_types::api::scenes::ComposeSceneRequest>(),
+            ],
+        ))
+        .routes(openapi::documented_route(
             "/scenes/snapshot",
             axum::routing::post(scenes::snapshot_scene),
             [
@@ -60,7 +72,8 @@ pub(super) fn router() -> OpenApiRouter<Arc<AppState>> {
                     "delete_scene",
                     "scenes",
                     "Delete scene",
-                ),
+                )
+                .fenced(),
             ],
         ))
         .routes(openapi::documented_route(
@@ -72,7 +85,8 @@ pub(super) fn router() -> OpenApiRouter<Arc<AppState>> {
                     "scenes",
                     "Activate scene",
                 )
-                .optional_body::<hypercolor_types::api::scenes::ActivateSceneRequest>(),
+                .optional_body::<hypercolor_types::api::scenes::ActivateSceneRequest>()
+                .fenced(),
             ],
         ))
 }

@@ -472,7 +472,10 @@ pub(crate) async fn desired_connect_behavior(
     )
     .await;
 
-    if !user_enabled || !discovered_behavior.should_auto_connect() {
+    if !user_enabled
+        || !discovered_behavior.should_auto_connect()
+        || runtime.layout.is_released(device_id)
+    {
         return hypercolor_driver_api::DiscoveryConnectBehavior::Deferred;
     }
 

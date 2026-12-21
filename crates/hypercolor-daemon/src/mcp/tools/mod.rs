@@ -18,6 +18,7 @@ use crate::mcp::selector::SelectorError;
 
 mod authoring;
 mod canvas;
+mod composition;
 mod devices;
 mod displays;
 mod effects;
@@ -100,6 +101,11 @@ pub fn build_tool_definitions() -> Vec<ToolDefinition> {
         scenes::build_activate_scene(),
         scenes::build_list_scenes(),
         scenes::build_create_scene(),
+        composition::build_compose_scene(),
+        scenes::build_snapshot_scene(),
+        scenes::build_deactivate_scene(),
+        zones::build_inspect_zone(),
+        zones::build_set_zone_control(),
         system::build_get_audio_state(),
         system::build_get_sensor_data(),
         displays::build_set_display_face(),
@@ -535,7 +541,12 @@ async fn execute_structured_tool(
         "get_status" => system::handle_get_status_with_state(state).await,
         "activate_scene" => scenes::handle_activate_scene_with_state(params, state).await,
         "list_scenes" => scenes::handle_list_scenes_with_state(params, state).await,
+        "compose_scene" => composition::handle_compose_scene(params, state).await,
         "create_scene" => scenes::handle_create_scene_with_state(params, state).await,
+        "snapshot_scene" => scenes::handle_snapshot_scene_with_state(params, state).await,
+        "deactivate_scene" => scenes::handle_deactivate_scene_with_state(params, state).await,
+        "inspect_zone" => zones::handle_inspect_zone_with_state(params, state).await,
+        "set_zone_control" => zones::handle_set_zone_control_with_state(params, state).await,
         "get_audio_state" => system::handle_get_audio_state_with_state(state),
         "get_sensor_data" => system::handle_get_sensor_data_with_state(params, state),
         "set_display_face" => displays::handle_set_display_face_with_state(params, state).await,

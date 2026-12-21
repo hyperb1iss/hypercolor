@@ -5,7 +5,10 @@ use serde_json::{Value, json};
 use super::zones::{ZoneMatch, requested_zones, resolve_zone, zones_schema};
 use super::{ToolDefinition, ToolError, output_schema, serialize_result};
 use crate::app_state::AppState;
-use crate::domain::scene::{ActivateScene, CreateScene, activate_scene, create_scene};
+use crate::domain::scene::{
+    ActivateScene, CreateScene, DeactivateScene, SnapshotScene, activate_scene_fenced,
+    create_scene, deactivate_scene, snapshot_scene,
+};
 use crate::domain::scene_tree::{ClearScene, PatchLayerControls};
 use crate::domain::{DomainError, DomainErrorDetails, MutationContext};
 use crate::mcp::results::{
@@ -14,7 +17,7 @@ use crate::mcp::results::{
 use crate::mcp::selector::SelectorCandidate;
 use crate::resource_summary::scene_summary;
 use hypercolor_types::api::scene::{PatchControlsRequest, SceneDocument, SceneFence};
-use hypercolor_types::api::scenes::ActivatedSceneRef;
+use hypercolor_types::api::scenes::{ActivatedSceneRef, SceneSummary};
 use hypercolor_types::control::control_value_json_schema;
 use hypercolor_types::scene::{SceneKind, SceneMutationMode};
 
@@ -39,7 +42,9 @@ pub(super) fn build_activate_scene() -> ToolDefinition {
                     "minimum": 0,
                     "maximum": 10000
                 },
-                "zones": zones_schema("Activate the scene for these of the zones it covers, each a zone ID or exact name. Omit to change every zone it covers")
+                "zones": zones_schema("Activate the scene for these of the zones it covers, each a zone ID or exact name. Omit to change every zone it covers"),
+                "revision": {"type":"integer", "minimum":0, "description":"Revision returned with run_epoch by compose_scene or inspect_zone"},
+                "run_epoch": {"type":"string", "minLength":1, "description":"Daemon run paired with revision"}
             },
             "required": ["name"],
             "additionalProperties": false
@@ -113,6 +118,51 @@ pub(super) fn build_create_scene() -> ToolDefinition {
     }
 }
 
+pub(super) fn build_snapshot_scene() -> ToolDefinition {
+    ToolDefinition {
+        name: "snapshot_scene".into(),
+        title: "Snapshot Scene".into(),
+        description: "Save the current look of the selected zones as a new locked scene without activating it. Omit zones to capture the whole rig. Keep the returned id to activate it later.".into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "pattern": "\\S", "description": "Name for the saved scene" },
+                "description": { "type": "string", "description": "What this scene captures" },
+                "zones": zones_schema("Capture only these zones by ID or exact name")
+            },
+            "required": ["name"],
+            "additionalProperties": false
+        }),
+        output_schema: output_schema::<SceneSummary>(),
+        read_only: false,
+        destructive: false,
+        idempotent: false,
+    }
+}
+
+pub(super) fn build_deactivate_scene() -> ToolDefinition {
+    ToolDefinition {
+        name: "deactivate_scene".into(),
+        title: "Deactivate Named Scene".into(),
+        description: "Take only the named scene off, revealing the scenes beneath it. Keeps newer scenes in place. Omit zones to remove this scene everywhere. Returns the current live scene.".into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "pattern": "\\S", "description": "Saved scene ID or exact name" },
+                "zones": zones_schema("Take this scene off only these zones by ID or exact name"),
+                "revision": {"type":"integer", "minimum":0, "description":"Revision returned with run_epoch by inspect_zone"},
+                "run_epoch": {"type":"string", "minLength":1, "description":"Daemon run paired with revision"}
+            },
+            "required": ["name"],
+            "additionalProperties": false
+        }),
+        output_schema: output_schema::<SceneDocument>(),
+        read_only: false,
+        destructive: false,
+        idempotent: true,
+    }
+}
+
 pub(super) fn build_clear_zone() -> ToolDefinition {
     ToolDefinition {
         name: "clear_zone".into(),
@@ -180,6 +230,21 @@ pub(super) fn build_adjust_controls() -> ToolDefinition {
 
 // ── Handlers ──────────────────────────────────────────────────────────────
 
+fn requested_fence(params: &Value) -> Result<Option<SceneFence>, ToolError> {
+    match (params.get("run_epoch"), params.get("revision")) {
+        (None, None) => Ok(None),
+        (Some(epoch), Some(revision))
+            if let (Some(epoch), Some(revision)) = (epoch.as_str(), revision.as_u64()) =>
+        {
+            Ok(Some(SceneFence::new(epoch, revision)))
+        }
+        _ => Err(ToolError::InvalidParam {
+            param: "revision".into(),
+            reason: "supply run_epoch and revision together".into(),
+        }),
+    }
+}
+
 pub(super) async fn handle_activate_scene_with_state(
     params: &Value,
     state: &AppState,
@@ -206,13 +271,14 @@ pub(super) async fn handle_activate_scene_with_state(
             .map_err(|error| ToolError::selector("name", error))?
     };
 
-    let activated = activate_scene(
+    let activated = activate_scene_fenced(
         &state.domains.scene_library,
         ActivateScene {
             scene_id: scene.id,
             zones: requested_zones(params, state).await?,
             transition_ms: Some(transition_ms),
         },
+        requested_fence(params)?,
     )
     .await
     .map_err(|error| match error {
@@ -233,6 +299,61 @@ pub(super) async fn handle_activate_scene_with_state(
         },
         transition_ms,
     })
+}
+
+pub(super) async fn handle_snapshot_scene_with_state(
+    params: &Value,
+    state: &AppState,
+) -> Result<Value, ToolError> {
+    let created = snapshot_scene(
+        &state.domains.scene_library,
+        SnapshotScene {
+            name: params["name"]
+                .as_str()
+                .ok_or_else(|| ToolError::MissingParam("name".into()))?
+                .to_owned(),
+            description: params
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            zones: requested_zones(params, state).await?,
+        },
+    )
+    .await?;
+    serialize_result(scene_summary(
+        &created.scene,
+        &state.scene_manager.snapshot().await,
+    ))
+}
+
+pub(super) async fn handle_deactivate_scene_with_state(
+    params: &Value,
+    state: &AppState,
+) -> Result<Value, ToolError> {
+    let name = params["name"]
+        .as_str()
+        .ok_or_else(|| ToolError::MissingParam("name".into()))?;
+    let candidates = state
+        .scene_manager
+        .snapshot()
+        .await
+        .list()
+        .into_iter()
+        .filter(|scene| scene.kind == SceneKind::Named)
+        .map(|scene| SelectorCandidate::named(scene.id.to_string(), scene.name.clone(), scene.id))
+        .collect();
+    let scene_id = crate::mcp::selector::resolve_exact(name, candidates)
+        .map_err(|error| ToolError::selector("name", error))?;
+    deactivate_scene(
+        &state.domains.scene_library,
+        DeactivateScene {
+            fence: requested_fence(params)?,
+            scene_id: Some(scene_id),
+            zones: requested_zones(params, state).await?,
+        },
+    )
+    .await?;
+    serialize_result(crate::domain::scene_tree::read_document(&state.domains.scene_tree).await?)
 }
 
 pub(super) async fn handle_clear_zone_with_state(

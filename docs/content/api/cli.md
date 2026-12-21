@@ -329,6 +329,8 @@ hypercolor scenes active
 hypercolor scenes create "Movie Night" --description "Dim and warm"
 hypercolor scenes snapshot "Current Rig" --description "Captured live state"
 hypercolor scenes snapshot "Theater Dim" --zone Theater    # One zone only
+hypercolor scenes compose dusk.json                       # Preview the recipe
+hypercolor scenes compose dusk.json --save                # Save without activating
 hypercolor scenes activate "Movie Night" --transition 250
 hypercolor scenes activate "Movie Night" --zone Theater    # Leave the rest alone
 hypercolor scenes deactivate                  # Back to the scene beneath it
@@ -338,6 +340,10 @@ hypercolor scenes activate default            # Take every saved scene off
 hypercolor scenes info "Movie Night"
 hypercolor scenes delete "Movie Night" --yes
 ```
+
+Use `scenes compose` with a [JSON recipe](@/guide/scenes-and-snapshots.md#preview-a-look-across-rooms).
+The CLI always previews unless you pass `--save`, even if the file sets
+`preview` to `false`.
 
 `scenes create` flags:
 

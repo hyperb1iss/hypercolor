@@ -19,6 +19,8 @@
 //! returned [`SceneCommit`], because after admission the retry
 //! supervisor owns the bytes and the mutation is going to land.
 
+mod composition;
+pub(crate) use composition::compose_scene;
 pub(crate) mod portable;
 
 use std::collections::{HashMap, HashSet};
@@ -1473,12 +1475,10 @@ impl SceneMutation {
 
     /// Whether a scene says what is about no one zone: the named layout, the
     /// activation brightness, unassigned outputs, unplaced screens. The scene
-    /// that owns the primary zone does.
+    /// that owns the primary zone does unless it covers lighting alone.
     #[must_use]
     pub fn speaks_for_the_rig(&self, scene_id: SceneId) -> bool {
-        self.primary_zone_id()
-            .and_then(|zone_id| self.candidate.zone_owner(zone_id))
-            == Some(scene_id)
+        self.candidate.rig_owner() == Some(scene_id)
     }
 
     /// Take a zone out of the hands of any locked scene, so a request that
@@ -1798,8 +1798,14 @@ impl SceneMutation {
     ) -> Result<Zone, ZoneMutationError> {
         let zone = self.candidate.update_zone_meta(&scene_id, zone_id, patch)?;
         self.persists_scene_content = true;
-        self.events
-            .push(zone_changed_event(scene_id, &zone, ZoneChangeKind::Updated));
+        if !self.events.iter().any(|event| {
+            matches!(event,
+                HypercolorEvent::ZoneChanged { scene_id: owner, zone_id: id, .. }
+                if *owner == scene_id && *id == zone_id
+            )
+        }) {
+            self.record_zone_change(scene_id, &zone, ZoneChangeKind::Updated);
+        }
         Ok(zone)
     }
 
@@ -2071,21 +2077,7 @@ impl SceneMutation {
         super::scene_tree::ensure_live_zone_mutable(self, target.zone_id)?;
         self.open_zone(target.zone_id);
         let scene_id = self.live_scene_id()?;
-        let linear = color.to_linear();
-        let layer = SceneLayer {
-            id: SceneLayerId::new(),
-            name: None,
-            source: hypercolor_types::layer::LayerSource::ColorFill {
-                rgba: [linear.r, linear.g, linear.b, linear.a],
-            },
-            blend: hypercolor_types::layer::BlendMode::Replace,
-            opacity: 1.0,
-            transform: hypercolor_types::layer::LayerTransform::default(),
-            adjust: hypercolor_types::layer::LayerAdjust::default(),
-            bindings: Vec::new(),
-            enabled: true,
-            scope: None,
-        };
+        let layer = color_layer(color);
         let (zone, _) = self
             .candidate
             .replace_zone_base_layer(scene_id, target.zone_id, layer)
@@ -2840,11 +2832,20 @@ pub async fn activate_scene(
     ctx: &SceneLibraryContext,
     command: ActivateScene,
 ) -> Result<SceneActivated, DomainError> {
+    activate_scene_fenced(ctx, command, None).await
+}
+
+pub(crate) async fn activate_scene_fenced(
+    ctx: &SceneLibraryContext,
+    command: ActivateScene,
+    fence: Option<SceneFence>,
+) -> Result<SceneActivated, DomainError> {
     let media_admission = ctx.scene.media_admission_context().await;
     let _activation_guard = ctx.layout.acquire_scene_activation_guard().await;
     let layout_guard = ctx.layout.acquire_update_guard().await;
 
     let mut mutation = ctx.scene.begin_mutation().await;
+    super::scene_tree::check_scene_fence(&mutation, fence.as_ref())?;
     // Read after the mutation begins. Its commit lands only if nothing
     // else committed since, so the table it installs was read later than
     // any table already installed and cannot take a newer one back.
@@ -3225,22 +3226,68 @@ pub async fn snapshot_scene(
 ) -> Result<SceneWritten, DomainError> {
     let _layout_guard = ctx.layout.acquire_update_guard().await;
     let mut mutation = ctx.scene.begin_mutation().await;
-    let active = mutation
+    let scene = snapshot_candidate(ctx, &mutation, command, SnapshotScope::Scene)?;
+    mutation.create_scene(scene.clone())?;
+    let commit = ctx.scene.commit(mutation).await?;
+
+    Ok(SceneWritten { scene, commit })
+}
+
+fn color_layer(color: hypercolor_color::Rgb) -> SceneLayer {
+    let linear = color.to_linear();
+    SceneLayer {
+        id: SceneLayerId::new(),
+        name: None,
+        source: hypercolor_types::layer::LayerSource::ColorFill {
+            rgba: [linear.r, linear.g, linear.b, linear.a],
+        },
+        blend: hypercolor_types::layer::BlendMode::Replace,
+        opacity: 1.0,
+        transform: hypercolor_types::layer::LayerTransform::default(),
+        adjust: hypercolor_types::layer::LayerAdjust::default(),
+        bindings: Vec::new(),
+        enabled: true,
+        scope: None,
+    }
+}
+
+enum SnapshotScope {
+    Scene,
+    Lighting,
+}
+
+fn snapshot_candidate(
+    ctx: &SceneLibraryContext,
+    mutation: &SceneMutation,
+    command: SnapshotScene,
+    scope: SnapshotScope,
+) -> Result<Scene, DomainError> {
+    let mut active = mutation
         .scenes()
         .active_scene()
         .cloned()
         .ok_or_else(|| DomainError::conflict("no active scene to snapshot"))?;
     let zones = command.zones.as_deref();
     ensure_rig_zones(mutation.scenes(), zones)?;
-    let whole_rig = mutation
-        .primary_zone_id()
-        .is_none_or(|primary| names_zone(zones, primary));
+    let key = hypercolor_core::scene::ZONE_ONLY;
+    let whole_rig = match scope {
+        SnapshotScope::Scene => {
+            active.metadata.remove(key);
+            mutation
+                .primary_zone_id()
+                .is_none_or(|primary| names_zone(zones, primary))
+        }
+        SnapshotScope::Lighting => {
+            active.metadata = HashMap::from([(key.to_owned(), "true".to_owned())]);
+            false
+        }
+    };
     let layout_id = if whole_rig {
         Some(ctx.layout.active_layout_id()?)
     } else {
         None
     };
-    let scene = Scene {
+    Ok(Scene {
         id: SceneId::new(),
         name: command.name,
         description: command.description,
@@ -3268,12 +3315,7 @@ pub async fn snapshot_scene(
         layout_id,
         activation_brightness: None,
         ..active
-    };
-
-    mutation.create_scene(scene.clone())?;
-    let commit = ctx.scene.commit(mutation).await?;
-
-    Ok(SceneWritten { scene, commit })
+    })
 }
 
 /// Replace every client-authored field of one stored scene.
@@ -3637,6 +3679,7 @@ fn replacement_layer(
 pub async fn delete_scene(
     ctx: &SceneLibraryContext,
     scene_id: SceneId,
+    fence: Option<SceneFence>,
 ) -> Result<SceneDeleted, DomainError> {
     if scene_id.is_default() {
         return Err(DomainError::conflict("Default scene cannot be deleted"));
@@ -3645,6 +3688,7 @@ pub async fn delete_scene(
     let _activation_guard = ctx.layout.acquire_scene_activation_guard().await;
 
     let mut mutation = ctx.scene.begin_mutation().await;
+    super::scene_tree::check_scene_fence(&mutation, fence.as_ref())?;
     let previous_scene_id = mutation.scenes().active_scene_id().copied();
     let was_active = mutation.scenes().priority_stack().contains(&scene_id);
     let scene = mutation.delete_scene(&scene_id)?;
@@ -3669,6 +3713,8 @@ pub async fn delete_scene(
 /// Take a scene off.
 #[derive(Debug, Clone, Default)]
 pub struct DeactivateScene {
+    /// Refuse a handback if a later edit changed the scene.
+    pub fence: Option<SceneFence>,
     /// The scene to take off, on top or not. `None` takes the active one, or
     /// with `zones` whichever owns each of them.
     pub scene_id: Option<SceneId>,
@@ -3696,6 +3742,7 @@ pub async fn deactivate_scene(
     let _activation_guard = ctx.layout.acquire_scene_activation_guard().await;
 
     let mut mutation = ctx.scene.begin_mutation().await;
+    super::scene_tree::check_scene_fence(&mutation, command.fence.as_ref())?;
     // Read after the mutation begins. Its commit lands only if nothing
     // else committed since, so the table it installs was read later than
     // any table already installed and cannot take a newer one back.

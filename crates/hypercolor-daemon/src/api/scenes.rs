@@ -190,14 +190,19 @@ pub async fn update_scene(
 pub async fn delete_scene(
     State(state): State<Arc<AppState>>,
     ApiPath(id): ApiPath<String>,
+    headers: HeaderMap,
 ) -> Response {
+    let fence = match crate::api::scene::parse_if_match(&headers) {
+        Ok(fence) => fence,
+        Err(error) => return error.into_response(),
+    };
     let manager = state.scene_manager.snapshot().await;
     let Some(scene_id) = resolve_scene_id(&manager, &id) else {
         return DomainError::not_found(ResourceKind::Scene, &id).into_response();
     };
 
     if let Err(error) =
-        crate::domain::scene::delete_scene(&state.domains.scene_library, scene_id).await
+        crate::domain::scene::delete_scene(&state.domains.scene_library, scene_id, fence).await
     {
         return match error {
             // The service reports the resolved id; the caller gets back
@@ -216,8 +221,13 @@ pub async fn delete_scene(
 pub async fn activate_scene(
     State(state): State<Arc<AppState>>,
     ApiPath(id): ApiPath<String>,
+    headers: HeaderMap,
     body: Option<ApiJson<ActivateSceneRequest>>,
 ) -> Response {
+    let fence = match crate::api::scene::parse_if_match(&headers) {
+        Ok(fence) => fence,
+        Err(error) => return error.into_response(),
+    };
     let request = body.map(|ApiJson(body)| body).unwrap_or_default();
     let Some(scene_id) = resolve_scene_id(&state.scene_manager.snapshot().await, &id) else {
         return DomainError::not_found(ResourceKind::Scene, &id).into_response();
@@ -227,13 +237,14 @@ pub async fn activate_scene(
         Err(error) => return error.into_response(),
     };
 
-    let activated = match crate::domain::scene::activate_scene(
+    let activated = match crate::domain::scene::activate_scene_fenced(
         &state.domains.scene_library,
         crate::domain::scene::ActivateScene {
             scene_id,
             zones,
             transition_ms: request.transition_ms,
         },
+        fence,
     )
     .await
     {
@@ -281,4 +292,15 @@ fn resolve_stored_scene_id(manager: &SceneManager, id_or_name: &str) -> Option<S
             .get(scene_id)
             .is_some_and(|scene| scene.kind == SceneKind::Named)
     })
+}
+
+/// Prepare a scene without changing live output.
+pub async fn compose_scene(
+    State(state): State<Arc<AppState>>,
+    ApiJson(body): ApiJson<hypercolor_types::api::scenes::ComposeSceneRequest>,
+) -> Response {
+    match crate::domain::scene::compose_scene(&state.domains.scene_library, body).await {
+        Ok(plan) => envelope::ok(plan),
+        Err(error) => error.into_response(),
+    }
 }

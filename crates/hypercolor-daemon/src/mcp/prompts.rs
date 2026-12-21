@@ -187,7 +187,7 @@ fn build_mood_lighting_messages(arguments: &Value) -> Value {
                 "role": "user",
                 "content": {
                     "type": "text",
-                    "text": format!("{audio_guidance} Choose one deterministic best match from the catalog for the requested mood and hardware. Call set_effect exactly once. The rig may have several zones, listed in hypercolor://zones: when the mood is for one space, pass that zone's exact name as zone; omitted, set_effect fills the primary zone. Use the returned zone and layer identities with adjust_controls to tune the applied layer. Explain the selection and final controls without applying alternate candidates.")
+                    "text": format!("{audio_guidance} Choose one deterministic best match from the catalog for the requested mood and hardware. Call set_effect exactly once. The rig may have several zones, listed in hypercolor://zones: when the mood is for one space, inspect_zone first and pass its ID as zone. This preserves global pause. Without a zone, set_effect fills the primary zone and can resume every enabled zone. Use the returned zone and layer identities with adjust_controls to tune the applied layer. Explain the selection and final controls without applying alternate candidates.")
                 }
             }
         ]
@@ -300,7 +300,7 @@ fn build_setup_automation_messages(arguments: &Value) -> Value {
                 "role": "user",
                 "content": {
                     "type": "text",
-                    "text": "Hypercolor does not schedule or trigger scenes. Define the desired reusable state, then create_scene to make an empty named scene when needed. Activate that scene, choose one catalog effect, and call set_effect once. When the rig has several zones (hypercolor://zones lists them), an automation can drive one: set_effect, set_color, set_brightness, and set_output_power take a zone by ID or exact name, and a stored automation should keep the ID so a rename cannot retarget it; without one, content goes to the primary zone and brightness and power apply to the whole rig. Use the returned zone and layer identities with adjust_controls for final tuning. Creating a scene does not capture the current output. The external scheduler must call activate_scene when its own conditions match."
+                    "text": "Hypercolor does not schedule or trigger scenes. Inspect the requested zones with inspect_zone. Use compose_scene to preview a new look, check the target zones, then save with preview=false and the preview's revision and run_epoch. For the current look, use snapshot_scene with the chosen zones. The create_scene tool starts empty and does not capture the current output. Give the external scheduler the saved scene ID and zone IDs. Have it call activate_scene when the conditions match and deactivate_scene with that same scene ID to release only its own scene. A zone can be on while global output is paused. Preserve global pause unless the user asked to resume the whole rig."
                 }
             }
         ]
