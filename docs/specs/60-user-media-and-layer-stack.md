@@ -1798,8 +1798,8 @@ that broadcasts one media asset across multiple render groups with
 per-group transforms.
 
 Lottie decoding and scene-wide broadcast routing are now in tree. Stream
-URL assets are accepted and run through a rolling latest-frame gstreamer
-worker with reconnect/backoff. Configurable private-network stream
+URL assets are accepted and run through a rolling latest-frame worker
+with reconnect/backoff, on the platform decoder of §6.3 (Linux only). Configurable private-network stream
 allowlists and video/livestream producer hard caps are in tree. The stream
 path decodes to RGBA canvases, uploads stream frames to
 `ProducerFrame::GpuTexture` when wgpu is active, and surfaces worker
@@ -1809,18 +1809,11 @@ errors through layer health.
 
 ## 17. Known Constraints
 
-### 17.1 gstreamer License Surface
+### 17.1 Decoder License Surface
 
-gstreamer is LGPL. We already pull it transitively via Servo on Linux,
-but we need to confirm:
-
-```bash
-cargo tree -p hypercolor-daemon | grep gstreamer
-```
-
-It was absent, and video first sat behind a `media-video` feature no
-release enabled. It now uses each platform's own decoder (§6.3), which
-bundles and links nothing. Lottie (rlottie, LGPL) stays behind
+Video first sat behind a `media-video` feature that linked GStreamer
+(LGPL), which no release enabled. It now uses each platform's own decoder
+(§6.3), which bundles and links nothing. Lottie (rlottie, LGPL) stays behind
 `media-lottie`.
 
 ### 17.2 Layer Count Ceiling
