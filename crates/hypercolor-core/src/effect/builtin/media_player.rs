@@ -83,14 +83,12 @@ impl MediaPlayerRenderer {
             return Ok(None);
         };
         let stream_url_policy = library.stream_url_policy().clone();
-        // Release the library lock before the potentially slow decode.
         drop(library);
-        Ok(MediaProducer::from_path_with_stream_policy(
+        Ok(Some(MediaProducer::open(
             &object_path,
             &record.mime_type,
             &stream_url_policy,
-        )
-        .ok())
+        )))
     }
 }
 
@@ -113,7 +111,11 @@ impl EffectRenderer for MediaPlayerRenderer {
             self.producer = producer;
             self.asset_dirty = false;
         }
-        let Some(producer) = &self.producer else {
+        let Some(producer) = self
+            .producer
+            .as_ref()
+            .filter(|producer| producer.has_renderable_frame())
+        else {
             canvas.clear();
             return Ok(());
         };
@@ -189,9 +191,10 @@ impl EffectRenderer for MediaPlayerRenderer {
     fn is_warming(&self) -> bool {
         // Any other outcome of resolving the asset is final.
         self.asset_dirty
-            || self.producer.as_ref().is_some_and(|producer| {
-                !producer.has_renderable_frame() && producer.live_stream_error().is_none()
-            })
+            || self
+                .producer
+                .as_ref()
+                .is_some_and(MediaProducer::is_loading)
     }
 
     fn bind_asset_library(&mut self, library: Arc<RwLock<AssetLibrary>>) {

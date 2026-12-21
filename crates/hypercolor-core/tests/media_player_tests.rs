@@ -49,7 +49,20 @@ fn render_media_player_with_controls(
     for (name, value) in controls {
         renderer.as_mut().apply_test_control(name, value);
     }
-    render_frame(renderer.as_mut())
+    render_settled(renderer.as_mut())
+}
+
+/// Render until the player has its asset or knows it has none. An asset
+/// decodes off the thread that draws it, so the first frames may be black.
+fn render_settled(renderer: &mut dyn EffectRenderer) -> Canvas {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let canvas = render_frame(renderer);
+        if !renderer.is_warming() || std::time::Instant::now() >= deadline {
+            return canvas;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 fn render_frame(renderer: &mut dyn EffectRenderer) -> Canvas {
@@ -107,8 +120,8 @@ fn media_player_renders_a_library_asset_resolved_by_id() {
 }
 
 /// A player that has yet to hear from a busy library draws black in place of
-/// its asset and says so. Once the library answers, with the asset or without
-/// one, what it draws is all it has.
+/// its asset and says so. It warms until the library has answered and the
+/// asset it named is decoded; then what it draws is all it has.
 #[test]
 fn media_player_warms_until_the_library_answers() {
     let tempdir = TempDir::new().expect("tempdir");
@@ -135,7 +148,10 @@ fn media_player_warms_until_the_library_answers() {
         assert!(!canvas_has_content(&render_frame(renderer.as_mut())));
         assert!(renderer.is_warming(), "found {found}: the library is busy");
         drop(busy);
-        assert_eq!(canvas_has_content(&render_frame(renderer.as_mut())), found);
+        assert_eq!(
+            canvas_has_content(&render_settled(renderer.as_mut())),
+            found
+        );
         assert!(
             !renderer.is_warming(),
             "found {found}: the library answered"

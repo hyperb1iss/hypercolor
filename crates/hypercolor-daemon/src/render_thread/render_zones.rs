@@ -455,13 +455,29 @@ impl ZoneRuntime {
         }
     }
 
+    /// Wait for every media producer to have a frame or a reason it has
+    /// none. Media decodes off the render thread, so a layer is loading for
+    /// the first frames it is drawn.
+    #[cfg(test)]
+    pub(crate) fn settle_media_for_test(&self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while self
+            .media_producers
+            .values()
+            .any(|cached| cached.producer.is_loading())
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     /// Whether any producer has not yet shown its current content.
     pub(crate) fn producers_warming(&self) -> bool {
         self.effect_pool.any_warming()
-            || self.media_producers.values().any(|cached| {
-                !cached.producer.has_renderable_frame()
-                    && cached.producer.live_stream_error().is_none()
-            })
+            || self
+                .media_producers
+                .values()
+                .any(|cached| cached.producer.is_loading())
     }
 
     pub(crate) fn drain_layer_runtime_events(&mut self) -> Vec<HypercolorEvent> {

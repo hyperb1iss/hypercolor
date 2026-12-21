@@ -1,17 +1,14 @@
 use std::path::Path;
 #[cfg(feature = "media-video")]
 use std::process::Command;
-#[cfg(feature = "media-video")]
 use std::thread;
-#[cfg(feature = "media-video")]
 use std::time::{Duration, Instant};
 
 use gif::{Encoder, Frame, Repeat};
-#[cfg(feature = "media-video")]
 use hypercolor_core::asset::StreamUrlPolicy;
 use hypercolor_core::effect::EffectRegistry;
 use hypercolor_core::effect::builtin::register_builtin_effects;
-use hypercolor_core::effect::media::MediaProducer;
+use hypercolor_core::effect::media::{MediaProducer, animation_info};
 #[cfg(feature = "media-video")]
 use hypercolor_driver_support::testing::ClosedPort;
 use hypercolor_types::canvas::Rgba;
@@ -35,20 +32,63 @@ fn animated_gif_bytes() -> Vec<u8> {
     bytes
 }
 
-fn oversized_animated_gif_bytes(frame_count: usize) -> Vec<u8> {
+/// A GIF of `colors.len()` frames on a `side` by `side` canvas. Each frame
+/// paints one pixel, so the file is small however much it decodes to.
+fn gif_bytes(side: u16, colors: &[[u8; 4]]) -> Vec<u8> {
     let mut bytes = Vec::new();
     {
         let mut encoder =
-            Encoder::new(&mut bytes, 1, 1, &[]).expect("test GIF encoder should initialize");
+            Encoder::new(&mut bytes, side, side, &[]).expect("test GIF encoder should initialize");
         encoder
             .set_repeat(Repeat::Infinite)
             .expect("test GIF repeat should set");
-        for _ in 0..frame_count {
-            write_gif_frame(&mut encoder, [255, 0, 0, 255]);
+        for color in colors {
+            write_gif_frame(&mut encoder, *color);
         }
     }
     bytes
 }
+
+/// `count` colors, each one telling its place in the run.
+fn numbered_colors(count: usize) -> Vec<[u8; 4]> {
+    (0..count)
+        .map(|index| {
+            let step = u8::try_from(index % 250).expect("a remainder of 250 fits a byte");
+            [step + 1, 255 - step, 0, 255]
+        })
+        .collect()
+}
+
+/// The pixel a streamed run shows once its playhead is at `elapsed_ms`. The
+/// playhead waits for the decoder, so this waits for the frame to be due.
+fn streamed_pixel(
+    producer: &MediaProducer,
+    playback: &MediaPlayback,
+    elapsed_ms: u64,
+    expected: [u8; 4],
+) -> Rgba {
+    let expected = Rgba::new(expected[0], expected[1], expected[2], expected[3]);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let pixel = producer
+            .frame(playback, elapsed_ms)
+            .map(|canvas| canvas.get_pixel(0, 0));
+        if pixel == Some(expected) || Instant::now() >= deadline {
+            return pixel.unwrap_or(Rgba::TRANSPARENT);
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// When the frame at `step` of a run of 100 ms frames is due.
+fn step_ms(step: usize) -> u64 {
+    u64::try_from(step).expect("a step fits u64") * 100
+}
+
+fn rgba(color: [u8; 4]) -> Rgba {
+    Rgba::new(color[0], color[1], color[2], color[3])
+}
+
 fn write_gif_frame(encoder: &mut Encoder<&mut Vec<u8>>, rgba: [u8; 4]) {
     let mut pixels = rgba.to_vec();
     let mut frame = Frame::from_rgba_speed(1, 1, &mut pixels, 10);
@@ -259,19 +299,191 @@ fn animated_webp_loop_timing_is_deterministic() {
     );
 }
 
+/// A run of more frames than are held whole plays from a window, in order,
+/// and starts over at its end.
 #[test]
-fn animated_media_decode_rejects_excessive_frame_count() {
-    let bytes = oversized_animated_gif_bytes(16_385);
-    let error = MediaProducer::from_bytes(&bytes, "image/gif")
-        .expect_err("oversized GIF should be rejected");
-    assert!(
-        matches!(
-            error,
-            hypercolor_core::effect::media::MediaProducerError::AnimationTooLarge
-        ),
-        "expected AnimationTooLarge, got {error:?}"
+fn a_run_of_too_many_frames_streams_in_order() {
+    let colors = numbered_colors(16_400);
+    let producer = MediaProducer::from_bytes(&gif_bytes(1, &colors), "image/gif")
+        .expect("a long GIF should stream");
+    let playback = MediaPlayback::default();
+
+    assert!(producer.is_streaming());
+    assert!(producer.error().is_none());
+    for step in [0_usize, 1, 2, 3, 40, 41] {
+        let elapsed_ms = step_ms(step);
+        assert_eq!(
+            streamed_pixel(&producer, &playback, elapsed_ms, colors[step]),
+            rgba(colors[step]),
+            "step {step}"
+        );
+    }
+}
+
+/// A run that decodes to more than is held whole streams from its first
+/// frame, loops, and reports its length once it has been through.
+#[test]
+fn a_run_past_the_memory_budget_streams_and_loops() {
+    // 2048 x 2048 is 16 MiB a frame, so 33 frames pass the 512 MiB budget.
+    let colors = numbered_colors(33);
+    let producer = MediaProducer::from_bytes(&gif_bytes(2048, &colors), "image/gif")
+        .expect("a large GIF should stream");
+    let playback = MediaPlayback::default();
+
+    assert!(producer.is_streaming());
+    for step in 0..(colors.len() + 2) {
+        let color = colors[step % colors.len()];
+        let elapsed_ms = step_ms(step);
+        assert_eq!(
+            streamed_pixel(&producer, &playback, elapsed_ms, color),
+            rgba(color),
+            "step {step}"
+        );
+    }
+    assert_eq!(producer.frame_count(), colors.len());
+    assert_eq!(producer.total_duration_us(), 3_300_000);
+}
+
+/// A streamed run that does not loop holds its last frame.
+#[test]
+fn a_streamed_run_that_does_not_loop_holds_its_last_frame() {
+    let colors = numbered_colors(33);
+    let producer = MediaProducer::from_bytes(&gif_bytes(2048, &colors), "image/gif")
+        .expect("a large GIF should stream");
+    let playback = MediaPlayback {
+        loop_mode: LoopMode::None,
+        ..MediaPlayback::default()
+    };
+    let last = colors[colors.len() - 1];
+
+    for (step, color) in colors.iter().enumerate() {
+        streamed_pixel(&producer, &playback, step_ms(step), *color);
+    }
+    for elapsed_ms in [3_300, 3_400, 60_000] {
+        assert_eq!(
+            streamed_pixel(&producer, &playback, elapsed_ms, last),
+            rgba(last)
+        );
+    }
+}
+
+/// A streamed run starts at its start offset and paused playback holds
+/// there.
+#[test]
+fn a_streamed_run_starts_at_its_offset() {
+    let colors = numbered_colors(33);
+    let producer = MediaProducer::from_bytes(&gif_bytes(2048, &colors), "image/gif")
+        .expect("a large GIF should stream");
+    let playback = MediaPlayback {
+        start_offset_secs: 0.5,
+        auto_play: false,
+        ..MediaPlayback::default()
+    };
+
+    assert_eq!(
+        streamed_pixel(&producer, &playback, 0, colors[5]),
+        rgba(colors[5])
+    );
+    assert_eq!(
+        streamed_pixel(&producer, &playback, 10_000, colors[5]),
+        rgba(colors[5])
     );
 }
+
+/// Layers that draw one streamed run share its playhead, and the first to
+/// draw at each moment steers it. Two that disagree on the start offset do
+/// not restart the run against each other.
+#[test]
+fn layers_sharing_a_streamed_run_do_not_restart_it_against_each_other() {
+    let colors = numbered_colors(33);
+    let producer = MediaProducer::from_bytes(&gif_bytes(2048, &colors), "image/gif")
+        .expect("a large GIF should stream");
+    let first = MediaPlayback::default();
+    let second = MediaPlayback {
+        start_offset_secs: 2.0,
+        ..MediaPlayback::default()
+    };
+
+    for (step, color) in colors.iter().enumerate().take(12) {
+        assert_eq!(
+            streamed_pixel(&producer, &first, step_ms(step), *color),
+            rgba(*color),
+            "step {step}"
+        );
+        assert_eq!(
+            producer
+                .frame(&second, step_ms(step))
+                .map(|canvas| canvas.get_pixel(0, 0)),
+            Some(rgba(*color)),
+            "step {step}: the second layer draws the shared frame"
+        );
+    }
+}
+
+/// Opening an asset never waits on it. One that cannot decode has no frame
+/// and says why.
+#[test]
+fn opening_an_asset_answers_before_it_is_decoded() {
+    let tempdir = tempfile::tempdir().expect("test tempdir should be created");
+    let policy = StreamUrlPolicy::default();
+    let missing = MediaProducer::open(&tempdir.path().join("missing.gif"), "image/gif", &policy);
+    let path = tempdir.path().join("clip.gif");
+    std::fs::write(&path, animated_gif_bytes()).expect("test GIF should write");
+    let decoded = MediaProducer::open(&path, "image/gif", &policy);
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while (missing.is_loading() || decoded.is_loading()) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(1));
+    }
+
+    assert!(!missing.has_renderable_frame());
+    assert!(
+        missing
+            .error()
+            .is_some_and(|error| error.contains("missing.gif"))
+    );
+    assert!(decoded.error().is_none());
+    assert!(!decoded.is_streaming());
+    assert_eq!(decoded.frame_count(), 3);
+    assert_eq!(
+        pixel_at(&decoded, &MediaPlayback::default(), 100),
+        Rgba::new(0, 255, 0, 255)
+    );
+}
+
+#[cfg(not(feature = "media-video"))]
+#[test]
+fn video_says_this_build_cannot_play_it() {
+    let error = MediaProducer::from_bytes(b"\0\0\0\x18ftypmp42", "video/mp4")
+        .expect_err("video should not decode without the video feature");
+
+    assert_eq!(
+        error.to_string(),
+        "video playback is not part of this build"
+    );
+}
+
+#[test]
+fn animation_info_reads_frames_and_duration_without_decoding() {
+    let info = |bytes: &[u8], mime_type| animation_info(std::io::Cursor::new(bytes), mime_type);
+
+    let gif = info(&animated_gif_bytes(), "image/gif").expect("an animated GIF");
+    assert_eq!((gif.width, gif.height, gif.frame_count), (1, 1, 3));
+    assert_eq!(gif.duration_us, Some(300_000));
+
+    let webp = info(&animated_webp_bytes(), "image/webp").expect("an animated WebP");
+    assert_eq!((webp.width, webp.height, webp.frame_count), (1, 1, 3));
+    assert_eq!(webp.duration_us, Some(300_000));
+
+    assert_eq!(
+        info(&encoded_still_webp([1, 2, 3, 255]), "image/webp"),
+        None
+    );
+    assert_eq!(info(&gif_bytes(1, &[[1, 2, 3, 255]]), "image/gif"), None);
+    assert_eq!(info(b"not an image", "image/gif"), None);
+    assert_eq!(info(&animated_gif_bytes(), "video/mp4"), None);
+}
+
 #[test]
 fn gif_loop_timing_is_deterministic() {
     let bytes = animated_gif_bytes();
@@ -483,7 +695,7 @@ fn stream_url_producer_surfaces_worker_errors() {
     let deadline = Instant::now() + Duration::from_secs(7);
 
     while Instant::now() < deadline {
-        if let Some(error) = producer.live_stream_error() {
+        if let Some(error) = producer.error() {
             assert!(!error.is_empty());
             return;
         }
