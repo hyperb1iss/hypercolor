@@ -1,4 +1,3 @@
-use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -883,6 +882,8 @@ fn a_stream_url_the_policy_refuses_is_never_played() {
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 #[test]
 fn a_live_stream_shows_its_newest_frame() {
+    use std::io::{Read, Write};
+
     let body = std::fs::read(video_fixture()).expect("the fixture is read");
     // The clip is sent once. A reconnect finds nothing, so the newest frame
     // stays the last one of the clip however long this test is kept waiting.
