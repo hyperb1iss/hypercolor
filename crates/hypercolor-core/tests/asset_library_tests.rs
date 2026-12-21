@@ -96,6 +96,36 @@ fn watcher_rebuild_preserves_existing_asset_id_to_hash() {
 }
 
 #[test]
+fn rebuild_moves_a_misnamed_object_to_its_hash_byte_for_byte() {
+    let tempdir = TempDir::new().expect("tempdir");
+    let root = tempdir.path().join("assets");
+    let library = AssetLibrary::open(&root).expect("open library");
+    // Large enough to span several copy chunks, with no two alike.
+    let bytes: Vec<u8> = (0..300_007_u32)
+        .map(|index| u8::try_from(index.wrapping_mul(2_654_435_761) >> 24).expect("high byte"))
+        .collect();
+    let misnamed_path = library
+        .object_path_for_hash(&"0".repeat(64))
+        .expect("object path");
+    std::fs::create_dir_all(misnamed_path.parent().expect("shard")).expect("create shard");
+    std::fs::write(&misnamed_path, &bytes).expect("write misnamed object");
+    drop(library);
+
+    let rebuilt = AssetLibrary::open(&root).expect("reopen library");
+    let hash = AssetLibrary::hash_bytes(&bytes);
+    let object_path = rebuilt.object_path_for_hash(&hash).expect("object path");
+
+    assert_eq!(
+        std::fs::read(object_path).expect("read moved object"),
+        bytes
+    );
+    assert!(misnamed_path.exists(), "rebuild never deletes an object");
+    assert_eq!(rebuilt.records().len(), 1);
+    assert_eq!(rebuilt.records()[0].hash_sha256, hash);
+    assert_eq!(rebuilt.records()[0].byte_len, bytes.len() as u64);
+}
+
+#[test]
 fn refresh_from_disk_emits_modified_and_removed_events() {
     let tempdir = TempDir::new().expect("tempdir");
     let mut library = AssetLibrary::open(tempdir.path().join("assets")).expect("open library");
