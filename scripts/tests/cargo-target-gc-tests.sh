@@ -15,6 +15,10 @@ cat >"$SANDBOX/bin/cargo-sweep" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$*" >>"$FAKE_CARGO_SWEEP_LOG"
+# Deleting a swept artifact renews the directory that held it.
+for deps in "${!#}"/target/*/deps; do
+  [ ! -d "$deps" ] || touch "$deps"
+done
 EOF
 chmod +x "$SANDBOX/bin/cargo-sweep"
 

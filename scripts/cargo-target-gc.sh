@@ -279,6 +279,33 @@ acquire_target_locks() {
   done
 }
 
+# Deleting an artifact renews the directory it was in, which would make the
+# rest of an idle profile look freshly built and spare it for another age
+# window. Both run under the target's locks, so no build's own activity can
+# be hidden.
+TARGET_DIRECTORY_TIMES=()
+
+remember_target_activity() {
+  local root="$1"
+  local index profile directory modified
+  TARGET_DIRECTORY_TIMES=()
+  for index in "${!PROFILE_PATHS[@]}"; do
+    [ "${PROFILE_ROOTS[index]}" = "$root" ] || continue
+    profile="${PROFILE_PATHS[index]}"
+    for directory in "$profile" "$profile/deps" "$profile/build" "$profile/incremental"; do
+      modified="$(stat -c '%Y' "$directory" 2>/dev/null || true)"
+      [ -z "$modified" ] || TARGET_DIRECTORY_TIMES+=("$modified $directory")
+    done
+  done
+}
+
+restore_target_activity() {
+  local entry
+  for entry in "${TARGET_DIRECTORY_TIMES[@]}"; do
+    [ ! -d "${entry#* }" ] || touch -d "@${entry%% *}" "${entry#* }"
+  done
+}
+
 CARGO_SWEEP_BIN="$(command -v cargo-sweep || true)"
 if [ -z "$CARGO_SWEEP_BIN" ] && [ -x "$HOME/.cargo/bin/cargo-sweep" ]; then
   CARGO_SWEEP_BIN="$HOME/.cargo/bin/cargo-sweep"
@@ -319,7 +346,9 @@ if [ -n "$CARGO_SWEEP_BIN" ]; then
       sweep_args=(--time "$MIN_AGE_DAYS")
       [ "$MODE" = apply ] || sweep_args=(--dry-run "${sweep_args[@]}")
     fi
+    remember_target_activity "$root"
     "$CARGO_SWEEP_BIN" sweep "${sweep_args[@]}" "$(dirname "$root")"
+    restore_target_activity
     release_target_locks
   done
   if [ "$MODE" = apply ]; then
