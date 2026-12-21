@@ -70,7 +70,7 @@ Prepare reusable scenes for an external automation system. The template helps th
 The flow reads `hypercolor://scenes`, `hypercolor://state`, and `hypercolor://effects`. When a new reusable scene is needed, it calls `create_scene`, activates the scene, chooses one catalog effect, and calls `set_effect` once. It uses the returned zone and layer identities with `adjust_controls` for final tuning.
 
 {% <callout type="warning"> %}
-Hypercolor does not schedule or trigger scenes. The `create_scene` tool accepts a name plus optional description, enabled state, and mutation mode. It creates an empty reusable scene and does not capture the current output. The external system owns trigger conditions and calls `activate_scene` when they match. See [create_scene in the tools reference](@/agents/tools-reference.md) for the full argument list.
+Hypercolor does not schedule or trigger scenes. Use `inspect_zone` to check each target. Preview a new look with `compose_scene`, then save it with `preview: false` and the returned `revision` and `run_epoch`. Use `snapshot_scene` to save what is playing now. To release only the scheduled scene, call `deactivate_scene` with its saved ID. The external system owns trigger conditions and calls `activate_scene` when they match. See [create_scene in the tools reference](@/agents/tools-reference.md) for the full argument list.
 {% </callout> %}
 
 Remember that scenes are whole-rig configurations. Zones are the flexible canvas partitions inside a scene, and scheduling belongs to the external automation system.

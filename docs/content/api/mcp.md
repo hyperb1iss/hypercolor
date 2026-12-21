@@ -1,6 +1,6 @@
 +++
 title = "MCP server"
-description = "Hypercolor's Model Context Protocol server: 22 tools, 6 resources, 4 prompts over Streamable HTTP. Canonical docs live in Agents."
+description = "Hypercolor's Model Context Protocol server: 27 tools, 6 resources, 4 prompts over Streamable HTTP. Canonical docs live in Agents."
 weight = 80
 +++
 
@@ -16,7 +16,7 @@ shapes, and the prompt templates) lives in the **Agents** section. Start there:
 
 - [Agents & MCP overview](@/agents/_index.md): MCP vs CLI and the three primitives
 - [MCP setup](@/agents/mcp-setup.md): Claude Code / Desktop / Cursor / Zed config
-- [Tools reference](@/agents/tools-reference.md): all 22 tools, full JSON schema
+- [Tools reference](@/agents/tools-reference.md): all 27 tools, full JSON schema
 - [Resources reference](@/agents/resources-reference.md): the 6 `hypercolor://` resources
 - [Prompt templates](@/agents/prompt-templates.md): the 4 shipped prompts
   {% </callout> %}
@@ -31,8 +31,8 @@ HTTP with optional Server-Sent Events for streaming.
 | ------------- | ------------------------------------------------------- |
 | Transport     | Streamable HTTP (`streamable-http`)                     |
 | Default URL   | `http://localhost:9420/mcp`                             |
-| Tools         | 22                                                      |
-| Resources     | 5 (`state`, `devices`, `effects`, `audio`, `scenes`)    |
+| Tools         | 27                                                      |
+| Resources     | 6 (`state`, `zones`, `devices`, `effects`, `audio`, `scenes`) |
 | Prompts       | 4 (`mood_lighting`, `troubleshoot`, `setup_automation`, `openrgb_setup`) |
 | Default state | **disabled**                                            |
 
@@ -90,22 +90,17 @@ The three MCP primitives map cleanly onto Hypercolor's engine.
 
 {% <mermaid> %}
 graph TD
-A[MCP client] -->|tools| T[22 tools: set_effect, get_status, capture_canvas, ...]
+A[MCP client] -->|tools| T[27 tools: set_effect, get_status, capture_canvas, ...]
 A -->|resources| R[6 resources: hypercolor://state, zones, devices, ...]
 A -->|prompts| P[4 prompts: mood_lighting, troubleshoot, setup_automation, openrgb_setup]
 T --> E[Daemon engine + event bus]
 R --> E
 {% </mermaid> %}
 
-**Tools** are actions and reads. Eleven are listed as `read_only` (`list_effects`,
-`get_devices`, `get_status`, `list_scenes`, `get_audio_state`, `get_sensor_data`,
-`get_layout`, `diagnose`, `openrgb_status`, `get_effect_console`,
-`capture_canvas`), and every tool carries an `idempotent` annotation so agents can
-reason about retries. Seven are non-idempotent: `set_effect`, `add_layer`,
-`set_color`, `create_scene`, and `set_display_face` because repeated calls
-replace or add state, `install_effect` because each call restarts the running
-page and returns a new console cursor, and `capture_canvas` because every call
-returns a new frame.
+**Tools** expose twelve read-only operations and fifteen that can change
+state. Check the `idempotent` annotation before retrying. For example, a
+second `snapshot_scene` can save another scene. A second `deactivate_scene`
+with the same scene ID leaves newer scenes in place.
 
 **Resources** are live read-only snapshots the agent can pull for context. The
 `hypercolor://audio` resource updates at roughly 10 Hz when audio is active (not
@@ -130,12 +125,17 @@ input schemas, defaults, enums, and a worked call plus response for each tool.
 | `add_layer`          | No        | No          | No         |
 | `list_effects`       | Yes       | No          | Yes        |
 | `set_color`          | No        | Yes         | No         |
+| `set_zone_control`   | No        | No          | Yes        |
 | `set_output_power`   | No        | No          | Yes        |
 | `clear_zone`         | No        | Yes         | Yes        |
 | `adjust_controls`    | No        | No          | Yes        |
 | `get_devices`        | Yes       | No          | Yes        |
 | `set_brightness`     | No        | No          | Yes        |
 | `get_status`         | Yes       | No          | Yes        |
+| `inspect_zone`       | Yes       | No          | Yes        |
+| `compose_scene`      | No        | No          | No         |
+| `snapshot_scene`     | No        | No          | No         |
+| `deactivate_scene`   | No        | No          | Yes        |
 | `activate_scene`     | No        | Yes         | Yes        |
 | `list_scenes`        | Yes       | No          | Yes        |
 | `create_scene`       | No        | No          | No         |
@@ -149,14 +149,16 @@ input schemas, defaults, enums, and a worked call plus response for each tool.
 | `install_effect`     | No        | Yes         | No         |
 | `get_effect_console` | Yes       | No          | Yes        |
 
-`set_effect` resolves an effect by exact ID, exact case-insensitive name, or a
-unique case-insensitive name substring. Scene, zone, layer, device, output, and
-display face selectors follow the same deterministic policy. No match or an ambiguous
-substring returns structured candidate details instead of choosing silently.
-Color text keeps its separate CSS and natural-language resolver. Zones are
-flexible partitions of the rig and scenes are what they show; the tools follow
-that vocabulary exactly. `activate_scene` and `create_scene` take `zones`, a list
-of zone IDs or exact names, to act on part of the rig.
+Use exact zone names or IDs. Inspect the membership and power of a zone
+with `inspect_zone`. Calls to `set_effect` and `set_color` with a zone
+preserve global pause. Without a zone, they target the primary zone and
+can resume every enabled zone.
+
+To prepare several zones at once, preview with `compose_scene` and save
+with `preview: false` and the preview's `revision` and `run_epoch`.
+To save the current look, call `snapshot_scene`. Pass the saved ID as
+`name` to `activate_scene` and later to `deactivate_scene`. Both accept a
+`zones` list to limit their effect.
 
 ### Resources
 
@@ -172,16 +174,16 @@ of zone IDs or exact names, to act on part of the rig.
 ## CLI as the scripting alternative
 
 MCP is the structured-agent path. The `hypercolor` CLI is the scripting path for
-the same engine, and it carries a few capabilities MCP does not, notably effect
-installation and rescan. The CLI exposes three distinct top-level commands that are
+the same engine, and it carries a few capabilities MCP does not, including effect
+rescan and device discovery. The CLI exposes three distinct top-level commands that are
 easy to confuse:
 
 - `hypercolor server`: operate against the local daemon process
 - `hypercolor servers`: manage multiple known daemon endpoints
 - `hypercolor service`: manage the daemon as a system service
 
-There is no MCP command in the CLI, and there is no install-or-rescan tool over
-MCP, so a build-and-apply workflow crosses from MCP to the CLI. See
+Use `install_effect` to install a built HTML page through MCP. Use the CLI
+to rescan files copied directly into the effects directory. See
 [CLI scripting for agents](@/agents/cli-scripting.md) and the
 [CLI reference](@/api/cli.md) for the full command tree.
 

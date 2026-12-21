@@ -256,7 +256,7 @@ Hot-plug: USB device events trigger state transitions. The lifecycle manager dec
 
 ## MCP Server Integration
 
-The MCP surface rides an `rmcp` `StreamableHttpService` mounted at `McpConfig::base_path` (default `/mcp`) and merged into the router only when `mcp.enabled`. 22 tools exposed via Model Context Protocol for AI control:
+The MCP surface rides an `rmcp` `StreamableHttpService` mounted at `McpConfig::base_path` (default `/mcp`) and merged into the router only when `mcp.enabled`. 27 tools exposed via Model Context Protocol for AI control:
 
 | Tool               | Purpose                                                            |
 | ------------------ | ------------------------------------------------------------------ |
@@ -264,12 +264,17 @@ The MCP surface rides an `rmcp` `StreamableHttpService` mounted at `McpConfig::b
 | `add_layer`        | Stack one effect on a zone, optionally limited to some outputs     |
 | `list_effects`     | Browse effect catalog with category/audio_reactive filters         |
 | `set_color`        | Apply a solid color effect                                         |
+| `set_zone_control` | Release or reclaim network controllers for this daemon run          |
 | `set_output_power` | Pause or resume output without discarding effect state             |
 | `clear_zone`       | Clear one non-display zone or every non-display zone               |
 | `adjust_controls`  | Patch typed values and clear bindings on one live layer            |
 | `get_devices`      | List connected devices                                             |
 | `set_brightness`   | Set global or one zone's brightness (0-100 percent)                |
 | `get_status`       | Current daemon state snapshot                                      |
+| `inspect_zone`     | Inspect layers, preview output selectors and read device counters   |
+| `compose_scene`    | Preview or save a look across zones without changing playback      |
+| `snapshot_scene`   | Capture selected zones as a locked saved scene                     |
+| `deactivate_scene` | Release only the named scene from selected zones                   |
 | `activate_scene`   | Activate a scene by name/ID                                        |
 | `list_scenes`      | List all scenes                                                    |
 | `create_scene`     | Create a new scene                                                 |
@@ -293,7 +298,7 @@ adds.
 diagnostic data object: `checks`, `summary`, and `snapshot`. It always runs the
 safe default checks and never exposes the protected `macos_screen_parity` check.
 
-6 resources: `hypercolor://state`, `hypercolor://zones`, `hypercolor://devices`, `hypercolor://effects`, `hypercolor://scenes`, `hypercolor://audio`. Empty `get_status` and `get_devices` calls use the same builders as their matching resources. Every `zone` argument resolves through `mcp/tools/zones.rs`, which never selects a display zone. Effect, scene, zone, layer, device, and display-face selectors resolve exact IDs, exact case-insensitive names, or unique case-insensitive name substrings; ambiguity returns structured candidates. Color text uses its separate fuzzy resolver.
+6 resources: `hypercolor://state`, `hypercolor://zones`, `hypercolor://devices`, `hypercolor://effects`, `hypercolor://scenes`, `hypercolor://audio`. Empty `get_status` and `get_devices` calls use the same builders as their matching resources. The shared zone selector excludes display zones. Use IDs or exact names for scene zone lists and zone power, brightness, inspection, effect and color. Named deactivation requires an exact scene name or ID. Legacy layer controls, layer addition and clearing also accept unique partial zone names. Color text uses its separate fuzzy resolver.
 
 ## Detailed References
 

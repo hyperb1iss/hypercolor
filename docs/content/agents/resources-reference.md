@@ -1,10 +1,10 @@
 +++
 title = "Resources reference"
-description = "The five hypercolor:// MCP resources: ambient read-only context for state, devices, effects, scenes, and audio, with verified JSON shapes."
+description = "Read state, zones, devices, effects, scenes, and audio through six Hypercolor MCP resources."
 weight = 30
 +++
 
-The MCP server exposes six **resources** under the `hypercolor://` URI scheme. Resources are read-only context an agent can pull at any time without spending a tool call. Where a tool like `get_status` is an explicit action, a resource is ambient knowledge the client subscribes to and re-reads when it needs the current picture. Point an assistant at `hypercolor://state` before it acts and it already knows the daemon is running, which effect is live, and how many devices are lit.
+The MCP server exposes six **resources** under the `hypercolor://` URI scheme. Resources are read-only context an agent can pull at any time without spending a tool call. Where a tool like `get_status` is an explicit action, a resource is ambient knowledge the client subscribes to and re-reads when it needs the current picture. Point an assistant at `hypercolor://state` before it acts and it already knows the daemon is running, which effect is live, and how many devices are connected.
 
 {% <callout type="info"> %}
 Resources are part of the same MCP server as the [tools](@/agents/tools-reference.md) and [prompts](@/agents/prompt-templates.md). The server is **off by default**, so enable it first per [MCP setup](@/agents/mcp-setup.md) before any `hypercolor://` URI resolves.
@@ -190,7 +190,9 @@ Lighting zones an agent can address by name.
 }
 ```
 
-`scene` is the scene the zone shows. While its `mutation_mode` is `snapshot`, layer and control edits in the zone are refused; power, brightness, and a new effect or color always land. `role` is `primary` for the zone content goes to when a tool names none. `brightness` is the zone's own 0-100 level, applied beneath global brightness, and `enabled` is its on switch. Pass a zone's `id`, or its exact `name` in any case, as `zone` to `set_effect`, `set_color`, `set_brightness`, or `set_output_power` to act on that zone alone. Those tools refuse a part of a name, and an automation should store the `id` so a rename cannot retarget it.
+Each zone names its current `scene`. A locked snapshot refuses layer and control edits. Power, brightness and new effects or colors still work. Use `role` to find the primary zone. Each zone's `brightness` (0 to 100) scales beneath the global level, and `enabled` is its on switch.
+
+Pass the exact zone name or ID to `set_effect`, `set_color`, `set_brightness` or `set_output_power` to act on that zone alone. Store IDs in automations so renaming a zone cannot retarget them. For members, layers and sampled device counters, pass the ID to [inspect_zone](@/agents/tools-reference.md#inspect-zone).
 
 ## hypercolor://scenes
 

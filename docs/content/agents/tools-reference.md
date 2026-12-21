@@ -1,11 +1,11 @@
 +++
 title = "Tools reference"
-description = "All 22 Hypercolor MCP tools: arguments, defaults, enums, read-only and idempotency flags, and a worked call for each."
+description = "All 27 Hypercolor MCP tools: arguments, defaults, enums, read-only and idempotency flags, and a worked call for each."
 weight = 20
 template = "page.html"
 +++
 
-The Hypercolor MCP server exposes **22 tools**, the verbs an agent uses to read and reshape the lighting state. This page is the authoritative reference: every tool's arguments, defaults, enums, annotations, and a worked call. All facts here are pulled from the daemon source in `crates/hypercolor-daemon/src/mcp/tools/`, not paraphrased.
+The Hypercolor MCP server exposes **27 tools**. Start with `get_status` to find the zones, then call `inspect_zone` to see the lights and layers in one of them.
 
 {% <callout type="warning"> %}
 The MCP server is **off by default**. Until you enable it in config, `http://127.0.0.1:9420/mcp` returns 404. Turn it on first in [MCP setup](@/agents/mcp-setup.md), then come back here.
@@ -24,12 +24,12 @@ Every tool carries four annotations the daemon reports to MCP clients.
 | `destructive` | The tool overwrites state you cannot get back. Reported per tool, not as a blanket value.                      |
 | `open_world`  | Always `false`; the tool set is closed and known.                                                              |
 
-Of the 22 tools, **11 are read-only**: `get_status`, `list_effects`, `get_devices`, `get_audio_state`, `get_sensor_data`, `list_scenes`, `get_layout`, `diagnose`, `openrgb_status`, `get_effect_console`, and `capture_canvas`. The other 11 mutate state. Seven tools are non-idempotent: `set_effect`, `set_color`, and `add_layer` mint fresh layer identities, `create_scene` mints a scene, `set_display_face` replaces an assignment, `install_effect` restarts the running page and returns a new console cursor, and `capture_canvas` returns a new frame on every call even though it changes nothing.
+Twelve tools are read-only. The other fifteen can change state. Six carry the destructive flag because they can replace content or clear it. Check the target before calling `set_effect`, `set_color`, `clear_zone`, `activate_scene`, `set_display_face`, or `install_effect`.
 
-Six of the eleven mutating tools are destructive: `set_effect`, `set_color`, `clear_zone`, `activate_scene`, and `set_display_face` each discard state the caller did not supply and cannot recover, and `install_effect` overwrites any installed page that shares its file name. The other five are not: `set_brightness` and `set_output_power` are reversible value writes, `adjust_controls` patches named values and bindings, and `create_scene` and `add_layer` only add.
+The server marks nine calls as non-idempotent. Repeating `set_effect`, `set_color`, or `add_layer` creates a new layer ID. Each save through `create_scene`, `snapshot_scene`, or `compose_scene` creates a scene. A second `set_display_face` replaces the assignment. Reinstalling with `install_effect` restarts the page. Each `capture_canvas` can return a different frame.
 
 {% <callout type="tip"> %}
-Read-then-act is the through-line. The server's own instructions tell every client to call `get_status` or read `hypercolor://state` before making changes, to call `list_effects` before applying visuals, and to call `capture_canvas` after a change instead of assuming it looks right. Follow that order and your calls land predictably.
+Read `get_status` first, then check membership and power with `inspect_zone`. After a change, compare the renderer's `capture_canvas` preview with device activity in `inspect_zone`. A bright preview can still mean a dark lamp when global output is paused.
 {% </callout> %}
 
 ## Errors and the call envelope
@@ -65,7 +65,7 @@ The code maps from the daemon's `ToolError` type:
 Every tool declares a typed output schema, and the daemon validates each result against it before answering. A handler that produced anything else would return an internal error rather than an unexpected shape, so the shapes below are the contract.
 {% </callout> %}
 
-Named resources use one deterministic selector policy: exact serialized ID, exact case-insensitive name, then a unique case-insensitive name substring. No match and ambiguous substrings return structured candidate details. Candidates are sorted by lowercase name, original name, then ID. Unnamed layers resolve by ID only. The color parser is separate and still accepts CSS forms and natural-language color descriptions.
+Prefer IDs. The general selector tries an exact ID, an exact case-insensitive name, then a unique case-insensitive substring. Zone inspection, zone power, zone brightness, effect and color changes, and scene zone lists require an ID or exact zone name. Named deactivation and effect selection in scene composition also require exact selectors. No match and ambiguous substrings return structured candidate details. Candidates are sorted by lowercase name, original name, then ID. Unnamed layers resolve by ID only. The color parser is separate and still accepts CSS forms and natural-language color descriptions.
 
 ---
 
@@ -73,11 +73,13 @@ Named resources use one deterministic selector policy: exact serialized ID, exac
 
 ### set_effect
 
-Replace one zone's whole-zone layers with one lighting effect: the zone named by `zone`, or the primary zone when it is omitted. Like turning a light on with an effect, it switches that zone on and resumes paused output. Layers limited to some of the zone's outputs (see [`add_layer`](#add-layer)) stay above the new layer, so changing the base effect keeps a keyboard's own layer. The `query` argument resolves by exact effect ID, exact case-insensitive name, or a unique case-insensitive name substring. Use [`list_effects`](#list-effects) before applying when the catalog name is unknown.
+Replace one zone's whole-zone layers with one lighting effect: the zone named by `zone`, or the primary zone when it is omitted. The zone switches on by default. A call with a zone preserves global pause and reports `global_state`. A call without a zone resumes global output unless `enabled` is false. Layers limited to some of the zone's outputs (see [`add_layer`](#add-layer)) stay above the new layer, so changing the base effect keeps a keyboard's own layer. The `query` argument resolves by exact effect ID, exact case-insensitive name, or a unique case-insensitive name substring. Use [`list_effects`](#list-effects) before applying when the catalog name is unknown.
 
 - **Mutates state.** `read_only: false`, `destructive: true`, `idempotent: false`.
 - **Required:** `query` (string): effect ID, exact name, or unique name substring.
 - **Optional:** `zone` (string): zone ID, or its exact name in any case, as [`hypercolor://zones`](@/agents/resources-reference.md) lists it. A part of a name is refused with a suggestion, and automations should store the ID; `controls` (object): parameter overrides keyed by control ID; `transition` (closed object): `{ "type": "cut" }`.
+
+Use the optional `brightness` (integer, 0 to 100) and `enabled` (boolean, default `true`) to set zone level and power in the same change.
 
 The schema is closed. The `transition` object accepts exactly one field and one value: `{ "type": "cut" }`. Omitting it also performs a cut. Any extra field or aspirational transition type is rejected instead of ignored.
 
@@ -178,18 +180,31 @@ The response carries `effects`, `total`, `has_more`, `limit`, and `offset`. The 
 
 ### set_color
 
-Set a solid color on one zone: the zone named by `zone`, or the primary zone when it is omitted. Like `set_effect`, it switches that zone on and resumes paused output. Under the hood this replaces that zone's whole-zone layers with the `solid_color` effect, keeping scoped layers above it as [`set_effect`](#set-effect) does; it is not a separate device mode. Mutates state, destructive, and non-idempotent.
+Replace the whole-zone layers with a solid color and keep any scoped layers above it. Like [`set_effect`](#set-effect), a call with a zone preserves global pause. Omitting the zone targets the primary zone and can resume all enabled zones. The tool is mutating, destructive and non-idempotent.
 
 The `color` argument accepts CSS color names (`coral`, `dodgerblue`), hex (`#ff6ac1`), `rgb()`, `hsl()`, and natural-language descriptions (`warm sunset orange`, `deep ocean blue`), all resolved by the daemon's fuzzy color resolver.
 
-- **Required:** `color` (string).
-- **Optional:** `zone` (string): zone ID or exact name; `brightness` (integer, range 0-100): an override on the new solid-color layer.
+Supply a `color` string. Optionally pass a `zone` by ID or exact name. Use `brightness` for the solid-color layer and `zone_brightness` for the zone level (both integers from 0 to 100). Set `enabled` to `false` to stage the change with the zone off. All three settings take effect with the color.
 
 ```json
 { "name": "set_color", "arguments": { "color": "#e135ff", "brightness": 70 } }
 ```
 
-The response has the same canonical `{ zone, transition, output }` shape as `set_effect`. The transition is always `{ "type": "cut" }`, and the returned zone carries the new layer identity for later tuning.
+The response carries `zone`, `transition`, and `output`. When you specify a zone, the response also reports `global_state`. The transition is always `{ "type": "cut" }`, and the returned zone carries the new layer identity for later tuning.
+
+### set_zone_control
+
+Hand a zone's network controllers back to their own apps for this daemon run. Supply a `zone` ID or exact name and an `owner` of `vendor` or `hypercolor`. The tool is mutating, non-destructive and idempotent.
+
+```json
+{ "name": "set_zone_control", "arguments": { "zone": "Theater", "owner": "vendor" } }
+```
+
+A handoff covers the whole controller. Hypercolor refuses release when the controller has outputs in another zone or unassigned outputs. USB and disabled devices stay untouched.
+
+The result names the `zone`, the requested `owner`, and `global_output`. Check `changed_devices` for physical device IDs affected by this call and `released_devices` for the current list. A release confirms only that Hypercolor stepped aside. The vendor app may still need to reconnect or set a look.
+
+Call the tool with `owner: "hypercolor"` on the original zone to reclaim the controllers. Global pause stays in effect. Restarting the daemon ends the handoff.
 
 ### set_output_power
 
@@ -207,6 +222,18 @@ The response echoes the resulting `state`. When the call named a zone it adds th
 ---
 
 ## Devices
+
+### inspect_zone
+
+Read the members, layout, layers, control values, and scene owner of one lighting zone. The call is read-only and idempotent. Pass a zone ID or exact name in `zone`. To preview the targets of `add_layer`, include the same optional `outputs` array of output or device selectors.
+
+```json
+{ "name": "inspect_zone", "arguments": { "zone": "Theater", "outputs": ["Shelf Strip"] } }
+```
+
+The result pairs `zone` with `run_epoch` and `revision`. Both `zone.brightness` and `global_output.brightness` range from 0 to 1. Check `global_output.power` before reporting a zone as lit.
+
+The `selected_outputs` list holds the resolved member IDs. Without a filter it includes every member. Each `delivery` entry names a device and the selected outputs it serves. Compare completion, failure and decline counts across samples with the same queue generation. The sample time (`sampled_at_ms`, Unix milliseconds) is independent of the scene revision. The counters cover the whole device and cannot confirm a lamp changed. Members without a sampled queue appear in `unobserved_outputs`. Check `released_devices` for the physical IDs Hypercolor has handed back to their own apps for this daemon run.
 
 ### get_devices
 
@@ -241,12 +268,51 @@ The response reports the applied `brightness`, its `scope` (`global`, or `zone` 
 
 [Zones](@/studio/_index.md) are partitions of the rig and stay the same under every scene. A scene is what they show: effects, brightness, and power for each zone it covers, which may be all of them or one. Several scenes can be on at once, each in its own zones.
 
+### compose_scene
+
+Preview a look across several zones. Supply a `name` and a `zones` array. Each entry requires a `zone` ID or exact name. Choose one of `color` (hex RGB), `effect` (ID or exact name), or `role` (a key in the optional `palette` map). Leave all three out to keep the current layers. Each zone also accepts `brightness` (integer, 0 to 100) and `enabled` (boolean).
+
+```json
+{
+  "name": "compose_scene",
+  "arguments": {
+    "name": "Last chapter",
+    "palette": { "reading": "#FFAA65" },
+    "zones": [
+      { "zone": "Library", "role": "reading", "brightness": 35, "enabled": true },
+      { "zone": "Hall", "brightness": 10 }
+    ]
+  }
+}
+```
+
+The default `preview: true` leaves the lights and library alone. Check the resolved zones, member counts and levels. Send the same request with `preview: false` and the returned `revision` and `run_epoch` to save a locked snapshot. If the scene changed, preview it again before saving. Pass the returned `scene_id` to `activate_scene` when ready. The tool can save scenes, so MCP marks it as mutating, non-destructive and non-idempotent.
+
+### snapshot_scene
+
+Save the current look as a locked scene without activating it. Supply a `name` and optionally a `description` and a nonempty `zones` array of IDs or exact names. Omit `zones` for the whole rig. Each call creates a scene and returns its summary, including `id` and `covers`. The tool is mutating, non-destructive and non-idempotent.
+
+```json
+{ "name": "snapshot_scene", "arguments": { "name": "Before dinner", "zones": ["Kitchen"] } }
+```
+
+### deactivate_scene
+
+Take off a saved scene by ID or exact name in `name`. Optionally limit the change to a nonempty `zones` array of zone IDs or exact names. Without it, the scene comes off everywhere. Scenes above it stay in place. The tool returns the live scene document and is mutating, non-destructive and idempotent.
+
+To protect manual edits, check the zone with `inspect_zone` first. You can pass both `revision` and `run_epoch` from that inspection. If the scene changes or the daemon restarts before the call, the daemon rejects the change. Inspect the zone again before deciding whether to retry.
+
+```json
+{ "name": "deactivate_scene", "arguments": { "name": "Before dinner", "zones": ["Kitchen"] } }
+```
+
 ### activate_scene
 
 Activate a scene by exact ID, exact case-insensitive name, or unique case-insensitive name substring. Mutates state, destructive, and idempotent.
 
-- **Required:** `name` (string).
-- **Optional:** `transition_ms` (integer, default `1000`, range 0-10000); `zones` (string array, at least one entry): activate the scene for these of the zones it covers, each a zone ID or exact name. Omitted, it changes every zone it covers.
+Supply `name`. Optionally set `transition_ms` (integer from 0 to 10000, default 1000) and `zones` (a nonempty array of zone IDs or exact names). Omit `zones` to activate the scene everywhere it applies.
+
+To activate a scene immediately after saving it with `compose_scene`, use the saved `scene_id` as `name`. Pass the save response's `revision` and `run_epoch` together to reject intervening changes. The preview's revision expires when you save. For an existing scene, you can get a fresh pair from `inspect_zone`.
 
 ```json
 { "name": "activate_scene", "arguments": { "name": "Evening Calm", "zones": ["Theater"] } }

@@ -520,7 +520,7 @@ echo '{"type":"subscribe","topics":[{"topic":"metrics","config":{"fps":2}}]}' | 
 
 **Source:** `crates/hypercolor-daemon/src/mcp/tools/`
 
-Hypercolor exposes 22 MCP tools for AI assistant integration. These give agents
+Hypercolor exposes 27 MCP tools for AI assistant integration. These give agents
 programmatic control over the lighting system.
 
 ### Tool Inventory
@@ -531,15 +531,20 @@ programmatic control over the lighting system.
 | `add_layer`          | no        | Stack an effect on a zone, optionally limited to some outputs   |
 | `list_effects`       | yes       | Browse the effect library with category/audio filters           |
 | `set_color`          | no        | Set a static color on devices                                   |
+| `set_zone_control`   | no        | Release or reclaim network controllers for this daemon run     |
 | `set_output_power`   | no        | Pause or resume output without discarding scene state           |
 | `clear_zone`         | no        | Clear one or every non-display zone                             |
 | `adjust_controls`    | no        | Patch typed controls and clear bindings on one live layer       |
 | `get_devices`        | yes       | List connected devices                                          |
 | `set_brightness`     | no        | Set brightness (0-100)                                          |
 | `get_status`         | yes       | Current daemon state snapshot                                   |
+| `inspect_zone`       | yes       | Read members and layers, resolve outputs and check queue health  |
+| `compose_scene`      | no        | Preview or save a look across selected zones                     |
+| `snapshot_scene`     | no        | Capture the current look as a locked scene                       |
+| `deactivate_scene`   | no        | Release one saved scene by exact name or ID                      |
 | `activate_scene`     | no        | Activate a saved scene                                          |
 | `list_scenes`        | yes       | List available scenes                                           |
-| `create_scene`       | no        | Create a new scene with a seeded Primary zone                   |
+| `create_scene`       | no        | Create an empty scene for some or all zones                     |
 | `get_audio_state`    | yes       | Audio input and spectrum data                                   |
 | `get_layout`         | yes       | Current layout mapping                                          |
 | `get_sensor_data`    | yes       | System telemetry snapshot (CPU, GPU, memory, temperatures)      |
