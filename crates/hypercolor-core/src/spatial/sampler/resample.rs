@@ -13,8 +13,9 @@ use super::super::plan::{
     PreparedNearestSample, PreparedZoneSamples,
 };
 use super::SummedAreaWorkspace;
+use super::integral::sample_area_direct_linear_rgb;
 use super::lut::{
-    ATTENUATION_ONE, BILINEAR_ONE, BILINEAR_SHIFT, decode_srgb_byte, encode_linear_byte,
+    ATTENUATION_ONE, BILINEAR_ONE, BILINEAR_SHIFT, linear_to_srgb_lut, srgb_to_linear_lut,
 };
 
 // ── Sample preparation (layout-time) ───────────────────────────────────────
@@ -191,35 +192,6 @@ pub(super) fn prepare_gaussian_kernel(
 
 // ── Per-frame sampling (hot path) ──────────────────────────────────────────
 
-#[must_use]
-pub(super) fn sample_prepared_canvas_pixels(
-    canvas: &Canvas,
-    samples: &PreparedZoneSamples,
-    area_workspace: Option<&SummedAreaWorkspace>,
-    has_attenuation: bool,
-) -> Vec<[u8; 3]> {
-    let bytes = canvas.as_rgba_bytes();
-    let Some(row_stride) = checked_row_stride(canvas.width()) else {
-        return vec![[0, 0, 0]; samples.len()];
-    };
-    match samples {
-        PreparedZoneSamples::Nearest(samples) => {
-            sample_prepared_nearest_pixels(bytes, samples, has_attenuation)
-        }
-        PreparedZoneSamples::Bilinear(samples) => {
-            sample_prepared_bilinear_pixels(bytes, samples, has_attenuation)
-        }
-        PreparedZoneSamples::Area(samples) => {
-            let workspace = area_workspace
-                .expect("prepared area sampling requires an admitted summed-area workspace");
-            sample_prepared_area_pixels(workspace, samples, has_attenuation)
-        }
-        PreparedZoneSamples::Gaussian(samples) => {
-            sample_prepared_gaussian_pixels(bytes, row_stride, samples, has_attenuation)
-        }
-    }
-}
-
 pub(super) fn sample_prepared_canvas_pixels_into(
     canvas: &Canvas,
     samples: &PreparedZoneSamples,
@@ -240,9 +212,20 @@ pub(super) fn sample_prepared_canvas_pixels_into(
             sample_prepared_bilinear_pixels_into(bytes, samples, colors, has_attenuation);
         }
         PreparedZoneSamples::Area(samples) => {
-            let workspace = area_workspace
-                .expect("prepared area sampling requires an admitted summed-area workspace");
-            sample_prepared_area_pixels_into(workspace, samples, colors, has_attenuation);
+            let linear_lut = linear_to_srgb_lut();
+            colors.resize(samples.len(), [0; 3]);
+            for (color, sample) in colors.iter_mut().zip(samples) {
+                let linear = match area_workspace {
+                    Some(workspace) => workspace.sample(sample),
+                    None => sample_area_direct_linear_rgb(bytes, row_stride, sample),
+                };
+                let adjusted = if has_attenuation {
+                    attenuate_rgb(linear, sample.attenuation)
+                } else {
+                    linear
+                };
+                *color = encode_linear_rgb(adjusted, linear_lut);
+            }
         }
         PreparedZoneSamples::Gaussian(samples) => {
             sample_prepared_gaussian_pixels_into(
@@ -293,10 +276,10 @@ pub(super) fn sample_positions_for_mode_into_buffer(
 ) {
     match mode {
         SamplingMode::AreaAverage { radius_x, radius_y } => {
-            let workspace =
-                area_workspace.expect("area sampling requires an admitted summed-area workspace");
             colors.clear();
             colors.reserve(positions.len());
+            let workspace = area_workspace.expect("resized area sampling requires a workspace");
+            let linear_lut = linear_to_srgb_lut();
             for &position in positions {
                 let sample = prepare_area_sample_for_position(
                     position,
@@ -306,10 +289,11 @@ pub(super) fn sample_positions_for_mode_into_buffer(
                     canvas.width(),
                     canvas.height(),
                 );
-                colors.push(encode_linear_rgb(attenuate_rgb(
-                    workspace.sample(&sample),
-                    sample.attenuation,
-                )));
+                let linear = workspace.sample(&sample);
+                colors.push(encode_linear_rgb(
+                    attenuate_rgb(linear, sample.attenuation),
+                    linear_lut,
+                ));
             }
             return;
         }
@@ -344,6 +328,8 @@ pub(super) fn sample_positions_for_mode_into_buffer(
         return;
     };
 
+    let srgb_lut = srgb_to_linear_lut();
+    let linear_lut = linear_to_srgb_lut();
     for &position in positions {
         let sample = prepare_gaussian_sample_for_position(
             position,
@@ -352,10 +338,15 @@ pub(super) fn sample_positions_for_mode_into_buffer(
             canvas.width(),
             canvas.height(),
         );
-        colors.push(encode_linear_rgb(attenuate_rgb(
-            sample_gaussian_linear_rgb(bytes, row_stride, &sample, &weights, weight_sum),
-            sample.attenuation,
-        )));
+        colors.push(encode_linear_rgb(
+            attenuate_rgb(
+                sample_gaussian_linear_rgb(
+                    bytes, row_stride, &sample, &weights, weight_sum, srgb_lut,
+                ),
+                sample.attenuation,
+            ),
+            linear_lut,
+        ));
     }
 }
 
@@ -375,7 +366,14 @@ pub(super) fn sample_srgb_rgb(
             else {
                 return [0, 0, 0];
             };
-            attenuate_rgb(read_linear_rgb_at(bytes, sample.offset), sample.attenuation)
+            if sample.attenuation >= ATTENUATION_ONE {
+                let off = sample.offset;
+                return [bytes[off], bytes[off + 1], bytes[off + 2]];
+            }
+            attenuate_rgb(
+                read_linear_rgb_at(bytes, sample.offset, srgb_to_linear_lut()),
+                sample.attenuation,
+            )
         }
         SamplingMethod::Bilinear => {
             let Ok(sample) = prepare_bilinear_sample_for_position(
@@ -387,7 +385,7 @@ pub(super) fn sample_srgb_rgb(
                 return [0, 0, 0];
             };
             attenuate_rgb(
-                sample_bilinear_linear_rgb(bytes, &sample),
+                sample_bilinear_linear_rgb(bytes, &sample, srgb_to_linear_lut()),
                 sample.attenuation,
             )
         }
@@ -397,7 +395,7 @@ pub(super) fn sample_srgb_rgb(
         }
     };
 
-    encode_linear_rgb(linear)
+    encode_linear_rgb(linear, linear_to_srgb_lut())
 }
 
 // ── Internal helpers ───────────────────────────────────────────────────────
@@ -496,25 +494,22 @@ fn checked_row_stride(canvas_width: u32) -> Option<usize> {
         .checked_mul(BYTES_PER_PIXEL)
 }
 
-fn checked_sample_offset(row_stride: usize, x: u32, y: u32) -> Option<usize> {
-    usize::try_from(y)
-        .ok()?
-        .checked_mul(row_stride)?
-        .checked_add(usize::try_from(x).ok()?.checked_mul(BYTES_PER_PIXEL)?)
-}
-
 #[must_use]
 #[inline]
-fn read_linear_rgb_at(bytes: &[u8], offset: usize) -> [u16; 3] {
+fn read_linear_rgb_at(bytes: &[u8], offset: usize, srgb_lut: &[u16; 256]) -> [u16; 3] {
     [
-        decode_srgb_byte(bytes[offset]),
-        decode_srgb_byte(bytes[offset + 1]),
-        decode_srgb_byte(bytes[offset + 2]),
+        srgb_lut[usize::from(bytes[offset])],
+        srgb_lut[usize::from(bytes[offset + 1])],
+        srgb_lut[usize::from(bytes[offset + 2])],
     ]
 }
 
 #[must_use]
-fn sample_bilinear_linear_rgb(bytes: &[u8], sample: &PreparedBilinearSample) -> [u16; 3] {
+fn sample_bilinear_linear_rgb(
+    bytes: &[u8],
+    sample: &PreparedBilinearSample,
+    srgb_lut: &[u16; 256],
+) -> [u16; 3] {
     let [top_left, top_right, bottom_left, bottom_right] = sample.offsets;
     let x_upper_weight = u32::from(sample.x_upper_weight);
     let x_lower_weight = BILINEAR_ONE - x_upper_weight;
@@ -523,30 +518,30 @@ fn sample_bilinear_linear_rgb(bytes: &[u8], sample: &PreparedBilinearSample) -> 
 
     [
         bilinear_channel(
-            decode_srgb_byte(bytes[top_left]),
-            decode_srgb_byte(bytes[top_right]),
-            decode_srgb_byte(bytes[bottom_left]),
-            decode_srgb_byte(bytes[bottom_right]),
+            srgb_lut[usize::from(bytes[top_left])],
+            srgb_lut[usize::from(bytes[top_right])],
+            srgb_lut[usize::from(bytes[bottom_left])],
+            srgb_lut[usize::from(bytes[bottom_right])],
             x_lower_weight,
             x_upper_weight,
             y_lower_weight,
             y_upper_weight,
         ),
         bilinear_channel(
-            decode_srgb_byte(bytes[top_left + 1]),
-            decode_srgb_byte(bytes[top_right + 1]),
-            decode_srgb_byte(bytes[bottom_left + 1]),
-            decode_srgb_byte(bytes[bottom_right + 1]),
+            srgb_lut[usize::from(bytes[top_left + 1])],
+            srgb_lut[usize::from(bytes[top_right + 1])],
+            srgb_lut[usize::from(bytes[bottom_left + 1])],
+            srgb_lut[usize::from(bytes[bottom_right + 1])],
             x_lower_weight,
             x_upper_weight,
             y_lower_weight,
             y_upper_weight,
         ),
         bilinear_channel(
-            decode_srgb_byte(bytes[top_left + 2]),
-            decode_srgb_byte(bytes[top_right + 2]),
-            decode_srgb_byte(bytes[bottom_left + 2]),
-            decode_srgb_byte(bytes[bottom_right + 2]),
+            srgb_lut[usize::from(bytes[top_left + 2])],
+            srgb_lut[usize::from(bytes[top_right + 2])],
+            srgb_lut[usize::from(bytes[bottom_left + 2])],
+            srgb_lut[usize::from(bytes[bottom_right + 2])],
             x_lower_weight,
             x_upper_weight,
             y_lower_weight,
@@ -590,6 +585,7 @@ fn sample_gaussian_linear_rgb(
     sample: &PreparedGaussianSample,
     weights: &[u16],
     weight_sum: u64,
+    srgb_lut: &[u16; 256],
 ) -> [u16; 3] {
     let mut sum_r = 0u64;
     let mut sum_g = 0u64;
@@ -597,24 +593,32 @@ fn sample_gaussian_linear_rgb(
     let mut weight_index = 0usize;
 
     let radius = i64::from(sample.radius);
+    let row_taps = usize::try_from(radius * 2 + 1).unwrap_or(0);
     let max_x = i64::from(sample.canvas_width - 1);
     let max_y = i64::from(sample.canvas_height - 1);
+    let center_x = i64::from(sample.center_x);
+    let center_y = i64::from(sample.center_y);
     for dy in -radius..=radius {
-        let Ok(y) = u32::try_from((i64::from(sample.center_y) + dy).clamp(0, max_y)) else {
+        let Some(row_offset) = usize::try_from((center_y + dy).clamp(0, max_y))
+            .ok()
+            .and_then(|y| y.checked_mul(row_stride))
+        else {
+            weight_index = weight_index.saturating_add(row_taps);
             continue;
         };
         for dx in -radius..=radius {
             let weight = u64::from(weights[weight_index]);
             weight_index += 1;
-            let Ok(x) = u32::try_from((i64::from(sample.center_x) + dx).clamp(0, max_x)) else {
+            let Some(offset) = usize::try_from((center_x + dx).clamp(0, max_x))
+                .ok()
+                .and_then(|x| x.checked_mul(BYTES_PER_PIXEL))
+                .and_then(|col| row_offset.checked_add(col))
+            else {
                 continue;
             };
-            let Some(offset) = checked_sample_offset(row_stride, x, y) else {
-                continue;
-            };
-            sum_r += u64::from(decode_srgb_byte(bytes[offset])) * weight;
-            sum_g += u64::from(decode_srgb_byte(bytes[offset + 1])) * weight;
-            sum_b += u64::from(decode_srgb_byte(bytes[offset + 2])) * weight;
+            sum_r += u64::from(srgb_lut[usize::from(bytes[offset])]) * weight;
+            sum_g += u64::from(srgb_lut[usize::from(bytes[offset + 1])]) * weight;
+            sum_b += u64::from(srgb_lut[usize::from(bytes[offset + 2])]) * weight;
         }
     }
 
@@ -645,23 +649,13 @@ fn attenuate_rgb(color: [u16; 3], attenuation: u16) -> [u16; 3] {
 }
 
 #[must_use]
-fn encode_linear_rgb(color: [u16; 3]) -> [u8; 3] {
+#[inline]
+fn encode_linear_rgb(color: [u16; 3], linear_lut: &[u8; 65_536]) -> [u8; 3] {
     [
-        encode_linear_byte(color[0]),
-        encode_linear_byte(color[1]),
-        encode_linear_byte(color[2]),
+        linear_lut[usize::from(color[0])],
+        linear_lut[usize::from(color[1])],
+        linear_lut[usize::from(color[2])],
     ]
-}
-
-#[must_use]
-fn sample_prepared_nearest_pixels(
-    bytes: &[u8],
-    samples: &[PreparedNearestSample],
-    has_attenuation: bool,
-) -> Vec<[u8; 3]> {
-    let mut colors = Vec::new();
-    sample_prepared_nearest_pixels_into(bytes, samples, &mut colors, has_attenuation);
-    colors
 }
 
 fn sample_prepared_nearest_pixels_into(
@@ -672,28 +666,23 @@ fn sample_prepared_nearest_pixels_into(
 ) {
     colors.resize(samples.len(), [0, 0, 0]);
     if has_attenuation {
+        let srgb_lut = srgb_to_linear_lut();
+        let linear_lut = linear_to_srgb_lut();
         for (color, sample) in colors.iter_mut().zip(samples) {
-            *color = encode_linear_rgb(attenuate_rgb(
-                read_linear_rgb_at(bytes, sample.offset),
-                sample.attenuation,
-            ));
+            *color = encode_linear_rgb(
+                attenuate_rgb(
+                    read_linear_rgb_at(bytes, sample.offset, srgb_lut),
+                    sample.attenuation,
+                ),
+                linear_lut,
+            );
         }
     } else {
         for (color, sample) in colors.iter_mut().zip(samples) {
-            *color = encode_linear_rgb(read_linear_rgb_at(bytes, sample.offset));
+            let off = sample.offset;
+            *color = [bytes[off], bytes[off + 1], bytes[off + 2]];
         }
     }
-}
-
-#[must_use]
-fn sample_prepared_bilinear_pixels(
-    bytes: &[u8],
-    samples: &[PreparedBilinearSample],
-    has_attenuation: bool,
-) -> Vec<[u8; 3]> {
-    let mut colors = Vec::new();
-    sample_prepared_bilinear_pixels_into(bytes, samples, &mut colors, has_attenuation);
-    colors
 }
 
 fn sample_prepared_bilinear_pixels_into(
@@ -703,56 +692,26 @@ fn sample_prepared_bilinear_pixels_into(
     has_attenuation: bool,
 ) {
     colors.resize(samples.len(), [0, 0, 0]);
+    let srgb_lut = srgb_to_linear_lut();
+    let linear_lut = linear_to_srgb_lut();
     if has_attenuation {
         for (color, sample) in colors.iter_mut().zip(samples) {
-            *color = sample_prepared_bilinear_srgb_rgb(bytes, sample);
+            *color = encode_linear_rgb(
+                attenuate_rgb(
+                    sample_bilinear_linear_rgb(bytes, sample, srgb_lut),
+                    sample.attenuation,
+                ),
+                linear_lut,
+            );
         }
     } else {
         for (color, sample) in colors.iter_mut().zip(samples) {
-            *color = encode_linear_rgb(sample_bilinear_linear_rgb(bytes, sample));
+            *color = encode_linear_rgb(
+                sample_bilinear_linear_rgb(bytes, sample, srgb_lut),
+                linear_lut,
+            );
         }
     }
-}
-
-#[must_use]
-fn sample_prepared_area_pixels(
-    workspace: &SummedAreaWorkspace,
-    samples: &[PreparedAreaSample],
-    has_attenuation: bool,
-) -> Vec<[u8; 3]> {
-    let mut colors = Vec::new();
-    sample_prepared_area_pixels_into(workspace, samples, &mut colors, has_attenuation);
-    colors
-}
-
-fn sample_prepared_area_pixels_into(
-    workspace: &SummedAreaWorkspace,
-    samples: &[PreparedAreaSample],
-    colors: &mut Vec<[u8; 3]>,
-    has_attenuation: bool,
-) {
-    colors.resize(samples.len(), [0, 0, 0]);
-    if has_attenuation {
-        for (color, sample) in colors.iter_mut().zip(samples) {
-            *color = encode_linear_rgb(attenuate_rgb(workspace.sample(sample), sample.attenuation));
-        }
-    } else {
-        for (color, sample) in colors.iter_mut().zip(samples) {
-            *color = encode_linear_rgb(workspace.sample(sample));
-        }
-    }
-}
-
-#[must_use]
-fn sample_prepared_gaussian_pixels(
-    bytes: &[u8],
-    row_stride: usize,
-    samples: &PreparedGaussianSamples,
-    has_attenuation: bool,
-) -> Vec<[u8; 3]> {
-    let mut colors = Vec::new();
-    sample_prepared_gaussian_pixels_into(bytes, row_stride, samples, &mut colors, has_attenuation);
-    colors
 }
 
 fn sample_prepared_gaussian_pixels_into(
@@ -763,37 +722,52 @@ fn sample_prepared_gaussian_pixels_into(
     has_attenuation: bool,
 ) {
     colors.resize(samples.samples.len(), [0, 0, 0]);
+    let srgb_lut = srgb_to_linear_lut();
+    let linear_lut = linear_to_srgb_lut();
     if has_attenuation {
         for (color, sample) in colors.iter_mut().zip(&samples.samples) {
-            *color = encode_linear_rgb(attenuate_rgb(
+            *color = encode_linear_rgb(
+                attenuate_rgb(
+                    sample_gaussian_linear_rgb(
+                        bytes,
+                        row_stride,
+                        sample,
+                        &samples.weights,
+                        samples.weight_sum,
+                        srgb_lut,
+                    ),
+                    sample.attenuation,
+                ),
+                linear_lut,
+            );
+        }
+    } else {
+        for (color, sample) in colors.iter_mut().zip(&samples.samples) {
+            *color = encode_linear_rgb(
                 sample_gaussian_linear_rgb(
                     bytes,
                     row_stride,
                     sample,
                     &samples.weights,
                     samples.weight_sum,
+                    srgb_lut,
                 ),
-                sample.attenuation,
-            ));
-        }
-    } else {
-        for (color, sample) in colors.iter_mut().zip(&samples.samples) {
-            *color = encode_linear_rgb(sample_gaussian_linear_rgb(
-                bytes,
-                row_stride,
-                sample,
-                &samples.weights,
-                samples.weight_sum,
-            ));
+                linear_lut,
+            );
         }
     }
 }
 
-#[must_use]
-#[inline]
-fn sample_prepared_bilinear_srgb_rgb(bytes: &[u8], sample: &PreparedBilinearSample) -> [u8; 3] {
-    encode_linear_rgb(attenuate_rgb(
-        sample_bilinear_linear_rgb(bytes, sample),
-        sample.attenuation,
-    ))
+#[cfg(test)]
+mod tests {
+    use super::super::lut::{linear_to_srgb_lut, srgb_to_linear_lut};
+
+    #[test]
+    fn srgb_linear_lut_round_trip_is_identity_for_all_bytes() {
+        let srgb_lut = srgb_to_linear_lut();
+        let linear_lut = linear_to_srgb_lut();
+        for byte in 0..=u8::MAX {
+            assert_eq!(linear_lut[usize::from(srgb_lut[usize::from(byte)])], byte);
+        }
+    }
 }

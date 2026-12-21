@@ -13,7 +13,19 @@ pub(crate) const BILINEAR_SHIFT: u32 = 16;
 pub(crate) const ATTENUATION_ONE: u16 = 256;
 
 static SRGB_TO_LINEAR_LUT: LazyLock<[u16; 256]> = LazyLock::new(build_srgb_to_linear_lut);
-static LINEAR_TO_SRGB_LUT: LazyLock<Vec<u8>> = LazyLock::new(build_linear_to_srgb_lut);
+static LINEAR_TO_SRGB_LUT: LazyLock<Box<[u8; 65_536]>> = LazyLock::new(build_linear_to_srgb_lut);
+
+#[must_use]
+#[inline]
+pub(super) fn srgb_to_linear_lut() -> &'static [u16; 256] {
+    &SRGB_TO_LINEAR_LUT
+}
+
+#[must_use]
+#[inline]
+pub(super) fn linear_to_srgb_lut() -> &'static [u8; 65_536] {
+    &LINEAR_TO_SRGB_LUT
+}
 
 #[must_use]
 #[allow(
@@ -33,11 +45,6 @@ fn build_srgb_to_linear_lut() -> [u16; 256] {
 }
 
 #[must_use]
-pub(super) fn decode_srgb_byte(channel: u8) -> u16 {
-    SRGB_TO_LINEAR_LUT[usize::from(channel)]
-}
-
-#[must_use]
 #[allow(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
@@ -45,16 +52,14 @@ pub(super) fn decode_srgb_byte(channel: u8) -> u16 {
     clippy::cast_precision_loss,
     reason = "the LUT is built once and clamps each encoded channel into the byte range"
 )]
-fn build_linear_to_srgb_lut() -> Vec<u8> {
-    let mut table = Vec::with_capacity(usize::from(u16::MAX) + 1);
+fn build_linear_to_srgb_lut() -> Box<[u8; 65_536]> {
+    let mut table = Vec::with_capacity(65_536);
     for index in 0..=u16::MAX {
         let linear = f32::from(index) / 65535.0;
         table.push((linear_to_srgb(linear) * 255.0).round().clamp(0.0, 255.0) as u8);
     }
     table
-}
-
-#[must_use]
-pub(super) fn encode_linear_byte(channel: u16) -> u8 {
-    LINEAR_TO_SRGB_LUT[usize::from(channel)]
+        .into_boxed_slice()
+        .try_into()
+        .expect("linear-to-sRGB LUT has exactly 65536 entries")
 }
