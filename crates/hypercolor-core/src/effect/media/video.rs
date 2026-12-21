@@ -15,7 +15,7 @@ use hypercolor_video_decode::{
 use hypercolor_worker_retention::{retain_worker, spawn_worker};
 
 use super::MediaProducerError;
-use super::source::{DecodedMediaFrame, FrameSource, RunSize};
+use super::source::{DecodedMediaFrame, FrameSource, MediaInput, RunSize};
 use crate::asset::library::{StreamUrlPolicy, stream_url_from_bytes_with_policy};
 
 /// Neither side of a decoded frame passes this. Anything larger is scaled
@@ -134,14 +134,20 @@ impl LiveStreamShared {
 impl LiveStreamProducer {
     /// Start playing the stream a stream URL asset names. The asset is
     /// read and its host looked up on the worker, so this answers at once.
-    pub(super) fn spawn(asset: Arc<[u8]>, policy: StreamUrlPolicy) -> Self {
+    pub(super) fn spawn(asset: MediaInput, policy: StreamUrlPolicy) -> Self {
         let shared = Arc::new(LiveStreamShared::default());
         let worker_shared = Arc::clone(&shared);
         let worker = spawn_worker(
             thread::Builder::new().name("hypercolor-media-stream".to_owned()),
-            move || match stream_url_from_bytes_with_policy(&asset, &policy) {
-                Some(url) => play_live_stream(&url, &worker_shared),
-                None => worker_shared.fail(MediaProducerError::InvalidStreamUrl.to_string()),
+            move || {
+                let url = asset.bytes().and_then(|asset| {
+                    stream_url_from_bytes_with_policy(&asset, &policy)
+                        .ok_or(MediaProducerError::InvalidStreamUrl)
+                });
+                match url {
+                    Ok(url) => play_live_stream(&url, &worker_shared),
+                    Err(error) => worker_shared.fail(error.to_string()),
+                }
             },
         );
         let worker = match worker {

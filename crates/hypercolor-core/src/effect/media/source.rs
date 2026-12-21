@@ -79,7 +79,6 @@ impl MediaInput {
         }
     }
 
-    #[cfg(feature = "media-lottie")]
     pub(super) fn bytes(&self) -> Result<Arc<[u8]>, MediaProducerError> {
         match self {
             Self::Path(path) => std::fs::read(path)

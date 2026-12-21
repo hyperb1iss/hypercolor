@@ -8,9 +8,10 @@ use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
@@ -26,7 +27,9 @@ const STREAM_STALL_US: &str = "5000000";
 /// The header `ffmpeg` writes ahead of each frame is seven short lines.
 const HEADER_LINES: usize = 16;
 const HEADER_LINE_BYTES: u64 = 64;
-const MAX_FRAME_SIDE: u32 = 16_384;
+/// How long a process that has closed its pipe gets to exit by itself.
+const EXIT_GRACE: Duration = Duration::from_secs(2);
+const EXIT_POLL: Duration = Duration::from_millis(2);
 /// How much of what `ffmpeg` said last is kept to explain a failure.
 const LOG_TAIL_LINES: usize = 6;
 const LOG_LINE_BYTES: usize = 240;
@@ -133,16 +136,20 @@ impl Decoder {
         let Some(running) = self.running.as_mut() else {
             return Ok(None);
         };
-        match running.read_frame(self.frame_us) {
+        let limit = (
+            self.request.max_width.max(1),
+            self.request.max_height.max(1),
+        );
+        match running.read_frame(self.frame_us, limit) {
             Ok(Some(frame)) => Ok(Some(frame)),
-            Ok(None) => {
-                let ended = self.finish();
-                ended.map(|()| None)
-            }
-            Err(error) => {
-                let said = self.finish().err();
-                Err(said.unwrap_or(error))
-            }
+            Ok(None) => match self.running.take() {
+                Some(running) => running.finish().map(|()| None),
+                None => Ok(None),
+            },
+            Err(error) => Err(match self.running.take() {
+                Some(running) => running.fail(error),
+                None => error,
+            }),
         }
     }
 
@@ -163,6 +170,9 @@ impl Decoder {
         // thread per core holds a frame per thread before the first comes
         // out, and more than twice the memory.
         command.args(["-threads", DECODE_THREADS]);
+        // `ffmpeg` would fetch through the proxy this names, past the check
+        // made on the stream's own host.
+        command.env_remove("http_proxy");
         match &self.input {
             Input::File(path) => {
                 command
@@ -172,11 +182,12 @@ impl Decoder {
                     .arg(path);
             }
             Input::Stream(url) => {
-                command
-                    .args(["-protocol_whitelist", stream_protocols(url)])
-                    .args(["-rw_timeout", STREAM_STALL_US])
-                    .arg("-i")
-                    .arg(url);
+                let transport = StreamTransport::of(url);
+                command.args(["-protocol_whitelist", transport.protocols]);
+                if transport.stall_timeout {
+                    command.args(["-rw_timeout", STREAM_STALL_US]);
+                }
+                command.arg("-i").arg(url);
             }
         }
         command
@@ -191,14 +202,6 @@ impl Decoder {
         self.running = Some(running);
         Ok(())
     }
-
-    /// Reap the process and say whether it ended well.
-    fn finish(&mut self) -> Result<(), VideoError> {
-        match self.running.take() {
-            Some(running) => running.finish(),
-            None => Ok(()),
-        }
-    }
 }
 
 fn demuxer(container: Container) -> &'static str {
@@ -208,16 +211,37 @@ fn demuxer(container: Container) -> &'static str {
     }
 }
 
-/// What a stream may be fetched over. Never `file`: a playlist must not
-/// be able to name something on this machine.
-fn stream_protocols(url: &str) -> &'static str {
-    let scheme = url.split(':').next().unwrap_or_default();
-    if scheme.eq_ignore_ascii_case("rtsp") {
-        "rtsp,rtp,udp,tcp"
-    } else if scheme.eq_ignore_ascii_case("rtmp") {
-        "rtmp,tcp"
-    } else {
-        "http,https,tcp,tls,crypto"
+/// How `ffmpeg` is told to fetch a stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StreamTransport {
+    /// What the stream may be fetched over. Never `file`: a playlist must
+    /// not be able to name something on this machine.
+    protocols: &'static str,
+    /// Whether `-rw_timeout` applies. RTSP is a demuxer with sockets of its
+    /// own: it refuses that option outright, and its own socket timeout
+    /// changed name and meaning between ffmpeg 4 and 5, so it gets none.
+    stall_timeout: bool,
+}
+
+impl StreamTransport {
+    fn of(url: &str) -> Self {
+        let scheme = url.split(':').next().unwrap_or_default();
+        if scheme.eq_ignore_ascii_case("rtsp") {
+            Self {
+                protocols: "rtsp,rtp,udp,tcp",
+                stall_timeout: false,
+            }
+        } else if scheme.eq_ignore_ascii_case("rtmp") {
+            Self {
+                protocols: "rtmp,tcp",
+                stall_timeout: true,
+            }
+        } else {
+            Self {
+                protocols: "http,https,tcp,tls,crypto",
+                stall_timeout: true,
+            }
+        }
     }
 }
 
@@ -283,8 +307,12 @@ impl Running {
     }
 
     /// The next frame, or `None` when the process has written its last.
-    fn read_frame(&mut self, frame_us: u64) -> Result<Option<VideoFrame>, VideoError> {
-        let Some((width, height)) = read_header(&mut self.frames)? else {
+    fn read_frame(
+        &mut self,
+        frame_us: u64,
+        limit: (u32, u32),
+    ) -> Result<Option<VideoFrame>, VideoError> {
+        let Some((width, height)) = read_header(&mut self.frames, limit)? else {
             return Ok(None);
         };
         let bytes = u64::from(width) * u64::from(height) * 4;
@@ -303,8 +331,10 @@ impl Running {
             .ok_or_else(cut_short)
     }
 
+    /// Reap a process that has closed its pipe, and say whether it ended
+    /// well.
     fn finish(mut self) -> Result<(), VideoError> {
-        let status = lock(&self.child).wait();
+        let status = self.reap();
         self.join_log();
         match status {
             Ok(status) if status.success() => Ok(()),
@@ -315,6 +345,41 @@ impl Running {
             }
             Err(error) => Err(VideoError::Decode(error.to_string())),
         }
+    }
+
+    /// Stop a process whose output could not be read. It may still be
+    /// writing to a pipe nobody reads, so it is never waited for alive. The
+    /// reason is what it said last, or else what went wrong with the read.
+    fn fail(mut self, error: VideoError) -> VideoError {
+        self.kill();
+        self.join_log();
+        self.last_words().map_or(error, VideoError::Decode)
+    }
+
+    /// Wait without holding the lock across the wait, so a stop from
+    /// another thread always gets through. A process that closed its pipe
+    /// and then stays is killed.
+    fn reap(&self) -> io::Result<ExitStatus> {
+        let deadline = Instant::now() + EXIT_GRACE;
+        loop {
+            {
+                let mut child = lock(&self.child);
+                if let Some(status) = child.try_wait()? {
+                    return Ok(status);
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    return child.wait();
+                }
+            }
+            thread::sleep(EXIT_POLL);
+        }
+    }
+
+    fn kill(&self) {
+        let mut child = lock(&self.child);
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     fn join_log(&mut self) {
@@ -331,17 +396,18 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        {
-            let mut child = lock(&self.child);
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+        self.kill();
         self.join_log();
     }
 }
 
 fn spawn_error(error: &io::Error) -> VideoError {
-    if error.kind() == ErrorKind::NotFound {
+    // A program that is there but may not be run is as absent as one that
+    // is not there.
+    if matches!(
+        error.kind(),
+        ErrorKind::NotFound | ErrorKind::PermissionDenied
+    ) {
         VideoError::DecoderMissing(WHAT_IS_MISSING.to_owned())
     } else {
         VideoError::Decode(format!("the decoder did not start: {error}"))
@@ -380,8 +446,12 @@ fn keep_tail(said: impl Read, kept: &Mutex<VecDeque<String>>) {
 
 /// Read the header ahead of a frame: `WIDTH` and `HEIGHT` among a few
 /// lines that end with `ENDHDR`. `None` when the pipe closed between
-/// frames.
-fn read_header(frames: &mut impl BufRead) -> Result<Option<(u32, u32)>, VideoError> {
+/// frames. A frame larger than `limit`, the size that was asked for, is
+/// refused before anything is set aside to hold it.
+fn read_header(
+    frames: &mut impl BufRead,
+    limit: (u32, u32),
+) -> Result<Option<(u32, u32)>, VideoError> {
     let (mut width, mut height, mut depth) = (None, None, None);
     let mut line = Vec::new();
     for index in 0..HEADER_LINES {
@@ -404,23 +474,26 @@ fn read_header(frames: &mut impl BufRead) -> Result<Option<(u32, u32)>, VideoErr
             (Some("ENDHDR"), None) => {
                 return match (width, height, depth) {
                     (Some(width), Some(height), Some(4)) if width > 0 && height > 0 => {
+                        if width > limit.0 || height > limit.1 {
+                            return Err(VideoError::Decode(format!(
+                                "the decoder wrote a {width}x{height} frame, larger than the \
+                                 {}x{} asked for",
+                                limit.0, limit.1
+                            )));
+                        }
                         Ok(Some((width, height)))
                     }
                     _ => Err(unexpected_header()),
                 };
             }
-            (Some("WIDTH"), Some(value)) => width = side(value),
-            (Some("HEIGHT"), Some(value)) => height = side(value),
+            (Some("WIDTH"), Some(value)) => width = value.parse::<u32>().ok(),
+            (Some("HEIGHT"), Some(value)) => height = value.parse::<u32>().ok(),
             (Some("DEPTH"), Some(value)) => depth = value.parse::<u32>().ok(),
             (Some(_), _) if index > 0 => {}
             _ => return Err(unexpected_header()),
         }
     }
     Err(unexpected_header())
-}
-
-fn side(value: &str) -> Option<u32> {
-    value.parse().ok().filter(|side| *side <= MAX_FRAME_SIDE)
 }
 
 fn unexpected_header() -> VideoError {

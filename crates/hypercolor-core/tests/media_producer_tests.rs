@@ -926,13 +926,23 @@ fn a_live_stream_shows_its_newest_frame() {
 /// quiet.
 #[test]
 fn dropping_a_quiet_live_stream_does_not_wait_for_it() {
-    let (held, _keep) = std::sync::mpsc::channel();
+    let (held, accepted) = std::sync::mpsc::channel();
     let url = serve(move |connection| {
         let _ = held.send(connection);
     });
     let producer = stream_producer(&url, &loopback_only());
-    // Long enough for the decoder to be waiting on the silent server.
-    thread::sleep(Duration::from_millis(300));
+    // Where streams play, drop only once the decoder is on the line and
+    // waiting on the silent server.
+    let _connection = if cfg!(any(target_os = "windows", target_os = "macos")) {
+        thread::sleep(Duration::from_millis(300));
+        None
+    } else {
+        let connection = accepted
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the decoder should connect to the stream");
+        thread::sleep(Duration::from_millis(100));
+        Some(connection)
+    };
 
     let dropping_since = Instant::now();
     drop(producer);

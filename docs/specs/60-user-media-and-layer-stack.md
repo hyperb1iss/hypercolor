@@ -1635,12 +1635,20 @@ all control-tier endpoints. Spec 60 adds no new auth mechanism.
   the `ffmpeg` process is given `-f mov` or `-f matroska` and
   `-protocol_whitelist file`, so a file that is really a playlist or a
   concat script is refused and nothing it names is opened. A live stream
-  gets only the network protocols of its own scheme, never `file`.
+  gets only the network protocols of its own scheme, never `file`, and
+  `ffmpeg` is started without the `http_proxy` variable so it connects to
+  the host that was checked. On macOS the asset is opened with
+  `AVAssetReferenceRestrictionForbidAll`, so a movie cannot play media
+  kept in another file.
 - **HTTP livestream URLs (SSRF).** Validate URLs against a default-deny
   allowlist for private IP ranges (RFC 1918, IPv6 ULA, loopback,
   link-local). The default rejects every private range; users opt in to
   specific ranges via config. Schemes are restricted to `http`, `https`,
-  `rtmp`, `rtsp`. No `file://`, no arbitrary plugins.
+  `rtmp`, `rtsp`. No `file://`, no arbitrary plugins. The check covers the
+  URL as saved. A server that passes it can still redirect elsewhere, and
+  a playlist can name segments on another host, and `ffmpeg` follows both
+  without asking. Holding every hop to the policy means routing the
+  decoder's connections through the daemon, which is future hardening.
 - **Asset blob endpoint.** `GET /api/v1/assets/{id}/blob` serves raw
   user content. Set `Content-Disposition: attachment` and an
   `X-Content-Type-Options: nosniff` header so a browser preview never

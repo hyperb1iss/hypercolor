@@ -7,8 +7,9 @@ use std::slice;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2_av_foundation::{
-    AVAsset, AVAssetReader, AVAssetReaderStatus, AVAssetReaderTrackOutput, AVAssetTrack,
-    AVMediaTypeVideo, AVURLAsset, AVURLAssetOverrideMIMETypeKey,
+    AVAsset, AVAssetReader, AVAssetReaderStatus, AVAssetReaderTrackOutput,
+    AVAssetReferenceRestrictions, AVAssetTrack, AVMediaTypeVideo, AVURLAsset,
+    AVURLAssetOverrideMIMETypeKey, AVURLAssetReferenceRestrictionsKey,
 };
 use objc2_core_foundation::{CFGetTypeID, CFString, CFType, CGAffineTransform, CGSize};
 use objc2_core_media::{CMSampleBuffer, CMTime, CMTimeFlags};
@@ -99,16 +100,30 @@ impl Decoder {
     ) -> Result<Self, VideoError> {
         let url = NSURL::from_file_path(path)
             .ok_or_else(|| decode(format!("{} is not a usable file path", path.display())))?;
-        // SAFETY: A process-lifetime NSString constant, exported since macOS
-        // 14 and so present at the 15.2 deployment floor.
-        let mime_key = unsafe { AVURLAssetOverrideMIMETypeKey };
+        // SAFETY: Process-lifetime NSString constants. The MIME override is
+        // exported since macOS 14 and so present at the 15.2 deployment
+        // floor; the reference restrictions are far older.
+        let (mime_key, references_key) = unsafe {
+            (
+                AVURLAssetOverrideMIMETypeKey,
+                AVURLAssetReferenceRestrictionsKey,
+            )
+        };
         let mime_type = NSString::from_str(mime_type);
+        // A movie may name media kept in another file. An upload must not
+        // be able to play something else on this machine, so only what is
+        // inside the file itself is read.
+        let own_media_only = NSNumber::new_usize(AVAssetReferenceRestrictions::ForbidAll.0);
         let options = NSDictionary::<NSString, AnyObject>::from_slices(
-            &[mime_key],
-            &[AsRef::<AnyObject>::as_ref(&*mime_type)],
+            &[mime_key, references_key],
+            &[
+                AsRef::<AnyObject>::as_ref(&*mime_type),
+                AsRef::<AnyObject>::as_ref(&*own_media_only),
+            ],
         );
-        // SAFETY: The URL is a live file URL, and the options map an NSString
-        // key to the NSString value AVURLAssetOverrideMIMETypeKey takes.
+        // SAFETY: The URL is a live file URL, and the options map each
+        // NSString key to the value it takes: an NSString MIME type and an
+        // NSNumber holding AVAssetReferenceRestrictions.
         let asset = unsafe { AVURLAsset::URLAssetWithURL_options(&url, Some(&options)) };
         let track = first_video_track(&asset)?
             .ok_or_else(|| decode(format!("{} holds no video track", path.display())))?;

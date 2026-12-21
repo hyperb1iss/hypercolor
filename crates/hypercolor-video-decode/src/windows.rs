@@ -253,12 +253,13 @@ impl Format {
             .ok()
             .and_then(|width| width.checked_mul(4))
             .ok_or_else(|| VideoError::Decode("the decoded frame is too wide".into()))?;
-        // An absent stride is taken as top-down with no padding: Media
-        // Foundation marks bottom-up RGB with a negative stride.
+        // A type that names no stride takes its format's default, and for
+        // RGB that is bottom-up rows with no padding, which is what
+        // MFGetStrideForBitmapInfoHeader answers for RGB32.
         let stride = uint32(&current, &MF_MT_DEFAULT_STRIDE)
             .map(|stride| stride.cast_signed() as isize)
             .filter(|&stride| stride != 0)
-            .unwrap_or(row_bytes);
+            .unwrap_or(-row_bytes);
 
         let native_picture = native.as_ref().and_then(stored_picture);
         let picture = aperture(&current, &MF_MT_MINIMUM_DISPLAY_APERTURE, (width, height))

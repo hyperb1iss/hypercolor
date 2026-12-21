@@ -5,7 +5,6 @@ use image::ImageError;
 use thiserror::Error;
 
 use super::player::{Opened, Player};
-use super::source::read_error;
 use super::source::{
     AnimationFormat, AnimationSource, DEFAULT_FRAME_DURATION_US, MediaInput, decode_png_sequence,
     decode_png_sequence_dir, decode_still,
@@ -105,14 +104,11 @@ impl MediaProducer {
     /// frame and [`Self::error`] says why.
     #[must_use]
     pub fn open(path: &Path, mime_type: &str, stream_url_policy: &StreamUrlPolicy) -> Self {
+        let input = MediaInput::Path(path.to_path_buf());
         if mime_type == STREAM_URL_MIME {
-            // A stream URL asset is one short line of text.
-            return match std::fs::read(path) {
-                Ok(bytes) => Self::live_stream(&bytes, stream_url_policy),
-                Err(source) => Self::failed(read_error(path, source)),
-            };
+            return Self::live_stream(input, stream_url_policy);
         }
-        Self::decoding(MediaInput::Path(path.to_path_buf()), mime_type)
+        Self::decoding(input, mime_type)
     }
 
     /// Decode the asset at `path`, waiting for its first frame.
@@ -157,7 +153,10 @@ impl MediaProducer {
         stream_url_policy: &StreamUrlPolicy,
     ) -> Result<Self, MediaProducerError> {
         if mime_type == STREAM_URL_MIME {
-            return Ok(Self::live_stream(bytes, stream_url_policy));
+            return Ok(Self::live_stream(
+                MediaInput::Bytes(Arc::from(bytes)),
+                stream_url_policy,
+            ));
         }
         Self::decoding(MediaInput::Bytes(Arc::from(bytes)), mime_type).loaded()
     }
@@ -331,10 +330,10 @@ impl MediaProducer {
 
     /// Play the stream a stream URL asset names. The URL is checked on
     /// the stream's worker, where looking its host up holds nothing else.
-    fn live_stream(asset: &[u8], stream_url_policy: &StreamUrlPolicy) -> Self {
+    fn live_stream(asset: MediaInput, stream_url_policy: &StreamUrlPolicy) -> Self {
         Self {
             backend: Arc::new(Backend::LiveStream(LiveStreamProducer::spawn(
-                Arc::from(asset),
+                asset,
                 stream_url_policy.clone(),
             ))),
             estimated_cost_us: STREAM_MEDIA_ESTIMATED_COST_US,
@@ -355,13 +354,6 @@ impl MediaProducer {
         Self {
             backend: Arc::new(Backend::Player(Player::spawn(open))),
             estimated_cost_us,
-        }
-    }
-
-    fn failed(error: MediaProducerError) -> Self {
-        Self {
-            backend: Arc::new(Backend::Player(Player::failed(error))),
-            estimated_cost_us: STREAM_MEDIA_ESTIMATED_COST_US,
         }
     }
 

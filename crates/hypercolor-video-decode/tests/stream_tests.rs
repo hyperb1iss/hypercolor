@@ -72,7 +72,7 @@ fn a_stream_over_http_decodes_as_it_arrives() {
 
 #[test]
 fn stopping_a_quiet_stream_ends_the_wait() {
-    let (held, _keep) = std::sync::mpsc::channel();
+    let (held, accepted) = std::sync::mpsc::channel();
     let url = serve(move |connection| {
         // Hold the connection open and never answer.
         let _ = held.send(connection);
@@ -81,14 +81,21 @@ fn stopping_a_quiet_stream_ends_the_wait() {
     let mut decoder = VideoDecoder::open_stream(&url, &REQUEST).expect("the stream should open");
     let stop = decoder.stop_handle();
     let stopper = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(300));
+        // Stop only once the decoder is on the line and waiting, so the
+        // stop is what ends the wait and not a failure to connect.
+        let connection = accepted.recv_timeout(Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(100));
         stop.stop();
+        connection.is_ok()
     });
 
     let waiting_since = Instant::now();
     let waited = decoder.next_frame();
     let waited_for = waiting_since.elapsed();
-    stopper.join().expect("the stopper finishes");
+    assert!(
+        stopper.join().expect("the stopper finishes"),
+        "the decoder should have connected to the stream before it was stopped"
+    );
 
     assert!(
         matches!(waited, Err(VideoError::Decode(_))),
