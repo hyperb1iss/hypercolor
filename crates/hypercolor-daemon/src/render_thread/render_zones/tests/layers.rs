@@ -517,6 +517,38 @@ fn screen_region_layer_uses_latest_capture_canvas() {
     ));
 }
 
+fn media_layer(name: &str, asset_id: hypercolor_types::asset::AssetId) -> SceneLayer {
+    SceneLayer {
+        id: hypercolor_types::layer::SceneLayerId::new(),
+        name: Some(name.into()),
+        source: LayerSource::Media {
+            asset_id,
+            playback: MediaPlayback::default(),
+        },
+        blend: BlendMode::Replace,
+        opacity: 1.0,
+        transform: LayerTransform::default(),
+        adjust: LayerAdjust::default(),
+        bindings: Vec::new(),
+        enabled: true,
+        scope: None,
+    }
+}
+
+/// The health each render of `zone` reported for its layers, in order.
+fn layer_health_events(runtime: &mut ZoneRuntime) -> Vec<LayerHealth> {
+    runtime
+        .drain_layer_runtime_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            HypercolorEvent::LayerHealthChanged { health, .. } => Some(health),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A media layer decodes off the render thread and shows its asset once the
+/// decode is in.
 #[test]
 fn gif_asset_layer_can_drive_direct_display_zone() {
     let tempdir = tempfile::tempdir().expect("test asset tempdir should be created");
@@ -529,33 +561,24 @@ fn gif_asset_layer_can_drive_direct_display_zone() {
     let mut runtime = ZoneRuntime::with_asset_library(4, 4, asset_library);
     let registry = EffectRegistry::new(Vec::new());
     let mut zone = sample_display_zone(2, 2);
-    zone.layers = vec![SceneLayer {
-        id: hypercolor_types::layer::SceneLayerId::new(),
-        name: Some("GIF".into()),
-        source: LayerSource::Media {
-            asset_id: upload.record.id,
-            playback: MediaPlayback::default(),
-        },
-        blend: BlendMode::Replace,
-        opacity: 1.0,
-        transform: LayerTransform::default(),
-        adjust: LayerAdjust::default(),
-        bindings: Vec::new(),
-        enabled: true,
-        scope: None,
-    }];
+    zone.layers = vec![media_layer("GIF", upload.record.id)];
     let mut zones = Vec::new();
+    let mut render = |runtime: &mut ZoneRuntime, elapsed_ms| {
+        render_scene_for_test(
+            runtime,
+            std::slice::from_ref(&zone),
+            1,
+            elapsed_ms,
+            &HashMap::from([(zone.id, 60)]),
+            &registry,
+            &mut zones,
+        )
+        .expect("GIF media display zone should render")
+    };
 
-    let result = render_scene_for_test(
-        &mut runtime,
-        &[zone.clone()],
-        1,
-        0,
-        &HashMap::from([(zone.id, 60)]),
-        &registry,
-        &mut zones,
-    )
-    .expect("GIF media display zone should render");
+    render(&mut runtime, 0);
+    runtime.settle_media_for_test();
+    let result = render(&mut runtime, 1_000);
     let (_, frame) = result
         .display_zone_frames
         .first()
@@ -564,13 +587,63 @@ fn gif_asset_layer_can_drive_direct_display_zone() {
     let canvas = Canvas::from_rgba(surface.rgba_bytes(), surface.width(), surface.height());
 
     assert_eq!(canvas.get_pixel(0, 0), Rgba::new(255, 0, 0, 255));
-    assert!(matches!(
-        runtime.drain_layer_runtime_events().as_slice(),
-        [HypercolorEvent::LayerHealthChanged {
-            health: LayerHealth::Active,
-            ..
+    // The first pass reports the layer loading unless the decode is already
+    // in by the time it asks.
+    let mut health = layer_health_events(&mut runtime);
+    health.retain(|health| *health != LayerHealth::Loading);
+    assert_eq!(health, [LayerHealth::Active]);
+}
+
+/// An asset that cannot be decoded fails its layer with the reason, and is
+/// not opened again on the frames that follow.
+#[cfg(not(feature = "media-video"))]
+#[test]
+fn a_media_layer_that_cannot_decode_fails_once() {
+    let tempdir = tempfile::tempdir().expect("test asset tempdir should be created");
+    let mut library =
+        AssetLibrary::open(tempdir.path().join("assets")).expect("asset library should open");
+    let upload = library
+        .add_bytes(
+            b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom",
+            AssetUploadOptions::new("clip.mp4"),
+        )
+        .expect("MP4 upload should be accepted");
+    assert_eq!(upload.record.mime_type, "video/mp4");
+    let asset_library = Arc::new(RwLock::new(library));
+    let mut runtime = ZoneRuntime::with_asset_library(4, 4, asset_library);
+    let registry = EffectRegistry::new(Vec::new());
+    let mut zone = sample_zone(4, 4);
+    zone.layers = vec![media_layer("Video", upload.record.id)];
+    let render = |runtime: &mut ZoneRuntime, elapsed_ms| {
+        render_scene_for_test(
+            runtime,
+            std::slice::from_ref(&zone),
+            1,
+            elapsed_ms,
+            &HashMap::new(),
+            &registry,
+            &mut Vec::new(),
+        )
+        .expect("a failed media layer should not fail scene rendering");
+    };
+
+    render(&mut runtime, 0);
+    runtime.settle_media_for_test();
+    render(&mut runtime, 100);
+    // The first pass reports the layer loading unless the asset has already
+    // failed by the time it asks.
+    let mut health = layer_health_events(&mut runtime);
+    health.retain(|health| *health != LayerHealth::Loading);
+    assert_eq!(
+        health,
+        [LayerHealth::Failed {
+            reason: "video playback is not part of this build".into()
         }]
-    ));
+    );
+
+    render(&mut runtime, 200);
+    assert_eq!(layer_health_events(&mut runtime), []);
+    assert_eq!(runtime.media_opens, 1);
 }
 
 #[cfg(feature = "media-video")]
@@ -718,19 +791,24 @@ fn a_zone_loads_until_every_layer_that_draws_has_its_content() {
         zone.layers.push(layer);
         let busy = (starting == Library)
             .then(|| library.try_write().expect("nothing else holds the library"));
-        render_scene_for_test_with_screen_start(
-            &mut runtime,
-            std::slice::from_ref(&zone),
-            1,
-            0,
-            &HashMap::new(),
-            &registry,
-            &mut Vec::new(),
-            None,
-            starting == Screen,
-            &mut SparkleFlinger::cpu(),
-        )
-        .unwrap_or_else(|error| panic!("{what} should render: {error:#}"));
+        // Media decodes off the render thread, so a layer with an asset to
+        // show has it on the pass after the decode.
+        for _ in 0..2 {
+            render_scene_for_test_with_screen_start(
+                &mut runtime,
+                std::slice::from_ref(&zone),
+                1,
+                0,
+                &HashMap::new(),
+                &registry,
+                &mut Vec::new(),
+                None,
+                starting == Screen,
+                &mut SparkleFlinger::cpu(),
+            )
+            .unwrap_or_else(|error| panic!("{what} should render: {error:#}"));
+            runtime.settle_media_for_test();
+        }
         drop(busy);
         assert_eq!(
             runtime.scene_loading(std::slice::from_ref(&zone), &TransitionScope::WholeRig),

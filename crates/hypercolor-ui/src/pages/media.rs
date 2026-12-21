@@ -554,10 +554,11 @@ fn MediaDetail(
                     let download_name = asset.name.clone();
                     let type_text = asset.mime_type.clone();
                     let size_text = format_bytes(asset.byte_len);
-                    let frames_text = asset
-                        .frame_count
-                        .map(|count| count.to_string())
-                        .unwrap_or_else(|| "single".to_owned());
+                    let frames_text = match asset.frame_count {
+                        Some(count) => count.to_string(),
+                        None if kind == "video" => "—".to_owned(),
+                        None => "single".to_owned(),
+                    };
                     let hash_text = asset
                         .hash_sha256
                         .get(..12)
@@ -565,6 +566,9 @@ fn MediaDetail(
                         .unwrap_or_else(|| "unknown".to_owned());
                     let asset_dims = (asset.intrinsic_width, asset.intrinsic_height);
                     let asset_duration_us = asset.duration_us;
+                    // An animation whose container does not say how long
+                    // it runs is not a still.
+                    let animated = asset.frame_count.is_some();
 
                     let pixels = move || match asset_dims {
                         (Some(width), Some(height)) => format!("{width}×{height}"),
@@ -578,7 +582,7 @@ fn MediaDetail(
                             format_duration(micros)
                         } else if let Some(meta) = video_meta.get() {
                             format_timecode(meta.duration_secs)
-                        } else if kind == "video" {
+                        } else if kind == "video" || animated {
                             "—".to_owned()
                         } else {
                             "still".to_owned()

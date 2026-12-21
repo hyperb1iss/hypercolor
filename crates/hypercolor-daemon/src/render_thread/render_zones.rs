@@ -95,6 +95,9 @@ pub(crate) struct ZoneRuntime {
     effect_pool: EffectPool,
     effect_starts: effect_starts::EffectStarts,
     media_producers: HashMap<AssetId, CachedMediaProducer>,
+    /// How many media producers have been opened.
+    #[cfg(test)]
+    media_opens: usize,
     /// The CPU canvas each scope class of a scene zone composes into.
     target_canvases: HashMap<ZoneClassKey, Canvas>,
     scene_projection_cache: HashMap<ZoneId, CachedZoneProjection>,
@@ -270,6 +273,8 @@ impl ZoneRuntime {
             effect_pool: EffectPool::new(),
             effect_starts: effect_starts::EffectStarts::default(),
             media_producers: HashMap::new(),
+            #[cfg(test)]
+            media_opens: 0,
             target_canvases: HashMap::new(),
             scene_projection_cache: HashMap::new(),
             spatial_engines: HashMap::new(),
@@ -455,13 +460,29 @@ impl ZoneRuntime {
         }
     }
 
+    /// Wait for every media producer to have a frame or a reason it has
+    /// none. Media decodes off the render thread, so a layer is loading for
+    /// the first frames it is drawn.
+    #[cfg(test)]
+    pub(crate) fn settle_media_for_test(&self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while self
+            .media_producers
+            .values()
+            .any(|cached| cached.producer.is_loading())
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     /// Whether any producer has not yet shown its current content.
     pub(crate) fn producers_warming(&self) -> bool {
         self.effect_pool.any_warming()
-            || self.media_producers.values().any(|cached| {
-                !cached.producer.has_renderable_frame()
-                    && cached.producer.live_stream_error().is_none()
-            })
+            || self
+                .media_producers
+                .values()
+                .any(|cached| cached.producer.is_loading())
     }
 
     pub(crate) fn drain_layer_runtime_events(&mut self) -> Vec<HypercolorEvent> {

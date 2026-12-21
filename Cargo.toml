@@ -253,6 +253,8 @@ open = "5"
 # Imaging
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 gif = "0.14.2"
+image-webp = "0.2.4"
+png = "0.18.1"
 rlottie = "0.5.4"
 gstreamer = "0.25.4"
 gstreamer-app = "0.25.2"

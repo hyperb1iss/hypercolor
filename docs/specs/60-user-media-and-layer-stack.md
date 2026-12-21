@@ -37,8 +37,11 @@ bindings, and scene-wide media broadcast routing are all in tree.
 
 Native animated WebP, Lottie, and file-backed MP4/WebM decoding are in
 tree. Lottie is gated behind `media-lottie` and uses `rlottie`; video is
-gated behind `media-video` and uses gstreamer to predecode file-backed
-assets to RGBA canvases. Stream URL assets are accepted through the
+gated behind `media-video` and uses gstreamer to decode file-backed
+assets to RGBA canvases. Neither feature is part of a release build, so a
+released daemon fails a video layer with "video playback is not part of
+this build". Every producer decodes on a worker of its own and the render
+thread only reads the frame that is due (§6.4). Stream URL assets are accepted through the
 explicit `stream`/`livestream` upload hint and start a rolling latest-frame
 gstreamer worker with reconnect/backoff. The stream SSRF policy is
 configurable through `media.stream_private_network_allowlist`, and scene
@@ -735,17 +738,36 @@ or audio band can drive playback rate at runtime.
 | 5    | HTTP / HLS livestream| `gstreamer-rs` `playbin`                  | GPU upload  | Network failure model; reconnect policy.       |
 
 Tier-1 decoders ship first and cover ≥80% of the user-meme-on-LCD use
-case. Tier-2 (WebP) and Tier-4 (Lottie) are pure Rust adds, no system
-deps. Tier-3 / Tier-5 require gstreamer, which we already pull
-transitively via Servo on Linux but must verify in `cargo tree` and
-gate behind a feature flag (`media-video`) for platforms that lack it.
+case. Tier-2 (WebP) is a pure Rust add with no system deps. Tier-4
+(Lottie) links `rlottie`, a native library, behind `media-lottie`.
+Tier-3 / Tier-5 require gstreamer behind `media-video`. Servo does not
+bring gstreamer in (it builds with the dummy media backend), so the
+feature is the only thing that links it, and no release enables it.
 
 ### 6.4 Frame Production Policy
 
-- **Pre-decode caps.** Tier-1 animated formats decode all frames to RGBA
-  on load. If `decoded_size > MEDIA_PREDECODE_BUDGET` (default 64 MB per
-  asset), the decoder falls back to on-demand decode with a small ring
-  buffer (8 frames lookahead). Configurable via daemon config.
+- **Off the render thread.** Opening a producer returns at once and a
+  worker decodes it. The layer reports `Loading` until its first frame
+  and `Failed` with the reason if there is none; a failed open stays
+  failed until the asset changes, so it is never retried per frame.
+- **Pre-decode caps.** A run that decodes to at most 512 MiB and 16,384
+  frames is held whole and read by position, which keeps `PingPong` and
+  seeking exact. A longer run is streamed: the worker keeps a window of
+  decoded frames (64 MiB, between 2 and 32 frames) ahead of one playhead
+  and frees the frames behind it, so memory is the window and not the
+  run. GIF, APNG, and WebP say their decoded size from the container
+  before any frame is decoded; video estimates it from duration and the
+  first frame; a source that cannot say is streamed. A streamed run
+  plays forward only (`PingPong` loops) and its playhead never passes
+  the newest decoded frame (a slow decoder slows the run and does not
+  skip). Layers that draw the same streamed asset share the playhead:
+  the first to draw it steers (start offset, speed, looping), the others
+  are shown its frame, and one of them takes over a second after the
+  first stops drawing.
+- **Decoder limits.** A frame may be at most 8,192 pixels on a side, and
+  the decoders run with that as a strict limit and 1 GiB of allocation,
+  because a GIF frame names a size of its own that the image header does
+  not bound.
 - **GPU upload.** Tier-3/5 video frames currently decode to RGBA canvases
   in core and upload to a `wgpu::Texture` per frame in the daemon when
   the wgpu compositor is active. The GPU compositor lane consumes these

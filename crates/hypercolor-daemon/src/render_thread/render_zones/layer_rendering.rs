@@ -530,70 +530,81 @@ impl ZoneRuntime {
         let Some(asset_library) = &self.asset_library else {
             return MediaLayerFrame::Missing;
         };
-        let Ok(library) = asset_library.try_read() else {
-            return MediaLayerFrame::Loading;
-        };
-        let Some(record) = library.get(asset_id).cloned() else {
-            return MediaLayerFrame::Missing;
-        };
-        let object_path = match library.object_path_for_hash(&record.hash_sha256) {
-            Ok(path) => path,
-            Err(error) => return MediaLayerFrame::Failed(error.to_string()),
-        };
-        let stream_url_policy = library.stream_url_policy().clone();
-        drop(library);
-
-        let needs_reload = self
-            .media_producers
-            .get(&asset_id)
-            .is_none_or(|cached| cached.hash_sha256 != record.hash_sha256);
-        if needs_reload {
-            match MediaProducer::from_path_with_stream_policy(
-                &object_path,
-                &record.mime_type,
-                &stream_url_policy,
-            ) {
-                Ok(producer) => {
-                    self.media_producers.insert(
-                        asset_id,
-                        CachedMediaProducer {
-                            hash_sha256: record.hash_sha256,
-                            producer,
-                        },
-                    );
+        // What to open, when the asset is new here or its content changed.
+        // A producer that is already playing the asset costs this lookup
+        // and nothing else.
+        let reload = {
+            let Ok(library) = asset_library.try_read() else {
+                return MediaLayerFrame::Loading;
+            };
+            let Some(record) = library.get(asset_id) else {
+                drop(library);
+                // A deleted asset's frames and decoder go with it. A live
+                // stream stops on a thread of its own when it is parked.
+                if self
+                    .media_producers
+                    .get(&asset_id)
+                    .is_some_and(|cached| !cached.producer.is_live_stream())
+                {
+                    self.media_producers.remove(&asset_id);
                 }
-                Err(error) => return MediaLayerFrame::Failed(error.to_string()),
+                return MediaLayerFrame::Missing;
+            };
+            if self
+                .media_producers
+                .get(&asset_id)
+                .is_some_and(|cached| cached.hash_sha256 == record.hash_sha256)
+            {
+                None
+            } else {
+                let object_path = match library.object_path_for_hash(&record.hash_sha256) {
+                    Ok(path) => path,
+                    Err(error) => return MediaLayerFrame::Failed(error.to_string()),
+                };
+                Some((
+                    record.hash_sha256.clone(),
+                    record.mime_type.clone(),
+                    object_path,
+                    library.stream_url_policy().clone(),
+                ))
             }
+        };
+        if let Some((hash_sha256, mime_type, object_path, stream_url_policy)) = reload {
+            // Decoding starts on the producer's own worker. One that cannot
+            // decode stays cached with its reason, so a broken asset is
+            // opened once and not on every frame.
+            let producer = MediaProducer::open(&object_path, &mime_type, &stream_url_policy);
+            #[cfg(test)]
+            {
+                self.media_opens = self.media_opens.saturating_add(1);
+            }
+            self.media_producers.insert(
+                asset_id,
+                CachedMediaProducer {
+                    hash_sha256,
+                    mime_type,
+                    producer,
+                },
+            );
         }
 
         let Some(cached) = self.media_producers.get(&asset_id) else {
             return MediaLayerFrame::Loading;
         };
-        if let Some(reason) = cached.producer.live_stream_error() {
-            if !cached.producer.has_renderable_frame() {
-                return MediaLayerFrame::Failed(reason);
-            }
-            return MediaLayerFrame::Ready {
-                frame: media_layer_producer_frame(
-                    layer_id,
-                    cached.producer.intrinsic_frame(playback, elapsed_ms),
-                    &record.mime_type,
-                    sparkleflinger,
-                ),
-                health: LayerHealth::Failed { reason },
-            };
-        }
-        if !cached.producer.has_renderable_frame() {
-            return MediaLayerFrame::Loading;
-        }
+        let error = cached.producer.error();
+        // Layers that draw one streamed asset share its playhead, and the
+        // producer tells them apart by this.
+        let consumer = std::hash::BuildHasher::hash_one(
+            &std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default(),
+            layer_id,
+        );
+        let Some(canvas) = cached.producer.frame_for(consumer, playback, elapsed_ms) else {
+            return error.map_or(MediaLayerFrame::Loading, MediaLayerFrame::Failed);
+        };
         MediaLayerFrame::Ready {
-            frame: media_layer_producer_frame(
-                layer_id,
-                cached.producer.intrinsic_frame(playback, elapsed_ms),
-                &record.mime_type,
-                sparkleflinger,
-            ),
-            health: LayerHealth::Active,
+            frame: media_layer_producer_frame(layer_id, canvas, &cached.mime_type, sparkleflinger),
+            // A producer that stopped decoding keeps the frame it stopped on.
+            health: error.map_or(LayerHealth::Active, |reason| LayerHealth::Failed { reason }),
         }
     }
 

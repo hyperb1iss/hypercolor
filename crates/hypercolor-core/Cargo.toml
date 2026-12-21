@@ -104,6 +104,9 @@ cpal = { workspace = true }
 tokio-util = { workspace = true }
 zerocopy = { workspace = true }
 image = { workspace = true }
+gif = { workspace = true }
+image-webp = { workspace = true }
+png = { workspace = true }
 base64 = { workspace = true }
 fast_image_resize = { workspace = true }
 rlottie = { workspace = true, optional = true }
@@ -157,7 +160,6 @@ tempfile = { workspace = true }
 tracing-subscriber = { workspace = true }
 log = "0.4"
 criterion = { workspace = true }
-gif = { workspace = true }
 pollster = { workspace = true }
 stats_alloc = { workspace = true }
 trybuild = "1.0.121"

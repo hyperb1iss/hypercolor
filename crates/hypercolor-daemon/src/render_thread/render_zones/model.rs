@@ -571,6 +571,7 @@ pub(super) struct RetainedBackdropFrame {
 
 pub(super) struct CachedMediaProducer {
     pub(super) hash_sha256: String,
+    pub(super) mime_type: String,
     pub(super) producer: MediaProducer,
 }
 

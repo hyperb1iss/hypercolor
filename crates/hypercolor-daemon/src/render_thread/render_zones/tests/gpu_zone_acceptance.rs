@@ -73,6 +73,23 @@ fn secondary_zone_media_and_screen_layers_keep_their_own_pixels() {
         SyntheticScreenPublisher::surface(PixelExtent::new(8, 8).expect("fixture extent"));
     let mut zone_colors = Vec::new();
 
+    // The GIF decodes off the render thread, so the pass that first draws
+    // its layer only starts the decode.
+    let screen_frame = publisher.publish_rgba(&[0, 0, 255, 255].repeat(64));
+    render_scene_for_test_with_screen_and_sparkleflinger(
+        &mut runtime,
+        &zones,
+        1,
+        0,
+        &HashMap::new(),
+        &registry,
+        &mut zone_colors,
+        Some(&screen_frame),
+        &mut sparkleflinger,
+    )
+    .expect("multi-zone GPU scene should render");
+    runtime.settle_media_for_test();
+
     for frame in 0..4_u64 {
         let screen_frame = publisher.publish_rgba(&[0, 0, 255, 255].repeat(64));
         let result = render_scene_for_test_with_screen_and_sparkleflinger(
@@ -146,6 +163,24 @@ fn display_face_mixing_a_gpu_effect_with_an_off_extent_gif_keeps_its_frame() {
     let mut zone_colors = Vec::new();
     let mut saw_surface = false;
 
+    // The GIF decodes off the render thread, so the pass that first draws
+    // its layer only starts the decode.
+    let effect_frame = upload_fill(&mut sparkleflinger, 1, FACE_EXTENT, GREEN);
+    runtime.inject_effect_layer_frame_for_test(face.layers[0].id, effect_frame);
+    render_scene_for_test_with_screen_and_sparkleflinger(
+        &mut runtime,
+        std::slice::from_ref(&face),
+        1,
+        0,
+        &HashMap::new(),
+        &registry,
+        &mut zone_colors,
+        None,
+        &mut sparkleflinger,
+    )
+    .expect("display face scene should render");
+    runtime.settle_media_for_test();
+
     // The face's composed surface lands when its readback finishes, a few
     // frames in on a fast GPU and later on a software adapter.
     for frame in 0..120_u64 {
@@ -170,16 +205,21 @@ fn display_face_mixing_a_gpu_effect_with_an_off_extent_gif_keeps_its_frame() {
             panic!("frame {frame}: the face should publish a frame");
         };
         if let ProducerFrame::Surface(surface) = &face_frame.frame {
-            assert_eq!(
-                surface.get_pixel(0, 0),
-                Rgba::new(255, 255, 0, 255),
-                "frame {frame}: the face should add the GIF over its effect"
+            // The pass that started the decode composed the effect alone,
+            // and its readback can land before one with the GIF in it.
+            let pixel = surface.get_pixel(0, 0);
+            saw_surface = pixel == Rgba::new(255, 255, 0, 255);
+            assert!(
+                saw_surface || pixel == Rgba::new(0, 255, 0, 255),
+                "frame {frame}: the face should add the GIF over its effect, got {pixel:?}"
             );
-            saw_surface = true;
         }
         std::thread::sleep(FRAME_PACING);
     }
-    assert!(saw_surface, "the face should publish a composed surface");
+    assert!(
+        saw_surface,
+        "the face should publish a surface with the GIF over its effect"
+    );
 }
 
 /// A zone whose only layer reports `Pending` for whole frames keeps

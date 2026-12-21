@@ -426,6 +426,85 @@ fn staged_photos_keep_dimensions_and_previews_with_trailing_data() {
     }
 }
 
+/// An animated upload records how many frames it holds and how long one
+/// run of them lasts, whichever way it reaches the library.
+#[test]
+fn animated_uploads_record_their_frames_and_duration() {
+    use std::io::Write as _;
+
+    let gif = |tint: u8| {
+        let mut bytes = Vec::new();
+        {
+            let mut encoder =
+                gif::Encoder::new(&mut bytes, 1, 1, &[]).expect("test GIF encoder should start");
+            for shade in [10, 20, 30] {
+                let mut pixels = vec![shade, tint, 0, 255];
+                let mut frame = gif::Frame::from_rgba_speed(1, 1, &mut pixels, 10);
+                frame.delay = 4;
+                encoder.write_frame(&frame).expect("test GIF frame");
+            }
+        }
+        bytes
+    };
+    let root = TempDir::new().expect("tempdir");
+    let mut library = AssetLibrary::open(root.path()).expect("library");
+
+    let direct = library
+        .add_bytes(&gif(1), AssetUploadOptions::new("direct.gif"))
+        .expect("upload GIF")
+        .record;
+    let mut spool = tempfile::NamedTempFile::new_in(root.path()).expect("spool");
+    spool.write_all(&gif(2)).expect("write GIF");
+    let staged = StagedAssetUpload::prepare(
+        spool,
+        AssetUploadOptions::new("staged.gif"),
+        library.limits(),
+        library.stream_url_policy(),
+    )
+    .and_then(|upload| upload.publish(&mut library))
+    .expect("upload staged GIF")
+    .record;
+    let still = library
+        .add_bytes(
+            &png_bytes([1, 2, 3, 255]),
+            AssetUploadOptions::new("still.png"),
+        )
+        .expect("upload PNG")
+        .record;
+
+    for record in [&direct, &staged] {
+        assert_eq!(record.mime_type, "image/gif");
+        assert_eq!(record.frame_count, Some(3));
+        assert_eq!(record.duration_us, Some(120_000));
+    }
+    assert_eq!((still.frame_count, still.duration_us), (None, None));
+
+    // A library stored before uploads recorded this reads it when opened.
+    drop(library);
+    let index_path = root.path().join("index.json");
+    let mut index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&index_path).expect("read index"))
+            .expect("parse index");
+    for record in index["records"].as_array_mut().expect("index records") {
+        record["frame_count"] = serde_json::Value::Null;
+        record["duration_us"] = serde_json::Value::Null;
+    }
+    std::fs::write(
+        &index_path,
+        serde_json::to_vec(&index).expect("encode index"),
+    )
+    .expect("write index");
+
+    let reopened = AssetLibrary::open(root.path()).expect("reopen library");
+    for id in [direct.id, staged.id] {
+        let record = reopened.get(id).expect("stored GIF");
+        assert_eq!(record.frame_count, Some(3));
+        assert_eq!(record.duration_us, Some(120_000));
+    }
+    let record = reopened.get(still.id).expect("stored PNG");
+    assert_eq!((record.frame_count, record.duration_us), (None, None));
+}
+
 #[test]
 fn staged_lottie_hint_takes_precedence_over_a_binary_marker() {
     use std::io::Write;
