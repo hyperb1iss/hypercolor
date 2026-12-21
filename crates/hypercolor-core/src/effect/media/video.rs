@@ -15,7 +15,7 @@ use gstreamer_video as gst_video;
 use hypercolor_types::canvas::Canvas;
 
 use super::MediaProducerError;
-use super::source::{DEFAULT_FRAME_DURATION_US, DecodedMediaFrame, FrameSource};
+use super::source::{DEFAULT_FRAME_DURATION_US, DecodedMediaFrame, FrameSource, RunSize};
 
 const GST_FRAME_TIMEOUT: gst::ClockTime = gst::ClockTime::from_seconds(5);
 const LIVE_STREAM_FRAME_TIMEOUT: gst::ClockTime = gst::ClockTime::from_mseconds(250);
@@ -31,7 +31,7 @@ pub(super) struct VideoSource {
     video: RgbaVideoPipeline,
     /// The first frame, pulled early to learn what the file decodes to.
     first: Option<DecodedMediaFrame>,
-    decoded_bytes: Option<u64>,
+    run_size: Option<RunSize>,
 }
 
 impl VideoSource {
@@ -42,23 +42,28 @@ impl VideoSource {
             .to_string();
         let video = RgbaVideoPipeline::play(&uri)?;
         let first = video.pull_frame()?;
-        let decoded_bytes = first.as_ref().and_then(|frame| {
+        // An estimate from the first frame. A file that does not say how
+        // long it runs is streamed.
+        let run_size = first.as_ref().and_then(|frame| {
             let run = video.pipeline.query_duration::<gst::ClockTime>()?;
             let frames = clock_time_to_us(run).div_ceil(frame.duration_us.max(1));
-            Some(frame.byte_len().saturating_mul(frames))
+            Some(RunSize {
+                bytes: frame.byte_len().saturating_mul(frames),
+                frames,
+            })
         });
         Ok(Self {
             uri,
             video,
             first,
-            decoded_bytes,
+            run_size,
         })
     }
 }
 
 impl FrameSource for VideoSource {
-    fn decoded_bytes(&self) -> Option<u64> {
-        self.decoded_bytes
+    fn run_size(&self) -> Option<RunSize> {
+        self.run_size
     }
 
     fn next_frame(&mut self) -> Result<Option<DecodedMediaFrame>, MediaProducerError> {
@@ -69,6 +74,12 @@ impl FrameSource for VideoSource {
     }
 
     fn rewind(&mut self) -> Result<(), MediaProducerError> {
+        self.first = None;
+        // Nothing reads the bus while frames arrive, and every pass leaves
+        // messages on it.
+        if let Some(bus) = self.video.pipeline.bus() {
+            while bus.pop().is_some() {}
+        }
         // Seeking keeps the decoder and its buffers. A file that cannot
         // seek is opened again.
         let seek = gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT;

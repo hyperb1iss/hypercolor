@@ -15,7 +15,7 @@ use hypercolor_types::layer::{LoopMode, MediaPlayback};
 use hypercolor_worker_retention::{retain_worker, spawn_worker};
 
 use super::MediaProducerError;
-use super::source::{DecodedMediaFrame, FrameSource};
+use super::source::{DecodedMediaFrame, FrameSource, RunSize};
 
 /// The most a run may decode to and still be held whole.
 const PREDECODE_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
@@ -23,8 +23,12 @@ const PREDECODE_BUDGET_BYTES: u64 = 512 * 1024 * 1024;
 const PREDECODE_MAX_FRAMES: usize = 16_384;
 /// What a streamed run keeps decoded ahead of its playhead.
 const STREAM_WINDOW_BYTES: u64 = 64 * 1024 * 1024;
-const STREAM_WINDOW_MIN_FRAMES: usize = 3;
+/// The frame on screen and the one after it, whatever they weigh.
+const STREAM_WINDOW_MIN_FRAMES: usize = 2;
 const STREAM_WINDOW_MAX_FRAMES: usize = 32;
+/// How long the layer steering a streamed run may go without drawing it
+/// before another layer that draws it takes over.
+const STEERING_HANDOVER_MS: u64 = 1_000;
 
 /// What a worker opened: frames it already holds, or a source to pull them
 /// from.
@@ -100,23 +104,37 @@ impl Timeline {
 /// A run too long to hold, played from a window of decoded frames.
 ///
 /// The front of the window is the frame on screen. The playhead moves by
-/// the time that passes between draws, so it has one position however many
-/// layers draw the run, and it never passes the newest decoded frame: a
-/// decoder that falls behind slows the run instead of skipping it.
+/// the time that passes between draws and never passes the newest decoded
+/// frame: a decoder that falls behind slows the run instead of skipping it.
+///
+/// Every layer that draws the run is shown the same frame. One of them
+/// steers: its playback says where the run starts, how fast it goes, and
+/// whether it loops. Layers that disagree would otherwise restart the run
+/// against each other on every draw.
 #[derive(Debug, Default)]
 struct Stream {
     window: VecDeque<DecodedMediaFrame>,
     /// How long the front frame has been on screen.
     front_shown_us: u64,
-    last_elapsed_ms: Option<u64>,
+    /// The layer that steers the run, and when it last drew. Its draws are
+    /// what move the playhead.
+    steered_by: Option<(u64, u64)>,
+    speed: f32,
+    auto_play: bool,
     /// Whether the run starts over at its end. A streamed run cannot play
-    /// backward, so ping-pong loops forward.
+    /// backward, so ping-pong loops forward. It does not loop until a layer
+    /// asks, so a run shorter than the window is not decoded twice for a
+    /// layer that plays it once.
     looping: bool,
     start_offset_us: u64,
     /// The start offset changed; the worker starts the run over from it.
     restart: bool,
     /// The next decoded frame takes the place of the window.
     replace_window: bool,
+    /// The run is starting from an offset and has shown nothing yet. The
+    /// frames decoded before the offset was known stay hidden.
+    seeking: bool,
+    shown: bool,
     /// The run reached its end and does not loop.
     ended: bool,
     /// Frames the playhead has passed, kept for the worker to free. The
@@ -132,45 +150,64 @@ struct Stream {
 
 impl Stream {
     fn has_room(&self) -> bool {
-        let Some(front) = self.window.front() else {
+        if self.window.len() < STREAM_WINDOW_MIN_FRAMES {
             return true;
-        };
-        let by_bytes = STREAM_WINDOW_BYTES / front.byte_len().max(1);
-        let capacity = usize::try_from(by_bytes)
-            .unwrap_or(STREAM_WINDOW_MAX_FRAMES)
-            .clamp(STREAM_WINDOW_MIN_FRAMES, STREAM_WINDOW_MAX_FRAMES);
-        self.window.len() < capacity
+        }
+        if self.window.len() >= STREAM_WINDOW_MAX_FRAMES {
+            return false;
+        }
+        let held = self
+            .window
+            .iter()
+            .map(DecodedMediaFrame::byte_len)
+            .fold(0_u64, u64::saturating_add);
+        held < STREAM_WINDOW_BYTES
     }
 
     /// Move the playhead to `elapsed_ms` and answer the frame it is on, and
     /// whether the worker has something new to do.
-    fn present(&mut self, playback: &MediaPlayback, elapsed_ms: u64) -> (Option<Canvas>, bool) {
+    fn present(
+        &mut self,
+        consumer: u64,
+        playback: &MediaPlayback,
+        elapsed_ms: u64,
+    ) -> (Option<Canvas>, bool) {
         let mut wake = false;
-        // Layers that draw the same run share its playhead. The first to
-        // draw at each moment steers it, so two that disagree on where the
-        // run starts do not restart it against each other.
-        if self.last_elapsed_ms != Some(elapsed_ms) {
-            let looping = playback.loop_mode != LoopMode::None;
-            if looping != self.looping {
-                self.looping = looping;
-                wake = true;
+        let steering = match self.steered_by {
+            Some((steering, drew_ms)) if steering == consumer => Some(drew_ms),
+            Some((_, drew_ms)) if elapsed_ms.abs_diff(drew_ms) <= STEERING_HANDOVER_MS => {
+                // Another layer steers, and this one is shown its frame.
+                let shown = (!self.seeking)
+                    .then(|| self.window.front())
+                    .flatten()
+                    .map(|front| front.canvas.clone());
+                return (shown, false);
             }
-            let start_offset_us = seconds_to_us(playback.start_offset_secs);
-            if start_offset_us != self.start_offset_us {
-                self.start_offset_us = start_offset_us;
-                self.restart = true;
-                wake = true;
-            }
+            _ => None,
+        };
+        self.steered_by = Some((consumer, elapsed_ms));
+        self.speed = playback_speed(playback);
+        self.auto_play = playback.auto_play;
+        let looping = playback.loop_mode != LoopMode::None;
+        if looping != self.looping {
+            self.looping = looping;
+            wake = true;
         }
-
-        let passed_ms = self
-            .last_elapsed_ms
-            .replace(elapsed_ms)
-            .map_or(0, |last| elapsed_ms.saturating_sub(last));
-        if playback.auto_play {
+        let start_offset_us = seconds_to_us(playback.start_offset_secs);
+        if start_offset_us != self.start_offset_us {
+            self.start_offset_us = start_offset_us;
+            self.restart = true;
+            self.seeking = !self.shown;
+            wake = true;
+        }
+        if self.seeking {
+            return (None, wake);
+        }
+        let passed_ms = steering.map_or(0, |drew_ms| elapsed_ms.saturating_sub(drew_ms));
+        if self.auto_play {
             self.front_shown_us = self
                 .front_shown_us
-                .saturating_add(millis_to_scaled_us(passed_ms, playback_speed(playback)));
+                .saturating_add(millis_to_scaled_us(passed_ms, self.speed));
         }
         while self.window.len() > 1
             && let Some(front) = self.window.front()
@@ -186,13 +223,17 @@ impl Stream {
         // The newest frame holds until the next one is decoded, which is
         // then due at once.
         self.front_shown_us = self.front_shown_us.min(front.duration_us.max(1));
+        self.shown = true;
         (Some(front.canvas.clone()), wake)
     }
 
-    fn push(&mut self, frame: DecodedMediaFrame) {
+    /// Add a decoded frame. `lead_us` is how far into the frame a run that
+    /// starts over at an offset begins.
+    fn push(&mut self, frame: DecodedMediaFrame, lead_us: u64) {
         if std::mem::take(&mut self.replace_window) {
             self.retired.extend(self.window.drain(..));
-            self.front_shown_us = 0;
+            self.front_shown_us = lead_us;
+            self.seeking = false;
         }
         self.window.push_back(frame);
     }
@@ -260,6 +301,7 @@ impl Player {
         let worker = spawn_worker(
             thread::Builder::new().name("hypercolor-media-decode".to_owned()),
             move || {
+                let _settled = FailOnPanic(&worker_shared);
                 if let Err(error) = open().and_then(|opened| decode(&worker_shared, opened)) {
                     fail(&worker_shared, error);
                 }
@@ -321,7 +363,12 @@ impl Player {
     }
 
     /// The frame for this moment of `playback`, once there is one.
-    pub(super) fn frame(&self, playback: &MediaPlayback, elapsed_ms: u64) -> Option<Canvas> {
+    pub(super) fn frame(
+        &self,
+        consumer: u64,
+        playback: &MediaPlayback,
+        elapsed_ms: u64,
+    ) -> Option<Canvas> {
         let mut state = self.shared.lock();
         match &mut state.content {
             Content::Loading | Content::Failed(_) => None,
@@ -330,7 +377,7 @@ impl Player {
                 .get(timeline.index_at(playback, elapsed_ms))
                 .map(|frame| frame.canvas.clone()),
             Content::Stream(stream) => {
-                let (canvas, wake) = stream.present(playback, elapsed_ms);
+                let (canvas, wake) = stream.present(consumer, playback, elapsed_ms);
                 drop(state);
                 if wake {
                     self.shared.changed.notify_all();
@@ -344,7 +391,7 @@ impl Player {
         match &self.shared.lock().content {
             Content::Loading | Content::Failed(_) => false,
             Content::Whole(timeline) => !timeline.frames.is_empty(),
-            Content::Stream(stream) => !stream.window.is_empty(),
+            Content::Stream(stream) => !stream.window.is_empty() && !stream.seeking,
         }
     }
 
@@ -401,6 +448,21 @@ impl Drop for Player {
     }
 }
 
+/// Settles a producer whose decoder panicked, so that nothing waits on it
+/// for good.
+struct FailOnPanic<'a>(&'a Shared);
+
+impl Drop for FailOnPanic<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            fail(
+                self.0,
+                MediaProducerError::Worker("the decoder stopped unexpectedly".to_owned()),
+            );
+        }
+    }
+}
+
 /// Hold what was decoded until the producer is dropped, then free it here.
 /// A run held whole is hundreds of megabytes, and whoever drops the producer
 /// is drawing a frame.
@@ -440,13 +502,10 @@ fn decode(shared: &Shared, opened: Opened) -> Result<(), MediaProducerError> {
         Opened::Source(source) => source,
     };
 
-    // A source that cannot say what it decodes to is held until it has
-    // outgrown the budget, then streamed from what is held.
+    // A run is held whole only when its source says up front that it fits.
+    // One that does not say is streamed from its first frame.
     let mut held = Vec::new();
-    if source
-        .decoded_bytes()
-        .is_none_or(|bytes| bytes <= PREDECODE_BUDGET_BYTES)
-    {
+    if source.run_size().is_some_and(fits_whole) {
         let mut held_bytes = 0_u64;
         loop {
             if shared.lock().shutdown {
@@ -461,12 +520,19 @@ fn decode(shared: &Shared, opened: Opened) -> Result<(), MediaProducerError> {
             };
             held_bytes = held_bytes.saturating_add(frame.byte_len());
             held.push(frame);
+            // The source decoded to more than it said. What is held plays
+            // from the window and the rest streams behind it.
             if held_bytes > PREDECODE_BUDGET_BYTES || held.len() > PREDECODE_MAX_FRAMES {
                 break;
             }
         }
     }
     stream(shared, source.as_mut(), held)
+}
+
+fn fits_whole(run: RunSize) -> bool {
+    run.bytes <= PREDECODE_BUDGET_BYTES
+        && usize::try_from(run.frames).is_ok_and(|frames| frames <= PREDECODE_MAX_FRAMES)
 }
 
 /// What the worker does next for a streamed run.
@@ -476,6 +542,8 @@ enum Step {
     StartOver {
         skip_us: u64,
     },
+    /// Nothing but frames to free.
+    Free,
 }
 
 fn stream(
@@ -491,17 +559,15 @@ fn stream(
     shared.settle(Content::Stream(Stream {
         frames_decoded: held.len(),
         window: VecDeque::from(held),
-        looping: true,
         ..Stream::default()
     }));
 
     let mut skip_us = 0_u64;
     // The last frame passed over while skipping to a start offset, shown if
-    // the run ends before the offset is reached.
+    // a run that does not loop ends before the offset is reached.
     let mut skipped: Option<DecodedMediaFrame> = None;
     loop {
-        let mut retired = Vec::new();
-        let step = {
+        let (step, retired) = {
             let mut state = shared.lock();
             loop {
                 if state.shutdown {
@@ -510,22 +576,30 @@ fn stream(
                 let Content::Stream(stream) = &mut state.content else {
                     return Ok(());
                 };
-                retired.extend(stream.take_retired());
+                // Frames are freed with the lock let go, and before any
+                // wait, so a full window never keeps them alive.
+                let retired = stream.take_retired();
+                if !retired.is_empty() {
+                    break (Step::Free, retired);
+                }
                 if std::mem::take(&mut stream.restart) {
                     let stale = stream.window.len().min(1);
                     stream.retired.extend(stream.window.drain(stale..));
                     stream.replace_window = true;
                     stream.ended = false;
-                    break Step::StartOver {
-                        skip_us: stream.start_offset_us,
-                    };
+                    break (
+                        Step::StartOver {
+                            skip_us: stream.start_offset_us,
+                        },
+                        Vec::new(),
+                    );
                 }
                 if stream.ended && stream.looping {
                     stream.ended = false;
-                    break Step::StartOver { skip_us: 0 };
+                    break (Step::StartOver { skip_us: 0 }, Vec::new());
                 }
                 if !stream.ended && stream.has_room() {
-                    break Step::Decode;
+                    break (Step::Decode, Vec::new());
                 }
                 state = shared
                     .changed
@@ -534,13 +608,17 @@ fn stream(
             }
         };
         drop(retired);
-        if let Step::StartOver { skip_us: skip } = step {
-            source.rewind()?;
-            run_frames = 0;
-            run_duration_us = 0;
-            skip_us = skip;
-            skipped = None;
-            continue;
+        match step {
+            Step::Free => continue,
+            Step::StartOver { skip_us: skip } => {
+                source.rewind()?;
+                run_frames = 0;
+                run_duration_us = 0;
+                skip_us = skip;
+                skipped = None;
+                continue;
+            }
+            Step::Decode => {}
         }
 
         let Some(frame) = source.next_frame()? else {
@@ -552,18 +630,22 @@ fn stream(
                 return Ok(());
             };
             stream.run = Some((run_frames, run_duration_us));
-            if let Some(frame) = skipped.take() {
-                stream.push(frame);
-            }
             let looping = stream.looping;
+            if !looping && let Some(frame) = skipped.take() {
+                // An offset past the end of a run that plays once holds on
+                // its last frame.
+                stream.push(frame, 0);
+            }
             stream.ended = !looping;
             drop(state);
             shared.changed.notify_all();
             if looping {
+                // An offset longer than the run wraps around it.
+                skip_us %= run_duration_us.max(1);
+                skipped = None;
                 source.rewind()?;
                 run_frames = 0;
                 run_duration_us = 0;
-                skip_us = 0;
             }
             continue;
         };
@@ -576,12 +658,12 @@ fn stream(
             skipped = Some(frame);
             continue;
         }
-        skip_us = 0;
+        let lead_us = std::mem::take(&mut skip_us);
         skipped = None;
         let mut state = shared.lock();
         if let Content::Stream(stream) = &mut state.content {
             stream.frames_decoded = stream.frames_decoded.saturating_add(1);
-            stream.push(frame);
+            stream.push(frame, lead_us);
         }
         drop(state);
         shared.changed.notify_all();

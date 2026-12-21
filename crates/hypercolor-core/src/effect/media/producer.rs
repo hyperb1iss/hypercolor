@@ -52,6 +52,8 @@ pub enum MediaProducerError {
     VideoUnavailable,
     #[error("media frame is {width}x{height}, past the {max} pixel limit")]
     FrameTooLarge { width: u32, height: u32, max: u32 },
+    #[error("media frame is {width}x{height}, which holds no pixels")]
+    EmptyFrame { width: u32, height: u32 },
     #[error("failed to start the media decoder: {0}")]
     Worker(String),
     #[cfg(feature = "media-lottie")]
@@ -287,8 +289,25 @@ impl MediaProducer {
     /// there is one.
     #[must_use]
     pub fn frame(&self, playback: &MediaPlayback, elapsed_ms: u64) -> Option<Canvas> {
+        self.frame_for(0, playback, elapsed_ms)
+    }
+
+    /// [`Self::frame`] for one of several layers that draw this producer.
+    ///
+    /// A run held whole is read by position, so each layer plays it its own
+    /// way. A streamed run has one playhead: the first `consumer` to draw it
+    /// steers it with its `playback` and moves it with its `elapsed_ms`, the
+    /// others are shown the same frame, and one of them takes over when the
+    /// first stops drawing. Consumers of one producer share a clock.
+    #[must_use]
+    pub fn frame_for(
+        &self,
+        consumer: u64,
+        playback: &MediaPlayback,
+        elapsed_ms: u64,
+    ) -> Option<Canvas> {
         match self.backend.as_ref() {
-            Backend::Player(player) => player.frame(playback, elapsed_ms),
+            Backend::Player(player) => player.frame(consumer, playback, elapsed_ms),
             #[cfg(feature = "media-video")]
             Backend::LiveStream(live_stream) => live_stream.latest_frame(),
         }

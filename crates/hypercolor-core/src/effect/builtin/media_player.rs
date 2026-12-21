@@ -23,6 +23,9 @@ pub struct MediaPlayerRenderer {
     asset_library: Option<Arc<RwLock<AssetLibrary>>>,
     asset_dirty: bool,
     producer: Option<MediaProducer>,
+    /// Whether the last frame drawn was the asset's and not the black that
+    /// stands in for it.
+    drew_asset: bool,
     playback: MediaPlayback,
     fit_mode: FitMode,
     brightness: f32,
@@ -42,6 +45,7 @@ impl MediaPlayerRenderer {
             asset_library: None,
             asset_dirty: false,
             producer: None,
+            drew_asset: false,
             playback: MediaPlayback::default(),
             fit_mode: FitMode::Cover,
             brightness: 1.0,
@@ -57,6 +61,7 @@ impl MediaPlayerRenderer {
         }
         value.clone_into(&mut self.asset);
         self.producer = None;
+        self.drew_asset = false;
         self.asset_dirty = true;
     }
 
@@ -109,6 +114,7 @@ impl EffectRenderer for MediaPlayerRenderer {
             && let Ok(producer) = self.resolve_producer()
         {
             self.producer = producer;
+            self.drew_asset = false;
             self.asset_dirty = false;
         }
         let Some(producer) = self
@@ -117,6 +123,7 @@ impl EffectRenderer for MediaPlayerRenderer {
             .filter(|producer| producer.has_renderable_frame())
         else {
             canvas.clear();
+            self.drew_asset = false;
             return Ok(());
         };
 
@@ -128,6 +135,7 @@ impl EffectRenderer for MediaPlayerRenderer {
             self.fit_mode,
         );
         *canvas = rendered;
+        self.drew_asset = true;
         apply_output_adjustments(
             canvas,
             self.brightness,
@@ -189,12 +197,14 @@ impl EffectRenderer for MediaPlayerRenderer {
     }
 
     fn is_warming(&self) -> bool {
-        // Any other outcome of resolving the asset is final.
+        // Warming is about the frame that was drawn. An asset that finished
+        // decoding after a black frame went out has still shown nothing.
+        // One that cannot decode is final.
         self.asset_dirty
             || self
                 .producer
                 .as_ref()
-                .is_some_and(MediaProducer::is_loading)
+                .is_some_and(|producer| !self.drew_asset && producer.error().is_none())
     }
 
     fn bind_asset_library(&mut self, library: Arc<RwLock<AssetLibrary>>) {

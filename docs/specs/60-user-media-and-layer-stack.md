@@ -753,14 +753,21 @@ feature is the only thing that links it, and no release enables it.
 - **Pre-decode caps.** A run that decodes to at most 512 MiB and 16,384
   frames is held whole and read by position, which keeps `PingPong` and
   seeking exact. A longer run is streamed: the worker keeps a window of
-  decoded frames (64 MiB, between 3 and 32 frames) ahead of one playhead
+  decoded frames (64 MiB, between 2 and 32 frames) ahead of one playhead
   and frees the frames behind it, so memory is the window and not the
   run. GIF, APNG, and WebP say their decoded size from the container
   before any frame is decoded; video estimates it from duration and the
-  first frame. A streamed run plays forward only (`PingPong` loops), its
-  playhead never passes the newest decoded frame (a slow decoder slows
-  the run and does not skip), and layers that draw the same streamed
-  asset share the playhead.
+  first frame; a source that cannot say is streamed. A streamed run
+  plays forward only (`PingPong` loops) and its playhead never passes
+  the newest decoded frame (a slow decoder slows the run and does not
+  skip). Layers that draw the same streamed asset share the playhead:
+  the first to draw it steers (start offset, speed, looping), the others
+  are shown its frame, and one of them takes over a second after the
+  first stops drawing.
+- **Decoder limits.** A frame may be at most 8,192 pixels on a side, and
+  the decoders run with that as a strict limit and 1 GiB of allocation,
+  because a GIF frame names a size of its own that the image header does
+  not bound.
 - **GPU upload.** Tier-3/5 video frames currently decode to RGBA canvases
   in core and upload to a `wgpu::Texture` per frame in the daemon when
   the wgpu compositor is active. The GPU compositor lane consumes these

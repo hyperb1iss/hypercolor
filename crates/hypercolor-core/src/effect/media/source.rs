@@ -10,12 +10,15 @@ use hypercolor_types::canvas::Canvas;
 use image::codecs::gif::GifDecoder;
 use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
-use image::{AnimationDecoder, Frames, ImageReader};
+use image::{AnimationDecoder, Frames, ImageDecoder, ImageReader};
 
 use super::MediaProducerError;
 
 pub(super) const DEFAULT_FRAME_DURATION_US: u64 = 100_000;
 const MAX_ANIMATION_DIMENSION: u32 = 8_192;
+/// The most a decoder may allocate for one frame and its own scratch. A
+/// frame's descriptor can ask for far more than the image it belongs to.
+const MAX_DECODER_ALLOCATION_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// One decoded frame and how long it stays on screen.
 #[derive(Debug, Clone)]
@@ -36,11 +39,18 @@ pub(super) fn frame_byte_len(width: u32, height: u32) -> u64 {
         .saturating_mul(4)
 }
 
+/// What one whole run of a source decodes to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct RunSize {
+    pub(super) bytes: u64,
+    pub(super) frames: u64,
+}
+
 /// Frames in presentation order, decoded as they are asked for.
 pub(super) trait FrameSource {
-    /// What one whole run decodes to, in bytes, when the source can say
-    /// without decoding it.
-    fn decoded_bytes(&self) -> Option<u64>;
+    /// What one whole run decodes to, when the source can say without
+    /// decoding it.
+    fn run_size(&self) -> Option<RunSize>;
 
     /// The next frame, or `None` past the last one.
     fn next_frame(&mut self) -> Result<Option<DecodedMediaFrame>, MediaProducerError>;
@@ -115,8 +125,12 @@ pub struct AnimationInfo {
 }
 
 impl AnimationInfo {
-    fn decoded_bytes(self) -> u64 {
-        frame_byte_len(self.width, self.height).saturating_mul(u64::from(self.frame_count))
+    fn run_size(self) -> RunSize {
+        let frames = u64::from(self.frame_count);
+        RunSize {
+            bytes: frame_byte_len(self.width, self.height).saturating_mul(frames),
+            frames,
+        }
     }
 }
 
@@ -179,7 +193,13 @@ fn gif_delay_us(delay: u16) -> u64 {
 }
 
 fn probe_apng(reader: impl BufRead + Seek) -> Result<Option<AnimationInfo>, MediaProducerError> {
-    let reader = png::Decoder::new(reader).read_info().map_err(probe_error)?;
+    // Text and color profile chunks can be large and say nothing the probe
+    // reads. Skipping them keeps it inside the decoder's default budget for
+    // any file the frame decoder itself accepts.
+    let mut decoder = png::Decoder::new(reader);
+    decoder.set_ignore_text_chunk(true);
+    decoder.set_ignore_iccp_chunk(true);
+    let reader = decoder.read_info().map_err(probe_error)?;
     let info = reader.info();
     Ok(info.animation_control.map(|animation| AnimationInfo {
         width: info.width,
@@ -224,6 +244,12 @@ impl AnimationSource {
         let Some(info) = probe(format, input.reader()?)? else {
             return Ok(None);
         };
+        if info.width == 0 || info.height == 0 {
+            return Err(MediaProducerError::EmptyFrame {
+                width: info.width,
+                height: info.height,
+            });
+        }
         if info.width > MAX_ANIMATION_DIMENSION || info.height > MAX_ANIMATION_DIMENSION {
             return Err(MediaProducerError::FrameTooLarge {
                 width: info.width,
@@ -246,16 +272,35 @@ fn open_frames(
     format: AnimationFormat,
 ) -> Result<Frames<'static>, MediaProducerError> {
     let reader = input.reader()?;
+    // The size checked at open is the image's. Each frame names a size of
+    // its own, and the decoder allocates that before it draws, so the bound
+    // on it has to be the decoder's.
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_ANIMATION_DIMENSION);
+    limits.max_image_height = Some(MAX_ANIMATION_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODER_ALLOCATION_BYTES);
     Ok(match format {
-        AnimationFormat::Gif => GifDecoder::new(reader)?.into_frames(),
-        AnimationFormat::Apng => PngDecoder::new(reader)?.apng()?.into_frames(),
-        AnimationFormat::WebP => WebPDecoder::new(reader)?.into_frames(),
+        AnimationFormat::Gif => {
+            let mut decoder = GifDecoder::new(reader)?;
+            decoder.set_limits(limits)?;
+            decoder.into_frames()
+        }
+        AnimationFormat::Apng => {
+            let mut decoder = PngDecoder::new(reader)?;
+            decoder.set_limits(limits)?;
+            decoder.apng()?.into_frames()
+        }
+        AnimationFormat::WebP => {
+            let mut decoder = WebPDecoder::new(reader)?;
+            decoder.set_limits(limits)?;
+            decoder.into_frames()
+        }
     })
 }
 
 impl FrameSource for AnimationSource {
-    fn decoded_bytes(&self) -> Option<u64> {
-        Some(self.info.decoded_bytes())
+    fn run_size(&self) -> Option<RunSize> {
+        Some(self.info.run_size())
     }
 
     fn next_frame(&mut self) -> Result<Option<DecodedMediaFrame>, MediaProducerError> {
@@ -264,7 +309,7 @@ impl FrameSource for AnimationSource {
         };
         let duration_us = delay_us(frame.delay());
         Ok(Some(DecodedMediaFrame {
-            canvas: canvas_from_rgba_image(frame.into_buffer()),
+            canvas: canvas_from_rgba_image(frame.into_buffer())?,
             duration_us,
         }))
     }
@@ -283,7 +328,7 @@ pub(super) fn decode_still(input: &MediaInput) -> Result<DecodedMediaFrame, Medi
         .decode()?
         .into_rgba8();
     Ok(DecodedMediaFrame {
-        canvas: canvas_from_rgba_image(image),
+        canvas: canvas_from_rgba_image(image)?,
         duration_us: DEFAULT_FRAME_DURATION_US,
     })
 }
@@ -323,9 +368,10 @@ pub(super) fn decode_png_sequence(
         .collect()
 }
 
-fn canvas_from_rgba_image(image: image::RgbaImage) -> Canvas {
+fn canvas_from_rgba_image(image: image::RgbaImage) -> Result<Canvas, MediaProducerError> {
     let (width, height) = image.dimensions();
-    Canvas::from_vec(image.into_raw(), width, height)
+    Canvas::try_from_vec(image.into_raw(), width, height)
+        .map_err(|_| MediaProducerError::EmptyFrame { width, height })
 }
 
 fn delay_us(delay: image::Delay) -> u64 {
