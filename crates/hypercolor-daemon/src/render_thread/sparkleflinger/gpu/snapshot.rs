@@ -72,7 +72,8 @@ impl GpuSparkleFlinger {
             },
             texture_extent(frame.width, frame.height),
         );
-        let _ = self.queue.submit(Some(encoder.finish()));
+        let _ =
+            crate::render_thread::sparkleflinger::gpu::submit(&self.queue, Some(encoder.finish()));
         snapshot.content_generation = snapshot.content_generation.saturating_add(1);
         Ok(GpuTextureFrame {
             width: snapshot.width,
@@ -150,7 +151,8 @@ impl GpuSparkleFlinger {
             },
             texture_extent(frame.width, frame.height),
         );
-        let _ = self.queue.submit(Some(encoder.finish()));
+        let _ =
+            crate::render_thread::sparkleflinger::gpu::submit(&self.queue, Some(encoder.finish()));
         snapshot.content_generation = snapshot.content_generation.saturating_add(1);
         Ok(GpuTextureFrame {
             width: snapshot.width,
@@ -196,7 +198,8 @@ impl GpuSparkleFlinger {
             },
             texture_extent(frame.width, frame.height),
         );
-        let _ = self.queue.submit(Some(encoder.finish()));
+        let _ =
+            crate::render_thread::sparkleflinger::gpu::submit(&self.queue, Some(encoder.finish()));
         surfaces.front_contents = None;
         surfaces.back_contents = None;
         self.current_output = Some(GpuCompositorOutputSurface::Front);

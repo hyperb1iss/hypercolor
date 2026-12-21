@@ -1,3 +1,4 @@
+use crate::render_thread::sparkleflinger::gpu::submit;
 use anyhow::{Context, Result};
 use hypercolor_core::input::screen::implementer::CaptureRotation;
 use hypercolor_core::input::screen::planner::{
@@ -99,7 +100,7 @@ pub(super) fn reduce_imported_frame(
         if let Err(error) = reduction {
             return Err(error.into());
         }
-        let submission_index = gpu.queue.submit(Some(encoder.finish()));
+        let submission_index = submit(&gpu.queue, Some(encoder.finish()));
         gpu.retire_native_screen_leases(submission_index, vec![submission_lease.clone()]);
         submitted = true;
         *physical_sequence = Some(content_generation);
@@ -133,7 +134,7 @@ pub(super) fn reduce_imported_frame(
             if let Err(error) = materialization {
                 return Err(error.into());
             }
-            let submission_index = gpu.queue.submit(Some(encoder.finish()));
+            let submission_index = submit(&gpu.queue, Some(encoder.finish()));
             gpu.retire_native_screen_leases(submission_index, vec![submission_lease.clone()]);
             submitted = true;
             *logical_sequence = Some(content_generation);

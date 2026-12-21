@@ -1,3 +1,4 @@
+use crate::render_thread::sparkleflinger::gpu::submit;
 use anyhow::{Context, Result};
 
 use super::super::frame_set::{
@@ -407,7 +408,7 @@ impl GpuSparkleFlinger {
             && preview_request_matches_plan(preview_surface_request, plan.width, plan.height)
         {
             let cached_surface = cached.surface.clone();
-            let submission_index = self.queue.submit(Some(encoder.finish()));
+            let submission_index = submit(&self.queue, Some(encoder.finish()));
             self.finish_pending_uploads(submission_index.clone());
             self.retire_native_screen_leases(submission_index, native_screen_leases);
             self.release_retired_uniform_slots();

@@ -268,12 +268,12 @@ passes. No duration is fabricated for passes without a completed timestamp.
 GPU timestamp coverage for SparkleFlinger's compute passes.
 
 Durations exclude Servo's separate GPU context, uploads, transfer commands,
-and queue latency. Counters belong to the current compositor instance.
+and queue latency. Compositors on the render device share one timing session.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `enabled` | boolean | yes |  |
-| `instance_id` | integer (int64) | no | Changes when the compositor is recreated; zero means no compositor. |
+| `instance_id` | integer (int64) | no | Changes with each render timing session. Zero means no compositor. |
 | `stages` | array of [`GpuPassTimingStatus`](@/api/rest-schemas.md#GpuPassTimingStatus) | yes |  |
 | `supported` | boolean | yes |  |
 | `unavailable_reason` | string or null | no |  |
@@ -282,8 +282,8 @@ and queue latency. Counters belong to the current compositor instance.
 
 ### GpuTransferStatus
 
-Successful GPU mappings consumed by CPU publications or LED decoding.
-Bytes count the mapped payload consumed, excluding RGBA row padding.
+SparkleFlinger queue submissions, CPU uploads and consumed GPU mappings.
+Readback bytes count the mapped payload consumed, excluding RGBA row padding.
 Counters are process totals and reset when the daemon restarts.
 
 | Field | Type | Required | Description |
@@ -294,6 +294,8 @@ Counters are process totals and reset when the daemon restarts.
 | `led_readback_count` | integer (int64) | yes | Packed LED colors decoded on the CPU, four bytes per LED. |
 | `preview_readback_bytes` | integer (int64) | yes |  |
 | `preview_readback_count` | integer (int64) | yes |  |
+| `queue_submissions` | integer (int64) | no | Queue submissions across compositors, including frame fences. |
+| `rgba_upload_bytes` | integer (int64) | no | CPU RGBA payload bytes staged for upload, excluding row padding and uniforms. |
 | `sampling_canvas_readback_bytes` | integer (int64) | yes |  |
 | `sampling_canvas_readback_count` | integer (int64) | yes | Full RGBA canvases consumed by CPU sampling or scene/display assembly. |
 

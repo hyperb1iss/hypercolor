@@ -1,3 +1,4 @@
+use crate::render_thread::sparkleflinger::gpu::submit;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{
     Arc,
@@ -1270,7 +1271,7 @@ impl GpuSpatialSampler {
             return Ok(GpuSamplingDispatch {
                 sampled: false,
                 queue_saturated: false,
-                submission_index: encoder.map(|encoder| queue.submit(Some(encoder.finish()))),
+                submission_index: encoder.map(|encoder| submit(queue, Some(encoder.finish()))),
                 pending_readback: None,
             });
         }
@@ -1283,7 +1284,7 @@ impl GpuSpatialSampler {
             return Ok(GpuSamplingDispatch {
                 sampled: true,
                 queue_saturated: false,
-                submission_index: encoder.map(|encoder| queue.submit(Some(encoder.finish()))),
+                submission_index: encoder.map(|encoder| submit(queue, Some(encoder.finish()))),
                 pending_readback: None,
             });
         };
@@ -1292,7 +1293,7 @@ impl GpuSpatialSampler {
             return Ok(GpuSamplingDispatch {
                 sampled: true,
                 queue_saturated: false,
-                submission_index: encoder.map(|encoder| queue.submit(Some(encoder.finish()))),
+                submission_index: encoder.map(|encoder| submit(queue, Some(encoder.finish()))),
                 pending_readback: None,
             });
         };
@@ -1372,7 +1373,7 @@ impl GpuSpatialSampler {
             self.last_readback_copy_bytes = output_bytes;
         }
         if output_bytes == 0 {
-            let submission_index = queue.submit(Some(encoder.finish()));
+            let submission_index = submit(queue, Some(encoder.finish()));
             zones.clear();
             return Ok(GpuSamplingDispatch {
                 sampled: true,
@@ -1386,12 +1387,12 @@ impl GpuSpatialSampler {
             return Ok(GpuSamplingDispatch {
                 sampled: false,
                 queue_saturated: true,
-                submission_index: Some(queue.submit(Some(encoder.finish()))),
+                submission_index: Some(submit(queue, Some(encoder.finish()))),
                 pending_readback: None,
             });
         };
         encoder.copy_buffer_to_buffer(&output_buffer, 0, &readback_buffer, 0, output_bytes);
-        let submission_index = queue.submit(Some(encoder.finish()));
+        let submission_index = submit(queue, Some(encoder.finish()));
         let zone_ranges = Arc::clone(
             &self
                 .cached_plan

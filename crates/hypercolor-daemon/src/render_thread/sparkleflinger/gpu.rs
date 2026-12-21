@@ -42,6 +42,9 @@ mod snapshot;
 mod source;
 mod submission;
 mod telemetry;
+pub(crate) use telemetry::submit;
+#[cfg(test)]
+pub(crate) use telemetry::thread_submissions;
 pub(crate) mod timing;
 mod zone_preview;
 

@@ -928,3 +928,63 @@ fn gpu_sparkleflinger() -> Option<SparkleFlinger> {
         }
     }
 }
+
+#[test]
+#[ignore = "isolated GPU submission benchmark, run with --ignored --nocapture --test-threads=1"]
+fn measured_multi_zone_submissions() {
+    use crate::render_thread::sparkleflinger::gpu::{
+        gpu_transfer_telemetry_snapshot, thread_submissions,
+    };
+    let mut scene = PreviewScene::rig().expect("requires a GPU adapter");
+    for (index, zone) in scene.zones.iter_mut().enumerate() {
+        let mut layer = zone.layers[0].clone();
+        layer.id = SceneLayerId::new();
+        layer.blend = BlendMode::Alpha;
+        layer.opacity = 0.25;
+        let mut source = layer_source(zone, 10 + index as u128, LayerFill::Solid(RED));
+        source.layer_id = layer.id;
+        scene.sources.push(source);
+        zone.layers.push(layer);
+    }
+    let demand = small_demand();
+    let mut samples = Vec::new();
+    let mut before = gpu_transfer_telemetry_snapshot();
+    let mut projected = 0;
+    let mut submitted = 0;
+    let mut previews = 0;
+    let mut zoned = 0;
+    for frame in 0..132 {
+        if frame == 12 {
+            before = gpu_transfer_telemetry_snapshot();
+        }
+        let start = Instant::now();
+        let base = thread_submissions();
+        scene.sources[1].fill = LayerFill::Solid(if frame % 2 == 0 { BLUE } else { YELLOW });
+        let carried = scene.sparkleflinger.has_pending_preview_map_for_test();
+        let result = scene.render();
+        let rendered = thread_submissions();
+        let out = scene.preview_frame_a_frame_behind(&demand, &result, carried);
+        scene.sparkleflinger.end_gpu_frame();
+        scene.sparkleflinger.wait_for_gpu_idle_for_test();
+        if frame >= 12 {
+            samples.push(start.elapsed().as_micros());
+            projected += rendered - base;
+            submitted += thread_submissions() - base;
+            previews += usize::from(out.scene_preview.is_some());
+            zoned += out.zone_previews.len();
+            assert_eq!(out.leds.len(), 2);
+        }
+    }
+    let after = gpu_transfer_telemetry_snapshot();
+    samples.sort_unstable();
+    eprintln!(
+        "rig frames={} render_submits={projected} submits={submitted} uploads={} cpu_canvas_bytes={} led_bytes={} scene_previews={previews} zone_previews={zoned} p50_us={} p95_us={}",
+        samples.len(),
+        after.rgba_upload_bytes - before.rgba_upload_bytes,
+        after.sampling_canvas_readback_bytes - before.sampling_canvas_readback_bytes,
+        after.led_readback_bytes - before.led_readback_bytes,
+        samples[60],
+        samples[114]
+    );
+    assert!(previews > 0 && zoned > 0);
+}

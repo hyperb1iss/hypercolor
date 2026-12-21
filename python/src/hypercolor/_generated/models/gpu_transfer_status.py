@@ -7,13 +7,15 @@ from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 from typing_extensions import Self
 
+from ..types import UNSET, Unset
+
 T = TypeVar("T", bound="GpuTransferStatus")
 
 
 @_attrs_define
 class GpuTransferStatus:
-    """Successful GPU mappings consumed by CPU publications or LED decoding.
-    Bytes count the mapped payload consumed, excluding RGBA row padding.
+    """SparkleFlinger queue submissions, CPU uploads and consumed GPU mappings.
+    Readback bytes count the mapped payload consumed, excluding RGBA row padding.
     Counters are process totals and reset when the daemon restarts.
 
         Attributes:
@@ -25,6 +27,8 @@ class GpuTransferStatus:
             preview_readback_count (int):
             sampling_canvas_readback_bytes (int):
             sampling_canvas_readback_count (int): Full RGBA canvases consumed by CPU sampling or scene/display assembly.
+            queue_submissions (int | Unset): Queue submissions across compositors, including frame fences.
+            rgba_upload_bytes (int | Unset): CPU RGBA payload bytes staged for upload, excluding row padding and uniforms.
     """
 
     display_readback_bytes: int
@@ -35,6 +39,8 @@ class GpuTransferStatus:
     preview_readback_count: int
     sampling_canvas_readback_bytes: int
     sampling_canvas_readback_count: int
+    queue_submissions: int | Unset = UNSET
+    rgba_upload_bytes: int | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -54,6 +60,10 @@ class GpuTransferStatus:
 
         sampling_canvas_readback_count = self.sampling_canvas_readback_count
 
+        queue_submissions = self.queue_submissions
+
+        rgba_upload_bytes = self.rgba_upload_bytes
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -68,6 +78,10 @@ class GpuTransferStatus:
                 "sampling_canvas_readback_count": sampling_canvas_readback_count,
             }
         )
+        if queue_submissions is not UNSET:
+            field_dict["queue_submissions"] = queue_submissions
+        if rgba_upload_bytes is not UNSET:
+            field_dict["rgba_upload_bytes"] = rgba_upload_bytes
 
         return field_dict
 
@@ -90,6 +104,10 @@ class GpuTransferStatus:
 
         sampling_canvas_readback_count = d.pop("sampling_canvas_readback_count")
 
+        queue_submissions = d.pop("queue_submissions", UNSET)
+
+        rgba_upload_bytes = d.pop("rgba_upload_bytes", UNSET)
+
         gpu_transfer_status = cls(
             display_readback_bytes=display_readback_bytes,
             display_readback_count=display_readback_count,
@@ -99,6 +117,8 @@ class GpuTransferStatus:
             preview_readback_count=preview_readback_count,
             sampling_canvas_readback_bytes=sampling_canvas_readback_bytes,
             sampling_canvas_readback_count=sampling_canvas_readback_count,
+            queue_submissions=queue_submissions,
+            rgba_upload_bytes=rgba_upload_bytes,
         )
 
         gpu_transfer_status.additional_properties = d

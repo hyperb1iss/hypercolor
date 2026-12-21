@@ -321,6 +321,7 @@ pub(in crate::render_thread::sparkleflinger::gpu) fn write_rgba_texture(
     rgba_bytes: &[u8],
 ) {
     let bytes_per_row = width * BYTES_PER_PIXEL as u32;
+    super::super::telemetry::record_rgba_upload(width, height);
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture,
@@ -440,6 +441,7 @@ fn upload_frame_into_texture_with_encoder(
         },
         texture_extent(width, height),
     );
+    super::super::telemetry::record_rgba_upload(width, height);
     pending_upload_buffers.push(upload);
     Ok(())
 }

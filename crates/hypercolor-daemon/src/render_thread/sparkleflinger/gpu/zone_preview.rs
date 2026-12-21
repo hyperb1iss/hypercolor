@@ -183,7 +183,8 @@ impl GpuSparkleFlinger {
             );
         }
         encoder.copy_buffer_to_buffer(&lane.output, 0, &lane.readback, 0, lane.used_bytes);
-        let submission_index = queue.submit(Some(encoder.finish()));
+        let submission_index =
+            crate::render_thread::sparkleflinger::gpu::submit(queue, Some(encoder.finish()));
         lane.pending_upload_buffers.clear();
         lane.pending = Some(begin_zone_preview_map(
             &lane.readback,

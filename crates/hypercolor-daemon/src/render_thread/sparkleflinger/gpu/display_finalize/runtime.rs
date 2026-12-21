@@ -455,7 +455,8 @@ impl GpuSparkleFlinger {
                 )
             }
         };
-        let submission_index = queue.submit(Some(encoder.finish()));
+        let submission_index =
+            crate::render_thread::sparkleflinger::gpu::submit(queue, Some(encoder.finish()));
         surfaces.pending_upload_buffers.clear();
         let pending = begin_display_finalize_readback(PendingGpuDisplayFinalize::new(
             params.cache_key,
