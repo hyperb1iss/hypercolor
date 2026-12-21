@@ -1457,12 +1457,9 @@ impl SceneMutation {
     ///
     /// # Errors
     ///
-    /// As [`Self::editable_zone`], for the scene that owns the primary zone.
+    /// As [`Self::editable_zone`], for the scene that owns the rig settings.
     pub fn editable_rig(&self, action: &str) -> Result<SceneId, DomainError> {
-        let owner = self
-            .primary_zone_id()
-            .and_then(|zone_id| self.candidate.zone_owner(zone_id));
-        self.ensure_open(owner, action)?;
+        self.ensure_open(self.candidate.rig_owner(), action)?;
         self.live_scene_id()
     }
 

@@ -1209,6 +1209,26 @@ fn what_is_about_no_zone_comes_from_the_scene_that_owns_the_primary_zone() {
 }
 
 #[test]
+fn unlocking_a_zone_recipe_keeps_rig_settings_and_screens_with_the_scene_beneath() {
+    let mut rig = rig();
+    rig.know_the_pump();
+    let owner = rig.manager.rig_owner().expect("default owns the rig");
+    let mut recipe = rig.stored(rig.studio).clone();
+    recipe.metadata.insert(
+        hypercolor_core::scene::ZONE_ONLY.to_owned(),
+        "true".to_owned(),
+    );
+    recipe.mutation_mode = SceneMutationMode::Snapshot;
+    rig.manager.update(recipe.clone()).expect("save recipe");
+    rig.activate(rig.studio);
+    recipe.mutation_mode = SceneMutationMode::Live;
+    rig.manager.update(recipe).expect("unlock recipe");
+    assert_eq!(rig.manager.zone_owner(rig.desk), Some(rig.studio));
+    assert_eq!(rig.manager.rig_owner(), Some(owner));
+    assert_eq!(rig.manager.screen_owner(rig.pump), Some(owner));
+}
+
+#[test]
 fn an_unplaced_screen_shows_the_first_scene_that_stores_it_or_owns_the_primary_zone() {
     let mut rig = rig();
     rig.know_the_pump();

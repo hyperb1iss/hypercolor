@@ -374,17 +374,15 @@ impl SceneManager {
 
     fn can_own_rig(&self, id: SceneId) -> bool {
         id.is_default()
-            || !self.scenes.get(&id).is_some_and(|scene| {
-                scene.blocks_runtime_mutation()
-                    && scene
-                        .metadata
-                        .get(super::ZONE_ONLY)
-                        .is_some_and(|v| v == "true")
-            })
+            || self
+                .scenes
+                .get(&id)
+                .and_then(|scene| scene.metadata.get(super::ZONE_ONLY))
+                .is_none_or(|value| value != "true")
     }
 
     /// The highest scene on the primary zone that takes responsibility for
-    /// the rig. A zone-only snapshot leaves that job with the scene beneath.
+    /// the rig. A zone-only scene leaves that job with the scene beneath.
     #[must_use]
     pub fn rig_owner(&self) -> Option<SceneId> {
         let primary = self.primary_zone();
@@ -435,8 +433,7 @@ impl SceneManager {
     /// rig, this is that scene.
     ///
     /// What unassigned outputs do, the named layout, and the activation
-    /// brightness are about the rig, so they come from the scene that owns
-    /// the primary zone.
+    /// brightness come from the [rig owner](Self::rig_owner).
     #[must_use]
     pub fn active_scene(&self) -> Option<&Scene> {
         self.live.as_deref()

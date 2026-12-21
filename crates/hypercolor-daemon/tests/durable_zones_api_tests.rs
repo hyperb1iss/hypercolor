@@ -1878,6 +1878,14 @@ async fn scene_lifecycle_honors_the_live_fence_and_leaves_rig_settings_under_a_l
     assert_eq!(live["unassigned_behavior"], "hold");
     assert_eq!(live["layout_id"], before["layout_id"]);
     assert_eq!(live["id"], id);
+    home.ok(
+        Method::PATCH,
+        "/api/v1/scene",
+        json!({"unassigned_behavior":"off"}),
+    )
+    .await;
     home.ok(Method::DELETE, &scene_uri, Value::Null).await;
-    assert_eq!(home.get("/api/v1/scene").await["zones"], before["zones"]);
+    let restored = home.get("/api/v1/scene").await;
+    assert_eq!(restored["zones"], before["zones"]);
+    assert_eq!(restored["unassigned_behavior"], "off");
 }
