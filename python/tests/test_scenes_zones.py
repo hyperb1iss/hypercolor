@@ -15,7 +15,13 @@ from hypercolor._generated.models import CreateLayerRequest, ReplaceLayerRequest
 from hypercolor._generated.types import Unset
 from hypercolor.client import HypercolorClient, scene_fence
 from hypercolor.exceptions import HypercolorPreconditionError
-from hypercolor.models import LayerScope, SceneDocument
+from hypercolor.models import (
+    ComposeSceneRequest,
+    ComposeSceneRequestPalette,
+    ComposeZone,
+    LayerScope,
+    SceneDocument,
+)
 
 SCENE_ID = "0193d2c0-0000-7000-8000-00000000aaaa"
 ZONE_ID = "0193d2c0-0000-7000-8000-000000000001"
@@ -662,3 +668,42 @@ async def test_a_refusal_without_an_etag_still_reports_the_current_revision(
 
     assert excinfo.value.current_revision == 14
     assert excinfo.value.current_fence is None
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_compose_scene_keeps_palette_and_revision(client: HypercolorClient) -> None:
+
+    recipe = ComposeSceneRequest(
+        name="Dusk",
+        zones=[ComposeZone(zone="Desk", role="accent", enabled=False)],
+        palette=ComposeSceneRequestPalette.from_dict({"accent": "#7700ff"}),
+        preview=False,
+        run_epoch="run-1",
+        revision=17,
+    )
+    route = respx.post("http://hyperia.test:9420/api/v1/scenes/compose").mock(
+        return_value=httpx.Response(
+            200,
+            content=_envelope(
+                {
+                    "name": "Dusk",
+                    "preview": False,
+                    "revision": 18,
+                    "run_epoch": "run-1",
+                    "zones": [],
+                    "scene_id": SCENE_ID,
+                }
+            ),
+        )
+    )
+    saved = await client.compose_scene(recipe)
+    assert saved.scene_id == SCENE_ID
+    assert json.loads(route.calls[0].request.content) == {
+        "name": "Dusk",
+        "preview": False,
+        "run_epoch": "run-1",
+        "revision": 17,
+        "palette": {"accent": "#7700ff"},
+        "zones": [{"zone": "Desk", "role": "accent", "enabled": False}],
+    }

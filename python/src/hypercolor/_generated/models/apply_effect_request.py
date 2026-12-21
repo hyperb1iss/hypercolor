@@ -28,14 +28,18 @@ class ApplyEffectRequest:
     layer-stack replacement performs, never a second code path.
 
         Attributes:
+            brightness (float | None | Unset): Zone brightness, from 0 to 1. Omit to preserve its current brightness.
             controls (ApplyEffectRequestControlsType0 | None | Unset):
+            enabled (bool | None | Unset): Set false to prepare the new effect with this zone switched off.
             preset_id (None | Unset | UUID):
             transition (None | TransitionTypeType0 | Unset):
-            zone (None | str | Unset): Target zone; omitted means the primary zone, created if the
-                scene has none.
+            zone (None | str | Unset): A specific zone never resumes globally paused output. Omit to start
+                playback on the primary zone, creating it when the scene has none.
     """
 
+    brightness: float | None | Unset = UNSET
     controls: ApplyEffectRequestControlsType0 | None | Unset = UNSET
+    enabled: bool | None | Unset = UNSET
     preset_id: None | Unset | UUID = UNSET
     transition: None | TransitionTypeType0 | Unset = UNSET
     zone: None | str | Unset = UNSET
@@ -46,6 +50,12 @@ class ApplyEffectRequest:
         )
         from ..models.transition_type_type_0 import TransitionTypeType0
 
+        brightness: float | None | Unset
+        if isinstance(self.brightness, Unset):
+            brightness = UNSET
+        else:
+            brightness = self.brightness
+
         controls: dict[str, Any] | None | Unset
         if isinstance(self.controls, Unset):
             controls = UNSET
@@ -53,6 +63,12 @@ class ApplyEffectRequest:
             controls = self.controls.to_dict()
         else:
             controls = self.controls
+
+        enabled: bool | None | Unset
+        if isinstance(self.enabled, Unset):
+            enabled = UNSET
+        else:
+            enabled = self.enabled
 
         preset_id: None | str | Unset
         if isinstance(self.preset_id, Unset):
@@ -79,8 +95,12 @@ class ApplyEffectRequest:
         field_dict: dict[str, Any] = {}
 
         field_dict.update({})
+        if brightness is not UNSET:
+            field_dict["brightness"] = brightness
         if controls is not UNSET:
             field_dict["controls"] = controls
+        if enabled is not UNSET:
+            field_dict["enabled"] = enabled
         if preset_id is not UNSET:
             field_dict["preset_id"] = preset_id
         if transition is not UNSET:
@@ -98,6 +118,15 @@ class ApplyEffectRequest:
         from ..models.transition_type_type_0 import TransitionTypeType0
 
         d = dict(src_dict)
+
+        def _parse_brightness(data: object) -> float | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(float | None | Unset, data)
+
+        brightness = _parse_brightness(d.pop("brightness", UNSET))
 
         def _parse_controls(
             data: object,
@@ -117,6 +146,15 @@ class ApplyEffectRequest:
             return cast(ApplyEffectRequestControlsType0 | None | Unset, data)
 
         controls = _parse_controls(d.pop("controls", UNSET))
+
+        def _parse_enabled(data: object) -> bool | None | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(bool | None | Unset, data)
+
+        enabled = _parse_enabled(d.pop("enabled", UNSET))
 
         def _parse_preset_id(data: object) -> None | Unset | UUID:
             if data is None:
@@ -164,7 +202,9 @@ class ApplyEffectRequest:
         zone = _parse_zone(d.pop("zone", UNSET))
 
         apply_effect_request = cls(
+            brightness=brightness,
             controls=controls,
+            enabled=enabled,
             preset_id=preset_id,
             transition=transition,
             zone=zone,

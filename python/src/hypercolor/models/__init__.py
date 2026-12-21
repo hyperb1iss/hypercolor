@@ -23,6 +23,11 @@ from .._generated.models.component_binding import ComponentBinding
 from .._generated.models.component_binding_summary import ComponentBindingSummary
 from .._generated.models.component_slot import ComponentSlot
 from .._generated.models.component_suggested_zone import ComponentSuggestedZone
+from .._generated.models.compose_scene_request import ComposeSceneRequest
+from .._generated.models.compose_scene_request_palette import ComposeSceneRequestPalette
+from .._generated.models.compose_zone import ComposeZone
+from .._generated.models.composed_scene import ComposedScene
+from .._generated.models.composed_zone import ComposedZone
 from .._generated.models.config_mutation_response import ConfigMutationResponse
 from .._generated.models.control_action_result import ControlActionResult
 from .._generated.models.control_action_status import ControlActionStatus
@@ -110,6 +115,11 @@ __all__ = [
     "ComponentBindingSummary",
     "ComponentSlot",
     "ComponentSuggestedZone",
+    "ComposeSceneRequest",
+    "ComposeSceneRequestPalette",
+    "ComposeZone",
+    "ComposedScene",
+    "ComposedZone",
     "ConfigMutationResponse",
     "ControlActionResult",
     "ControlActionStatus",

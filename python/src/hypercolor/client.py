@@ -44,6 +44,7 @@ from ._generated.api.scenes import (
     activate_scene as generated_activate_scene,
     assign_live_zone_members as generated_assign_live_zone_members,
     clear_scene as generated_clear_scene,
+    compose_scene as generated_compose_scene,
     create_live_zone as generated_create_live_zone,
     create_scene as generated_create_scene,
     deactivate_scene as generated_deactivate_scene,
@@ -73,6 +74,8 @@ from ._generated.models.apply_effect_response import ApplyEffectResponse
 from ._generated.models.assign_members_request import AssignMembersRequest
 from ._generated.models.blend_mode import BlendMode
 from ._generated.models.clear_scene_request import ClearSceneRequest
+from ._generated.models.compose_scene_request import ComposeSceneRequest
+from ._generated.models.composed_scene import ComposedScene
 from ._generated.models.create_scene_request import CreateSceneRequest
 from ._generated.models.create_zone_request import CreateZoneRequest
 from ._generated.models.deactivate_scene_request import DeactivateSceneRequest
@@ -506,12 +509,15 @@ class HypercolorClient:
         transition: str | Mapping[str, Any] | None = None,
         preset_id: str | None = None,
         zone: str | None = None,
+        brightness: float | None = None,
+        enabled: bool | None = None,
         if_match: int | str | None = None,
     ) -> ApplyEffectResponse:
         """Apply an effect with optional control overrides.
 
         ``zone`` targets a specific zone by id; omitted applies to
-        the scene's primary zone.
+        the scene's primary zone. A targeted apply preserves a master pause.
+        Set brightness from 0 to 1 or pass enabled=False to stage while off.
         """
         data = _drop_none(
             {
@@ -526,6 +532,8 @@ class HypercolorClient:
                 "transition": _transition_value(transition),
                 "preset_id": preset_id,
                 "zone": zone,
+                "brightness": brightness,
+                "enabled": enabled,
             }
         )
         kwargs = generated_apply_effect._get_kwargs(
@@ -545,6 +553,8 @@ class HypercolorClient:
         controls: Mapping[str, Any] | None = None,
         transition: str | Mapping[str, Any] | None = None,
         zone: str | None = None,
+        brightness: float | None = None,
+        enabled: bool | None = None,
         if_match: int | str | None = None,
     ) -> ApplyEffectResponse:
         """Apply a bundled or saved preset to an effect and optional zone."""
@@ -560,6 +570,8 @@ class HypercolorClient:
                 ),
                 "transition": _transition_value(transition),
                 "zone": zone,
+                "brightness": brightness,
+                "enabled": enabled,
             }
         )
         kwargs = generated_apply_effect_preset._get_kwargs(
@@ -826,6 +838,13 @@ class HypercolorClient:
         return await self._generated_contract(
             generated_create_scene._get_kwargs(body=CreateSceneRequest.from_dict(body)),
             SceneSummary.from_dict,
+        )
+
+    async def compose_scene(self, recipe: ComposeSceneRequest) -> ComposedScene:
+        """Preview or save a multi-zone scene without activating it."""
+        return await self._generated_contract(
+            generated_compose_scene._get_kwargs(body=recipe),
+            ComposedScene.from_dict,
         )
 
     async def snapshot_scene(

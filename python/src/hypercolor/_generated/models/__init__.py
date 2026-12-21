@@ -173,6 +173,12 @@ from .component_origin import ComponentOrigin
 from .component_slot import ComponentSlot
 from .component_suggested_zone import ComponentSuggestedZone
 from .component_template import ComponentTemplate
+from .compose_scene_request import ComposeSceneRequest
+from .compose_scene_request_palette import ComposeSceneRequestPalette
+from .compose_scene_response_200 import ComposeSceneResponse200
+from .compose_zone import ComposeZone
+from .composed_scene import ComposedScene
+from .composed_zone import ComposedZone
 from .config_document import ConfigDocument
 from .config_key_response import ConfigKeyResponse
 from .config_key_schema_entry import ConfigKeySchemaEntry
@@ -813,6 +819,12 @@ __all__ = (
     "ComponentSlot",
     "ComponentSuggestedZone",
     "ComponentTemplate",
+    "ComposeSceneRequest",
+    "ComposeSceneRequestPalette",
+    "ComposeSceneResponse200",
+    "ComposeZone",
+    "ComposedScene",
+    "ComposedZone",
     "ConfigDocument",
     "ConfigKeyResponse",
     "ConfigKeySchemaEntry",
