@@ -379,34 +379,24 @@ async fn the_scene_canvas_is_composed_only_for_a_frame_that_reads_it() {
     );
     assert_eq!(pixel(2, 2), [0, 0, 0], "no output sits in the corner");
 
-    // At 60 fps a 15 fps preview is due four frames after publication.
-    // A nonblocking GPU readback can leave it due for another frame.
-    let mut frames_since_publish = 0;
-    let mut publications = 0;
-    for _ in 0..MAX_WAIT_FRAMES {
+    // At the canvas preview's own cadence, a frame projects the scene only
+    // when its preview is due: one pass per output over the one-texel black
+    // ground the scene starts from, stretched to the canvas.
+    let mut due_frames = 0;
+    for _ in 0..12 {
         let _ = pipeline.take_compose_dispatches();
         watched.push(pipeline.frame().await.zones);
-        frames_since_publish += 1;
-        let due = frames_since_publish >= 4;
-        assert_eq!(
-            pipeline.take_compose_dispatches(),
-            if due { 3 } else { 0 },
-            "project both outputs over the ground only when due (frame {frames_since_publish})"
+        let passes = pipeline.take_compose_dispatches();
+        assert!(
+            passes == 0 || passes == 3,
+            "a frame projects both outputs over the ground or nothing, not {passes}"
         );
-        if canvas
-            .has_changed()
-            .expect("the canvas lane should stay open")
-        {
-            assert!(due, "a preview arrived before its fourth frame");
-            drop(canvas.borrow_and_update());
-            frames_since_publish = 0;
-            publications += 1;
-            if publications == 3 {
-                break;
-            }
-        }
+        due_frames += usize::from(passes == 3);
     }
-    assert_eq!(publications, 3, "the canvas preview must keep publishing");
+    assert_eq!(
+        due_frames, 3,
+        "a 15 fps preview is due every fourth frame of a 60 fps loop"
+    );
     drop(canvas);
 
     // A scene canvas receiver reads every frame.
@@ -426,6 +416,129 @@ async fn the_scene_canvas_is_composed_only_for_a_frame_that_reads_it() {
             "the LEDs should be the same bytes with and without a preview"
         );
     }
+}
+
+/// A GPU that finishes a preview readback one or more frames late delays
+/// that picture and nothing else: the scene is still composed on every
+/// fourth frame of a 60 fps loop for a 15 fps preview, and each picture
+/// composed is one published. A frame holds two resolves, so two withheld
+/// polls land a preview one frame late.
+#[tokio::test]
+async fn a_late_preview_readback_keeps_the_preview_cadence() {
+    let registry = builtin_registry();
+    let solid_id = builtin_effect_id(&registry, "solid_color");
+    let mut overlapping = make_scene("Overlapping Zones");
+    overlapping.transition.duration_ms = 0;
+    overlapping.zones = overlapping_zones(solid_id, [255, 0, 0], [0, 0, 255]);
+    overlapping.unassigned_behavior = UnassignedBehavior::Off;
+    for late_frames in 1..=3_u32 {
+        let Some(mut pipeline) = SteppedPipeline::start(
+            RenderAccelerationMode::Gpu,
+            vec![overlapping.clone()],
+            overlapping.id,
+            BackendManager::new(),
+        )
+        .await
+        else {
+            return;
+        };
+        pipeline.runtime.frame_loop.clock.step_for_test = Some(Duration::from_micros(16_667));
+        pipeline
+            .runtime
+            .render
+            .sparkleflinger
+            .withhold_preview_map_polls_for_test(late_frames * 2);
+        let mut canvas = pipeline.state.preview_runtime.canvas_receiver();
+        drop(canvas.borrow_and_update());
+        for _ in 0..MAX_WAIT_FRAMES {
+            let _ = pipeline.frame().await;
+            if canvas.has_changed().expect("the canvas lane stays open") {
+                break;
+            }
+        }
+        drop(canvas.borrow_and_update());
+
+        let mut composed = String::new();
+        let mut published = String::new();
+        for _ in 0..24 {
+            let _ = pipeline.take_compose_dispatches();
+            let _ = pipeline.frame().await;
+            composed.push(if pipeline.take_compose_dispatches() > 0 {
+                '#'
+            } else {
+                '.'
+            });
+            let landed = canvas.has_changed().expect("the canvas lane stays open");
+            published.push(if landed { '#' } else { '.' });
+            drop(canvas.borrow_and_update());
+        }
+        for (what, frames) in [("composed", &composed), ("published", &published)] {
+            let at: Vec<usize> = frames.match_indices('#').map(|(frame, _)| frame).collect();
+            assert!(
+                at.len() == 6 && at.windows(2).all(|pair| pair[1] - pair[0] == 4),
+                "a preview read back {late_frames} frames late should be {what} on every \
+                 fourth frame: composed {composed}, published {published}"
+            );
+        }
+    }
+}
+
+/// A preview readback the GPU drops is not waited for: the preview is due
+/// again on the next frame rather than a whole cadence later.
+#[tokio::test]
+async fn a_lost_preview_readback_makes_the_preview_due_again() {
+    let registry = builtin_registry();
+    let solid_id = builtin_effect_id(&registry, "solid_color");
+    let mut scene = make_scene("Overlapping Zones");
+    scene.transition.duration_ms = 0;
+    scene.zones = overlapping_zones(solid_id, [255, 0, 0], [0, 0, 255]);
+    scene.unassigned_behavior = UnassignedBehavior::Off;
+    let Some(mut pipeline) = SteppedPipeline::start(
+        RenderAccelerationMode::Gpu,
+        vec![scene.clone()],
+        scene.id,
+        BackendManager::new(),
+    )
+    .await
+    else {
+        return;
+    };
+    pipeline.runtime.frame_loop.clock.step_for_test = Some(Duration::from_micros(16_667));
+    pipeline
+        .runtime
+        .render
+        .sparkleflinger
+        .withhold_preview_map_polls_for_test(4);
+    let _canvas = pipeline.state.preview_runtime.canvas_receiver();
+    let mut composed_at_last = false;
+    for _ in 0..MAX_WAIT_FRAMES {
+        let _ = pipeline.take_compose_dispatches();
+        let _ = pipeline.frame().await;
+        composed_at_last = pipeline.take_compose_dispatches() > 0;
+        if composed_at_last {
+            break;
+        }
+    }
+    assert!(composed_at_last, "the watched scene should be composed");
+    pipeline
+        .runtime
+        .render
+        .sparkleflinger
+        .discard_scene_preview();
+
+    let mut composed = String::new();
+    for _ in 0..3 {
+        let _ = pipeline.frame().await;
+        composed.push(if pipeline.take_compose_dispatches() > 0 {
+            '#'
+        } else {
+            '.'
+        });
+    }
+    assert_eq!(
+        composed, ".#.",
+        "the frame that finds its preview gone makes the next one due"
+    );
 }
 
 /// A scoped zone's preview subscribed below the render rate keeps its GPU

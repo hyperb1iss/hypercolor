@@ -470,6 +470,18 @@ impl CompositionPlan {
         self
     }
 
+    /// Keep a scene preview readback in flight when `keep` is set: this
+    /// frame of the scene composes no preview, and an earlier one's has not
+    /// landed.
+    #[must_use]
+    pub(crate) fn keeping_scene_preview(self, keep: bool) -> Self {
+        if keep {
+            self.preserving_scene_preview()
+        } else {
+            self
+        }
+    }
+
     /// Compose on the CPU whatever the backend. A GPU compositor hands a
     /// CPU canvas back through one readback latch keyed by size alone, a
     /// frame late, so of several plans of one size composed in a frame one
@@ -1788,16 +1800,32 @@ impl SparkleFlinger {
         }
     }
 
+    /// Drop the scene preview readbacks the GPU has not finished.
+    pub(crate) fn discard_scene_preview(&mut self) {
+        #[cfg(feature = "wgpu")]
+        if let SparkleFlingerBackend::Gpu { gpu, .. } = &mut self.backend {
+            gpu.discard_preview_work();
+        }
+    }
+
+    /// Whether the GPU holds a scene preview readback it has not finished.
+    pub(crate) fn scene_preview_in_flight(&self) -> bool {
+        match &self.backend {
+            SparkleFlingerBackend::Cpu(_) => false,
+            #[cfg(feature = "wgpu")]
+            SparkleFlingerBackend::Gpu { gpu, .. } => gpu.scene_preview_in_flight(),
+        }
+    }
+
     pub(crate) fn preview_only_frame(
         &mut self,
         frame: ProducerFrame,
         preview_surface_request: Option<PreviewSurfaceRequest>,
+        keep_scene_preview: bool,
     ) -> ComposedFrameSet {
         let backend = self.backend_kind();
-        match &mut self.backend {
-            SparkleFlingerBackend::Cpu(_) => {}
-            #[cfg(feature = "wgpu")]
-            SparkleFlingerBackend::Gpu { gpu, .. } => gpu.discard_preview_work(),
+        if !keep_scene_preview {
+            self.discard_scene_preview();
         }
         self.active_preview_request = preview_surface_request;
 
@@ -2220,6 +2248,15 @@ impl SparkleFlinger {
     pub(crate) fn defer_next_preview_map_resolve_for_test(&mut self) {
         if let SparkleFlingerBackend::Gpu { gpu, .. } = &mut self.backend {
             gpu.defer_next_preview_map_resolve();
+        }
+    }
+
+    /// Leave every scene preview map unfinished for its first `polls`
+    /// resolves, the way a GPU that finishes frames late leaves them.
+    #[cfg(all(test, feature = "wgpu"))]
+    pub(crate) fn withhold_preview_map_polls_for_test(&mut self, polls: u32) {
+        if let SparkleFlingerBackend::Gpu { gpu, .. } = &mut self.backend {
+            gpu.withhold_preview_map_polls(polls);
         }
     }
 

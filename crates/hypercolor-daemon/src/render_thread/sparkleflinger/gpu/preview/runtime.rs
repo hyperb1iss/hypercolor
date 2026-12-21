@@ -126,6 +126,11 @@ impl GpuSparkleFlinger {
         self.discard_superseded_preview_work();
     }
 
+    /// Whether a staged or mapping preview readback has not finished.
+    pub(crate) fn scene_preview_in_flight(&self) -> bool {
+        self.pending_preview_map.is_some() || self.pending_preview_readback().is_some()
+    }
+
     fn preview_submission_ready(
         &mut self,
         submission_index: wgpu::SubmissionIndex,
@@ -148,6 +153,14 @@ impl GpuSparkleFlinger {
     #[cfg(test)]
     pub(in crate::render_thread::sparkleflinger) fn defer_next_preview_map_resolve(&mut self) {
         self.defer_preview_map_resolve_once = true;
+    }
+
+    #[cfg(test)]
+    pub(in crate::render_thread::sparkleflinger) fn withhold_preview_map_polls(
+        &mut self,
+        polls: u32,
+    ) {
+        self.withheld_preview_map_polls = (polls, polls);
     }
 
     #[cfg(test)]
@@ -192,6 +205,10 @@ impl GpuSparkleFlinger {
             used_bytes,
             receiver,
         });
+        #[cfg(test)]
+        {
+            self.withheld_preview_map_polls.1 = self.withheld_preview_map_polls.0;
+        }
         Ok(())
     }
 
@@ -216,6 +233,11 @@ impl GpuSparkleFlinger {
 
         #[cfg(test)]
         if std::mem::take(&mut self.defer_preview_map_resolve_once) {
+            return Ok(None);
+        }
+        #[cfg(test)]
+        if let Some(remaining) = self.withheld_preview_map_polls.1.checked_sub(1) {
+            self.withheld_preview_map_polls.1 = remaining;
             return Ok(None);
         }
 

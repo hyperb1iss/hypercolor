@@ -414,6 +414,7 @@ fn sparkleflinger_preview_only_frame_reuses_full_size_surface() {
             width: 2,
             height: 2,
         }),
+        false,
     );
 
     let preview_surface = composed
@@ -444,6 +445,7 @@ fn sparkleflinger_preview_only_frame_scales_surface_preview() {
             width: 1,
             height: 1,
         }),
+        false,
     );
 
     let preview_surface = composed
@@ -464,21 +466,21 @@ fn sparkleflinger_scaled_preview_reuses_surface_pool_after_warmup() {
     });
 
     let first = sparkleflinger
-        .preview_only_frame(ProducerFrame::Surface(source.clone()), request)
+        .preview_only_frame(ProducerFrame::Surface(source.clone()), request, false)
         .preview_surface
         .expect("first scaled preview should publish")
         .rgba_bytes()
         .as_ptr()
         .addr();
     let second = sparkleflinger
-        .preview_only_frame(ProducerFrame::Surface(source.clone()), request)
+        .preview_only_frame(ProducerFrame::Surface(source.clone()), request, false)
         .preview_surface
         .expect("second scaled preview should publish")
         .rgba_bytes()
         .as_ptr()
         .addr();
     let third = sparkleflinger
-        .preview_only_frame(ProducerFrame::Surface(source), request)
+        .preview_only_frame(ProducerFrame::Surface(source), request, false)
         .preview_surface
         .expect("third scaled preview should publish")
         .rgba_bytes()

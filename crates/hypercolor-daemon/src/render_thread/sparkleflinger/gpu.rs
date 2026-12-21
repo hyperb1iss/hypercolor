@@ -300,6 +300,10 @@ pub(crate) struct GpuSparkleFlinger {
     defer_preview_resolve_once: bool,
     #[cfg(test)]
     defer_preview_map_resolve_once: bool,
+    /// Resolves each new preview map stays unfinished for, and the current
+    /// map's remaining ones.
+    #[cfg(test)]
+    withheld_preview_map_polls: (u32, u32),
     #[cfg(test)]
     defer_display_finalize_resolve_once: bool,
     #[cfg(test)]
