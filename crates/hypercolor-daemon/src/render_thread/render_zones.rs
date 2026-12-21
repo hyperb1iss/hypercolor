@@ -95,6 +95,9 @@ pub(crate) struct ZoneRuntime {
     effect_pool: EffectPool,
     effect_starts: effect_starts::EffectStarts,
     media_producers: HashMap<AssetId, CachedMediaProducer>,
+    /// How many media producers have been opened.
+    #[cfg(test)]
+    media_opens: usize,
     /// The CPU canvas each scope class of a scene zone composes into.
     target_canvases: HashMap<ZoneClassKey, Canvas>,
     scene_projection_cache: HashMap<ZoneId, CachedZoneProjection>,
@@ -270,6 +273,8 @@ impl ZoneRuntime {
             effect_pool: EffectPool::new(),
             effect_starts: effect_starts::EffectStarts::default(),
             media_producers: HashMap::new(),
+            #[cfg(test)]
+            media_opens: 0,
             target_canvases: HashMap::new(),
             scene_projection_cache: HashMap::new(),
             spatial_engines: HashMap::new(),
