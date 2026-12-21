@@ -16,7 +16,9 @@ use super::common::{
     builtin_effect_id, color_control, dropdown_control, preset, preset_with_desc, slider_control,
     toggle_control,
 };
-use crate::effect::traits::{EffectRenderer, FrameInput, prepare_target_canvas};
+use crate::effect::traits::{
+    EffectRenderOutput, EffectRenderer, FrameInput, prepare_target_canvas, render_cpu_frame,
+};
 
 /// High-level gradient shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -363,6 +365,10 @@ impl Default for GradientRenderer {
 }
 
 impl EffectRenderer for GradientRenderer {
+    fn render_cpu_output(&mut self, input: &FrameInput<'_>) -> anyhow::Result<EffectRenderOutput> {
+        render_cpu_frame(self.cached_frame.clone(), input, self)
+    }
+
     fn init(&mut self, _metadata: &EffectMetadata) -> anyhow::Result<()> {
         Ok(())
     }
@@ -375,9 +381,11 @@ impl EffectRenderer for GradientRenderer {
             && cached.width() == input.canvas_width
             && cached.height() == input.canvas_height
         {
-            canvas
-                .as_rgba_bytes_mut()
-                .copy_from_slice(cached.as_rgba_bytes());
+            if !std::ptr::eq(canvas.as_rgba_bytes(), cached.as_rgba_bytes()) {
+                canvas
+                    .as_rgba_bytes_mut()
+                    .copy_from_slice(cached.as_rgba_bytes());
+            }
             return Ok(());
         }
 
@@ -410,11 +418,18 @@ impl EffectRenderer for GradientRenderer {
             return Ok(());
         }
 
-        for (y, row) in canvas
-            .as_rgba_bytes_mut()
-            .chunks_exact_mut(row_len)
-            .enumerate()
-        {
+        // A horizontal gradient has one exact ramp, even with moving stops.
+        let horizontal = matches!(
+            geometry,
+            PreparedGradientGeometry::Linear { axis_y: 0.0, .. }
+        );
+        let pixels = canvas.as_rgba_bytes_mut();
+        let rows = if horizontal {
+            &mut pixels[..row_len]
+        } else {
+            &mut *pixels
+        };
+        for (y, row) in rows.chunks_exact_mut(row_len).enumerate() {
             let ny = (y as f32 + 0.5) / height;
             for (x, pixel) in row
                 .as_chunks_mut::<BYTES_PER_PIXEL>()
@@ -440,6 +455,12 @@ impl EffectRenderer for GradientRenderer {
             }
         }
 
+        if horizontal {
+            let (ramp, rest) = pixels.split_at_mut(row_len);
+            for row in rest.chunks_exact_mut(row_len) {
+                row.copy_from_slice(ramp);
+            }
+        }
         if self.static_cache_eligible() {
             self.cached_frame = Some(canvas.clone());
         } else {

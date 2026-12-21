@@ -15,7 +15,9 @@ use hypercolor_types::effect::{
 use super::common::{
     builtin_effect_id, color_control, dropdown_control, preset_with_desc, slider_control,
 };
-use crate::effect::traits::{EffectRenderer, FrameInput, prepare_target_canvas};
+use crate::effect::traits::{
+    EffectRenderOutput, EffectRenderer, FrameInput, prepare_target_canvas, render_cpu_frame,
+};
 
 /// Zone arrangement on the canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +52,7 @@ pub struct ColorZonesRenderer {
     layout: ZoneLayout,
     blend: f32,
     brightness: f32,
+    cached_frame: Option<Canvas>,
 }
 
 impl ColorZonesRenderer {
@@ -73,6 +76,7 @@ impl ColorZonesRenderer {
             layout: ZoneLayout::Columns,
             blend: 0.15,
             brightness: 1.0,
+            cached_frame: None,
         }
     }
 
@@ -162,6 +166,12 @@ impl Default for ColorZonesRenderer {
 }
 
 impl EffectRenderer for ColorZonesRenderer {
+    fn render_cpu_output(&mut self, input: &FrameInput<'_>) -> anyhow::Result<EffectRenderOutput> {
+        let output = render_cpu_frame(self.cached_frame.take(), input, self)?;
+        self.cached_frame = output.as_cpu_canvas().cloned();
+        Ok(output)
+    }
+
     fn init(&mut self, _metadata: &EffectMetadata) -> anyhow::Result<()> {
         Ok(())
     }
@@ -204,6 +214,7 @@ impl EffectRenderer for ColorZonesRenderer {
     }
 
     fn apply_controls(&mut self, batch: &ControlDeltaBatch<'_>) -> anyhow::Result<()> {
+        self.cached_frame = None;
         for (control_id, value) in batch.changes {
             let name = control_id.as_str();
             if name == "zone_count" {
@@ -248,7 +259,9 @@ impl EffectRenderer for ColorZonesRenderer {
         }
         Ok(())
     }
-    fn destroy(&mut self) {}
+    fn destroy(&mut self) {
+        self.cached_frame = None;
+    }
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────

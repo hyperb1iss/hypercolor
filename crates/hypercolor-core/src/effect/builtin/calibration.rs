@@ -409,16 +409,34 @@ impl EffectRenderer for CalibrationRenderer {
         let row_stride = input.canvas_width as usize * BYTES_PER_PIXEL;
         let pixels = canvas.as_rgba_bytes_mut();
 
-        for y in 0..input.canvas_height {
+        // Without the grid, an axis-aligned sweep repeats a row or a column.
+        let sweep = !self.show_grid
+            && matches!(
+                self.pattern,
+                CalibrationPattern::Sweep | CalibrationPattern::OpposingSweeps
+            );
+        let repeat_row = sweep
+            && matches!(
+                self.direction,
+                CalibrationDirection::LeftToRight | CalibrationDirection::RightToLeft
+            );
+        let repeat_column = sweep
+            && matches!(
+                self.direction,
+                CalibrationDirection::TopToBottom | CalibrationDirection::BottomToTop
+            );
+        let rows = if repeat_row { 1 } else { input.canvas_height };
+        let columns = if repeat_column {
+            1
+        } else {
+            input.canvas_width as usize
+        };
+        for y in 0..rows {
             let ny = (y as f32 + 0.5) / height;
             let row_offset = y as usize * row_stride;
             let row = &mut pixels[row_offset..row_offset + row_stride];
-            for (x, pixel) in row
-                .as_chunks_mut::<BYTES_PER_PIXEL>()
-                .0
-                .iter_mut()
-                .enumerate()
-            {
+            let row = row.as_chunks_mut::<BYTES_PER_PIXEL>().0;
+            for (x, pixel) in row[..columns].iter_mut().enumerate() {
                 let nx = (x as f32 + 0.5) / width;
                 let mut color = match self.pattern {
                     CalibrationPattern::Sweep => self.render_sweep(nx, ny, phase, &palette),
@@ -443,6 +461,15 @@ impl EffectRenderer for CalibrationRenderer {
                 }
 
                 pixel.copy_from_slice(&color);
+            }
+            if repeat_column {
+                row.fill(row[0]);
+            }
+        }
+        if repeat_row {
+            let (first, rest) = pixels.split_at_mut(row_stride);
+            for row in rest.chunks_exact_mut(row_stride) {
+                row.copy_from_slice(first);
             }
         }
 

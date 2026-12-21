@@ -245,6 +245,10 @@ fn apply_output_adjustments(
     // Hue rotation runs in Oklch (two Oklab conversions per pixel), so the
     // common hue_shift == 0 path skips it entirely.
     let apply_hue = hue_shift.abs() > 1e-3;
+    // Avoid detaching a shared media frame when no adjustment applies.
+    if !apply_hue && brightness.to_bits() == 1.0_f32.to_bits() && tint_strength <= 0.0 {
+        return;
+    }
     let hue_degrees = hue_shift.to_degrees();
     for pixel in canvas
         .as_rgba_bytes_mut()

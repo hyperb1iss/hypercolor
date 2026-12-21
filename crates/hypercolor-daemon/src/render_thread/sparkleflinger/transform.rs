@@ -1,6 +1,6 @@
 use hypercolor_core::blend_math::apply_layer_adjust_rgba_pixels_in_place;
 use hypercolor_core::spatial::{FrameEdge, LayerPlacement};
-use hypercolor_types::canvas::{Canvas, Rgba};
+use hypercolor_types::canvas::{BYTES_PER_PIXEL, Canvas, Rgba, SurfaceDescriptor};
 use hypercolor_types::viewport::FitMode;
 
 use super::{CompositionAdjust, CompositionTransform};
@@ -39,34 +39,22 @@ pub(super) fn process_layer_canvas(
     canvas
 }
 
-/// Draw a placed layer's source onto a transparent canvas of the target's
-/// size: each target pixel the placement draws on takes the source texel
-/// it gives that pixel, and every other pixel stays transparent, so the
-/// blend that follows leaves the target alone there.
-///
-/// `opaque_frame` makes every pixel the placement draws on opaque, black
-/// where the placed source does not reach: how a placed replace covers its
-/// region.
-pub(super) fn process_placed_layer_canvas(
+/// Sample and blend one clipped row at a time. Untouched pixels outside
+/// the frame bounds need neither a transparent backing canvas nor a blend.
+pub(super) fn compose_placed_rows(
     source: &Canvas,
-    target_width: u32,
-    target_height: u32,
+    target: &mut Canvas,
     placement: &LayerPlacement,
     opaque_frame: bool,
     adjust: Option<CompositionAdjust>,
-) -> Canvas {
-    let mut target = Canvas::new(target_width, target_height);
-    if source.width() == 0 || source.height() == 0 {
-        return target;
-    }
-    target.fill(Rgba::TRANSPARENT);
-    // A clipped frame draws inside its own box; one whose edge runs on
-    // draws on every pixel.
+    mut blend: impl FnMut(&mut [u8], &[u8]),
+) {
+    let (target_width, target_height) = (target.width(), target.height());
     let (columns, rows) = match placement.edge {
         FrameEdge::Extend => (0..target_width, 0..target_height),
         FrameEdge::Clip => {
             let Some([left, top, right, bottom]) = placement.frame_bounds() else {
-                return target;
+                return;
             };
             (
                 pixel_span(left, right, target_width),
@@ -74,34 +62,40 @@ pub(super) fn process_placed_layer_canvas(
             )
         }
     };
+    if columns.is_empty() || rows.is_empty() {
+        return;
+    }
+
+    let adjust = adjust.map(CompositionAdjust::to_layer_adjust);
+    let mut row = vec![[0_u8; BYTES_PER_PIXEL]; columns.len()];
+    let target_stride = target_width as usize * BYTES_PER_PIXEL;
+    let pixels = target.as_rgba_bytes_mut();
     for y in rows {
-        for x in columns.clone() {
-            let zone_px = [x as f32 + 0.5, y as f32 + 0.5];
-            if !placement.covers(zone_px) {
-                continue;
-            }
-            let mut color = placement.source_texel(zone_px).map_or(
-                Rgba::TRANSPARENT,
-                |[source_x, source_y]| {
-                    source.get_pixel(
-                        source_x.min(source.width() - 1),
-                        source_y.min(source.height() - 1),
-                    )
-                },
-            );
-            if opaque_frame {
-                color.a = 255;
-            }
-            target.set_pixel(x, y, color);
+        for (pixel, x) in row.iter_mut().zip(columns.clone()) {
+            let point = [x as f32 + 0.5, y as f32 + 0.5];
+            *pixel = if let Some([sx, sy]) = placement.source_texel(point) {
+                let color =
+                    source.get_pixel(sx.min(source.width() - 1), sy.min(source.height() - 1));
+                [
+                    color.r,
+                    color.g,
+                    color.b,
+                    if opaque_frame { 255 } else { color.a },
+                ]
+            } else if opaque_frame && placement.covers(point) {
+                // Replace covers its frame with black where the source does not reach.
+                [0, 0, 0, 255]
+            } else {
+                [0; BYTES_PER_PIXEL]
+            };
         }
+        if let Some(adjust) = &adjust {
+            apply_layer_adjust_rgba_pixels_in_place(row.as_flattened_mut(), adjust);
+        }
+        let start = y as usize * target_stride + columns.start as usize * BYTES_PER_PIXEL;
+        let source_row = row.as_flattened();
+        blend(&mut pixels[start..start + source_row.len()], source_row);
     }
-    if let Some(adjust) = adjust {
-        apply_layer_adjust_rgba_pixels_in_place(
-            target.as_rgba_bytes_mut(),
-            &adjust.to_layer_adjust(),
-        );
-    }
-    target
 }
 
 /// The pixels of an axis `extent` long whose centres can fall between `low`
@@ -129,12 +123,16 @@ fn sample_transformed_layer(
         return Canvas::new(target_width, target_height);
     }
 
-    let mut target = Canvas::new(target_width, target_height);
+    let len = SurfaceDescriptor::rgba8888(target_width, target_height)
+        .try_non_empty_byte_len()
+        .expect("target canvas dimensions must fit available memory");
+    let mut pixels = vec![0; len];
     let sampler = LayerSampler::new(source.width(), source.height(), target_width, target_height);
     let prepared = sampler.prepare(transform);
-    for y in 0..target_height {
+    let stride = target_width as usize * BYTES_PER_PIXEL;
+    for (y, row) in (0..target_height).zip(pixels.chunks_exact_mut(stride)) {
         let (mut local_x, mut local_y) = prepared.row_origin(y);
-        for x in 0..target_width {
+        for pixel in row.as_chunks_mut::<BYTES_PER_PIXEL>().0 {
             let color = match transform.fit {
                 FitMode::Tile | FitMode::Mirror => {
                     prepared.sample_repeated(source, local_x, local_y)
@@ -143,12 +141,12 @@ fn sample_transformed_layer(
                     .source_normalized_for(local_x, local_y)
                     .map_or(Rgba::TRANSPARENT, |(nx, ny)| source.sample_nearest(nx, ny)),
             };
-            target.set_pixel(x, y, color);
+            *pixel = [color.r, color.g, color.b, color.a];
             local_x += prepared.step_x.0;
             local_y += prepared.step_x.1;
         }
     }
-    target
+    Canvas::from_vec(pixels, target_width, target_height)
 }
 
 #[derive(Debug, Clone, Copy)]
