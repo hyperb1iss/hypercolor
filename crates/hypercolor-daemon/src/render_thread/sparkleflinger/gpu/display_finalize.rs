@@ -47,7 +47,7 @@ pub(super) struct GpuDisplayFinalizeSurfaceSet {
     pub(super) output: GpuCompositorTexture,
     pub(super) yuv_output: wgpu::Buffer,
     readbacks: [wgpu::Buffer; DISPLAY_FINALIZE_READBACK_SLOT_COUNT],
-    yuv_readbacks: [wgpu::Buffer; DISPLAY_FINALIZE_READBACK_SLOT_COUNT],
+    pub(super) bindings: Option<wgpu::BindGroup>,
     readback_slots_in_use: [bool; DISPLAY_FINALIZE_READBACK_SLOT_COUNT],
     next_readback_slot: usize,
     pub(super) readback_surfaces: RenderSurfacePool,
