@@ -67,6 +67,8 @@ use crate::render_thread::sparkleflinger::gpu::{
 use crate::startup::StartupProgress;
 #[cfg(feature = "wgpu")]
 pub(crate) use gpu::ZoneTextureSample;
+#[cfg(test)]
+pub(crate) use transform::layer_draws_for_test;
 #[cfg(feature = "wgpu")]
 pub(crate) use zone_preview::ZonePreviewStage;
 

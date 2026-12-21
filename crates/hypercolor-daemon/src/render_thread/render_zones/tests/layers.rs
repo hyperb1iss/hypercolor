@@ -1,4 +1,5 @@
 use super::*;
+use crate::render_thread::sparkleflinger::layer_draws_for_test;
 use hypercolor_types::layer::SceneLayerId;
 
 fn static_surface(frame: &ProducerFrame) -> &PublishedSurface {
@@ -533,6 +534,103 @@ fn media_layer(name: &str, asset_id: hypercolor_types::asset::AssetId) -> SceneL
         enabled: true,
         scope: None,
     }
+}
+
+/// A looping GIF of `width` by `height` that shows `first` for 100 ms, then
+/// `second` for 100 ms.
+fn two_frame_gif_bytes(width: u16, height: u16, first: [u8; 4], second: [u8; 4]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = Encoder::new(&mut bytes, width, height, &[])
+            .expect("test GIF encoder should initialize");
+        encoder
+            .set_repeat(Repeat::Infinite)
+            .expect("test GIF repeat should set");
+        for color in [first, second] {
+            let mut pixels = color.repeat(usize::from(width) * usize::from(height));
+            let mut frame = Frame::from_rgba_speed(width, height, &mut pixels, 10);
+            frame.delay = 10;
+            encoder
+                .write_frame(&frame)
+                .expect("test GIF frame should encode");
+        }
+    }
+    bytes
+}
+
+/// The pixel at `(x, y)` of a CPU-composed frame.
+fn cpu_frame_pixel(frame: &ProducerFrame, x: u32, y: u32) -> Rgba {
+    let (canvas, _) = frame
+        .clone()
+        .into_cpu_render_frame()
+        .expect("a CPU composition should hand back CPU pixels");
+    canvas.get_pixel(x, y)
+}
+
+/// A media layer whose frame has not changed is blended from the drawing
+/// the compositor already made of it, and the render that first reaches a
+/// new frame draws and shows that frame.
+#[test]
+fn cpu_compositor_draws_a_media_frame_once_until_it_changes() {
+    const RED: [u8; 4] = [255, 0, 0, 255];
+    const BLUE: [u8; 4] = [0, 0, 255, 255];
+    let tempdir = tempfile::tempdir().expect("test asset tempdir should be created");
+    let mut library =
+        AssetLibrary::open(tempdir.path().join("assets")).expect("asset library should open");
+    // Larger than the zone, so every composition of it has to be drawn
+    // down to the zone's size.
+    let upload = library
+        .add_bytes(
+            &two_frame_gif_bytes(8, 6, RED, BLUE),
+            AssetUploadOptions::new("blink.gif"),
+        )
+        .expect("GIF upload should be accepted");
+    let asset_library = Arc::new(RwLock::new(library));
+    let mut runtime = ZoneRuntime::with_asset_library(4, 4, asset_library);
+    let registry = EffectRegistry::new(Vec::new());
+    let mut zone = sample_zone(4, 4);
+    zone.layers = vec![media_layer("Blink", upload.record.id)];
+    let mut sparkleflinger = SparkleFlinger::cpu();
+    let mut zone_colors = Vec::new();
+    let mut render = |runtime: &mut ZoneRuntime, elapsed_ms| {
+        let result = render_scene_for_test_with_screen_and_sparkleflinger(
+            runtime,
+            std::slice::from_ref(&zone),
+            1,
+            elapsed_ms,
+            &HashMap::new(),
+            &registry,
+            &mut zone_colors,
+            None,
+            &mut sparkleflinger,
+        )
+        .expect("media zone should render");
+        cpu_frame_pixel(&result.scene_frame, 1, 1)
+    };
+    render(&mut runtime, 0);
+    runtime.settle_media_for_test();
+    let start = layer_draws_for_test();
+    let draws = || layer_draws_for_test() - start;
+
+    assert_eq!(render(&mut runtime, 1_000), Rgba::new(255, 0, 0, 255));
+    assert_eq!(draws(), 1, "the first frame is drawn once");
+    for elapsed_ms in [1_016, 1_033, 1_050, 1_083] {
+        assert_eq!(render(&mut runtime, elapsed_ms), Rgba::new(255, 0, 0, 255));
+    }
+    assert_eq!(draws(), 1, "an unchanged frame is not drawn again");
+
+    assert_eq!(
+        render(&mut runtime, 1_100),
+        Rgba::new(0, 0, 255, 255),
+        "the render that reaches the second frame shows it"
+    );
+    assert_eq!(
+        draws(),
+        2,
+        "a new frame is drawn on the render that shows it"
+    );
+    render(&mut runtime, 1_116);
+    assert_eq!(draws(), 2);
 }
 
 /// The health each render of `zone` reported for its layers, in order.
