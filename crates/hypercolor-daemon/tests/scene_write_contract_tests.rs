@@ -1008,7 +1008,10 @@ async fn no_fenced_route_takes_a_fence_from_another_run() {
             swept.push(name);
         }
     }
-    assert_eq!(swept.len(), 16, "{swept:?}");
+    for operation in ["activate_scene", "deactivate_scene", "delete_scene"] {
+        assert!(swept.iter().any(|name| name == operation), "{operation}");
+    }
+    assert_eq!(swept.len(), 19, "{swept:?}");
 }
 
 #[tokio::test]
