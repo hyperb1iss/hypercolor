@@ -80,6 +80,12 @@ impl FrameInFlight {
         })
     }
 
+    pub(super) fn preview_readback_mut(&mut self) -> Option<&mut PendingPreviewReadback> {
+        self.readbacks.first_mut().map(|readback| match readback {
+            StagedReadback::Preview { readback, .. } => readback,
+        })
+    }
+
     pub(super) fn preview_submission_index(&self) -> Option<wgpu::SubmissionIndex> {
         self.readbacks.iter().find_map(|readback| match readback {
             StagedReadback::Preview {
@@ -179,6 +185,7 @@ impl FrameInFlight {
                     readback_key: None,
                     cache_as_full_size: false,
                     slot: 0,
+                    lanes: crate::render_thread::sparkleflinger::ScenePreviewLanes::default(),
                 },
                 stage: ReadbackStage::Encoded,
             }],
@@ -268,6 +275,9 @@ impl GpuSparkleFlinger {
         reason: &'static str,
     ) -> Option<StashedFrame> {
         let frame = self.frame_in_flight.take()?;
+        if let Some(readback) = frame.preview_readback() {
+            self.superseded_preview_lanes = self.superseded_preview_lanes.union(readback.lanes());
+        }
         let encoder = frame.supersede(reason);
         #[cfg(test)]
         {

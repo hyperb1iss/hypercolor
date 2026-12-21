@@ -638,6 +638,28 @@ pub struct ComposedFrameSet {
 
 pub(crate) type RenderFrame = (Canvas, Option<PublishedSurface>);
 
+/// The preview lanes that share the scene canvas readback and publish at
+/// their own cadence.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ScenePreviewLanes {
+    pub(crate) canvas: bool,
+    pub(crate) screen_canvas: bool,
+}
+
+impl ScenePreviewLanes {
+    pub(crate) const fn any(self) -> bool {
+        self.canvas || self.screen_canvas
+    }
+
+    #[cfg(feature = "wgpu")]
+    pub(crate) const fn union(self, other: Self) -> Self {
+        Self {
+            canvas: self.canvas || other.canvas,
+            screen_canvas: self.screen_canvas || other.screen_canvas,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreviewSurfaceRequest {
     pub width: u32,
@@ -1808,12 +1830,35 @@ impl SparkleFlinger {
         }
     }
 
-    /// Whether the GPU holds a scene preview readback it has not finished.
-    pub(crate) fn scene_preview_in_flight(&self) -> bool {
-        match &self.backend {
-            SparkleFlingerBackend::Cpu(_) => false,
+    /// Mark the newest scene preview readback as made for `lanes`. `false`
+    /// when none is in flight.
+    pub(crate) fn assign_scene_preview(&mut self, lanes: ScenePreviewLanes) -> bool {
+        match &mut self.backend {
+            SparkleFlingerBackend::Cpu(_) => {
+                let _ = lanes;
+                false
+            }
             #[cfg(feature = "wgpu")]
-            SparkleFlingerBackend::Gpu { gpu, .. } => gpu.scene_preview_in_flight(),
+            SparkleFlingerBackend::Gpu { gpu, .. } => gpu.assign_scene_preview(lanes),
+        }
+    }
+
+    /// The lanes with a scene preview readback the GPU has not finished.
+    pub(crate) fn scene_previews_in_flight(&self) -> ScenePreviewLanes {
+        match &self.backend {
+            SparkleFlingerBackend::Cpu(_) => ScenePreviewLanes::default(),
+            #[cfg(feature = "wgpu")]
+            SparkleFlingerBackend::Gpu { gpu, .. } => gpu.scene_previews_in_flight(),
+        }
+    }
+
+    /// The lanes the scene previews finished since the last call were made
+    /// for.
+    pub(crate) fn take_landed_scene_previews(&mut self) -> ScenePreviewLanes {
+        match &mut self.backend {
+            SparkleFlingerBackend::Cpu(_) => ScenePreviewLanes::default(),
+            #[cfg(feature = "wgpu")]
+            SparkleFlingerBackend::Gpu { gpu, .. } => gpu.take_landed_scene_previews(),
         }
     }
 

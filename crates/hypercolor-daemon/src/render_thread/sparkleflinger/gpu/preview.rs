@@ -1,6 +1,6 @@
 use hypercolor_types::canvas::{PublishedSurface, RenderSurfacePool};
 
-use super::super::PreviewSurfaceRequest;
+use super::super::{PreviewSurfaceRequest, ScenePreviewLanes};
 use super::readback::CachedReadbackKey;
 use super::{
     GpuSparkleFlinger, MAX_CACHED_PREVIEW_SURFACES, PREVIEW_SCALE_PARAM_BYTES, UniformRingSlot,
@@ -105,6 +105,7 @@ pub(super) enum PendingPreviewReadback {
         readback_key: Option<CachedReadbackKey>,
         cache_as_full_size: bool,
         slot: usize,
+        lanes: ScenePreviewLanes,
     },
 }
 
@@ -116,6 +117,12 @@ pub(super) struct PendingPreviewMap {
 }
 
 impl PendingPreviewReadback {
+    /// The lanes that count on this readback.
+    pub(super) const fn lanes(&self) -> ScenePreviewLanes {
+        let Self::PreviewBuffer { lanes, .. } = self;
+        *lanes
+    }
+
     pub(super) fn matches_request(&self, request: PreviewSurfaceRequest) -> bool {
         matches!(
             self,

@@ -165,6 +165,8 @@ impl GpuSparkleFlinger {
             preview_surface_allocation_count: 0,
             #[cfg(test)]
             defer_preview_resolve_once: false,
+            superseded_preview_lanes: super::super::ScenePreviewLanes::default(),
+            landed_scene_previews: super::super::ScenePreviewLanes::default(),
             #[cfg(test)]
             defer_preview_map_resolve_once: false,
             #[cfg(test)]

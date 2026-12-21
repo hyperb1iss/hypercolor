@@ -198,6 +198,7 @@ impl GpuSparkleFlinger {
                 u64::from(preview_surfaces.padded_bytes_per_row) * u64::from(request.height),
             );
         }
+        let lanes = std::mem::take(&mut self.superseded_preview_lanes);
         self.stage_frame_in_flight_with_native_screen_leases(
             encoder,
             Some(PendingPreviewReadback::PreviewBuffer {
@@ -205,6 +206,7 @@ impl GpuSparkleFlinger {
                 readback_key,
                 cache_as_full_size,
                 slot: readback_slot,
+                lanes,
             }),
             native_screen_leases,
         );
@@ -221,6 +223,7 @@ impl GpuSparkleFlinger {
             readback_key,
             cache_as_full_size,
             slot,
+            lanes: _,
         } = pending_preview_readback;
         let preview_surfaces = self
             .preview_surfaces

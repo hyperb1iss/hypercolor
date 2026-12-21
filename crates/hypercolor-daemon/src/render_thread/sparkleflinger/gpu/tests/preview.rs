@@ -811,6 +811,7 @@ fn gpu_discard_superseded_preview_work_clears_preview_state() {
             readback_key: None,
             cache_as_full_size: false,
             slot: 0,
+            lanes: crate::render_thread::sparkleflinger::ScenePreviewLanes::default(),
         }),
     );
     let (_sender, receiver) = mpsc::channel::<std::result::Result<(), wgpu::BufferAsyncError>>();
@@ -823,6 +824,7 @@ fn gpu_discard_superseded_preview_work_clears_preview_state() {
             readback_key: None,
             cache_as_full_size: false,
             slot: 1,
+            lanes: crate::render_thread::sparkleflinger::ScenePreviewLanes::default(),
         },
         submission_index: None,
         used_bytes: 16,
