@@ -754,9 +754,9 @@ impl PublishedSurface {
             frame_number,
             timestamp_ms,
             storage: PublishedSurfaceStorage::new_cpu_rgba(
-                next_published_surface_storage_id(),
-                Arc::new(canvas.as_rgba_bytes().to_vec()),
-                None,
+                canvas.storage_id,
+                Arc::clone(&canvas.pixels),
+                canvas.resource_owner.clone(),
             ),
         }
     }
