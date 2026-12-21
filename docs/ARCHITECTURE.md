@@ -325,7 +325,7 @@ services, logind session events) has native counterparts where required.
 macOS screen capture uses ScreenCaptureKit; SMBus remains unsupported there.
 
 Application, driver, and domain crates inherit `unsafe_code = "forbid"`. There
-are exactly eighteen opt-outs, all audited platform crates plus the app shell:
+are exactly nineteen opt-outs, all audited platform crates plus the app shell:
 
 - `hypercolor-linux-gpu-interop`, `hypercolor-macos-gpu-interop`, and
   `hypercolor-windows-gpu-interop` for GPU surface import.
@@ -338,6 +338,8 @@ are exactly eighteen opt-outs, all audited platform crates plus the app shell:
   frame ownership, and `hypercolor-windows-capture` for Desktop Duplication.
 - `hypercolor-macos-media` for the Apple Event scripting adapters behind
   now-playing metadata.
+- `hypercolor-video-decode` for the Media Foundation and AVFoundation video
+  decoders. Its Linux path runs `ffmpeg` as a process and forbids unsafe code.
 - `hypercolor-linux-session`, `hypercolor-macos-session`, and
   `hypercolor-windows-session` for logind, AppKit/IOKit, and Win32 session and
   power notifications.

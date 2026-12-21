@@ -52,6 +52,7 @@ crates/
   hypercolor-hal/                  # Hardware abstraction: USB/HID/SMBus protocol encoding and transport for the local driver families
   hypercolor-gpu-frame/            # Neutral imported-GPU-frame vocabulary (format, timings, origin, leases) shared by every interop crate
   hypercolor-worker-retention/     # Leaf: process-wide reaper for workers that outlive bounded shutdown
+  hypercolor-video-decode/         # Leaf: video through each platform's own decoder (Media Foundation, AVFoundation, an ffmpeg process on Linux)
   hypercolor-pipewire-interop/     # Audited XDG Portal + PipeWire capture boundary (native on Linux, stubs elsewhere)
   hypercolor-linux-gpu-interop/    # Linux GL/Vulkan texture import boundary for Servo frames
   hypercolor-linux-input/          # Linux evdev host keyboard and pointer capture
@@ -119,6 +120,7 @@ graph TD
     HAL --> CORE
     GF[hypercolor-gpu-frame] --> LGI & MGI & WGI & CORE & D
     WR[hypercolor-worker-retention] --> CORE & LI & MI & WI & MS
+    VD[hypercolor-video-decode] --> CORE
     PWI[hypercolor-pipewire-interop] --> CORE
     LGI[hypercolor-linux-gpu-interop] --> CORE
     LI[hypercolor-linux-input] --> CORE
@@ -348,7 +350,7 @@ without the runtime cliffs of unoptimized Servo.
 
 - **Edition 2024**, Rust 1.95+
 - **Tests:** integration and public-API coverage lives in `tests/` directories, named `{feature}_tests.rs`. Small private-internals unit tests may use `#[cfg(test)]` modules; avoid large inline test bodies.
-- **`unsafe_code` is forbidden** workspace-wide by default. The eighteen audited opt-outs are `linux-gpu-interop`, `linux-session`, `macos-capture`, `macos-gpu-interop`, `macos-input`, `macos-media`, `macos-session`, `pipewire-interop`, `windows-gpu-interop`, `windows-pawnio`, `windows-capture`, `windows-input`, `windows-session`, `windows-helper`, `windows-install-native`, `windows-launcher`, `platform-fs`, and `hypercolor-app` (Win32 power-event FFI); each denies `clippy::undocumented_unsafe_blocks`
+- **`unsafe_code` is forbidden** workspace-wide by default. The nineteen audited opt-outs are `linux-gpu-interop`, `linux-session`, `macos-capture`, `macos-gpu-interop`, `macos-input`, `macos-media`, `macos-session`, `pipewire-interop`, `windows-gpu-interop`, `windows-pawnio`, `windows-capture`, `windows-input`, `windows-session`, `windows-helper`, `windows-install-native`, `windows-launcher`, `platform-fs`, `video-decode`, and `hypercolor-app` (Win32 power-event FFI); each denies `clippy::undocumented_unsafe_blocks`
 - **Clippy pedantic** at deny level; see `Cargo.toml` for allowed exceptions
 - **`unwrap()` is forbidden**: use `?`, `.ok()`, `expect("reason")`, or handle errors properly
 - **`thiserror`** for library errors, **`anyhow`** for application errors

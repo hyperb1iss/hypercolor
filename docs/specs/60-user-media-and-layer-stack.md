@@ -36,14 +36,17 @@ adjust, asset library + browser, SDK asset controls, animated WebP, runtime
 bindings, and scene-wide media broadcast routing are all in tree.
 
 Native animated WebP, Lottie, and file-backed MP4/WebM decoding are in
-tree. Lottie is gated behind `media-lottie` and uses `rlottie`; video is
-gated behind `media-video` and uses gstreamer to decode file-backed
-assets to RGBA canvases. Neither feature is part of a release build, so a
-released daemon fails a video layer with "video playback is not part of
-this build". Every producer decodes on a worker of its own and the render
-thread only reads the frame that is due (§6.4). Stream URL assets are accepted through the
-explicit `stream`/`livestream` upload hint and start a rolling latest-frame
-gstreamer worker with reconnect/backoff. The stream SSRF policy is
+tree. Lottie is gated behind `media-lottie` and uses `rlottie`, and is not
+part of a release build. Video is in every build and is decoded by what
+the platform already ships (§6.3): Media Foundation on Windows,
+AVFoundation on macOS, and an `ffmpeg` process on Linux. Nothing is
+linked against a decoder the machine might lack, so a machine without one
+fails a video layer with the reason and loses nothing else. Every
+producer decodes on a worker of its own and the render thread only reads
+the frame that is due (§6.4). Stream URL assets are accepted through the
+explicit `stream`/`livestream` upload hint and start a rolling
+latest-frame worker with reconnect/backoff, on Linux only for now: the
+other two decoders refuse a live stream with the reason. The stream SSRF policy is
 configurable through `media.stream_private_network_allowlist`, and scene
 activation enforces the configured video/livestream producer hard caps.
 Heavy producers advertise cost hints and scene activation preemptively
@@ -733,16 +736,35 @@ or audio band can drive playback rate at runtime.
 | 1    | APNG                 | `image` + `png` (APNG support)            | CPU         | Same as GIF.                                  |
 | 1    | PNG sequence (dir)   | `image`                                  | CPU         | Discovery + ordering policy needed.           |
 | 2    | Animated WebP        | `image-webp` / `webp-animation`           | CPU         | WebP-VP8L vs VP8 path differences.            |
-| 3    | MP4 / WebM video     | `gstreamer-rs`                            | GPU upload  | LGPL surface; codec packages required.        |
+| 3    | MP4 / WebM video     | `hypercolor-video-decode`                 | GPU upload  | Codecs are whatever the platform decodes.     |
 | 4    | Lottie               | `rlottie`                                | CPU         | Native C++ dependency. Rasterizes per frame.   |
-| 5    | HTTP / HLS livestream| `gstreamer-rs` `playbin`                  | GPU upload  | Network failure model; reconnect policy.       |
+| 5    | HTTP / HLS livestream| `hypercolor-video-decode` (Linux)         | GPU upload  | Network failure model; reconnect policy.       |
 
 Tier-1 decoders ship first and cover ≥80% of the user-meme-on-LCD use
 case. Tier-2 (WebP) is a pure Rust add with no system deps. Tier-4
 (Lottie) links `rlottie`, a native library, behind `media-lottie`.
-Tier-3 / Tier-5 require gstreamer behind `media-video`. Servo does not
-bring gstreamer in (it builds with the dummy media backend), so the
-feature is the only thing that links it, and no release enables it.
+Tier-3 / Tier-5 go through `hypercolor-video-decode`, which uses the
+decoder each platform ships and bundles none:
+
+| Platform | Decoder                                   | Plays                                              |
+| -------- | ----------------------------------------- | -------------------------------------------------- |
+| Windows  | Media Foundation Source Reader            | MP4 (H.264; HEVC, AV1, and WebM/VP9 where the Store extension is installed) |
+| macOS    | AVFoundation `AVAssetReader`              | MP4 (H.264, HEVC). No WebM, no live streams.       |
+| Linux    | `ffmpeg` and `ffprobe` from the `PATH`    | MP4, WebM, and live streams, by what `ffmpeg` was built with |
+
+The daemon never links a decoder that might be missing. Media Foundation
+is loaded at run time, because Windows N editions ship without it;
+`ffmpeg` runs as a process, which also keeps a hostile file's decoder out
+of the daemon's address space. A machine with no decoder reports "video
+playback needs ..." on the layer and is otherwise unaffected. A file is
+always opened as the container its asset record names, never by sniffing:
+on Linux the demuxer is forced and only the `file` protocol is allowed,
+so an upload cannot make the decoder fetch or read anything else.
+
+Frames are decoded at the size they are shown, turned as the file's
+rotation tag says, and scaled down by the decoder when either side would
+pass 1,920 pixels. On Linux the frame rate is held to 60, the most the
+render loop shows.
 
 ### 6.4 Frame Production Policy
 
@@ -1608,11 +1630,12 @@ all control-tier endpoints. Spec 60 adds no new auth mechanism.
   is asked, so the timeout path is rare. Promoting decoder isolation to
   a subprocess sandbox is tracked as future hardening but is out of
   scope here.
-- **gstreamer plugin surface.** Configure gstreamer with a positive
-  allowlist of demuxers and decoders (`mp4mux`, `qtdemux`, `matroskademux`,
-  `vp8dec`, `vp9dec`, `avdec_h264`, `avdec_h265`, `audioconvert` only),
-  not a denylist. Disable all sinks that touch the filesystem outside
-  the asset store. The allowlist is documented in daemon config.
+- **Video decoder surface.** The decoder is told the container (MP4 or
+  WebM) from the asset record and is never left to sniff one. On Linux
+  the `ffmpeg` process is given `-f mov` or `-f matroska` and
+  `-protocol_whitelist file`, so a file that is really a playlist or a
+  concat script is refused and nothing it names is opened. A live stream
+  gets only the network protocols of its own scheme, never `file`.
 - **HTTP livestream URLs (SSRF).** Validate URLs against a default-deny
   allowlist for private IP ranges (RFC 1918, IPv6 ULA, loopback,
   link-local). The default rejects every private range; users opt in to
@@ -1757,8 +1780,8 @@ of composed stack.
 
 ### Wave 6 — Tier 2/3 Decoders + Bindings
 
-Animated WebP (tier 2). Video via gstreamer behind `media-video` feature
-flag (tier 3). `LayerBinding` evaluator and SDK exposure.
+Animated WebP (tier 2). Video through each platform's own decoder
+(tier 3, §6.3). `LayerBinding` evaluator and SDK exposure.
 
 Animated WebP, file-backed MP4/WebM decoding, and the binding/runtime
 plumbing are now in tree. The current video backend decodes to RGBA
@@ -1795,10 +1818,10 @@ but we need to confirm:
 cargo tree -p hypercolor-daemon | grep gstreamer
 ```
 
-If present, video and livestream support land at no licensing cost. If
-absent, video tier moves behind a `media-video` feature flag, off by
-default, with a documented build-time dep. Lottie (rlottie, LGPL) has
-the same flag posture under `media-lottie`.
+It was absent, and video first sat behind a `media-video` feature no
+release enabled. It now uses each platform's own decoder (§6.3), which
+bundles and links nothing. Lottie (rlottie, LGPL) stays behind
+`media-lottie`.
 
 ### 17.2 Layer Count Ceiling
 
@@ -1857,7 +1880,7 @@ lane. Coverage lives in
 
 Target GPU video and livestream producers will feed `ProducerFrame::Gpu`
 or `ProducerFrame::GpuTexture`, so the final GPU media lane will exercise
-this constantly. The current file-backed `media-video` and stream
+this constantly. The current file-backed video and stream
 backends decode to RGBA canvases in core, then the daemon uploads those
 video/stream frames to `ProducerFrame::GpuTexture` when wgpu is active.
 

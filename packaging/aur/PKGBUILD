@@ -21,6 +21,7 @@ depends=(
 optdepends=(
   'libusb: USB device support'
   'i2c-tools: SMBus/I2C RGB memory module support'
+  'ffmpeg: video and live stream media layers'
 )
 provides=('hypercolor')
 conflicts=('hypercolor')

@@ -40,7 +40,6 @@ WebSocket protocol manifest, driven by `just ws-manifest`).
 | `servo`            | yes     | Servo HTML effect rendering                                  |
 | `servo-gpu-import` | yes     | Zero-copy Servo-to-wgpu texture import on Linux, macOS, and Windows |
 | `media-lottie`     | no      | Lottie playback in the media-player renderer                 |
-| `media-video`      | no      | GStreamer video playback in the media-player renderer        |
 
 ## API Surface
 
