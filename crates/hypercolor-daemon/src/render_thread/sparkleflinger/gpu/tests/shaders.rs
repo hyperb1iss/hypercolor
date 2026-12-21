@@ -180,34 +180,6 @@ fn wide64_mul(left: Wide64, right: Wide64) -> Wide128 {
     )
 }
 
-fn wide128_mul_u32(value: Wide128, multiplier: u32) -> Wide128 {
-    let product0 = mul_u32(value.words[0], multiplier);
-    let product1 = mul_u32(value.words[1], multiplier);
-    let product2 = mul_u32(value.words[2], multiplier);
-    let product3 = mul_u32(value.words[3], multiplier);
-    let mut result = Wide128 {
-        words: [product0.lo, product0.hi, 0, 0],
-    };
-    result = wide128_add(
-        result,
-        Wide128 {
-            words: [0, product1.lo, product1.hi, 0],
-        },
-    );
-    result = wide128_add(
-        result,
-        Wide128 {
-            words: [0, 0, product2.lo, product2.hi],
-        },
-    );
-    wide128_add(
-        result,
-        Wide128 {
-            words: [0, 0, 0, product3.lo],
-        },
-    )
-}
-
 fn wide128_less_equal(left: Wide128, right: Wide128) -> bool {
     if left.words[3] != right.words[3] {
         return left.words[3] < right.words[3];
@@ -223,12 +195,25 @@ fn wide128_less_equal(left: Wide128, right: Wide128) -> bool {
 
 fn divide_average(numerator: Wide128, denominator: Wide128) -> u32 {
     let mut quotient = 0_u32;
+    let mut product = Wide128::from_u128(0);
+    let [a, b, c, d] = denominator.words;
+    let mut divisor = Wide128 {
+        words: [
+            a << 15,
+            b << 15 | a >> 17,
+            c << 15 | b >> 17,
+            d << 15 | c >> 17,
+        ],
+    };
     let mut bit = 0x8000_u32;
     while bit != 0 {
-        let candidate = quotient | bit;
-        if wide128_less_equal(wide128_mul_u32(denominator, candidate), numerator) {
-            quotient = candidate;
+        let candidate = wide128_add(product, divisor);
+        if wide128_less_equal(candidate, numerator) {
+            quotient |= bit;
+            product = candidate;
         }
+        let [a, b, c, d] = divisor.words;
+        divisor.words = [a >> 1 | b << 31, b >> 1 | c << 31, c >> 1 | d << 31, d >> 1];
         bit >>= 1;
     }
     quotient
@@ -268,7 +253,7 @@ fn gpu_sampling_shaders_parse_validate_and_expose_exact_arithmetic() {
             "wide128_add",
             "mul_u32",
             "wide64_mul",
-            "wide128_mul_u32",
+            "widen",
             "wide128_less_equal",
             "divide_average",
             "radius_count",
@@ -335,12 +320,6 @@ fn shader_limb_arithmetic_matches_native_integer_boundaries() {
                 left.wrapping_add(right)
             );
             assert_eq!(wide128_less_equal(left_wide, right_wide), left <= right);
-        }
-        for multiplier in u32_values {
-            assert_eq!(
-                wide128_mul_u32(Wide128::from_u128(left), multiplier).as_u128(),
-                left.wrapping_mul(u128::from(multiplier))
-            );
         }
     }
 }

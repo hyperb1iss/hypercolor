@@ -78,7 +78,7 @@ fn encode_linear_rgb(rgb: vec3<f32>) -> u32 {
   ));
 }
 
-fn sample_nearest_linear(position: vec2<f32>) -> vec3<f32> {
+fn sample_nearest_srgb(position: vec2<f32>) -> vec3<f32> {
   let max_x = max(params.width - 1u, 0u);
   let max_y = max(params.height - 1u, 0u);
   let fx = round(position.x * f32(max_x));
@@ -91,11 +91,7 @@ fn sample_nearest_linear(position: vec2<f32>) -> vec3<f32> {
     ),
     0
   );
-  return vec3<f32>(
-    srgb_to_linear(sample.r),
-    srgb_to_linear(sample.g),
-    srgb_to_linear(sample.b),
-  );
+  return sample.rgb;
 }
 
 fn sample_bilinear_linear(position: vec2<f32>) -> vec3<f32> {
@@ -220,26 +216,6 @@ fn wide64_mul(left: Wide64, right: Wide64) -> Wide128 {
   );
 }
 
-fn wide128_mul_u32(value: Wide128, multiplier: u32) -> Wide128 {
-  let product0 = mul_u32(value.words.x, multiplier);
-  let product1 = mul_u32(value.words.y, multiplier);
-  let product2 = mul_u32(value.words.z, multiplier);
-  let product3 = mul_u32(value.words.w, multiplier);
-  var result = Wide128(vec4<u32>(product0.lo, product0.hi, 0u, 0u));
-  result = wide128_add(
-    result,
-    Wide128(vec4<u32>(0u, product1.lo, product1.hi, 0u)),
-  );
-  result = wide128_add(
-    result,
-    Wide128(vec4<u32>(0u, 0u, product2.lo, product2.hi)),
-  );
-  return wide128_add(
-    result,
-    Wide128(vec4<u32>(0u, 0u, 0u, product3.lo)),
-  );
-}
-
 fn wide128_less_equal(left: Wide128, right: Wide128) -> bool {
   if (left.words.w != right.words.w) {
     return left.words.w < right.words.w;
@@ -254,17 +230,19 @@ fn wide128_less_equal(left: Wide128, right: Wide128) -> bool {
 }
 
 fn divide_average(numerator: Wide128, denominator: Wide128) -> u32 {
+  // The average fits in 16 bits. Keep the product of the accepted bits
+  // and add one shifted divisor per step instead of multiplying again.
   var quotient = 0u;
-  var bit = 0x8000u;
-  loop {
-    if (bit == 0u) {
-      break;
+  var product = wide128_zero();
+  var divisor = (denominator.words << vec4<u32>(15u))
+    | (vec4<u32>(0u, denominator.words.xyz) >> vec4<u32>(17u));
+  for (var bit = 0x8000u; bit != 0u; bit >>= 1u) {
+    let candidate = wide128_add(product, Wide128(divisor));
+    if (wide128_less_equal(candidate, numerator)) {
+      quotient |= bit;
+      product = candidate;
     }
-    let candidate = quotient | bit;
-    if (wide128_less_equal(wide128_mul_u32(denominator, candidate), numerator)) {
-      quotient = candidate;
-    }
-    bit >>= 1u;
+    divisor = (divisor >> vec4<u32>(1u)) | (vec4<u32>(divisor.yzw, 0u) << vec4<u32>(31u));
   }
   return quotient;
 }
@@ -281,8 +259,8 @@ fn rgb64_sub(left: WideRgb, right: WideRgb) -> WideRgb {
   );
 }
 
-fn rgb128_zero() -> WideRgb128 {
-  return WideRgb128(wide128_zero(), wide128_zero(), wide128_zero());
+fn widen(value: Wide64) -> Wide128 {
+  return Wide128(vec4<u32>(value.lo, value.hi, 0u, 0u));
 }
 
 fn rgb128_add_weighted(
@@ -337,52 +315,32 @@ fn sample_area_linear_u16(point: SamplePoint) -> vec3<u32> {
   let repeated_after_x = point.radius_x - after_x;
   let repeated_after_y = point.radius_y - after_y;
 
-  var sum = rgb128_zero();
-  sum = rgb128_add_weighted(
-    sum,
-    rectangle_sum(start_x, start_y, end_x, end_y),
-    Wide64(1u, 0u),
-  );
-  sum = rgb128_add_weighted(
-    sum,
-    rectangle_sum(0u, start_y, 0u, end_y),
-    Wide64(repeated_before_x, 0u),
-  );
-  sum = rgb128_add_weighted(
-    sum,
-    rectangle_sum(max_x, start_y, max_x, end_y),
-    Wide64(repeated_after_x, 0u),
-  );
-  sum = rgb128_add_weighted(
-    sum,
-    rectangle_sum(start_x, 0u, end_x, 0u),
-    Wide64(repeated_before_y, 0u),
-  );
-  sum = rgb128_add_weighted(
-    sum,
-    rectangle_sum(start_x, max_y, end_x, max_y),
-    Wide64(repeated_after_y, 0u),
-  );
-  sum = rgb128_add_weighted(
-    sum,
-    rectangle_sum(0u, 0u, 0u, 0u),
-    mul_u32(repeated_before_x, repeated_before_y),
-  );
-  sum = rgb128_add_weighted(
-    sum,
-    rectangle_sum(max_x, 0u, max_x, 0u),
-    mul_u32(repeated_after_x, repeated_before_y),
-  );
-  sum = rgb128_add_weighted(
-    sum,
-    rectangle_sum(0u, max_y, 0u, max_y),
-    mul_u32(repeated_before_x, repeated_after_y),
-  );
-  sum = rgb128_add_weighted(
-    sum,
-    rectangle_sum(max_x, max_y, max_x, max_y),
-    mul_u32(repeated_after_x, repeated_after_y),
-  );
+  let interior = rectangle_sum(start_x, start_y, end_x, end_y);
+  var sum = WideRgb128(widen(interior.r), widen(interior.g), widen(interior.b));
+  if repeated_before_x != 0u {
+    sum = rgb128_add_weighted(sum, rectangle_sum(0u, start_y, 0u, end_y), Wide64(repeated_before_x, 0u));
+  }
+  if repeated_after_x != 0u {
+    sum = rgb128_add_weighted(sum, rectangle_sum(max_x, start_y, max_x, end_y), Wide64(repeated_after_x, 0u));
+  }
+  if repeated_before_y != 0u {
+    sum = rgb128_add_weighted(sum, rectangle_sum(start_x, 0u, end_x, 0u), Wide64(repeated_before_y, 0u));
+  }
+  if repeated_after_y != 0u {
+    sum = rgb128_add_weighted(sum, rectangle_sum(start_x, max_y, end_x, max_y), Wide64(repeated_after_y, 0u));
+  }
+  if repeated_before_x != 0u && repeated_before_y != 0u {
+    sum = rgb128_add_weighted(sum, rectangle_sum(0u, 0u, 0u, 0u), mul_u32(repeated_before_x, repeated_before_y));
+  }
+  if repeated_after_x != 0u && repeated_before_y != 0u {
+    sum = rgb128_add_weighted(sum, rectangle_sum(max_x, 0u, max_x, 0u), mul_u32(repeated_after_x, repeated_before_y));
+  }
+  if repeated_before_x != 0u && repeated_after_y != 0u {
+    sum = rgb128_add_weighted(sum, rectangle_sum(0u, max_y, 0u, max_y), mul_u32(repeated_before_x, repeated_after_y));
+  }
+  if repeated_after_x != 0u && repeated_after_y != 0u {
+    sum = rgb128_add_weighted(sum, rectangle_sum(max_x, max_y, max_x, max_y), mul_u32(repeated_after_x, repeated_after_y));
+  }
 
   let count = wide64_mul(radius_count(point.radius_x), radius_count(point.radius_y));
   return vec3<u32>(
@@ -451,7 +409,14 @@ fn sample_pixels(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   var linear_rgb: vec3<f32>;
   if (point.method == 0u) {
-    linear_rgb = sample_nearest_linear(position);
+    let texel = sample_nearest_srgb(position);
+    if (point.attenuation >= 256u) {
+      output_rgb[index] = encode_srgb(texel);
+      return;
+    }
+    linear_rgb = vec3<f32>(
+      srgb_to_linear(texel.r), srgb_to_linear(texel.g), srgb_to_linear(texel.b),
+    );
   } else if (point.method == 1u) {
     linear_rgb = sample_bilinear_linear(position);
   } else {
