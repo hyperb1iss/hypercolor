@@ -55,7 +55,7 @@ Images, GIF, APNG, and animated WebP play everywhere. Video is decoded by what y
 | --- | --- | --- |
 | Windows | Media Foundation, built in | MP4 (H.264). HEVC, AV1, and WebM play when the matching extension from the Microsoft Store is installed. |
 | macOS | AVFoundation, built in | MP4 (H.264 and HEVC). WebM is not supported. |
-| Linux | `ffmpeg`, from your package manager | MP4, WebM, and anything else your `ffmpeg` build decodes. |
+| Linux | `ffmpeg`, from your package manager | MP4 and WebM, with any codec your `ffmpeg` build decodes. |
 
 On Linux, install `ffmpeg` (which brings `ffprobe` with it) and restart the daemon. Without it a video layer's health pill reads "video playback needs ffmpeg and ffprobe installed and on the PATH" and everything else keeps working. Frames larger than 1,920 pixels on a side are scaled down as they are decoded.
 

@@ -884,7 +884,13 @@ fn a_stream_url_the_policy_refuses_is_never_played() {
 #[test]
 fn a_live_stream_shows_its_newest_frame() {
     let body = std::fs::read(video_fixture()).expect("the fixture is read");
+    // The clip is sent once. A reconnect finds nothing, so the newest frame
+    // stays the last one of the clip however long this test is kept waiting.
+    let sent = std::sync::atomic::AtomicBool::new(false);
     let url = serve(move |mut connection| {
+        if sent.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let mut request = Vec::new();
         let mut byte = [0_u8];
         while !request.ends_with(b"\r\n\r\n") && connection.read(&mut byte).unwrap_or(0) == 1 {
