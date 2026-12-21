@@ -347,7 +347,10 @@ if [ -n "$CARGO_SWEEP_BIN" ]; then
       [ "$MODE" = apply ] || sweep_args=(--dry-run "${sweep_args[@]}")
     fi
     remember_target_activity "$root"
-    "$CARGO_SWEEP_BIN" sweep "${sweep_args[@]}" "$(dirname "$root")"
+    # A half-edited Cargo.toml fails the sweep of its own checkout only.
+    if ! "$CARGO_SWEEP_BIN" sweep "${sweep_args[@]}" "$(dirname "$root")"; then
+      echo "[cargo-gc] artifact sweep failed; continuing without it: $root" >&2
+    fi
     restore_target_activity
     release_target_locks
   done

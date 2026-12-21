@@ -19,6 +19,7 @@ printf '%s\n' "$*" >>"$FAKE_CARGO_SWEEP_LOG"
 for deps in "${!#}"/target/*/deps; do
   [ ! -d "$deps" ] || touch "$deps"
 done
+[[ "${!#}" != */broken-* ]] || exit 1
 EOF
 chmod +x "$SANDBOX/bin/cargo-sweep"
 
@@ -181,6 +182,23 @@ test ! -e "$dirty_repo/target/debug/deps/artifact"
 test -e "$dirty_repo/target/release/deps/artifact"
 grep -Fq "# edited" "$dirty_repo/Cargo.toml"
 test -e "$dirty_repo/notes.txt"
+
+# A sweep that fails in one checkout must not stop the rest of the run.
+broken_repo="$SANDBOX/broken-repo"
+mkdir -p "$broken_repo"
+git -C "$broken_repo" init -q
+printf 'target/\n' >"$broken_repo/.gitignore"
+git -C "$broken_repo" add .gitignore
+GIT_AUTHOR_DATE="$dirty_commit_date" GIT_COMMITTER_DATE="$dirty_commit_date" \
+  git -C "$broken_repo" -c user.name=GC -c user.email=gc@example.invalid commit -qm init
+printf '[package\n' >"$broken_repo/Cargo.toml"
+make_profile "$broken_repo/target/debug" '30 days ago'
+make_profile "$dirty_repo/target/debug" '30 days ago'
+HYPERCOLOR_GC_REPOS="$broken_repo:$dirty_repo" run_gc --apply \
+  >"$SANDBOX/broken.log" 2>&1
+grep -Fq "artifact sweep failed" "$SANDBOX/broken.log"
+test ! -e "$broken_repo/target/debug/deps/artifact"
+test ! -e "$dirty_repo/target/debug/deps/artifact"
 
 reclaim_repo="$SANDBOX/reclaim-repo"
 mkdir -p "$reclaim_repo"
