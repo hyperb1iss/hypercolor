@@ -193,7 +193,7 @@ impl GpuSparkleFlinger {
             .and_then(DisplayFinalizeRoute::surfaces_mut)
             .expect("display finalize surfaces should exist after allocation");
         let surface_generation = surfaces.generation;
-        let Some((readback_slot, readback_buffer)) = surfaces.next_readback_buffer(format) else {
+        let Some((readback_slot, readback_buffer)) = surfaces.next_readback_buffer() else {
             record_gpu_display_finalize_result(false);
             return Ok(GpuDisplayFinalizeDispatch::Saturated);
         };
@@ -201,6 +201,19 @@ impl GpuSparkleFlinger {
             label: Some("SparkleFlinger GPU display finalize"),
         });
 
+        // Drop the old views before admitting a replacement source.
+        if surfaces
+            .scene_source
+            .as_ref()
+            .is_some_and(|old| (old.width, old.height) != (scene.width(), scene.height()))
+            || surfaces
+                .face_source
+                .as_ref()
+                .zip(face)
+                .is_some_and(|(old, new)| (old.width, old.height) != (new.width(), new.height()))
+        {
+            surfaces.bindings = None;
+        }
         let scene_gpu = gpu_source_frame(scene);
         let mut native_screen_leases = Vec::new();
         let scene_prepared = if shared_scene.is_some() {
@@ -309,19 +322,38 @@ impl GpuSparkleFlinger {
         } else {
             scene_view
         };
-        let bind_group = create_display_finalize_bind_group(
-            device,
-            pipeline,
-            scene_view,
-            face_view,
-            &surfaces.output.view,
-            &surfaces.yuv_output,
-            // A pass that fades over no texture never reads the slot, so
-            // the backdrop stands in for it.
-            fade.as_ref()
-                .and_then(|(_, base, _)| base.as_ref())
-                .unwrap_or(scene_view),
-        );
+        let base_view = fade
+            .as_ref()
+            .and_then(|(_, base, _)| base.as_ref())
+            .unwrap_or(scene_view);
+        // Cache only the stable pair owned by this route. Borrowed views
+        // must not keep leases or other routes alive after submission.
+        let local_pair = base_view == scene_view
+            && surfaces
+                .scene_source
+                .as_ref()
+                .is_some_and(|s| s.texture.view == *scene_view)
+            && surfaces
+                .face_source
+                .as_ref()
+                .is_some_and(|s| s.texture.view == *face_view);
+        let bind_group = if local_pair && let Some(group) = &surfaces.bindings {
+            group.clone()
+        } else {
+            let group = create_display_finalize_bind_group(
+                device,
+                pipeline,
+                scene_view,
+                face_view,
+                &surfaces.output.view,
+                &surfaces.yuv_output,
+                base_view,
+            );
+            if local_pair {
+                surfaces.bindings = Some(group.clone());
+            }
+            group
+        };
         let params_write = pipeline.display_finalize_params.write(
             device,
             queue,
@@ -385,7 +417,11 @@ impl GpuSparkleFlinger {
                 (bytes, bytes)
             }
             GpuDisplayFinalizeFormat::Yuv420 => {
-                encoder.clear_buffer(&surfaces.yuv_output, 0, None);
+                // Eight luma samples pack into two complete words and
+                // four chroma samples into one, even on the last row.
+                if !surfaces.yuv_layout.y_stride.is_multiple_of(8) {
+                    encoder.clear_buffer(&surfaces.yuv_output, 0, None);
+                }
                 {
                     pipeline.timings.compute(
                         &mut encoder,

@@ -4231,7 +4231,7 @@ async fn automatic_display_output_routes_failures_through_the_core_lifecycle_fen
     backend_manager.register_backend(Arc::new(
         RecordingDisplayBackend::new(device_id, Arc::clone(&display_writes))
             .with_attempt_timestamps(Arc::clone(&display_write_attempt_times))
-            .with_transient_display_failures(1),
+            .with_transient_display_failures(3),
     ));
     backend_manager
         .connect_device("usb", device_id, "corsair:test-display")
@@ -4266,18 +4266,21 @@ async fn automatic_display_output_routes_failures_through_the_core_lifecycle_fen
     wait_for_screen_backdrop_route(event_bus.as_ref(), device_id).await;
 
     let red = solid_canvas(Rgba::new(255, 0, 0, 255));
-    publish_screen_backdrop(
-        &event_bus,
-        &placement,
-        device_id,
-        CanvasFrame::from_canvas(&red, 1, 16),
-    );
-
-    wait_for_display_attempt_count(&display_write_attempt_times, 1).await;
+    // Repeated publications share one pixel allocation. A failed attempt
+    // still consumes a slot in the panel's 10 Hz write schedule.
+    for frame in 1..=3_u16 {
+        publish_screen_backdrop(
+            &event_bus,
+            &placement,
+            device_id,
+            CanvasFrame::from_canvas(&red, u32::from(frame), u32::from(frame) * 16),
+        );
+        wait_for_display_attempt_count(&display_write_attempt_times, usize::from(frame)).await;
+    }
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(
         display_write_attempt_times.lock().await.len(),
-        1,
+        3,
         "daemon worker must not run a private display retry loop"
     );
 
@@ -4298,13 +4301,14 @@ async fn automatic_display_output_routes_failures_through_the_core_lifecycle_fen
         &event_bus,
         &placement,
         device_id,
-        CanvasFrame::from_canvas(&red, 2, 32),
+        CanvasFrame::from_canvas(&red, 4, 64),
     );
 
     let writes = wait_for_display_write_count(&display_writes, 1).await;
-    let attempt_times = wait_for_display_attempt_count(&display_write_attempt_times, 2).await;
+    let attempt_times = wait_for_display_attempt_count(&display_write_attempt_times, 4).await;
     assert_eq!(writes.len(), 1);
-    assert_eq!(attempt_times.len(), 2);
+    assert_eq!(attempt_times.len(), 4);
+    assert!(attempt_times[2].duration_since(attempt_times[0]) >= Duration::from_millis(100));
     assert!(!failure.is_current());
     assert!(
         backend_manager
@@ -4322,9 +4326,9 @@ async fn automatic_display_output_routes_failures_through_the_core_lifecycle_fen
     );
 
     let metrics = display_frames.read().await.metrics_snapshot();
-    assert_eq!(metrics.write_attempts_total, 2);
+    assert_eq!(metrics.write_attempts_total, 4);
     assert_eq!(metrics.write_successes_total, 1);
-    assert_eq!(metrics.write_failures_total, 1);
+    assert_eq!(metrics.write_failures_total, 3);
     assert_eq!(metrics.retry_attempts_total, 0);
     assert!(metrics.last_failure_age_ms.is_some());
 

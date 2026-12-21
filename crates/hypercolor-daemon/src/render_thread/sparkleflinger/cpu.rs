@@ -9,7 +9,7 @@ use hypercolor_types::canvas::{
 };
 
 use super::face_overlay::{blend_luma_reveal_rgba, blend_material_tint_rgba};
-use super::transform::{process_layer_canvas, process_placed_layer_canvas};
+use super::transform::{compose_placed_rows, process_layer_canvas};
 use super::{
     ComposedFrameSet, CompositionLayer, CompositionMode, CompositionPlan, PreviewSurfaceRequest,
     publish_composed_frame, scaled_preview_surface_from_rgba,
@@ -413,7 +413,7 @@ fn compose_layer(target: &mut Canvas, target_opaque: bool, layer: CompositionLay
             return target_opaque;
         };
         return compose_rgba_layer(
-            target,
+            target.as_rgba_bytes_mut(),
             target_opaque,
             layer.mode,
             layer.opacity,
@@ -433,7 +433,7 @@ fn compose_layer(target: &mut Canvas, target_opaque: bool, layer: CompositionLay
     );
 
     compose_rgba_layer(
-        target,
+        target.as_rgba_bytes_mut(),
         target_opaque,
         layer.mode,
         layer.opacity,
@@ -460,31 +460,31 @@ fn compose_placed_layer(
     let Some((source_canvas, _)) = layer.frame.into_cpu_render_frame() else {
         return target_opaque;
     };
-    let source_canvas = process_placed_layer_canvas(
-        &source_canvas,
-        target.width(),
-        target.height(),
-        placement,
-        replaces_frame,
-        layer.adjust,
-    );
+    let opacity = layer.opacity.clamp(0.0, 1.0);
+    if opacity <= 0.0 {
+        return target_opaque;
+    }
     let mode = if replaces_frame {
         CompositionMode::Alpha
     } else {
         layer.mode
     };
-    compose_rgba_layer(
+    let mut opaque = target_opaque;
+    compose_placed_rows(
+        &source_canvas,
         target,
-        target_opaque,
-        mode,
-        layer.opacity,
-        false,
-        source_canvas.as_rgba_bytes(),
-    )
+        placement,
+        replaces_frame,
+        layer.adjust,
+        |dst, src| {
+            opaque = compose_rgba_layer(dst, opaque, mode, opacity, false, src);
+        },
+    );
+    opaque
 }
 
 fn compose_rgba_layer(
-    target: &mut Canvas,
+    target: &mut [u8],
     target_opaque: bool,
     mode: CompositionMode,
     opacity: f32,
@@ -493,7 +493,7 @@ fn compose_rgba_layer(
 ) -> bool {
     let opacity = opacity.clamp(0.0, 1.0);
     if mode == CompositionMode::Replace && opacity >= 1.0 {
-        target.as_rgba_bytes_mut().copy_from_slice(source_rgba);
+        target.copy_from_slice(source_rgba);
         return layer_opaque_hint;
     }
 
@@ -503,11 +503,11 @@ fn compose_rgba_layer(
 
     match mode {
         CompositionMode::Tint => {
-            blend_material_tint_rgba(target.as_rgba_bytes_mut(), source_rgba, opacity);
+            blend_material_tint_rgba(target, source_rgba, opacity);
             return target_opaque;
         }
         CompositionMode::LumaReveal => {
-            blend_luma_reveal_rgba(target.as_rgba_bytes_mut(), source_rgba, opacity);
+            blend_luma_reveal_rgba(target, source_rgba, opacity);
             return target_opaque;
         }
         _ => {}
@@ -526,10 +526,10 @@ fn compose_rgba_layer(
     };
     let result_opaque = target_opaque && layer_opaque_hint;
     if blend_mode == PixelBlendMode::Normal && result_opaque {
-        blend_opaque_normal_rgba_pixels_in_place(target.as_rgba_bytes_mut(), source_rgba, opacity);
+        blend_opaque_normal_rgba_pixels_in_place(target, source_rgba, opacity);
         return true;
     }
-    blend_rgba_pixels_in_place(target.as_rgba_bytes_mut(), source_rgba, blend_mode, opacity);
+    blend_rgba_pixels_in_place(target, source_rgba, blend_mode, opacity);
     result_opaque
 }
 

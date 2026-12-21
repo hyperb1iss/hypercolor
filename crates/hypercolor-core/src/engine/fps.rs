@@ -420,20 +420,17 @@ impl FpsController {
     ///
     /// Mutates internal state to track when headroom first became sufficient.
     pub fn should_upshift(&mut self) -> bool {
-        // Can't upshift past the configured ceiling.
-        if self.tier >= self.max_tier || self.tier.upshift().is_none() {
+        let Some(next) = self.tier.upshift().filter(|tier| *tier <= self.max_tier) else {
             self.upshift_eligible_since = None;
             return false;
-        }
+        };
 
-        // Check EWMA headroom ratio
-        let budget_secs = self.tier.frame_interval().as_secs_f64();
-        if budget_secs <= 0.0 {
-            return false;
-        }
-
-        let headroom_ratio = self.ewma_frame_time / budget_secs;
-        if headroom_ratio > self.config.upshift_headroom_ratio {
+        // Headroom at the current tier alone can admit frames that already
+        // miss the next tier's deadline (e.g. 23 ms at 30 -> 45 fps).
+        let budget = self.tier.frame_interval().as_secs_f64();
+        if self.ewma_frame_time > budget * self.config.upshift_headroom_ratio
+            || self.ewma_frame_time >= next.frame_interval().as_secs_f64()
+        {
             self.upshift_eligible_since = None;
             return false;
         }

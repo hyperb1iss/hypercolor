@@ -111,7 +111,7 @@ impl FramePolicy {
         render_loop: &mut RenderLoop,
         delay: Duration,
     ) -> FrameExecution {
-        let _ = render_loop.frame_complete();
+        render_loop.abandon_frame();
         FrameExecution::throttle(delay)
     }
 
@@ -135,6 +135,13 @@ impl FramePolicy {
         render_loop: &mut RenderLoop,
     ) -> FrameExecution {
         self.complete_throttled_frame(render_loop, SESSION_SLEEP_THROTTLE_DELAY)
+    }
+
+    /// A sleep transition publishes one real frame before polling begins.
+    /// Count it so the next live frame gets a distinct frame number.
+    pub(crate) fn complete_sleep_frame(render_loop: &mut RenderLoop) -> FrameExecution {
+        let _ = render_loop.frame_complete();
+        FrameExecution::throttle(SESSION_SLEEP_THROTTLE_DELAY)
     }
 
     /// Drop the admitted frame without rendering it and park the loop.
@@ -275,6 +282,25 @@ mod tests {
             NextWake::Delay(delay) if delay == Duration::from_millis(120)
         ));
         assert_eq!(execution.next_skip_decision, SkipDecision::None);
+        assert_eq!(render_loop.frame_number(), 0);
+        assert!(render_loop.frame_complete().is_none());
+    }
+
+    #[test]
+    fn only_the_published_sleep_frame_advances_timing() {
+        let mut render_loop = RenderLoop::new(30);
+        render_loop.start();
+        assert!(render_loop.tick());
+        let _ = FramePolicy::complete_sleep_frame(&mut render_loop);
+        assert_eq!(render_loop.frame_number(), 1);
+        let ewma = render_loop.fps_controller().ewma_frame_time();
+        let mut policy = FramePolicy::new(FpsTier::Medium);
+        assert!(render_loop.tick());
+        let _ = policy.sleep_throttle_execution(&mut render_loop);
+        assert!(render_loop.tick());
+        let _ = policy.idle_throttle_execution(&mut render_loop);
+        assert_eq!(render_loop.fps_controller().ewma_frame_time(), ewma);
+        assert_eq!(render_loop.frame_number(), 1);
     }
 
     #[test]

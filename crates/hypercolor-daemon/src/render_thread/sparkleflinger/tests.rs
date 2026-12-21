@@ -785,6 +785,51 @@ fn sparkleflinger_extended_blend_modes_use_linear_blend_math() {
 }
 
 #[test]
+fn clipped_replace_blends_only_inside_the_rotated_frame() {
+    use hypercolor_core::spatial::{LayerFrame, LayerPlacement};
+
+    let size = (17, 11);
+    let frame = LayerFrame {
+        center: NormalizedPosition::new(0.35, 0.6),
+        extent: NormalizedPosition::new(0.45, 0.4),
+        rotation: 0.4,
+    };
+    let mut placement = LayerPlacement::window(&frame, (2, 2), size).expect("placement");
+    placement.source_crop[2] = 0.7;
+    let base = Rgba::new(25, 80, 201, 255);
+    let layer = Rgba::new(232, 71, 53, 0);
+    let mut canvas = Canvas::new(size.0, size.1);
+    canvas.fill(base);
+    let output = SparkleFlinger::cpu()
+        .compose(CompositionPlan::with_layers(
+            size.0,
+            size.1,
+            vec![
+                CompositionLayer::replace_canvas(canvas),
+                CompositionLayer::replace_canvas(solid_canvas(layer)).with_placement(placement),
+            ],
+        ))
+        .sampling_canvas
+        .expect("composition");
+    let mut seen = [false; 3];
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            let point = [x as f32 + 0.5, y as f32 + 0.5];
+            let (index, expected) = if !placement.covers(point) {
+                (0, base)
+            } else if placement.source_texel(point).is_some() {
+                (1, Rgba::new(layer.r, layer.g, layer.b, 255))
+            } else {
+                (2, Rgba::BLACK)
+            };
+            seen[index] = true;
+            assert_eq!(output.get_pixel(x, y), expected, "at ({x},{y})");
+        }
+    }
+    assert_eq!(seen, [true; 3]);
+}
+
+#[test]
 fn sparkleflinger_transform_fit_modes_sample_expected_pixels() {
     let red = Rgba::new(255, 0, 0, 255);
     let green = Rgba::new(0, 255, 0, 255);

@@ -12,7 +12,7 @@ use surfman::{
     SurfaceAccess, SurfaceInfo, SurfaceTexture, SurfaceType,
 };
 
-/// Shared Linux Servo software GL context used by all offscreen render targets.
+/// Shared Linux Servo GL context used by all offscreen render targets.
 pub struct LinuxServoRenderDevice {
     gleam_gl: Rc<dyn Gl>,
     glow_gl: Arc<glow::Context>,
@@ -26,7 +26,18 @@ impl LinuxServoRenderDevice {
     pub fn new_software(width: u32, height: u32) -> Result<Self, Error> {
         let connection = Connection::new()?;
         let adapter = connection.create_software_adapter()?;
-        let device = connection.create_device(&adapter)?;
+        Self::create(connection.create_device(&adapter)?, width, height)
+    }
+
+    /// Use the hardware adapter for GL/Vulkan external memory sharing.
+    pub fn new_hardware(width: u32, height: u32) -> Result<Self, Error> {
+        let connection = Connection::new()?;
+        let adapter = connection.create_hardware_adapter()?;
+        Self::create(connection.create_device(&adapter)?, width, height)
+    }
+
+    fn create(device: Device, width: u32, height: u32) -> Result<Self, Error> {
+        let connection = device.connection();
 
         let flags = ContextAttributeFlags::ALPHA
             | ContextAttributeFlags::DEPTH

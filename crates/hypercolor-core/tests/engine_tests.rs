@@ -256,6 +256,29 @@ fn downshift_moves_one_tier_down() {
 }
 
 #[test]
+fn upshift_requires_the_next_deadline_to_fit_without_lowering_the_ceiling() {
+    let config = TierTransitionConfig {
+        upshift_sustain_secs: 0.0,
+        ewma_alpha: 1.0,
+        ..TierTransitionConfig::default()
+    };
+    for (tier, too_slow_ms, sustainable_ms) in [
+        (FpsTier::Minimal, 55, 49),
+        (FpsTier::Low, 34, 32),
+        (FpsTier::Medium, 23, 21),
+        (FpsTier::High, 16, 14),
+    ] {
+        let mut controller = FpsController::with_config(tier, config.clone());
+        controller.record_frame(Duration::from_millis(too_slow_ms));
+        assert!(!controller.should_upshift());
+        assert!(!controller.should_upshift());
+        controller.record_frame(Duration::from_millis(sustainable_ms));
+        assert!(!controller.should_upshift());
+        assert!(controller.should_upshift());
+    }
+}
+
+#[test]
 fn upshift_moves_one_tier_up() {
     let mut ctrl = FpsController::new(FpsTier::Low);
 

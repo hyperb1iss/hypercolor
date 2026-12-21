@@ -745,6 +745,7 @@ impl UnassignedOutputCacheKey {
 #[derive(Clone)]
 pub(crate) struct CachedUnassignedOutput {
     pub(crate) source_layout: Arc<SpatialLayout>,
+    pub(crate) merged_layout: Arc<SpatialLayout>,
     pub(crate) zones: Arc<[Output]>,
     pub(crate) black_zones: Arc<[ZoneColors]>,
 }
@@ -779,7 +780,7 @@ pub(crate) struct GpuFallbackSampling {
 }
 
 struct CachedFallbackSpatialEngine {
-    layout: SpatialLayout,
+    unassigned_zones: Arc<[Output]>,
     engine: SpatialEngine,
 }
 
@@ -796,8 +797,8 @@ impl UnassignedOutputCache {
         key: UnassignedOutputCacheKey,
         value: CachedUnassignedOutput,
     ) -> CachedUnassignedOutput {
-        // The fallback engine stays: its own cache compares the whole
-        // fallback layout by value, so it survives a source layout that only
+        // The fallback engine stays: its own cache compares sampling
+        // inputs by value, so it survives a source layout that only
         // changed identity, and with it the plan identity GPU sampling keys on.
         self.entry = Some(CachedUnassignedOutputEntry {
             key,
@@ -849,19 +850,35 @@ impl UnassignedOutputCache {
         .then_some(colors.as_slice())
     }
 
-    pub(crate) fn fallback_spatial_engine(&self, layout: &SpatialLayout) -> Option<SpatialEngine> {
-        self.fallback_spatial_engine
-            .as_ref()
-            .filter(|cached| &cached.layout == layout)
-            .map(|cached| cached.engine.clone())
+    pub(crate) fn fallback_spatial_engine(
+        &self,
+        zone_layout: &SpatialLayout,
+        unassigned_zones: &Arc<[Output]>,
+        width: u32,
+        height: u32,
+    ) -> Option<SpatialEngine> {
+        let cached = self.fallback_spatial_engine.as_ref()?;
+        let layout = cached.engine.layout();
+        // Only sampling defaults, dimensions and the substituted outputs
+        // affect the fallback plan. The authored outputs never participate.
+        (layout.canvas_width == width
+            && layout.canvas_height == height
+            && layout.default_sampling_mode == zone_layout.default_sampling_mode
+            && layout.default_edge_behavior == zone_layout.default_edge_behavior
+            && (Arc::ptr_eq(&cached.unassigned_zones, unassigned_zones)
+                || cached.unassigned_zones.as_ref() == unassigned_zones.as_ref()))
+        .then(|| cached.engine.clone())
     }
 
     pub(crate) fn store_fallback_spatial_engine(
         &mut self,
-        layout: SpatialLayout,
+        unassigned_zones: Arc<[Output]>,
         engine: SpatialEngine,
     ) {
-        self.fallback_spatial_engine = Some(CachedFallbackSpatialEngine { layout, engine });
+        self.fallback_spatial_engine = Some(CachedFallbackSpatialEngine {
+            unassigned_zones,
+            engine,
+        });
     }
 }
 
@@ -2095,7 +2112,7 @@ impl SamplingRuntime<'_> {
 }
 
 pub(crate) struct PreviewRuntime<'a> {
-    sparkleflinger: &'a mut SparkleFlinger,
+    pub(super) sparkleflinger: &'a mut SparkleFlinger,
 }
 
 impl PreviewRuntime<'_> {
@@ -3839,9 +3856,12 @@ mod tests {
     #[test]
     fn preview_cadence_publishes_at_one_even_interval() {
         // Integer ratios retain exact source-frame alignment.
-        for (render_fps, target_fps, expected_us) in
-            [(60, 30, 33_332), (60, 60, 16_666), (30, 30, 33_333)]
-        {
+        for (render_fps, target_fps, expected_us) in [
+            (60, 15, 66_664),
+            (60, 30, 33_332),
+            (60, 60, 16_666),
+            (30, 30, 33_333),
+        ] {
             let intervals = published_intervals(every(render_fps), target_fps, 600);
             assert!(!intervals.is_empty());
             let (min, max) = (

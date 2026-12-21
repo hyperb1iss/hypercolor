@@ -100,7 +100,7 @@ impl EffectRenderer for RainbowRenderer {
                     .enumerate()
                 {
                     let pos_hue = (x as f32 / width) * 360.0 * self.scale;
-                    let hue = (pos_hue + time_offset).rem_euclid(360.0);
+                    let hue = pos_hue + time_offset;
                     let rgb = Hsv::new(hue, self.saturation, self.brightness).to_rgb();
                     pixel[0] = rgb.r;
                     pixel[1] = rgb.g;
@@ -116,7 +116,7 @@ impl EffectRenderer for RainbowRenderer {
                 // Every column is identical: one hue per row, filled across.
                 for (y, row) in pixels.chunks_exact_mut(row_len).enumerate() {
                     let pos_hue = (y as f32 / height) * 360.0 * self.scale;
-                    let hue = (pos_hue + time_offset).rem_euclid(360.0);
+                    let hue = pos_hue + time_offset;
                     let rgb = Hsv::new(hue, self.saturation, self.brightness).to_rgb();
                     for pixel in row.as_chunks_mut::<BYTES_PER_PIXEL>().0 {
                         pixel[0] = rgb.r;
@@ -139,7 +139,7 @@ impl EffectRenderer for RainbowRenderer {
                     {
                         let nx = x as f32 / width;
                         let pos_hue = f32::midpoint(nx, ny) * 360.0 * self.scale;
-                        let hue = (pos_hue + time_offset).rem_euclid(360.0);
+                        let hue = pos_hue + time_offset;
                         let rgb = Hsv::new(hue, self.saturation, self.brightness).to_rgb();
                         pixel[0] = rgb.r;
                         pixel[1] = rgb.g;

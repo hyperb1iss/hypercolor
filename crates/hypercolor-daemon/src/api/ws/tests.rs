@@ -74,10 +74,7 @@ use super::cache::{
 use super::command::{
     command_response_from_http, dispatch_command, normalize_command_path, parse_command_method,
 };
-use super::preview_encode::{
-    PreviewJpegEncoder, PreviewRawEncoder, encode_canvas_jpeg_binary_stateless,
-    encode_canvas_jpeg_payload_scaled_stateless,
-};
+use super::preview_encode::{PreviewJpegEncoder, PreviewRawEncoder};
 use super::protocol::{
     ActiveFramesConfig, BrowserInputEdgeWire, ClientMessage, FrameZoneSelection,
     InputButtonStateWire, MAX_INPUT_INJECT_EVENTS, MAX_INPUT_NAME_BYTES, MAX_INPUT_SCROLL_Q16_16,
@@ -413,7 +410,7 @@ fn websocket_input_demand_leases_follow_subscription_lifetime(policy: ScreenNati
     assert_eq!(demands.requested_hz(SourceKind::Audio), 0);
 }
 
-static WS_CACHE_TEST_LOCK: LazyLock<StdMutex<()>> = LazyLock::new(|| StdMutex::new(()));
+pub(super) static WS_CACHE_TEST_LOCK: LazyLock<StdMutex<()>> = LazyLock::new(|| StdMutex::new(()));
 
 #[cfg(feature = "servo")]
 type ServoEffectHealthForTests = hypercolor_core::effect::ServoTelemetrySnapshot;
@@ -3083,6 +3080,36 @@ async fn relay_display_preview_attaches_when_an_unknown_device_connects() {
 
     relay_handle.abort();
     let _ = relay_handle.await;
+}
+
+#[tokio::test]
+async fn relay_display_preview_only_listens_for_devices_while_subscribed() {
+    let state = Arc::new(AppState::new());
+    let (tx, rx) = watch::channel(SubscriptionState::default());
+    let (preview_tx, _preview_rx) = preview_outbound_channel();
+    let relay = relay_display_preview(
+        Arc::clone(&state),
+        Arc::new(RwLock::new(DisplayFrameRuntime::new())),
+        preview_tx,
+        rx,
+    );
+    tokio::pin!(relay);
+
+    // Drive the relay to its wait point after each change, without sleeping.
+    assert!(futures_util::poll!(&mut relay).is_pending());
+    assert_eq!(state.event_bus.subscriber_count(), 0);
+    let subscribed = SubscriptionState::default()
+        .subscribed(vec![TopicSubscription::keyed(
+            "display_preview",
+            DeviceId::new().to_string(),
+        )])
+        .expect("display preview subscription");
+    publish_subscriptions(&tx, &subscribed);
+    assert!(futures_util::poll!(&mut relay).is_pending());
+    assert_eq!(state.event_bus.subscriber_count(), 1);
+    publish_subscriptions(&tx, &SubscriptionState::default());
+    assert!(futures_util::poll!(&mut relay).is_pending());
+    assert_eq!(state.event_bus.subscriber_count(), 0);
 }
 
 #[test]
@@ -6623,14 +6650,14 @@ fn cached_frame_payload_reuses_binary_bytes_for_matching_requests() {
         .unwrap_or_else(PoisonError::into_inner);
     reset_ws_payload_caches();
 
-    let frame = sample_frame();
+    let (_tx, mut frame) = watch::channel(sample_frame());
     let config = ActiveFramesConfig::new(FramesConfig {
         fps: 30,
         zones: vec!["right".to_owned()],
     });
 
-    let first = cached_frame_payload(&frame, &config);
-    let second = cached_frame_payload(&frame, &config);
+    let first = cached_frame_payload(&mut frame, &config);
+    let second = cached_frame_payload(&mut frame, &config);
 
     assert_eq!(first, second);
     assert_eq!(first.as_ptr(), second.as_ptr());
@@ -6652,23 +6679,23 @@ fn cached_frame_payload_keys_each_zone_selection_separately() {
         .unwrap_or_else(PoisonError::into_inner);
     reset_ws_payload_caches();
 
-    let frame = sample_frame();
+    let (_tx, mut frame) = watch::channel(sample_frame());
     let left = cached_frame_payload(
-        &frame,
+        &mut frame,
         &ActiveFramesConfig::new(FramesConfig {
             fps: 30,
             zones: vec!["left".to_owned()],
         }),
     );
     let right = cached_frame_payload(
-        &frame,
+        &mut frame,
         &ActiveFramesConfig::new(FramesConfig {
             fps: 30,
             zones: vec!["right".to_owned()],
         }),
     );
     let both = cached_frame_payload(
-        &frame,
+        &mut frame,
         &ActiveFramesConfig::new(FramesConfig {
             fps: 30,
             zones: vec!["all".to_owned()],
@@ -6828,13 +6855,22 @@ fn canvas_binary_encoder_writes_rgba_payload_without_repacking() {
 
 #[test]
 fn canvas_binary_encoder_writes_jpeg_payload() {
+    let _guard = WS_CACHE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let mut canvas = Canvas::new(2, 1);
     canvas.set_pixel(0, 0, Rgba::new(10, 20, 30, 255));
     canvas.set_pixel(1, 0, Rgba::new(40, 50, 60, 200));
     let frame = CanvasFrame::from_canvas(&canvas, 7, 99);
 
-    let encoded = encode_canvas_jpeg_binary_stateless(&frame, WS_CANVAS_HEADER, 1.0)
-        .expect("JPEG preview encoding should succeed");
+    let encoded = super::cache::try_encode_cached_canvas_preview_binary(
+        &frame,
+        CanvasFormat::Jpeg,
+        1.0,
+        0,
+        0,
+    )
+    .expect("JPEG preview encoding should succeed");
     assert_eq!(encoded[0], WS_CANVAS_HEADER);
     assert_eq!(encoded[13], 2);
     assert!(encoded.len() > 14);
@@ -6911,20 +6947,38 @@ fn canvas_preview_binary_zero_brightness_preserves_alpha() {
 
 #[test]
 fn canvas_preview_jpeg_binary_keys_brightness_separately() {
+    let _guard = WS_CACHE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let mut canvas = Canvas::new(1, 1);
     canvas.set_pixel(0, 0, Rgba::new(255, 255, 255, 255));
     let frame = CanvasFrame::from_canvas(&canvas, 7003, 9903);
 
-    let full = encode_canvas_jpeg_binary_stateless(&frame, WS_CANVAS_HEADER, 1.0)
-        .expect("full-brightness JPEG preview encoding should succeed");
-    let dimmed = encode_canvas_jpeg_binary_stateless(&frame, WS_CANVAS_HEADER, 0.0)
-        .expect("dimmed JPEG preview encoding should succeed");
+    let full = super::cache::try_encode_cached_canvas_preview_binary(
+        &frame,
+        CanvasFormat::Jpeg,
+        1.0,
+        0,
+        0,
+    )
+    .expect("full-brightness JPEG preview encoding should succeed");
+    let dimmed = super::cache::try_encode_cached_canvas_preview_binary(
+        &frame,
+        CanvasFormat::Jpeg,
+        0.0,
+        0,
+        0,
+    )
+    .expect("dimmed JPEG preview encoding should succeed");
 
     assert_ne!(full, dimmed);
 }
 
 #[test]
 fn canvas_preview_jpeg_binary_scales_header_dimensions() {
+    let _guard = WS_CACHE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let mut canvas = Canvas::new(2, 2);
     canvas.set_pixel(0, 0, Rgba::new(10, 20, 30, 255));
     canvas.set_pixel(1, 0, Rgba::new(40, 50, 60, 255));
@@ -6932,8 +6986,14 @@ fn canvas_preview_jpeg_binary_scales_header_dimensions() {
     canvas.set_pixel(1, 1, Rgba::new(100, 110, 120, 255));
     let frame = CanvasFrame::from_canvas(&canvas, 7, 99);
 
-    let encoded = encode_canvas_jpeg_payload_scaled_stateless(&frame, WS_CANVAS_HEADER, 1.0, 1, 0)
-        .expect("scaled JPEG preview encoding should succeed");
+    let encoded = super::cache::try_encode_cached_canvas_preview_binary(
+        &frame,
+        CanvasFormat::Jpeg,
+        1.0,
+        1,
+        0,
+    )
+    .expect("scaled JPEG preview encoding should succeed");
 
     assert_eq!(u16::from_le_bytes([encoded[9], encoded[10]]), 1);
     assert_eq!(u16::from_le_bytes([encoded[11], encoded[12]]), 1);
@@ -6942,6 +7002,9 @@ fn canvas_preview_jpeg_binary_scales_header_dimensions() {
 
 #[test]
 fn cached_canvas_preview_binary_reuses_bytes_for_matching_requests() {
+    let _guard = WS_CACHE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let mut canvas = Canvas::new(1, 1);
     canvas.set_pixel(0, 0, Rgba::new(90, 80, 70, 123));
     let frame = CanvasFrame::from_canvas(&canvas, 7001, 9901);
@@ -7119,10 +7182,10 @@ fn preview_jpeg_encoder_reuses_state_across_frames() {
     let mut encoder = PreviewJpegEncoder::new().expect("JPEG preview encoder should initialize");
 
     let first = encoder
-        .encode(&frame, WS_CANVAS_HEADER, 1.0)
+        .encode_scaled_body(&frame, 1.0, 0, 0)
         .expect("first JPEG preview encode should succeed");
     let second = encoder
-        .encode(&frame, WS_CANVAS_HEADER, 0.5)
+        .encode_scaled_body(&frame, 0.5, 0, 0)
         .expect("second JPEG preview encode should succeed");
 
     assert_ne!(first, second);
@@ -7150,6 +7213,28 @@ fn preview_raw_encoder_reuses_state_across_formats_and_sizes() {
     assert_eq!(dimmed_rgba[3], 255);
     assert_eq!(dimmed_rgba[15], 200);
     assert_ne!(dimmed_rgba[..3], frame.rgba_bytes()[..3]);
+}
+
+#[test]
+fn preview_jpeg_encoder_reuses_scratch_and_returns_tight_bodies() {
+    let canvas = Canvas::new(640, 480);
+    let frame = CanvasFrame::from_canvas(&canvas, 11, 222);
+    let mut encoder = PreviewJpegEncoder::new().expect("JPEG encoder");
+    let scratch = encoder
+        .compress_scaled_jpeg(&frame, 1.0, 640, 480)
+        .expect("first JPEG")
+        .as_ptr();
+    let body = encoder
+        .encode_scaled_body(&frame, 0.5, 0, 0)
+        .expect("second JPEG");
+    assert_eq!(body.len(), body.capacity());
+    assert_eq!(
+        encoder
+            .compress_scaled_jpeg(&frame, 1.0, 640, 480)
+            .expect("third JPEG")
+            .as_ptr(),
+        scratch
+    );
 }
 
 #[test]

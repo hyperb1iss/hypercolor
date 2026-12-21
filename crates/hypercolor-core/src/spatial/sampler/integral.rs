@@ -5,8 +5,16 @@ use std::time::Duration;
 
 use hypercolor_types::canvas::{BYTES_PER_PIXEL, Canvas};
 
-use super::lut::decode_srgb_byte;
-use crate::spatial::{PreparedAreaSample, SpatialSamplingCapacity, SpatialSamplingError};
+use super::lut::srgb_to_linear_lut;
+use crate::spatial::{
+    PreparedAreaSample, PreparedZonePlan, PreparedZoneSamples, SpatialSamplingCapacity,
+    SpatialSamplingError,
+};
+
+/// Minimum canvas pixel count before sparse `AreaAverage` queries bypass the
+/// summed-area table in favor of a direct box sum. Canvases smaller than this
+/// have small, cache-resident tables.
+const DIRECT_AREA_MIN_CANVAS_PIXELS: u64 = 1024;
 
 #[derive(Debug)]
 pub(crate) struct AreaWorkspacePool {
@@ -621,6 +629,7 @@ impl SummedAreaWorkspace {
         self.sums[..self.stride].fill([0; 3]);
 
         let bytes = canvas.as_rgba_bytes();
+        let srgb_lut = srgb_to_linear_lut();
         let source_stride = usize::try_from(self.width)
             .expect("admitted canvas width must fit usize")
             * BYTES_PER_PIXEL;
@@ -635,9 +644,9 @@ impl SummedAreaWorkspace {
             let mut row_sum = [0_u64; 3];
             for x in 0..width {
                 let source = source_row + x * BYTES_PER_PIXEL;
-                row_sum[0] += u64::from(decode_srgb_byte(bytes[source]));
-                row_sum[1] += u64::from(decode_srgb_byte(bytes[source + 1]));
-                row_sum[2] += u64::from(decode_srgb_byte(bytes[source + 2]));
+                row_sum[0] += u64::from(srgb_lut[usize::from(bytes[source])]);
+                row_sum[1] += u64::from(srgb_lut[usize::from(bytes[source + 1])]);
+                row_sum[2] += u64::from(srgb_lut[usize::from(bytes[source + 2])]);
                 let above = self.sums[table_above + x + 1];
                 self.sums[table_row + x + 1] = [
                     row_sum[0] + above[0],
@@ -650,52 +659,7 @@ impl SummedAreaWorkspace {
 
     pub(super) fn sample(&self, sample: &PreparedAreaSample) -> [u16; 3] {
         debug_assert!(self.matches(sample.canvas_width, sample.canvas_height));
-        let x = ClampedAxis::new(sample.center_x, sample.radius_x, self.width - 1);
-        let y = ClampedAxis::new(sample.center_y, sample.radius_y, self.height - 1);
-        let mut sum = [0_u128; 3];
-
-        add_weighted(
-            &mut sum,
-            self.rectangle_sum(x.start, y.start, x.end, y.end),
-            1,
-        );
-        add_weighted(
-            &mut sum,
-            self.rectangle_sum(0, y.start, 0, y.end),
-            u128::from(x.before),
-        );
-        add_weighted(
-            &mut sum,
-            self.rectangle_sum(self.width - 1, y.start, self.width - 1, y.end),
-            u128::from(x.after),
-        );
-        add_weighted(
-            &mut sum,
-            self.rectangle_sum(x.start, 0, x.end, 0),
-            u128::from(y.before),
-        );
-        add_weighted(
-            &mut sum,
-            self.rectangle_sum(x.start, self.height - 1, x.end, self.height - 1),
-            u128::from(y.after),
-        );
-
-        for (pixel_x, x_weight) in [(0, x.before), (self.width - 1, x.after)] {
-            for (pixel_y, y_weight) in [(0, y.before), (self.height - 1, y.after)] {
-                add_weighted(
-                    &mut sum,
-                    self.rectangle_sum(pixel_x, pixel_y, pixel_x, pixel_y),
-                    u128::from(x_weight) * u128::from(y_weight),
-                );
-            }
-        }
-
-        let count = u128::from(x.sample_count) * u128::from(y.sample_count);
-        [
-            u16::try_from(sum[0] / count).expect("area average must fit in u16"),
-            u16::try_from(sum[1] / count).expect("area average must fit in u16"),
-            u16::try_from(sum[2] / count).expect("area average must fit in u16"),
-        ]
+        clamped_average(sample, |x0, y0, x1, y1| self.rectangle_sum(x0, y0, x1, y1))
     }
 
     fn rectangle_sum(&self, x0: u32, y0: u32, x1: u32, y1: u32) -> [u64; 3] {
@@ -796,8 +760,99 @@ impl ClampedAxis {
     }
 }
 
-fn add_weighted(sum: &mut [u128; 3], value: [u64; 3], weight: u128) {
-    sum[0] += u128::from(value[0]) * weight;
-    sum[1] += u128::from(value[1]) * weight;
-    sum[2] += u128::from(value[2]) * weight;
+// Both paths weight repeated edge pixels exactly, even for radii larger
+// than the canvas. Each non-empty rectangle is visited just once.
+fn clamped_average(
+    sample: &PreparedAreaSample,
+    sum_rect: impl Fn(u32, u32, u32, u32) -> [u64; 3],
+) -> [u16; 3] {
+    let right = sample.canvas_width - 1;
+    let bottom = sample.canvas_height - 1;
+    let x = ClampedAxis::new(sample.center_x, sample.radius_x, right);
+    let y = ClampedAxis::new(sample.center_y, sample.radius_y, bottom);
+    let interior = sum_rect(x.start, y.start, x.end, y.end);
+    if x.before == 0 && x.after == 0 && y.before == 0 && y.after == 0 {
+        let count = x.sample_count * y.sample_count;
+        return interior.map(|channel| u16::try_from(channel / count).expect("average fits u16"));
+    }
+
+    let mut sum = interior.map(u128::from);
+    let mut add = |value: [u64; 3], weight: u128| {
+        for (channel, value) in sum.iter_mut().zip(value) {
+            *channel += u128::from(value) * weight;
+        }
+    };
+    for (col, wx) in [(0, x.before), (right, x.after)] {
+        if wx == 0 {
+            continue;
+        }
+        add(sum_rect(col, y.start, col, y.end), u128::from(wx));
+        for (row, wy) in [(0, y.before), (bottom, y.after)] {
+            if wy != 0 {
+                add(
+                    sum_rect(col, row, col, row),
+                    u128::from(wx) * u128::from(wy),
+                );
+            }
+        }
+    }
+    for (row, wy) in [(0, y.before), (bottom, y.after)] {
+        if wy != 0 {
+            add(sum_rect(x.start, row, x.end, row), u128::from(wy));
+        }
+    }
+    let count = u128::from(x.sample_count) * u128::from(y.sample_count);
+    sum.map(|channel| u16::try_from(channel / count).expect("average fits u16"))
+}
+
+/// Pick direct reads at layout time when even the unclipped boxes cover
+/// less than a quarter of the canvas. Larger footprints share one table.
+pub(crate) fn prefers_direct_area_sampling(
+    zones: &[PreparedZonePlan],
+    canvas_width: u32,
+    canvas_height: u32,
+) -> bool {
+    let canvas_pixels = u64::from(canvas_width) * u64::from(canvas_height);
+    if canvas_pixels < DIRECT_AREA_MIN_CANVAS_PIXELS {
+        return false;
+    }
+    let mut taps = 0_u64;
+    for zone in zones {
+        if let PreparedZoneSamples::Area(samples) = &zone.prepared_samples {
+            for sample in samples {
+                let width = 2 * u64::from(sample.radius_x) + 1;
+                let height = 2 * u64::from(sample.radius_y) + 1;
+                taps = taps.saturating_add(width.saturating_mul(height));
+                if taps >= canvas_pixels / 4 {
+                    return false;
+                }
+            }
+        }
+    }
+    taps > 0
+}
+
+pub(super) fn sample_area_direct_linear_rgb(
+    bytes: &[u8],
+    row_stride: usize,
+    sample: &PreparedAreaSample,
+) -> [u16; 3] {
+    let lut = srgb_to_linear_lut();
+    clamped_average(sample, |x0, y0, x1, y1| {
+        let start = usize::try_from(x0).expect("admitted column") * BYTES_PER_PIXEL;
+        let end = (usize::try_from(x1).expect("admitted column") + 1) * BYTES_PER_PIXEL;
+        let mut sum = [0_u64; 3];
+        for row in y0..=y1 {
+            let offset = usize::try_from(row).expect("admitted row") * row_stride;
+            for pixel in bytes[offset + start..offset + end]
+                .as_chunks::<BYTES_PER_PIXEL>()
+                .0
+            {
+                sum[0] += u64::from(lut[usize::from(pixel[0])]);
+                sum[1] += u64::from(lut[usize::from(pixel[1])]);
+                sum[2] += u64::from(lut[usize::from(pixel[2])]);
+            }
+        }
+        sum
+    })
 }

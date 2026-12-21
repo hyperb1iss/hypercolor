@@ -43,7 +43,7 @@ use super::{
     screen_executor_matches_render_target,
 };
 use crate::render_thread::capture_demand::CaptureDomain;
-use crate::render_thread::producer_queue::ProducerFrame;
+use crate::render_thread::producer_queue::{ProducerFrame, ProducerQueue};
 
 fn extent(width: u32, height: u32) -> PixelExtent {
     PixelExtent::new(width, height).expect("test extent is non-empty")
@@ -1661,17 +1661,31 @@ async fn reader_applies_preferred_execution_policy_to_passive_cpu_surface() {
     let publication = lease
         .read()
         .expect("generic CPU route reads its publication");
-    let frame = ProducerFrame::screen_publication(publication)
+    let frame = ProducerFrame::screen_publication(Arc::clone(&publication))
         .expect("RGBA exact surface is a producer frame");
     assert_eq!((frame.width(), frame.height()), (16, 9));
     #[cfg(feature = "wgpu")]
     assert_eq!(frame.cpu_rgba_bytes(), Some(pixels.as_slice()));
+    let mut queue = ProducerQueue::new();
+    assert!(!queue.latest_matches_screen_publication(&publication));
+    queue.submit_latest(frame.clone());
+    assert!(queue.latest_matches_screen_publication(&publication));
+    let ProducerFrame::ScreenPublication(queued) = queue.latch_latest().expect("submitted").frame
+    else {
+        panic!("expected screen publication");
+    };
+    assert!(!queued.has_materialized_surface());
     let (canvas, retained_surface) = frame
         .into_cpu_render_frame()
         .expect("CPU backend materializes exact publication");
     let retained_surface =
         retained_surface.expect("exact publications carry one stable CPU surface");
     assert_eq!(retained_surface.rgba_bytes(), pixels.as_slice());
+    assert!(queued.has_materialized_surface());
+    assert_eq!(
+        queued.published_surface().storage_identity(),
+        retained_surface.storage_identity()
+    );
     assert_eq!(canvas.as_rgba_bytes(), pixels);
     assert_eq!(
         canvas.storage_identity(),

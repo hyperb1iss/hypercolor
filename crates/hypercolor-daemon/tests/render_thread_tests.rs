@@ -4221,15 +4221,32 @@ async fn zone_previews_publish_only_the_selected_zones() {
         SpatialEngine::new(test_layout(Vec::new())),
         BackendManager::new(),
     );
-    let solid_id = {
+    let (solid_id, animated_id) = {
         let registry = state.effect_registry.read().await;
-        builtin_effect_id(&registry, "solid_color")
+        (
+            builtin_effect_id(&registry, "solid_color"),
+            builtin_effect_id(&registry, "rainbow"),
+        )
     };
     let mut scene = make_scene("Selected Zone Previews");
-    scene.zones = overlapping_zones(solid_id);
+    let blue = custom_zone(
+        "Blue",
+        solid_id,
+        solid_color_controls(0, 0, 255),
+        test_layout(vec![point_zone("zone_blue", "mock:blue", 0.5, 0.5)]),
+    );
+    // Identical solid surfaces publish once. Use a changing zone to check
+    // the selection across multiple distinct previews.
+    let animated = custom_zone(
+        "Animated",
+        animated_id,
+        HashMap::new(),
+        test_layout(vec![point_zone("zone_animated", "mock:animated", 0.5, 0.5)]),
+    );
+    let blue_zone = blue.id;
+    let animated_zone = animated.id;
+    scene.zones = vec![blue, animated];
     scene.unassigned_behavior = UnassignedBehavior::Off;
-    let red_zone = scene.zones[0].id;
-    let blue_zone = scene.zones[1].id;
     install_render_scenes(&state, vec![scene.clone()], scene.id).await;
     let mut previews_rx = state.preview_runtime.zone_preview_receiver();
     previews_rx.update_demand(PreviewStreamDemand {
@@ -4238,26 +4255,29 @@ async fn zone_previews_publish_only_the_selected_zones() {
         width: 0,
         height: 0,
     });
-    previews_rx.update_selection(&ZonePreviewSelection::from_zone_ids([blue_zone]));
+    previews_rx.update_selection(&ZonePreviewSelection::from_zone_ids([animated_zone]));
     {
         let mut rl = state.render_loop.write().await;
         rl.start();
     }
     let mut rt = RenderThread::spawn(state.clone());
 
-    let mut publications = 0_u32;
-    let blue_only = tokio::time::timeout(WAIT_DEADLINE, async {
+    tokio::time::timeout(WAIT_DEADLINE, async {
+        let mut previous = None;
+        let mut publications = 0;
         loop {
             {
                 let previews = previews_rx.borrow_and_update();
                 if !previews.is_empty() {
-                    publications += 1;
-                    assert!(
-                        previews.iter().all(|preview| preview.zone_id != red_zone),
-                        "an unselected zone was published"
-                    );
-                    if publications >= 3 {
-                        break previews.clone();
+                    assert_eq!(previews.len(), 1);
+                    assert_eq!(previews[0].zone_id, animated_zone);
+                    let pixel = previews[0].frame.surface().get_pixel(0, 0);
+                    if previous != Some(pixel) {
+                        previous = Some(pixel);
+                        publications += 1;
+                        if publications >= 3 {
+                            break;
+                        }
                     }
                 }
             }
@@ -4269,18 +4289,28 @@ async fn zone_previews_publish_only_the_selected_zones() {
     })
     .await
     .expect("the selected zone's previews should publish within timeout");
-    assert_eq!(blue_only.len(), 1);
-    assert_eq!(blue_only[0].zone_id, blue_zone);
-    assert_eq!(
-        blue_only[0].frame.surface().get_pixel(0, 0),
-        Rgba::new(0, 0, 255, 255)
-    );
 
     previews_rx.update_selection(&ZonePreviewSelection::All);
     tokio::time::timeout(WAIT_DEADLINE, async {
         loop {
-            if previews_rx.borrow_and_update().len() == 2 {
-                break;
+            {
+                let previews = previews_rx.borrow_and_update();
+                if previews.len() == 2 {
+                    assert!(
+                        previews
+                            .iter()
+                            .any(|preview| preview.zone_id == animated_zone)
+                    );
+                    let blue = previews
+                        .iter()
+                        .find(|preview| preview.zone_id == blue_zone)
+                        .expect("the static zone should join the animated zone");
+                    assert_eq!(
+                        blue.frame.surface().get_pixel(0, 0),
+                        Rgba::new(0, 0, 255, 255)
+                    );
+                    break;
+                }
             }
             previews_rx
                 .changed()

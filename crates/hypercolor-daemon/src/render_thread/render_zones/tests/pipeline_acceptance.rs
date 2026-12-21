@@ -323,6 +323,7 @@ async fn the_scene_canvas_is_composed_only_for_a_frame_that_reads_it() {
     else {
         return;
     };
+    pipeline.runtime.frame_loop.clock.step_for_test = Some(Duration::from_micros(16_667));
     let lit = |frame: &FrameData| {
         zone_leds(frame, "zone_red") == Some(vec![[255, 0, 0]])
             && zone_leds(frame, "zone_blue") == Some(vec![[0, 0, 255]])
@@ -378,24 +379,34 @@ async fn the_scene_canvas_is_composed_only_for_a_frame_that_reads_it() {
     );
     assert_eq!(pixel(2, 2), [0, 0, 0], "no output sits in the corner");
 
-    // At the canvas preview's own cadence, a frame projects the scene only
-    // when its preview is due: one pass per output over the one-texel black
-    // ground the scene starts from, stretched to the canvas.
-    let mut due_frames = 0;
-    for _ in 0..12 {
+    // At 60 fps a 15 fps preview is due four frames after publication.
+    // A nonblocking GPU readback can leave it due for another frame.
+    let mut frames_since_publish = 0;
+    let mut publications = 0;
+    for _ in 0..MAX_WAIT_FRAMES {
         let _ = pipeline.take_compose_dispatches();
         watched.push(pipeline.frame().await.zones);
-        let passes = pipeline.take_compose_dispatches();
-        assert!(
-            passes == 0 || passes == 3,
-            "a frame projects both outputs over the ground or nothing, not {passes}"
+        frames_since_publish += 1;
+        let due = frames_since_publish >= 4;
+        assert_eq!(
+            pipeline.take_compose_dispatches(),
+            if due { 3 } else { 0 },
+            "project both outputs over the ground only when due (frame {frames_since_publish})"
         );
-        due_frames += usize::from(passes == 3);
+        if canvas
+            .has_changed()
+            .expect("the canvas lane should stay open")
+        {
+            assert!(due, "a preview arrived before its fourth frame");
+            drop(canvas.borrow_and_update());
+            frames_since_publish = 0;
+            publications += 1;
+            if publications == 3 {
+                break;
+            }
+        }
     }
-    assert!(
-        (1..12).contains(&due_frames),
-        "a 15 fps preview is due on some frames of a 60 fps loop, not {due_frames} of 12"
-    );
+    assert_eq!(publications, 3, "the canvas preview must keep publishing");
     drop(canvas);
 
     // A scene canvas receiver reads every frame.

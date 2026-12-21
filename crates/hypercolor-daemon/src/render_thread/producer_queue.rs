@@ -10,8 +10,8 @@ use hypercolor_types::canvas::{Canvas, PublishedSurface};
 use std::any::Any;
 #[cfg(feature = "wgpu")]
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// Values that must outlive the GPU submission that references them.
 ///
@@ -197,10 +197,11 @@ pub(crate) enum ProducerFrame {
 #[derive(Debug, Clone)]
 pub(crate) struct ScreenPublicationFrame {
     publication: Arc<ScreenBranchPublication>,
-    /// CPU surface materialized once per publication. Its storage identity
-    /// is what lets a retained publication reuse preview and canvas
-    /// publications instead of republishing a fresh copy every frame.
-    surface: PublishedSurface,
+    /// CPU surface materialized lazily at most once per publication. Sharing
+    /// the `OnceLock` across clones preserves a single storage identity so a
+    /// retained publication reuses preview and canvas publications instead of
+    /// republishing a fresh copy every frame.
+    surface: Arc<OnceLock<PublishedSurface>>,
 }
 
 impl ScreenPublicationFrame {
@@ -211,18 +212,25 @@ impl ScreenPublicationFrame {
         if payload.pixel_format() != CapturePixelFormat::Rgba8 {
             return None;
         }
-        let extent = payload.extent();
-        let canvas = Canvas::from_rgba(payload.pixels(), extent.width(), extent.height());
-        let surface = PublishedSurface::from_owned_canvas(canvas, 0, 0);
         Some(Self {
             publication,
-            surface,
+            surface: Arc::new(OnceLock::new()),
         })
     }
 
-    /// The publication's pixels as a stable CPU surface.
-    pub(crate) const fn published_surface(&self) -> &PublishedSurface {
-        &self.surface
+    /// The publication's pixels as a stable CPU surface, materialized on first read.
+    pub(crate) fn published_surface(&self) -> &PublishedSurface {
+        self.surface.get_or_init(|| {
+            let payload = self.surface();
+            let extent = payload.extent();
+            let canvas = Canvas::from_rgba(payload.pixels(), extent.width(), extent.height());
+            PublishedSurface::from_owned_canvas(canvas, 0, 0)
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_materialized_surface(&self) -> bool {
+        self.surface.get().is_some()
     }
 
     pub(crate) fn surface(&self) -> ScreenSurfacePayload<'_> {
@@ -522,6 +530,17 @@ impl ProducerQueue {
     pub(crate) fn submit_latest(&mut self, frame: ProducerFrame) -> Option<ProducerFrame> {
         record_producer_frame(&frame);
         self.replace_latest(ProducerSubmission { frame, fresh: true })
+    }
+
+    pub(crate) fn latest_matches_screen_publication(
+        &self,
+        publication: &Arc<ScreenBranchPublication>,
+    ) -> bool {
+        matches!(
+            self.latest.as_ref().map(|submission| &submission.frame),
+            Some(ProducerFrame::ScreenPublication(current))
+                if Arc::ptr_eq(&current.publication, publication)
+        )
     }
 
     #[cfg(any(test, feature = "wgpu"))]

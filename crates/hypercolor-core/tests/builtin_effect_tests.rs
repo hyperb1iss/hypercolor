@@ -386,6 +386,79 @@ fn solid_color_initializes() {
 }
 
 #[test]
+fn static_outputs_share_pixels_until_controls_or_size_change() {
+    for name in ["solid_color", "color_zones", "gradient"] {
+        let mut renderer = create_builtin_renderer(name).expect("static renderer");
+        renderer.init(&make_metadata(name)).expect("init");
+        let mut render = |input: FrameInput<'_>| {
+            renderer
+                .render_output(&input)
+                .expect("output")
+                .into_cpu_canvas()
+                .expect("canvas")
+        };
+        let first = render(frame(0.0, 0));
+        let second = render(frame(1.0, 1));
+        assert!(
+            std::ptr::eq(first.as_rgba_bytes(), second.as_rgba_bytes()),
+            "{name}"
+        );
+        let resized = render(frame_with_size(2.0, 2, H, W));
+        assert_eq!((resized.width(), resized.height()), (H, W));
+
+        renderer.apply_test_control("brightness", &ControlValue::Float(0.0));
+        let dark = renderer
+            .render_cpu_output(&frame_with_size(3.0, 3, H, W))
+            .expect("adjusted output")
+            .into_cpu_canvas()
+            .expect("adjusted canvas");
+        assert_ne!(resized.as_rgba_bytes(), dark.as_rgba_bytes(), "{name}");
+        assert_eq!(dark.get_pixel(0, 0), Rgba::BLACK, "{name}");
+    }
+}
+
+#[test]
+fn moving_horizontal_gradient_repeats_each_ramp_and_advances() {
+    let mut renderer = GradientRenderer::new();
+    renderer.apply_test_control("speed", &ControlValue::Float(0.25));
+    let mut render = |time, number| {
+        renderer
+            .render_output(&frame_with_size(time, number, 17, 5))
+            .expect("output")
+            .into_cpu_canvas()
+            .expect("canvas")
+    };
+    let first = render(0.0, 0);
+    let next = render(1.0, 1);
+    assert_ne!(first.as_rgba_bytes(), next.as_rgba_bytes());
+    for row in next.as_rgba_bytes().as_chunks::<{ 17 * 4 }>().0 {
+        assert_eq!(row, &next.as_rgba_bytes()[..17 * 4]);
+    }
+}
+
+#[test]
+fn audio_pulse_mirrors_rings_across_odd_and_even_axes() {
+    let mut audio = AudioData::silence();
+    audio.beat_detected = true;
+    for (w, h) in [(17, 12), (16, 13), (17, 13), (1, 1)] {
+        let mut renderer = AudioPulseRenderer::new();
+        let input = FrameInput {
+            audio: &audio,
+            ..frame_with_size(0.0, 0, w, h)
+        };
+        let canvas = renderer.render_frame(&input).expect("pulse");
+        for y in 0..h {
+            for x in 0..w {
+                let pixel = canvas.get_pixel(x, y);
+                assert_eq!(pixel.a, 255);
+                assert_eq!(pixel, canvas.get_pixel(w - 1 - x, y));
+                assert_eq!(pixel, canvas.get_pixel(x, h - 1 - y));
+            }
+        }
+    }
+}
+
+#[test]
 fn gradient_initializes() {
     let mut r = GradientRenderer::new();
     r.init(&make_metadata("gradient"))
@@ -1573,6 +1646,23 @@ fn calibration_sweep_direction_moves_the_band_origin() {
         left_edge, left_edge_reversed,
         "reversing direction should move the hot band"
     );
+}
+
+#[test]
+fn calibration_vertical_sweeps_repeat_across_columns() {
+    let mut renderer = CalibrationRenderer::new();
+    renderer.init(&make_metadata("calibration")).expect("init");
+    renderer.apply_test_control("show_grid", &ControlValue::Bool(false));
+    renderer.apply_test_control("direction", &ControlValue::Enum("Top to Bottom".to_owned()));
+    renderer.apply_test_control("size", &ControlValue::Float(18.0));
+    for pattern in ["Sweep", "Opposing Sweeps"] {
+        renderer.apply_test_control("pattern", &ControlValue::Enum(pattern.to_owned()));
+        let output = renderer.render_frame(&frame(0.0, 0)).expect("sweep");
+        assert_ne!(output.get_pixel(0, 0), output.get_pixel(0, H / 4));
+        for y in 0..H {
+            assert!((1..W).all(|x| output.get_pixel(x, y) == output.get_pixel(0, y)));
+        }
+    }
 }
 
 #[test]

@@ -656,13 +656,14 @@ impl ComposeContext<'_> {
         #[cfg(not(feature = "wgpu"))]
         let native_submitted = false;
         if !native_submitted
-            && let Some(publication) = self
-                .inputs
-                .screen_publication
-                .as_ref()
-                .and_then(|publication| ProducerFrame::screen_publication(Arc::clone(publication)))
+            && let Some(publication) = self.inputs.screen_publication.as_ref()
+            && !self
+                .compose
+                .screen_queue
+                .latest_matches_screen_publication(publication)
+            && let Some(frame) = ProducerFrame::screen_publication(Arc::clone(publication))
         {
-            let _ = self.compose.screen_queue.submit_latest(publication);
+            let _ = self.compose.screen_queue.submit_latest(frame);
         }
 
         self.compose

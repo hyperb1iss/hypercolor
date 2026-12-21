@@ -204,7 +204,7 @@ impl GpuSparkleFlinger {
             if let Some(submission_index) = pending_preview_map.submission_index.clone() {
                 self.device.poll(wgpu::PollType::Wait {
                     submission_index: Some(submission_index),
-                    timeout: Some(Duration::from_millis(1)),
+                    timeout: Some(Duration::ZERO),
                 })
             } else {
                 self.device.poll(wgpu::PollType::Poll)

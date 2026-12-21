@@ -635,7 +635,7 @@ fn discard_zone_sampling_backlog(sampling: &mut SamplingRuntime<'_>) {
 
 fn ensure_cpu_sampling_canvas(
     state: &RenderThreadState,
-    _sampling: &mut SamplingRuntime<'_>,
+    sampling: &mut SamplingRuntime<'_>,
     render_stage: &mut RenderStageStats,
 ) -> CpuSamplingCanvasStatus {
     if render_stage.composed_frame.sampling_canvas.is_some() {
@@ -654,6 +654,12 @@ fn ensure_cpu_sampling_canvas(
         return CpuSamplingCanvasStatus::Ready;
     }
 
+    // If GPU sampling failed, give an already requested full-size preview
+    // a chance to supply the CPU fallback before holding older colors.
+    super::pipeline_runtime::PreviewRuntime {
+        sparkleflinger: sampling.sparkleflinger,
+    }
+    .advance_gpu_preview(render_stage);
     if let Some(surface) = render_stage
         .composed_frame
         .preview_surface
@@ -1154,6 +1160,13 @@ pub(crate) fn resolve_led_sampling(
                             render_stage.led_sampling_strategy =
                                 LedSamplingStrategy::ReusePublished(Arc::clone(&layout));
                             refresh_reused_frame_metadata = render_stage.screen_retained;
+                        } else {
+                            // Recycled slots still contain an older layout's outputs.
+                            hold_published_outputs(
+                                prepared_zones.iter(),
+                                &sampling.led_transition.held(&state.event_bus),
+                                sampling.output_artifacts.zones_mut(),
+                            );
                         }
                     }
                 }

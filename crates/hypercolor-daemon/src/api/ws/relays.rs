@@ -1521,18 +1521,10 @@ pub(super) async fn relay_frames(
             }
         }
 
-        // Clone the frame out of the watch borrow before encoding so the
-        // render thread's frame_sender.send_modify() isn't blocked on our
-        // serialization. FrameData holds owned Vecs; clone is O(total LEDs).
-        let frame = {
-            let borrow = frame_rx.borrow();
-            if !should_emit(&mut last_sent, frame_config.config.fps) {
-                continue;
-            }
-            borrow.clone()
-        };
-        let outbound = cached_frame_payload(&frame, frame_config);
-
+        if !should_emit(&mut last_sent, frame_config.config.fps) {
+            continue;
+        }
+        let outbound = cached_frame_payload(frame_rx, frame_config);
         if binary_tx.try_send(outbound).is_err() {
             backpressure.record_drop(BackpressureAdvice::ReduceFps(frame_config.config.fps));
         }
@@ -2377,7 +2369,7 @@ pub(super) async fn relay_display_preview(
 
     let mut followers: HashMap<String, DisplayPreviewFollower> = HashMap::new();
     let (completed_tx, mut completed_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let mut device_events = state.event_bus.subscribe_all();
+    let mut device_events = None;
 
     loop {
         // A key naming a device this daemon cannot preview is dropped
@@ -2405,6 +2397,21 @@ pub(super) async fn relay_display_preview(
                 let _ = follower.task.await;
             }
         }
+
+        if desired.is_empty() {
+            device_events = None;
+            while completed_rx.try_recv().is_ok() {}
+            if subscriptions.changed().await.is_err() {
+                break;
+            }
+            let _ = subscriptions.borrow_and_update();
+            continue;
+        }
+
+        // Subscribe to device lifecycle events before checking the registry so
+        // a display that connects concurrently cannot slip between the lookup
+        // and the wait below.
+        let device_events = device_events.get_or_insert_with(|| state.event_bus.subscribe_all());
 
         for (wire_key, device_id, fps) in desired {
             if let Some(follower) = followers.get(&wire_key) {
@@ -2468,7 +2475,7 @@ pub(super) async fn relay_display_preview(
                     let _ = follower.task.await;
                 }
             }
-            live = wait_for_display_device_change(&mut device_events) => {
+            live = wait_for_display_device_change(device_events) => {
                 if !live {
                     break;
                 }

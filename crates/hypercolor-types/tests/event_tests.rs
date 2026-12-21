@@ -1452,3 +1452,21 @@ fn software_conflicts_changed_is_a_device_event_on_the_wire() {
         "the ws vocabulary must advertise the new event"
     );
 }
+
+#[test]
+fn copying_zone_frames_reuses_nested_buffers() {
+    let mut frame = vec![ZoneColors {
+        zone_id: "previous".into(),
+        colors: vec![[0; 3]; 8],
+    }];
+    let id = frame[0].zone_id.as_ptr();
+    let leds = frame[0].colors.as_ptr();
+    let incoming = vec![ZoneColors {
+        zone_id: "next".into(),
+        colors: vec![[1, 2, 3]; 6],
+    }];
+    frame.clone_from(&incoming);
+    assert_eq!(frame, incoming);
+    assert_eq!(frame[0].zone_id.as_ptr(), id);
+    assert_eq!(frame[0].colors.as_ptr(), leds);
+}

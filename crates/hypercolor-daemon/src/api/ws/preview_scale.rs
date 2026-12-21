@@ -39,11 +39,13 @@ impl PreviewScaleWorkspace {
         target_height: u32,
         brightness_lut: Option<&[u8; 256]>,
         format: PreviewScaleFormat,
-        out: &mut Vec<u8>,
+        out: &mut [u8],
     ) -> Result<()> {
         let out_bpp = format.bytes_per_pixel();
         let required_len = checked_pixel_bytes(target_width, target_height, out_bpp)?;
-        resize_buffer(out, required_len)?;
+        if out.len() != required_len {
+            bail!("preview output buffer must contain {required_len} bytes");
+        }
 
         if source_width == 0 || source_height == 0 || target_width == 0 || target_height == 0 {
             bail!("preview dimensions must be nonzero");
@@ -73,7 +75,7 @@ impl PreviewScaleWorkspace {
             rgba_scratch,
         } = self;
 
-        let resize_buffer: &mut Vec<u8> = match format {
+        let resize_buffer: &mut [u8] = match format {
             PreviewScaleFormat::Rgba => out,
             PreviewScaleFormat::Rgb => {
                 let scratch_len = checked_pixel_bytes(target_width, target_height, 4)?;
@@ -160,8 +162,24 @@ fn passthrough_with_brightness(
 ) {
     match format {
         PreviewScaleFormat::Rgba => {
-            out.copy_from_slice(&rgba[..out.len()]);
-            apply_brightness_inplace_rgba(out, brightness_lut);
+            let Some(lut) = brightness_lut else {
+                out.copy_from_slice(&rgba[..out.len()]);
+                return;
+            };
+            for ([r, g, b, a], pixel) in rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .zip(out.as_chunks_mut::<4>().0)
+            {
+                *pixel = [
+                    lut[usize::from(r)],
+                    lut[usize::from(g)],
+                    lut[usize::from(b)],
+                    a,
+                ];
+            }
         }
         PreviewScaleFormat::Rgb => {
             copy_rgba_to_rgb_with_brightness(rgba, out, brightness_lut);
@@ -213,6 +231,10 @@ fn scale_rgba_bilinear(
     format: PreviewScaleFormat,
     out: &mut Vec<u8>,
 ) -> Result<()> {
+    resize_buffer(
+        out,
+        checked_pixel_bytes(target_width, target_height, format.bytes_per_pixel())?,
+    )?;
     PreviewScaleWorkspace::new().scale_rgba_bilinear(
         rgba,
         source_width,

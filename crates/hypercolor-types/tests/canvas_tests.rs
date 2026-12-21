@@ -276,6 +276,58 @@ fn published_surface_from_owned_canvas_reuses_shared_storage_without_copy() {
 }
 
 #[test]
+fn published_surface_from_canvas_shares_storage_without_copy_and_preserves_immutability() {
+    let mut canvas = Canvas::new(2, 1);
+    canvas.set_pixel(0, 0, Rgba::new(10, 20, 30, 255));
+    canvas.set_pixel(1, 0, Rgba::new(40, 50, 60, 255));
+    let original = [10, 20, 30, 255, 40, 50, 60, 255];
+    let original_ptr = canvas.as_rgba_bytes().as_ptr();
+    let original_identity = canvas.storage_identity();
+
+    let surface = PublishedSurface::from_canvas(&canvas, 11, 222);
+
+    assert_eq!(surface.frame_number(), 11);
+    assert_eq!(surface.timestamp_ms(), 222);
+    assert_eq!(surface.rgba_bytes().as_ptr(), original_ptr);
+    assert_eq!(surface.storage_identity(), original_identity);
+    assert!(canvas.is_shared());
+    assert_eq!(surface.rgba_bytes(), &original);
+
+    // Mutating the borrowed canvas detaches via copy-on-write and advances its
+    // storage identity while leaving the published surface untouched.
+    canvas.set_pixel(0, 0, Rgba::new(200, 100, 50, 255));
+    assert_eq!(surface.rgba_bytes(), &original);
+    assert_eq!(surface.storage_identity(), original_identity);
+    assert_ne!(canvas.storage_identity(), original_identity);
+    assert_ne!(canvas.as_rgba_bytes().as_ptr(), original_ptr);
+}
+
+#[test]
+fn published_surface_from_canvas_retains_resource_owner_until_surface_drops() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let mut canvas = Canvas::new(2, 2);
+    canvas.set_pixel(0, 0, Rgba::new(11, 22, 33, 255));
+    canvas.set_resource_owner(Arc::new(CountingSurfaceOwner(Arc::clone(&drops))));
+    let original_ptr = canvas.as_rgba_bytes().as_ptr();
+
+    let surface = PublishedSurface::from_canvas(&canvas, 3, 45);
+    assert_eq!(surface.rgba_bytes().as_ptr(), original_ptr);
+    assert_eq!(drops.load(Ordering::Acquire), 0);
+
+    // Mutating the original owner-backed canvas detaches it while the published
+    // surface continues retaining the original backing and resource owner.
+    canvas.set_pixel(0, 0, Rgba::new(99, 88, 77, 255));
+    assert_eq!(surface.get_pixel(0, 0), Rgba::new(11, 22, 33, 255));
+    assert_eq!(drops.load(Ordering::Acquire), 0);
+
+    drop(canvas);
+    assert_eq!(drops.load(Ordering::Acquire), 0);
+
+    drop(surface);
+    assert_eq!(drops.load(Ordering::Acquire), 1);
+}
+
+#[test]
 fn canvas_copy_from_surface_reuses_matching_unique_storage() {
     let mut source = Canvas::new(2, 1);
     source.fill(Rgba::new(90, 80, 70, 255));

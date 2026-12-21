@@ -162,6 +162,17 @@ impl EffectRenderer for AudioPulseRenderer {
         let rms_t = (input.audio.rms_level * self.sensitivity).clamp(0.0, 1.0);
         let ambient = base.lerp(peak, rms_t);
 
+        if self.waves.is_empty() {
+            let fill = LinearRgba::new(
+                (ambient.r * self.brightness).clamp(0.0, 1.0),
+                (ambient.g * self.brightness).clamp(0.0, 1.0),
+                (ambient.b * self.brightness).clamp(0.0, 1.0),
+                1.0,
+            );
+            canvas.fill(fill.to_encoded());
+            return Ok(());
+        }
+
         // Rings momentarily widen with beat energy so each hit reads as a
         // stronger pulse without any canvas-wide brightness add.
         let half_width = self.wave_width.max(1e-4) * (1.0 + self.beat_energy * 0.5);
@@ -169,10 +180,11 @@ impl EffectRenderer for AudioPulseRenderer {
         let row_stride = (width as usize) * BYTES_PER_PIXEL;
         let bytes = canvas.as_rgba_bytes_mut();
 
-        for y in 0..height {
+        // Rings are symmetric around the pixel grid's center on both axes.
+        for y in 0..height.div_ceil(2) {
             let row_offset = (y as usize) * row_stride;
             let dy = (y as f32) + 0.5 - cy;
-            for x in 0..width {
+            for x in 0..width.div_ceil(2) {
                 let dx = (x as f32) + 0.5 - cx;
                 let dist_norm = (dx * dx + dy * dy).sqrt() / half_diag;
 
@@ -204,7 +216,11 @@ impl EffectRenderer for AudioPulseRenderer {
                 bytes[pixel_offset + 1] = rgba.g;
                 bytes[pixel_offset + 2] = rgba.b;
                 bytes[pixel_offset + 3] = 255;
+                let opposite = row_offset + (width - 1 - x) as usize * BYTES_PER_PIXEL;
+                bytes.copy_within(pixel_offset..pixel_offset + BYTES_PER_PIXEL, opposite);
             }
+            let opposite = (height - 1 - y) as usize * row_stride;
+            bytes.copy_within(row_offset..row_offset + row_stride, opposite);
         }
 
         Ok(())

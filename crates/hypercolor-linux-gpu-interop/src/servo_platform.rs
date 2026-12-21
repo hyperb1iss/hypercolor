@@ -1,4 +1,4 @@
-//! [`ServoRenderPlatform`] for Linux: a shared software GL device hosting
+//! [`ServoRenderPlatform`] for Linux: a shared hardware GL device hosting
 //! per-session offscreen targets, imported into wgpu through the pooled
 //! external-memory blit.
 
@@ -23,7 +23,7 @@ pub fn servo_render_platform() -> Option<Box<dyn ServoRenderPlatform>> {
     Some(Box::new(LinuxServoPlatform::default()))
 }
 
-/// Linux Servo platform. Lazily creates one shared software GL device and
+/// Linux Servo platform. Lazily creates one shared hardware GL device and
 /// carves every session's offscreen render target out of it so imported
 /// framebuffers share a context with wgpu's consumer.
 #[derive(Default)]
@@ -54,7 +54,7 @@ impl ServoRenderPlatform for LinuxServoPlatform {
             Some(parent) => Rc::clone(parent),
             None => {
                 let parent = Rc::new(
-                    LinuxServoRenderDevice::new_software(width, height).map_err(|error| {
+                    LinuxServoRenderDevice::new_hardware(width, height).map_err(|error| {
                         anyhow!(
                             "failed to create Linux Servo shared GL device ({width}x{height}): {error:?}"
                         )

@@ -301,12 +301,6 @@ fn rgb8_to_yuv(rgb: vec3<f32>) -> vec3<u32> {
     return vec3<u32>(y, u, v);
 }
 
-fn write_yuv_byte(offset: u32, value: u32) {
-    let word_index = offset / 4u;
-    let shift = (offset & 3u) * 8u;
-    atomicOr(&output_yuv[word_index], (value & 255u) << shift);
-}
-
 fn inside_circular_mask(x: u32, y: u32, width: u32, height: u32) -> bool {
     if (params.output_size_flags_mode.z == 0u) {
         return true;
@@ -340,13 +334,16 @@ fn display_srgba8_at(pixel: vec2<u32>, output_width: u32, output_height: u32) ->
     );
     let edge_behavior = params.brightness_edge.y;
     let fade_falloff = bitcast<f32>(params.brightness_edge.z);
-    let scene_srgba = sample_srgba(
-        scene_texture,
-        params.source_sizes.xy,
-        scene_position,
-        edge_behavior,
-        fade_falloff,
-    );
+    var scene_srgba = vec4<f32>(0.0);
+    if (params.output_size_flags_mode.w != MODE_REPLACE) {
+        scene_srgba = sample_srgba(
+            scene_texture,
+            params.source_sizes.xy,
+            scene_position,
+            edge_behavior,
+            fade_falloff,
+        );
+    }
     // The face is drawn at the panel's native size, so only the viewport's
     // turn applies to it: a screen mounted upside down or on its side reads
     // upright once the face turns with the scene underneath it.
@@ -356,13 +353,16 @@ fn display_srgba8_at(pixel: vec2<u32>, output_width: u32, output_height: u32) ->
         0.5 + fx * viewport_cos - fy * viewport_sin,
         0.5 + fx * viewport_sin + fy * viewport_cos,
     );
-    let face_srgba = sample_srgba(
-        face_texture,
-        params.source_sizes.zw,
-        face_position,
-        EDGE_CLAMP,
-        0.0,
-    );
+    var face_srgba = vec4<f32>(0.0);
+    if (opacity > 0.0) {
+        face_srgba = sample_srgba(
+            face_texture,
+            params.source_sizes.zw,
+            face_position,
+            EDGE_CLAMP,
+            0.0,
+        );
+    }
     // A scene transition fades the backdrop in over the one the screen
     // showed before, under the face: the face stays as sharp as it is.
     var backdrop_srgb = scene_srgba.rgb;
@@ -402,47 +402,72 @@ fn finalize_display(@builtin(global_invocation_id) gid: vec3<u32>) {
     );
 }
 
+// A full tile covers eight luma and four chroma samples per row.
+// An aligned row owns whole words. Other widths share words across
+// tiles, rows or planes, so only those layouts need a cleared buffer.
+var<workgroup> tile_rgb: array<vec3<u32>, 64>;
+var<workgroup> tile_y: array<u32, 64>;
+var<workgroup> tile_uv: array<vec2<u32>, 16>;
+
+fn write_samples(offset: u32, packed: u32, count: u32) {
+    let index = offset / 4u;
+    let shift = (offset % 4u) * 8u;
+    if (shift == 0u && count == 4u) {
+        atomicStore(&output_yuv[index], packed);
+        return;
+    }
+    atomicOr(&output_yuv[index], packed << shift);
+    if (shift + count * 8u > 32u) {
+        atomicOr(&output_yuv[index + 1u], packed >> (32u - shift));
+    }
+}
+
 @compute @workgroup_size(8, 8, 1)
-fn finalize_display_yuv420(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let output_width = params.output_size_flags_mode.x;
-    let output_height = params.output_size_flags_mode.y;
-    if (gid.x >= output_width || gid.y >= output_height) {
-        return;
+fn finalize_display_yuv420(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    let width = params.output_size_flags_mode.x;
+    let height = params.output_size_flags_mode.y;
+    let valid = gid.x < width && gid.y < height;
+    var rgb = vec3<u32>(0u);
+    if (valid) {
+        rgb = display_srgba8_at(gid.xy, width, height).rgb;
     }
+    tile_rgb[lane] = rgb;
+    tile_y[lane] = rgb8_to_yuv(vec3<f32>(rgb)).x;
+    workgroupBarrier();
 
-    let srgba8 = display_srgba8_at(gid.xy, output_width, output_height);
-    let rgb = vec3<f32>(f32(srgba8.r), f32(srgba8.g), f32(srgba8.b));
-    let yuv = rgb8_to_yuv(rgb);
-    let y_stride = params.yuv_layout.x;
-    let uv_stride = params.yuv_layout.y;
-    let y_plane_len = params.yuv_layout.z;
-    let u_plane_len = params.yuv_layout.w;
-
-    write_yuv_byte(gid.y * y_stride + gid.x, yuv.x);
-
-    if ((gid.x & 1u) != 0u || (gid.y & 1u) != 0u) {
-        return;
-    }
-
-    var accum = vec3<f32>(0.0);
-    var count = 0.0;
-    for (var dy = 0u; dy < 2u; dy = dy + 1u) {
-        for (var dx = 0u; dx < 2u; dx = dx + 1u) {
-            let sample = gid.xy + vec2<u32>(dx, dy);
-            if (sample.x < output_width && sample.y < output_height) {
-                let sample_srgba8 = display_srgba8_at(sample, output_width, output_height);
-                accum = accum + vec3<f32>(
-                    f32(sample_srgba8.r),
-                    f32(sample_srgba8.g),
-                    f32(sample_srgba8.b),
-                );
-                count = count + 1.0;
-            }
+    let origin = gid.xy & vec2<u32>(0xfffffff8u);
+    if (lane < 16u) {
+        let x = (lane % 2u) * 4u;
+        let y = lane / 2u;
+        let start = y * 8u + x;
+        if (origin.x + x < width && origin.y + y < height) {
+            let packed = tile_y[start] | (tile_y[start+1u] << 8u)
+                | (tile_y[start+2u] << 16u) | (tile_y[start+3u] << 24u);
+            write_samples((origin.y + y) * width + origin.x + x, packed, min(4u, width - origin.x - x));
         }
-    }
 
-    let chroma = rgb8_to_yuv(accum / max(count, 1.0));
-    let uv_offset = (gid.y / 2u) * uv_stride + (gid.x / 2u);
-    write_yuv_byte(y_plane_len + uv_offset, chroma.y);
-    write_yuv_byte(y_plane_len + u_plane_len + uv_offset, chroma.z);
+        let cx = (lane % 4u) * 2u;
+        let cy = (lane / 4u) * 2u;
+        let i = cy * 8u + cx;
+        let sum = tile_rgb[i] + tile_rgb[i+1u] + tile_rgb[i+8u] + tile_rgb[i+9u];
+        let count = min(2u, width - origin.x - cx) * min(2u, height - origin.y - cy);
+        tile_uv[lane] = select(vec2<u32>(0u),
+            rgb8_to_yuv(vec3<f32>(sum) / f32(max(count, 1u))).yz,
+            origin.x + cx < width && origin.y + cy < height);
+    }
+    workgroupBarrier();
+
+    let row = origin.y / 2u + lane;
+    if (lane < 4u && row * 2u < height) {
+        let i = lane * 4u;
+        let packed = tile_uv[i] | (tile_uv[i+1u] << vec2<u32>(8u))
+            | (tile_uv[i+2u] << vec2<u32>(16u)) | (tile_uv[i+3u] << vec2<u32>(24u));
+        let offset = params.yuv_layout.z + row * params.yuv_layout.y + origin.x / 2u;
+        let count = min(4u, params.yuv_layout.y - origin.x / 2u);
+        write_samples(offset, packed.x, count);
+        write_samples(offset + params.yuv_layout.w, packed.y, count);
+    }
 }

@@ -67,10 +67,10 @@ fn decode_source_pixel(x: u32, y: u32) -> WideRgb {
 // Every lane stores its own slot before the first barrier and only reads
 // slots already written, so the pipelines skip workgroup zero-init. Keep
 // that true: a read before the first store would see garbage.
-fn scan_workgroup(lane: u32, value: WideRgb) -> WideRgb {
+fn scan_workgroup(lane: u32, value: WideRgb, stride: u32) -> WideRgb {
   scan_values[lane] = value;
   workgroupBarrier();
-  var offset = 1u;
+  var offset = stride;
   loop {
     if (offset >= WORKGROUP_SIZE) {
       break;
@@ -98,7 +98,7 @@ fn scan_horizontal_tiles(
   if (x < params.width && y < params.height) {
     value = decode_source_pixel(x, y);
   }
-  let prefix = scan_workgroup(local.x, value);
+  let prefix = scan_workgroup(local.x, value, 1u);
   if (x < params.width && y < params.height) {
     values[y * params.width + x] = prefix;
     if (local.x == WORKGROUP_SIZE - 1u || x == params.width - 1u) {
@@ -112,34 +112,49 @@ fn add_horizontal_blocks(
   @builtin(workgroup_id) group: vec3<u32>,
   @builtin(local_invocation_id) local: vec3<u32>,
 ) {
-  let x = group.x * WORKGROUP_SIZE + local.x;
+  let x = (group.x + 1u) * WORKGROUP_SIZE + local.x;
   let y = group.y;
-  if (x >= params.width || y >= params.height || group.x == 0u) {
+  if (x >= params.width || y >= params.height) {
     return;
   }
   let index = y * params.width + x;
   values[index] = rgb_add(
     values[index],
-    horizontal_sums[y * params.horizontal_blocks + group.x - 1u],
+    horizontal_sums[y * params.horizontal_blocks + group.x],
   );
 }
 
+// Each group spans 16 columns so adjacent lanes fetch adjacent pixels.
+// Scan four rows in registers, then scan the 16 subtotals in each column.
 @compute @workgroup_size(256)
 fn scan_vertical_tiles(
   @builtin(workgroup_id) group: vec3<u32>,
-  @builtin(local_invocation_id) local: vec3<u32>,
+  @builtin(local_invocation_index) lane: u32,
 ) {
-  let x = group.x;
-  let y = group.y * WORKGROUP_SIZE + local.x;
-  var value = rgb_zero();
-  if (x < params.width && y < params.height) {
-    value = values[y * params.width + x];
+  let x = group.x * 16u + lane % 16u;
+  let y = group.y * 64u + (lane / 16u) * 4u;
+  var rows: array<WideRgb, 4>;
+  var subtotal = rgb_zero();
+  for (var i = 0u; i < 4u; i++) {
+    if (x < params.width && y + i < params.height) {
+      subtotal = rgb_add(subtotal, values[(y + i) * params.width + x]);
+    }
+    rows[i] = subtotal;
   }
-  let prefix = scan_workgroup(local.x, value);
-  if (x < params.width && y < params.height) {
-    values[y * params.width + x] = prefix;
-    if (local.x == WORKGROUP_SIZE - 1u || y == params.height - 1u) {
-      vertical_sums[x * params.vertical_blocks + group.y] = prefix;
+  let prefix = scan_workgroup(lane, subtotal, 16u);
+  if (x >= params.width) {
+    return;
+  }
+  if (lane >= 240u) {
+    vertical_sums[x * params.vertical_blocks + group.y] = prefix;
+  }
+  var offset = rgb_zero();
+  if (lane >= 16u) {
+    offset = scan_values[lane - 16u];
+  }
+  for (var i = 0u; i < 4u; i++) {
+    if (y + i < params.height) {
+      values[(y + i) * params.width + x] = rgb_add(offset, rows[i]);
     }
   }
 }
@@ -147,16 +162,18 @@ fn scan_vertical_tiles(
 @compute @workgroup_size(256)
 fn add_vertical_blocks(
   @builtin(workgroup_id) group: vec3<u32>,
-  @builtin(local_invocation_id) local: vec3<u32>,
+  @builtin(local_invocation_index) lane: u32,
 ) {
-  let x = group.x;
-  let y = group.y * WORKGROUP_SIZE + local.x;
-  if (x >= params.width || y >= params.height || group.y == 0u) {
+  let x = group.x * 16u + lane % 16u;
+  let y = (group.y + 1u) * 64u + lane / 16u;
+  if (x >= params.width) {
     return;
   }
-  let index = y * params.width + x;
-  values[index] = rgb_add(
-    values[index],
-    vertical_sums[x * params.vertical_blocks + group.y - 1u],
-  );
+  let offset = vertical_sums[x * params.vertical_blocks + group.y];
+  for (var i = 0u; i < 64u; i += 16u) {
+    if (y + i < params.height) {
+      let index = (y + i) * params.width + x;
+      values[index] = rgb_add(values[index], offset);
+    }
+  }
 }

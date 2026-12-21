@@ -45,8 +45,8 @@ fn linux_servo_contexts_share_parent_with_distinct_framebuffers() {
     }
 
     let parent = Rc::new(
-        LinuxServoRenderDevice::new_software(8, 8)
-            .expect("Servo context fixture should create software context"),
+        LinuxServoRenderDevice::new_hardware(8, 8)
+            .expect("Servo context fixture should create hardware context"),
     );
     let first = parent
         .create_rendering_context(8, 8)

@@ -177,6 +177,9 @@ pub struct SpatialEngine {
     /// Immutable per-zone sampling plans cached from the layout.
     prepared_zones: Arc<[PreparedZonePlan]>,
     area_workspaces: Option<Arc<sampler::AreaWorkspacePool>>,
+    /// True when the layout's `AreaAverage` LEDs touch far fewer pixels than
+    /// rebuilding a full-canvas summed-area table, allowing direct box sums.
+    use_direct_area_sampling: bool,
     sampling_capacity: SpatialSamplingCapacity,
     plan_generation: u64,
 }
@@ -195,6 +198,7 @@ impl SpatialEngine {
                 layout: Arc::new(layout),
                 prepared_zones: prepared.zones,
                 area_workspaces: prepared.area_workspaces,
+                use_direct_area_sampling: prepared.use_direct_area_sampling,
                 sampling_capacity,
                 plan_generation,
             },
@@ -204,6 +208,7 @@ impl SpatialEngine {
                     layout: Arc::new(layout),
                     prepared_zones: Arc::default(),
                     area_workspaces: None,
+                    use_direct_area_sampling: false,
                     sampling_capacity,
                     plan_generation: 0,
                 }
@@ -238,6 +243,7 @@ impl SpatialEngine {
             layout: Arc::new(layout),
             prepared_zones: prepared.zones,
             area_workspaces: prepared.area_workspaces,
+            use_direct_area_sampling: prepared.use_direct_area_sampling,
             sampling_capacity,
             plan_generation,
         })
@@ -328,11 +334,14 @@ impl SpatialEngine {
         zones: &mut Vec<ZoneColors>,
         start_index: usize,
     ) -> Result<usize, SpatialSamplingError> {
-        let area_workspace = self
-            .area_workspaces
-            .as_ref()
-            .map(|pool| pool.try_checkout(canvas))
-            .transpose()?;
+        let area_workspace = if self.uses_direct_area(canvas.width(), canvas.height()) {
+            None
+        } else {
+            self.area_workspaces
+                .as_ref()
+                .map(|pool| pool.try_checkout(canvas))
+                .transpose()?
+        };
         let next_index = start_index.saturating_add(self.prepared_zones.len());
         zones.reserve(next_index.saturating_sub(zones.len()));
 
@@ -374,6 +383,12 @@ impl SpatialEngine {
         Ok(next_index)
     }
 
+    fn uses_direct_area(&self, width: u32, height: u32) -> bool {
+        self.use_direct_area_sampling
+            && width == self.layout.canvas_width
+            && height == self.layout.canvas_height
+    }
+
     /// Pre-admit a reusable workspace for a future canvas descriptor.
     ///
     /// # Errors
@@ -385,6 +400,9 @@ impl SpatialEngine {
         width: u32,
         height: u32,
     ) -> Result<(), SpatialSamplingError> {
+        if self.uses_direct_area(width, height) {
+            return Ok(());
+        }
         self.area_workspaces
             .as_ref()
             .map_or(Ok(()), |pool| pool.try_prepare(width, height))
@@ -443,6 +461,7 @@ impl SpatialEngine {
         self.layout = Arc::new(layout);
         self.prepared_zones = prepared.zones;
         self.area_workspaces = prepared.area_workspaces;
+        self.use_direct_area_sampling = prepared.use_direct_area_sampling;
         self.plan_generation = plan_generation;
         Ok(())
     }
@@ -471,6 +490,7 @@ impl SpatialEngine {
 struct PreparedLayout {
     zones: Arc<[PreparedZonePlan]>,
     area_workspaces: Option<Arc<sampler::AreaWorkspacePool>>,
+    use_direct_area_sampling: bool,
 }
 
 fn prepare_layout(
@@ -496,9 +516,12 @@ fn prepare_layout(
         layout.canvas_height,
         sampling_capacity,
     )?;
+    let use_direct_area_sampling =
+        sampler::prefers_direct_area_sampling(&zones, layout.canvas_width, layout.canvas_height);
     Ok(PreparedLayout {
         zones,
         area_workspaces,
+        use_direct_area_sampling,
     })
 }
 
