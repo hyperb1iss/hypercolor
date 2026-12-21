@@ -80,7 +80,6 @@ builtin-drivers = [
     "dep:hypercolor-openrgb-sdk",
 ]
 media-lottie = ["hypercolor-core/media-lottie"]
-media-video = ["hypercolor-core/media-video"]
 macos-tcc-canary = ["screen-capture"]
 persistence-test-hooks = ["hypercolor-core/persistence-test-hooks"]
 wgpu = [

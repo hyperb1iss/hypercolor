@@ -596,7 +596,6 @@ fn gif_asset_layer_can_drive_direct_display_zone() {
 
 /// An asset that cannot be decoded fails its layer with the reason, and is
 /// not opened again on the frames that follow.
-#[cfg(not(feature = "media-video"))]
 #[test]
 fn a_media_layer_that_cannot_decode_fails_once() {
     let tempdir = tempfile::tempdir().expect("test asset tempdir should be created");
@@ -634,11 +633,13 @@ fn a_media_layer_that_cannot_decode_fails_once() {
     // failed by the time it asks.
     let mut health = layer_health_events(&mut runtime);
     health.retain(|health| *health != LayerHealth::Loading);
-    assert_eq!(
-        health,
-        [LayerHealth::Failed {
-            reason: "video playback is not part of this build".into()
-        }]
+    // The reason is the platform decoder's own, and differs between them.
+    assert!(
+        matches!(
+            health.as_slice(),
+            [LayerHealth::Failed { reason }] if !reason.is_empty()
+        ),
+        "a file that is not video fails its layer once, found {health:?}"
     );
 
     render(&mut runtime, 200);
@@ -646,61 +647,60 @@ fn a_media_layer_that_cannot_decode_fails_once() {
     assert_eq!(runtime.media_opens, 1);
 }
 
-#[cfg(feature = "media-video")]
+/// A stream that cannot be played fails its layer with the reason, and
+/// the zone renders without it.
 #[test]
-fn stream_media_layer_reports_loading_until_first_frame() {
+fn a_stream_layer_that_cannot_play_fails_with_the_reason() {
+    let closed = hypercolor_driver_support::testing::ClosedPort::new()
+        .expect("a closed port should reserve");
     let tempdir = tempfile::tempdir().expect("test asset tempdir should be created");
-    let mut library =
-        AssetLibrary::open(tempdir.path().join("assets")).expect("asset library should open");
+    let mut library = AssetLibrary::open_with_stream_url_policy(
+        tempdir.path().join("assets"),
+        StreamUrlPolicy::from_private_network_allowlist(["127.0.0.1/32"]),
+    )
+    .expect("asset library should open");
     let mut options = AssetUploadOptions::new("camera.stream");
     options.type_hint = Some(AssetTypeHint::Stream);
     let upload = library
-        .add_bytes(b"http://1.1.1.1/hypercolor-missing-live.m3u8\n", options)
+        .add_bytes(
+            format!("http://{}/missing-live.m3u8\n", closed.addr()).as_bytes(),
+            options,
+        )
         .expect("stream URL upload should be accepted");
     let asset_library = Arc::new(RwLock::new(library));
     let mut runtime = ZoneRuntime::with_asset_library(4, 4, asset_library);
     let registry = EffectRegistry::new(Vec::new());
     let mut zone = sample_zone(4, 4);
-    zone.layers = vec![SceneLayer {
-        id: hypercolor_types::layer::SceneLayerId::new(),
-        name: Some("Stream".into()),
-        source: LayerSource::Media {
-            asset_id: upload.record.id,
-            playback: MediaPlayback::default(),
-        },
-        blend: BlendMode::Replace,
-        opacity: 1.0,
-        transform: LayerTransform::default(),
-        adjust: LayerAdjust::default(),
-        bindings: Vec::new(),
-        enabled: true,
-        scope: None,
-    }];
-    let layer_id = zone.layers[0].id;
+    zone.layers = vec![media_layer("Stream", upload.record.id)];
     let mut zones = Vec::new();
+    let mut render = |runtime: &mut ZoneRuntime, elapsed_ms| {
+        render_scene_for_test(
+            runtime,
+            std::slice::from_ref(&zone),
+            1,
+            elapsed_ms,
+            &HashMap::new(),
+            &registry,
+            &mut zones,
+        )
+        .expect("a stream that cannot play should not fail scene rendering")
+    };
 
-    let result = render_scene_for_test(
-        &mut runtime,
-        &[zone.clone()],
-        1,
-        0,
-        &HashMap::new(),
-        &registry,
-        &mut zones,
-    )
-    .expect("stream media layer should not fail scene rendering");
+    render(&mut runtime, 0);
+    runtime.settle_media_for_test();
+    let result = render(&mut runtime, 100);
+
     let canvas = canvas_from_scene_frame(&result.scene_frame);
-
     assert_eq!(canvas.get_pixel(0, 0), Rgba::TRANSPARENT);
-    assert!(matches!(
-        runtime.drain_layer_runtime_events().as_slice(),
-        [HypercolorEvent::LayerHealthChanged {
-            zone_id,
-            layer_id: event_layer_id,
-            health: LayerHealth::Loading,
-            ..
-        }] if *zone_id == zone.id && *event_layer_id == layer_id
-    ));
+    let mut health = layer_health_events(&mut runtime);
+    health.retain(|health| *health != LayerHealth::Loading);
+    assert!(
+        matches!(
+            health.as_slice(),
+            [LayerHealth::Failed { reason }] if !reason.is_empty()
+        ),
+        "the layer fails with the stream's reason, found {health:?}"
+    );
 }
 
 /// A layer whose content is still starting leaves its zone loading. One that

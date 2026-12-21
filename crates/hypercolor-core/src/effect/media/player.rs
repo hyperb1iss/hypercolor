@@ -323,20 +323,6 @@ impl Player {
         }
     }
 
-    #[cfg(feature = "media-video")]
-    pub(super) fn failed(error: MediaProducerError) -> Self {
-        Self {
-            shared: Arc::new(Shared {
-                state: Mutex::new(State {
-                    content: Content::Failed(error),
-                    shutdown: false,
-                }),
-                changed: Condvar::new(),
-            }),
-            worker: Mutex::new(None),
-        }
-    }
-
     /// Block until there is a frame to draw or the source has failed.
     pub(super) fn wait_loaded(&self) -> Result<(), MediaProducerError> {
         let mut state = self.shared.lock();

@@ -49,6 +49,16 @@ When you add a layer to a screen, the tab reads **Face** and puts the faces firs
 
 The **Media** tab shows your uploaded assets as a grid. Search filters by filename or MIME type. Click a tile and it is added immediately as a media layer, with no separate confirm step. If the grid is empty, upload from the Media library first; the picker refreshes its asset list every time you open it, so a file you just uploaded shows up without reloading the page.
 
+Images, GIF, APNG, and animated WebP play everywhere. Video is decoded by what your system already has, so what plays depends on the platform:
+
+| Platform | Decoder | Plays |
+| --- | --- | --- |
+| Windows | Media Foundation, built in | MP4 (H.264). HEVC, AV1, and WebM play when the matching extension from the Microsoft Store is installed. |
+| macOS | AVFoundation, built in | MP4 (H.264 and HEVC). WebM is not supported. |
+| Linux | `ffmpeg`, from your package manager | MP4 and WebM, with any codec your `ffmpeg` build decodes. |
+
+On Linux, install `ffmpeg` (which brings `ffprobe` with it) and restart the daemon. Without it a video layer's health pill reads "video playback needs ffmpeg and ffprobe installed and on the PATH" and everything else keeps working. Frames larger than 1,920 pixels on a side are scaled down as they are decoded.
+
 {% <callout type="tip"> %}
 A new **Effect** layer added onto a non-empty stack defaults to the **Screen** blend mode, so it lights up over what is already there instead of hiding it. The very first layer, and every media layer, starts on **Alpha**.
 {% </callout> %}

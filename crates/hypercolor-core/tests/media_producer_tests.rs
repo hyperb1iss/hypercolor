@@ -1,6 +1,5 @@
-use std::path::Path;
-#[cfg(feature = "media-video")]
-use std::process::Command;
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -9,7 +8,6 @@ use hypercolor_core::asset::StreamUrlPolicy;
 use hypercolor_core::effect::EffectRegistry;
 use hypercolor_core::effect::builtin::register_builtin_effects;
 use hypercolor_core::effect::media::{MediaProducer, animation_info};
-#[cfg(feature = "media-video")]
 use hypercolor_driver_support::testing::ClosedPort;
 use hypercolor_types::canvas::Rgba;
 use hypercolor_types::effect::ControlType;
@@ -227,30 +225,6 @@ fn budget_exceeded_lottie_bytes() -> &'static [u8] {
         "assets": [],
         "layers": []
     }"#
-}
-
-#[cfg(feature = "media-video")]
-fn write_test_webm(path: &Path) -> bool {
-    Command::new("gst-launch-1.0")
-        .args([
-            "-q",
-            "videotestsrc",
-            "num-buffers=2",
-            "pattern=white",
-            "!",
-            "video/x-raw,width=16,height=16,framerate=1/1",
-            "!",
-            "videoconvert",
-            "!",
-            "vp8enc",
-            "!",
-            "webmmux",
-            "!",
-            "filesink",
-            &format!("location={}", path.display()),
-        ])
-        .status()
-        .is_ok_and(|status| status.success())
 }
 
 fn encoded_still_webp(rgba: [u8; 4]) -> Vec<u8> {
@@ -589,18 +563,6 @@ fn a_frame_larger_than_the_decoder_allows_fails_the_run() {
     assert!(error.to_string().contains("exceeds limit"), "{error}");
 }
 
-#[cfg(not(feature = "media-video"))]
-#[test]
-fn video_says_this_build_cannot_play_it() {
-    let error = MediaProducer::from_bytes(b"\0\0\0\x18ftypmp42", "video/mp4")
-        .expect_err("video should not decode without the video feature");
-
-    assert_eq!(
-        error.to_string(),
-        "video playback is not part of this build"
-    );
-}
-
 #[test]
 fn animation_info_reads_frames_and_duration_without_decoding() {
     let info = |bytes: &[u8], mime_type| animation_info(std::io::Cursor::new(bytes), mime_type);
@@ -753,28 +715,6 @@ fn lottie_decoded_budget_exceeded_is_rejected() {
     );
 }
 
-#[cfg(feature = "media-video")]
-#[test]
-fn webm_video_frames_decode_when_feature_is_enabled() {
-    let tempdir = tempfile::tempdir().expect("test tempdir should be created");
-    let path = tempdir.path().join("sample.webm");
-    if !write_test_webm(&path) {
-        eprintln!("skipping media-video test because GStreamer VP8 plugins are unavailable");
-        return;
-    }
-
-    let producer = MediaProducer::from_path(&path, "video/webm")
-        .expect("test WebM should decode through GStreamer");
-    let playback = MediaPlayback::default();
-
-    assert_eq!(producer.frame_count(), 2);
-    assert_eq!(producer.total_duration_us(), 2_000_000);
-    assert_eq!(producer.estimated_cost_us(), 20_000);
-    assert_eq!(producer.render_frame(&playback, 0, 16, 16).width(), 16,);
-    let pixel = pixel_at(&producer, &playback, 0);
-    assert!(pixel.r >= 250 && pixel.g >= 250 && pixel.b >= 250 && pixel.a == 255);
-}
-
 #[test]
 fn decoded_media_is_not_a_live_stream() {
     let producer = MediaProducer::from_bytes(&animated_gif_bytes(), "image/gif")
@@ -783,34 +723,133 @@ fn decoded_media_is_not_a_live_stream() {
     assert!(!producer.is_live_stream());
 }
 
-#[cfg(feature = "media-video")]
-#[test]
-fn stream_url_producer_reports_a_live_stream() {
-    let producer = MediaProducer::from_bytes_with_stream_policy(
-        b"http://1.1.1.1/hypercolor-missing-live.m3u8\n",
-        "application/vnd.hypercolor.stream-url",
-        &StreamUrlPolicy::default(),
-    )
-    .expect("stream URL producer should start");
+const STREAM_URL_MIME: &str = "application/vnd.hypercolor.stream-url";
 
-    assert!(producer.is_live_stream());
+/// Ten 72 x 40 frames at 10 fps: red, green, blue and white quarters
+/// around a grey square that brightens by twenty levels a frame.
+fn video_fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../hypercolor-video-decode/tests/fixtures/quadrants.mp4")
 }
 
-#[cfg(feature = "media-video")]
-#[test]
-fn stream_url_producer_returns_before_first_live_frame() {
-    let started = Instant::now();
-    let producer = MediaProducer::from_bytes_with_stream_policy(
-        b"http://1.1.1.1/hypercolor-missing-live.m3u8\n",
-        "application/vnd.hypercolor.stream-url",
-        &StreamUrlPolicy::default(),
+fn loopback_only() -> StreamUrlPolicy {
+    StreamUrlPolicy::from_private_network_allowlist(["127.0.0.1/32"])
+}
+
+fn stream_producer(url: &str, policy: &StreamUrlPolicy) -> MediaProducer {
+    MediaProducer::from_bytes_with_stream_policy(
+        format!("{url}\n").as_bytes(),
+        STREAM_URL_MIME,
+        policy,
     )
-    .expect("stream URL producer should start");
+    .expect("a stream URL producer starts without waiting on its stream")
+}
+
+/// Wait for a stream's worker to say why it is not playing.
+fn stream_error(producer: &MediaProducer) -> String {
+    let deadline = Instant::now() + Duration::from_secs(7);
+    while Instant::now() < deadline {
+        if let Some(error) = producer.error() {
+            return error;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("the stream should have reported an error");
+}
+
+/// Serve on loopback, handing each connection to `answer`.
+fn serve(answer: impl Fn(TcpStream) + Send + 'static) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let address = listener.local_addr().expect("the bound address");
+    thread::spawn(move || {
+        for connection in listener.incoming().flatten() {
+            answer(connection);
+        }
+    });
+    format!("http://{address}/clip.mp4")
+}
+
+#[test]
+fn an_mp4_plays_through_the_platform_decoder() {
+    let producer = MediaProducer::from_path(&video_fixture(), "video/mp4")
+        .expect("the platform's decoder should play H.264 in an MP4");
+    let playback = MediaPlayback::default();
+
+    assert_eq!(producer.frame_count(), 10);
+    assert!(
+        producer.total_duration_us().abs_diff(1_000_000) <= 20_000,
+        "ten frames at 10 fps run one second, found {} us",
+        producer.total_duration_us()
+    );
+    assert_eq!(producer.estimated_cost_us(), 20_000);
+    assert!(!producer.is_streaming(), "a clip this short is held whole");
+    assert!(!producer.is_live_stream());
+
+    let frame_at = |elapsed_ms| {
+        producer
+            .frame(&playback, elapsed_ms)
+            .expect("a decoded clip has a frame for every moment")
+    };
+    let first = frame_at(0);
+    assert_eq!((first.width(), first.height()), (72, 40));
+    let top_left = first.get_pixel(18, 10);
+    assert!(
+        top_left.r > 200 && top_left.g < 50 && top_left.b < 50 && top_left.a == 255,
+        "the top left quarter is red, found {top_left:?}"
+    );
+    for (elapsed_ms, level) in [(0_u64, 20_u8), (450, 100), (950, 200), (1_050, 20)] {
+        let grey = frame_at(elapsed_ms).get_pixel(36, 20).r;
+        assert!(
+            grey.abs_diff(level) <= 9,
+            "at {elapsed_ms} ms the square should be grey {level}, found {grey}"
+        );
+    }
+}
+
+#[test]
+fn a_file_the_decoder_turns_down_fails_with_the_reason() {
+    let tempdir = tempfile::tempdir().expect("test tempdir should be created");
+    let path = tempdir.path().join("not-a-video");
+    std::fs::write(&path, b"this is plainly not an MPEG-4 file").expect("junk is written");
+
+    let error =
+        MediaProducer::from_path(&path, "video/mp4").expect_err("junk should not decode as video");
+
+    assert!(
+        matches!(
+            error,
+            hypercolor_core::effect::media::MediaProducerError::Video(_)
+        ),
+        "the decoder's own reason is kept, found {error:?}"
+    );
+    assert!(!error.to_string().is_empty());
+}
+
+#[test]
+fn video_that_is_not_a_file_is_refused() {
+    let error = MediaProducer::from_bytes(b"\0\0\0\x18ftypmp42", "video/mp4")
+        .expect_err("the platform decoders read files");
+
+    assert_eq!(
+        error.to_string(),
+        "unsupported media type: video that is not a file on disk"
+    );
+}
+
+#[test]
+fn a_stream_url_producer_answers_before_its_stream_does() {
+    let closed = ClosedPort::new().expect("a closed port should reserve");
+    let started = Instant::now();
+    let producer = stream_producer(
+        &format!("http://{}/missing-live.m3u8", closed.addr()),
+        &loopback_only(),
+    );
 
     assert!(
         started.elapsed() < Duration::from_secs(2),
-        "stream URL producer should not preroll frames before returning"
+        "a stream URL producer does not wait for a frame"
     );
+    assert!(producer.is_live_stream());
     assert_eq!(producer.frame_count(), 0);
     assert_eq!(producer.estimated_cost_us(), 25_000);
     assert!(!producer.has_renderable_frame());
@@ -818,29 +857,108 @@ fn stream_url_producer_returns_before_first_live_frame() {
     assert_eq!(pixel_at(&producer, &playback, 0), Rgba::new(0, 0, 0, 255));
 }
 
-#[cfg(feature = "media-video")]
 #[test]
-fn stream_url_producer_surfaces_worker_errors() {
+fn a_stream_that_cannot_be_played_says_why() {
     let closed = ClosedPort::new().expect("a closed port should reserve");
-    let addr = closed.addr();
-    let policy = StreamUrlPolicy::from_private_network_allowlist(["127.0.0.1/32"]);
-    let producer = MediaProducer::from_bytes_with_stream_policy(
-        format!("http://{addr}/missing-live.m3u8\n").as_bytes(),
-        "application/vnd.hypercolor.stream-url",
-        &policy,
-    )
-    .expect("stream URL producer should start");
-    let deadline = Instant::now() + Duration::from_secs(7);
+    let producer = stream_producer(
+        &format!("http://{}/missing-live.m3u8", closed.addr()),
+        &loopback_only(),
+    );
 
-    while Instant::now() < deadline {
-        if let Some(error) = producer.error() {
-            assert!(!error.is_empty());
+    assert!(!stream_error(&producer).is_empty());
+    assert!(!producer.is_loading(), "a failed stream is not loading");
+}
+
+/// The host of a stream URL is looked up on the stream's worker, so a URL
+/// the policy refuses is reported there too.
+#[test]
+fn a_stream_url_the_policy_refuses_is_never_played() {
+    let producer = stream_producer("http://127.0.0.1:9/live.m3u8", &StreamUrlPolicy::default());
+
+    assert_eq!(stream_error(&producer), "invalid stream URL asset");
+    assert_eq!(producer.frame_count(), 0);
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[test]
+fn a_live_stream_shows_its_newest_frame() {
+    use std::io::{Read, Write};
+
+    let body = std::fs::read(video_fixture()).expect("the fixture is read");
+    // The clip is sent once. A reconnect finds nothing, so the newest frame
+    // stays the last one of the clip however long this test is kept waiting.
+    let sent = std::sync::atomic::AtomicBool::new(false);
+    let url = serve(move |mut connection| {
+        if sent.swap(true, std::sync::atomic::Ordering::Relaxed) {
             return;
         }
-        thread::sleep(Duration::from_millis(50));
+        let mut request = Vec::new();
+        let mut byte = [0_u8];
+        while !request.ends_with(b"\r\n\r\n") && connection.read(&mut byte).unwrap_or(0) == 1 {
+            request.push(byte[0]);
+        }
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = connection.write_all(head.as_bytes());
+        let _ = connection.write_all(&body);
+    });
+    let producer = stream_producer(&url, &loopback_only());
+    let playback = MediaPlayback::default();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while producer.frame_count() < 10 {
+        assert!(
+            Instant::now() < deadline,
+            "the stream should decode, error: {:?}",
+            producer.error()
+        );
+        thread::sleep(Duration::from_millis(20));
     }
 
-    panic!("stream URL producer should surface a worker error");
+    let newest = producer
+        .frame(&playback, 0)
+        .expect("a stream that decoded has a frame");
+    assert_eq!((newest.width(), newest.height()), (72, 40));
+    let grey = newest.get_pixel(36, 20).r;
+    assert!(
+        grey.abs_diff(200) <= 9,
+        "the newest frame is the last one sent, found grey {grey}"
+    );
+}
+
+/// Whoever drops a producer is not held up by a stream that has gone
+/// quiet.
+#[test]
+fn dropping_a_quiet_live_stream_does_not_wait_for_it() {
+    let (held, accepted) = std::sync::mpsc::channel();
+    let url = serve(move |connection| {
+        let _ = held.send(connection);
+    });
+    let producer = stream_producer(&url, &loopback_only());
+    // Where streams play, drop only once the decoder is on the line and
+    // waiting on the silent server.
+    let _connection = if cfg!(any(target_os = "windows", target_os = "macos")) {
+        thread::sleep(Duration::from_millis(300));
+        None
+    } else {
+        let connection = accepted
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the decoder should connect to the stream");
+        thread::sleep(Duration::from_millis(100));
+        Some(connection)
+    };
+
+    let dropping_since = Instant::now();
+    drop(producer);
+
+    assert!(
+        dropping_since.elapsed() < Duration::from_millis(250),
+        "dropping took {:?}",
+        dropping_since.elapsed()
+    );
 }
 
 #[test]

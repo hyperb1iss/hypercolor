@@ -5,7 +5,6 @@ mod lottie;
 mod player;
 mod producer;
 mod source;
-#[cfg(feature = "media-video")]
 mod video;
 
 pub use producer::{MediaProducer, MediaProducerError};

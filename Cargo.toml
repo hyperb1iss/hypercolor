@@ -163,6 +163,7 @@ hypercolor-persistence = { path = "crates/hypercolor-persistence", version = "0.
 hypercolor-platform-fs = { path = "crates/hypercolor-platform-fs", version = "0.11.0" }
 hypercolor-install = { path = "crates/hypercolor-install", version = "0.11.0" }
 hypercolor-worker-retention = { path = "crates/hypercolor-worker-retention", version = "0.11.0" }
+hypercolor-video-decode = { path = "crates/hypercolor-video-decode", version = "0.11.0" }
 hypercolor-gpu-frame = { path = "crates/hypercolor-gpu-frame", version = "0.11.0" }
 hypercolor-linux-input = { path = "crates/hypercolor-linux-input", version = "0.11.0" }
 hypercolor-pipewire-interop = { path = "crates/hypercolor-pipewire-interop", version = "0.11.0" }
@@ -256,9 +257,6 @@ gif = "0.14.2"
 image-webp = "0.2.4"
 png = "0.18.1"
 rlottie = "0.5.4"
-gstreamer = "0.25.4"
-gstreamer-app = "0.25.2"
-gstreamer-video = "0.25.4"
 turbojpeg = { version = "1.5.1", default-features = false, features = ["cmake", "require-simd"] }
 fast_image_resize = "6.1.0"
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "vulkan", "metal", "dx12", "gles", "wgsl"] }
