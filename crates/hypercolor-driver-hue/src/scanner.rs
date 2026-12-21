@@ -97,6 +97,7 @@ pub struct HueScanner {
     mdns_enabled: bool,
     credential_store: Arc<CredentialStore>,
     preferred_entertainment_config: Option<String>,
+    paced_lights: Vec<String>,
     nupnp_url: String,
 }
 
@@ -111,6 +112,7 @@ impl HueScanner {
             mdns_enabled: true,
             credential_store,
             preferred_entertainment_config: None,
+            paced_lights: Vec::new(),
             nupnp_url: "https://discovery.meethue.com".to_owned(),
         }
     }
@@ -131,6 +133,7 @@ impl HueScanner {
             mdns_enabled,
             credential_store,
             preferred_entertainment_config,
+            paced_lights: Vec::new(),
             nupnp_url: "https://discovery.meethue.com".to_owned(),
         }
     }
@@ -140,6 +143,13 @@ impl HueScanner {
     #[must_use]
     pub fn with_tracked(mut self, tracked: HashMap<IpAddr, DeviceFingerprint>) -> Self {
         self.tracked = tracked;
+        self
+    }
+
+    /// Add explicitly selected lights outside the entertainment area.
+    #[must_use]
+    pub fn with_paced_lights(mut self, ids: Vec<String>) -> Self {
+        self.paced_lights = ids;
         self
     }
 
@@ -237,6 +247,7 @@ impl HueScanner {
         let mut outcome = probe_candidates(candidates, budget, |candidate: HueCandidate| {
             let credential_store = Arc::clone(&self.credential_store);
             let preferred_entertainment_config = self.preferred_entertainment_config.clone();
+            let paced_lights = self.paced_lights.clone();
             let tracked = self.tracked.get(&candidate.bridge.ip).cloned();
             async move {
                 build_discovered_bridge(
@@ -244,6 +255,7 @@ impl HueScanner {
                     tracked,
                     credential_store,
                     preferred_entertainment_config,
+                    paced_lights,
                 )
                 .await
             }
@@ -296,6 +308,7 @@ async fn build_discovered_bridge(
     tracked: Option<DeviceFingerprint>,
     credential_store: Arc<CredentialStore>,
     preferred_entertainment_config: Option<String>,
+    paced_lights: Vec<String>,
 ) -> Result<Probed<HueDiscoveredBridge>> {
     let HueCandidate {
         bridge: candidate,
@@ -386,19 +399,25 @@ async fn build_discovered_bridge(
         );
         Vec::new()
     });
+    let configs_known = configs.is_ok();
     let entertainment_config = configs.ok().and_then(|configs| {
         choose_entertainment_config(
             preferred_entertainment_config.as_deref(),
             configs.as_slice(),
         )
     });
-    let connect_behavior = if entertainment_config.is_some() {
+    let paced = if configs_known {
+        crate::paced::selected(&paced_lights, &lights, entertainment_config.as_ref())
+    } else {
+        Vec::new()
+    };
+    let connect_behavior = if entertainment_config.is_some() || !paced.is_empty() {
         DiscoveryConnectBehavior::AutoConnect
     } else {
         DiscoveryConnectBehavior::Deferred
     };
 
-    let info = build_device_info(
+    let mut info = build_device_info(
         &bridge_id,
         &bridge_name,
         Some(model_id.as_str()),
@@ -407,6 +426,7 @@ async fn build_discovered_bridge(
         lights.as_slice(),
     );
 
+    crate::paced::append_segments(&mut info, &paced);
     Ok(Probed::Described(build_discovered_payload(
         &candidate,
         &bridge_id,
@@ -467,6 +487,14 @@ fn build_discovered_payload(
     }
     if !sw_version.is_empty() {
         metadata.insert("sw_version".to_owned(), sw_version.to_owned());
+    }
+    if !lights.is_empty() {
+        let inventory = lights
+            .iter()
+            .map(|light| format!("{} ({})", light.name, light.id))
+            .collect::<Vec<_>>()
+            .join("\n");
+        metadata.insert(crate::DEVICE_FIELD_LIGHTS.to_owned(), inventory);
     }
     if let Some(config) = entertainment_config.as_ref() {
         metadata.insert("entertainment_config_id".to_owned(), config.id.clone());

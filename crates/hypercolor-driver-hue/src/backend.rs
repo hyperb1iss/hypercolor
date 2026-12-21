@@ -1,4 +1,4 @@
-//! Hue entertainment backend.
+//! Hue Entertainment and individual light output.
 
 use std::collections::HashMap;
 use std::net::IpAddr;
@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
 use hypercolor_color::Rgb;
@@ -19,6 +20,7 @@ use hypercolor_types::device::{DeviceError, DeviceId, DeviceInfo};
 
 use super::bridge::HueBridgeClient;
 use super::color::{CieXyb, ColorGamut, rgb_to_cie_xyb};
+use super::paced::{self, Progress};
 use super::streaming::HueStreamSession;
 use super::types::{
     HueBridgeIdentity, HueDiscoveredBridge, HueEntertainmentConfig, HueLight, build_device_info,
@@ -61,6 +63,14 @@ pub struct HueConfig {
     #[serde(default)]
     pub entertainment_config: Option<String>,
 
+    /// Explicit CLIP light resource IDs to drive outside the stream.
+    #[serde(default)]
+    pub paced_lights: Vec<String>,
+
+    /// White point for neutral frames on tunable lights.
+    #[serde(default = "default_white_kelvin")]
+    pub white_kelvin: u16,
+
     /// Manual bridge IPs for networks where mDNS discovery is unavailable.
     #[serde(default)]
     pub bridge_ips: Vec<IpAddr>,
@@ -74,10 +84,16 @@ impl Default for HueConfig {
     fn default() -> Self {
         Self {
             entertainment_config: None,
+            paced_lights: Vec::new(),
+            white_kelvin: default_white_kelvin(),
             bridge_ips: Vec::new(),
             use_cie_xy: true,
         }
     }
+}
+
+const fn default_white_kelvin() -> u16 {
+    3000
 }
 
 const fn bool_true() -> bool {
@@ -92,14 +108,20 @@ pub struct HueBackend {
     sessions: SessionTable<HueSession>,
 }
 
-/// One open entertainment stream.
+struct Entertainment {
+    stream: HueStreamSession,
+    config: HueEntertainmentConfig,
+    gamuts: Vec<ColorGamut>,
+}
+
+/// One bridge with up to one DTLS stream and one paced light writer.
 struct HueSession {
     device_id: DeviceId,
     bridge_id: String,
     client: HueBridgeClient,
-    stream: HueStreamSession,
-    entertainment_config: HueEntertainmentConfig,
-    channel_gamuts: Vec<ColorGamut>,
+    entertainment: Option<Entertainment>,
+    lights: Arc<[HueLight]>,
+    frames: watch::Sender<paced::Mailbox>,
     info: DeviceInfo,
     brightness: u8,
     use_cie_xy: bool,
@@ -113,7 +135,7 @@ impl DeviceSession for HueSession {
 
     async fn submit(&mut self, frame: Frame) -> Submission {
         let (colors, attempt) = frame.into_parts();
-        let colors = colors.as_slice();
+
         let expected_led_count = usize::try_from(self.info.total_led_count()).unwrap_or(usize::MAX);
         if colors.len() != expected_led_count {
             let should_warn = self
@@ -124,38 +146,61 @@ impl DeviceSession for HueSession {
                     device_id = %self.device_id,
                     expected_led_count,
                     actual_led_count = colors.len(),
-                    "Hue frame size mismatch; collapsing or padding to match entertainment channels"
+                    "Hue frame does not match the current bridge topology"
                 );
                 self.last_size_mismatch_warn_at = Some(Instant::now());
             }
+            // A queued frame can predate a change in channel count. Padding
+            // the stream alone is safe, shifting a light into another slot isn't.
+            if !self.lights.is_empty() {
+                return attempt
+                    .skip(hypercolor_driver_api::SkipReason::Superseded)
+                    .into();
+            }
         }
-
-        let collapsed = collapse_channel_colors(
-            self.entertainment_config.channels.as_slice(),
-            colors,
-            self.brightness,
-        );
-        let (transmission, sent) = if self.use_cie_xy {
-            let cie_colors = collapsed
-                .iter()
-                .zip(self.channel_gamuts.iter().copied())
-                .map(|(color, gamut)| rgb_to_cie_xyb(color[0], color[1], color[2], &gamut))
-                .collect::<Vec<CieXyb>>();
+        let progress = if let Some(area) = self.entertainment.as_mut() {
+            let collapsed =
+                collapse_channel_colors(&area.config.channels, &colors, self.brightness);
             let transmission = attempt.start();
-            (
-                transmission,
-                self.stream.send_frame(cie_colors.as_slice()).await,
-            )
+            let sent = if self.use_cie_xy {
+                let cie_colors = collapsed
+                    .iter()
+                    .zip(&area.gamuts)
+                    .map(|(color, gamut)| rgb_to_cie_xyb(color[0], color[1], color[2], gamut))
+                    .collect::<Vec<CieXyb>>();
+                area.stream.send_frame(&cie_colors).await
+            } else {
+                area.stream.send_rgb_frame(&collapsed).await
+            };
+            if let Err(error) = sent {
+                return transmission
+                    .failed(DeviceError::write(self.device_id, error))
+                    .into();
+            }
+            if self.lights.is_empty() {
+                return transmission.written().into();
+            }
+            Progress::Sending(transmission, colors.len() - self.lights.len())
+        } else if self.lights.is_empty() {
+            return attempt
+                .reject(DeviceError::write(
+                    self.device_id,
+                    "No selected Hue lights remain",
+                ))
+                .into();
         } else {
-            let transmission = attempt.start();
-            (transmission, self.stream.send_rgb_frame(&collapsed).await)
+            Progress::Waiting(attempt)
         };
-        match sent {
-            Ok(()) => transmission.written().into(),
-            Err(error) => transmission
-                .failed(DeviceError::write(self.device_id, error))
-                .into(),
-        }
+        paced::post(
+            &self.frames,
+            Some(paced::Job {
+                progress,
+                lights: Arc::clone(&self.lights),
+                colors,
+                brightness: self.brightness,
+            }),
+        );
+        Submission::Pending
     }
 
     /// Close the DTLS stream and take the bridge out of entertainment mode.
@@ -163,13 +208,16 @@ impl DeviceSession for HueSession {
     /// A failed DTLS close only means the bridge already dropped the stream,
     /// so it never stands in the way of the stop that frees the bridge.
     async fn finish(&mut self) -> Result<(), DeviceError> {
-        match tokio::time::timeout(HUE_DTLS_CLOSE_BOUND, self.stream.close()).await {
+        let Some(area) = self.entertainment.as_mut() else {
+            return Ok(());
+        };
+        match tokio::time::timeout(HUE_DTLS_CLOSE_BOUND, area.stream.close()).await {
             Ok(Ok(())) => {}
             Ok(Err(error)) => debug!(device_id = %self.device_id, %error, "Hue DTLS close failed"),
             Err(_) => debug!(device_id = %self.device_id, "Hue DTLS close timed out"),
         }
         self.client
-            .stop_streaming(&self.entertainment_config.id)
+            .stop_streaming(&area.config.id)
             .await
             .map_err(|error| DeviceError::write(self.device_id, error))
     }
@@ -246,60 +294,37 @@ impl HueOpener {
             .await
             .context("failed to fetch Hue entertainment configurations")
             .map_err(|error| DeviceError::connection(id, error))?;
-        let entertainment_config = choose_entertainment_config(
-            self.config.entertainment_config.as_deref(),
-            configs.as_slice(),
-        )
-        .or(discovered.entertainment_config.clone())
-        .with_context(|| {
-            format!(
-                "Hue bridge {} does not expose a compatible entertainment configuration",
-                discovered.info.name
-            )
-        })
-        .map_err(|error| DeviceError::connection(id, error))?;
-
-        client
-            .start_streaming(&entertainment_config.id)
-            .await
-            .with_context(|| {
-                format!(
-                    "failed to activate Hue entertainment config {} on {}",
-                    entertainment_config.name, discovered.info.name
-                )
+        let config =
+            choose_entertainment_config(self.config.entertainment_config.as_deref(), &configs);
+        let paced = paced::selected(&self.config.paced_lights, &lights, config.as_ref());
+        if config.is_none() && paced.is_empty() {
+            return Err(DeviceError::connection(
+                id,
+                "Hue bridge has no entertainment area or selected lights",
+            ));
+        }
+        let entertainment = if let Some(area) = &config {
+            let stream = start_stream(&client, &discovered, &api_key, &client_key, area)
+                .await
+                .map_err(|error| DeviceError::connection(id, error))?;
+            Some(Entertainment {
+                stream,
+                config: area.clone(),
+                gamuts: resolve_channel_gamuts(&area.channels, &lights),
             })
-            .map_err(|error| DeviceError::connection(id, error))?;
-
-        let stream = match HueStreamSession::connect(
-            discovered.ip,
-            &api_key,
-            &client_key,
-            &entertainment_config.id,
-            entertainment_config.channels.clone(),
-        )
-        .await
-        {
-            Ok(stream) => stream,
-            Err(error) => {
-                let _ = client.stop_streaming(&entertainment_config.id).await;
-                let error = error.context(format!(
-                    "failed to establish Hue entertainment stream for {}",
-                    discovered.info.name
-                ));
-                return Err(DeviceError::connection(id, error));
-            }
+        } else {
+            None
         };
 
-        let info = build_device_info(
+        let mut info = build_device_info(
             &bridge_identity.bridge_id,
             &bridge_identity.name,
             Some(bridge_identity.model_id.as_str()),
             Some(bridge_identity.sw_version.as_str()),
-            Some(&entertainment_config),
+            config.as_ref(),
             lights.as_slice(),
         );
-        let channel_gamuts =
-            resolve_channel_gamuts(entertainment_config.channels.as_slice(), lights.as_slice());
+        paced::append_segments(&mut info, &paced);
 
         self.discovered
             .write()
@@ -311,7 +336,7 @@ impl HueOpener {
                     ip: discovered.ip,
                     api_port: discovered.api_port,
                     info: info.clone(),
-                    entertainment_config: Some(entertainment_config.clone()),
+                    entertainment_config: config,
                     lights,
                     connect_behavior: discovered.connect_behavior,
                     metadata: discovered.metadata,
@@ -322,26 +347,73 @@ impl HueOpener {
             device_id = %id,
             bridge_id = %bridge_identity.bridge_id,
             ip = %discovered.ip,
-            channels = entertainment_config.channels.len(),
+            segments = info.segments.len(),
+            paced = paced.len(),
             "Connected to Hue bridge"
         );
-        Ok(Session::new(
+        let (frames, receiver) = watch::channel(paced::Mailbox::default());
+        let worker = paced::run(*id, client.clone(), self.config.white_kelvin, receiver);
+        let mut session = Session::new(
             *id,
             (),
             HueSession {
                 device_id: *id,
                 bridge_id: bridge_identity.bridge_id.clone(),
                 client,
-                stream,
-                entertainment_config,
-                channel_gamuts,
+                entertainment,
+                lights: paced.into(),
+                frames,
                 info,
                 brightness: u8::MAX,
                 use_cie_xy: self.config.use_cie_xy,
                 last_size_mismatch_warn_at: None,
             },
-        ))
+        );
+        if !self.config.paced_lights.is_empty() {
+            session.spawn(worker);
+        }
+        Ok(session)
     }
+}
+
+async fn start_stream(
+    client: &HueBridgeClient,
+    discovered: &HueDiscoveredBridge,
+    api_key: &str,
+    client_key: &str,
+    entertainment_config: &HueEntertainmentConfig,
+) -> Result<HueStreamSession> {
+    client
+        .start_streaming(&entertainment_config.id)
+        .await
+        .with_context(|| {
+            format!(
+                "failed to activate Hue entertainment config {} on {}",
+                entertainment_config.name, discovered.info.name
+            )
+        })?;
+
+    let stream = match HueStreamSession::connect(
+        discovered.ip,
+        api_key,
+        client_key,
+        &entertainment_config.id,
+        entertainment_config.channels.clone(),
+    )
+    .await
+    {
+        Ok(stream) => stream,
+        Err(error) => {
+            let _ = client.stop_streaming(&entertainment_config.id).await;
+            let error = error.context(format!(
+                "failed to establish Hue entertainment stream for {}",
+                discovered.info.name
+            ));
+            return Err(error);
+        }
+    };
+
+    Ok(stream)
 }
 
 #[async_trait::async_trait]
@@ -350,7 +422,7 @@ impl DeviceBackend for HueBackend {
         BackendInfo {
             id: "hue".to_owned(),
             name: "Philips Hue".to_owned(),
-            description: "Philips Hue lights via Entertainment streaming".to_owned(),
+            description: "Philips Hue lights via Entertainment streaming and CLIP v2".to_owned(),
         }
     }
 
@@ -407,16 +479,23 @@ impl DeviceBackend for HueBackend {
             return Ok(None);
         };
         let client = bridge.client.clone();
-        let config_id = bridge.entertainment_config.id.clone();
+        let config_id = bridge
+            .entertainment
+            .as_ref()
+            .map(|area| area.config.id.clone());
         drop(bridge);
         // Discovery can wait on HTTP without blocking the frame sink's DTLS writes.
         let refreshed = async {
             let (lights, configs) =
                 tokio::try_join!(client.lights(), client.entertainment_configs())?;
-            let config = configs
-                .into_iter()
-                .find(|config| config.id == config_id)
-                .context("active Hue entertainment configuration is missing")?;
+            let config = config_id
+                .map(|id| {
+                    configs
+                        .into_iter()
+                        .find(|area| area.id == id)
+                        .context("active Hue entertainment configuration is missing")
+                })
+                .transpose()?;
             Ok::<_, anyhow::Error>((lights, config))
         }
         .await;
@@ -425,22 +504,29 @@ impl DeviceBackend for HueBackend {
         };
         match refreshed {
             Ok((lights, config)) => {
-                let gamuts = resolve_channel_gamuts(&config.channels, &lights);
-                let info = build_device_info(
+                let paced = paced::selected(&self.config.paced_lights, &lights, config.as_ref());
+                let mut info = build_device_info(
                     &bridge.bridge_id,
                     &bridge.info.name,
                     bridge.info.model.as_deref(),
                     bridge.info.firmware_version.as_deref(),
-                    Some(&config),
+                    config.as_ref(),
                     &lights,
                 );
-                if let Err(error) = bridge.stream.update_channels(config.channels.clone()) {
-                    warn!(device_id = %id, %error, "retaining Hue topology after invalid refresh");
-                } else {
-                    bridge.entertainment_config = config;
-                    bridge.channel_gamuts = gamuts;
-                    bridge.info = info;
+                paced::append_segments(&mut info, &paced);
+                if let (Some(area), Some(config)) = (&mut bridge.entertainment, config) {
+                    if let Err(error) = area.stream.update_channels(config.channels.clone()) {
+                        warn!(device_id = %id, %error, "retaining Hue topology after invalid refresh");
+                        return Ok(Some(bridge.info.clone()));
+                    }
+                    area.gamuts = resolve_channel_gamuts(&config.channels, &lights);
+                    area.config = config;
                 }
+                if bridge.lights.as_ref() != paced || bridge.info.segments != info.segments {
+                    paced::post(&bridge.frames, None);
+                    bridge.lights = paced.into();
+                }
+                bridge.info = info;
             }
             Err(error) => {
                 warn!(device_id = %id, %error, "retaining Hue topology after failed refresh");
@@ -600,7 +686,7 @@ fn average_colors(colors: &[[u8; 3]]) -> [u8; 3] {
     ]
 }
 
-fn scale_color([red, green, blue]: [u8; 3], brightness: u8) -> [u8; 3] {
+pub(crate) fn scale_color([red, green, blue]: [u8; 3], brightness: u8) -> [u8; 3] {
     if brightness == u8::MAX {
         return [red, green, blue];
     }

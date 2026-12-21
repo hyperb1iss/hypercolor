@@ -1,6 +1,6 @@
 +++
 title = "Philips Hue"
-description = "Connect a Hue Bridge to Hypercolor: N-UPnP and mDNS discovery, link-button pairing, and low-latency DTLS streaming via the Entertainment API."
+description = "Connect a Hue Bridge to Hypercolor: N-UPnP and mDNS discovery, link-button pairing, Entertainment streaming and individual lights over CLIP v2."
 weight = 50
 +++
 
@@ -8,21 +8,19 @@ weight = 50
 
 {{< img path="img/ui/ui-devices.webp" alt="Device discovery in the Hypercolor web UI" />}}
 
-Hypercolor controls Philips Hue lights through the **Entertainment API**, the same
-low-latency streaming path used by Hue Sync. Once paired, a DTLS session streams
-color data directly to the bridge at up to 25 fps. The connection is local-only:
-no cloud account is required once the bridge is on your LAN.
+Hypercolor can stream to one **Entertainment area** while controlling other
+lights on the same bridge individually. For a movie night, put the TV bars in
+the area for fast effects and give the floor lamp a slow fade. Both paths
+work on your LAN without a cloud account.
 
 ## What you need
 
 - A Hue Bridge (v2 or later) on the same local network as your machine
-- Physical access to the bridge (you will press the link button during pairing)
-- An **Entertainment area** configured in the Hue mobile app
+- Physical access to the link button for pairing
+- For streaming, an Entertainment area set up in the Hue app
 
-Entertainment areas are the Hue concept that maps lights to spatial channels for
-streaming. Without one, Hypercolor has nothing to stream to. Open the Hue app,
-go to **Entertainment**, and create an area with the lights you want to control
-before continuing.
+If your bridge has no Entertainment area, pair with `--no-activate` and choose
+individual lights below.
 
 ## How discovery works
 
@@ -91,6 +89,41 @@ Both are required. If either is missing the streaming session will not open.
 Credentials survive bridge IP changes: discovery re-probes the stored bridge ID
 and updates the address automatically.
 
+## Lights outside the Entertainment area
+
+By default, Hypercolor leaves lights outside the selected area alone. To add
+one, run discovery again after pairing, then open the bridge diagnostics.
+Find **Lights and resource IDs** and copy the ID in parentheses next to each
+lamp you want to control. Two lamps can have the same name.
+
+In your existing `[drivers.hue]` section, set `paced_lights` to those IDs.
+For example, to control one lamp and set its white point to 2700 K, use
+your lamp's ID in place of the one below.
+
+```toml
+[drivers.hue]
+paced_lights = ["8c795625-1004-4eb1-bbfd-d6342b8a1982"]
+white_kelvin = 2700
+```
+
+After the driver reconnects, each selected lamp appears as a separate point
+after the streaming channels. Assign it to a zone in Studio. A light in the
+selected area always follows the stream. Hypercolor skips lights it finds
+already streaming and skips individual control if it cannot identify the
+area's lights. To stop sending individual updates, remove an ID from the list
+and reconnect. The lamp keeps its last setting.
+
+Color lamps follow the sampled color. For neutral grays and whites, tunable
+lamps use `white_kelvin` (3000 K by default) within each lamp's limits.
+Tunable white-only lamps use that same white point for all colors. Dimmers
+follow brightness, switches follow power, and black turns the light off.
+
+Individual updates share [Hue's recommended command budget](https://developers.meethue.com/explore/support/)
+of ten light commands per second per bridge. Hypercolor skips unchanged
+settings and sends the newest color when a lamp's turn comes. If ten lamps
+change together, each gets about one update a second. Use the Entertainment
+area for fast motion.
+
 ## DTLS streaming
 
 Once paired and an entertainment config is selected, Hypercolor activates streaming
@@ -135,13 +168,13 @@ areas with identical names.
 
 ## Channel layout in Hypercolor
 
-Each entertainment channel becomes a zone in Hypercolor's device view. Channel names
+Each entertainment channel becomes a segment in Hypercolor's device view. Channel names
 come from the CLIP v2 response; when a channel has a generic name like "Channel 3",
 Hypercolor resolves it from the light names associated with that channel's members.
 Channel positions (x, y, z in Hue's normalized coordinate space) are stored and used
 for spatial layout sampling.
 
-See [Layouts](@/studio/layouts.md) for how to position the bridge's zones on the
+See [Layouts](@/studio/layouts.md) for how to position the bridge's segments on the
 canvas.
 
 ## Performance
@@ -170,8 +203,8 @@ This is not a hard failure.
 
 Verify an entertainment area is active in the Hue app and that the correct
 `entertainment_config` is set. Check `hypercolor devices list`: an `active` status
-means frames are flowing. A bridge sitting at `known` is missing credentials and
-needs a re-pair.
+means the bridge is connected. If it stays at `known`, check pairing and
+make sure the bridge has an Entertainment area or at least one selected light.
 
 ### Wrong colors
 
