@@ -23,6 +23,7 @@ use tracing::warn;
 use super::index::{
     AssetEvent, AssetIndex, AssetScanStatus, AssetWarning, INDEX_VERSION, MediaAssetRecord,
 };
+use crate::effect::media::animation_info;
 use crate::persistence::{AtomicFileWriter, PersistenceError, serialize_json_pretty};
 
 const OBJECTS_DIR: &str = "objects";
@@ -343,8 +344,46 @@ impl AssetLibrary {
         {
             library.rebuild_index_from_objects()?;
         }
+        library.read_missing_animation_metadata();
 
         Ok(library)
+    }
+
+    /// Read the frame count and duration of animated assets whose records
+    /// have none, which is every one stored before uploads recorded them.
+    fn read_missing_animation_metadata(&mut self) {
+        let mut candidate = self.index.clone();
+        let mut changed = false;
+        for record in self.index.records() {
+            if record.frame_count.is_some()
+                || !matches!(
+                    record.mime_type.as_str(),
+                    "image/gif" | "image/apng" | "image/webp"
+                )
+            {
+                continue;
+            }
+            let Some(animation) = self
+                .object_path_for_hash(&record.hash_sha256)
+                .ok()
+                .and_then(|path| File::open(path).ok())
+                .and_then(|file| animation_info(std::io::BufReader::new(file), &record.mime_type))
+            else {
+                continue;
+            };
+            if let Some(record) = candidate.get_mut(record.id) {
+                record.frame_count = Some(animation.frame_count);
+                record.duration_us = animation.duration_us;
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        match self.persist_index_snapshot(&candidate) {
+            Ok(()) => self.index = candidate,
+            Err(error) => warn!(%error, "Could not record animation metadata for stored assets"),
+        }
     }
 
     #[must_use]
@@ -979,6 +1018,10 @@ fn scan_metadata(
         let (width, height) = image.dimensions();
         metadata.intrinsic_width = Some(width);
         metadata.intrinsic_height = Some(height);
+    }
+    if let Some(animation) = animation_info(std::io::Cursor::new(bytes), &metadata.mime_type) {
+        metadata.frame_count = Some(animation.frame_count);
+        metadata.duration_us = animation.duration_us;
     }
 
     Ok(metadata)
