@@ -3856,9 +3856,12 @@ mod tests {
     #[test]
     fn preview_cadence_publishes_at_one_even_interval() {
         // Integer ratios retain exact source-frame alignment.
-        for (render_fps, target_fps, expected_us) in
-            [(60, 30, 33_332), (60, 60, 16_666), (30, 30, 33_333)]
-        {
+        for (render_fps, target_fps, expected_us) in [
+            (60, 15, 66_664),
+            (60, 30, 33_332),
+            (60, 60, 16_666),
+            (30, 30, 33_333),
+        ] {
             let intervals = published_intervals(every(render_fps), target_fps, 600);
             assert!(!intervals.is_empty());
             let (min, max) = (
