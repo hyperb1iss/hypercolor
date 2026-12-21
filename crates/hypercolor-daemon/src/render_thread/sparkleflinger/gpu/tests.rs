@@ -2141,6 +2141,7 @@ fn immutable_scene_pool_covers_three_overlapping_generations_without_growth() {
         compositor.snapshot_current_output_frame().is_err(),
         "a fourth overlapping lease is outside the serial executor ownership bound"
     );
+    assert!(!compositor.has_pending_output_submission());
     let first_storage_id = first.storage_id;
     drop(first);
     let recycled = compositor

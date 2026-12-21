@@ -5,10 +5,11 @@ use hypercolor_types::device::DeviceId;
 use hypercolor_types::scene::{DisplayFaceTarget, Zone, ZoneId};
 
 use super::ZoneRuntime;
+#[cfg(any(test, feature = "wgpu"))]
+use super::model::RetainedMaterializedZoneFrame;
 use super::model::{
     DisplayZoneCanvasFrame, PendingDisplayZoneFrame, RetainedBackdropFrame,
-    RetainedDirectZoneFrame, RetainedMaterializedZoneFrame, ZoneContent, ZoneContentKey,
-    ZoneContentRevision,
+    RetainedDirectZoneFrame, ZoneContent, ZoneContentKey, ZoneContentRevision,
 };
 use super::scope_classes::ZoneClassKey;
 use super::zone_state::zone_publishes_direct_canvas;
@@ -126,6 +127,7 @@ impl ZoneRuntime {
             .then(|| retained.frame.clone())
     }
 
+    #[cfg(any(test, feature = "wgpu"))]
     pub(crate) fn reuse_latest_materialized_zone_frame(
         &self,
         zone_id: ZoneId,
@@ -244,6 +246,7 @@ impl ZoneRuntime {
 
     /// The screen's latest backdrop frame as it is placed now, whatever its
     /// age: what the screen keeps showing while its next frame is made.
+    #[cfg(feature = "wgpu")]
     pub(crate) fn reuse_latest_backdrop_frame(
         &self,
         screen: &PlacedScreen,
@@ -307,6 +310,7 @@ impl ZoneRuntime {
             .retain(|device_id, _| device_ids.contains(device_id));
     }
 
+    #[cfg(any(test, feature = "wgpu"))]
     pub(crate) fn retain_materialized_zone_frame(
         &mut self,
         zone_id: ZoneId,

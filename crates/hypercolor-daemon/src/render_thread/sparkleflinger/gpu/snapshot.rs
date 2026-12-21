@@ -1,3 +1,4 @@
+use crate::render_thread::sparkleflinger::gpu::submit;
 use std::sync::Arc;
 
 use crate::render_thread::producer_queue::{
@@ -14,16 +15,17 @@ use crate::render_thread::render_zones::ZoneClassKey;
 impl GpuSparkleFlinger {
     pub(crate) fn current_output_frame(&mut self) -> Result<Option<GpuTextureFrame>> {
         self.flush_pending_output_submission()?;
-        let Some(surfaces) = self.surfaces.as_ref() else {
-            return Ok(None);
-        };
-        let Some(texture) = self.current_output.map(|output| match output {
+        Ok(self.output_for_snapshot())
+    }
+
+    /// Only a stabilization copy may consume this handle before submission.
+    pub(crate) fn output_for_snapshot(&self) -> Option<GpuTextureFrame> {
+        let surfaces = self.surfaces.as_ref()?;
+        let texture = match self.current_output? {
             GpuCompositorOutputSurface::Front => &surfaces.front,
             GpuCompositorOutputSurface::Back => &surfaces.back,
-        }) else {
-            return Ok(None);
         };
-        Ok(Some(GpuTextureFrame {
+        Some(GpuTextureFrame {
             width: surfaces.width,
             height: surfaces.height,
             storage_id: texture.storage_id,
@@ -33,7 +35,40 @@ impl GpuSparkleFlinger {
             view: texture.view.clone(),
             immutable_lease: None,
             native_screen_lease: None,
-        }))
+        })
+    }
+
+    /// The snapshot must be submitted before another composition can replace
+    /// the output. Append it to the producing encoder when that frame is open.
+    fn copy_snapshot(
+        &mut self,
+        source: &GpuTextureFrame,
+        destination: &wgpu::Texture,
+    ) -> Result<()> {
+        let copy = |encoder: &mut wgpu::CommandEncoder| {
+            encoder.copy_texture_to_texture(
+                source.texture.as_image_copy(),
+                destination.as_image_copy(),
+                texture_extent(source.width, source.height),
+            );
+        };
+        if let Some(encoder) = self
+            .frame_in_flight
+            .as_mut()
+            .and_then(super::FrameInFlight::encoder_mut)
+        {
+            copy(encoder);
+            return self.flush_pending_output_submission();
+        }
+        self.flush_pending_output_submission()?;
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("SparkleFlinger snapshot"),
+            });
+        copy(&mut encoder);
+        submit(&self.queue, Some(encoder.finish()));
+        Ok(())
     }
 
     pub(crate) fn snapshot_projected_zone_frame(
@@ -42,40 +77,20 @@ impl GpuSparkleFlinger {
         frame: GpuTextureFrame,
     ) -> Result<GpuTextureFrame> {
         debug_assert_eq!(frame.origin, GpuTextureFrameOrigin::CompositorOutput);
-        self.flush_pending_output_submission()?;
-        let snapshot = self
+        let Some(snapshot) = self
             .projected_zone_snapshots
             .get_mut(&key)
             .and_then(Option::as_mut)
-            .context("projected zone GPU snapshot was not admitted before rendering")?;
-        anyhow::ensure!(
-            snapshot.width == frame.width && snapshot.height == frame.height,
-            "projected zone GPU snapshot dimensions do not match the rendered frame"
-        );
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("SparkleFlinger projected zone snapshot"),
-            });
-        encoder.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &frame.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyTextureInfo {
-                texture: &snapshot.texture.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            texture_extent(frame.width, frame.height),
-        );
-        let _ =
-            crate::render_thread::sparkleflinger::gpu::submit(&self.queue, Some(encoder.finish()));
+        else {
+            self.flush_pending_output_submission()?;
+            anyhow::bail!("projected zone GPU snapshot was not admitted before rendering");
+        };
+        if snapshot.width != frame.width || snapshot.height != frame.height {
+            self.flush_pending_output_submission()?;
+            anyhow::bail!("projected zone GPU snapshot dimensions do not match the rendered frame");
+        }
         snapshot.content_generation = snapshot.content_generation.saturating_add(1);
-        Ok(GpuTextureFrame {
+        let retained = GpuTextureFrame {
             width: snapshot.width,
             height: snapshot.height,
             storage_id: snapshot.texture.storage_id,
@@ -85,11 +100,13 @@ impl GpuSparkleFlinger {
             view: snapshot.texture.view.clone(),
             immutable_lease: Some(Arc::clone(&snapshot.lease)),
             native_screen_lease: None,
-        })
+        };
+        self.copy_snapshot(&frame, &retained.texture)?;
+        Ok(retained)
     }
 
     pub(crate) fn snapshot_current_output_frame(&mut self) -> Result<Option<GpuTextureFrame>> {
-        let Some(frame) = self.current_output_frame()? else {
+        let Some(frame) = self.output_for_snapshot() else {
             return Ok(None);
         };
         self.snapshot_scene_frame(frame).map(Some)
@@ -117,44 +134,21 @@ impl GpuSparkleFlinger {
         if frame.origin == GpuTextureFrameOrigin::ImmutableSnapshot {
             return Ok(frame);
         }
-        self.flush_pending_output_submission()?;
-        let snapshot = self
-            .immutable_scene_snapshots
-            .iter_mut()
-            .find(|snapshot| {
-                snapshot.width == frame.width
-                    && snapshot.height == frame.height
-                    && Arc::strong_count(&snapshot.lease) == 1
-            })
-            .context("all pre-admitted immutable GPU scene snapshots are still leased")?;
-        anyhow::ensure!(
-            snapshot.texture.storage_id != frame.storage_id,
-            "immutable GPU scene snapshot cannot alias its source texture"
-        );
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("SparkleFlinger immutable scene snapshot"),
-            });
-        encoder.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &frame.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyTextureInfo {
-                texture: &snapshot.texture.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            texture_extent(frame.width, frame.height),
-        );
-        let _ =
-            crate::render_thread::sparkleflinger::gpu::submit(&self.queue, Some(encoder.finish()));
+        let Some(snapshot) = self.immutable_scene_snapshots.iter_mut().find(|snapshot| {
+            snapshot.width == frame.width
+                && snapshot.height == frame.height
+                && Arc::strong_count(&snapshot.lease) == 1
+        }) else {
+            // Keep the composition and its cached uploads valid for a retry.
+            self.flush_pending_output_submission()?;
+            anyhow::bail!("all pre-admitted immutable GPU scene snapshots are still leased");
+        };
+        if snapshot.texture.storage_id == frame.storage_id {
+            self.flush_pending_output_submission()?;
+            anyhow::bail!("immutable GPU scene snapshot cannot alias its source texture");
+        }
         snapshot.content_generation = snapshot.content_generation.saturating_add(1);
-        Ok(GpuTextureFrame {
+        let retained = GpuTextureFrame {
             width: snapshot.width,
             height: snapshot.height,
             storage_id: snapshot.texture.storage_id,
@@ -164,7 +158,9 @@ impl GpuSparkleFlinger {
             view: snapshot.texture.view.clone(),
             immutable_lease: Some(Arc::clone(&snapshot.lease)),
             native_screen_lease: None,
-        })
+        };
+        self.copy_snapshot(&frame, &retained.texture)?;
+        Ok(retained)
     }
 
     pub(crate) fn restore_scene_frame(&mut self, frame: &GpuTextureFrame) -> Result<()> {
@@ -198,8 +194,7 @@ impl GpuSparkleFlinger {
             },
             texture_extent(frame.width, frame.height),
         );
-        let _ =
-            crate::render_thread::sparkleflinger::gpu::submit(&self.queue, Some(encoder.finish()));
+        let _ = submit(&self.queue, Some(encoder.finish()));
         surfaces.front_contents = None;
         surfaces.back_contents = None;
         self.current_output = Some(GpuCompositorOutputSurface::Front);

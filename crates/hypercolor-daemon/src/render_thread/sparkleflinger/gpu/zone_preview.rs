@@ -10,7 +10,6 @@
 //! that ring across frames and extra writers would eventually overwrite it.
 
 use std::sync::mpsc::{self, TryRecvError};
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 use hypercolor_types::canvas::{
@@ -28,8 +27,9 @@ use super::{
     PREVIEW_SCALE_PARAM_BYTES, PendingUploadBuffers, ensure_readback_buffer_capacity,
     ensure_storage_buffer_capacity, try_create_gpu_resources,
 };
-use crate::render_thread::producer_queue::{GpuTextureFrameOrigin, ProducerFrame};
-use crate::render_thread::sparkleflinger::ZonePreviewStage;
+use crate::render_thread::producer_queue::{
+    GpuTextureFrameOrigin, NativeScreenTextureLease, ProducerFrame,
+};
 
 const ZONE_PREVIEW_BIND_GROUP_CACHE_CAP: usize = 4;
 
@@ -52,7 +52,6 @@ pub(super) struct GpuZonePreviewLane {
     surfaces: RenderSurfacePool,
     source: Option<GpuDisplaySourceTexture>,
     source_retry: Option<super::admission::AdmissionRetry<(u32, u32)>>,
-    pending_upload_buffers: PendingUploadBuffers,
     bind_groups: Vec<CachedZonePreviewBindGroup>,
     pending: Option<PendingZonePreviewMap>,
     latest: Option<PublishedSurface>,
@@ -68,50 +67,77 @@ struct CachedZonePreviewBindGroup {
 
 struct PendingZonePreviewMap {
     content: ZonePreviewContentKey,
-    submission_index: wgpu::SubmissionIndex,
-    receiver: Option<mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>>,
-    map_ready: bool,
+    receiver: mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
+}
+
+#[derive(Default)]
+struct ZonePreviewBatch {
+    encoder: Option<wgpu::CommandEncoder>,
+    native_screen_leases: Vec<NativeScreenTextureLease>,
+    uploads: PendingUploadBuffers,
+    staged: bool,
 }
 
 impl GpuSparkleFlinger {
-    /// Scale `frame` to `width` x `height` and start reading the result
-    /// back for `zone_id`. Never waits on the GPU.
-    pub(crate) fn stage_zone_preview(
+    /// Submit every changed zone together. Flush any compositor source before
+    /// encoding the first pass because a flush can release uniform ring slots.
+    pub(crate) fn stage_zone_previews<'a>(
         &mut self,
+        requests: impl Iterator<Item = (ZoneId, &'a ProducerFrame, u32, u32)> + Clone,
+    ) {
+        self.poll_zone_preview_maps();
+        let from_output = |frame: &ProducerFrame| {
+            matches!(frame, ProducerFrame::GpuTexture(texture)
+                if texture.origin == GpuTextureFrameOrigin::CompositorOutput)
+        };
+        let mut output_ready = true;
+        if self.frame_in_flight.is_some()
+            && requests.clone().any(|(_, frame, _, _)| from_output(frame))
+            && let Err(error) = self.flush_pending_output_submission()
+        {
+            tracing::debug!(%error, "GPU zone preview source submission failed");
+            output_ready = false;
+        }
+
+        let mut batch = ZonePreviewBatch::default();
+        for (zone_id, frame, width, height) in requests {
+            if !output_ready && from_output(frame) {
+                continue;
+            }
+            if let Err(error) = self.encode_zone_preview(&mut batch, zone_id, frame, width, height)
+            {
+                tracing::debug!(%error, %zone_id, "GPU zone preview staging failed");
+            }
+        }
+        if batch.staged {
+            let encoder = batch.encoder.expect("staged zone previews have an encoder");
+            let index = super::submit(&self.queue, Some(encoder.finish()));
+            self.retire_native_screen_leases(index, batch.native_screen_leases);
+            self.release_retired_uniform_slots();
+        }
+    }
+
+    fn encode_zone_preview(
+        &mut self,
+        batch: &mut ZonePreviewBatch,
         zone_id: ZoneId,
         frame: &ProducerFrame,
         width: u32,
         height: u32,
-    ) -> Result<ZonePreviewStage> {
+    ) -> Result<()> {
         let Some(source) = gpu_source_frame(frame) else {
-            return Ok(ZonePreviewStage::Unsupported);
+            return Ok(());
         };
         if width == 0 || height == 0 || source.width() == 0 || source.height() == 0 {
-            return Ok(ZonePreviewStage::Unsupported);
+            return Ok(());
         }
         let content = ZonePreviewContentKey {
             source: source.cached_display_source_copy(),
             width,
             height,
         };
-        self.poll_zone_preview_lane(zone_id)?;
+        self.finish_zone_preview_lane(zone_id)?;
         self.ensure_zone_preview_lane(zone_id, width, height)?;
-        if let Some(lane) = self.zone_preview_lanes.get(&zone_id) {
-            if lane.pending.is_some() {
-                return Ok(ZonePreviewStage::Busy);
-            }
-            if lane.latest_content == Some(content) {
-                return Ok(ZonePreviewStage::Current);
-            }
-        }
-        if matches!(
-            frame,
-            ProducerFrame::GpuTexture(texture)
-                if texture.origin == GpuTextureFrameOrigin::CompositorOutput
-        ) {
-            self.flush_pending_output_submission()?;
-        }
-
         let admission_clock = self.admission_clock;
         let device = &self.device;
         let queue = &self.queue;
@@ -120,31 +146,35 @@ impl GpuSparkleFlinger {
             .zone_preview_lanes
             .get_mut(&zone_id)
             .context("GPU zone preview lane should exist after allocation")?;
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("SparkleFlinger GPU zone preview"),
+        if lane.pending.is_some() || lane.latest_content == Some(content) {
+            return Ok(());
+        }
+        let encoder = batch.encoder.get_or_insert_with(|| {
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("SparkleFlinger GPU zone previews"),
+            })
         });
-        let mut native_screen_leases = Vec::new();
         #[cfg(test)]
         let mut source_upload_count = 0;
         let source_ready = prepare_display_source_texture(
             device,
             queue,
             pipeline,
-            &mut encoder,
+            encoder,
             &mut lane.source,
             &mut lane.source_retry,
             admission_clock,
-            &mut lane.pending_upload_buffers,
+            &mut batch.uploads,
             frame,
             Some(&source),
             "SparkleFlinger Zone Preview Source",
-            &mut native_screen_leases,
+            &mut batch.native_screen_leases,
             #[cfg(test)]
             &mut source_upload_count,
         )?;
         if !source_ready {
             // The source texture is waiting out a failed admission.
-            return Ok(ZonePreviewStage::Busy);
+            return Ok(());
         }
         let source_view = if source.needs_display_source_copy() {
             lane.source
@@ -153,7 +183,7 @@ impl GpuSparkleFlinger {
                 .context("GPU zone preview source copy should exist after preparation")?
         } else {
             if let Some(lease) = source.native_screen_lease() {
-                native_screen_leases.push(lease);
+                batch.native_screen_leases.push(lease);
             }
             source.view().clone()
         };
@@ -168,7 +198,7 @@ impl GpuSparkleFlinger {
         }
         {
             pipeline.timings.compute(
-                &mut encoder,
+                encoder,
                 crate::render_thread::sparkleflinger::gpu::timing::GpuStage::PreviewScale,
                 "SparkleFlinger GPU zone preview scale pass",
                 |pass| {
@@ -183,35 +213,53 @@ impl GpuSparkleFlinger {
             );
         }
         encoder.copy_buffer_to_buffer(&lane.output, 0, &lane.readback, 0, lane.used_bytes);
-        let submission_index =
-            crate::render_thread::sparkleflinger::gpu::submit(queue, Some(encoder.finish()));
-        lane.pending_upload_buffers.clear();
-        lane.pending = Some(begin_zone_preview_map(
+        let (sender, receiver) = mpsc::channel();
+        encoder.map_buffer_on_submit(
             &lane.readback,
-            lane.used_bytes,
-            content,
-            submission_index.clone(),
-        ));
+            wgpu::MapMode::Read,
+            ..lane.used_bytes,
+            move |result| {
+                let _ = sender.send(result);
+            },
+        );
+        lane.pending = Some(PendingZonePreviewMap { content, receiver });
+        batch.staged = true;
         #[cfg(test)]
         {
             self.zone_preview_stage_count = self.zone_preview_stage_count.saturating_add(1);
         }
-        self.retire_native_screen_leases(submission_index, native_screen_leases);
-        self.release_retired_uniform_slots();
-        Ok(ZonePreviewStage::Staged)
+        Ok(())
     }
 
-    /// The newest finished preview for `zone_id`, after a non-blocking poll
-    /// of its in-flight readback.
-    pub(crate) fn zone_preview_surface(
+    pub(crate) fn collect_zone_previews(
         &mut self,
-        zone_id: ZoneId,
-    ) -> Result<Option<PublishedSurface>> {
-        self.poll_zone_preview_lane(zone_id)?;
-        Ok(self
+        zones: impl Iterator<Item = ZoneId>,
+    ) -> Vec<(ZoneId, PublishedSurface)> {
+        self.poll_zone_preview_maps();
+        zones
+            .filter_map(|zone_id| {
+                if let Err(error) = self.finish_zone_preview_lane(zone_id) {
+                    tracing::debug!(%error, %zone_id, "GPU zone preview readback failed");
+                }
+                let surface = self.zone_preview_lanes.get(&zone_id)?.latest.clone()?;
+                Some((zone_id, surface))
+            })
+            .collect()
+    }
+
+    /// One nonblocking device poll drives every lane's map callback.
+    fn poll_zone_preview_maps(&mut self) {
+        if self
             .zone_preview_lanes
-            .get(&zone_id)
-            .and_then(|lane| lane.latest.clone()))
+            .values()
+            .any(|lane| lane.pending.is_some())
+            && let Err(error) = self.device.poll(wgpu::PollType::Poll)
+        {
+            tracing::debug!(%error, "GPU zone preview callback poll failed");
+            // A failed poll leaves the affected buffers' map state unknown.
+            self.zone_preview_lanes
+                .retain(|_, lane| lane.pending.is_none());
+        }
     }
 
     /// Drop every lane whose zone `keep` rejects. Dropping a lane's
@@ -253,22 +301,23 @@ impl GpuSparkleFlinger {
         Ok(())
     }
 
-    fn poll_zone_preview_lane(&mut self, zone_id: ZoneId) -> Result<()> {
-        let device = &self.device;
+    fn finish_zone_preview_lane(&mut self, zone_id: ZoneId) -> Result<()> {
         let Some(lane) = self.zone_preview_lanes.get_mut(&zone_id) else {
             return Ok(());
         };
-        let Some(pending) = lane.pending.as_mut() else {
+        let Some(pending) = lane.pending.as_ref() else {
             return Ok(());
         };
-        match poll_zone_preview_map(device, pending) {
-            Ok(true) => {}
-            Ok(false) => return Ok(()),
-            Err(error) => {
-                // A failed poll or map leaves the readback buffer's map state
-                // unknown, so the lane is rebuilt rather than reused.
+        match pending.receiver.try_recv() {
+            Ok(Ok(())) => {}
+            Err(TryRecvError::Empty) => return Ok(()),
+            Ok(Err(error)) => {
                 self.zone_preview_lanes.remove(&zone_id);
-                return Err(error);
+                return Err(error).context("GPU zone preview buffer mapping failed");
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.zone_preview_lanes.remove(&zone_id);
+                anyhow::bail!("GPU zone preview map channel closed before completion");
             }
         }
         let content = pending.content;
@@ -345,7 +394,6 @@ impl GpuZonePreviewLane {
             surfaces,
             source: None,
             source_retry: None,
-            pending_upload_buffers: PendingUploadBuffers::default(),
             bind_groups: Vec::new(),
             pending: None,
             latest: None,
@@ -397,71 +445,5 @@ impl GpuZonePreviewLane {
             });
         }
         bind_group
-    }
-}
-
-fn begin_zone_preview_map(
-    buffer: &wgpu::Buffer,
-    used_bytes: u64,
-    content: ZonePreviewContentKey,
-    submission_index: wgpu::SubmissionIndex,
-) -> PendingZonePreviewMap {
-    let (sender, receiver) = mpsc::channel::<std::result::Result<(), wgpu::BufferAsyncError>>();
-    buffer
-        .slice(..used_bytes)
-        .map_async(wgpu::MapMode::Read, move |result| {
-            let _ = sender.send(result);
-        });
-    PendingZonePreviewMap {
-        content,
-        submission_index,
-        receiver: Some(receiver),
-        map_ready: false,
-    }
-}
-
-fn poll_zone_preview_map(
-    device: &wgpu::Device,
-    pending: &mut PendingZonePreviewMap,
-) -> Result<bool> {
-    if pending.map_ready {
-        return Ok(true);
-    }
-    device
-        .poll(wgpu::PollType::Poll)
-        .context("GPU zone preview callback poll failed")?;
-    if take_zone_preview_map_ready(pending)? {
-        return Ok(true);
-    }
-    match device.poll(wgpu::PollType::Wait {
-        submission_index: Some(pending.submission_index.clone()),
-        timeout: Some(Duration::ZERO),
-    }) {
-        Ok(_) | Err(wgpu::PollError::Timeout) => {}
-        Err(error) => return Err(error).context("GPU zone preview readiness poll failed"),
-    }
-    device
-        .poll(wgpu::PollType::Poll)
-        .context("GPU zone preview callback poll failed")?;
-    take_zone_preview_map_ready(pending)
-}
-
-fn take_zone_preview_map_ready(pending: &mut PendingZonePreviewMap) -> Result<bool> {
-    let Some(receiver) = pending.receiver.take() else {
-        return Ok(pending.map_ready);
-    };
-    match receiver.try_recv() {
-        Ok(Ok(())) => {
-            pending.map_ready = true;
-            Ok(true)
-        }
-        Ok(Err(error)) => Err(error).context("GPU zone preview buffer mapping failed"),
-        Err(TryRecvError::Disconnected) => {
-            anyhow::bail!("GPU zone preview map channel closed before completion")
-        }
-        Err(TryRecvError::Empty) => {
-            pending.receiver = Some(receiver);
-            Ok(false)
-        }
     }
 }

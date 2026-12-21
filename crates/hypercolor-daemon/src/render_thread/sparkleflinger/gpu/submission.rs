@@ -3,6 +3,7 @@ use super::super::PreviewSurfaceRequest;
 use super::GpuSparkleFlinger;
 use super::preview::PendingPreviewReadback;
 use crate::render_thread::producer_queue::NativeScreenTextureLease;
+use crate::render_thread::sparkleflinger::gpu::submit;
 use anyhow::Result;
 use std::time::Duration;
 
@@ -114,6 +115,13 @@ impl FrameInFlight {
         matches!(self.encoder, EncoderStage::Building(_))
     }
 
+    pub(super) fn encoder_mut(&mut self) -> Option<&mut wgpu::CommandEncoder> {
+        match &mut self.encoder {
+            EncoderStage::Building(encoder) => encoder.as_mut(),
+            EncoderStage::Submitted(_) | EncoderStage::Superseded => None,
+        }
+    }
+
     pub(super) fn take_encoder_for_chaining(&mut self) -> Option<wgpu::CommandEncoder> {
         match &mut self.encoder {
             EncoderStage::Building(encoder) => encoder.take(),
@@ -141,8 +149,7 @@ impl FrameInFlight {
             return Some(submission_index);
         }
         let encoder = self.take_encoder_for_chaining()?;
-        let submission_index =
-            crate::render_thread::sparkleflinger::gpu::submit(queue, Some(encoder.finish()));
+        let submission_index = submit(queue, Some(encoder.finish()));
         self.mark_submitted(submission_index.clone());
         Some(submission_index)
     }
@@ -205,8 +212,7 @@ impl GpuSparkleFlinger {
     /// are kept, so a driver that never waits on them, such as an
     /// interactive preview, does not accumulate them.
     pub(in crate::render_thread::sparkleflinger) fn end_gpu_frame(&mut self) {
-        let frame_end =
-            crate::render_thread::sparkleflinger::gpu::submit(&self.queue, std::iter::empty());
+        let frame_end = submit(&self.queue, std::iter::empty());
         self.gpu_frame_ends.push_back(frame_end);
         while self.gpu_frame_ends.len() > MAX_GPU_FRAMES_IN_FLIGHT {
             self.gpu_frame_ends.pop_front();

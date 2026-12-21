@@ -6,10 +6,11 @@ use anyhow::Result;
 use hypercolor_core::bus::DisplayYuv420Frame;
 #[cfg(test)]
 use hypercolor_types::canvas::PublishedSurface;
+use hypercolor_types::device::DisplayFrameFormat;
 use hypercolor_types::scene::ZoneId;
 
 use super::super::super::{
-    DisplayFinalizeCacheKey, DisplayFinalizeFadeBase, DisplayFinalizeParams,
+    DisplayFinalizeCacheKey, DisplayFinalizeFadeBase, DisplayFinalizeParams, DisplayFinalizeRequest,
 };
 use super::super::admission::AdmissionRetry;
 use super::super::readback::copy_mapped_range_into_surface;
@@ -38,7 +39,13 @@ use super::{
     DisplayFinalizeRoute, GpuDisplayFinalizeDispatch, GpuDisplayFinalizeFormat,
     GpuDisplayFinalizeFrame, GpuDisplayFinalizeSurfaceSet, PendingGpuDisplayFinalize,
 };
-use crate::render_thread::producer_queue::ProducerFrame;
+use crate::render_thread::producer_queue::{NativeScreenTextureLease, ProducerFrame};
+
+#[derive(Default)]
+struct DisplayBatch {
+    commands: Vec<wgpu::CommandBuffer>,
+    leases: Vec<NativeScreenTextureLease>,
+}
 
 impl GpuSparkleFlinger {
     #[cfg(test)]
@@ -97,6 +104,7 @@ impl GpuSparkleFlinger {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn begin_finalize_display_face(
         &mut self,
         scene: &ProducerFrame,
@@ -106,6 +114,7 @@ impl GpuSparkleFlinger {
         self.begin_display_finalize(scene, Some(face), params, GpuDisplayFinalizeFormat::Rgba)
     }
 
+    #[cfg(test)]
     pub(crate) fn begin_finalize_display_face_yuv420(
         &mut self,
         scene: &ProducerFrame,
@@ -133,9 +142,6 @@ impl GpuSparkleFlinger {
         self.begin_display_finalize(backdrop, None, params, GpuDisplayFinalizeFormat::Yuv420)
     }
 
-    /// `face` is `None` for a screen that shows its backdrop alone. The pass
-    /// still binds a face texture, so the backdrop stands in for it and the
-    /// encoded parameters give it no weight.
     fn begin_display_finalize(
         &mut self,
         scene: &ProducerFrame,
@@ -143,6 +149,84 @@ impl GpuSparkleFlinger {
         params: DisplayFinalizeParams,
         format: GpuDisplayFinalizeFormat,
     ) -> Result<GpuDisplayFinalizeDispatch> {
+        let mut batch = DisplayBatch::default();
+        let mut result = self.encode_display_finalize(
+            &mut batch,
+            DisplayFinalizeRequest {
+                scene,
+                face,
+                params,
+            },
+            format,
+            std::iter::empty(),
+        );
+        self.submit_display_batch(batch, std::slice::from_mut(&mut result));
+        result
+    }
+
+    /// Each lane owns its encoder so a source admission failure drops just
+    /// that lane's copies. The queue sees the successful lanes in draw order.
+    pub(crate) fn begin_display_finalizations<'a>(
+        &mut self,
+        mut requests: impl ExactSizeIterator<Item = DisplayFinalizeRequest<'a>> + Clone,
+    ) -> Vec<Result<GpuDisplayFinalizeDispatch>> {
+        let mut results = Vec::with_capacity(requests.len());
+        let mut batch = DisplayBatch::default();
+        while let Some(request) = requests.next() {
+            let format = match request.params.cache_key.frame_format {
+                DisplayFrameFormat::Rgb => GpuDisplayFinalizeFormat::Rgba,
+                DisplayFrameFormat::Jpeg => GpuDisplayFinalizeFormat::Yuv420,
+            };
+            results.push(self.encode_display_finalize(
+                &mut batch,
+                request,
+                format,
+                requests.clone(),
+            ));
+        }
+        self.submit_display_batch(batch, &mut results);
+        results
+    }
+
+    fn submit_display_batch(
+        &mut self,
+        batch: DisplayBatch,
+        results: &mut [Result<GpuDisplayFinalizeDispatch>],
+    ) {
+        if batch.commands.is_empty() {
+            return;
+        }
+        let index = super::super::submit(&self.queue, batch.commands);
+        for result in results {
+            let Ok(GpuDisplayFinalizeDispatch::Pending(pending)) = result else {
+                continue;
+            };
+            if let Some(surfaces) = self
+                .display_finalize_surfaces
+                .get_mut(&pending.cache_key)
+                .and_then(DisplayFinalizeRoute::surfaces_mut)
+            {
+                surfaces.pending_upload_buffers.clear();
+            }
+            begin_display_finalize_readback(pending, index.clone());
+        }
+        self.retire_native_screen_leases(index, batch.leases);
+        self.release_retired_uniform_slots();
+    }
+
+    /// A screen with no face binds the backdrop twice and gives the face no weight.
+    fn encode_display_finalize<'a>(
+        &mut self,
+        batch: &mut DisplayBatch,
+        request: DisplayFinalizeRequest<'a>,
+        format: GpuDisplayFinalizeFormat,
+        remaining: impl Iterator<Item = DisplayFinalizeRequest<'a>> + Clone,
+    ) -> Result<GpuDisplayFinalizeDispatch> {
+        let DisplayFinalizeRequest {
+            scene,
+            face,
+            params,
+        } = request;
         if params.width == 0
             || params.height == 0
             || scene.width() == 0
@@ -153,7 +237,11 @@ impl GpuSparkleFlinger {
         }
 
         record_gpu_display_finalize_attempt(format == GpuDisplayFinalizeFormat::Yuv420);
-        self.flush_pending_output_submission()?;
+        // Flushing can retire uniform slots. Once the first lane is
+        // encoded, those slots belong to the batch until submission.
+        if batch.commands.is_empty() {
+            self.flush_pending_output_submission()?;
+        }
         self.retain_current_display_finalize_route(params.cache_key);
         if !self.ensure_display_finalize_surfaces(params.cache_key)? {
             // The route's surfaces are waiting out a failed admission.
@@ -182,7 +270,7 @@ impl GpuSparkleFlinger {
         });
         // Resolved before this route's surfaces are borrowed, like a fade
         // base: the backdrop may already sit in another route's texture.
-        let shared_scene = self.shared_display_backdrop(scene, params.cache_key);
+        let shared_scene = self.shared_display_backdrop(scene, params.cache_key, remaining);
         let admission_clock = self.admission_clock;
         let device = &self.device;
         let queue = &self.queue;
@@ -455,10 +543,9 @@ impl GpuSparkleFlinger {
                 )
             }
         };
-        let submission_index =
-            crate::render_thread::sparkleflinger::gpu::submit(queue, Some(encoder.finish()));
-        surfaces.pending_upload_buffers.clear();
-        let pending = begin_display_finalize_readback(PendingGpuDisplayFinalize::new(
+        batch.commands.push(encoder.finish());
+        batch.leases.extend(native_screen_leases);
+        let pending = PendingGpuDisplayFinalize::new(
             params.cache_key,
             surface_generation,
             format,
@@ -468,12 +555,9 @@ impl GpuSparkleFlinger {
             surfaces.yuv_layout,
             used_bytes,
             mapped_bytes,
-            submission_index.clone(),
             readback_buffer,
             readback_slot,
-        ));
-        self.retire_native_screen_leases(submission_index, native_screen_leases);
-        self.release_retired_uniform_slots();
+        );
         Ok(GpuDisplayFinalizeDispatch::Pending(pending))
     }
 
@@ -633,10 +717,11 @@ impl GpuSparkleFlinger {
     /// same tick. One upload of the frame then serves all of them. `None`
     /// for a frame with no upload identity, for one no other route holds,
     /// and for one this route's own texture holds already.
-    fn shared_display_backdrop(
+    fn shared_display_backdrop<'a>(
         &self,
         backdrop: &ProducerFrame,
         route: DisplayFinalizeCacheKey,
+        remaining: impl Iterator<Item = DisplayFinalizeRequest<'a>> + Clone,
     ) -> Option<wgpu::TextureView> {
         let upload = cached_source_upload(backdrop)?;
         let mut shared = None;
@@ -650,6 +735,13 @@ impl GpuSparkleFlinger {
             };
             if *key == route {
                 return None;
+            }
+            // Queue writes precede every command in the submission. A later
+            // lane replacing its upload would change what this lane reads.
+            if remaining.clone().any(|next| {
+                next.params.cache_key == *key && cached_source_upload(next.scene) != Some(upload)
+            }) {
+                continue;
             }
             shared.get_or_insert_with(|| source.texture.view.clone());
         }

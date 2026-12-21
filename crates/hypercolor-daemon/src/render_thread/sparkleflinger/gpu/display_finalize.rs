@@ -104,7 +104,7 @@ pub(crate) struct PendingGpuDisplayFinalize {
     pub(super) yuv_layout: DisplayYuv420Layout,
     pub(super) used_bytes: u64,
     pub(super) mapped_bytes: u64,
-    pub(super) submission_index: wgpu::SubmissionIndex,
+    submission_index: Option<wgpu::SubmissionIndex>,
     pub(super) buffer: wgpu::Buffer,
     receiver: Option<mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>>,
     map_ready: bool,

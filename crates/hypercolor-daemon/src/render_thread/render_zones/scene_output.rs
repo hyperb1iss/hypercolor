@@ -12,7 +12,7 @@ use super::super::producer_queue::{ProducerFrame, record_producer_frame};
 use super::super::sparkleflinger::{CompositionLayer, SparkleFlinger};
 use super::ZoneRuntime;
 #[cfg(feature = "wgpu")]
-use super::frame_helpers::composed_frame_to_producer_frame;
+use super::frame_helpers::{OutputUse, composed_frame_to_producer_frame};
 use super::projection::compose_authoritative_scene_canvas;
 use super::scope_classes::{multi_class, zone_class_keys};
 use super::zone_state::zone_contributes_to_scene_canvas;
@@ -180,7 +180,8 @@ impl ZoneRuntime {
             self.scene_height,
             &mut layers,
         );
-        let frame = composed_frame_to_producer_frame(composed, sparkleflinger, true);
+        let frame =
+            composed_frame_to_producer_frame(composed, sparkleflinger, OutputUse::ImmutableScene);
         layers.clear();
         self.projected_scene_layers = layers;
         if let Some(frame) = frame {

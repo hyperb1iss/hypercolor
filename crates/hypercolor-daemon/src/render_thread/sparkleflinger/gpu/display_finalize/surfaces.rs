@@ -19,7 +19,6 @@ impl PendingGpuDisplayFinalize {
         yuv_layout: DisplayYuv420Layout,
         used_bytes: u64,
         mapped_bytes: u64,
-        submission_index: wgpu::SubmissionIndex,
         buffer: wgpu::Buffer,
         slot: usize,
     ) -> Self {
@@ -33,7 +32,7 @@ impl PendingGpuDisplayFinalize {
             yuv_layout,
             used_bytes,
             mapped_bytes,
-            submission_index,
+            submission_index: None,
             buffer,
             receiver: None,
             map_ready: false,
