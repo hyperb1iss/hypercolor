@@ -2668,6 +2668,11 @@ fn publish_windows_gpu_outcome(
         .target
         .retain_on_surface_with_capture_allocation(surface, route.capture_lifetime.clone())?;
     let published_at = Instant::now();
+    // A retained frame can expire while the GPU submission is being queued.
+    // Leave history and health unchanged and wait for a newer sequence.
+    if published_at > provenance.freshness_deadline {
+        return Ok(GpuSurfacePublicationDisposition::Retry);
+    }
     let metadata = ScreenPublicationMetadata::try_new(
         source.epoch.clone(),
         publisher.plan_generation(),
@@ -2699,6 +2704,9 @@ fn publish_windows_gpu_outcome(
             tracing::debug!("discarded a GPU frame during a screen plan change");
             Ok(GpuSurfacePublicationDisposition::Retry)
         }
+        Err(super::ScreenPublicationHubError::PublicationFreshnessExpired) => {
+            Ok(GpuSurfacePublicationDisposition::Retry)
+        }
         Err(super::ScreenPublicationHubError::PublicationPressure { .. }) => {
             defer_windows_gpu_route_retry(route, published_at)?;
             Ok(GpuSurfacePublicationDisposition::Retry)
@@ -2713,6 +2721,7 @@ fn publish_windows_reduction_outcome(
     hub: &ScreenPublicationHub,
     fanout: &mut PreparedCpuPublicationFanout,
     outcome: GpuReductionPublishOutcome<'_>,
+    accepted_at: &mut Option<Instant>,
 ) -> anyhow::Result<GpuReductionPublicationDisposition> {
     let provenance = outcome.provenance();
     let route = routes
@@ -2745,7 +2754,7 @@ fn publish_windows_reduction_outcome(
     {
         anyhow::bail!("Windows GPU reduction provenance violated its physical route contract");
     }
-    fanout.publish_prereduced_physical(
+    let report = fanout.publish_prereduced_physical(
         hub,
         route.physical_index,
         outcome.pixels(),
@@ -2754,6 +2763,9 @@ fn publish_windows_reduction_outcome(
         Instant::now(),
         ScreenPublicationHealth::Healthy,
     )?;
+    if report.published() > 0 {
+        *accepted_at = (*accepted_at).max(Some(provenance.captured_at));
+    }
     Ok(GpuReductionPublicationDisposition::Accepted)
 }
 
@@ -2847,25 +2859,36 @@ fn build_exact_cpu_frame(
     .map_err(anyhow::Error::from)
 }
 
-fn exact_runtime_wait(runtime: &WindowsExactRuntime, now: Instant) -> Duration {
+fn exact_runtime_deadlines(runtime: &WindowsExactRuntime) -> impl Iterator<Item = Instant> {
     let gpu_due = runtime
         .gpu
         .as_ref()
-        .and_then(|gpu| gpu.routes.iter().map(windows_gpu_route_attempt_at).min());
+        .into_iter()
+        .flat_map(|gpu| gpu.routes.iter().map(windows_gpu_route_attempt_at));
     let cpu_due = runtime
         .cpu
         .as_ref()
         .and_then(|cpu| cpu.fanout.as_ref())
         .and_then(PreparedCpuPublicationFanout::next_due_at);
+    gpu_due.chain(cpu_due)
+}
+
+// DXGI may block while an already-due route waits for a desktop update.
+// Wake for the next sibling that could still consume the retained desktop.
+fn acquisition_deadline(selected_at: Instant, deadlines: impl Iterator<Item = Instant>) -> Instant {
+    deadlines
+        .filter(|deadline| *deadline > selected_at)
+        .fold(selected_at + FRAME_WAIT, Instant::min)
+}
+
+fn exact_runtime_wait(runtime: &WindowsExactRuntime, now: Instant) -> Duration {
     let reduction_poll = runtime
         .cpu
         .as_ref()
         .and_then(|cpu| cpu.reduction.as_ref())
         .is_some_and(|reduction| reduction.plan.has_pending_routes())
         .then_some(READBACK_POLL_WAIT);
-    gpu_due
-        .into_iter()
-        .chain(cpu_due)
+    exact_runtime_deadlines(runtime)
         .map(|deadline| deadline.saturating_duration_since(now))
         .chain(reduction_poll)
         .min()
@@ -2901,6 +2924,24 @@ fn pump_windows_exact_runtime(
                 .as_ref()
                 .is_some_and(PreparedCpuDesktopReadback::has_pending);
         if let Some(reduction) = &mut cpu.reduction {
+            // One reduction can serve branches with different deadlines.
+            // Let the fanout check each branch's sequence and freshness first.
+            for (index, route) in reduction.routes.iter().enumerate() {
+                if fanout.physical_pending(route.physical_index)
+                    && let Some(retained) = reduction.plan.retained(index)
+                {
+                    let provenance = retained.provenance();
+                    fanout.publish_prereduced_physical(
+                        hub,
+                        route.physical_index,
+                        retained.pixels(),
+                        provenance.source_sequence,
+                        provenance.captured_at,
+                        now,
+                        ScreenPublicationHealth::Healthy,
+                    )?;
+                }
+            }
             reduction
                 .plan
                 .select_routes_for_next_acquisition(|descriptor| {
@@ -2934,9 +2975,11 @@ fn pump_windows_exact_runtime(
         return Ok(exact_runtime_wait(runtime, now));
     }
 
+    let deadline = acquisition_deadline(now, exact_runtime_deadlines(runtime));
     let source = runtime.source.clone();
     let runtime_plan_generation = runtime.binding.plan_generation();
     let mut gpu_accepted_at = None;
+    let mut reduction_accepted_at = None;
     let mut gpu_error = None;
     let mut reduction_error = None;
     let (gpu_plan, mut gpu_routes) = if gpu_requested {
@@ -2973,7 +3016,7 @@ fn pump_windows_exact_runtime(
     let request = CapturePumpRequest::with_reduction(gpu_plan, reduction_plan, native_readback);
     let report = session.pump_with_reduction_feedback(
         request,
-        FRAME_WAIT,
+        deadline.saturating_duration_since(Instant::now()),
         |outcome| {
             let result = gpu_routes
                 .as_deref_mut()
@@ -3006,7 +3049,14 @@ fn pump_windows_exact_runtime(
                         .as_deref_mut()
                         .ok_or_else(|| anyhow!("Windows reduction callback has no bound fanout"))
                         .and_then(|fanout| {
-                            publish_windows_reduction_outcome(routes, &source, hub, fanout, outcome)
+                            publish_windows_reduction_outcome(
+                                routes,
+                                &source,
+                                hub,
+                                fanout,
+                                outcome,
+                                &mut reduction_accepted_at,
+                            )
                         })
                 });
             match result {
@@ -3028,7 +3078,7 @@ fn pump_windows_exact_runtime(
     }
     finish_windows_capture(
         report,
-        gpu_accepted_at,
+        gpu_accepted_at.max(reduction_accepted_at),
         runtime.cpu.as_mut(),
         &source,
         hub,
@@ -3049,7 +3099,10 @@ fn finish_windows_capture(
     if let CaptureLane::Failed(error) = report.gpu {
         return Err(error.into());
     }
-    let mut poll_again = false;
+    let mut poll_again = cpu
+        .as_ref()
+        .and_then(|cpu| cpu.readback.as_ref())
+        .is_some_and(PreparedCpuDesktopReadback::has_pending);
     match report.reduction {
         CaptureLane::Failed(error) => return Err(error.into()),
         CaptureLane::Ready(info) => {
@@ -3060,8 +3113,7 @@ fn finish_windows_capture(
                 readback_bytes = info.readback_bytes(),
                 "advanced Windows descriptor-keyed GPU reductions"
             );
-            latest_sample = Some(Instant::now());
-            poll_again = cpu
+            poll_again |= cpu
                 .as_ref()
                 .and_then(|cpu| cpu.reduction.as_ref())
                 .is_some_and(|reduction| reduction.plan.has_pending_routes());

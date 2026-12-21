@@ -526,7 +526,15 @@ struct SurfaceRoute {
     write_index: usize,
     selected_for_next_acquisition: bool,
     pending: PendingRouteOutcome,
-    pending_source_sequence: Option<u64>,
+    last_accepted_sequence: Option<u64>,
+}
+
+impl SurfaceRoute {
+    fn needs_retained(&self, metadata: &CaptureMetadata, now: Instant) -> bool {
+        self.selected_for_next_acquisition
+            && self.last_accepted_sequence != Some(metadata.sequence)
+            && now.saturating_duration_since(metadata.captured_at) < self.descriptor.freshness()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -765,8 +773,8 @@ impl PreparedGpuSurfacePlan {
 
     /// Select exact routes eligible for the next native acquisition.
     ///
-    /// Once called, selection remains caller-controlled. Pending content is
-    /// retained across deselection and retried when that route is selected.
+    /// Once called, selection remains caller-controlled. A selected route
+    /// can also consume the latest fresh desktop acquired by another lane.
     pub fn select_routes_for_next_acquisition<F>(&mut self, mut select: F)
     where
         F: FnMut(&GpuSurfaceDescriptor) -> bool,
@@ -780,16 +788,14 @@ impl PreparedGpuSurfacePlan {
     /// Whether a native acquisition can advance at least one exact route.
     #[must_use]
     pub fn has_selected_routes(&self) -> bool {
-        !self.selection_controlled
-            || self
-                .routes
-                .iter()
-                .any(|route| route.selected_for_next_acquisition)
+        self.routes
+            .iter()
+            .any(|route| route.selected_for_next_acquisition)
     }
 
     pub(super) fn requires_pointer_for_next_publication(&self) -> bool {
         self.routes.iter().any(|route| {
-            (!self.selection_controlled || route.selected_for_next_acquisition)
+            route.selected_for_next_acquisition
                 && route.descriptor.cursor() == GpuSurfaceCursorPolicy::Include
         })
     }
@@ -981,10 +987,23 @@ impl PreparedGpuSurfacePlan {
         }
     }
 
-    pub(super) fn has_pending_routes(&self) -> bool {
+    // A CPU lane or a faster native route may have acquired the last frame
+    // before the desktop went idle. Each route consumes it on acceptance.
+    pub(super) fn needs_retained(&self, clean: &RetainedDesktop, now: Instant) -> bool {
         self.routes
             .iter()
-            .any(|route| route.pending_source_sequence.is_some())
+            .any(|route| route.needs_retained(&clean.metadata, now))
+    }
+
+    pub(super) fn select_retained_routes(&mut self, clean: &RetainedDesktop, now: Instant) -> bool {
+        for route in &mut self.routes {
+            route.selected_for_next_acquisition = route.needs_retained(&clean.metadata, now);
+        }
+        let selected = self.has_selected_routes();
+        if !selected {
+            self.clear_route_selection();
+        }
+        selected
     }
 
     pub(super) fn publish_with_feedback<F>(
@@ -1015,18 +1034,11 @@ impl PreparedGpuSurfacePlan {
         )?;
         self.validate_clean(clean)?;
         let result = (|| {
-            for route in &mut self.routes {
-                if !self.selection_controlled
-                    || route.selected_for_next_acquisition
-                    || route.pending_source_sequence.is_some()
-                {
-                    route.pending_source_sequence = Some(metadata.sequence);
-                }
-            }
-            for route in self.routes.iter().filter(|route| {
-                (!self.selection_controlled || route.selected_for_next_acquisition)
-                    && route.pending_source_sequence == Some(metadata.sequence)
-            }) {
+            for route in self
+                .routes
+                .iter()
+                .filter(|route| route.selected_for_next_acquisition)
+            {
                 metadata
                     .captured_at
                     .checked_add(route.descriptor.freshness())
@@ -1040,29 +1052,9 @@ impl PreparedGpuSurfacePlan {
         result
     }
 
-    pub(super) fn retry_pending_with_feedback<F>(
-        &mut self,
-        clean: &RetainedDesktop,
-        pointer_resource: Option<&PointerResource>,
-        mut emit: F,
-    ) -> CaptureResult<GpuSurfaceBatchInfo>
-    where
-        F: FnMut(GpuSurfacePublishOutcome) -> GpuSurfacePublicationDisposition,
-    {
-        let metadata = &clean.metadata;
-        let result = (|| {
-            self.validate_clean(clean)?;
-            self.validate_cursor_shape(metadata)?;
-            self.validate_pointer_resource(metadata, pointer_resource)?;
-            self.fanout_pending(clean, pointer_resource, &mut emit)
-        })();
-        self.clear_route_selection();
-        result
-    }
-
-    fn clear_route_selection(&mut self) {
+    pub(super) fn clear_route_selection(&mut self) {
         for route in &mut self.routes {
-            route.selected_for_next_acquisition = false;
+            route.selected_for_next_acquisition = !self.selection_controlled;
         }
     }
 
@@ -1070,8 +1062,7 @@ impl PreparedGpuSurfacePlan {
         if metadata.pointer.visible
             && metadata.pointer.shape.is_none()
             && let Some(route) = self.routes.iter().find(|route| {
-                (!self.selection_controlled || route.selected_for_next_acquisition)
-                    && route.pending_source_sequence == Some(metadata.sequence)
+                route.selected_for_next_acquisition
                     && route.descriptor.cursor() == GpuSurfaceCursorPolicy::Include
             })
         {
@@ -1097,8 +1088,7 @@ impl PreparedGpuSurfacePlan {
             return Ok(());
         };
         let needs_pointer = self.routes.iter().any(|route| {
-            (!self.selection_controlled || route.selected_for_next_acquisition)
-                && route.pending_source_sequence == Some(metadata.sequence)
+            route.selected_for_next_acquisition
                 && route.descriptor.cursor() == GpuSurfaceCursorPolicy::Include
         });
         if needs_pointer
@@ -1112,8 +1102,7 @@ impl PreparedGpuSurfacePlan {
                 .routes
                 .iter()
                 .find(|route| {
-                    (!self.selection_controlled || route.selected_for_next_acquisition)
-                        && route.pending_source_sequence == Some(metadata.sequence)
+                    route.selected_for_next_acquisition
                         && route.descriptor.cursor() == GpuSurfaceCursorPolicy::Include
                 })
                 .expect("a pointer-requiring route exists")
@@ -1145,11 +1134,7 @@ impl PreparedGpuSurfacePlan {
         let mut busy = 0;
         let mut publish_error = None;
         for route_index in 0..self.routes.len() {
-            if self.selection_controlled && !self.routes[route_index].selected_for_next_acquisition
-            {
-                continue;
-            }
-            if self.routes[route_index].pending_source_sequence != Some(metadata.sequence) {
+            if !self.routes[route_index].selected_for_next_acquisition {
                 continue;
             }
             match self.publish_route(route_index, clean, pointer_resource) {
@@ -1192,7 +1177,7 @@ impl PreparedGpuSurfacePlan {
                         if let Some(history) = &mut route.temporal {
                             history.commit(metadata.captured_at);
                         }
-                        route.pending_source_sequence = None;
+                        route.last_accepted_sequence = Some(metadata.sequence);
                     }
                 }
             }
@@ -1675,7 +1660,7 @@ fn create_route(
         write_index: 0,
         selected_for_next_acquisition: true,
         pending: PendingRouteOutcome::None,
-        pending_source_sequence: None,
+        last_accepted_sequence: None,
     })
 }
 
@@ -2699,10 +2684,37 @@ pub(super) mod fixture {
         fixture: &mut PublishedFixture,
         disposition: GpuSurfacePublicationDisposition,
     ) -> CaptureResult<Vec<GpuSurfacePublishOutcome>> {
+        retry_at(fixture, disposition, Instant::now())
+    }
+
+    pub(crate) fn retain_cpu_frame(
+        fixture: &mut PublishedFixture,
+        sequence: u64,
+        captured_at: Instant,
+    ) {
+        // The CPU-only pump updates the desktop without touching the native plan.
+        fixture.clean.metadata.sequence = sequence;
+        fixture.clean.metadata.captured_at = captured_at;
+    }
+
+    pub(crate) fn retry_at(
+        fixture: &mut PublishedFixture,
+        disposition: GpuSurfacePublicationDisposition,
+        now: Instant,
+    ) -> CaptureResult<Vec<GpuSurfacePublishOutcome>> {
         let mut outcomes = Vec::new();
-        fixture.plan.retry_pending_with_feedback(
+        let pending = fixture.plan.needs_retained(&fixture.clean, now);
+        assert_eq!(
+            pending,
+            fixture.plan.select_retained_routes(&fixture.clean, now)
+        );
+        if !pending {
+            return Ok(outcomes);
+        }
+        fixture.plan.publish_with_feedback(
             &fixture.clean,
             fixture.pointer_resource.as_ref(),
+            fixture.plan.duplication_generation,
             |outcome| {
                 outcomes.push(outcome);
                 disposition

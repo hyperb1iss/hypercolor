@@ -496,6 +496,12 @@ impl PreparedGpuSurfacePlan {
 }
 
 impl PreparedGpuReductionPlan {
+    /// No accepted readback exists on this platform.
+    #[must_use]
+    pub fn retained(&self, _index: usize) -> Option<GpuReductionPublishOutcome<'_>> {
+        match self.never {}
+    }
+
     /// No constant buffer exists on this platform.
     #[must_use]
     pub fn constant_buffer_byte_len(&self) -> u64 {

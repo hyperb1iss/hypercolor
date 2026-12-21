@@ -329,6 +329,10 @@ impl PreparedCpuDesktopReadback {
         Ok(true)
     }
 
+    pub(super) fn needs_progress(&self, clean: Option<&RetainedDesktop>) -> bool {
+        self.has_pending() || clean.is_some_and(|clean| self.should_submit(clean))
+    }
+
     pub(super) fn should_submit(&self, clean: &RetainedDesktop) -> bool {
         self.last_submitted_sequence != Some(clean.metadata.sequence)
     }
@@ -711,6 +715,9 @@ pub(super) fn hybrid_sequence_proof_for_test() -> CaptureResult<HybridSequencePr
         Ok(info) => CaptureLane::Ready(info),
         Err(error) => CaptureLane::Failed(error),
     };
+    assert!(!cpu.has_pending());
+    assert!(!cpu.needs_progress(None));
+    assert!(cpu.needs_progress(Some(&clean)));
     super::advance_cpu_clean(&clean, Some(&mut cpu), &mut report.cpu);
     let publication = publication.ok_or_else(|| {
         CaptureError::windows(
@@ -732,6 +739,7 @@ pub(super) fn hybrid_sequence_proof_for_test() -> CaptureResult<HybridSequencePr
             ));
         }
     };
+    assert!(!cpu.needs_progress(Some(&clean)));
     let provenance = publication.provenance();
     Ok(HybridSequenceProof {
         gpu_sequence: provenance.source_sequence,
@@ -772,7 +780,7 @@ fn await_frame(readback: &mut PreparedCpuDesktopReadback) -> CaptureResult<CpuDe
 }
 
 #[cfg(test)]
-fn test_metadata(width: u32, height: u32, sequence: u64) -> CaptureMetadata {
+pub(super) fn test_metadata(width: u32, height: u32, sequence: u64) -> CaptureMetadata {
     CaptureMetadata {
         source_id: Arc::from("fixture:cpu-readback"),
         topology_generation: 3,

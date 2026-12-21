@@ -89,6 +89,37 @@ fn exact_box_list_mutation_preserves_node_exactness_and_iterative_cleanup() {
 }
 
 #[test]
+fn acquisition_wakes_for_siblings_with_offset_capture_deadlines() {
+    let start = Instant::now();
+    let fast_due = start + Duration::from_micros(33_700);
+    let slow_due = start + Duration::from_micros(41_700);
+    let deadlines = [start, fast_due, slow_due];
+    let wake = super::acquisition_deadline(fast_due, deadlines.into_iter());
+    assert_eq!(wake.duration_since(fast_due), Duration::from_millis(8));
+
+    // A delayed retry may be out of phase even at a multiple of the fast cadence.
+    let retry = fast_due + Duration::from_micros(100);
+    let gpu = [fast_due, super::windows_gpu_attempt_at(start, Some(retry))];
+    let wake = super::acquisition_deadline(fast_due, gpu.into_iter().chain(Some(slow_due)));
+    assert_eq!(wake, retry);
+
+    let cpu_due = fast_due + Duration::from_micros(50);
+    let wake = super::acquisition_deadline(fast_due, gpu.into_iter().chain(Some(cpu_due)));
+    assert_eq!(wake, cpu_due);
+}
+
+#[test]
+fn acquisition_ignores_overdue_routes_and_caps_a_distant_deadline() {
+    let start = Instant::now();
+    let now = start + Duration::from_millis(17);
+    let distant = now + Duration::from_secs(1);
+    for deadlines in [[start, now], [now, distant]] {
+        let wake = super::acquisition_deadline(now, deadlines.into_iter());
+        assert_eq!(wake.duration_since(now), super::FRAME_WAIT);
+    }
+}
+
+#[test]
 fn accepted_native_only_frames_start_and_recover_capture_health() {
     use crate::input::screen::{ScreenPublicationHub, ScreenPublicationSlotPolicy};
     use hypercolor_windows_capture::{CaptureLane, CapturePumpReport, GpuSurfaceBatchInfo};
@@ -150,6 +181,33 @@ fn accepted_native_only_frames_start_and_recover_capture_health() {
         assert_eq!(snapshot.state, SourceState::Live);
         assert!(snapshot.issue.is_none());
         assert_eq!(snapshot.last_sample_at, Some(captured_at));
+    }
+}
+
+#[test]
+fn idle_reduction_poll_cannot_start_health_or_replace_a_native_capture_time() {
+    use crate::input::screen::{ScreenPublicationHub, ScreenPublicationSlotPolicy};
+    use hypercolor_windows_capture::{CaptureLane, CapturePumpReport, GpuReductionBatchInfo};
+
+    let hub = ScreenPublicationHub::new(ScreenPublicationSlotPolicy::default());
+    let source = publication_source();
+    for accepted_at in [None, Some(Instant::now())] {
+        let mut observed = None;
+        super::finish_windows_capture(
+            CapturePumpReport {
+                acquired: false,
+                gpu: CaptureLane::Idle,
+                reduction: CaptureLane::Ready(GpuReductionBatchInfo::default()),
+                cpu: CaptureLane::NotRequested,
+            },
+            accepted_at,
+            None,
+            &source,
+            &hub,
+            &mut |time| observed = Some(time),
+        )
+        .expect("idle reduction poll completes");
+        assert_eq!(observed, accepted_at);
     }
 }
 
