@@ -388,21 +388,30 @@ class SyncHypercolorClient:
             )
         )
 
-    def delete_scene(self, scene_id: str) -> DeleteSceneResponse:
-        return self._run(self._client.delete_scene(scene_id))
+    def delete_scene(
+        self, scene_id: str, *, if_match: int | str | None = None
+    ) -> DeleteSceneResponse:
+        return self._run(self._client.delete_scene(scene_id, if_match=if_match))
 
     def activate_scene(
-        self, scene_id: str, *, zones: Sequence[str] | None = None
+        self,
+        scene_id: str,
+        *,
+        zones: Sequence[str] | None = None,
+        if_match: int | str | None = None,
     ) -> ActivateSceneResponse:
-        return self._run(self._client.activate_scene(scene_id, zones=zones))
+        return self._run(self._client.activate_scene(scene_id, zones=zones, if_match=if_match))
 
     def deactivate_scene(
         self,
         *,
         scene: str | None = None,
         zones: Sequence[str] | None = None,
+        if_match: int | str | None = None,
     ) -> SceneDocument:
-        return self._run(self._client.deactivate_scene(scene=scene, zones=zones))
+        return self._run(
+            self._client.deactivate_scene(scene=scene, zones=zones, if_match=if_match)
+        )
 
     def get_zone(self, zone: str) -> ZoneResource:
         return self._run(self._client.get_zone(zone))

@@ -335,7 +335,8 @@ async def test_deactivate_scene_uses_live_tree_route(client: HypercolorClient) -
     await client.deactivate_scene(scene="Movie Night")
     assert json.loads(route.calls[2].request.content) == {"scene": "Movie Night"}
 
-    await client.deactivate_scene(scene=SCENE_ID, zones=["Theater"])
+    await client.deactivate_scene(scene=SCENE_ID, zones=["Theater"], if_match="run-1:21")
+    assert route.calls[3].request.headers["if-match"] == '"run-1:21"'
     assert json.loads(route.calls[3].request.content) == {
         "scene": SCENE_ID,
         "zones": ["Theater"],
@@ -370,7 +371,14 @@ async def test_scenes_are_saved_and_activated_for_named_zones(client: Hypercolor
     )
 
     saved = await client.snapshot_scene("Movie Night", zones=("Theater",))
-    await client.activate_scene(saved.id, zones=[ZONE_ID])
+    await client.activate_scene(saved.id, zones=[ZONE_ID], if_match=18)
+    assert activate.calls[0].request.headers["if-match"] == '"18"'
+
+    delete = respx.delete(f"http://hyperia.test:9420/api/v1/scenes/{saved.id}").mock(
+        return_value=httpx.Response(200, content=_envelope({"id": saved.id, "deleted": True}))
+    )
+    await client.delete_scene(saved.id, if_match="run-1:20")
+    assert delete.calls[0].request.headers["if-match"] == '"run-1:20"'
 
     assert saved.covers == [ZONE_ID]
     assert json.loads(snapshot.calls[0].request.content) == {

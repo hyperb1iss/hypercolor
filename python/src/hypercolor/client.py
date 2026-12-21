@@ -788,17 +788,21 @@ class HypercolorClient:
         *,
         scene: str | None = None,
         zones: Sequence[str] | None = None,
+        if_match: int | str | None = None,
     ) -> SceneDocument:
         """Take a scene off, everywhere or only in the named zones.
 
         Without ``scene`` that is the active one, or with ``zones`` whichever
-        scene each of them shows.
+        scene each of them shows. Pass the live scene fence in ``if_match``
+        to refuse an undo after an intervening edit.
         """
         body = _drop_none({"scene": scene, "zones": list(zones) if zones is not None else None})
         kwargs = generated_deactivate_scene._get_kwargs(
             **({"body": DeactivateSceneRequest.from_dict(body)} if body else {})
         )
-        return await self._generated_contract(kwargs, SceneDocument.from_dict)
+        return await self._generated_contract(
+            _with_if_match(kwargs, if_match), SceneDocument.from_dict
+        )
 
     async def clear_scene(
         self,
@@ -873,6 +877,7 @@ class HypercolorClient:
         *,
         transition_ms: int | None = None,
         zones: Sequence[str] | None = None,
+        if_match: int | str | None = None,
     ) -> ActivateSceneResponse:
         """Put a scene on in every zone it covers, or in the named ones."""
         body = ActivateSceneRequest.from_dict(
@@ -884,7 +889,7 @@ class HypercolorClient:
             )
         )
         return await self._generated_contract(
-            generated_activate_scene._get_kwargs(scene_id, body=body),
+            _with_if_match(generated_activate_scene._get_kwargs(scene_id, body=body), if_match),
             ActivateSceneResponse.from_dict,
         )
 
@@ -909,10 +914,12 @@ class HypercolorClient:
             SceneDocument.from_dict,
         )
 
-    async def delete_scene(self, scene_id: str) -> DeleteSceneResponse:
+    async def delete_scene(
+        self, scene_id: str, *, if_match: int | str | None = None
+    ) -> DeleteSceneResponse:
         """Delete a scene."""
         return await self._generated_contract(
-            generated_delete_scene._get_kwargs(scene_id),
+            _with_if_match(generated_delete_scene._get_kwargs(scene_id), if_match),
             DeleteSceneResponse.from_dict,
         )
 

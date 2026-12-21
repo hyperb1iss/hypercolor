@@ -14,8 +14,11 @@ from ...types import UNSET, Response, Unset
 def _get_kwargs(
     *,
     body: DeactivateSceneRequest | Unset = UNSET,
+    if_match: str | Unset = UNSET,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
+    if not isinstance(if_match, Unset):
+        headers["If-Match"] = if_match
 
     _kwargs: dict[str, Any] = {
         "method": "post",
@@ -105,10 +108,12 @@ def sync_detailed(
     *,
     client: AuthenticatedClient | Client,
     body: DeactivateSceneRequest | Unset = UNSET,
+    if_match: str | Unset = UNSET,
 ) -> Response[ApiErrorBody | DeactivateSceneResponse200]:
     """Take a scene off, everywhere or in some zones
 
     Args:
+        if_match (str | Unset):
         body (DeactivateSceneRequest | Unset): `POST /scene/deactivate`: take a scene off,
             everywhere or in some zones.
             Each zone goes back to the scene beneath.
@@ -123,6 +128,7 @@ def sync_detailed(
 
     kwargs = _get_kwargs(
         body=body,
+        if_match=if_match,
     )
 
     response = client.get_httpx_client().request(
@@ -136,10 +142,12 @@ def sync(
     *,
     client: AuthenticatedClient | Client,
     body: DeactivateSceneRequest | Unset = UNSET,
+    if_match: str | Unset = UNSET,
 ) -> ApiErrorBody | DeactivateSceneResponse200 | None:
     """Take a scene off, everywhere or in some zones
 
     Args:
+        if_match (str | Unset):
         body (DeactivateSceneRequest | Unset): `POST /scene/deactivate`: take a scene off,
             everywhere or in some zones.
             Each zone goes back to the scene beneath.
@@ -155,6 +163,7 @@ def sync(
     return sync_detailed(
         client=client,
         body=body,
+        if_match=if_match,
     ).parsed
 
 
@@ -162,10 +171,12 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient | Client,
     body: DeactivateSceneRequest | Unset = UNSET,
+    if_match: str | Unset = UNSET,
 ) -> Response[ApiErrorBody | DeactivateSceneResponse200]:
     """Take a scene off, everywhere or in some zones
 
     Args:
+        if_match (str | Unset):
         body (DeactivateSceneRequest | Unset): `POST /scene/deactivate`: take a scene off,
             everywhere or in some zones.
             Each zone goes back to the scene beneath.
@@ -180,6 +191,7 @@ async def asyncio_detailed(
 
     kwargs = _get_kwargs(
         body=body,
+        if_match=if_match,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -191,10 +203,12 @@ async def asyncio(
     *,
     client: AuthenticatedClient | Client,
     body: DeactivateSceneRequest | Unset = UNSET,
+    if_match: str | Unset = UNSET,
 ) -> ApiErrorBody | DeactivateSceneResponse200 | None:
     """Take a scene off, everywhere or in some zones
 
     Args:
+        if_match (str | Unset):
         body (DeactivateSceneRequest | Unset): `POST /scene/deactivate`: take a scene off,
             everywhere or in some zones.
             Each zone goes back to the scene beneath.
@@ -211,5 +225,6 @@ async def asyncio(
         await asyncio_detailed(
             client=client,
             body=body,
+            if_match=if_match,
         )
     ).parsed
