@@ -99,8 +99,11 @@ R --> E
 
 **Tools** expose twelve read-only operations and fifteen that can change
 state. Check the `idempotent` annotation before retrying. For example, a
-second `snapshot_scene` can save another scene. A second `deactivate_scene`
-with the same scene ID leaves newer scenes in place.
+second `snapshot_scene` can save another scene. A retry of `deactivate_scene`
+leaves other scene IDs alone, but can remove a newer activation of the same
+scene. To detect intervening changes, pass the `revision` and `run_epoch`
+from `inspect_zone` on the first call and reuse that pair on retries.
+If the daemon reports a conflict, inspect the zone again before acting.
 
 **Resources** are live read-only snapshots the agent can pull for context. The
 `hypercolor://audio` resource updates at roughly 10 Hz when audio is active (not

@@ -4832,6 +4832,31 @@ async fn zone_content_power_and_level_commit_in_one_revision() {
 }
 
 #[tokio::test]
+async fn compose_scene_accepts_whole_number_zone_brightness_without_rounding_fractions() {
+    let (state, _tmp) = isolated_state_with_tempdir();
+    let state = Arc::new(state);
+    let rig = seed_zone_rig(&state).await;
+    let recipe = |brightness: Value| {
+        json!({
+            "name": "Reading",
+            "zones": [{"zone": rig.custom_id, "brightness": brightness}]
+        })
+    };
+    for value in [json!(25), json!(25.0)] {
+        let plan = execute_tool_with_state("compose_scene", &recipe(value), &state)
+            .await
+            .expect("whole percentages are valid JSON Schema integers");
+        assert_eq!(plan["zones"][0]["brightness"], 25);
+    }
+    let error = execute_tool_with_state("compose_scene", &recipe(json!(25.5)), &state)
+        .await
+        .expect_err("fractional percentages must fail schema validation");
+    assert!(
+        matches!(error, ToolError::InvalidParam { param, .. } if param == "zones.0.brightness")
+    );
+}
+
+#[tokio::test]
 async fn snapshot_and_named_deactivation_preserve_newer_scenes() {
     let (state, _tmp) = isolated_state_with_tempdir();
     let state = Arc::new(state);

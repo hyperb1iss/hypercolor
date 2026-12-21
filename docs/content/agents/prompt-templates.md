@@ -61,19 +61,19 @@ The `diagnose` tool returns the same safe diagnostic payload as the default REST
 
 ## setup_automation
 
-Prepare reusable scenes for an external automation system. The template helps the assistant inspect existing scenes and effects, create an empty named scene when needed, activate it, and configure its lighting state.
+Prepare a scene for an external scheduler without changing the lights.
 
 | Argument      | Required | Description                                                                                                                                                                          |
 | ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `description` | no       | A natural-language description of the desired automation, e.g. `dim lights at 10pm`, `warm colors at sunset`. If omitted, the assistant opens an open-ended automation conversation. |
 
-The flow reads `hypercolor://scenes`, `hypercolor://state`, and `hypercolor://effects`. When a new reusable scene is needed, it calls `create_scene`, activates the scene, chooses one catalog effect, and calls `set_effect` once. It uses the returned zone and layer identities with `adjust_controls` for final tuning.
+The assistant reads `hypercolor://scenes`, `hypercolor://state`, and `hypercolor://effects`, then checks each requested zone with `inspect_zone`. For a new look, it previews the zones with `compose_scene`, checks the targets, and repeats the call with `preview: false` and the preview's `revision` and `run_epoch`. To save what is playing now, it uses `snapshot_scene` with the chosen zones.
 
 {% <callout type="warning"> %}
-Hypercolor does not schedule or trigger scenes. Use `inspect_zone` to check each target. Preview a new look with `compose_scene`, then save it with `preview: false` and the returned `revision` and `run_epoch`. Use `snapshot_scene` to save what is playing now. To release only the scheduled scene, call `deactivate_scene` with its saved ID. The external system owns trigger conditions and calls `activate_scene` when they match. See [create_scene in the tools reference](@/agents/tools-reference.md) for the full argument list.
+Hypercolor does not schedule or trigger scenes. Give the external scheduler the saved scene ID and zone IDs. Have it call `activate_scene` when the conditions match and `deactivate_scene` with the same scene ID to release the look. See the [scene tools](@/agents/tools-reference.md#compose-scene) for the full argument lists.
 {% </callout> %}
 
-Remember that scenes are whole-rig configurations. Zones are the flexible canvas partitions inside a scene, and scheduling belongs to the external automation system.
+A scene can cover just the selected zones. Leave global output paused unless the user asks to resume the whole rig.
 
 ## OpenRGB fallback setup
 

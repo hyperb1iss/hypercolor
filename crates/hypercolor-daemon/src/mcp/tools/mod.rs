@@ -183,7 +183,12 @@ fn validate_params(name: &str, params: &Value) -> Result<Value, ToolError> {
     }
 
     let mut normalized = params.clone();
-    normalize_integer_values(&contract.schema, &mut normalized, "")?;
+    normalize_integer_values(
+        contract.schema["$defs"].as_object(),
+        &contract.schema,
+        &mut normalized,
+        "",
+    )?;
     Ok(normalized)
 }
 
@@ -285,11 +290,19 @@ fn undeclared_parameter(schema: &Value, instance: &Value, parameter: &str) -> Op
 /// schema-approved integer nodes prevents handlers from silently substituting
 /// defaults for valid calls.
 fn normalize_integer_values(
+    definitions: Option<&serde_json::Map<String, Value>>,
     schema: &Value,
     instance: &mut Value,
     parameter: &str,
 ) -> Result<(), ToolError> {
-    if schema["type"] == "integer" {
+    let schema = definitions.map_or(schema, |defs| resolve_definition(schema, defs));
+    // Utoipa describes an optional integer as ["integer", "null"].
+    let kind = &schema["type"];
+    if kind == "integer"
+        || kind.as_array().is_some_and(|types| {
+            types.iter().any(|ty| ty == "integer") && !types.iter().any(|ty| ty == "number")
+        })
+    {
         let Value::Number(number) = instance else {
             return Ok(());
         };
@@ -327,7 +340,7 @@ fn normalize_integer_values(
             } else {
                 format!("{parameter}.{name}")
             };
-            normalize_integer_values(child_schema, child, &child_parameter)?;
+            normalize_integer_values(definitions, child_schema, child, &child_parameter)?;
         }
     }
 
@@ -338,7 +351,7 @@ fn normalize_integer_values(
             } else {
                 format!("{parameter}.{index}")
             };
-            normalize_integer_values(item_schema, item, &item_parameter)?;
+            normalize_integer_values(definitions, item_schema, item, &item_parameter)?;
         }
     }
 
