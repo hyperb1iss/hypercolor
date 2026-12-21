@@ -109,15 +109,17 @@ impl Transport for UsbHidTransport {
         transfer_type: TransferType,
     ) -> Result<Vec<u8>, TransportError> {
         self.session
-            .transaction(async |io| {
-                self.write(io, data, transfer_type).await?;
-                if transfer_type == TransferType::HidReport {
-                    io.receive_report(report_id(data)?, data.len(), timeout)
-                        .await
-                } else {
-                    receive_interrupt(io, timeout).await
-                }
-            })
+            .exchange(
+                async |io| self.write(io, data, transfer_type).await,
+                async |io| {
+                    if transfer_type == TransferType::HidReport {
+                        io.receive_report(report_id(data)?, data.len(), timeout)
+                            .await
+                    } else {
+                        receive_interrupt(io, timeout).await
+                    }
+                },
+            )
             .await
     }
 

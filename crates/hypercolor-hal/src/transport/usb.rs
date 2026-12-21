@@ -14,7 +14,7 @@ use tokio::time::timeout;
 use tracing::{debug, trace};
 
 use super::control::FeatureReportSetup;
-use super::{TransportError, format_hex_preview};
+use super::{DEFAULT_PACKET_GAP_TIMEOUT, LogicalReply, TransportError, format_hex_preview};
 
 const IO_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -22,6 +22,19 @@ pub(crate) struct Session<T> {
     inner: Mutex<Option<T>>,
     closed: AtomicBool,
     closing: Notify,
+}
+
+struct ExchangeGuard<'a> {
+    closed: &'a AtomicBool,
+    complete: bool,
+}
+
+impl Drop for ExchangeGuard<'_> {
+    fn drop(&mut self) {
+        if !self.complete {
+            self.closed.store(true, Ordering::Release);
+        }
+    }
 }
 
 pub(crate) trait Drain {
@@ -58,6 +71,33 @@ impl<T: Drain> Session<T> {
             *guard = None;
         }
         result
+    }
+
+    /// Once OUT starts, cancelling its host request cannot prove the device
+    /// did not queue a reply. An interrupted IN can likewise leave an untagged
+    /// tail. Retire the session before releasing the lock in either case.
+    pub(super) async fn exchange<R>(
+        &self,
+        write: impl AsyncFnOnce(&mut T) -> Result<(), TransportError>,
+        read: impl AsyncFnOnce(&mut T) -> Result<R, TransportError>,
+    ) -> Result<R, TransportError> {
+        self.transaction(async move |io| {
+            // Arm only after acquiring the lane and reaping previous transfers.
+            let mut guard = ExchangeGuard {
+                closed: &self.closed,
+                complete: false,
+            };
+            let result = match write(io).await {
+                Ok(()) => read(io).await,
+                // The native OUT deadline also cancels a pending request.
+                Err(error @ TransportError::Timeout { .. }) => return Err(error),
+                Err(error) => Err(error),
+            };
+            // A returned protocol timeout is a completed read.
+            guard.complete = true;
+            result
+        })
+        .await
     }
 
     pub(crate) async fn close(&self) -> Result<(), TransportError> {
@@ -214,6 +254,24 @@ impl<E: TransferQueue> Pipe<E> {
             .expect("a completed transfer returned its buffer");
         trace!(packet_len = data.len(), packet_hex = %format_hex_preview(data, 32), "USB endpoint receive");
         Ok(data)
+    }
+
+    pub(super) async fn read_logical(
+        &mut self,
+        size: usize,
+        timeout: Duration,
+        capacity: Option<usize>,
+    ) -> Result<Vec<u8>, TransportError> {
+        let mut reply = LogicalReply::new(
+            size,
+            capacity.unwrap_or(size),
+            timeout,
+            DEFAULT_PACKET_GAP_TIMEOUT,
+        );
+        while let Some(limit) = reply.next_timeout() {
+            reply.append(self.read(size, limit).await)?;
+        }
+        Ok(reply.bytes)
     }
 }
 

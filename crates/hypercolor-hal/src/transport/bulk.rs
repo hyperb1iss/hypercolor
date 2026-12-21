@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use nusb::transfer::Bulk;
 
 use super::usb::{Endpoints, Session};
-use super::{DEFAULT_PACKET_GAP_TIMEOUT, LogicalReply, Transport, TransportError};
+use super::{Transport, TransportError};
 use crate::protocol::TransferType;
 
 const DEFAULT_REPORT_LEN: usize = 32;
@@ -60,17 +60,7 @@ impl UsbBulkTransport {
     ) -> Result<Vec<u8>, TransportError> {
         match transfer_type {
             TransferType::Primary | TransferType::Bulk => {
-                let size = io.in_size();
-                let mut reply = LogicalReply::new(
-                    size,
-                    capacity.unwrap_or(size),
-                    timeout,
-                    DEFAULT_PACKET_GAP_TIMEOUT,
-                );
-                while let Some(limit) = reply.next_timeout() {
-                    reply.append(io.input.read(size, limit).await)?;
-                }
-                Ok(reply.bytes)
+                io.input.read_logical(io.in_size(), timeout, capacity).await
             }
             TransferType::HidReport => {
                 io.receive_report(self.report_id, DEFAULT_REPORT_LEN, timeout)
@@ -169,10 +159,10 @@ impl Transport for UsbBulkTransport {
         capacity: Option<usize>,
     ) -> Result<Vec<u8>, TransportError> {
         self.session
-            .transaction(async |io| {
-                self.write(io, data, transfer_type).await?;
-                self.read(io, timeout, transfer_type, capacity).await
-            })
+            .exchange(
+                async |io| self.write(io, data, transfer_type).await,
+                async |io| self.read(io, timeout, transfer_type, capacity).await,
+            )
             .await
     }
 

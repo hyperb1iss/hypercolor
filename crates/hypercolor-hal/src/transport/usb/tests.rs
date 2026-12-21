@@ -267,3 +267,92 @@ async fn close_reports_a_stuck_cancellation_and_releases_the_endpoint() {
     ));
     assert!(session.inner.lock().await.is_none());
 }
+
+async fn exchange(session: &Session<Pipe<Queue>>) -> Result<Vec<u8>, TransportError> {
+    session
+        .exchange(
+            async |pipe| pipe.write(&[1], 1).await,
+            async |pipe| pipe.read_logical(4, IO_TIMEOUT, Some(12)).await,
+        )
+        .await
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropped_exchange_never_delivers_an_old_reply_to_a_queued_command() {
+    for mut script in [
+        // OUT won the cancellation race. Its reply is still on the device.
+        vec![Outcome::Hold, Outcome::Success],
+        // One IN packet arrived. Cancelling the next leaves the tail unread.
+        vec![
+            Outcome::Success,
+            Outcome::Input(b"head"),
+            Outcome::Hold,
+            Outcome::Error(TransferError::Cancelled),
+        ],
+    ] {
+        // Reusing the lane would write a new command and read the old reply.
+        script.extend([Outcome::Success, Outcome::Input(b"old")]);
+        let queue = Queue::scripted(script);
+        let cancels = Arc::clone(&queue.cancellations);
+        let session = Session::new(Pipe::new(queue));
+        let (abandoned, queued) = tokio::join!(
+            biased;
+            timeout(Duration::from_millis(1), exchange(&session)),
+            exchange(&session)
+        );
+        assert!(abandoned.is_err());
+        assert!(matches!(queued, Err(TransportError::Closed)), "{queued:?}");
+        assert_eq!(cancels.load(Ordering::Relaxed), 1);
+        session.close().await.expect("reap the pending request");
+        assert!(session.inner.lock().await.is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelled_out_at_the_native_deadline_also_retires_the_session() {
+    let session = Session::new(Pipe::new(Queue::scripted([
+        Outcome::Hold,
+        Outcome::Success,
+        Outcome::Success,
+        Outcome::Input(b"old"),
+    ])));
+    assert!(matches!(
+        exchange(&session).await,
+        Err(TransportError::Timeout { timeout_ms: 1000 })
+    ));
+    assert!(matches!(
+        exchange(&session).await,
+        Err(TransportError::Closed)
+    ));
+    session.close().await.expect("reap the late OUT completion");
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_cancellation_and_normal_read_deadlines_keep_the_lane_usable() {
+    let session = Session::new(Pipe::new(Queue::scripted([
+        Outcome::Success,
+        Outcome::Hold,
+        Outcome::Error(TransferError::Cancelled),
+        Outcome::Success,
+        Outcome::Input(b"full"),
+        Outcome::Hold,
+        Outcome::Error(TransferError::Cancelled),
+        Outcome::Success,
+        Outcome::Input(b"new"),
+    ])));
+    let (first, queued) = tokio::join!(
+        biased;
+        exchange(&session),
+        timeout(Duration::from_millis(1), exchange(&session))
+    );
+    assert!(queued.is_err());
+    assert!(matches!(
+        first,
+        Err(TransportError::Timeout { timeout_ms: 1000 })
+    ));
+    assert_eq!(
+        exchange(&session).await.expect("normal packet gap"),
+        b"full"
+    );
+    assert_eq!(exchange(&session).await.expect("next command"), b"new");
+}
