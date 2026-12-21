@@ -11,7 +11,7 @@ use hypercolor_core::bus::{CanvasFrame, HypercolorBus};
 use hypercolor_core::device::mock::{MockDeviceBackend, MockDeviceConfig};
 use hypercolor_core::device::{BackendManager, DeviceRegistry, SegmentRange};
 use hypercolor_core::engine::{FpsTier, RenderLoop};
-use hypercolor_core::input::InputManager;
+use hypercolor_core::input::{InputManager, SourceKind};
 use hypercolor_core::scene::{SceneManager, make_scene};
 use hypercolor_driver_api::DeviceBackend;
 use hypercolor_types::config::RenderAccelerationMode;
@@ -37,7 +37,9 @@ use crate::render_thread::frame_executor::execute_frame;
 use crate::render_thread::frame_policy::SkipDecision;
 use crate::render_thread::pipeline_runtime::PipelineRuntime;
 use crate::render_thread::sparkleflinger::MediaTextureSourceKey;
-use crate::render_thread::{CanvasDims, RenderThreadState};
+use crate::render_thread::{
+    CanvasDims, InputPublicationConsumer, InputPublicationDemand, RenderThreadState,
+};
 
 mod scoped_transitions;
 
@@ -625,18 +627,27 @@ async fn a_lost_preview_readback_makes_the_preview_due_again() {
 }
 
 /// A picture still being read back when its scene goes dark never reaches
-/// the preview, and the dark one does, even when the loop goes on rendering
-/// for an audio reader and stops without a frame of its own.
+/// the preview. The next frame shows black instead, a picture a viewer can
+/// draw rather than an empty frame it skips, at any preview size, and even
+/// when the loop goes on rendering for an audio reader and so never enters
+/// idle on a frame of its own.
 #[tokio::test]
 async fn a_scene_that_goes_dark_leaves_no_late_picture_on_its_preview() {
-    for audio_reader in [false, true] {
+    for (audio_reader, size) in [(false, 0), (false, 160), (true, 0), (true, 160)] {
+        let case = format!("audio reader: {audio_reader}, preview width: {size}");
         let Some(mut pipeline) = late_preview_pipeline(1).await else {
             return;
         };
         let mut canvas = pipeline.state.preview_runtime.canvas_receiver();
+        canvas.update_demand(preview_demand(15, size, size));
         drop(canvas.borrow_and_update());
         first_preview(&mut pipeline, &mut canvas).await;
-        let spectrum = audio_reader.then(|| pipeline.state.event_bus.spectrum_receiver());
+        let audio = audio_reader.then(|| {
+            pipeline.runtime.frame_loop.input_demands.register(
+                InputPublicationConsumer::PassiveStream,
+                InputPublicationDemand::default().with_source(SourceKind::Audio, 60),
+            )
+        });
         frame_with_preview_in_flight(&mut pipeline).await;
         drop(canvas.borrow_and_update());
 
@@ -650,19 +661,20 @@ async fn a_scene_that_goes_dark_leaves_no_late_picture_on_its_preview() {
             zone.enabled = false;
         }
         pipeline.update_scene(dark).await;
+        let shows_black = |canvas: &mut PreviewFrameReceiver| {
+            let frame = canvas.borrow_and_update();
+            assert!(frame.width > 0, "the dark preview is a picture ({case})");
+            assert_eq!(preview_center(&frame), [0, 0, 0], "{case}");
+        };
         for _ in 0..3 {
             let _ = pipeline.frame().await;
-            assert_eq!(
-                preview_center(&canvas.borrow_and_update()),
-                [0, 0, 0],
-                "a dark scene's preview (audio reader: {audio_reader})"
-            );
+            shows_black(&mut canvas);
         }
-        drop(spectrum);
+        drop(audio);
         for _ in 0..6 {
             let _ = pipeline.frame().await;
+            shows_black(&mut canvas);
         }
-        assert_eq!(preview_center(&canvas.borrow_and_update()), [0, 0, 0]);
     }
 }
 

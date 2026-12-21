@@ -471,8 +471,10 @@ pub(crate) async fn execute_frame(
     frame_loop
         .publication_cadence
         .begin_render_frame(elapsed_us);
+    // A transition still shows the scene it leaves.
     let scene_live = scene_snapshot.effect_demand.effect_running
-        || scene_snapshot.effect_demand.screen_capture_active;
+        || scene_snapshot.effect_demand.screen_capture_active
+        || scene_snapshot.scene_runtime.active_transition.is_some();
     if frame_loop.publication_cadence.scene_went_dark(scene_live) || entering_idle {
         // The loop can stop publishing once the scene is dark, so a preview
         // the cadence skipped here, or an older one still being read back,
@@ -595,7 +597,7 @@ pub(crate) async fn execute_frame(
     })
     .await;
     // Named before anything later in the frame can finish the readback. A dark
-    // scene publishes its own frame, so it waits for no readback.
+    // scene's picture is known, so its preview waits for no readback.
     let composed_previews = ScenePreviewLanes {
         canvas: canvas_preview_due,
         screen_canvas: screen_canvas_preview_due && !scene_snapshot.effect_demand.effect_running,
@@ -816,6 +818,13 @@ pub(crate) async fn execute_frame(
     {
         let mut preview = render.preview_runtime();
         preview.finalize_gpu_preview(&mut render_stage);
+    }
+    if !scene_live && needs_gpu_preview_advance(&render_stage) {
+        render_stage.composed_frame.preview_surface = Some(render.output_artifacts.static_surface(
+            state.canvas_dims.width(),
+            state.canvas_dims.height(),
+            [0, 0, 0],
+        ));
     }
     frame_loop.publication_cadence.settle_scene_previews(
         ScenePreviewReadbacks {
