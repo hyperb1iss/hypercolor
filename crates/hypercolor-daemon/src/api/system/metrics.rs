@@ -8,12 +8,15 @@ use hypercolor_types::config::RenderAccelerationMode;
 use crate::performance::{EffectHealthSummary, LatestFrameMetrics, render_health_counts};
 use crate::preview_runtime::{PreviewDemandSummary, PreviewRuntime};
 
-pub(super) fn effect_health_status(effect_health: EffectHealthSummary) -> EffectHealthStatus {
+pub(super) fn effect_health_status(
+    effect_health: EffectHealthSummary,
+    acceleration: &crate::startup::CompositorAccelerationResolution,
+) -> EffectHealthStatus {
     let health = render_health_counts();
     let servo_health = health.servo;
     let pipeline_health = health.pipeline;
     EffectHealthStatus {
-        gpu_pass_timings: gpu_pass_timings_status(),
+        gpu_pass_timings: gpu_pass_timings_status(acceleration),
         gpu_transfers: gpu_transfer_status(),
         errors_total: effect_health.errors_total,
         fallbacks_applied_total: effect_health.fallbacks_applied_total,
@@ -119,13 +122,23 @@ pub(super) fn effect_health_status(effect_health: EffectHealthSummary) -> Effect
     }
 }
 
-fn gpu_pass_timings_status() -> hypercolor_types::api::system::GpuPassTimingsStatus {
+fn gpu_pass_timings_status(
+    acceleration: &crate::startup::CompositorAccelerationResolution,
+) -> hypercolor_types::api::system::GpuPassTimingsStatus {
     #[cfg(feature = "wgpu")]
     {
-        crate::render_thread::sparkleflinger::gpu::timing::gpu_pass_timings_snapshot()
+        acceleration
+            .gpu_render_device
+            .as_ref()
+            .and_then(crate::render_thread::gpu_device::GpuRenderDevice::gpu_pass_timings)
+            .unwrap_or_else(|| hypercolor_types::api::system::GpuPassTimingsStatus {
+                unavailable_reason: Some("no_current_compositor".to_owned()),
+                ..Default::default()
+            })
     }
     #[cfg(not(feature = "wgpu"))]
     {
+        let _ = acceleration;
         hypercolor_types::api::system::GpuPassTimingsStatus {
             unavailable_reason: Some("wgpu_feature_disabled".to_owned()),
             ..Default::default()
