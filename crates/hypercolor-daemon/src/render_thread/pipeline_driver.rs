@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use tracing::{debug, info};
 
-use crate::deadline::wait_until_deadline;
+use crate::deadline::DeadlineWaiter;
 use hypercolor_core::engine::RenderLoopState;
 
 use super::frame_executor::{execute_frame, service_scene_transactions};
@@ -23,6 +23,7 @@ pub(crate) async fn run_pipeline(
     );
     clear_stale_park(&state).await;
     let mut skip_decision = SkipDecision::None;
+    let mut deadlines = DeadlineWaiter::new();
     let mut next_frame_at = Instant::now();
     let mut rebase_clock_on_resume = false;
     let mut observed_pause_generation = 0;
@@ -34,7 +35,7 @@ pub(crate) async fn run_pipeline(
             skip_decision = SkipDecision::None;
         }
         let scheduled_start = next_frame_at;
-        wait_until_deadline(scheduled_start).await;
+        deadlines.wait_until(scheduled_start).await;
         #[cfg(feature = "persistence-test-hooks")]
         raise_injected_fault(&supervision, &mut runtime);
 

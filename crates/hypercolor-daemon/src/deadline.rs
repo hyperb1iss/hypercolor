@@ -1,7 +1,16 @@
 use std::time::{Duration, Instant};
 
 #[cfg(not(windows))]
+use hypercolor_linux_session::DeadlineTimer;
+
+/// How far ahead of a deadline a wait on the runtime's millisecond timer
+/// ends, so its rounding never carries the wake past the deadline.
+#[cfg(not(windows))]
 pub(crate) const PRECISE_WAKE_GUARD: Duration = Duration::from_millis(1);
+/// How far ahead of a deadline a wait on the kernel's deadline timer ends,
+/// so the wake that follows its expiry still lands before the deadline.
+#[cfg(not(windows))]
+pub(crate) const DEADLINE_TIMER_GUARD: Duration = Duration::from_micros(200);
 #[cfg(not(windows))]
 const PRECISE_WAKE_SPIN_THRESHOLD: Duration = Duration::from_micros(150);
 
@@ -48,18 +57,68 @@ pub(crate) fn coarse_sleep_deadline(deadline: Instant, now: Instant) -> Option<I
         .filter(|coarse_deadline| *coarse_deadline > now)
 }
 
-#[cfg(windows)]
-pub(crate) async fn wait_until_deadline(deadline: Instant) {
-    spin_sleep::sleep_until(deadline);
+/// Waits out the render loop's frame deadlines.
+#[derive(Debug)]
+pub(crate) struct DeadlineWaiter {
+    /// The kernel's deadline timer, where the platform has one. Without it
+    /// a wait sleeps on the runtime's timer and spins the guard band.
+    #[cfg(not(windows))]
+    timer: Option<DeadlineTimer>,
+}
+
+impl DeadlineWaiter {
+    /// Must run inside the tokio runtime whose tasks will wait.
+    pub(crate) fn new() -> Self {
+        Self {
+            #[cfg(not(windows))]
+            timer: DeadlineTimer::new(),
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) async fn wait_until(&mut self, deadline: Instant) {
+        spin_sleep::sleep_until(deadline);
+    }
+
+    #[cfg(not(windows))]
+    pub(crate) async fn wait_until(&mut self, deadline: Instant) {
+        if !self.sleep_on_timer(deadline).await
+            && let Some(coarse_deadline) = coarse_sleep_deadline(deadline, Instant::now())
+        {
+            tokio::time::sleep_until(tokio::time::Instant::from_std(coarse_deadline)).await;
+        }
+        spin_until(deadline);
+    }
+
+    /// Sleep on the kernel's deadline timer until just short of `deadline`.
+    /// False when there is no timer to sleep on.
+    #[cfg(not(windows))]
+    async fn sleep_on_timer(&mut self, deadline: Instant) -> bool {
+        let Some(timer) = self.timer.as_mut() else {
+            return false;
+        };
+        let Some(wake) = deadline
+            .checked_sub(DEADLINE_TIMER_GUARD)
+            .filter(|wake| *wake > Instant::now())
+        else {
+            return true;
+        };
+        match timer.sleep_until(wake).await {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "the kernel deadline timer failed; frames wait on the runtime timer from now on"
+                );
+                self.timer = None;
+                false
+            }
+        }
+    }
 }
 
 #[cfg(not(windows))]
-pub(crate) async fn wait_until_deadline(deadline: Instant) {
-    let now = Instant::now();
-    if let Some(coarse_deadline) = coarse_sleep_deadline(deadline, now) {
-        tokio::time::sleep_until(tokio::time::Instant::from_std(coarse_deadline)).await;
-    }
-
+fn spin_until(deadline: Instant) {
     loop {
         let now = Instant::now();
         if now >= deadline {
@@ -126,6 +185,16 @@ mod tests {
                 .checked_sub(PRECISE_WAKE_GUARD)
                 .expect("guard band should fit within deadline")
         );
+    }
+
+    #[tokio::test]
+    async fn deadline_waiter_never_wakes_before_the_deadline() {
+        let mut waiter = super::DeadlineWaiter::new();
+        for millis in [0, 1, 3, 7] {
+            let deadline = Instant::now() + Duration::from_millis(millis);
+            waiter.wait_until(deadline).await;
+            assert!(Instant::now() >= deadline);
+        }
     }
 
     #[test]

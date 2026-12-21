@@ -1,6 +1,7 @@
-//! Linux session and power event monitors, process inspection, and CPU
-//! scheduling for Hypercolor.
+//! Linux session and power event monitors, process inspection, CPU
+//! scheduling, and the kernel deadline timer for Hypercolor.
 
+mod deadline_timer;
 #[cfg(target_os = "linux")]
 mod logind;
 #[cfg(target_os = "linux")]
@@ -14,6 +15,7 @@ mod systemd;
 use hypercolor_core::session::SessionMonitor;
 use hypercolor_types::session::SessionConfig;
 
+pub use self::deadline_timer::DeadlineTimer;
 #[cfg(target_os = "linux")]
 pub use self::logind::LogindMonitor;
 #[cfg(target_os = "linux")]

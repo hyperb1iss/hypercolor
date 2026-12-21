@@ -27,7 +27,7 @@ hypercolor-types = { workspace = true }
 anyhow = { workspace = true }
 libc = { workspace = true }
 nix = { version = "0.32.0", features = ["process", "signal"] }
-rustix = { version = "1.1.5", features = ["process", "thread"] }
+rustix = { version = "1.1.5", features = ["process", "thread", "time"] }
 sd-notify = "0.5"
 async-trait = { workspace = true }
 futures-core = { workspace = true }
