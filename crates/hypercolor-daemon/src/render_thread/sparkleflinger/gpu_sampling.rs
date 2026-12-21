@@ -146,6 +146,8 @@ struct CachedGpuSamplePass {
 
 #[derive(Debug, Clone)]
 struct CachedGpuSamplingPlan {
+    /// The scene pass can be probed independently before fallback outputs join it.
+    scene_pass: Option<GpuSamplingPlanKey>,
     key: GpuSamplingPlanKey,
     plan: GpuSamplingPlan,
     encoded_points: Vec<u8>,
@@ -885,6 +887,15 @@ impl GpuSpatialSampler {
         height: u32,
         prepared_zones: &[PreparedZonePlan],
     ) -> bool {
+        // A single-zone scene checks residency before its fallback pass is
+        // known. Preserve the combined dispatch when its first pass matches.
+        if let (Some(admitted), Some(cached)) = (&self.admitted_plan, &self.cached_plan)
+            && (admitted.width, admitted.height) == (width, height)
+            && let Some(scene_pass) = cached.scene_pass
+            && GpuSamplingPlan::key_for_plans([prepared_zones]) == Some(scene_pass)
+        {
+            return true;
+        }
         let preparation = self.prepare_plan(device, width, height, prepared_zones);
         let admitted = preparation.is_admitted();
         self.apply_preparation(preparation);
@@ -1049,6 +1060,10 @@ impl GpuSpatialSampler {
         GpuSamplingPreparation::replace(
             admission,
             CachedGpuSamplingPlan {
+                scene_pass: match passes {
+                    [scene, _, ..] => GpuSamplingPlan::key_for_plans([scene.prepared_zones]),
+                    _ => None,
+                },
                 key: plan_key,
                 plan,
                 encoded_points,

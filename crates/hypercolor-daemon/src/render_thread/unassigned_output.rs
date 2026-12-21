@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use hypercolor_core::device::BackendManager;
@@ -55,18 +56,15 @@ impl<'a> UnassignedOutputPlanner<'a> {
             }
             UnassignedBehavior::Hold => UnassignedOutputZones::None,
             UnassignedBehavior::Fallback(zone_id) => {
-                let zones = self
-                    .fallback_zone_colors(*zone_id, zones, zone_canvases, &cached)?
-                    .unwrap_or_else(|| cached.black_zones.iter().cloned().collect());
-                UnassignedOutputZones::Owned(zones)
+                match self.fallback_zone_colors(*zone_id, zones, zone_canvases, &cached)? {
+                    Some(zones) => UnassignedOutputZones::Owned(zones),
+                    None => UnassignedOutputZones::Cached(Arc::clone(&cached.black_zones)),
+                }
             }
         };
 
         Ok(UnassignedOutputPlan {
-            layout: Arc::new(layout_with_unassigned_zones(
-                cached.source_layout.as_ref(),
-                &cached.zones,
-            )),
+            layout: Arc::clone(&cached.merged_layout),
             appended_zones,
         })
     }
@@ -78,11 +76,20 @@ impl<'a> UnassignedOutputPlanner<'a> {
         }
 
         let unassigned_zones = self.manager.unassigned_output_zones(layout.as_ref());
+        let merged_layout = if unassigned_zones.is_empty() {
+            Arc::clone(&layout)
+        } else {
+            Arc::new(layout_with_unassigned_zones(
+                layout.as_ref(),
+                &unassigned_zones,
+            ))
+        };
         let black_zones = black_zone_colors(&unassigned_zones).into();
         self.cache.store(
             key,
             CachedUnassignedOutput {
                 source_layout: layout,
+                merged_layout,
                 zones: unassigned_zones.into(),
                 black_zones,
             },
@@ -146,21 +153,27 @@ impl<'a> UnassignedOutputPlanner<'a> {
     fn fallback_spatial_engine(
         &mut self,
         fallback_zone: &Zone,
-        unassigned_zones: &[Output],
+        unassigned_zones: &Arc<[Output]>,
         width: u32,
         height: u32,
     ) -> Result<SpatialEngine, SpatialPlanError> {
+        if let Some(engine) = self.cache.fallback_spatial_engine(
+            &fallback_zone.layout,
+            unassigned_zones,
+            width,
+            height,
+        ) {
+            return Ok(engine);
+        }
+
         let mut fallback_layout = fallback_zone.layout.clone();
         fallback_layout.zones = unassigned_zones.to_vec();
         fallback_layout.canvas_width = width;
         fallback_layout.canvas_height = height;
 
-        if let Some(engine) = self.cache.fallback_spatial_engine(&fallback_layout) {
-            return Ok(engine);
-        }
-        let engine = SpatialEngine::try_new(fallback_layout.clone())?;
+        let engine = SpatialEngine::try_new(fallback_layout)?;
         self.cache
-            .store_fallback_spatial_engine(fallback_layout, engine.clone());
+            .store_fallback_spatial_engine(Arc::clone(unassigned_zones), engine.clone());
         Ok(engine)
     }
 }
@@ -171,19 +184,19 @@ pub(crate) struct UnassignedOutputPlan {
 }
 
 impl UnassignedOutputPlan {
-    pub(crate) fn layout(&self) -> &SpatialLayout {
-        self.layout.as_ref()
+    pub(crate) fn layout(&self) -> &Arc<SpatialLayout> {
+        &self.layout
     }
 
-    pub(crate) fn zones_for(&self, base: &[ZoneColors]) -> Vec<ZoneColors> {
+    pub(crate) fn zones_for<'a>(&self, base: &'a [ZoneColors]) -> Cow<'a, [ZoneColors]> {
         if self.appended_zones.is_empty() {
-            return base.to_vec();
+            return Cow::Borrowed(base);
         }
 
         let mut zones = Vec::with_capacity(base.len().saturating_add(self.appended_zones.len()));
         zones.extend_from_slice(base);
         zones.extend_from_slice(self.appended_zones.as_slice());
-        zones
+        Cow::Owned(zones)
     }
 }
 
@@ -401,6 +414,29 @@ mod tests {
 
         assert!(Arc::ptr_eq(&first.zones, &second.zones));
         assert!(Arc::ptr_eq(&first.black_zones, &second.black_zones));
+        assert!(Arc::ptr_eq(&first.merged_layout, &second.merged_layout));
+    }
+
+    #[test]
+    fn unassigned_output_plan_borrows_base_zones_without_cloning_when_no_unassigned_appended() {
+        let manager = BackendManager::new();
+        let layout = Arc::new(sample_layout(&["zone-a"]));
+        let base = vec![hypercolor_types::event::ZoneColors {
+            zone_id: "zone-a".to_owned(),
+            colors: vec![[12, 34, 56]],
+        }];
+
+        let mut cache = UnassignedOutputCache::default();
+        for behavior in [UnassignedBehavior::Hold, UnassignedBehavior::Off] {
+            let plan = UnassignedOutputPlanner::new(&manager, &mut cache)
+                .plan(Arc::clone(&layout), &behavior, &[], &[])
+                .expect("plan with no unassigned outputs should succeed");
+            let zones = plan.zones_for(&base);
+            assert!(
+                matches!(zones, std::borrow::Cow::Borrowed(slice) if std::ptr::eq(slice, base.as_slice())),
+                "expected zero-clone Cow::Borrowed for {behavior:?}"
+            );
+        }
     }
 
     #[test]
@@ -435,12 +471,8 @@ mod tests {
 
         let cached = UnassignedOutputPlanner::new(&manager, &mut cache)
             .cached_unassigned_outputs(Arc::clone(&source_layout));
-        let mut fallback_layout = authored_zones[0].layout.clone();
-        fallback_layout.zones = cached.zones.to_vec();
-        fallback_layout.canvas_width = 1;
-        fallback_layout.canvas_height = 1;
         let first_sampling_plan = cache
-            .fallback_spatial_engine(&fallback_layout)
+            .fallback_spatial_engine(&authored_zones[0].layout, &cached.zones, 1, 1)
             .expect("fallback engine should be cached")
             .sampling_plan();
 
@@ -453,7 +485,7 @@ mod tests {
             )
             .expect("cached fallback layout should remain addressable");
         let second_sampling_plan = cache
-            .fallback_spatial_engine(&fallback_layout)
+            .fallback_spatial_engine(&authored_zones[0].layout, &cached.zones, 1, 1)
             .expect("fallback engine should remain cached")
             .sampling_plan();
 
@@ -470,7 +502,7 @@ mod tests {
             )
             .expect("an equal source layout should remain addressable");
         let third_sampling_plan = cache
-            .fallback_spatial_engine(&fallback_layout)
+            .fallback_spatial_engine(&authored_zones[0].layout, &cached.zones, 1, 1)
             .expect("fallback engine should survive a new layout identity")
             .sampling_plan();
 

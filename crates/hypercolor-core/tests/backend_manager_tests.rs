@@ -3211,6 +3211,23 @@ async fn write_frame_rebuilds_routing_plan_when_zone_brightness_changes() {
 }
 
 #[test]
+fn shared_layout_routing_tracks_copy_on_write_and_mapping_changes() {
+    let mut manager = BackendManager::new();
+    let mut layout = Arc::new(make_layout(vec![make_zone("zone_0", "mock:strip", 5)]));
+    let first = manager.shared_routed_output_signature(&layout);
+    assert_eq!(manager.routed_output_signature(&layout), first);
+    assert_eq!(manager.shared_routed_output_signature(&layout), first);
+    assert_eq!(manager.routing_plan_rebuild_count(), 1);
+
+    Arc::make_mut(&mut layout).zones[0].led_mapping = Some(vec![4, 3, 2, 1, 0]);
+    let remapped = manager.shared_routed_output_signature(&layout);
+    assert_ne!(remapped, first);
+    manager.map_device("mock:strip", "mock", DeviceId::new());
+    assert_ne!(manager.shared_routed_output_signature(&layout), remapped);
+    assert_eq!(manager.routing_plan_rebuild_count(), 3);
+}
+
+#[test]
 fn routed_output_signature_tracks_layout_and_mapping_identity() {
     let first_device = DeviceId::new();
     let second_device = DeviceId::new();
