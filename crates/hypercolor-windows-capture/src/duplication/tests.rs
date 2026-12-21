@@ -330,12 +330,11 @@ fn assert_gpu_parity(
 
 #[test]
 fn embedded_capture_shaders_compile_with_the_system_compiler() {
-    super::gpu_reduction::compile_shaders_for_test().expect("both compute entries compile");
+    super::gpu_reduction::compile_shaders_for_test().expect("capture compute entries compile");
 }
 
-#[test]
-fn exact_linear_area_shader_reads_back_only_the_reduced_plane() {
-    let descriptor = GpuSurfaceDescriptor::new(GpuSurfaceDescriptorConfig {
+fn linear_area_config() -> GpuSurfaceDescriptorConfig {
+    GpuSurfaceDescriptorConfig {
         id: GpuSurfaceDescriptorId::new(
             std::num::NonZeroU64::new(71).expect("fixture id is non-zero"),
         ),
@@ -350,7 +349,12 @@ fn exact_linear_area_shader_reads_back_only_the_reduced_plane() {
         cursor: GpuSurfaceCursorPolicy::Exclude,
         algorithm_revision: std::num::NonZeroU32::MIN,
         freshness: Duration::from_secs(1),
-    });
+    }
+}
+
+#[test]
+fn exact_linear_area_surface_matches_reduced_readback_without_staging() {
+    let descriptor = GpuSurfaceDescriptor::new(linear_area_config());
     let checkerboard = [
         0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0xFF,
     ];
@@ -360,6 +364,110 @@ fn exact_linear_area_shader_reads_back_only_the_reduced_plane() {
 
     assert_eq!(reduced, [188, 188, 188, 0xFF]);
     assert_eq!(reduced.len(), 4);
+
+    let fixture = super::gpu_surface::fixture::publish(&checkerboard, 2, 2, &[descriptor])
+        .expect("linear Area publishes to the shared texture");
+    assert_eq!(fixture.plan.readback_byte_len(), 0);
+    assert_eq!(fixture.plan.publication_buffer_byte_len(), 0);
+    let crate::GpuSurfacePublishOutcome::Published(publication) = &fixture.outcomes[0] else {
+        panic!("first Area publication unexpectedly busy");
+    };
+    assert_eq!(
+        publication.provenance().color_pipeline,
+        GpuSurfaceColorPipeline::LinearSdr
+    );
+    let observed = super::gpu_surface::fixture::readback_and_release(&fixture.plan, publication)
+        .expect("test consumer reads the shared texture");
+    assert_eq!(observed, reduced);
+}
+
+#[test]
+fn native_area_weights_partial_cursor_coverage_and_writes_opaque_padding() {
+    let descriptor = GpuSurfaceDescriptor::new(GpuSurfaceDescriptorConfig {
+        source_region: CaptureRegion::full(3, 1),
+        output_extent: CaptureExtent::try_new(2, 3).expect("output extent"),
+        cursor: GpuSurfaceCursorPolicy::Include,
+        ..linear_area_config()
+    })
+    .with_centered_content(CaptureExtent::try_new(2, 1).expect("content extent"))
+    .expect("content fits");
+    let fixture = super::gpu_surface::fixture::publish_with_pointer(
+        &[0, 0, 0, 255].repeat(3),
+        3,
+        1,
+        &[descriptor],
+        pointer(PointerShapeKind::Color, vec![0, 0, 255, 255]),
+    )
+    .expect("cursor-inclusive Area publication");
+    let crate::GpuSurfacePublishOutcome::Published(publication) = &fixture.outcomes[0] else {
+        panic!("first Area publication unexpectedly busy");
+    };
+    assert!(publication.provenance().cursor_composed);
+    let observed = super::gpu_surface::fixture::readback_and_release(&fixture.plan, publication)
+        .expect("test consumer reads the shared texture");
+    // One red pixel spans two thirds of the first footprint in linear light.
+    let mut expected = [0, 0, 0, 255].repeat(6);
+    expected[8] = 213;
+    assert_eq!(observed, expected);
+}
+
+#[test]
+fn native_temporal_area_blends_in_linear_light_and_bypasses_scene_cuts() {
+    use super::gpu_surface::fixture;
+    use crate::{GpuSurfacePublicationDisposition, GpuSurfacePublishOutcome};
+
+    let surface = |id, threshold| {
+        GpuSurfaceDescriptor::new(GpuSurfaceDescriptorConfig {
+            id: GpuSurfaceDescriptorId::new(NonZeroU64::new(id).expect("fixture id")),
+            source_region: CaptureRegion::full(1, 1),
+            cursor: GpuSurfaceCursorPolicy::Include,
+            ..linear_area_config()
+        })
+        .with_temporal_smoothing(Duration::from_millis(10), threshold)
+        .expect("valid temporal policy")
+    };
+    let mut capture = fixture::publish_with_pointer(
+        &[0, 0, 0, 255],
+        1,
+        1,
+        &[surface(21, 1.0), surface(22, 0.3)],
+        pointer(PointerShapeKind::Color, vec![255; 4]),
+    )
+    .expect("initial white frame publishes");
+    let GpuSurfacePublishOutcome::Published(first) = &capture.outcomes[0] else {
+        panic!("first temporal publication unexpectedly busy");
+    };
+    let captured_at = first.provenance().captured_at;
+    for outcome in capture.outcomes.drain(..) {
+        let GpuSurfacePublishOutcome::Published(publication) = outcome else {
+            panic!("initial frame unexpectedly busy");
+        };
+        assert_eq!(
+            fixture::readback_and_release(&capture.plan, &publication).expect("read first frame"),
+            [255; 4]
+        );
+    }
+    // Remove the cursor at one half-life. One branch keeps the exponential
+    // response while the other recognizes the white-to-black scene cut.
+    let half_life = Duration::from_secs_f64(0.01 * std::f64::consts::LN_2);
+    let outcomes = fixture::republish_at(
+        &mut capture,
+        42,
+        GpuSurfacePublicationDisposition::Accepted,
+        captured_at + half_life,
+    )
+    .expect("black frame publishes");
+    assert_eq!(outcomes.len(), 2);
+    for (outcome, expected) in outcomes.iter().zip([[188, 188, 188, 255], [0, 0, 0, 255]]) {
+        let GpuSurfacePublishOutcome::Published(publication) = outcome else {
+            panic!("second temporal frame unexpectedly busy");
+        };
+        assert_eq!(
+            fixture::readback_and_release(&capture.plan, publication).expect("read second frame"),
+            expected
+        );
+    }
+    assert_eq!(capture.plan.readback_byte_len(), 0);
 }
 
 #[test]

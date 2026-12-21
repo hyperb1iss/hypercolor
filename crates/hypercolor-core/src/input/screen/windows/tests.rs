@@ -54,14 +54,15 @@ use crate::input::screen::{
     RawCaptureSurface, RegisteredScreenBranchDemand, ResolvedScreenBranchDemand,
     ResolvedScreenPublicationDescriptor, ScreenAdmissionCapacity, ScreenAspectPolicy,
     ScreenByteAdmissionCoordinator, ScreenCaptureDemand, ScreenExtentRequest,
-    ScreenInputGraphGeneration, ScreenNativeExecutionTarget, ScreenNativeExecutionTargetId,
-    ScreenNativePreparationPayload, ScreenNativeTargetPreparation, ScreenNativeTargetPreparer,
-    ScreenPayloadKind, ScreenPhysicalGpuDeviceIdentity, ScreenPlanBuilder,
-    ScreenPreparedWorkerToken, ScreenProcessingProfile, ScreenProcessingProfileConfig,
-    ScreenPublicationExecutor, ScreenPublicationExecutorFallbackReason,
-    ScreenPublicationExecutorRequest, ScreenPublicationHealth, ScreenPublicationKind,
-    ScreenPublicationMetadata, ScreenPublicationRequest, ScreenPublicationResidency,
-    ScreenReductionFilter, ScreenSourceSelector, ScreenWorkerBinding, ScreenWorkerBindingState,
+    ScreenInputGraphGeneration, ScreenLetterboxFill, ScreenNativeExecutionTarget,
+    ScreenNativeExecutionTargetId, ScreenNativePreparationPayload, ScreenNativeTargetPreparation,
+    ScreenNativeTargetPreparer, ScreenPayloadKind, ScreenPhysicalGpuDeviceIdentity,
+    ScreenPlanBuilder, ScreenPreparedWorkerToken, ScreenProcessingProfile,
+    ScreenProcessingProfileConfig, ScreenPublicationExecutor,
+    ScreenPublicationExecutorFallbackReason, ScreenPublicationExecutorRequest,
+    ScreenPublicationHealth, ScreenPublicationKind, ScreenPublicationMetadata,
+    ScreenPublicationRequest, ScreenPublicationResidency, ScreenReductionFilter,
+    ScreenSourceSelector, ScreenUpscalePolicy, ScreenWorkerBinding, ScreenWorkerBindingState,
     ScreenWorkerExactLedgerBuilder, ScreenWorkerPreparationTicket,
 };
 use crate::input::status::{ScreenCaptureReductionPath, SourceDiagnostics};
@@ -85,6 +86,71 @@ fn exact_box_list_mutation_preserves_node_exactness_and_iterative_cleanup() {
 
     values.clear();
     assert_eq!(values.iter().count(), 0);
+}
+
+#[test]
+fn accepted_native_only_frames_start_and_recover_capture_health() {
+    use crate::input::screen::{ScreenPublicationHub, ScreenPublicationSlotPolicy};
+    use hypercolor_windows_capture::{CaptureLane, CapturePumpReport, GpuSurfaceBatchInfo};
+
+    let mut reporter = SourceStatusReporter::new(
+        "windows_screen_capture",
+        SourceKind::Screen,
+        "dxgi_desktop_duplication",
+        true,
+        true,
+        true,
+    );
+    reporter.set_source_graph_generation(1);
+    let status = reporter
+        .begin_session()
+        .expect("session starts")
+        .expect("session writer");
+    let hub = ScreenPublicationHub::new(ScreenPublicationSlotPolicy::default());
+    let source = publication_source();
+    let now = Instant::now();
+    let capture = |accepted_at| {
+        super::finish_windows_capture(
+            CapturePumpReport {
+                acquired: true,
+                gpu: CaptureLane::Ready(GpuSurfaceBatchInfo::default()),
+                reduction: CaptureLane::NotRequested,
+                cpu: CaptureLane::NotRequested,
+            },
+            accepted_at,
+            None,
+            &source,
+            &hub,
+            &mut |time| {
+                record_capture_health(
+                    &status,
+                    time,
+                    time + Duration::from_millis(50),
+                    &ReductionTelemetry::default(),
+                );
+            },
+        )
+        .expect("native pump completes");
+    };
+    for (offset, initial) in [
+        (0, SourceState::Starting),
+        (1, SourceState::Unavailable),
+        (2, SourceState::Degraded),
+    ] {
+        if initial == SourceState::Unavailable {
+            status.unavailable(capture_issue(&CaptureError::SessionUnavailable));
+        } else if initial == SourceState::Degraded {
+            status.degraded(capture_issue(&CaptureError::SessionUnavailable));
+        }
+        capture(None);
+        assert_eq!(reporter.handle().snapshot().state, initial);
+        let captured_at = now + Duration::from_millis(offset);
+        capture(Some(captured_at));
+        let snapshot = reporter.handle().snapshot();
+        assert_eq!(snapshot.state, SourceState::Live);
+        assert!(snapshot.issue.is_none());
+        assert_eq!(snapshot.last_sample_at, Some(captured_at));
+    }
 }
 
 #[test]
@@ -895,8 +961,115 @@ fn exact_runtime_identity_survives_retention_mixed_publication_and_removal() {
         .expect("removed branch and runtime resources reclaim after reaping");
 }
 
+fn bounded_native_demand(
+    executor: ScreenPublicationExecutorRequest,
+    profile: ScreenProcessingProfileConfig,
+) -> RegisteredScreenBranchDemand {
+    RegisteredScreenBranchDemand::new(
+        ScreenPublicationRequest::new(
+            ScreenSourceSelector::Configured,
+            ScreenPublicationKind::Surface,
+            executor,
+            ScreenExtentRequest::bounded(
+                NonZeroU32::new(640),
+                NonZeroU32::new(480),
+                ScreenUpscalePolicy::Never,
+            ),
+            ScreenAspectPolicy::Contain,
+            Arc::new(ScreenProcessingProfile::new(profile)),
+        ),
+        NonZeroU32::new(144).expect("test cadence is non-zero"),
+    )
+}
+
 #[test]
-fn unsupported_native_filter_falls_back_to_exact_cpu_bgra() {
+fn default_area_surface_stays_native_across_rotation_and_letterboxing() {
+    let source = publication_source();
+    let target = native_target().with_color_capabilities(super::windows_cpu_color_capabilities());
+    let demand = bounded_native_demand(
+        ScreenPublicationExecutorRequest::SourceNativeRequired(target),
+        ScreenProcessingProfileConfig::default(),
+    );
+    // Exercise the same capture controls bound by the Windows worker.
+    let demand = CaptureConfig::default()
+        .bind_exact_processing_profile(&demand)
+        .expect("runtime defaults bind");
+    let resolved = resolve_windows_publication_branch(&source, &demand)
+        .expect("the default managed profile runs on D3D11")
+        .expect("configured source owns the branch");
+    let branch = resolved.descriptor();
+    assert!(matches!(
+        branch.executor(),
+        ScreenPublicationExecutor::SourceNative(_)
+    ));
+    assert_eq!(branch.executor_fallback(), None);
+    let id = GpuSurfaceDescriptorId::new(NonZeroU64::MIN);
+    let freshness = capture_freshness(resolved.requested_hz());
+    let native = capture_gpu_descriptor(branch, &source, id, freshness).expect("native Area route");
+    assert_eq!(native.filter(), GpuSurfaceFilter::Area);
+    assert_eq!(native.color_pipeline(), GpuSurfaceColorPipeline::LinearSdr);
+    assert_eq!(native.source_rotation(), DisplayRotation::Clockwise90);
+    assert_eq!(
+        native.output_extent(),
+        native_capture_extent(extent(640, 480))
+    );
+    assert_eq!(
+        native.content_extent(),
+        native_capture_extent(extent(640, 360))
+    );
+    let (time_constant, threshold) = native
+        .temporal_smoothing()
+        .expect("runtime smoothing retained");
+    assert_eq!(
+        time_constant,
+        Duration::from_secs_f64(-1.0 / (60.0 * (-f64::from(0.3_f32)).ln_1p()))
+    );
+    assert_eq!(threshold.to_bits(), (100.0_f32 / 765.0).to_bits());
+    let slots = NonZeroU32::new(3).expect("three slots");
+    let source_extent = native_capture_extent(source.logical_extent);
+    let textures = (640 * 480 * (4 * 4 + 36)) + (80 * 60 + 1) * 4;
+    let native_routes = std::slice::from_ref(&native);
+    windows_gpu_candidate_admission(source_extent, native_routes, slots, textures)
+        .expect("three shared slots, renderer target and temporal textures admitted");
+    assert!(
+        windows_gpu_candidate_admission(source_extent, native_routes, slots, textures - 1).is_err()
+    );
+    assert_eq!(branch.geometry().content_y(), 60);
+    assert!(capture_gpu_reduction_descriptor(branch.physical(), &source, id, freshness).is_err());
+}
+
+#[test]
+fn native_area_rejects_unsupported_materialization_without_changing_the_fill() {
+    let source = publication_source();
+    let target = native_target().with_color_capabilities(super::windows_cpu_color_capabilities());
+    let profile = ScreenProcessingProfileConfig {
+        letterbox_fill: ScreenLetterboxFill::Transparent,
+        ..ScreenProcessingProfileConfig::default()
+    };
+    let demand = bounded_native_demand(
+        ScreenPublicationExecutorRequest::SourceNative(target.clone()),
+        profile.clone(),
+    );
+    let resolved = resolve_windows_publication_branch(&source, &demand)
+        .expect("unsupported fill falls back to the CPU")
+        .expect("configured source owns the branch");
+    assert_eq!(
+        resolved.descriptor().executor(),
+        &ScreenPublicationExecutor::Cpu
+    );
+    assert_eq!(
+        resolved.descriptor().processing_profile().letterbox_fill(),
+        ScreenLetterboxFill::Transparent
+    );
+    let required = bounded_native_demand(
+        ScreenPublicationExecutorRequest::SourceNativeRequired(target),
+        profile,
+    );
+    assert!(resolve_windows_publication_branch(&source, &required).is_err());
+}
+
+#[test]
+fn native_target_without_linear_sdr_falls_back_to_exact_cpu_bgra() {
     let source = publication_source();
     let demand = publication_demand(
         ScreenSourceSelector::Configured,

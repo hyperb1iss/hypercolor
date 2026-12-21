@@ -15,6 +15,16 @@ fn dx12_compositor_exposes_one_renderer_bound_screen_target() {
         let target = compositor
             .screen_native_execution_target()
             .expect("DX12 compositor should expose a D3D11On12 target");
+        assert!(
+            target
+                .color_capabilities()
+                .supports_linear_light_sdr_processing()
+        );
+        assert!(
+            !target
+                .color_capabilities()
+                .supports_linear_relative_color_conversion()
+        );
         assert_eq!(
             target.max_texture_dimension().get(),
             compositor.probe.max_texture_dimension_2d

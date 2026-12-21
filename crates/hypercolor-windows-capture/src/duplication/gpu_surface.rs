@@ -1,3 +1,5 @@
+mod temporal;
+
 use std::alloc::Layout;
 use std::mem::size_of;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -7,8 +9,8 @@ use std::time::Instant;
 
 use windows::Win32::Foundation::{CloseHandle, GENERIC_ALL, HANDLE, WAIT_ABANDONED, WAIT_TIMEOUT};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_UNORDERED_ACCESS, D3D11_BUFFER_DESC,
-    D3D11_CPU_ACCESS_FLAG, D3D11_FENCE_FLAG_SHARED, D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX,
+    D3D11_BIND_SHADER_RESOURCE, D3D11_BIND_UNORDERED_ACCESS, D3D11_CPU_ACCESS_FLAG,
+    D3D11_FENCE_FLAG_SHARED, D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX,
     D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SUBRESOURCE_DATA, D3D11_TEXTURE2D_DESC,
     D3D11_USAGE_DEFAULT, ID3D11Buffer, ID3D11ComputeShader, ID3D11Device, ID3D11Device5,
     ID3D11DeviceContext, ID3D11DeviceContext4, ID3D11Fence, ID3D11ShaderResourceView,
@@ -24,8 +26,9 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::core::{Interface, PCWSTR};
 
 use super::gpu_reduction::{
-    GpuReductionError, checked_rgba_row_pitch, create_srv, create_surface_compute_shader,
-    create_texture, create_uav, normalized_pointer, pointer_kind_code, rotation_code,
+    GpuReductionError, TemporalShaders, checked_rgba_row_pitch, create_constant_buffer, create_srv,
+    create_surface_compute_shader, create_texture, create_uav, normalized_pointer,
+    update_exact_params,
 };
 use super::{CaptureMetadata, PointerState, RetainedDesktop};
 use crate::shared::{
@@ -34,40 +37,14 @@ use crate::shared::{
 };
 use crate::{
     CaptureError, CaptureExtent, CaptureResult, GpuAdapterLuid, GpuSharedHandle,
-    GpuSurfaceAdmission, GpuSurfaceColorPipeline, GpuSurfaceCoordinateSpace,
-    GpuSurfaceCursorPolicy, GpuSurfaceDescriptor, GpuSurfaceDescriptorId, GpuSurfaceFormat,
-    GpuSurfacePlanGeneration, GpuSurfaceProvenance, GpuSurfaceSlotId, GpuSurfaceSourceColorSpace,
-    GpuSurfaceSynchronization, GpuSurfaceTargetPreparationResourceQuote,
-    GpuSurfaceUnsupportedReason,
+    GpuSurfaceAdmission, GpuSurfaceCoordinateSpace, GpuSurfaceCursorPolicy, GpuSurfaceDescriptor,
+    GpuSurfaceDescriptorId, GpuSurfaceFormat, GpuSurfacePlanGeneration, GpuSurfaceProvenance,
+    GpuSurfaceSlotId, GpuSurfaceSourceColorSpace, GpuSurfaceSynchronization,
+    GpuSurfaceTargetPreparationResourceQuote, GpuSurfaceUnsupportedReason,
 };
 
 const THREAD_GROUP: u32 = 8;
 static NEXT_SHARED_SURFACE_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct SurfaceShaderParams {
-    source_width: u32,
-    source_height: u32,
-    output_width: u32,
-    output_height: u32,
-    stride: u32,
-    rotation: u32,
-    pointer_kind: u32,
-    pointer_visible: u32,
-    pointer_x: i32,
-    pointer_y: i32,
-    pointer_width: u32,
-    pointer_height: u32,
-    region_x: u32,
-    region_y: u32,
-    region_width: u32,
-    region_height: u32,
-    filter: u32,
-    color_pipeline: u32,
-    cursor_policy: u32,
-    padding: u32,
-}
 
 #[derive(Debug)]
 struct OwnedHandle(HANDLE);
@@ -542,6 +519,7 @@ struct SurfaceSlot {
 }
 
 struct SurfaceRoute {
+    temporal: Option<temporal::History>,
     descriptor: Arc<GpuSurfaceDescriptor>,
     slots: Box<[SurfaceSlot]>,
     allocation_byte_len: u64,
@@ -648,6 +626,7 @@ pub struct PreparedGpuSurfacePlan {
     context: ID3D11DeviceContext,
     context4: ID3D11DeviceContext4,
     shader: ID3D11ComputeShader,
+    temporal_shaders: Option<TemporalShaders>,
     params: ID3D11Buffer,
     routes: Box<[SurfaceRoute]>,
     selection_controlled: bool,
@@ -720,7 +699,13 @@ impl PreparedGpuSurfacePlan {
             .cast::<ID3D11Device5>()
             .map_err(|_| unsupported_fence_error(descriptors))?;
         let shader = create_surface_compute_shader(device).map_err(capture_gpu_error)?;
-        let params = create_surface_params(device).map_err(capture_gpu_error)?;
+        let temporal_shaders = descriptors
+            .iter()
+            .any(|descriptor| descriptor.temporal_smoothing().is_some())
+            .then(|| TemporalShaders::new(device))
+            .transpose()
+            .map_err(capture_gpu_error)?;
+        let params = create_constant_buffer(device).map_err(capture_gpu_error)?;
         let mut routes = Vec::new();
         routes.try_reserve_exact(descriptors.len()).map_err(|_| {
             CaptureError::ResourceExhausted {
@@ -754,6 +739,7 @@ impl PreparedGpuSurfacePlan {
             context: context.clone(),
             context4,
             shader,
+            temporal_shaders,
             params,
             routes: routes.into_boxed_slice(),
             selection_controlled: false,
@@ -1203,6 +1189,9 @@ impl PreparedGpuSurfacePlan {
                         &route.slots[slot_index].publication,
                     )));
                     if disposition == GpuSurfacePublicationDisposition::Accepted {
+                        if let Some(history) = &mut route.temporal {
+                            history.commit(metadata.captured_at);
+                        }
                         route.pending_source_sequence = None;
                     }
                 }
@@ -1450,51 +1439,43 @@ impl PreparedGpuSurfacePlan {
             .then_some(pointer)
             .and_then(|pointer| pointer.shape.as_ref().filter(|_| pointer.visible));
         let output = descriptor.output_extent();
-        let region = descriptor.source_region();
-        let params = SurfaceShaderParams {
-            source_width: metadata.source_width,
-            source_height: metadata.source_height,
-            output_width: output.width(),
-            output_height: output.height(),
-            stride: 0,
-            rotation: rotation_code(metadata.rotation),
-            pointer_kind: shape.map_or(0, |shape| pointer_kind_code(shape.kind)),
-            pointer_visible: u32::from(shape.is_some()),
-            pointer_x: pointer.position_x,
-            pointer_y: pointer.position_y,
-            pointer_width: shape.map_or(0, |shape| shape.width),
-            pointer_height: shape.map_or(0, |shape| shape.visible_height()),
-            region_x: region.origin_x(),
-            region_y: region.origin_y(),
-            region_width: region.width(),
-            region_height: region.height(),
-            filter: 0,
-            color_pipeline: 0,
-            cursor_policy: u32::from(descriptor.cursor() == GpuSurfaceCursorPolicy::Include),
-            padding: 0,
-        };
-        update_params(&self.context, &self.params, &params);
-        let srvs = [
-            Some(clean.srv.clone()),
-            shape.and(pointer_resource.map(|resource| resource.srv.clone())),
-        ];
-        let uavs = [Some(slot.uav.clone())];
-        // SAFETY: prepared descriptors, views, and constants match the shader
-        // contract. HLSL clips dispatch overhang to the exact output extent.
+        update_exact_params(
+            &self.context,
+            &self.params,
+            &descriptor,
+            metadata,
+            shape.is_some(),
+            route
+                .temporal
+                .as_ref()
+                .and_then(|history| history.committed_at),
+        );
+        // SAFETY: all dispatches use the same fully initialized parameter layout.
         unsafe {
             self.context
-                .CSSetConstantBuffers(0, Some(&[Some(self.params.clone())]));
-            self.context.CSSetShaderResources(0, Some(&srvs));
-            self.context
-                .CSSetUnorderedAccessViews(0, 1, Some(uavs.as_ptr()), None);
-            self.context.CSSetShader(&self.shader, None::<&[Option<_>]>);
-            self.context.Dispatch(
+                .CSSetConstantBuffers(0, Some(&[Some(self.params.clone())]))
+        };
+        let pointer_srv = shape.and(pointer_resource.map(|resource| resource.srv.clone()));
+        if let Some(history) = &route.temporal {
+            history.stage(
+                &self.context,
+                self.temporal_shaders
+                    .as_ref()
+                    .expect("temporal shaders prepared with history"),
+                &clean.srv,
+                pointer_srv,
+                &slot.uav,
+            );
+        } else {
+            dispatch(
+                &self.context,
+                &self.shader,
+                &[Some(clean.srv.clone()), pointer_srv],
+                &[Some(slot.uav.clone())],
                 output.width().div_ceil(THREAD_GROUP),
                 output.height().div_ceil(THREAD_GROUP),
-                1,
             );
         }
-        unbind_compute_views(&self.context);
         // SAFETY: the producer owns key 0 and releases key 1 only after every
         // exact Surface write has been queued on the immediate context.
         if let Err(error) = unsafe { slot.publication.shared.keyed_mutex.ReleaseSync(1) } {
@@ -1529,6 +1510,7 @@ impl PreparedGpuSurfacePlan {
         let published_at = Instant::now();
         let cursor_composed = shape.is_some();
         let provenance = GpuSurfaceProvenance {
+            color_pipeline: descriptor.color_pipeline(),
             descriptor,
             plan_generation: self.plan_generation,
             adapter_luid: self.adapter_luid,
@@ -1548,7 +1530,6 @@ impl PreparedGpuSurfacePlan {
             source_format: GpuSurfaceFormat::Bgra8Unorm,
             source_color_space: self.source_color_space,
             output_format: GpuSurfaceFormat::Rgba8Unorm,
-            color_pipeline: GpuSurfaceColorPipeline::PreserveEncoded,
             pending_rotation: crate::DisplayRotation::Identity,
             cursor_composed,
         };
@@ -1682,7 +1663,12 @@ fn create_route(
             slot_id,
         )?);
     }
+    let temporal = descriptor
+        .temporal_smoothing()
+        .map(|_| temporal::History::new(device, descriptor.output_extent()))
+        .transpose()?;
     Ok(SurfaceRoute {
+        temporal,
         descriptor,
         slots: slots.into_boxed_slice(),
         allocation_byte_len,
@@ -1694,7 +1680,7 @@ fn create_route(
 }
 
 pub(crate) const fn gpu_surface_constant_buffer_byte_len() -> usize {
-    size_of::<SurfaceShaderParams>()
+    super::gpu_reduction::constant_buffer_byte_len()
 }
 
 pub(crate) fn gpu_surface_metadata_byte_len(
@@ -1900,48 +1886,26 @@ fn texture_desc(
     }
 }
 
-fn create_surface_params(device: &ID3D11Device) -> Result<ID3D11Buffer, GpuReductionError> {
-    let desc = D3D11_BUFFER_DESC {
-        ByteWidth: u32::try_from(size_of::<SurfaceShaderParams>()).unwrap_or(u32::MAX),
-        Usage: D3D11_USAGE_DEFAULT,
-        BindFlags: windows::Win32::Graphics::Direct3D11::D3D11_BIND_CONSTANT_BUFFER
-            .0
-            .cast_unsigned(),
-        CPUAccessFlags: 0,
-        MiscFlags: 0,
-        StructureByteStride: 0,
-    };
-    let mut buffer = None;
-    // SAFETY: the constant-buffer descriptor and out-pointer are live.
-    unsafe { device.CreateBuffer(&desc, None, Some(&mut buffer)) }.map_err(|error| {
-        GpuReductionError::Windows {
-            context: "create GPU Surface constants",
-            message: error.to_string(),
-        }
-    })?;
-    buffer.ok_or_else(|| GpuReductionError::Operation {
-        message: "GPU Surface constant buffer creation returned no buffer".to_owned(),
-    })
-}
-
-fn update_params(
+fn dispatch<const S: usize, const U: usize>(
     context: &ID3D11DeviceContext,
-    buffer: &ID3D11Buffer,
-    params: &SurfaceShaderParams,
+    shader: &ID3D11ComputeShader,
+    srvs: &[Option<ID3D11ShaderResourceView>; S],
+    uavs: &[Option<ID3D11UnorderedAccessView>; U],
+    groups_x: u32,
+    groups_y: u32,
 ) {
-    // SAFETY: the buffer is exactly SurfaceShaderParams bytes and the source
-    // pointer remains valid for the duration of UpdateSubresource.
-    unsafe { context.UpdateSubresource(buffer, 0, None, std::ptr::from_ref(params).cast(), 0, 0) };
-}
-
-fn unbind_compute_views(context: &ID3D11DeviceContext) {
-    let no_srvs = [None, None];
-    let no_uavs = [None];
-    // SAFETY: null bindings detach resources before subsequent writes or
-    // external sharing; the arrays cover every slot used by the shader.
+    let no_srvs: [_; S] = std::array::from_fn(|_| None);
+    let no_uavs: [Option<ID3D11UnorderedAccessView>; U] = std::array::from_fn(|_| None);
+    let count = u32::try_from(U).expect("D3D11 binding count fits u32");
+    // SAFETY: view arrays cover the declared shader slots and stay live through
+    // the calls. Detach every binding before reusing outputs as inputs.
     unsafe {
+        context.CSSetShaderResources(0, Some(srvs));
+        context.CSSetUnorderedAccessViews(0, count, Some(uavs.as_ptr()), None);
+        context.CSSetShader(shader, None::<&[Option<_>]>);
+        context.Dispatch(groups_x, groups_y, 1);
         context.CSSetShaderResources(0, Some(&no_srvs));
-        context.CSSetUnorderedAccessViews(0, 1, Some(no_uavs.as_ptr()), None);
+        context.CSSetUnorderedAccessViews(0, count, Some(no_uavs.as_ptr()), None);
         context.CSSetShader(None, None::<&[Option<_>]>);
     }
 }
@@ -1996,7 +1960,9 @@ pub(super) mod fixture {
 
     use super::*;
     use crate::duplication::gpu_reduction::checked_rgba_len;
-    use crate::{CaptureRegion, GpuSurfaceDescriptorConfig, GpuSurfaceFilter};
+    use crate::{
+        CaptureRegion, GpuSurfaceColorPipeline, GpuSurfaceDescriptorConfig, GpuSurfaceFilter,
+    };
 
     pub(crate) fn d3d11on12_bridges_a_keyed_surface_into_d3d12() -> CaptureResult<()> {
         use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
@@ -2681,12 +2647,21 @@ pub(super) mod fixture {
         sequence: u64,
         disposition: GpuSurfacePublicationDisposition,
     ) -> CaptureResult<Vec<GpuSurfacePublishOutcome>> {
+        republish_at(fixture, sequence, disposition, Instant::now())
+    }
+
+    pub(crate) fn republish_at(
+        fixture: &mut PublishedFixture,
+        sequence: u64,
+        disposition: GpuSurfacePublicationDisposition,
+        captured_at: Instant,
+    ) -> CaptureResult<Vec<GpuSurfacePublishOutcome>> {
         let plan = &mut fixture.plan;
         let metadata = CaptureMetadata {
             source_id: Arc::clone(&plan.source_id),
             topology_generation: plan.topology_generation,
             sequence,
-            captured_at: Instant::now(),
+            captured_at,
             cursor: crate::CursorInfo::default(),
             pointer: PointerState::default(),
             source_width: plan.native_source_extent.width(),

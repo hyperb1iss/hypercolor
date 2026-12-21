@@ -13,14 +13,15 @@ use hypercolor_core::input::screen::implementer::{
 };
 use hypercolor_core::input::screen::planner::{
     CaptureBackendId, ResolvedScreenColorTransform, ResolvedScreenPublicationDescriptor,
-    ScreenCursorPolicy, ScreenNativeExecutionTarget, ScreenNativeExecutionTargetId,
-    ScreenNativePreparationPayload, ScreenNativeTargetPreparation, ScreenNativeTargetPreparer,
-    ScreenPhysicalGpuDeviceIdentity, ScreenPlanGeneration, ScreenPublicationKind,
-    ScreenReductionFilter, ScreenResourceApi,
+    ScreenColorTransformCapabilities, ScreenCursorPolicy, ScreenNativeExecutionTarget,
+    ScreenNativeExecutionTargetId, ScreenNativePreparationPayload, ScreenNativeTargetPreparation,
+    ScreenNativeTargetPreparer, ScreenPhysicalGpuDeviceIdentity, ScreenPlanGeneration,
+    ScreenPublicationKind, ScreenReductionFilter, ScreenResourceApi, ScreenSceneCutPolicy,
+    ScreenSmoothingPolicy,
 };
 use hypercolor_windows_capture::{
-    GpuSurfaceColorPipeline, GpuSurfaceCoordinateSpace, GpuSurfaceCursorPolicy, GpuSurfaceFilter,
-    GpuSurfaceFormat, GpuSurfaceSourceColorSpace, GpuSurfaceTargetPreparation,
+    GpuSurfaceColorPipeline, GpuSurfaceCursorPolicy, GpuSurfaceFilter, GpuSurfaceSourceColorSpace,
+    GpuSurfaceTargetPreparation,
 };
 use hypercolor_windows_gpu_interop::{
     D3d11On12ScreenBridge, D3d11On12ScreenInteropError, PreparedScreenCopyTarget,
@@ -203,26 +204,61 @@ fn validate_windows_target_manifest(
             && integer(region.height()) == Some(native_region.height()),
         "Windows target manifest source region does not match the resolved descriptor"
     );
-    let reduction_extent = physical.reduction_extent();
+    native.validate_exact_gpu()?;
+    let output = descriptor.geometry().output_extent();
+    let content = physical.reduction_extent();
     anyhow::ensure!(
-        native.output_extent().width() == reduction_extent.width()
-            && native.output_extent().height() == reduction_extent.height(),
+        native.output_extent().width() == output.width()
+            && native.output_extent().height() == output.height()
+            && native.content_extent().width() == content.width()
+            && native.content_extent().height() == content.height(),
         "Windows target manifest extent does not match the resolved descriptor"
     );
-    anyhow::ensure!(
-        native.coordinate_space() == GpuSurfaceCoordinateSpace::LogicalDisplay
-            && native.filter() == GpuSurfaceFilter::Nearest
-            && native.format() == GpuSurfaceFormat::Rgba8Unorm
-            && native.color_pipeline() == GpuSurfaceColorPipeline::PreserveEncoded,
-        "Windows target manifest execution contract is not exact"
+    let processing_matches = matches!(
+        (
+            physical.reduction_filter(),
+            physical.color_pipeline().transform(),
+            native.filter(),
+            native.color_pipeline(),
+        ),
+        (
+            ScreenReductionFilter::Nearest,
+            ResolvedScreenColorTransform::PreserveEncodedSamples,
+            GpuSurfaceFilter::Nearest,
+            GpuSurfaceColorPipeline::PreserveEncoded,
+        ) | (
+            ScreenReductionFilter::Area,
+            ResolvedScreenColorTransform::LinearLightSdr,
+            GpuSurfaceFilter::Area,
+            GpuSurfaceColorPipeline::LinearSdr,
+        )
     );
     anyhow::ensure!(
-        physical.reduction_filter() == ScreenReductionFilter::Nearest
+        processing_matches
             && physical.target_pixel_format() == CapturePixelFormat::Rgba8
-            && physical.color_pipeline().transform()
-                == ResolvedScreenColorTransform::PreserveEncodedSamples
             && native.algorithm_revision() == physical.algorithm_revision(),
         "Windows target manifest processing contract does not match the resolved descriptor"
+    );
+    let smoothing_matches = match (
+        descriptor.processing_profile().smoothing(),
+        native.temporal_smoothing(),
+    ) {
+        (ScreenSmoothingPolicy::Disabled, None) => true,
+        (
+            ScreenSmoothingPolicy::Exponential {
+                time_constant,
+                scene_cut: ScreenSceneCutPolicy::MeanAbsoluteDelta { threshold },
+            },
+            Some((native_time, native_threshold)),
+        ) => {
+            native_time == time_constant
+                && native_threshold.to_bits() == threshold.value().to_bits()
+        }
+        _ => false,
+    };
+    anyhow::ensure!(
+        smoothing_matches,
+        "Windows target manifest temporal policy does not match the resolved descriptor"
     );
     let cursor_matches = matches!(
         (physical.cursor(), native.cursor()),
@@ -469,6 +505,12 @@ fn create_screen_target(
         Arc::new(WindowsScreenTargetPreparer {
             bridge: Arc::downgrade(bridge),
         }),
-    );
+    )
+    .with_color_capabilities(ScreenColorTransformCapabilities::new(
+        true,
+        false,
+        false,
+        hypercolor_windows_capture::GPU_SURFACE_ALGORITHM_REVISION,
+    ));
     Some(target)
 }

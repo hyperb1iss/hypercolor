@@ -144,6 +144,69 @@ fn admission_accounts_only_candidate_inflight_slots() {
 }
 
 #[test]
+fn native_area_charges_whole_textures_including_centered_padding() {
+    let source = CaptureExtent::try_new(8, 4).expect("source extent");
+    let output = CaptureExtent::try_new(4, 4).expect("output extent");
+    let content = CaptureExtent::try_new(4, 2).expect("content extent");
+    let surface = descriptor(
+        1,
+        output,
+        GpuSurfaceFilter::Area,
+        GpuSurfaceFormat::Rgba8Unorm,
+        GpuSurfaceColorPipeline::LinearSdr,
+    );
+    assert_eq!(surface.content_extent(), output);
+    assert!(surface.clone().with_centered_content(source).is_none());
+    let padded = surface
+        .with_centered_content(content)
+        .expect("centered reduction fits");
+    assert_eq!(padded.content_extent(), content);
+    assert_eq!(padded.output_extent(), output);
+    let admission = GpuSurfaceAdmission::new(128, NonZeroU32::new(2).expect("two slots"));
+    let quote = admission
+        .quote(source, &[padded])
+        .expect("native Area textures fit");
+    assert_eq!(quote.allocation_byte_len(), 2 * 4 * 4 * 4);
+}
+
+#[test]
+fn temporal_history_is_charged_per_native_route_and_cannot_enter_readback() {
+    let extent = CaptureExtent::try_new(8, 4).expect("source extent");
+    let output = CaptureExtent::try_new(4, 2).expect("output extent");
+    let area = descriptor(
+        1,
+        output,
+        GpuSurfaceFilter::Area,
+        GpuSurfaceFormat::Rgba8Unorm,
+        GpuSurfaceColorPipeline::LinearSdr,
+    );
+    let response = Duration::from_millis(20);
+    assert!(
+        area.clone()
+            .with_temporal_smoothing(response, f32::NAN)
+            .is_none()
+    );
+    let temporal = area
+        .with_temporal_smoothing(response, 0.25)
+        .expect("valid profile");
+    assert_eq!(temporal.temporal_smoothing(), Some((response, 0.25)));
+    assert!(matches!(
+        temporal.validate_exact_gpu_readback(),
+        Err(CaptureError::UnsupportedGpuSurface {
+            reason: GpuSurfaceUnsupportedReason::TemporalSmoothing,
+            ..
+        })
+    ));
+    let admission = GpuSurfaceAdmission::new(u64::MAX, NonZeroU32::new(2).expect("two slots"));
+    assert_eq!(
+        admission
+            .admit(extent, &[temporal])
+            .expect("complete texture budget"),
+        8 * (8 + 4 + 32) + 8
+    );
+}
+
+#[test]
 fn admission_has_no_artificial_resolution_axis_cap() {
     let source = CaptureExtent::try_new(15_360, 8_640).expect("16K extent is non-empty");
     let descriptor = descriptor(
@@ -324,6 +387,27 @@ fn unsupported_exact_semantics_return_typed_reasons() {
                 ..descriptor_config(6, output)
             }),
             GpuSurfaceUnsupportedReason::SourceColorSpace(GpuSurfaceSourceColorSpace::Unknown),
+        ),
+        (
+            descriptor(
+                7,
+                output,
+                GpuSurfaceFilter::Area,
+                GpuSurfaceFormat::Rgba8Unorm,
+                GpuSurfaceColorPipeline::PreserveEncoded,
+            ),
+            GpuSurfaceUnsupportedReason::ColorPipeline(GpuSurfaceColorPipeline::PreserveEncoded),
+        ),
+        (
+            GpuSurfaceDescriptor::new(GpuSurfaceDescriptorConfig {
+                filter: GpuSurfaceFilter::Area,
+                color_pipeline: GpuSurfaceColorPipeline::LinearSdr,
+                source_color_space: GpuSurfaceSourceColorSpace::RgbFullPqP2020,
+                ..descriptor_config(8, output)
+            }),
+            GpuSurfaceUnsupportedReason::SourceColorSpace(
+                GpuSurfaceSourceColorSpace::RgbFullPqP2020,
+            ),
         ),
     ];
 

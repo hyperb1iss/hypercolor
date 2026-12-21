@@ -6,11 +6,10 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use hypercolor_windows_capture::{
-    CaptureError, DisplayRotation, GpuAdapterLuid, GpuSurfaceColorPipeline,
-    GpuSurfaceCoordinateSpace, GpuSurfaceCursorPolicy, GpuSurfaceDescriptor,
-    GpuSurfaceDescriptorId, GpuSurfaceFormat, GpuSurfaceLease, GpuSurfacePlanGeneration,
-    GpuSurfaceProvenance, GpuSurfacePublication, GpuSurfaceSlotId, GpuSurfaceTargetPreparation,
-    GpuSurfaceTargetPreparationSlot,
+    CaptureError, DisplayRotation, GpuAdapterLuid, GpuSurfaceCoordinateSpace,
+    GpuSurfaceCursorPolicy, GpuSurfaceDescriptor, GpuSurfaceDescriptorId, GpuSurfaceFormat,
+    GpuSurfaceLease, GpuSurfacePlanGeneration, GpuSurfaceProvenance, GpuSurfacePublication,
+    GpuSurfaceSlotId, GpuSurfaceTargetPreparation, GpuSurfaceTargetPreparationSlot,
 };
 use thiserror::Error;
 use windows::Win32::Foundation::{HANDLE, S_OK, WAIT_ABANDONED, WAIT_TIMEOUT};
@@ -1241,13 +1240,6 @@ fn validate_publication_contract(
         return Err(
             D3d11On12ScreenInteropError::UnsupportedPublicationContract {
                 field: "output_format",
-            },
-        );
-    }
-    if provenance.color_pipeline != GpuSurfaceColorPipeline::PreserveEncoded {
-        return Err(
-            D3d11On12ScreenInteropError::UnsupportedPublicationContract {
-                field: "color_pipeline",
             },
         );
     }
