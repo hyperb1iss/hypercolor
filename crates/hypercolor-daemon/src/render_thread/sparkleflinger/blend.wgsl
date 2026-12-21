@@ -433,8 +433,18 @@ fn compose(@builtin(global_invocation_id) gid: vec3<u32>) {
         textureStore(output_texture, xy, textureLoad(destination_texture, xy, 0));
         return;
     }
+    let rgba = load_source_rgba(gid.xy);
+    if (params.size_and_mode.z == MODE_REPLACE) {
+        if (all(params.adjust_a == vec4<f32>(1.0, 1.0, 0.0, 0.0)) && params.adjust_b.w == 0.0) {
+            textureStore(output_texture, xy, rgba);
+        } else {
+            textureStore(output_texture, xy, encode_srgb(apply_adjust(decode_srgb(rgba))));
+        }
+        return;
+    }
+
     let destination = decode_srgb(textureLoad(destination_texture, xy, 0));
-    let source = apply_adjust(decode_srgb(load_source_rgba(gid.xy)));
+    let source = apply_adjust(decode_srgb(rgba));
 
     var composed = source;
     if (params.size_and_mode.z == MODE_ALPHA) {

@@ -232,6 +232,14 @@ impl GpuRenderDevice {
         self.inner.device.clone()
     }
 
+    pub(crate) fn supports_view_formats(&self) -> bool {
+        self.inner
+            .adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::VIEW_FORMATS)
+    }
+
     pub(crate) fn queue(&self) -> &wgpu::Queue {
         &self.inner.queue
     }

@@ -112,7 +112,12 @@ impl GpuSparkleFlinger {
 
         let timings = render_device
             .compositor_timings(std::env::var("HYPERCOLOR_GPU_TIMING").as_deref() == Ok("1"));
-        let pipeline = GpuCompositorPipeline::new(&device, progress, timings.clone());
+        let pipeline = GpuCompositorPipeline::new(
+            &device,
+            progress,
+            timings.clone(),
+            render_device.supports_view_formats(),
+        );
         let spatial_sampler = GpuSpatialSampler::new(&device, progress, timings);
         let native_screen = startup_step(progress, "native screen bridge", || {
             super::native_screen::install(&device, &queue, probe.max_texture_dimension_2d)

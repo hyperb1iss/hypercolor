@@ -17,7 +17,7 @@ use hypercolor_types::canvas::{
 };
 use hypercolor_types::scene::ZoneId;
 
-use super::preview::encode_preview_scale_params;
+use super::preview::{create_preview_scale_bind_group, encode_preview_scale_params};
 use super::readback::copy_mapped_readback_buffer_into_surface;
 use super::source::{
     CachedGpuSourceCopy, GpuDisplaySourceTexture, gpu_source_frame, prepare_display_source_texture,
@@ -191,7 +191,8 @@ impl GpuSparkleFlinger {
         // bind group, so those frames bind afresh every time.
         let cacheable = source.native_screen_lease().is_none();
         let bind_group = lane.bind_group_for(device, pipeline, &source_view, cacheable);
-        let params = encode_preview_scale_params(source.width(), source.height(), width, height);
+        let params =
+            encode_preview_scale_params(source.width(), source.height(), width, height, false);
         if lane.written_params != Some(params) {
             queue.write_buffer(&lane.params, 0, &params);
             lane.written_params = Some(params);
@@ -417,24 +418,14 @@ impl GpuZonePreviewLane {
         {
             return cached.bind_group.clone();
         }
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("SparkleFlinger GPU zone preview scale bind group"),
-            layout: &pipeline.preview_scale_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(source_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: self.output.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: self.params.as_entire_binding(),
-                },
-            ],
-        });
+        let bind_group = create_preview_scale_bind_group(
+            device,
+            pipeline,
+            source_view,
+            &self.output,
+            Some(&self.params),
+            "SparkleFlinger GPU zone preview scale bind group",
+        );
         if cacheable {
             if self.bind_groups.len() >= ZONE_PREVIEW_BIND_GROUP_CACHE_CAP {
                 self.bind_groups.remove(0);

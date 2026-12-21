@@ -131,6 +131,7 @@ impl GpuSparkleFlinger {
                 source_height,
                 request.width,
                 request.height,
+                self.pipeline.hardware_srgb,
             );
             let params_offset = if preview_surfaces.cached_scale_params == Some(params)
                 && let Some(slot) = preview_surfaces.cached_scale_params_slot
