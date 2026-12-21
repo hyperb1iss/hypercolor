@@ -57,7 +57,7 @@ build-wrapper-test:
 build-wrapper-test:
     powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/tests/cargo-cache-mode-tests.ps1
 
-# Prove stale, recent, locked, and dirty target profiles are handled safely
+# Prove stale, recent, and locked target profiles are handled safely
 [linux]
 cargo-gc-test:
     ./scripts/tests/cargo-target-gc-tests.sh
@@ -1050,7 +1050,7 @@ gc:
 gc-apply:
     ./scripts/cargo-target-gc.sh --apply
 
-# Reclaim pressure immediately while preserving dirty and Cargo-locked profiles
+# Reclaim pressure immediately while preserving recent and Cargo-locked profiles
 [linux]
 gc-reclaim:
     ./scripts/cargo-target-gc.sh --reclaim-now
