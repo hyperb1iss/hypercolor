@@ -155,20 +155,28 @@ test -e "$lease_profile/deps/artifact"
 kill -TERM -- "-$lease_process_group"
 wait "$lease_pid" 2>/dev/null || true
 
-repo="$SANDBOX/repo"
-mkdir -p "$repo"
-git -C "$repo" init -q
-printf 'target/\n' >"$repo/.gitignore"
-printf 'clean\n' >"$repo/source.txt"
-git -C "$repo" add .gitignore source.txt
-git -C "$repo" -c user.name=GC -c user.email=gc@example.invalid commit -qm init
-dirty_profile="$repo/target/debug"
-make_profile "$dirty_profile" '30 days ago'
-printf 'dirty\n' >>"$repo/source.txt"
-HYPERCOLOR_GC_REPOS="$repo" HYPERCOLOR_GC_MIN_AGE_DAYS=0 run_gc --apply \
-  >"$SANDBOX/dirty.log"
-grep -Fq "keeping dirty worktree profile" "$SANDBOX/dirty.log"
-test -d "$dirty_profile"
+# Uncommitted and untracked source must not shield old build output: a
+# long-lived checkout is rarely clean, and its target grows the fastest.
+dirty_repo="$SANDBOX/dirty-repo"
+mkdir -p "$dirty_repo"
+git -C "$dirty_repo" init -q
+printf 'target/\n' >"$dirty_repo/.gitignore"
+printf '[package]\nname = "gc-dirty-probe"\nversion = "0.1.0"\n' \
+  >"$dirty_repo/Cargo.toml"
+git -C "$dirty_repo" add .gitignore Cargo.toml
+dirty_commit_date="$(date -d '30 days ago' --iso-8601=seconds)"
+GIT_AUTHOR_DATE="$dirty_commit_date" GIT_COMMITTER_DATE="$dirty_commit_date" \
+  git -C "$dirty_repo" -c user.name=GC -c user.email=gc@example.invalid commit -qm init
+make_profile "$dirty_repo/target/debug" '30 days ago'
+make_profile "$dirty_repo/target/release" '1 day ago'
+printf '# edited\n' >>"$dirty_repo/Cargo.toml"
+printf 'untracked\n' >"$dirty_repo/notes.txt"
+HYPERCOLOR_GC_REPOS="$dirty_repo" run_gc --apply >"$SANDBOX/dirty.log"
+grep -Fq "sweep --time 14 $dirty_repo" "$SANDBOX/cargo-sweep.log"
+test ! -e "$dirty_repo/target/debug/deps/artifact"
+test -e "$dirty_repo/target/release/deps/artifact"
+grep -Fq "# edited" "$dirty_repo/Cargo.toml"
+test -e "$dirty_repo/notes.txt"
 
 reclaim_repo="$SANDBOX/reclaim-repo"
 mkdir -p "$reclaim_repo"

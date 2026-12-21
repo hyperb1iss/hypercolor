@@ -55,12 +55,10 @@ fi
 
 TARGET_ROOTS=()
 TARGET_OWNERS=()
-TARGET_DIRTY=()
 
 add_target_root() {
   local path="$1"
   local owner="$2"
-  local dirty="$3"
   [ -d "$path" ] || return 0
 
   local canonical existing
@@ -73,29 +71,21 @@ add_target_root() {
   esac
   for existing in "${!TARGET_ROOTS[@]}"; do
     if [ "${TARGET_ROOTS[existing]}" = "$canonical" ]; then
-      if [ "$dirty" -eq 1 ]; then
-        TARGET_DIRTY[existing]=1
-      fi
       return 0
     fi
   done
   TARGET_ROOTS+=("$canonical")
   TARGET_OWNERS+=("$owner")
-  TARGET_DIRTY+=("$dirty")
 }
 
 register_worktree() {
   local worktree="$1"
-  local dirty=0
   [ -d "$worktree" ] || return 0
-  if [ -n "$(git -C "$worktree" status --porcelain=v1 --untracked-files=normal 2>/dev/null || true)" ]; then
-    dirty=1
-  fi
-  add_target_root "$worktree/target" "$worktree" "$dirty"
-  add_target_root "$worktree/crates/hypercolor-ui/target" "$worktree" "$dirty"
-  add_target_root "$worktree/crates/hypercolor-internal-ui/target" "$worktree" "$dirty"
+  add_target_root "$worktree/target" "$worktree"
+  add_target_root "$worktree/crates/hypercolor-ui/target" "$worktree"
+  add_target_root "$worktree/crates/hypercolor-internal-ui/target" "$worktree"
   if [ -d "$worktree/oss" ] && [ ! -L "$worktree/oss" ]; then
-    add_target_root "$worktree/oss/crates/hypercolor-ui/target" "$worktree" "$dirty"
+    add_target_root "$worktree/oss/crates/hypercolor-ui/target" "$worktree"
   fi
 }
 
@@ -113,21 +103,19 @@ done < <(printf '%s\n' "$repo_list" | tr ':' '\n')
 
 if [ "${HYPERCOLOR_GC_TARGETS+x}" = x ]; then
   while IFS= read -r target; do
-    [ -z "$target" ] || add_target_root "$target" "" 0
+    [ -z "$target" ] || add_target_root "$target" ""
   done < <(printf '%s\n' "$HYPERCOLOR_GC_TARGETS" | tr ':' '\n')
 fi
-add_target_root "$CACHE_ROOT/target" "" 0
+add_target_root "$CACHE_ROOT/target" ""
 
 PROFILE_PATHS=()
 PROFILE_ROOTS=()
 PROFILE_OWNERS=()
-PROFILE_DIRTY=()
 
 add_profile() {
   local profile="$1"
   local root="$2"
   local owner="$3"
-  local dirty="$4"
   local canonical existing
   canonical="$(cd "$profile" && pwd -P)"
   case "$canonical" in
@@ -144,23 +132,18 @@ add_profile() {
   fi
   for existing in "${!PROFILE_PATHS[@]}"; do
     if [ "${PROFILE_PATHS[existing]}" = "$canonical" ]; then
-      if [ "$dirty" -eq 1 ]; then
-        PROFILE_DIRTY[existing]=1
-      fi
       return 0
     fi
   done
   PROFILE_PATHS+=("$canonical")
   PROFILE_ROOTS+=("$root")
   PROFILE_OWNERS+=("$owner")
-  PROFILE_DIRTY+=("$dirty")
 }
 
 for index in "${!TARGET_ROOTS[@]}"; do
   root="${TARGET_ROOTS[index]}"
   while IFS= read -r -d '' lock_file; do
-    add_profile "${lock_file%/*}" "$root" \
-      "${TARGET_OWNERS[index]}" "${TARGET_DIRTY[index]}"
+    add_profile "${lock_file%/*}" "$root" "${TARGET_OWNERS[index]}"
   done < <(find "$root" -mindepth 2 -maxdepth 3 -type f \
     \( -name .cargo-lock -o -name .cargo-build-lock -o -name .cargo-artifact-lock \) \
     -print0)
@@ -304,13 +287,8 @@ if [ -n "$CARGO_SWEEP_BIN" ]; then
   for index in "${!TARGET_ROOTS[@]}"; do
     root="${TARGET_ROOTS[index]}"
     owner="${TARGET_OWNERS[index]}"
-    [ "${TARGET_DIRTY[index]}" -eq 0 ] || continue
     [ "$(basename "$root")" = target ] || continue
     [ -n "$owner" ] && [ -f "$owner/Cargo.toml" ] || continue
-    if [ -n "$owner" ] \
-      && [ -n "$(git -C "$owner" status --porcelain=v1 --untracked-files=normal 2>/dev/null || true)" ]; then
-      continue
-    fi
     if ! acquire_target_locks "$root"; then
       echo "[cargo-gc] keeping target with a locked profile: $root"
       continue
@@ -409,21 +387,12 @@ while IFS=$'\t' read -r activity size index; do
   owner="${PROFILE_OWNERS[index]}"
   needed=$((remaining - LOW_WATER))
 
-  if [ "${PROFILE_DIRTY[index]}" -eq 1 ]; then
-    echo "[cargo-gc] keeping dirty worktree profile: $profile"
-    continue
-  fi
   if [ "$activity" -gt "$cutoff" ]; then
     continue
   fi
   if [ "$remaining" -le "$HIGH_WATER" ] && [ "$size" -gt "$needed" ]; then
     printf '[cargo-gc] keeping oversized profile %s above the low-water target: %s\n' \
       "$(human_bytes "$size")" "$profile"
-    continue
-  fi
-  if [ -n "$owner" ] \
-    && [ -n "$(git -C "$owner" status --porcelain=v1 --untracked-files=normal 2>/dev/null || true)" ]; then
-    echo "[cargo-gc] keeping newly dirty worktree profile: $profile"
     continue
   fi
   if ! acquire_profile_locks "$profile" "$root"; then
@@ -462,9 +431,9 @@ if [ "$remaining" -le "$LOW_WATER" ]; then
   printf '[cargo-gc] %s %s, projected usage %s\n' \
     "$verb" "$(human_bytes "$removed")" "$(human_bytes "$remaining")"
 elif [ "$remaining" -le "$HIGH_WATER" ]; then
-  printf '[cargo-gc] pressure cleared at %s; oversized, active, locked, dirty, or recent profiles were preserved\n' \
+  printf '[cargo-gc] pressure cleared at %s; oversized, active, locked, or recent profiles were preserved\n' \
     "$(human_bytes "$remaining")"
 else
-  printf '[cargo-gc] pressure remains at %s; active, locked, dirty, or recent profiles were preserved\n' \
+  printf '[cargo-gc] pressure remains at %s; active, locked, or recent profiles were preserved\n' \
     "$(human_bytes "$remaining")"
 fi
