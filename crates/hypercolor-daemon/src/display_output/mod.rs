@@ -274,6 +274,15 @@ enum DisplaySourceIdentity {
     },
 }
 
+// A new publication may retry a failed write even when its pixels are
+// unchanged. Only the worker knows which pixels reached the device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DisplayPublication {
+    pixels: DisplaySourceIdentity,
+    frame_number: u32,
+    timestamp_ms: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct StableDisplayFrameSetIdentity {
     source: StableDisplayFrameSourceIdentity,
@@ -282,15 +291,15 @@ struct StableDisplayFrameSetIdentity {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StableDisplayFrameSourceIdentity {
     Backdrop {
-        frame: DisplaySourceIdentity,
+        frame: DisplayPublication,
         viewport: DisplayViewportSignature,
         cropped: bool,
     },
-    Direct(DisplaySourceIdentity),
+    Direct(DisplayPublication),
     Face {
-        backdrop_frame: Option<DisplaySourceIdentity>,
+        backdrop_frame: Option<DisplayPublication>,
         backdrop_cropped: bool,
-        face_frame: DisplaySourceIdentity,
+        face_frame: DisplayPublication,
         viewport: DisplayViewportSignature,
         blend_mode: BlendMode,
         opacity_bits: u32,
@@ -492,25 +501,23 @@ fn stable_lane_frame(sender: &watch::Sender<DisplayZoneFrame>) -> Option<Arc<Dis
     stable_display_zone_source_identity(&frame).map(|_| Arc::new(frame.clone()))
 }
 
-fn stable_display_source_identity(frame: &CanvasFrame) -> Option<DisplaySourceIdentity> {
-    let surface = frame.surface();
-    (frame.width > 0 && frame.height > 0).then_some(DisplaySourceIdentity::Rgba {
-        generation: surface.generation(),
-        storage: surface.storage_identity(),
-        width: frame.width,
-        height: frame.height,
+fn stable_display_source_identity(frame: &CanvasFrame) -> Option<DisplayPublication> {
+    (frame.width > 0 && frame.height > 0).then(|| DisplayPublication {
+        pixels: worker::display_source_identity(frame),
+        frame_number: frame.frame_number,
+        timestamp_ms: frame.timestamp_ms,
     })
 }
 
-fn stable_display_zone_source_identity(frame: &DisplayZoneFrame) -> Option<DisplaySourceIdentity> {
+fn stable_display_zone_source_identity(frame: &DisplayZoneFrame) -> Option<DisplayPublication> {
     match frame {
         DisplayZoneFrame::Canvas(frame) => stable_display_source_identity(frame),
         DisplayZoneFrame::Backdrop(backdrop) => stable_display_source_identity(&backdrop.frame),
-        DisplayZoneFrame::Yuv420(frame) => {
-            (frame.width > 0 && frame.height > 0).then_some(DisplaySourceIdentity::Yuv420 {
-                storage: frame.storage_identity(),
-                width: frame.width,
-                height: frame.height,
+        DisplayZoneFrame::Yuv420(yuv) => {
+            (yuv.width > 0 && yuv.height > 0).then(|| DisplayPublication {
+                pixels: worker::display_zone_source_identity(frame),
+                frame_number: yuv.frame_number,
+                timestamp_ms: yuv.timestamp_ms,
             })
         }
     }
