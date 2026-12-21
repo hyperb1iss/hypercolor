@@ -502,38 +502,34 @@ impl<'a> Locked<'a> {
     /// The `picture` rectangle as a top-row-first frame, or `None` when any
     /// row of it falls outside the locked memory.
     fn frame(&self, picture: Picture, duration_us: u64) -> Option<VideoFrame> {
+        let rows = (0..picture.height)
+            .map(|row| self.row(picture, row))
+            .collect::<Option<Vec<_>>>()?;
+        VideoFrame::from_bgra_rows(picture.width, picture.height, rows, duration_us)
+    }
+
+    /// The pixels of one row of `picture`, counted from its top. Padding is
+    /// never borrowed: Media Foundation does not promise it can be read.
+    fn row(&self, picture: Picture, row: u32) -> Option<&[u8]> {
         if self.start.is_null() || self.pitch == 0 {
             return None;
         }
-        // SAFETY: Lock and Lock2DSize hand out `length` readable bytes from
-        // `start`, valid until the unlock in `drop`, which cannot run while
-        // this borrow of `self` lives.
-        let bytes = unsafe { std::slice::from_raw_parts(self.start, self.length) };
         let row_bytes = usize::try_from(picture.width).ok()?.checked_mul(4)?;
-        let first = isize::try_from(self.top_row)
+        let down = isize::try_from(picture.top.checked_add(row)?).ok()?;
+        let at = isize::try_from(self.top_row)
             .ok()?
-            .checked_add(self.pitch.checked_mul(isize::try_from(picture.top).ok()?)?)?
+            .checked_add(self.pitch.checked_mul(down)?)?
             .checked_add(isize::try_from(picture.left).ok()?.checked_mul(4)?)?;
-
-        if self.pitch > 0 {
-            let rows = bytes.get(usize::try_from(first).ok()?..)?;
-            return VideoFrame::from_bgra_rows(
-                picture.width,
-                picture.height,
-                rows,
-                self.pitch.unsigned_abs(),
-                duration_us,
-            );
+        let at = usize::try_from(at).ok()?;
+        if at.checked_add(row_bytes)? > self.length {
+            return None;
         }
-
-        // Bottom-up rows run backwards in memory: gather them top first.
-        let mut rows = Vec::with_capacity(row_bytes.checked_mul(picture.height as usize)?);
-        for row in 0..picture.height {
-            let offset = self.pitch.checked_mul(isize::try_from(row).ok()?)?;
-            let at = usize::try_from(first.checked_add(offset)?).ok()?;
-            rows.extend_from_slice(bytes.get(at..at.checked_add(row_bytes)?)?);
-        }
-        VideoFrame::from_bgra_rows(picture.width, picture.height, &rows, row_bytes, duration_us)
+        // SAFETY: Lock and Lock2DSize hand out `length` bytes from `start`,
+        // valid until the unlock in `drop`, which cannot run while this
+        // borrow of `self` lives. The check above keeps the row inside
+        // them, and a row's pixels, unlike its padding, are written by the
+        // decoder.
+        Some(unsafe { std::slice::from_raw_parts(self.start.add(at), row_bytes) })
     }
 }
 

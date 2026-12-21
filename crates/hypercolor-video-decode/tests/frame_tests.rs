@@ -104,7 +104,8 @@ fn bgra_rows_become_opaque_rgba_and_drop_their_padding() {
         0, 0, 255, 7,    0, 255, 0, 7,    9, 9, 9,
         255, 0, 0, 7,    255, 255, 255, 7,
     ];
-    let frame = VideoFrame::from_bgra_rows(2, 2, &bgra, 11, 500).expect("rows are whole");
+    let rows = bgra.chunks(11).map(|row| &row[..8]);
+    let frame = VideoFrame::from_bgra_rows(2, 2, rows, 500).expect("rows are whole");
     assert_eq!(pixels(&frame), [RED, GREEN, BLUE, WHITE]);
     assert!(
         frame
@@ -119,8 +120,15 @@ fn bgra_rows_become_opaque_rgba_and_drop_their_padding() {
 
 #[test]
 fn rows_too_short_for_the_picture_are_refused() {
-    assert!(VideoFrame::from_bgra_rows(2, 2, &[0; 15], 8, 1).is_none());
-    assert!(VideoFrame::from_bgra_rows(2, 2, &[0; 16], 7, 1).is_none());
+    let row = [0_u8; 8];
+    for rows in [
+        vec![&row[..]],
+        vec![&row[..], &row[..7]],
+        vec![&row[..], &row[..], &row[..]],
+        vec![],
+    ] {
+        assert!(VideoFrame::from_bgra_rows(2, 2, rows, 1).is_none());
+    }
     assert!(VideoFrame::from_rgba(2, 2, vec![0; 15], 1).is_none());
     assert!(VideoFrame::from_rgba(0, 2, Vec::new(), 1).is_none());
 }

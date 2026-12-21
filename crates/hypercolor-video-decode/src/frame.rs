@@ -64,30 +64,29 @@ impl VideoFrame {
         })
     }
 
-    /// A frame from BGRA rows `stride` bytes apart, as Media Foundation and
+    /// A frame from its BGRA rows, top row first, as Media Foundation and
     /// Core Video hand them out. Alpha is set opaque: neither decoder
     /// promises a meaningful value there.
     ///
-    /// `None` when `stride` is narrower than a row or `bgra` is too short.
-    pub fn from_bgra_rows(
+    /// Rows come one at a time because native buffers pad them, and the
+    /// padding may be neither readable nor initialized: a backend borrows
+    /// each row's pixels and nothing between them.
+    ///
+    /// `None` unless there are `height` rows of exactly `width` pixels.
+    pub fn from_bgra_rows<'a>(
         width: u32,
         height: u32,
-        bgra: &[u8],
-        stride: usize,
+        rows: impl IntoIterator<Item = &'a [u8]>,
         duration_us: u64,
     ) -> Option<Self> {
         let row_bytes = usize::try_from(width).ok()?.checked_mul(4)?;
-        let rows = usize::try_from(height).ok()?;
-        if row_bytes == 0 || rows == 0 || stride < row_bytes {
-            return None;
-        }
-        let needed = stride.checked_mul(rows - 1)?.checked_add(row_bytes)?;
-        if bgra.len() < needed {
-            return None;
-        }
-        let mut rgba = Vec::with_capacity(row_bytes.checked_mul(rows)?);
-        for row in bgra.chunks(stride).take(rows) {
-            for [blue, green, red, _] in row[..row_bytes].as_chunks::<4>().0 {
+        let bytes = row_bytes.checked_mul(usize::try_from(height).ok()?)?;
+        let mut rgba = Vec::with_capacity(bytes);
+        for row in rows {
+            if row.len() != row_bytes || rgba.len() == bytes {
+                return None;
+            }
+            for [blue, green, red, _] in row.as_chunks::<4>().0 {
                 rgba.extend_from_slice(&[*red, *green, *blue, u8::MAX]);
             }
         }

@@ -471,23 +471,29 @@ impl<'a> ReadLock<'a> {
         if height == 0 || stride < row_bytes {
             return Err(unreadable());
         }
-        let length = stride
+        // Every row's offset is known to fit before any is taken.
+        stride
             .checked_mul(height - 1)
             .and_then(|rows| rows.checked_add(row_bytes))
+            .filter(|&length| isize::try_from(length).is_ok())
             .ok_or_else(unreadable)?;
         let base = CVPixelBufferGetBaseAddress(self.pixels);
         if base.is_null() {
             return Err(unreadable());
         }
-        // SAFETY: The buffer stays locked while `self` lives, which bounds
-        // this borrow. A packed buffer's rows start at its base address
-        // `stride` bytes apart, so `length` ends at the last pixel of the last
-        // row, inside the buffer.
-        let bytes = unsafe { slice::from_raw_parts(base.cast::<u8>().cast_const(), length) };
         let (Ok(wide), Ok(tall)) = (u32::try_from(width), u32::try_from(height)) else {
             return Err(unreadable());
         };
-        VideoFrame::from_bgra_rows(wide, tall, bytes, stride, duration_us).ok_or_else(unreadable)
+        let base = base.cast::<u8>().cast_const();
+        let rows = (0..height).map(|row| {
+            // SAFETY: The buffer stays locked while `self` lives, which
+            // outlasts this iterator. A packed buffer's rows start at its
+            // base address `stride` bytes apart, and the check above
+            // shows the last one ends without overflow. Only a row's pixels are
+            // borrowed: its padding may never have been written.
+            unsafe { slice::from_raw_parts(base.add(row * stride), row_bytes) }
+        });
+        VideoFrame::from_bgra_rows(wide, tall, rows, duration_us).ok_or_else(unreadable)
     }
 }
 
