@@ -485,6 +485,7 @@ impl DeviceBackend for WledBackend {
                             info: wled_info,
                             socket,
                             ddp_sequence: DdpSequence::default(),
+                            ddp_packet: Vec::new(),
                             e131_sequences: E131SequenceTracker::default(),
                             e131_cid,
                             e131_start_universe,

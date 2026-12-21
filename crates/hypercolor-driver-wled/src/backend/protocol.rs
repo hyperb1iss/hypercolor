@@ -8,6 +8,7 @@
 //! Also houses the `/json/cfg` realtime-receiver parsing and mismatch
 //! checks — they are protocol-adjacent validation, not lifecycle plumbing.
 
+use std::borrow::Cow;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -18,7 +19,8 @@ use tokio::net::UdpSocket;
 
 use super::cache::WledDeviceInfo;
 use hypercolor_pixel_protocols::ddp::{
-    DDP_DTYPE_RGB8, DDP_DTYPE_RGBW8, DdpSequence, build_ddp_frame,
+    DDP_DTYPE_RGB8, DDP_DTYPE_RGBW8, DDP_ID_DEFAULT, DDP_MAX_PAYLOAD, DdpSequence,
+    encode_ddp_packet,
 };
 use hypercolor_pixel_protocols::e131::{
     E131_CHANNELS_PER_UNIVERSE, E131_PORT, E131Packet, E131SequenceTracker,
@@ -106,6 +108,8 @@ pub struct WledDevice {
 
     /// DDP sequence counter.
     pub(super) ddp_sequence: DdpSequence,
+    /// Reused after each UDP send completes.
+    pub(super) ddp_packet: Vec<u8>,
     /// E1.31 per-universe sequence counters.
     pub(super) e131_sequences: E131SequenceTracker,
     /// E1.31 sender CID (stable UUID per Hypercolor instance).
@@ -187,7 +191,7 @@ impl WledDevice {
                 self.frames_sent += 1;
                 self.last_frame_at = Some(now);
                 self.last_success_at = Some(now);
-                self.last_sent_pixels = Some(pixel_data.to_vec());
+                pixel_data.clone_into(self.last_sent_pixels.get_or_insert_default());
                 self.consecutive_failures = 0;
             }
             Err(_) => {
@@ -200,15 +204,22 @@ impl WledDevice {
 
     /// Send pixel data via DDP, fragmenting if necessary.
     async fn send_ddp(&mut self, pixel_data: &[u8]) -> Result<()> {
-        let packets = build_ddp_frame(
-            pixel_data,
-            self.ddp_wire_format().ddp_data_type(),
-            &mut self.ddp_sequence,
-        );
-
-        for packet in &packets {
+        // WLED expects a single sequence number across the frame's fragments.
+        let sequence = self.ddp_sequence.advance();
+        let data_type = self.ddp_wire_format().ddp_data_type();
+        for (index, chunk) in pixel_data.chunks(DDP_MAX_PAYLOAD).enumerate() {
+            let offset = index * DDP_MAX_PAYLOAD;
+            encode_ddp_packet(
+                &mut self.ddp_packet,
+                chunk,
+                u32::try_from(offset).expect("WLED LED counts fit u16"),
+                offset + chunk.len() == pixel_data.len(),
+                sequence,
+                data_type,
+                DDP_ID_DEFAULT,
+            );
             self.socket
-                .send_to(packet.as_bytes(), self.pixel_addr)
+                .send_to(&self.ddp_packet, self.pixel_addr)
                 .await
                 .context("DDP UDP send failed")?;
         }
@@ -254,15 +265,16 @@ pub(super) fn encode_colors(
     colors: &[[u8; 3]],
     color_format: WledColorFormat,
     expected_led_count: usize,
-) -> Vec<u8> {
+) -> Cow<'_, [u8]> {
     match color_format {
         WledColorFormat::Rgb => {
-            let mut pixel_data = Vec::with_capacity(expected_led_count * 3);
-            for index in 0..expected_led_count {
-                let color = colors.get(index).copied().unwrap_or([0, 0, 0]);
-                pixel_data.extend_from_slice(&color);
+            if let Some(pixels) = colors.get(..expected_led_count) {
+                return Cow::Borrowed(pixels.as_flattened());
             }
-            pixel_data
+            let mut padded = vec![0; expected_led_count * 3];
+            let pixels = colors.as_flattened();
+            padded[..pixels.len()].copy_from_slice(pixels);
+            Cow::Owned(padded)
         }
         WledColorFormat::Rgbw => {
             let mut pixel_data = Vec::with_capacity(expected_led_count * 4);
@@ -276,7 +288,7 @@ pub(super) fn encode_colors(
                     white,
                 ]);
             }
-            pixel_data
+            Cow::Owned(pixel_data)
         }
     }
 }

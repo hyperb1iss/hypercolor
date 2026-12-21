@@ -25,7 +25,9 @@ use hypercolor_driver_support::{ConfiguredDevices, DeviceSession, Session, Sessi
 use hypercolor_pixel_protocols::artnet::{
     ARTNET_PORT, ArtDmxPacket, ArtDmxSequenceTracker, PortAddress,
 };
-use hypercolor_pixel_protocols::ddp::{DDP_ID_DEFAULT, DdpSequence, DdpSpan, build_ddp_spans};
+use hypercolor_pixel_protocols::ddp::{
+    DDP_HEADER_SIZE, DDP_ID_DEFAULT, DdpSequence, encode_ddp_packet,
+};
 use hypercolor_pixel_protocols::e131::{E131Packet, E131SequenceTracker, E131SyncPacket};
 use hypercolor_types::device::{DeviceError, DeviceId, DeviceInfo};
 use tokio::net::UdpSocket;
@@ -320,6 +322,7 @@ enum WireState {
     },
     Ddp {
         sequence: DdpSequence,
+        packet: Vec<u8>,
     },
 }
 
@@ -398,8 +401,9 @@ impl PixelSession {
                     .collect::<Result<_>>()?,
                 sequences: ArtDmxSequenceTracker::default(),
             },
-            OutputPlan::Ddp(_) => WireState::Ddp {
+            OutputPlan::Ddp(ddp) => WireState::Ddp {
                 sequence: DdpSequence::default(),
+                packet: Vec::with_capacity(DDP_HEADER_SIZE + ddp.chunk_len),
             },
         };
         Ok(Self {
@@ -492,24 +496,25 @@ impl PixelSession {
                     send(socket, universe.packet.as_bytes(), target, "Art-Net").await?;
                 }
             }
-            (WireState::Ddp { sequence }, OutputPlan::Ddp(ddp)) => {
-                let spans: Vec<DdpSpan<'_>> = ddp
-                    .spans
-                    .iter()
-                    .map(|span| DdpSpan {
-                        offset: span.offset,
-                        data: self.stream.get(span.source.clone()).unwrap_or_default(),
-                    })
-                    .collect();
-                let packets = build_ddp_spans(
-                    &spans,
-                    ddp.data_type,
-                    DDP_ID_DEFAULT,
-                    ddp.chunk_len,
-                    sequence,
-                );
-                for packet in &packets {
-                    send(socket, packet.as_bytes(), target, "DDP").await?;
+            (WireState::Ddp { sequence, packet }, OutputPlan::Ddp(ddp)) => {
+                for span in &ddp.spans {
+                    let data = &self.stream[span.source.clone()];
+                    for (index, chunk) in data.chunks(ddp.chunk_len).enumerate() {
+                        let start = index * ddp.chunk_len;
+                        let offset =
+                            span.offset + u32::try_from(start).expect("validated DDP span");
+                        let push = span.source.start + start + chunk.len() == self.stream.len();
+                        encode_ddp_packet(
+                            packet,
+                            chunk,
+                            offset,
+                            push,
+                            sequence.advance(),
+                            ddp.data_type,
+                            DDP_ID_DEFAULT,
+                        );
+                        send(socket, packet, target, "DDP").await?;
+                    }
                 }
             }
             _ => bail!("pixel controller session state does not match its plan"),
