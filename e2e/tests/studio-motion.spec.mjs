@@ -91,8 +91,9 @@ test("Layers leaves the live Stage usable as the available space changes", async
     await expect(close).toBeFocused();
     expect(await canvas.evaluate((node, first) => node === first, original)).toBe(true);
   }
-  // At the same window width, widening Devices leaves too little room
-  // for a side rail. The sheet's divider works by keyboard and pointer.
+  // At one window width, widening Devices leaves too little room for a
+  // side rail. The sheet's divider works by keyboard and pointer.
+  await page.setViewportSize({ width: 1520, height: 800 });
   const divider = page.getByRole("separator", { name: "Stage height" });
   await expect(divider).toBeHidden();
   const rail = await page.locator(".studio-workspace .resize-handle-zone").first().boundingBox();

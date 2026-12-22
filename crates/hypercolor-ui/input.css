@@ -43,6 +43,28 @@
     transition: translate 240ms var(--ease-silk);
 }
 
+/* With too little room for the device pane beside the canvas, the pane runs
+   beneath it. An open layer panel shares that row, so the canvas, the
+   devices, and the layers stay on screen together. A short window keeps
+   them side by side. */
+@media (width >= 48rem) and (height >= 44rem) {
+    @container studio (width < 740px) {
+        .studio-stage { height: var(--stage-h); }
+        .studio-pane-handle { display: none; }
+        .studio-device-drawer {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            z-index: 1;
+            width: 100%;
+            height: calc(100% - var(--stage-h));
+            border-top: 1px solid var(--color-edge-subtle);
+        }
+        [data-layers="true"] > .studio-device-drawer { width: 44%; }
+        .studio-composition-panel { width: 56%; }
+    }
+}
+
 @media (prefers-reduced-motion: reduce) {
     .studio-workspace[data-switch] .studio-zone-content { animation: none; }
     .studio-tab-indicator,

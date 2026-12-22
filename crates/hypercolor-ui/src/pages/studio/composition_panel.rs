@@ -168,9 +168,9 @@ pub fn CompositionPanel(
             aria-label="Composition"
             aria-hidden=move || (!open.get()).to_string()
             class="studio-composition-panel absolute right-0 bottom-0 z-40 flex h-[calc(100%-var(--stage-h))] w-full flex-col
-                   border-t border-edge-subtle bg-surface-base @min-[916px]:h-full @min-[916px]:w-[420px] @min-[916px]:border-t-0 @min-[916px]:border-l"
-            class=("@max-[916px]:translate-y-full", move || !open.get())
-            class=("@min-[916px]:translate-x-full", move || !open.get())
+                   border-t border-edge-subtle bg-surface-base @min-[860px]:h-full @min-[860px]:w-[380px] @min-[860px]:border-t-0 @min-[860px]:border-l"
+            class=("@max-[860px]:translate-y-full", move || !open.get())
+            class=("@min-[860px]:translate-x-full", move || !open.get())
             inert=move || (!open.get()).then_some("")
         >
             <StageDivider stage_height=stage_height />
@@ -223,7 +223,7 @@ pub fn CompositionPanel(
                 <button
                     node_ref=close_ref
                     type="button"
-                    class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-fg-tertiary btn-press hover:bg-surface-hover/40 hover:text-fg-primary"
+                    class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-fg-tertiary btn-press hover:bg-surface-hover/40 hover:text-fg-primary pointer-coarse:h-11 pointer-coarse:w-11"
                     title="Close the composition panel"
                     on:click=move |_| close()
                 >
@@ -278,7 +278,7 @@ fn StageDivider(stage_height: RwSignal<f64>) -> impl IntoView {
             aria-valuemax=MAX
             aria-valuenow=move || stage_height.get().round()
             tabindex="0"
-            class="flex h-5 shrink-0 cursor-row-resize touch-none items-center justify-center text-fg-tertiary hover:text-accent @min-[916px]:hidden"
+            class="flex h-5 shrink-0 cursor-row-resize touch-none items-center justify-center text-fg-tertiary hover:text-accent @min-[860px]:hidden"
             on:keydown=move |ev: web_sys::KeyboardEvent| {
                 let next = match ev.key().as_str() {
                     "ArrowUp" => stage_height.get_untracked() - 5.0,

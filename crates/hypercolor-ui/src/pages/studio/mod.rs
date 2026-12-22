@@ -659,7 +659,12 @@ fn StudioWorkspace() -> impl IntoView {
             </div>
 
             <div
-                class="relative flex min-h-0 flex-1 overflow-hidden"
+                // Named so the layout can ask how much room navigation leaves
+                // the workspace: with too little for the pane beside the
+                // canvas, `input.css` puts the pane beneath it.
+                class="@container/studio relative flex min-h-0 flex-1 overflow-hidden"
+                style:--stage-h=move || format!("{}%", stage_height.get())
+                data-layers=move || composition_open.get().to_string()
                 role="tabpanel"
                 id=ZONE_PANEL_ID
                 aria-labelledby=panel_label
@@ -691,15 +696,14 @@ fn StudioWorkspace() -> impl IntoView {
                     />
                 </div>
                 // Query the space left after navigation and the resizable device pane.
-                // The side rail needs 420px, the canvas 480px plus its two 8px gutters.
+                // The panel needs 380px beside the canvas, and the canvas 480px.
                 <div
                     class="@container relative min-w-0 flex-1 overflow-clip"
-                    style:--stage-h=move || format!("{}%", stage_height.get())
                 >
                     <div
-                        class="relative h-full"
-                        class=("@min-[916px]:mr-[420px]", move || composition_open.get())
-                        class=("@max-[916px]:h-[var(--stage-h)]", move || composition_open.get())
+                        class="studio-stage relative h-full"
+                        class=("@min-[860px]:mr-[380px]", move || composition_open.get())
+                        class=("@max-[860px]:h-[var(--stage-h)]", move || composition_open.get())
                     >
                         <ZoneLayoutProvider
                             selected_zone_id=selected_surface_id
