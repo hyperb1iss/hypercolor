@@ -10,7 +10,7 @@ Set `DeviceDescriptor::transport` in this order of preference.
 | Device | Transport | Used by |
 | --- | --- | --- |
 | Any HID device, and always one that carries input | Intent, `HidAccessMode::HostManaged` | ASUS, Nollie, NZXT, Thermalright |
-| HID device needing a usage-page match without an interface, or feature and output reports in one session | `UsbHidApi` | Razer, Corsair peripherals, QMK, Wooting, Lian Li TL hub |
+| HID device needing a usage-page match without an interface, feature and output reports in one session, or replies longer than 91 bytes (set `max_report_len`) | `UsbHidApi` | Razer, Corsair peripherals, QMK, Wooting, Lian Li TL hub |
 | Lighting controller or LCD with no input function | Intent, `HidAccessMode::Direct` | Corsair Lighting Node, LINK and LCD, PrismRGB, Lian Li TL LCD |
 | Same, already known to need interrupt endpoints and `SET_REPORT` together | `UsbHid` | Lian Li ENE hubs |
 | Vendor bulk endpoints | `UsbBulk` | Lian Li wireless LCD receivers and Universal Screen |

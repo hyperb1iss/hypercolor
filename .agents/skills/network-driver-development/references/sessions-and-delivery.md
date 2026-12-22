@@ -120,7 +120,7 @@ I/O and returns a `Transmission`.
 | Cannot encode it, wrong length | `attempt.reject(error)`, or `reject_transient` if a retry may work |
 | Sent | `transmission.written()`, or `written_part(bytes)` |
 | Device replied | `transmission.answered(PeerDisposition::Accepted)`, or `Declined` |
-| Started, then a newer frame took over | `transmission.superseded()` |
+| Started, then a newer frame took over, on a device that applies a frame only once all of it arrives | `transmission.superseded()`. Otherwise some LEDs already changed: `written_part(bytes)` |
 | Send failed | `transmission.failed(error)`, or `failed_transient` when the session survives |
 
 Byte counts are bytes of the submitted frame, three per LED, not wire bytes. A dropped attempt

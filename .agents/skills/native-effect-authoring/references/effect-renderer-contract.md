@@ -8,7 +8,7 @@ Signatures are in `crates/hypercolor-core/src/effect/traits.rs`.
 | Method | Default | Override when |
 |---|---|---|
 | `init_with_canvas_size` | Calls `init` | You need the size before the first frame |
-| `render_cpu_output` | New canvas, then `render_into` | Your output often repeats. Pass a kept canvas to `render_cpu_frame`, which returns it untouched if the size still matches |
+| `render_cpu_output` | New canvas, then `render_into` | Your output often repeats. Pass a kept canvas to `render_cpu_frame`, which returns it untouched if the size still matches. Drop the kept canvas whenever anything the picture depends on changes, or the effect freezes |
 | `render_output` | Calls `render_cpu_output` | You produce a GPU frame (Servo does), or have none ready and return `EffectRenderOutput::Pending` |
 | `advance_output` | Nothing | You have work in flight that must move on although nobody takes this frame |
 | `initialize_controls` | Sends the full set through `apply_controls` | Replacing all state differs from applying a change |

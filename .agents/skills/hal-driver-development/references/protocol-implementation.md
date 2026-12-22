@@ -45,7 +45,8 @@ Provided, and when to override:
 ## Lifecycle
 
 1. The backend builds the protocol, opens the transport, and runs
-   `init_sequence`. Any error fails the connect and the lifecycle retries.
+   `init_sequence`. Any error fails the connect. The lifecycle retries it, except
+   when `parse_response` answered `Unsupported`.
 2. `zones()`, `capabilities()`, and `total_leds()` are read after init. They may
    depend on replies parsed during init.
 3. `frame_interval()` becomes the device's target FPS. Match the hardware, not

@@ -76,7 +76,7 @@ still show `\\.\USBPcap1`. The extcap needs that literal path:
 ```
 
 For CDC serial devices, the `usbcom` dissector fields beat raw `usb.capdata`.
-This gives a transcript of both directions:
+This gives a transcript of both directions (TShark 4.4 or newer):
 
 ```powershell
 tshark -r capture.pcapng `

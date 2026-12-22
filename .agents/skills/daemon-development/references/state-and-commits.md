@@ -55,7 +55,8 @@ ctx.scene.save_runtime_session().await;                // what a restart brings 
   begin, edit, and commit.
 
 The revision and the run epoch form the ETag, `"<run_epoch>:<revision>"`. The epoch
-changes with each daemon run, so a fence from before a restart is always stale.
+changes with each daemon run, so a full fence from before a restart is always stale. A
+bare revision is still accepted and has no such protection.
 
 To answer a read with contents and a fence that belong together, use
 `read_with_revision`. Two calls can straddle a commit.
