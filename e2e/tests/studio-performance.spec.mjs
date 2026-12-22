@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-import { getStack, parseFence } from "./helpers.mjs";
+import { daemonHeaders, getStack, parseFence } from "./helpers.mjs";
 
 const OUTPUT_COUNT = 80;
 const FIRST_ZONE = "11111111-1111-4111-8111-111111111111";
@@ -47,25 +47,37 @@ async function openStudio(page, scene = studioScene()) {
   let sceneRequests = 0;
   let socket;
   await page.setViewportSize({ width: 1600, height: 1000 });
+  const envelope = (data) => ({
+    data,
+    meta: {
+      api_version: "v1",
+      request_id: `req_studio_fixture_${sceneRequests}`,
+      timestamp: "2026-09-06T00:00:00Z",
+    },
+  });
   // Keep browser interactions entirely local: no live events can replace the
   // fixture, and unexpected writes must never reach connected hardware.
   await page.routeWebSocket(/\/api\/v1\/ws(?:\?|$)/, (route) => { socket = route; });
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
+    const path = new URL(request.url()).pathname;
+    // A finished drag saves. Refused, the save is retried for seconds, and
+    // an undo waits behind it.
+    const saved = path.match(/^\/api\/v1\/scene\/zones\/([^/]+)\/layout$/);
+    if (saved && request.method() === "PUT") {
+      const zone = scene.zones.find(({ id }) => id === saved[1]);
+      zone.layout = request.postDataJSON();
+      scene.revision += 1;
+      await route.fulfill({ json: envelope(zone), headers: daemonHeaders(scene, { fence: true }) });
+      return;
+    }
     if (request.method() !== "GET" && request.method() !== "HEAD") {
       await route.abort("blockedbyclient");
       return;
     }
-    if (new URL(request.url()).pathname === "/api/v1/scene") {
+    if (path === "/api/v1/scene") {
       sceneRequests += 1;
-      await route.fulfill({ json: {
-        data: scene,
-        meta: {
-          api_version: "v1",
-          request_id: `req_studio_fixture_${sceneRequests}`,
-          timestamp: "2026-09-06T00:00:00Z",
-        },
-      } });
+      await route.fulfill({ json: envelope(scene) });
       return;
     }
     await route.continue();
