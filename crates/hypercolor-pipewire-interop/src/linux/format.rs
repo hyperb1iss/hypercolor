@@ -254,21 +254,25 @@ pub(crate) fn serialize_buffer_contract(
     };
     let data_types = i32::try_from(data_types).map_err(|_| contract_overflow("data types"))?;
 
+    let range = |key, default, min, max| {
+        spa::pod::Property::new(
+            key,
+            spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                spa::utils::ChoiceFlags::empty(),
+                spa::utils::ChoiceEnum::Range { default, min, max },
+            ))),
+        )
+    };
     let mut buffers = spa::pod::Object {
         type_: spa::utils::SpaTypes::ObjectParamBuffers.as_raw(),
         id: spa::param::ParamType::Buffers.as_raw(),
         properties: vec![
-            spa::pod::Property::new(
+            range(
                 spa::sys::SPA_PARAM_BUFFERS_buffers,
-                spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
-                    spa::utils::ChoiceFlags::empty(),
-                    spa::utils::ChoiceEnum::Range {
-                        default: 8,
-                        min: 2,
-                        max: i32::try_from(crate::MAX_VIDEO_BUFFERS)
-                            .expect("video buffer count fits a SPA integer"),
-                    },
-                ))),
+                8,
+                2,
+                i32::try_from(crate::MAX_VIDEO_BUFFERS)
+                    .expect("video buffer count fits a SPA integer"),
             ),
             spa::pod::Property::new(spa::sys::SPA_PARAM_BUFFERS_blocks, spa::pod::Value::Int(1)),
             spa::pod::Property::new(
@@ -286,12 +290,12 @@ pub(crate) fn serialize_buffer_contract(
     // For DMA-BUF the allocator determines pitch and padding from the
     // modifier. Requiring a tightly packed linear layout rejects tiled memory.
     if !dma_buf {
+        // A shared-memory producer may align each scanline. Prefer packed
+        // rows, but leave room for padding. Decode validates the actual
+        // stride and last visible row against the mapped chunk.
         buffers.properties.extend([
-            spa::pod::Property::new(spa::sys::SPA_PARAM_BUFFERS_size, spa::pod::Value::Int(size)),
-            spa::pod::Property::new(
-                spa::sys::SPA_PARAM_BUFFERS_stride,
-                spa::pod::Value::Int(stride),
-            ),
+            range(spa::sys::SPA_PARAM_BUFFERS_size, size, size, i32::MAX),
+            range(spa::sys::SPA_PARAM_BUFFERS_stride, stride, stride, i32::MAX),
             spa::pod::Property::new(spa::sys::SPA_PARAM_BUFFERS_align, spa::pod::Value::Int(16)),
         ]);
     }
@@ -528,14 +532,20 @@ mod tests {
             buffer_property(spa::sys::SPA_PARAM_BUFFERS_blocks),
             spa::pod::Value::Int(1)
         );
-        assert_eq!(
-            buffer_property(spa::sys::SPA_PARAM_BUFFERS_stride),
-            spa::pod::Value::Int(7680)
-        );
-        assert_eq!(
-            buffer_property(spa::sys::SPA_PARAM_BUFFERS_size),
-            spa::pod::Value::Int(8_294_400)
-        );
+        for (key, packed) in [
+            (spa::sys::SPA_PARAM_BUFFERS_stride, 7680),
+            (spa::sys::SPA_PARAM_BUFFERS_size, 8_294_400),
+        ] {
+            let spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                _,
+                spa::utils::ChoiceEnum::Range { default, min, max },
+            ))) = buffer_property(key)
+            else {
+                panic!("buffer pitch and size must allow padding");
+            };
+            assert_eq!((default, min), (packed, packed));
+            assert!(max > packed);
+        }
 
         let meta_type = |object: &spa::pod::Object| {
             assert_eq!(object.id, spa::param::ParamType::Meta.as_raw());

@@ -235,3 +235,49 @@ fn buffer_contract_selects_one_memory_class_and_keeps_crop_and_transform() {
         );
     }
 }
+
+#[test]
+fn shared_memory_intersects_padded_rgb_rows_and_rejects_short_buffers() {
+    use spa::pod::Property;
+
+    let format = crate::NegotiatedVideoFormat {
+        width: 1366,
+        height: 768,
+        format: PackedVideoFormat::Rgb,
+        framerate: crate::VideoFraction {
+            numerator: 60,
+            denominator: 1,
+        },
+    };
+    let params = serialize_buffer_contract(format, false).expect("shared memory contract");
+    let intersects = |stride, size| {
+        let source = Object {
+            type_: spa::utils::SpaTypes::ObjectParamBuffers.as_raw(),
+            id: spa::param::ParamType::Buffers.as_raw(),
+            properties: vec![
+                Property::new(spa::sys::SPA_PARAM_BUFFERS_buffers, Value::Int(4)),
+                Property::new(spa::sys::SPA_PARAM_BUFFERS_blocks, Value::Int(1)),
+                Property::new(spa::sys::SPA_PARAM_BUFFERS_size, Value::Int(size)),
+                Property::new(spa::sys::SPA_PARAM_BUFFERS_stride, Value::Int(stride)),
+                Property::new(
+                    spa::sys::SPA_PARAM_BUFFERS_dataType,
+                    Value::Choice(ChoiceValue::Int(Choice(
+                        spa::utils::ChoiceFlags::empty(),
+                        ChoiceEnum::Flags {
+                            default: 1 << spa::sys::SPA_DATA_MemFd,
+                            flags: vec![],
+                        },
+                    ))),
+                ),
+            ],
+        };
+        let source = serialize_object(source, "producer buffers").expect("producer pod");
+        fixate(&params[0], &source).is_some()
+    };
+
+    // A 1366-pixel RGB row occupies 4098 bytes, or 4100 with four-byte alignment.
+    assert!(intersects(4098, 3_147_264));
+    assert!(intersects(4100, 3_148_800));
+    assert!(!intersects(4097, 3_148_800));
+    assert!(!intersects(4098, 3_147_263));
+}
