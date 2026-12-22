@@ -86,9 +86,9 @@ the matching gate before you open a PR:
   you touched `data/drivers/vendors/*.toml`.
 - **REST API:** `just rest-reference` regenerates the reference pages, and
   `just rest-reference-check` fails when they no longer match the daemon.
-- **Docs:** `just docs-build`; add `cd docs && zola check` for link/content changes,
-  and `just prettier-check` for prose-heavy changes. Don't write down how many effects,
-  drivers or tools there are. The number is wrong by the next release, so link the list.
+- **Docs:** `just docs-build`; add `cd docs && zola check` for link/content changes.
+  Don't write down how many effects, drivers or tools there are. The number is wrong by
+  the next release, so link the list.
 - **Packaging and release scripts:** syntax-check the launch scripts with
   `for script in scripts/*.sh; do bash -n "$script"; done` (`bash -n` reads only the first
   file you give it); run the relevant `--help` command for any script you touched.
