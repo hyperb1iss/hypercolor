@@ -12,6 +12,7 @@
 //! a one-tap add into the active zone instead.
 
 use std::collections::HashSet;
+use std::slice::from_ref;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -106,6 +107,9 @@ struct ComponentRow {
     /// `None` for an Unassigned card or a channel with no placed output,
     /// in which case the row offers no hide toggle.
     output_id: Option<String>,
+    /// What the channel's outputs in this zone are called. A name one was
+    /// given in the layout need not be the channel's.
+    output_names: Vec<String>,
     slot_id: String,
     zone_name: Option<String>,
     /// What dragging the row, or choosing it in "Move to", moves.
@@ -294,18 +298,22 @@ pub fn StudioDeviceCard(
         .iter()
         .filter_map(|channel| {
             let display_name = channel_names::effective_channel_name(&device, channel);
-            let output_id = zone_outputs.as_ref().and_then(|outputs| {
-                outputs
-                    .iter()
-                    .find(|output| {
-                        output.device_id == device.layout_device_id
-                            && layout_utils::channel_name_matches_slot_alias(
-                                output.zone_name.as_deref(),
-                                Some(channel.name.as_str()),
-                            )
-                    })
-                    .map(|output| output.id.clone())
-            });
+            let outputs: Vec<&Output> = zone_outputs
+                .iter()
+                .flatten()
+                .filter(|output| {
+                    output.device_id == device.layout_device_id
+                        && layout_utils::channel_name_matches_slot_alias(
+                            output.zone_name.as_deref(),
+                            Some(channel.name.as_str()),
+                        )
+                })
+                .collect();
+            let output_id = outputs.first().map(|output| output.id.clone());
+            let output_names = outputs
+                .iter()
+                .map(|output| layout_utils::shown_output_name(output, from_ref(&device)))
+                .collect();
             // A channel another zone holds belongs to that zone's card; one
             // no zone holds still shows, as it always has.
             if output_id.is_none() && claimed_elsewhere(&channel.name) {
@@ -331,6 +339,7 @@ pub fn StudioDeviceCard(
                 shape: topology_shape_kind(&channel.topology),
                 led_count: channel.led_count as usize,
                 output_id,
+                output_names,
                 dom_id: channel_row_dom_id(&zone_key, &device.layout_device_id, &channel.id),
                 slot_id: channel.id.clone(),
                 zone_name: Some(channel.name.clone()),
@@ -342,9 +351,14 @@ pub fn StudioDeviceCard(
     let show_components = part.is_empty() && layout_utils::card_lists_channels(total_components);
     let channels_id = format!("studio-channels-{zone_key}-{row_device_id}");
     // The outputs a search found, once it found any of them.
-    let search_keys: Vec<(String, Option<String>, String)> = component_rows
+    let search_keys: Vec<(String, Option<String>, Vec<String>)> = component_rows
         .iter()
-        .map(|row| (row.slot_id.clone(), row.zone_name.clone(), row.name.clone()))
+        .map(|row| {
+            let mut names = vec![row.name.clone()];
+            names.extend(row.zone_name.clone());
+            names.extend(row.output_names.iter().cloned());
+            (row.slot_id.clone(), row.zone_name.clone(), names)
+        })
         .collect();
     let physical_id_for_search = device.id.clone();
     let found = Memo::new(move |_| {
@@ -358,9 +372,8 @@ pub fn StudioDeviceCard(
                 .unwrap_or_default();
             search_keys
                 .iter()
-                .map(|(slot_id, zone_name, display_name)| {
-                    let mut names = vec![display_name.clone()];
-                    names.extend(zone_name.clone());
+                .map(|(slot_id, zone_name, own)| {
+                    let mut names = own.clone();
                     for binding in bindings.iter().filter(|binding| {
                         layout_utils::attachment_binding_matches_slot_alias(
                             &binding.slot_id,
@@ -1249,6 +1262,7 @@ fn component_row_view(
         zone_name,
         payload,
         dom_id,
+        ..
     } = row;
     // The row's own entry in the card's "Move to" scopes.
     let scope =

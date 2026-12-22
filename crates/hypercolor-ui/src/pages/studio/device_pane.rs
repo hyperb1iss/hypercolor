@@ -135,7 +135,8 @@ fn reveal_in_pane(element: &web_sys::Element) {
     pane.scroll_to_with_scroll_to_options(&options);
 }
 
-/// The pane row of one output, if its card lists it.
+/// The pane row of one output, if its card lists it and shows it: a row the
+/// search has hidden has no place to scroll to.
 fn output_row(output_id: &str) -> Option<web_sys::Element> {
     let rows = document()
         .query_selector_all("[data-pane-scroll] [data-output-id]")
@@ -143,6 +144,7 @@ fn output_row(output_id: &str) -> Option<web_sys::Element> {
     (0..rows.length())
         .filter_map(|index| rows.item(index)?.dyn_into::<web_sys::Element>().ok())
         .find(|row| row.get_attribute("data-output-id").as_deref() == Some(output_id))
+        .filter(|row| row.get_bounding_client_rect().height() > 0.0)
 }
 
 #[component]
@@ -410,9 +412,8 @@ fn output_names(
     devices: &[DeviceSummary],
     bindings: &[api::ComponentBindingSummary],
 ) -> Vec<String> {
-    let mut names = vec![output.name.clone()];
+    let mut names = vec![layout_utils::shown_output_name(output, devices)];
     names.extend(output.zone_name.clone());
-    names.extend(layout_utils::rail_output_name(output, devices).map(|rail| rail.name));
     let slot = output
         .attachment
         .as_ref()

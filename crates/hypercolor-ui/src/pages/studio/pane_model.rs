@@ -172,7 +172,9 @@ fn zone_section(
     let total = rows.len();
     let (connected, offline): (Vec<_>, Vec<_>) = rows
         .into_iter()
-        .filter(|row| row_matches(row, query, terms))
+        .filter(|row| {
+            row_matches(row, query, terms) || has_output_named(zone, &row.device_id, query)
+        })
         .map(|row| PaneDevice {
             elsewhere: hints(&row),
             row,
@@ -184,6 +186,15 @@ fn zone_section(
         offline,
         total,
     }
+}
+
+/// Whether an output of the device in this zone has a name that matches. An
+/// output saved under a name of its own is found by it in the zone that
+/// holds it, and nowhere else.
+fn has_output_named(zone: &ZoneResource, device_id: &str, query: &str) -> bool {
+    zone.members
+        .iter()
+        .any(|member| member.device_id == device_id && member.name.to_lowercase().contains(query))
 }
 
 fn elsewhere_hints(

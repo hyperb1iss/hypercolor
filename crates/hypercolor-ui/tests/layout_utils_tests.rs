@@ -540,6 +540,19 @@ fn a_single_channel_device_is_named_by_its_card() {
     assert!(layout_utils::card_lists_channels(2));
 }
 
+/// Searching a device by name must not single out the outputs whose saved
+/// names happen to repeat it.
+#[test]
+fn an_output_goes_by_its_own_name_without_the_devices() {
+    let devices = panel_device();
+    let shown = |name: &str| {
+        layout_utils::shown_output_name(&plain_output(name, Some("Panel 22959")), &devices)
+    };
+
+    assert_eq!(shown("Canvas 449E: Panel 22959"), "Panel 22959");
+    assert_eq!(shown("Desk corner"), "Desk corner");
+}
+
 #[test]
 fn a_chosen_output_name_is_not_replaced_by_the_rail() {
     let devices = panel_device();

@@ -180,6 +180,14 @@ pub fn rail_output_name(zone: &Output, devices: &[api::DeviceSummary]) -> Option
     })
 }
 
+/// The name an output goes by: the rail's, else the one it is saved under.
+/// Unlike the saved name of an output nobody named, it does not repeat the
+/// device's.
+#[must_use]
+pub fn shown_output_name(output: &Output, devices: &[api::DeviceSummary]) -> String {
+    rail_output_name(output, devices).map_or_else(|| output.name.clone(), |rail| rail.name)
+}
+
 /// Whether `name` is `channel` alone or behind a device prefix, in either
 /// form a generated output name takes: `Device: Channel` from the daemon's
 /// auto layout, `Device · Channel` from this UI. The prefix is not compared
