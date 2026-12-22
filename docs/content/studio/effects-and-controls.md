@@ -11,9 +11,9 @@ There are two ways to play an effect on a zone. Pick it from the **Effects** pag
 
 Click an effect, and it plays on the zone you have selected. Favorites and the command palette do the same.
 
-{{< img path="img/ui/ui-effect-controls.webp" alt="The Effects page: Apply to above the effects, and at the right the live preview with its zone tabs, the preset menu, and the effect's controls" />}}
+{{< img path="img/ui/ui-effect-controls.webp" alt="The Effects page: effect cards under a row of categories, and at the right the live preview with its zone tabs, the preset menu, and the effect's controls" />}}
 
-With more than one zone, **Apply to** beside the effects names the selected zone and lets you choose another. The zone tabs over the preview, the tabs in Studio, and the zone menu in the [sidebar's player](@/studio/now-playing-transport.md) all select the same zone. In the command palette, which opens with `Ctrl+K` (`⌘K` on a Mac), the zone's name is beside the search field.
+With more than one zone, choose where effects go with the zone tabs over the preview. When the preview isn't beside the effects, as in a narrower window, **Apply to** above them names the selected zone and lets you choose another. The tabs in Studio and the zone menu in the [sidebar's player](@/studio/now-playing-transport.md) select the same zone. In the command palette, which opens with `Ctrl+K` (`⌘K` on a Mac), the zone's name is beside the search field.
 
 {{< img path="img/ui/ui-command-palette.webp" alt="The command palette with a search for neon, the matching effects, and the zone they apply to" />}}
 
