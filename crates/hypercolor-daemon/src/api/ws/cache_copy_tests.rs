@@ -5,6 +5,39 @@ use hypercolor_types::canvas::{Canvas, PublishedSurface, Rgba};
 use super::{CanvasFormat, try_encode_cached_canvas_preview_binary};
 
 #[test]
+fn an_empty_canvas_watch_is_quiet_until_the_first_picture() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let warned = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&warned);
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || {
+            flag.store(true, Ordering::Relaxed);
+            std::io::sink()
+        })
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        let encode = |frame: &CanvasFrame| {
+            try_encode_cached_canvas_preview_binary(frame, CanvasFormat::Rgba, 1.0, 4, 2)
+        };
+        assert!(encode(&CanvasFrame::empty()).is_none());
+        assert!(!warned.load(Ordering::Relaxed));
+
+        let mut frame = CanvasFrame::from_canvas(&Canvas::new(4, 2), 1, 17);
+        let bytes = encode(&frame).expect("first picture");
+        let decoded = PreviewFrame::decode(&bytes).expect("valid preview");
+        assert_eq!(decoded.frame_number, 1);
+        assert_eq!(&decoded.payload[..], frame.rgba_bytes());
+
+        frame.width = 0;
+        assert!(encode(&frame).is_none());
+        assert!(warned.load(Ordering::Relaxed));
+    });
+}
+
+#[test]
 fn raw_preview_keeps_pixels_and_wire_metadata_after_source_release() {
     let mut canvas = Canvas::new(3, 2);
     canvas.fill(Rgba::new(17, 32, 64, 127));
