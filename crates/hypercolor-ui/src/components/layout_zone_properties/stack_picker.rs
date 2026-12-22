@@ -67,8 +67,7 @@ pub(super) fn StackPicker() -> impl IntoView {
     let light = Callback::new(move |id: Option<String>| {
         editor.stack_lit.set(id);
     });
-    on_cleanup(move || {
-        // The bar rebuilds with every selection, menu closed or not.
+    let unlight = move || {
         if editor
             .stack_lit
             .try_with_untracked(Option::is_some)
@@ -76,7 +75,15 @@ pub(super) fn StackPicker() -> impl IntoView {
         {
             editor.stack_lit.try_set(None);
         }
+    };
+    // A pile that comes apart takes its menu away while it is open.
+    Effect::new(move |_| {
+        if options.with(Vec::len) < 2 {
+            unlight();
+        }
     });
+    // The bar rebuilds with every selection, menu closed or not.
+    on_cleanup(unlight);
     view! {
         <Show when=move || { options.with(Vec::len) > 1 }>
             <div class="shrink-0" title="Every light under the spot you clicked" data-stack-picker="">

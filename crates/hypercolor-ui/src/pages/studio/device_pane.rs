@@ -422,13 +422,19 @@ fn output_names(
         .as_ref()
         .map(|part| part.slot_id.as_str())
         .or(output.zone_name.as_deref());
-    names.extend(
-        slot.and_then(|slot| layout_utils::effective_slot_name(&output.device_id, slot, devices)),
-    );
-    for binding in bindings
-        .iter()
-        .filter(|binding| slot == Some(binding.slot_id.as_str()))
-    {
+    let channel =
+        slot.and_then(|slot| layout_utils::effective_slot_name(&output.device_id, slot, devices));
+    names.extend(channel.clone());
+    // The driver, the layout, and the owner can each spell a channel their
+    // own way, so a component is found by whichever one it is saved under.
+    for binding in bindings.iter().filter(|binding| {
+        layout_utils::attachment_binding_matches_slot_alias(
+            &binding.slot_id,
+            slot,
+            output.zone_name.as_deref(),
+            channel.as_deref().unwrap_or(&output.name),
+        )
+    }) {
         names.push(binding.template_name.clone());
         names.extend(binding.name.clone());
     }

@@ -134,6 +134,7 @@ fn zone_render_data(
         center: drawn.center,
         reach: drawn.reach(),
         half: drawn.half,
+        scale: zone.scale,
         rotation_deg: rotation,
         device_id: zone.device_id.clone(),
         caption,
@@ -1493,7 +1494,7 @@ pub fn LayoutCanvas() -> impl IntoView {
                                                 <div class="text-caption font-semibold leading-tight tracking-tight text-center max-w-full select-none break-words line-clamp-2 shrink-0 text-white">
                                                     {move || zone_style.get().map(|zd| zd.name).unwrap_or_default()}
                                                 </div>
-                                                <div class="text-micro font-mono select-none tabular-nums mt-1 shrink min-h-0 overflow-hidden text-white/80">
+                                                <div class="text-micro font-mono select-none tabular-nums mt-1 shrink min-h-0 overflow-hidden text-white/90">
                                                     {move || zone_style.get().map(|zd| zd.detail).unwrap_or_default()}
                                                 </div>
                                             </div>

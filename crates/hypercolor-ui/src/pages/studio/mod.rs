@@ -364,7 +364,9 @@ fn StudioWorkspace() -> impl IntoView {
     Effect::new(move |_| {
         storage::set(PANE_WIDTH_KEY, &pane_width.get().to_string());
     });
-    let pane_drag_start = StoredValue::new(0.0_f64);
+    // Where a drag of the divider began: the width it was drawn at, and the
+    // one chosen before it.
+    let pane_drag_start = StoredValue::new((0.0_f64, 0.0_f64));
     let pane_ref = NodeRef::<leptos::html::Div>::new();
 
     // Narrow viewports collapse the pane into a slide-over drawer (§13).
@@ -693,13 +695,18 @@ fn StudioWorkspace() -> impl IntoView {
                             let drawn = pane_ref
                                 .get_untracked()
                                 .map(|pane| pane.get_bounding_client_rect().width());
-                            pane_drag_start
-                                .set_value(drawn.unwrap_or_else(|| pane_width.get_untracked()));
+                            let chosen = pane_width.get_untracked();
+                            pane_drag_start.set_value((drawn.unwrap_or(chosen), chosen));
                         })
                         on_drag=Callback::new(move |delta: f64| {
-                            let next = (pane_drag_start.get_value() + delta)
-                                .clamp(PANE_WIDTH_RANGE.0, PANE_WIDTH_RANGE.1);
-                            pane_width.set(next);
+                            let (drawn, chosen) = pane_drag_start.get_value();
+                            // Back where it began, which is also how a
+                            // cancelled drag ends: nothing was chosen.
+                            pane_width.set(if delta == 0.0 {
+                                chosen
+                            } else {
+                                (drawn + delta).clamp(PANE_WIDTH_RANGE.0, PANE_WIDTH_RANGE.1)
+                            });
                         })
                         on_drag_end=Callback::new(|()| {})
                     />

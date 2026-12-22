@@ -103,8 +103,8 @@ const HANDLES_INSIDE_FROM: f32 = 36.0;
 /// Half a resize handle's width, in pixels.
 const HANDLE_RADIUS: f32 = 6.75;
 
-/// How far in from the box's edges a resize handle starts, in pixels:
-/// across, then down. `side` names its corner in the box's own frame, -1 or
+/// How far in from the box's edges a resize handle starts, in pixels before
+/// the box's own scale, which grows its handles too: across, then down. `side` names its corner in the box's own frame, -1 or
 /// 1 each way, and `canvas` is the canvas in pixels.
 ///
 /// A handle straddles the corner of a box with room for it and sits outside
@@ -126,8 +126,8 @@ pub(super) fn handle_insets(
     let on_canvas = |(across, down): (i32, i32)| {
         #[allow(clippy::cast_precision_loss, reason = "a few pixels")]
         let local = (
-            side.0 * (half.0 - across as f32 - HANDLE_RADIUS),
-            side.1 * (half.1 - down as f32 - HANDLE_RADIUS),
+            side.0 * (half.0 - zone.scale * (across as f32 + HANDLE_RADIUS)),
+            side.1 * (half.1 - zone.scale * (down as f32 + HANDLE_RADIUS)),
         );
         let x = center.0 + local.0 * cos - local.1 * sin;
         let y = center.1 + local.0 * sin + local.1 * cos;
@@ -152,6 +152,8 @@ pub(super) struct ZoneRenderData {
     pub(super) reach: (f32, f32),
     /// Half the drawn width and height in the box's own frame, same units.
     pub(super) half: (f32, f32),
+    /// The output's own scale, already in `half` and `reach`.
+    pub(super) scale: f32,
     pub(super) rotation_deg: f32,
     pub(super) device_id: String,
     pub(super) name: String,
@@ -229,6 +231,7 @@ mod tests {
             center,
             reach: half,
             half,
+            scale: 1.0,
             rotation_deg,
             device_id: String::new(),
             name: String::new(),
@@ -263,6 +266,16 @@ mod tests {
         assert_eq!(handle_insets(&corner, TOP_LEFT, CANVAS), (0, 0));
         assert_eq!(handle_insets(&corner, BOTTOM_RIGHT, CANVAS), (-14, -14));
         assert_eq!(handle_insets(&corner, (1.0, -1.0), CANVAS), (-14, 0));
+    }
+
+    /// The box's own scale grows its handles with it, so one that sticks out
+    /// goes three times as far over the canvas edge.
+    #[test]
+    fn a_scaled_box_brings_its_grown_handles_back_onto_the_canvas() {
+        let mut strip = drawn((0.2, 0.5), (0.18, 0.02), 0.0);
+        assert_eq!(handle_insets(&strip, TOP_LEFT, CANVAS), (-14, -14));
+        strip.scale = 3.0;
+        assert_eq!(handle_insets(&strip, TOP_LEFT, CANVAS), (0, -14));
     }
 
     #[test]

@@ -205,17 +205,38 @@ pub fn LayoutZoneProperties() -> impl IntoView {
 
                 let zone_id = zone.id.clone();
                 // The rail's short name fits the bar; the stored one, with
-                // its device in front, is a hover away.
+                // its device in front, is a hover away. Both follow a rename
+                // made elsewhere without rebuilding the fields beside them.
                 let names = expect_context::<DeviceNames>();
-                let device_title = untrack(|| names.get(&zone.device_id));
-                let rail_name = crate::layout_utils::rail_output_name(&zone, &devices)
-                    .map(|rail| rail.titled(device_title));
-                let zone_title = zone_display.label.clone();
-                let detail_lead = rail_name
-                    .as_ref()
-                    .and_then(|rail| rail.card.clone())
-                    .or_else(|| zone.zone_name.clone());
-                let zone_name = rail_name.map_or_else(|| zone_title.clone(), |rail| rail.name);
+                let identity = Memo::new({
+                    let zone = zone.clone();
+                    move |_| {
+                        let devices = ctx
+                            .devices_resource
+                            .get()
+                            .and_then(Result::ok)
+                            .unwrap_or_default();
+                        let title = crate::layout_utils::effective_zone_display(
+                            &zone,
+                            &devices,
+                            &attachment_profiles,
+                        )
+                        .label;
+                        let rail = crate::layout_utils::rail_output_name(&zone, &devices)
+                            .map(|rail| rail.titled(names.get(&zone.device_id)));
+                        let lead = rail
+                            .as_ref()
+                            .and_then(|rail| rail.card.clone())
+                            .or_else(|| zone.zone_name.clone());
+                        let detail = meta_line(
+                            lead.as_deref(),
+                            topology_name(&zone.topology),
+                            zone.topology.led_count(),
+                        );
+                        let name = rail.map_or_else(|| title.clone(), |rail| rail.name);
+                        (name, title, detail)
+                    }
+                });
                 let (cw, ch) = canvas_dims.get_untracked();
                 let transform_anchor = layout.with_untracked(|current| {
                     current.as_ref().and_then(|layout| {
@@ -228,11 +249,6 @@ pub fn LayoutZoneProperties() -> impl IntoView {
                 let size_h_px = zone.size.y * ch;
                 let rotation_deg = zone.rotation.to_degrees();
                 let scale = zone.scale;
-                let meta_line = meta_line(
-                    detail_lead.as_deref(),
-                    topology_name(&zone.topology),
-                    zone.topology.led_count(),
-                );
                 let identify_target = zone_display.identify_target.clone();
                 let reset_device_name =
                     crate::layout_utils::effective_device_name(&zone.device_id, &devices)
@@ -263,12 +279,12 @@ pub fn LayoutZoneProperties() -> impl IntoView {
                         // the bar is wide enough for the detail line too;
                         // sharing a narrow block cut both to a few letters.
                         <div class="flex min-w-0 grow basis-56 items-center gap-2">
-                            <span class="min-w-0 max-w-56 truncate text-sm font-medium text-fg-primary" title=zone_title>
-                                {zone_name}
+                            <span class="min-w-0 max-w-56 truncate text-sm font-medium text-fg-primary" title=move || identity.with(|(_, title, _)| title.clone())>
+                                {move || identity.with(|(name, _, _)| name.clone())}
                             </span>
                             <StackPicker />
                             <span class="hidden min-w-0 truncate text-xs tabular-nums text-fg-tertiary @6xl:inline">
-                                {meta_line}
+                                {move || identity.with(|(_, _, detail)| detail.clone())}
                             </span>
                             <ArrangeToggle arranging=arranging />
                         </div>

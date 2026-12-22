@@ -500,20 +500,27 @@ pub fn StudioDeviceCard(
     release_hover_on_unmount(studio, device_output_ids.clone());
     // Picking one output on the canvas opens the list it sits in, so the
     // row that lights up is on screen. A list shut again while its output
-    // stays picked stays shut.
+    // stays picked stays shut, whatever is picked on other cards.
     if placed && show_components {
         Effect::new(move |seen: Option<HashSet<String>>| {
             let selected = studio.selected_output_ids.get();
             let picked = card_outputs.with_value(|outputs| selects_part_of(outputs, &selected));
+            let here = card_outputs.with_value(|outputs| {
+                outputs
+                    .iter()
+                    .filter(|id| selected.contains(*id))
+                    .cloned()
+                    .collect::<HashSet<_>>()
+            });
             let untouched = studio
                 .output_lists
                 .with_untracked(|lists| list_key.with_value(|key| !lists.contains_key(key)));
-            if picked && seen.map_or(untouched, |seen| seen != selected) {
+            if picked && seen.map_or(untouched, |seen| seen != here) {
                 studio.output_lists.update(|lists| {
                     lists.insert(list_key.get_value(), true);
                 });
             }
-            selected
+            here
         });
     }
     // A screen no zone places has no box to select, so its card opens its

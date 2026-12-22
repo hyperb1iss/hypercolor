@@ -69,25 +69,29 @@ pub(super) fn CompoundZoneProperties(
     let title = selection_count_words(count, screens);
     // The device the whole selection belongs to, and how to reach one of
     // its outputs from here.
-    let owner = layout.with_untracked(|layout| {
+    let owner_id = layout.with_untracked(|layout| {
         let mut picked = layout
             .as_ref()?
             .zones
             .iter()
             .filter(|output| ids.contains(&output.id));
         let first = picked.next()?;
-        if picked.any(|output| output.device_id != first.device_id) {
-            return None;
-        }
-        let devices = expect_context::<DevicesContext>()
-            .devices_resource
-            .get_untracked()
+        picked
+            .all(|output| output.device_id == first.device_id)
+            .then(|| first.device_id.clone())
+    });
+    let devices_resource = expect_context::<DevicesContext>().devices_resource;
+    let names = expect_context::<DeviceNames>();
+    // Follows a rename made elsewhere while the selection stands.
+    let owner = Memo::new(move |_| {
+        let devices = devices_resource
+            .get()
             .and_then(Result::ok)
             .unwrap_or_default();
-        let names = expect_context::<DeviceNames>();
-        untrack(|| names.find(&first.device_id, &devices))
+        names.find(owner_id.as_deref()?, &devices)
     });
-    let hint = (owner.is_some() && compound_depth.get_untracked() == CompoundDepth::Root)
+    let hint = (owner.with_untracked(Option::is_some)
+        && compound_depth.get_untracked() == CompoundDepth::Root)
         .then_some("Double-click one to pick it alone");
 
     let ids_pos_x = ids.clone();
@@ -116,7 +120,7 @@ pub(super) fn CompoundZoneProperties(
     view! {
         <div class="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
             <div class="flex min-w-0 grow basis-56 items-center gap-2">
-                {owner.map(|name| view! {
+                {move || owner.get().map(|name| view! {
                     <span class="min-w-0 max-w-56 truncate text-sm font-medium text-fg-primary" title=name.clone()>{name.clone()}</span>
                 })}
                 <span class="shrink-0 text-sm font-medium tabular-nums text-fg-primary" data-selection-title="">
