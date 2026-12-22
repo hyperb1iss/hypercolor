@@ -28,10 +28,10 @@ A fan or strip controller cannot tell what hangs on each channel, so you tell it
 
 1. Open **Devices** and click the controller. Its channels are listed in its details, beside the other devices.
 2. If you don't know which channel is which, identify one and watch which part flashes.
-3. Add what is plugged in, in the order it is wired. **Component** searches the parts Hypercolor knows, such as a particular fan. **Strip** takes a number of lights, and **Matrix** takes columns and rows.
+3. Add what is plugged in, in the order it is wired. **From library** searches the parts Hypercolor knows, such as a particular fan. **Strip** takes a number of lights, and **Matrix** takes columns and rows.
 4. Click **Save channel**. **Undo changes** puts the channel back as it was.
 
-{{< img path="img/ui/ui-device-detail.webp" alt="The Devices page with a fan controller open: each channel lists the fans plugged into it, with buttons to add a strip, a matrix, or a component" />}}
+{{< img path="img/ui/ui-device-detail.webp" alt="The Devices page with a fan controller open: its first channel lists the fans plugged into it, with buttons to add a strip, a matrix, or a part from the library" />}}
 
 A channel can only drive so many lights. If you add more than it can, the total says so and **Save channel** stays off until you remove a part or lower a count.
 

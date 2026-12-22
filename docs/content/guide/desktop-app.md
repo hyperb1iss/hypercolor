@@ -7,7 +7,7 @@ template = "page.html"
 
 The desktop app, `hypercolor-app`, puts Hypercolor in a window and in your system tray. On Windows and macOS it also runs the daemon for you, and restarts it if it crashes. On Linux the daemon usually runs as a [user service](@/guide/installation.md#linux-systemd-user-service) and the app connects to that one.
 
-{{< img path="img/ui/dashboard.webp" alt="The Hypercolor window on the Dashboard page, with a live preview of the Neon City effect, a list of favorite effects, and dials for frame rate and frame time" />}}
+{{< img path="img/ui/dashboard.webp" alt="The Hypercolor window on the Dashboard page, with a live preview of the Bubble Garden effect, a grid of favorite effects, and a panel of zones and devices below" />}}
 
 ---
 

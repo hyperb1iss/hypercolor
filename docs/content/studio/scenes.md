@@ -31,7 +31,7 @@ Scenes also have a priority, and a higher priority goes on top whatever the orde
 
 The picker sits at the right of the page header in Studio, on the Dashboard, and on the Effects page. It shows the name of the scene you put on last. A lock beside the name means the selected zone shows that scene and the scene is [locked](#locked-scenes).
 
-{{< img path="img/ui/ui-scenes.webp" alt="The scene picker open on the Dashboard, listing Default, a saved scene that is on in every zone, and New scene" />}}
+{{< img path="img/ui/ui-scenes.webp" alt="The scene picker open on the Dashboard, listing Default, the saved scenes with one that is on in every zone, and New scene" />}}
 
 Open it to see **Default** first, then your saved scenes, then **New scene**. A check marks what is on. Choose a scene to put it on in every zone it covers. The picker waits for Hypercolor to confirm the switch before it shows the new name, and if the switch fails, a message says so and nothing changes.
 
