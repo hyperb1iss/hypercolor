@@ -3782,6 +3782,7 @@ fn run_analysis_worker(
             Err(error) => {
                 latch_wayland_analysis_failure(
                     status_writer.as_ref(),
+                    cancel,
                     &mut analysis_failure_latched,
                     &error,
                 );
@@ -3825,10 +3826,12 @@ fn run_analysis_worker(
 
 fn latch_wayland_analysis_failure(
     status_writer: Option<&SourceSessionWriter>,
+    cancel: &AtomicBool,
     latched: &mut bool,
     error: &anyhow::Error,
 ) {
-    if *latched {
+    // Stopping clears the expected epoch while a frame can still be converting.
+    if *latched || cancel.load(Ordering::Acquire) {
         return;
     }
     warn!(%error, "Wayland screen capture rejected a frame; retaining last good publication");

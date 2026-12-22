@@ -892,7 +892,7 @@ fn stale_frame_cannot_replace_the_resolved_exact_source() {
         .try_acquire(4)
         .expect("test plane allocation succeeds");
     plane.resize(4, 2);
-    worker
+    let error = worker
         .capture_frame(
             Instant::now(),
             1,
@@ -905,6 +905,14 @@ fn stale_frame_cannot_replace_the_resolved_exact_source() {
         .expect_err("capture without an active epoch is stale");
 
     assert!(settings.exact.source().is_none());
+    let mut latched = false;
+    super::latch_wayland_analysis_failure(None, &AtomicBool::new(true), &mut latched, &error);
+    assert!(
+        !latched,
+        "a frame finishing after stop cannot degrade the source"
+    );
+    super::latch_wayland_analysis_failure(None, &AtomicBool::new(false), &mut latched, &error);
+    assert!(latched, "a missing epoch during capture is still an error");
 }
 
 #[test]
