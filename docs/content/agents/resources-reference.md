@@ -88,6 +88,8 @@ The zones that hold lights, in the order the web UI shows them. The zones that H
 - `member_count` is how many lights, such as fans, strips, or panels, are in it.
 - `scene` is the scene the zone shows, which is where changes go. With `mutation_mode` `live`, they are saved into it. With `snapshot` it is locked: layers and controls cannot be changed, while power, brightness, and a new effect can.
 
+For the lights and layers of one zone, and whether its devices are receiving colors, call [`inspect_zone`](@/agents/tools-reference.md#inspect-zone).
+
 ## hypercolor://devices
 
 The same answer as `get_devices` without arguments.

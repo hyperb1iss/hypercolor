@@ -14,6 +14,7 @@ fn build_device_info_prefers_area_and_light_names_for_hue() {
             id: "area-1".to_owned(),
             name: "Movie Time".to_owned(),
             config_type: HueEntertainmentType::Screen,
+            light_services: Vec::new(),
             channels: vec![
                 HueChannel {
                     id: 0,
@@ -44,6 +45,10 @@ fn build_device_info_prefers_area_and_light_names_for_hue() {
                 model_id: None,
                 gamut_type: None,
                 gamut: None,
+                color: true,
+                dimming: true,
+                mirek: None,
+                streaming: false,
             },
             HueLight {
                 id: "light-right".to_owned(),
@@ -51,6 +56,10 @@ fn build_device_info_prefers_area_and_light_names_for_hue() {
                 model_id: None,
                 gamut_type: None,
                 gamut: None,
+                color: true,
+                dimming: true,
+                mirek: None,
+                streaming: false,
             },
         ],
     );

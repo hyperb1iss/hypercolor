@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use hypercolor_core::bus::HypercolorBus;
-use hypercolor_core::device::DeviceLifecycleManager;
+use hypercolor_core::device::{DeviceLifecycleManager, LifecycleAction};
 use hypercolor_core::scene::screens::{ScreenSurface, ScreenSurfaces};
 use hypercolor_core::spatial::is_display_zone;
 use hypercolor_types::device::{DeviceId, DeviceInfo};
@@ -211,7 +211,7 @@ impl LayoutConvergence {
         let convergence = self.clone();
         if let Err(error) = crate::audit_log::spawn_attributed(async move {
             convergence
-                .sync_connectivity_workflow(&runtime, limit_to_devices.as_ref())
+                .sync_connectivity_workflow(&runtime, limit_to_devices.as_ref(), None)
                 .await;
         })
         .await
@@ -220,11 +220,12 @@ impl LayoutConvergence {
         }
     }
 
-    async fn sync_connectivity_workflow(
+    pub(super) async fn sync_connectivity_workflow(
         &self,
         runtime: &DiscoveryRuntime,
         limit_to_devices: Option<&HashSet<DeviceId>>,
-    ) {
+        handoff: Option<HashMap<DeviceId, String>>,
+    ) -> Vec<(DeviceId, anyhow::Result<()>)> {
         for tracked in runtime.device_registry.list().await {
             let device_id = tracked.info.id;
             if limit_to_devices.is_some_and(|allowed| !allowed.contains(&device_id)) {
@@ -241,7 +242,7 @@ impl LayoutConvergence {
                 tracked.user_settings.enabled,
             )
             .await;
-            let actions = {
+            let mut actions = {
                 let mut lifecycle = runtime.lifecycle_manager.lock().await;
                 lifecycle.on_discovered_with_behavior(
                     device_id,
@@ -250,7 +251,11 @@ impl LayoutConvergence {
                     connect_behavior,
                 )
             };
-            if actions.is_empty() {
+            if handoff.is_some() {
+                // Handoffs check the close result below instead of letting
+                // the ordinary best-effort executor consume this action.
+                actions.retain(|a| !matches!(a, LifecycleAction::Disconnect { .. }));
+            } else if actions.is_empty() {
                 continue;
             }
 
@@ -258,8 +263,20 @@ impl LayoutConvergence {
             crate::discovery::sync_registry_state(runtime, device_id).await;
         }
 
+        // A timed-out temporary identify can leave a driver-owned open
+        // running while the lifecycle is still Known. SessionTable::close
+        // waits for that generation, including cleanup after abandonment.
+        let results = futures_util::future::join_all(handoff.into_iter().flatten().map(
+            |(id, backend)| async move {
+                let result =
+                    crate::discovery::disconnect_backend_device(runtime, &backend, id).await;
+                (id, result)
+            },
+        ))
+        .await;
         self.sync_active_layout_workflow(runtime, limit_to_devices)
             .await;
+        results
     }
 
     pub(super) async fn sync_active_layout(

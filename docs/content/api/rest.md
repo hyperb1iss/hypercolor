@@ -59,7 +59,7 @@ device route is `/api/v1/devices/{id}`, not `:id`.
   `hypercolor-run-epoch` header that changes when the daemon restarts. See
   [the run epoch header](@/api/rest-envelope-and-errors.md#the-run-epoch-header).
 
-This reference covers 134 operations on 97 paths. It is generated from the daemon's [OpenAPI document](@/api/openapi.md), so it lists exactly what the router serves. Request and response types link to their definitions in [REST schemas](@/api/rest-schemas.md).
+This reference covers 135 operations on 98 paths. It is generated from the daemon's [OpenAPI document](@/api/openapi.md), so it lists exactly what the router serves. Request and response types link to their definitions in [REST schemas](@/api/rest-schemas.md).
 
 ## Shared error responses
 
@@ -1479,8 +1479,11 @@ Replaces the target zone's whole-zone layers with one new layer running this
 effect. Layers limited to some of the zone's outputs by a `scope` stay above
 it, in their existing order, so changing the base effect keeps a keyboard's own
 layer. A zone with no scoped layer ends up with exactly one layer. The server
-validates the effect, zone, and controls before committing, mints a fresh layer
-id, then wakes paused output.
+validates the effect, zone, and controls before committing. It creates a fresh
+layer id and sets any requested zone brightness (0 to 1) and power in the same
+revision. Naming a zone preserves global pause, even for the primary zone.
+Omit the zone to resume playback, or set `enabled: false` to stage the effect
+with its zone switched off.
 
 ```json
 {
@@ -1513,10 +1516,12 @@ no body, so the effect goes to the primary zone with its default controls.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `brightness` | number (float) or null | no | Zone brightness, from 0 to 1. Omit to preserve its current brightness. At most 1. |
 | `controls` | map of [`ControlValue`](@/api/rest-schemas.md#ControlValue) or null | no |  |
+| `enabled` | boolean or null | no | Set false to prepare the new effect with this zone switched off. |
 | `preset_id` | [`PresetId`](@/api/rest-schemas.md#PresetId) or null | no |  |
 | `transition` | [`TransitionType`](@/api/rest-schemas.md#TransitionType) or null | no |  |
-| `zone` | string or null | no | Target zone; omitted means the primary zone, created if the scene has none. |
+| `zone` | string or null | no | A specific zone never resumes globally paused output. Omit to start playback on the primary zone, creating it when the scene has none. |
 
 Unknown fields are rejected.
 
@@ -1613,10 +1618,12 @@ under `/library/presets`, but the library does not expose a second apply route.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `brightness` | number (float) or null | no | Zone brightness, from 0 to 1. Omit to preserve its current brightness. At most 1. |
 | `controls` | map of [`ControlValue`](@/api/rest-schemas.md#ControlValue) or null | no |  |
+| `enabled` | boolean or null | no | Set false to prepare the new effect with this zone switched off. |
 | `preset_id` | [`PresetId`](@/api/rest-schemas.md#PresetId) or null | no |  |
 | `transition` | [`TransitionType`](@/api/rest-schemas.md#TransitionType) or null | no |  |
-| `zone` | string or null | no | Target zone; omitted means the primary zone, created if the scene has none. |
+| `zone` | string or null | no | A specific zone never resumes globally paused output. Omit to start playback on the primary zone, creating it when the scene has none. |
 
 Unknown fields are rejected.
 
@@ -2547,6 +2554,64 @@ build it up.
 </details>
 {% </api_endpoint> %}
 
+{% <api_endpoint method="POST" path="/api/v1/scenes/compose" id="compose_scene" summary="Preview or save a coordinated look without switching scenes"> %}
+Design a lighting scene without changing playback. Use exact zone names or
+IDs. Give each zone a hex color, a palette role, an exact effect name or ID,
+or leave its content alone. The recipe leaves the named layout, unassigned
+output settings and separate display faces with their current owners.
+
+```json
+{
+  "name": "Dusk",
+  "palette": { "fill": "#6935cf" },
+  "zones": [
+    { "zone": "Studio", "brightness": 35 },
+    { "zone": "Theater", "role": "fill", "brightness": 18, "enabled": true }
+  ]
+}
+```
+
+Preview is the default. Check the targets, then send the recipe again with
+`preview: false` and both `revision` and `run_epoch` from the preview. A stale
+pair returns 412. The saved snapshot has a new `scene_id`. To guard activation
+against another edit, send the save response's `"<run_epoch>:<revision>"` as
+`If-Match`. Deactivation and deletion accept the same header with the latest
+fence from the live scene.
+
+**Request body** (`application/json`, required): [`ComposeSceneRequest`](@/api/rest-schemas.md#ComposeSceneRequest).
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | yes |  |
+| `palette` | map of string | no | Hex colors by fixture role, for example key, fill and accent. |
+| `preview` | boolean | no | Omit or set true to inspect the result before saving. |
+| `revision` | integer (int64) or null | no | Bind a save to the daemon run and revision returned by the preview. |
+| `run_epoch` | string or null | no |  |
+| `zones` | array of [`ComposeZone`](@/api/rest-schemas.md#ComposeZone) | yes |  |
+
+Unknown fields are rejected.
+
+**Responses**
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| `200` | `data`: [`ComposedScene`](@/api/rest-schemas.md#ComposedScene) | Success |
+
+<details>
+<summary>Fields: <code>ComposedScene</code></summary>
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `name` | string | yes |
+| `preview` | boolean | yes |
+| `revision` | integer (int64) | yes |
+| `run_epoch` | string | yes |
+| `scene_id` | string or null | no |
+| `zones` | array of [`ComposedZone`](@/api/rest-schemas.md#ComposedZone) | yes |
+
+</details>
+{% </api_endpoint> %}
+
 {% <api_endpoint method="POST" path="/api/v1/scenes/snapshot" id="snapshot_scene" summary="Snapshot the active scene"> %}
 Saves what the rig shows as a new snapshot-mode scene: the layers, controls,
 brightness, and power of every zone, whichever scenes they come from. With
@@ -2740,7 +2805,12 @@ Unknown fields are rejected.
 {% </api_endpoint> %}
 
 {% <api_endpoint method="DELETE" path="/api/v1/scenes/{id}" id="delete_scene" summary="Delete scene"> %}
-**Path parameters**: `id` (string).
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | yes |  |
+| `If-Match` | header | string | no | Scene fence guarding the write: the ETag a read or a write served, "&lt;run_epoch&gt;:&lt;revision&gt;". It passes only while both the daemon run and the scene revision are current, so a fence from an earlier daemon run is always stale. A bare revision ("42" or 42) is still accepted and checks the revision alone; only the epoch-qualified form is safe across daemon restarts. `*` or no header applies without a precondition. |
 
 **Responses**
 
@@ -2799,7 +2869,12 @@ are about the whole rig.
 The media producer caps count what the rig would show afterwards, so scenes
 that are on in different zones count together.
 
-**Path parameters**: `id` (string).
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `id` | path | string | yes |  |
+| `If-Match` | header | string | no | Scene fence guarding the write: the ETag a read or a write served, "&lt;run_epoch&gt;:&lt;revision&gt;". It passes only while both the daemon run and the scene revision are current, so a fence from an earlier daemon run is always stale. A bare revision ("42" or 42) is still accepted and checks the revision alone; only the epoch-qualified form is safe across daemon restarts. `*` or no header applies without a precondition. |
 
 **Request body** (`application/json`, optional): [`ActivateSceneRequest`](@/api/rest-schemas.md#ActivateSceneRequest).
 
@@ -3013,6 +3088,12 @@ body, with any content type, is the same as none.
   "zones": ["Theater"]
 }
 ```
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| `If-Match` | header | string | no | Scene fence guarding the write: the ETag a read or a write served, "&lt;run_epoch&gt;:&lt;revision&gt;". It passes only while both the daemon run and the scene revision are current, so a fence from an earlier daemon run is always stale. A bare revision ("42" or 42) is still accepted and checks the revision alone; only the epoch-qualified form is safe across daemon restarts. `*` or no header applies without a precondition. |
 
 **Request body** (`application/json`, optional): [`DeactivateSceneRequest`](@/api/rest-schemas.md#DeactivateSceneRequest).
 

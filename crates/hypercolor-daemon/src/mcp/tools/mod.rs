@@ -18,6 +18,7 @@ use crate::mcp::selector::SelectorError;
 
 mod authoring;
 mod canvas;
+mod composition;
 mod devices;
 mod displays;
 mod effects;
@@ -100,6 +101,11 @@ pub fn build_tool_definitions() -> Vec<ToolDefinition> {
         scenes::build_activate_scene(),
         scenes::build_list_scenes(),
         scenes::build_create_scene(),
+        composition::build_compose_scene(),
+        scenes::build_snapshot_scene(),
+        scenes::build_deactivate_scene(),
+        zones::build_inspect_zone(),
+        zones::build_set_zone_control(),
         system::build_get_audio_state(),
         system::build_get_sensor_data(),
         displays::build_set_display_face(),
@@ -177,7 +183,12 @@ fn validate_params(name: &str, params: &Value) -> Result<Value, ToolError> {
     }
 
     let mut normalized = params.clone();
-    normalize_integer_values(&contract.schema, &mut normalized, "")?;
+    normalize_integer_values(
+        contract.schema["$defs"].as_object(),
+        &contract.schema,
+        &mut normalized,
+        "",
+    )?;
     Ok(normalized)
 }
 
@@ -279,11 +290,19 @@ fn undeclared_parameter(schema: &Value, instance: &Value, parameter: &str) -> Op
 /// schema-approved integer nodes prevents handlers from silently substituting
 /// defaults for valid calls.
 fn normalize_integer_values(
+    definitions: Option<&serde_json::Map<String, Value>>,
     schema: &Value,
     instance: &mut Value,
     parameter: &str,
 ) -> Result<(), ToolError> {
-    if schema["type"] == "integer" {
+    let schema = definitions.map_or(schema, |defs| resolve_definition(schema, defs));
+    // Utoipa describes an optional integer as ["integer", "null"].
+    let kind = &schema["type"];
+    if kind == "integer"
+        || kind.as_array().is_some_and(|types| {
+            types.iter().any(|ty| ty == "integer") && !types.iter().any(|ty| ty == "number")
+        })
+    {
         let Value::Number(number) = instance else {
             return Ok(());
         };
@@ -321,7 +340,7 @@ fn normalize_integer_values(
             } else {
                 format!("{parameter}.{name}")
             };
-            normalize_integer_values(child_schema, child, &child_parameter)?;
+            normalize_integer_values(definitions, child_schema, child, &child_parameter)?;
         }
     }
 
@@ -332,7 +351,7 @@ fn normalize_integer_values(
             } else {
                 format!("{parameter}.{index}")
             };
-            normalize_integer_values(item_schema, item, &item_parameter)?;
+            normalize_integer_values(definitions, item_schema, item, &item_parameter)?;
         }
     }
 
@@ -535,7 +554,12 @@ async fn execute_structured_tool(
         "get_status" => system::handle_get_status_with_state(state).await,
         "activate_scene" => scenes::handle_activate_scene_with_state(params, state).await,
         "list_scenes" => scenes::handle_list_scenes_with_state(params, state).await,
+        "compose_scene" => composition::handle_compose_scene(params, state).await,
         "create_scene" => scenes::handle_create_scene_with_state(params, state).await,
+        "snapshot_scene" => scenes::handle_snapshot_scene_with_state(params, state).await,
+        "deactivate_scene" => scenes::handle_deactivate_scene_with_state(params, state).await,
+        "inspect_zone" => zones::handle_inspect_zone_with_state(params, state).await,
+        "set_zone_control" => zones::handle_set_zone_control_with_state(params, state).await,
         "get_audio_state" => system::handle_get_audio_state_with_state(state),
         "get_sensor_data" => system::handle_get_sensor_data_with_state(params, state),
         "set_display_face" => displays::handle_set_display_face_with_state(params, state).await,

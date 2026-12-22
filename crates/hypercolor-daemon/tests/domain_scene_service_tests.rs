@@ -419,6 +419,8 @@ async fn apply_command(state: &AppState, effect: &EffectMetadata) -> ApplyEffect
         target_zone: None,
         fence: None,
         transition: RequestedTransition::cut(),
+        brightness: None,
+        enabled: None,
         wake_output: true,
         unattended: false,
     }
@@ -1346,7 +1348,7 @@ async fn a_layout_preview_lasts_until_the_zones_layout_changes() {
     .await
     .expect("zone clear should commit");
     assert!(previewed().await, "and neither does clearing the zone");
-    delete_scene(&state.domains.scene_library, evening)
+    delete_scene(&state.domains.scene_library, evening, None)
         .await
         .expect("scene should be deleted");
     assert!(previewed().await, "nor deleting the scene that was on");
@@ -1831,7 +1833,7 @@ async fn delete_scene_deactivates_it_and_announces_both_changes() {
     .expect("scene should activate");
     let mut events = state.event_bus.subscribe_all();
 
-    let deleted = delete_scene(&state.domains.scene_library, created.scene.id)
+    let deleted = delete_scene(&state.domains.scene_library, created.scene.id, None)
         .await
         .expect("scene should be deleted");
 
@@ -1868,7 +1870,7 @@ async fn delete_scene_deactivates_it_and_announces_both_changes() {
 #[tokio::test]
 async fn delete_scene_refuses_the_default_scene() {
     let (state, _tempdir) = isolated_state();
-    let error = delete_scene(&state.domains.scene_library, SceneId::DEFAULT)
+    let error = delete_scene(&state.domains.scene_library, SceneId::DEFAULT, None)
         .await
         .expect_err("the default scene is not deletable");
     assert!(

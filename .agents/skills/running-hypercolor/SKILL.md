@@ -56,7 +56,7 @@ curl -s http://127.0.0.1:9420/api/v1/system | jq '.data.status | {version, confi
   another machine, not the daemon `curl` just showed you. A key saved in that
   connection is still sent, which on localhost is harmless. Brightness and power
   of the whole rig belong to no scene, so note their old values. Applying an effect
-  resumes a paused rig, so run `hypercolor effects pause` afterwards if it was paused.
+  without `--zone` resumes a paused rig and lights every zone.
   The `hypercolor-control` skill has the rest.
 - **Do not stop it to free the port.** Run your own beside it, as below.
 

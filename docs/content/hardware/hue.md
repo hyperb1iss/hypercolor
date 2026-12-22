@@ -1,6 +1,6 @@
 +++
 title = "Philips Hue"
-description = "Connect a Hue Bridge to Hypercolor: create an Entertainment area, press the link button to pair, and stream to your lights over the Entertainment API."
+description = "Connect a Hue Bridge to Hypercolor: create an Entertainment area, press the link button to pair, and stream to your lights over the Entertainment API. Lights outside the area can follow at a slower pace."
 weight = 50
 +++
 
@@ -9,6 +9,9 @@ low-latency path Hue Sync uses. Pairing gives Hypercolor its own key to your bri
 from then on colors stream straight to it over your local network. You do not need to sign
 in to a Hue account.
 
+Lights outside the streaming area can follow too, more slowly. Put the bars behind the TV in
+the area for fast effects, and let the floor lamp fade along with them.
+
 ## What you need
 
 - A Hue Bridge that supports the Entertainment API (the square v2 bridge or newer) on the
@@ -16,7 +19,8 @@ in to a Hue account.
 - An **Entertainment area** in the Hue app. It tells the bridge which lights to stream to
   and where they sit in the room. Open the Hue app, find **Entertainment areas** in its
   settings, and create one with the lights you want to control. Without one, Hypercolor
-  finds and pairs the bridge but has nothing to stream to, so it does not connect.
+  finds and pairs the bridge but does not connect until you
+  [choose individual lights](#lights-outside-the-area).
 - Physical access to the bridge for pairing.
 
 An area can stream to at most **20 channels**. Hypercolor refuses to stream to a larger one
@@ -71,7 +75,7 @@ Pairing only stores the key. Two steps are left:
    playing.
 
 If the bridge is not in Studio after the scan, it has no Entertainment area yet. Create one in the
-Hue app and scan again.
+Hue app and scan again, or choose individual lights below.
 
 ## Choose an Entertainment area
 
@@ -85,6 +89,33 @@ hypercolor config set drivers.hue.entertainment_config "Living Room"
 Case does not matter. If nothing matches, Hypercolor falls back to the first area, so check
 the spelling if the wrong lights respond. `hypercolor devices controls "<bridge>"` shows which
 area is in use.
+
+## Lights outside the area
+
+Hypercolor leaves lights outside the Entertainment area alone until you name them. Look up their
+IDs first, because two lamps can have the same name:
+
+```bash
+hypercolor devices controls "<bridge>"
+```
+
+**Lights and resource IDs** lists every lamp with its ID in parentheses. Then name the ones you
+want:
+
+```bash
+hypercolor config set drivers.hue.paced_lights '["8c795625-1004-4eb1-bbfd-d6342b8a1982"]'
+```
+
+Each one becomes another segment of the bridge, after the streaming channels, and you add it to
+a zone in Studio. A lamp that is in the area as well keeps following the stream. When you take a
+lamp off the list, it stays at its last color.
+
+These lamps share about ten updates a second between them, so with ten lamps each one changes
+about once a second. That suits slow fades. For fast motion, put the lamp in the area.
+
+What a lamp can do decides what you see. Color lamps follow the color. Grays and whites use
+`white_kelvin`, and lamps that only do white use it for everything. Dimmable lamps follow the
+brightness, and plugs switch on and off. Black turns any of them off.
 
 ## Lights and layout
 
@@ -101,6 +132,8 @@ After you change the area in the Hue app, run a scan so Hypercolor picks up the 
 | `bridge_ips` | `[]` | Bridge addresses to contact directly on every scan |
 | `use_cie_xy` | `true` | Send colors in the CIE xy space, matched to what each light can show. Turn it off to send plain RGB, which looks more vivid and less accurate |
 | `entertainment_config` | not set | Name or UUID of the Entertainment area to use |
+| `paced_lights` | `[]` | IDs of [lights outside the area](#lights-outside-the-area) to control one by one |
+| `white_kelvin` | `3000` | White point for those lights, 1000 to 10000, kept within what each lamp can do |
 
 [Change a driver setting](@/hardware/network-devices.md#change-a-driver-setting) shows both ways to set these.
 

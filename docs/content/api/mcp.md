@@ -83,4 +83,4 @@ Tool names and the shape of each tool's arguments follow the [1.x stability prom
 
 ## MCP, REST, or the command line
 
-MCP covers what an assistant needs in a conversation. It has no tool to take a scene off, save a snapshot, delete a scene, create or rename zones, edit layouts, scan for devices, or pair them. For those use the [CLI](@/api/cli.md) or [REST](@/api/rest.md), which also suit programs that run without a model.
+MCP covers what an assistant needs in a conversation. It has no tool to delete a scene, create or rename zones, edit layouts, scan for devices, or pair them. For those use the [CLI](@/api/cli.md) or [REST](@/api/rest.md), which also suit programs that run without a model.

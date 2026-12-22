@@ -2,12 +2,13 @@
 
 use hypercolor_types::api::scene::{SceneDocument, ZoneResource};
 use hypercolor_types::scene::ZoneId;
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
-use super::ToolError;
+use super::{ToolDefinition, ToolError, effects, output_schema, serialize_result};
 use crate::app_state::AppState;
 use crate::domain::zone_selector::{ZoneCandidate, ZoneSelectorError, select_zone, select_zones};
-use crate::mcp::results::ZoneRef;
+use crate::mcp::results::{InspectZoneResult, ZoneControlResult, ZoneDelivery, ZoneRef};
 use crate::mcp::selector::{SelectorCandidateDetail, SelectorError};
 
 /// [`ZoneMatch::Partial`] is kept for the tools that accepted a unique part
@@ -117,4 +118,168 @@ impl ZoneRef {
             name: zone.name.clone(),
         }
     }
+}
+
+pub(super) fn build_inspect_zone() -> ToolDefinition {
+    ToolDefinition {
+        name: "inspect_zone".into(),
+        title: "Inspect Zone".into(),
+        description: "Read one zone's members, layers and controls, scene revision, and global power. Brightness values are fractions (0-1). Preview add_layer targets with outputs. Device queue counters cover the entire device and cannot confirm a lamp changed. Missing samples mean unknown delivery.".into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "zone": { "type": "string", "description": "Lighting zone ID or exact name" },
+                "outputs": effects::outputs_schema()
+            },
+            "required": ["zone"],
+            "additionalProperties": false
+        }),
+        output_schema: output_schema::<InspectZoneResult>(),
+        read_only: true,
+        destructive: false,
+        idempotent: true,
+    }
+}
+
+pub(super) async fn handle_inspect_zone_with_state(
+    params: &Value,
+    state: &AppState,
+) -> Result<Value, ToolError> {
+    let query = params["zone"]
+        .as_str()
+        .ok_or_else(|| ToolError::MissingParam("zone".into()))?;
+    let document = crate::domain::scene_tree::read_document(&state.domains.scene_tree).await?;
+    let zone = resolve_zone(query, &document, ZoneMatch::Exact)?;
+    let selected_outputs = match params["outputs"].as_array() {
+        Some(queries) => effects::resolve_scope(state, &zone, queries).await?.outputs,
+        None => zone
+            .members
+            .iter()
+            .map(|member| member.id.0.clone())
+            .collect(),
+    };
+    let metrics = state.device_metrics.load();
+    let (delivery, unobserved_outputs) = delivery_for_outputs(&zone, &selected_outputs, &metrics);
+    let (released_devices, pending_devices) = state
+        .domains
+        .layout
+        .release_status(&state.domains.devices.discovery_runtime(), &zone)
+        .await;
+    serialize_result(InspectZoneResult {
+        released_devices,
+        pending_devices,
+        run_epoch: document.run_epoch,
+        revision: document.revision,
+        zone,
+        global_output: crate::domain::output::get_output(&state.domains.output),
+        selected_outputs,
+        sampled_at_ms: (metrics.taken_at_ms > 0).then_some(metrics.taken_at_ms),
+        delivery,
+        unobserved_outputs,
+    })
+}
+
+/// Match only the layout bindings present when the device was sampled.
+/// A device can drive several logical outputs, even across zones.
+fn delivery_for_outputs(
+    zone: &ZoneResource,
+    selected: &[String],
+    metrics: &crate::device_metrics::DeviceMetricsSnapshot,
+) -> (Vec<ZoneDelivery>, Vec<String>) {
+    let mut unobserved = selected.iter().cloned().collect::<BTreeSet<_>>();
+    let mut by_device = BTreeMap::<&str, Vec<&str>>::new();
+    for member in &zone.members {
+        if unobserved.contains(&member.id.0) {
+            by_device
+                .entry(&member.device_id)
+                .or_default()
+                .push(&member.id.0);
+        }
+    }
+    let mut delivery = Vec::new();
+    for item in &metrics.items {
+        let outputs = item
+            .mapped_layout_ids
+            .iter()
+            .filter_map(|id| by_device.get(id.as_str()))
+            .flatten()
+            .copied()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        if outputs.is_empty() {
+            continue;
+        }
+        for output in &outputs {
+            unobserved.remove(output);
+        }
+        delivery.push(ZoneDelivery {
+            device_id: item.id.to_string(),
+            backend_id: item.backend_id.clone(),
+            outputs,
+            queue_generation: item.queue_generation,
+            worker_finished: item.worker_finished,
+            transport_completed: item.transport_completed,
+            transport_failed: item.transport_failed,
+            transport_declined: item.transport_declined,
+            last_sent_ago_ms: item.last_sent_ago_ms,
+            last_error: item.last_error.clone(),
+        });
+    }
+    (delivery, unobserved.into_iter().collect())
+}
+
+pub(super) fn build_set_zone_control() -> ToolDefinition {
+    ToolDefinition {
+        name: "set_zone_control".into(),
+        title: "Set Zone Control".into(),
+        description: "Release whole network lighting controllers to vendor apps for this daemon run, or reclaim them. Shared or partially assigned controllers cannot be released. USB and disabled devices stay untouched. Reclaim by the original zone after a move. The response describes Hypercolor's control policy and cannot confirm vendor app state.".into(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "zone": { "type": "string", "description": "Lighting zone ID or exact name" },
+                "owner": { "type": "string", "enum": ["vendor", "hypercolor"] }
+            },
+            "required": ["zone", "owner"],
+            "additionalProperties": false
+        }),
+        output_schema: output_schema::<ZoneControlResult>(),
+        read_only: false,
+        destructive: false,
+        idempotent: true,
+    }
+}
+
+pub(super) async fn handle_set_zone_control_with_state(
+    params: &Value,
+    state: &AppState,
+) -> Result<Value, ToolError> {
+    let query = params["zone"]
+        .as_str()
+        .ok_or_else(|| ToolError::MissingParam("zone".into()))?;
+    let owner = params["owner"]
+        .as_str()
+        .ok_or_else(|| ToolError::MissingParam("owner".into()))?;
+    let document = crate::domain::scene_tree::read_document(&state.domains.scene_tree).await?;
+    let zone = resolve_zone(query, &document, ZoneMatch::Exact)?;
+    let (changed_devices, released_devices) = state
+        .domains
+        .layout
+        .set_zone_control(
+            state.domains.devices.discovery_runtime(),
+            state.domains.output.clone(),
+            document,
+            zone.clone(),
+            owner == "vendor",
+        )
+        .await?;
+    serialize_result(ZoneControlResult {
+        zone: ZoneRef {
+            id: zone.id.to_string(),
+            name: zone.name,
+        },
+        owner: owner.into(),
+        changed_devices,
+        released_devices,
+        global_output: crate::domain::output::get_output(&state.domains.output),
+    })
 }

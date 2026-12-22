@@ -23,7 +23,7 @@ smallest thing that does the job, look at the result, and leave a way back.
 | Use | When |
 |---|---|
 | **MCP tools**, such as `set_effect` | They are connected. Typed, and the only surface that hands you images directly |
-| **`hypercolor` CLI** | You have a shell. Also needed for what MCP lacks: taking a scene off, snapshots, deleting scenes, layouts, pairing, config, the service |
+| **`hypercolor` CLI** | You have a shell. Also needed for what MCP lacks: deleting scenes, layouts, pairing, config, the service |
 | **REST** on `http://localhost:9420/api/v1` | You have HTTP and nothing else, or the CLI is not on `PATH` |
 
 **Check that they reach the same rig before you mix them.** MCP talks to the address it was
@@ -80,8 +80,9 @@ Leave out the zone for the default described above. CLI commands start with `hyp
 | Tune it | `adjust_controls {zone, layer, values}` | `effects patch --param speed=2 [--zone Desk]` |
 | Add on top, keep the rest | `add_layer {effect, zone?, outputs?, blend?, opacity?}` | none; use MCP or REST |
 | Put a scene on | `activate_scene {name, zones?}` | `scenes activate "Movie Night" [--zone Theater]` |
-| Take that scene off | none; use the CLI or REST | `scenes deactivate "Movie Night"` |
-| Save the current look | none; use the CLI or REST | `scenes snapshot "Evening" [--zone Desk]` |
+| Take that scene off | `deactivate_scene {name, zones?}` | `scenes deactivate "Movie Night"` |
+| Save the current look | `snapshot_scene {name, zones?}` | `scenes snapshot "Evening" [--zone Desk]` |
+| Prepare a look for several zones, lights untouched | `compose_scene {name, zones, palette?}` | `scenes compose look.json [--save]` |
 | Put a face on a screen | `set_display_face {device, effect_id}` | none; use MCP, REST, or Studio |
 
 Read a control's real range before you set it: `list_effects` over MCP, or
@@ -118,8 +119,8 @@ hypercolor effects activate borealis --zone Desk
 hypercolor scenes delete <scene-id> --yes
 ```
 
-If the rig was paused, applying the effect turned **every** zone back on, and deleting the scene
-does not change that. Pause it again with `effects pause` or `set_output_power`.
+A paused rig stays paused, because you named the zone. Your effect is ready but dark, and
+resuming lights **every** zone that is on, so ask first.
 
 Name the zones. A scene that covers every zone also covers the ones you never fill, and
 those go dark. If they love it, leave the scene on: it is already saved.
@@ -140,17 +141,16 @@ must stay as it was.
 **Always use the ID you noted.** Two scenes can have the same name, and then the name finds
 neither.
 
-**Only MCP, no shell.** Note each zone's `scene` from `hypercolor://zones` first. Then
-`create_scene`, `activate_scene`, check in `hypercolor://zones` that the zone shows your scene,
-and `set_effect`. MCP cannot take a single scene off, so the undo is less exact:
+**Only MCP, no shell.** The same two recipes work:
 
-1. `activate_scene {name:"Default", zones:["Desk"]}` takes every saved scene off that zone.
-2. If the zone showed a saved scene before, put it back: `activate_scene {name:"<its ID>",
-   zones:["Desk"]}`.
+- Own scene: `create_scene`, `activate_scene`, check in `hypercolor://zones` that the zone shows
+  it, then `set_effect`. Undo with `deactivate_scene {name:"<scene-id>"}`. MCP cannot delete the
+  scene, so tell the owner it is still in the list.
+- Snapshot: `snapshot_scene {name, zones:["Desk"]}` returns the ID to activate later.
 
-Skip step 1 and your preview stays underneath, and comes back when the owner takes theirs off.
-Other scenes that lay beneath are off now, and a locked scene forgets power and brightness
-changed since it went on. Your scene also stays in the list until someone deletes it. Say so.
+**Nobody should see you work.** `compose_scene` describes a look for each zone and previews it
+without changing a light. Check the zones it lists, then repeat the call with `preview:false` and
+the preview's `revision` and `run_epoch`. That saves a locked scene; put it on by its `scene_id`.
 
 - `activate_scene {name:"Default"}` without `zones` takes **every** saved scene off the rig,
   including ones the owner put on. It is not an undo for your change.
@@ -160,11 +160,13 @@ changed since it went on. Your scene also stays in the list until someone delete
 ## Things that surprise agents
 
 - **Names.** Zones and scenes need the complete name, in any case. Effects do too, though
-  spaces and punctuation don't matter (`bubble-garden` is Bubble Garden). MCP is looser: most
-  selectors also take a unique part of a name, but `zone` on `set_effect`, `set_color`,
-  `set_brightness`, and `set_output_power` does not. Store IDs in anything automated.
+  spaces and punctuation don't matter (`bubble-garden` is Bubble Garden). MCP is looser: effects
+  (except in `compose_scene`), layers, and devices also match a unique part of a name. Zones do so only in `add_layer`,
+  `adjust_controls`, and `clear_zone`, and scenes only in `activate_scene`. Store IDs in anything
+  automated.
 - **Applying an effect turns lights on.** `set_effect`, `set_color`, and `effects activate`
-  switch the zone on and resume paused output for the whole rig.
+  switch the zone on. Leave the zone out and they also resume a paused rig, every zone of it.
+  Pass `enabled:false` over MCP to prepare a zone while it stays off.
 - **Re-applying resets.** Tune a running effect with a control patch. Applying it again puts
   every control back to its default.
 - **`effects stop` is not `pause`.** Stop clears the layers. Pause keeps them.

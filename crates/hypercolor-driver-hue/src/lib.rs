@@ -1,12 +1,13 @@
 //! Philips Hue network driver for Hypercolor.
 //!
 //! Discovers Hue Bridge v2 via mDNS and Nupnp, pairs through the link-button
-//! flow, and streams RGBA color data over the Hue Entertainment API using DTLS 1.2.
+//! flow, streams via Hue Entertainment, and controls selected CLIP v2 lights.
 //! CIE xy color-space conversion is applied by default for accurate gamut output.
 
 pub mod backend;
 mod bridge;
 mod color;
+mod paced;
 mod scanner;
 mod streaming;
 mod types;
@@ -70,6 +71,9 @@ pub static DESCRIPTOR: DriverDescriptor = DriverDescriptor::new(
 );
 
 const FIELD_BRIDGE_IPS: &str = "bridge_ips";
+const FIELD_PACED_LIGHTS: &str = "paced_lights";
+const FIELD_WHITE_KELVIN: &str = "white_kelvin";
+const DEVICE_FIELD_LIGHTS: &str = "light_inventory";
 const FIELD_USE_CIE_XY: &str = "use_cie_xy";
 const DEVICE_FIELD_IP: &str = "ip";
 const DEVICE_FIELD_API_PORT: &str = "api_port";
@@ -173,6 +177,7 @@ impl DiscoveryCapability for HueDriverModule {
             request.mdns_enabled,
             config.entertainment_config.clone(),
         )
+        .with_paced_lights(config.paced_lights)
         .with_tracked(tracked_fingerprints_by_ip(&tracked_devices));
         scanner.scan().await.map_err(DriverError::discovery)
     }
@@ -192,6 +197,16 @@ impl DriverConfigProvider for HueDriverModule {
             entry: config,
         }
         .parse_settings::<HueConfig>()?;
+        validate_light_ids(config.paced_lights.iter().map(String::as_str)).map_err(|error| {
+            DriverError::Configuration {
+                message: error.to_string(),
+            }
+        })?;
+        if !(1000..=10000).contains(&config.white_kelvin) {
+            return Err(DriverError::Configuration {
+                message: "Hue white_kelvin must be between 1000 and 10000".to_owned(),
+            });
+        }
         for ip in config.bridge_ips {
             validate_ip(ip).map_err(|error| DriverError::Configuration {
                 message: format!("invalid Hue bridge IP {ip}: {error}"),
@@ -281,6 +296,16 @@ pub fn hue_device_control_surface(device: &TrackedDeviceCtx<'_>) -> ControlSurfa
     ]);
 
     if let Some(metadata) = device.metadata {
+        push_hue_metadata_field(
+            &mut document,
+            metadata,
+            DEVICE_FIELD_LIGHTS,
+            "Lights and resource IDs",
+            "diagnostics",
+            control_surface::string_value_type(None),
+            |raw| Some(ControlValue::Text(raw)),
+            50,
+        );
         push_hue_metadata_field(
             &mut document,
             metadata,
@@ -408,6 +433,19 @@ pub fn hue_device_control_surface(device: &TrackedDeviceCtx<'_>) -> ControlSurfa
     document
 }
 
+fn validate_light_ids<'a>(ids: impl Iterator<Item = &'a str>) -> Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    for id in ids {
+        if id.is_empty() || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') {
+            bail!("invalid Hue light resource ID '{id}'");
+        }
+        if !seen.insert(id) {
+            bail!("duplicate Hue light resource ID '{id}'");
+        }
+    }
+    Ok(())
+}
+
 fn validate_hue_driver_changes(
     target: &ControlApplyTarget<'_>,
     changes: &[ControlChange],
@@ -420,6 +458,14 @@ fn validate_hue_driver_changes(
     }
 
     control_apply::validate_control_changes("Hue", hue_driver_control_fields(), changes, |change| {
+        if change.field_id == FIELD_PACED_LIGHTS
+            && let ControlValue::List(values) = &change.value
+        {
+            validate_light_ids(values.iter().filter_map(|value| match value {
+                ControlValue::Text(id) => Some(id.as_str()),
+                _ => None,
+            }))?;
+        }
         if change.field_id == FIELD_BRIDGE_IPS {
             control_surface::validate_control_ip_list("Hue bridge IP", &change.value)?;
         }
@@ -438,6 +484,34 @@ fn hue_driver_control_fields() -> Vec<ControlFieldDescriptor> {
             control_surface::ip_list_value_type(32),
             ApplyImpact::DiscoveryRescan,
             0,
+        ),
+        control_surface::driver_field(
+            DESCRIPTOR.id,
+            FIELD_PACED_LIGHTS,
+            "Additional lights",
+            Some(
+                "Enter light resource IDs from the bridge diagnostics. These lights follow the canvas outside the Entertainment area.",
+            ),
+            Some("output"),
+            ControlValueType::List {
+                item_type: Box::new(control_surface::string_value_type(None)),
+                min_items: None,
+                max_items: None,
+            },
+            ApplyImpact::BackendRebind,
+            20,
+        ),
+        control_surface::driver_field(
+            DESCRIPTOR.id,
+            FIELD_WHITE_KELVIN,
+            "White temperature (K)",
+            Some(
+                "White point for additional tunable lights. Each light uses its closest supported temperature.",
+            ),
+            Some("output"),
+            control_surface::integer_value_type(1000, Some(10000)),
+            ApplyImpact::BackendRebind,
+            30,
         ),
         control_surface::driver_field(
             DESCRIPTOR.id,
@@ -488,6 +562,21 @@ fn hue_config_values(config: &HueConfig) -> ControlValueMap {
                     .map(|ip| ControlValue::Ip(IpText::from(*ip)))
                     .collect(),
             ),
+        ),
+        (
+            FIELD_PACED_LIGHTS.to_owned(),
+            ControlValue::List(
+                config
+                    .paced_lights
+                    .iter()
+                    .cloned()
+                    .map(ControlValue::Text)
+                    .collect(),
+            ),
+        ),
+        (
+            FIELD_WHITE_KELVIN.to_owned(),
+            ControlValue::Int(i64::from(config.white_kelvin)),
         ),
         (
             FIELD_USE_CIE_XY.to_owned(),

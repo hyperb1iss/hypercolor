@@ -60,7 +60,7 @@ pub fn check_introduced_scope(
 
 /// Replace a zone's whole-zone layers with `base`, keeping every scoped
 /// layer above it in its existing order, dormant ones included.
-pub(super) fn replace_unscoped_layers(zone: &mut Zone, base: SceneLayer) {
+pub fn replace_unscoped_layers(zone: &mut Zone, base: SceneLayer) {
     let mut layers = Vec::with_capacity(zone.layers.len() + 1);
     layers.push(base);
     layers.extend(zone.layers.drain(..).filter(|layer| layer.scope.is_some()));

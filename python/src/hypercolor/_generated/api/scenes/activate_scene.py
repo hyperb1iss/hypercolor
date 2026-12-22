@@ -16,8 +16,11 @@ def _get_kwargs(
     id: str,
     *,
     body: ActivateSceneRequest | Unset = UNSET,
+    if_match: str | Unset = UNSET,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
+    if not isinstance(if_match, Unset):
+        headers["If-Match"] = if_match
 
     _kwargs: dict[str, Any] = {
         "method": "post",
@@ -110,11 +113,13 @@ def sync_detailed(
     *,
     client: AuthenticatedClient | Client,
     body: ActivateSceneRequest | Unset = UNSET,
+    if_match: str | Unset = UNSET,
 ) -> Response[ActivateSceneResponse200 | ApiErrorBody]:
     """Activate scene
 
     Args:
         id (str):
+        if_match (str | Unset):
         body (ActivateSceneRequest | Unset): Request for `POST /api/v1/scenes/{id}/activate`.
 
     Raises:
@@ -128,6 +133,7 @@ def sync_detailed(
     kwargs = _get_kwargs(
         id=id,
         body=body,
+        if_match=if_match,
     )
 
     response = client.get_httpx_client().request(
@@ -142,11 +148,13 @@ def sync(
     *,
     client: AuthenticatedClient | Client,
     body: ActivateSceneRequest | Unset = UNSET,
+    if_match: str | Unset = UNSET,
 ) -> ActivateSceneResponse200 | ApiErrorBody | None:
     """Activate scene
 
     Args:
         id (str):
+        if_match (str | Unset):
         body (ActivateSceneRequest | Unset): Request for `POST /api/v1/scenes/{id}/activate`.
 
     Raises:
@@ -161,6 +169,7 @@ def sync(
         id=id,
         client=client,
         body=body,
+        if_match=if_match,
     ).parsed
 
 
@@ -169,11 +178,13 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient | Client,
     body: ActivateSceneRequest | Unset = UNSET,
+    if_match: str | Unset = UNSET,
 ) -> Response[ActivateSceneResponse200 | ApiErrorBody]:
     """Activate scene
 
     Args:
         id (str):
+        if_match (str | Unset):
         body (ActivateSceneRequest | Unset): Request for `POST /api/v1/scenes/{id}/activate`.
 
     Raises:
@@ -187,6 +198,7 @@ async def asyncio_detailed(
     kwargs = _get_kwargs(
         id=id,
         body=body,
+        if_match=if_match,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -199,11 +211,13 @@ async def asyncio(
     *,
     client: AuthenticatedClient | Client,
     body: ActivateSceneRequest | Unset = UNSET,
+    if_match: str | Unset = UNSET,
 ) -> ActivateSceneResponse200 | ApiErrorBody | None:
     """Activate scene
 
     Args:
         id (str):
+        if_match (str | Unset):
         body (ActivateSceneRequest | Unset): Request for `POST /api/v1/scenes/{id}/activate`.
 
     Raises:
@@ -219,5 +233,6 @@ async def asyncio(
             id=id,
             client=client,
             body=body,
+            if_match=if_match,
         )
     ).parsed

@@ -601,12 +601,16 @@ async def test_apply_effect(client: HypercolorClient) -> None:
         "aurora/main",
         controls={"effectSpeed": 70},
         transition="cut",
+        brightness=0.25,
+        enabled=False,
         if_match=7,
     )
 
     assert route.called
     assert json.loads(route.calls[0].request.content) == {
         "controls": {"effectSpeed": {"kind": "int", "value": 70}},
+        "brightness": 0.25,
+        "enabled": False,
         "transition": {"type": "cut"},
     }
     assert route.calls[0].request.headers["if-match"] == '"7"'

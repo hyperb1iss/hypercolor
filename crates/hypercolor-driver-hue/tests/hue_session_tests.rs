@@ -33,6 +33,7 @@ struct Bridge {
     streams_opened: AtomicUsize,
     streams_closed: AtomicUsize,
     actions: Mutex<Vec<String>>,
+    light_writes: Mutex<Vec<String>>,
 }
 
 impl Bridge {
@@ -129,12 +130,23 @@ fn respond(request: &str, bridge: &Bridge) -> Vec<u8> {
         )
     } else if request.starts_with("GET /clip/v2/resource/light HTTP/1.1") {
         json_response(
-            r#"{"data":[{"id":"light-left","metadata":{"name":"Left"},"product_data":{"model_id":"LCA001"},"color":{"gamut_type":"C"}},{"id":"light-right","metadata":{"name":"Right"},"product_data":{"model_id":"LCA001"},"color":{"gamut_type":"C"}}]}"#,
+            r#"{"data":[{"id":"extra","metadata":{"name":"Lamp"},"dimming":{},"color":{}},{"id":"light-left","metadata":{"name":"Left"},"product_data":{"model_id":"LCA001"},"color":{"gamut_type":"C"}},{"id":"light-right","metadata":{"name":"Right"},"product_data":{"model_id":"LCA001"},"color":{"gamut_type":"C"}}]}"#,
         )
     } else if request.starts_with("GET /clip/v2/resource/entertainment_configuration HTTP/1.1") {
         json_response(&format!(
-            r#"{{"data":[{{"id":"{CONFIG_ID}","metadata":{{"name":"Room"}},"configuration_type":"screen","channels":[{{"channel_id":1,"position":{{"x":-0.5,"y":0.0,"z":0.0}},"members":[{{"service":{{"rid":"light-left","rtype":"light"}}}}]}},{{"channel_id":2,"position":{{"x":0.5,"y":0.0,"z":0.0}},"members":[{{"service":{{"rid":"light-right","rtype":"light"}}}}]}}]}}]}}"#
+            r#"{{"data":[{{"id":"{CONFIG_ID}","metadata":{{"name":"Room"}},"configuration_type":"screen","light_services":[{{"rid":"light-left","rtype":"light"}},{{"rid":"light-right","rtype":"light"}}],"channels":[{{"channel_id":1,"position":{{"x":-0.5,"y":0.0,"z":0.0}},"members":[{{"service":{{"rid":"stream-left","rtype":"entertainment"}}}}]}},{{"channel_id":2,"position":{{"x":0.5,"y":0.0,"z":0.0}},"members":[{{"service":{{"rid":"light-right","rtype":"light"}}}}]}}]}}]}}"#
         ))
+    } else if request.starts_with("PUT /clip/v2/resource/light/") {
+        bridge
+            .light_writes
+            .lock()
+            .expect("light writes")
+            .push(request.to_owned());
+        if request.contains(r#""on":false"#) {
+            return b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec();
+        }
+        json_response(r#"{"errors":[],"data":[{"rid":"extra","rtype":"light"}]}"#)
     } else if request.starts_with("PUT /clip/v2/resource/entertainment_configuration/") {
         let action = if request.contains(r#""action":"stop""#) {
             "stop"
@@ -172,8 +184,9 @@ async fn read_http_request(stream: &mut TcpStream) -> std::io::Result<String> {
         let text = String::from_utf8_lossy(&buffer[..total]);
         if let Some((headers, body)) = text.split_once("\r\n\r\n") {
             let length = headers
+                .to_ascii_lowercase()
                 .lines()
-                .find_map(|line| line.strip_prefix("Content-Length:"))
+                .find_map(|line| line.strip_prefix("content-length:"))
                 .and_then(|value| value.trim().parse::<usize>().ok())
                 .unwrap_or(0);
             if body.len() >= length {
@@ -236,7 +249,7 @@ async fn hue_sessions_keep_the_contract() -> TestResult {
             }),
         )
         .await?;
-    let backend = HueBackend::new(HueConfig::default(), store);
+    let backend = HueBackend::new(HueConfig::default(), Arc::clone(&store));
     let discovered = HueDiscoveredBridge {
         bridge_id: "test-bridge".to_owned(),
         ip: bridge_ip,
@@ -252,7 +265,8 @@ async fn hue_sessions_keep_the_contract() -> TestResult {
         ]),
     };
     let id = discovered.info.id;
-    backend.adopt_device(&discovered.into_discovered())?;
+    let discovered = discovered.into_discovered();
+    backend.adopt_device(&discovered)?;
 
     let mut rig = HueRig {
         backend,
@@ -261,7 +275,63 @@ async fn hue_sessions_keep_the_contract() -> TestResult {
         bridge: Arc::clone(&bridge),
     };
     assert_session_contract(&mut rig).await;
+    assert!(
+        bridge
+            .light_writes
+            .lock()
+            .expect("untouched lights")
+            .is_empty()
+    );
+
+    // The active area always wins, even if the user also listed one of its lights.
+    let backend = HueBackend::new(
+        HueConfig {
+            paced_lights: vec!["light-left".into(), "extra".into()],
+            ..HueConfig::default()
+        },
+        store,
+    );
+    backend.adopt_device(&discovered)?;
+    backend.connect(&id).await?;
+    let info = backend
+        .connected_device_info(&id)
+        .await?
+        .expect("connected");
+    assert_eq!(info.total_led_count(), 3);
+    rig.discard_traffic().await;
+    backend
+        .write_colors(&id, &[[255, 0, 0], [0, 255, 0], [0, 0, 255]])
+        .await?;
+    let packet = tokio::time::timeout(Duration::from_secs(2), rig.packets.recv())
+        .await?
+        .expect("stream packet");
+    assert_eq!(packet.len(), 52 + 2 * 7);
+    assert_eq!([packet[52], packet[59]], [1, 2]);
+    assert_paced_failure_preserves_stream(&backend, id).await?;
+    backend.disconnect(&id).await?;
+    let writes = bridge.light_writes.lock().expect("light writes");
+    assert_eq!(writes.len(), 2);
+    assert!(writes[0].starts_with("PUT /clip/v2/resource/light/extra "));
+    assert!(writes[0].contains(r#""xy""#));
     http.abort();
     dtls.abort();
+    Ok(())
+}
+
+async fn assert_paced_failure_preserves_stream(backend: &HueBackend, id: DeviceId) -> TestResult {
+    use hypercolor_driver_api::{DeliveryResult, Frame};
+    let sink = backend.frame_sink(&id).expect("streaming");
+    for level in 1..=4 {
+        let mut frame = Frame::direct(id, Arc::new(vec![[level; 3], [0, 0, 255], [0; 3]]));
+        let reply = frame.wait_for_receipt();
+        let _ = sink.submit(frame).await;
+        let receipt = tokio::time::timeout(Duration::from_secs(2), reply.received())
+            .await?
+            .expect("receipt");
+        assert!(matches!(
+            receipt.result(),
+            DeliveryResult::Written { bytes: 6, .. }
+        ));
+    }
     Ok(())
 }

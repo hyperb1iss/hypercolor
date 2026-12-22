@@ -61,6 +61,33 @@ hypercolor scenes create "Desk Focus" --zone Desk
 
 A new scene shows nothing until you fill it. Activate it, then choose effects in Studio, in the terminal UI, or with `hypercolor effects activate`. What you change is saved as you go.
 
+### Design a look without touching the lights
+
+Say you want the Studio dimmer and the Theater violet, but not yet. Describe it in a file called
+`dusk.json`, with the names or IDs of your own zones:
+
+```json
+{
+  "name": "Dusk",
+  "palette": { "fill": "#6935cf" },
+  "zones": [
+    { "zone": "Studio", "brightness": 35 },
+    { "zone": "Theater", "role": "fill", "brightness": 18, "enabled": true }
+  ]
+}
+```
+
+```bash
+hypercolor scenes compose dusk.json           # show what it would do
+hypercolor scenes compose dusk.json --save    # save it as a locked scene
+hypercolor scenes activate "Dusk"             # now the lights change
+```
+
+Each zone takes at most one of `color` (such as `#6935cf`), `effect` (its complete name or ID), or
+`role`, which is a name from `palette`. Without one, the zone keeps the layers it shows now.
+`brightness` runs from 0 to 100, and a zone keeps its power unless you set `enabled`. The name
+must not belong to another scene.
+
 ### Live and snapshot scenes
 
 A scene's mode decides whether your changes are saved into it:
@@ -193,6 +220,7 @@ Saved scenes live under `/scenes`. What is on now, across every scene, is `/scen
 GET    /api/v1/scenes                    list saved scenes, with the zones each covers and is on in
 POST   /api/v1/scenes                    create a scene
 POST   /api/v1/scenes/snapshot           save what the zones show
+POST   /api/v1/scenes/compose            preview or save a look for several zones
 GET    /api/v1/scenes/{id}               read one scene
 PUT    /api/v1/scenes/{id}               replace one scene
 DELETE /api/v1/scenes/{id}               delete a scene

@@ -83,6 +83,8 @@ pub(crate) async fn seed_scene(effects: &EffectContext) {
         fence: None,
         transition: RequestedTransition::cut(),
         // Starting up never changes the output power a user chose.
+        brightness: None,
+        enabled: None,
         wake_output: false,
         unattended: true,
     };

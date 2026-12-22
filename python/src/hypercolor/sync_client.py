@@ -10,6 +10,8 @@ import httpx
 
 from ._generated.models.activate_scene_response import ActivateSceneResponse
 from ._generated.models.apply_effect_response import ApplyEffectResponse
+from ._generated.models.compose_scene_request import ComposeSceneRequest
+from ._generated.models.composed_scene import ComposedScene
 from ._generated.models.delete_scene_response import DeleteSceneResponse
 from ._generated.models.effect_detail_response import EffectDetailResponse
 from ._generated.models.effect_preset_summary import EffectPresetSummary
@@ -203,6 +205,8 @@ class SyncHypercolorClient:
         transition: str | Mapping[str, Any] | None = None,
         preset_id: str | None = None,
         zone: str | None = None,
+        brightness: float | None = None,
+        enabled: bool | None = None,
         if_match: int | str | None = None,
     ) -> ApplyEffectResponse:
         return self._run(
@@ -212,6 +216,8 @@ class SyncHypercolorClient:
                 transition=transition,
                 preset_id=preset_id,
                 zone=zone,
+                brightness=brightness,
+                enabled=enabled,
                 if_match=if_match,
             )
         )
@@ -224,6 +230,8 @@ class SyncHypercolorClient:
         controls: Mapping[str, Any] | None = None,
         transition: str | Mapping[str, Any] | None = None,
         zone: str | None = None,
+        brightness: float | None = None,
+        enabled: bool | None = None,
         if_match: int | str | None = None,
     ) -> ApplyEffectResponse:
         return self._run(
@@ -233,6 +241,8 @@ class SyncHypercolorClient:
                 controls=controls,
                 transition=transition,
                 zone=zone,
+                brightness=brightness,
+                enabled=enabled,
                 if_match=if_match,
             )
         )
@@ -350,6 +360,10 @@ class SyncHypercolorClient:
             )
         )
 
+    def compose_scene(self, recipe: ComposeSceneRequest) -> ComposedScene:
+        """Preview or save a multi-zone scene without activating it."""
+        return self._run(self._client.compose_scene(recipe))
+
     def snapshot_scene(
         self,
         name: str,
@@ -374,21 +388,30 @@ class SyncHypercolorClient:
             )
         )
 
-    def delete_scene(self, scene_id: str) -> DeleteSceneResponse:
-        return self._run(self._client.delete_scene(scene_id))
+    def delete_scene(
+        self, scene_id: str, *, if_match: int | str | None = None
+    ) -> DeleteSceneResponse:
+        return self._run(self._client.delete_scene(scene_id, if_match=if_match))
 
     def activate_scene(
-        self, scene_id: str, *, zones: Sequence[str] | None = None
+        self,
+        scene_id: str,
+        *,
+        zones: Sequence[str] | None = None,
+        if_match: int | str | None = None,
     ) -> ActivateSceneResponse:
-        return self._run(self._client.activate_scene(scene_id, zones=zones))
+        return self._run(self._client.activate_scene(scene_id, zones=zones, if_match=if_match))
 
     def deactivate_scene(
         self,
         *,
         scene: str | None = None,
         zones: Sequence[str] | None = None,
+        if_match: int | str | None = None,
     ) -> SceneDocument:
-        return self._run(self._client.deactivate_scene(scene=scene, zones=zones))
+        return self._run(
+            self._client.deactivate_scene(scene=scene, zones=zones, if_match=if_match)
+        )
 
     def get_zone(self, zone: str) -> ZoneResource:
         return self._run(self._client.get_zone(zone))

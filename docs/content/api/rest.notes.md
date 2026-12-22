@@ -489,8 +489,11 @@ Replaces the target zone's whole-zone layers with one new layer running this
 effect. Layers limited to some of the zone's outputs by a `scope` stay above
 it, in their existing order, so changing the base effect keeps a keyboard's own
 layer. A zone with no scoped layer ends up with exactly one layer. The server
-validates the effect, zone, and controls before committing, mints a fresh layer
-id, then wakes paused output.
+validates the effect, zone, and controls before committing. It creates a fresh
+layer id and sets any requested zone brightness (0 to 1) and power in the same
+revision. Naming a zone preserves global pause, even for the primary zone.
+Omit the zone to resume playback, or set `enabled: false` to stage the effect
+with its zone switched off.
 
 ```json
 {
@@ -760,6 +763,31 @@ build it up.
   "zones": ["Desk", "Shelf"]
 }
 ```
+
+# POST /api/v1/scenes/compose
+
+Design a lighting scene without changing playback. Use exact zone names or
+IDs. Give each zone a hex color, a palette role, an exact effect name or ID,
+or leave its content alone. The recipe leaves the named layout, unassigned
+output settings and separate display faces with their current owners.
+
+```json
+{
+  "name": "Dusk",
+  "palette": { "fill": "#6935cf" },
+  "zones": [
+    { "zone": "Studio", "brightness": 35 },
+    { "zone": "Theater", "role": "fill", "brightness": 18, "enabled": true }
+  ]
+}
+```
+
+Preview is the default. Check the targets, then send the recipe again with
+`preview: false` and both `revision` and `run_epoch` from the preview. A stale
+pair returns 412. The saved snapshot has a new `scene_id`. To guard activation
+against another edit, send the save response's `"<run_epoch>:<revision>"` as
+`If-Match`. Deactivation and deletion accept the same header with the latest
+fence from the live scene.
 
 # POST /api/v1/scenes/snapshot
 

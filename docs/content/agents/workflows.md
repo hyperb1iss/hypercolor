@@ -75,6 +75,8 @@ Then it reads the zones again. The desk should now show "Agent preview". If it s
 { "query": "Borealis", "zone": "Desk", "controls": { "speed": 2, "palette": "Ice" } }
 ```
 
+If the whole rig is paused, it stays paused, because the agent named a zone. The answer then has `"global_state": "paused"`, and the desk is dark until you resume. The agent should ask first, since that lights every zone that is on.
+
 **5. Look at it.** `capture_canvas` returns a picture that the agent can judge by itself:
 
 ```json
@@ -97,24 +99,20 @@ Then it reads the zones again. The desk should now show "Agent preview". If it s
 
 > Hm, no. Go back to what I had.
 
-With the command line, the agent deletes its scene by the ID that `create_scene` returned, and the desk shows "Deep Work" again, unchanged:
+The agent takes its own scene off, by the ID that `create_scene` returned, and the desk shows "Deep Work" again, unchanged:
+
+```json
+// deactivate_scene
+{ "name": "<scene-id>" }
+```
+
+MCP cannot delete a scene, so "Agent preview" stays in your scene list, and a good agent tells you. With the command line, one step does both:
 
 ```bash
 hypercolor scenes delete <scene-id> --yes
 ```
 
-If your lights were paused before, applying the effect turned the whole rig back on. Deleting the scene doesn't undo that, so the agent should pause them again.
-
-There is no MCP tool that takes one scene off or deletes one. With MCP alone, the agent clears the saved scenes from that zone, then puts back the one it saw in step 1:
-
-```json
-// activate_scene
-{ "name": "Default", "zones": ["Desk"] }
-// activate_scene
-{ "name": "Deep Work", "zones": ["Desk"] }
-```
-
-This is close, but not exact. If other scenes were waiting beneath "Deep Work" on the desk, they are off now. "Agent preview" also stays in your scene list until you delete it, and a good agent tells you both. It should never activate `Default` without `zones`, which would take every saved scene off your whole rig.
+It should never activate `Default` without `zones` to undo something. That takes every saved scene off your whole rig.
 
 ## Workflow B: a scene for part of the rig
 
@@ -131,11 +129,7 @@ This is close, but not exact. If other scenes were waiting beneath "Deep Work" o
 { "brightness": 25, "zone": "Theater" }
 ```
 
-**3. Take it off again**, now that it is saved:
-
-```bash
-hypercolor scenes deactivate "Movie Night"
-```
+**3. Take it off again**, now that it is saved: `deactivate_scene` with the scene's ID, or `hypercolor scenes deactivate "Movie Night"`.
 
 **4. Schedule it.** Hypercolor has no timer, so the agent writes a cron job, a systemd timer, a scheduled task, or a Home Assistant automation that runs one command:
 
@@ -145,7 +139,10 @@ hypercolor scenes activate "Movie Night" --transition 5000
 
 [Lights on a schedule](@/agents/cli-scripting.md#lights-on-a-schedule) has each of them, ready to copy. An assistant without a terminal can prepare the scene, but you have to set up the schedule yourself.
 
-If you already like what your lights show, skip steps 1 to 3 and save it: `hypercolor scenes snapshot "Movie Night" --zone Theater`. A snapshot is locked, so nobody changes it by accident.
+There are two shorter ways to steps 1 to 3. Both make a locked scene, so nobody changes it by accident:
+
+- **You already like what your lights show.** Save it with `snapshot_scene` and `"zones": ["Theater"]`, or `hypercolor scenes snapshot "Movie Night" --zone Theater`.
+- **The lights should not change while the agent works**, because someone is using them. [`compose_scene`](@/agents/tools-reference.md#compose-scene) describes the look for each zone, shows what it would do, and saves it without putting it on.
 
 ## Workflow C: write an effect live
 

@@ -24,6 +24,7 @@ pub mod transition;
 pub use automation::AutomationEngine;
 pub use layer_scope::{
     OutputMove, check_introduced_scope, first_lighting_effect, plan_layer_carry,
+    replace_unscoped_layers,
 };
 pub use live::OwnerChange;
 pub use priority::{PriorityStack, StackEntry, ZoneDials};
@@ -57,6 +58,10 @@ use rig::{covered_zones, join_zones, zone_in};
 pub const DEFAULT_ZONE_NAME: &str = "Main";
 /// The description the rig's primary zone is born with.
 pub const DEFAULT_ZONE_DESCRIPTION: &str = "The rig's main zone.";
+
+/// Snapshot metadata used by zone recipes. They never claim rig settings
+/// or stand-alone display faces, even when they cover the primary zone.
+pub const ZONE_ONLY: &str = "hypercolor.zone_only";
 
 /// Error variants for precondition-checked layer mutations.
 #[derive(Debug, Clone, PartialEq, Eq)]

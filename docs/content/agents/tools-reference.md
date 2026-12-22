@@ -9,21 +9,22 @@ Tools are what an assistant calls over [MCP](@/agents/mcp-setup.md). All of them
 
 | To | Use |
 |---|---|
-| See what is going on | [`get_status`](#get-status), [`get_devices`](#get-devices), [`list_scenes`](#list-scenes), [`capture_canvas`](#capture-canvas) |
+| See what is going on | [`get_status`](#get-status), [`inspect_zone`](#inspect-zone), [`get_devices`](#get-devices), [`list_scenes`](#list-scenes), [`capture_canvas`](#capture-canvas) |
 | Change what a zone shows | [`list_effects`](#list-effects), [`set_effect`](#set-effect), [`adjust_controls`](#adjust-controls), [`add_layer`](#add-layer), [`set_color`](#set-color), [`clear_zone`](#clear-zone) |
 | Dim or switch off | [`set_brightness`](#set-brightness), [`set_output_power`](#set-output-power) |
-| Work with scenes | [`create_scene`](#create-scene), [`activate_scene`](#activate-scene) |
+| Work with scenes | [`snapshot_scene`](#snapshot-scene), [`compose_scene`](#compose-scene), [`create_scene`](#create-scene), [`activate_scene`](#activate-scene), [`deactivate_scene`](#deactivate-scene) |
 | Put a face on a screen | [`set_display_face`](#set-display-face) |
+| Hand lights to another app | [`set_zone_control`](#set-zone-control) |
 | Write an effect | [`install_effect`](#install-effect), [`get_effect_console`](#get-effect-console), [`capture_canvas`](#capture-canvas) |
 | Find a fault | [`diagnose`](#diagnose), [`openrgb_status`](#openrgb-status), [`get_audio_state`](#get-audio-state), [`get_sensor_data`](#get-sensor-data), [`get_layout`](#get-layout) |
 
-Some things have no tool: taking a scene off, saving a snapshot, deleting a scene, creating or renaming zones, editing the layout, scanning for devices, and pairing. Use the [command line](@/agents/cli-scripting.md) or [REST](@/api/rest.md) for those.
+Some things have no tool: deleting a scene, creating or renaming zones, editing the layout, scanning for devices, and pairing. Use the [command line](@/agents/cli-scripting.md) or [REST](@/api/rest.md) for those.
 
 ## Before you call
 
 **Zones.** A zone is a part of the rig with its own content, brightness, and power. Without a `zone`, effects and colors go to the primary zone, while brightness and power apply to the whole rig.
 
-**Names.** `zone` in `set_effect`, `set_color`, `set_brightness`, and `set_output_power`, and each entry of `zones`, must be an ID or the complete name, in any case. A part of a name is refused with a suggestion. Everything else that names a thing also accepts a part of its name, as long as only one thing matches. If several do, the call fails, lists them, and changes nothing. IDs survive a rename, so store IDs in anything automated.
+**Names.** A zone must be given by its ID or its complete name, in any case, except in `add_layer`, `adjust_controls`, and `clear_zone`. So must the scene in `deactivate_scene` and the effect in `compose_scene`. A part of a name is refused there. Everything else that names a thing also accepts a part of its name, as long as only one thing matches. If several do, the call fails, lists them, and changes nothing. IDs survive a rename, so store IDs in anything automated.
 
 **Control values** come in two forms. [`adjust_controls`](#adjust-controls) needs a type with each value: `{"speed": {"kind": "float", "value": 3}}`. The tools that take `controls` need plain JSON: `{"speed": 3}`.
 
@@ -63,6 +64,26 @@ Reads. The best first call: power, brightness, frame rate, what every zone shows
 ```
 
 The example is shortened. The answer is the same as [`hypercolor://state`](@/agents/resources-reference.md#hypercolor-state), which explains the fields. `effect` is the one in the primary zone; look at `zones` for the rest of the rig.
+
+### inspect_zone
+
+Reads. One zone in full: its lights, its layers with their control values, the scene it shows, and whether its devices are receiving colors.
+
+| Argument | Type | Default | |
+|---|---|---|---|
+| `zone` | string, required | | Zone ID or complete name |
+| `outputs` | list | every light in the zone | The same names as in [`add_layer`](#add-layer), to see which lights they would select |
+
+```json
+{ "zone": "Theater", "outputs": ["Shelf Strip"] }
+```
+
+- `zone` is the zone with its layers and lights. Here `brightness` runs from 0 to 1, as it does in `global_output`.
+- `global_output` holds the power and brightness of the whole rig. While it is `paused`, a zone that is on stays dark.
+- `selected_outputs` lists the lights that your `outputs` matched.
+- `delivery` counts what each device was sent, failed to take, or declined. Compare two calls to see whether frames are flowing. The counts are for the whole device, and lights without one are in `unobserved_outputs`. They cannot tell you that a lamp lit up.
+- `released_devices` and `pending_devices` belong to [`set_zone_control`](#set-zone-control).
+- `revision` and `run_epoch` identify this exact state. Pass both to [`activate_scene`](#activate-scene) or [`deactivate_scene`](#deactivate-scene), and the call is refused if anything has changed since.
 
 ### get_devices
 
@@ -128,20 +149,22 @@ Returns `effects`, `total`, `has_more`, `limit`, and `offset`. Effects in the `d
 
 ### set_effect
 
-Replaces. Not safe to repeat. Play an effect in a zone. The zone is switched on, and paused output resumes, as if you had turned on a light.
+Replaces. Not safe to repeat. Play an effect in a zone, and switch that zone on. If the whole rig is paused, it stays paused when you name a zone. Without `zone`, it resumes, and every zone that is on lights up.
 
 | Argument | Type | Default | |
 |---|---|---|---|
 | `query` | string, required | | Effect ID, name, or a part of a name that only one effect has |
 | `zone` | string | primary zone | Zone ID or complete name |
 | `controls` | object | | Starting values as plain JSON. Out-of-range numbers are brought to the nearest limit |
+| `brightness` | integer | unchanged | 0 to 100, the zone's own level |
+| `enabled` | boolean | `true` | `false` prepares the effect with the zone switched off |
 | `transition` | object | cut | Only `{"type": "cut"}` exists |
 
 ```json
 { "query": "Borealis", "zone": "Desk", "controls": { "speed": 3, "palette": "Ice" } }
 ```
 
-Returns `zone`, with its `layers` and their IDs, `transition`, and `output`. Keep the layer ID for `adjust_controls`. Calling `set_effect` again to tune the effect would put every other control back to its default.
+Returns `zone`, with its `layers` and their IDs, `transition`, and `output`. When you named a zone, it also returns `global_state`: `paused` means that nothing shines until the rig resumes. Keep the layer ID for `adjust_controls`. Calling `set_effect` again to tune the effect would put every other control back to its default.
 
 It replaces the layers that cover the whole zone. A layer limited to some of the zone's lights stays on top. When the zone shows a live scene, the new effect is saved into that scene. When it shows a locked one, that scene comes off the zone and stays as it was saved. Faces are refused: use [`set_display_face`](#set-display-face).
 
@@ -199,6 +222,8 @@ Replaces. Not safe to repeat. One plain color for a zone. It applies the Solid C
 | `color` | string, required | | A name such as `coral`, `#ff6ac1`, `rgb(…)`, `hsl(…)`, or a description such as `warm sunset orange` |
 | `zone` | string | primary zone | Zone ID or complete name |
 | `brightness` | integer | | 0 to 100, for this color's layer only |
+| `zone_brightness` | integer | unchanged | 0 to 100, the zone's own level |
+| `enabled` | boolean | `true` | `false` prepares the color with the zone switched off |
 
 Returns the same as `set_effect`.
 
@@ -240,6 +265,29 @@ Returns the `state`. For a zone it also returns `global_state`, because a zone t
 
 ---
 
+## Sharing lights with other apps
+
+### set_zone_control
+
+Changes. Safe to repeat. Let go of a zone's network devices so that their own app can use them, or take them back. A release lasts until you take them back or Hypercolor restarts.
+
+| Argument | Type | Default | |
+|---|---|---|---|
+| `zone` | string, required | | Zone ID or complete name |
+| `owner` | string, required | | `vendor` to let go, `hypercolor` to take back |
+
+```json
+{ "zone": "Theater", "owner": "vendor" }
+```
+
+A whole controller is released at a time. If one also has lights in another zone, or in none, the call is refused. USB devices and disabled devices stay as they are.
+
+Returns `changed_devices`, `released_devices`, and `global_output`. If a device does not disconnect in time, the call fails and names it. [`inspect_zone`](#inspect-zone) then lists it in `pending_devices`, and repeating the call finishes the job. To take devices back, name the same zone you released them from.
+
+A release says only that Hypercolor has stepped aside. The other app may still have to reconnect.
+
+---
+
 ## Scenes
 
 A scene says what the zones it covers show. Several can be on at once, and each zone shows the topmost one that covers it. [Scenes and snapshots](@/guide/scenes-and-snapshots.md) explains the model.
@@ -263,16 +311,78 @@ Replaces. Safe to repeat. Put a scene on.
 | `name` | string, required | | Scene ID, name, or unique part of a name |
 | `transition_ms` | integer | `1000` | Fade, 0 to 10000 milliseconds |
 | `zones` | list | every zone it covers | Only these of the zones it covers |
+| `revision`, `run_epoch` | integer, string | | Refuse if anything changed since you read them. Pass both, from [`inspect_zone`](#inspect-zone) or from saving with [`compose_scene`](#compose-scene) |
 
 ```json
 { "name": "Movie Night", "zones": ["Theater"], "transition_ms": 3000 }
 ```
 
-Returns `activated`, `scene`, and `transition_ms`. All other zones stay as they are. Activating `Default` takes saved scenes off the zones you list, or, without `zones`, **every** saved scene off the whole rig.
+Returns `activated`, `scene`, and `transition_ms`. All other zones stay as they are. Activating `Default` takes saved scenes off the zones you list, or, without `zones`, **every** saved scene off the whole rig. To take off just one, use [`deactivate_scene`](#deactivate-scene).
+
+### deactivate_scene
+
+Changes. Safe to repeat. Take one scene off. Its zones go back to the scene beneath, and scenes on top of it stay.
+
+| Argument | Type | Default | |
+|---|---|---|---|
+| `name` | string, required | | Scene ID or complete name |
+| `zones` | list | everywhere it is on | Take it off only in these zones |
+| `revision`, `run_epoch` | integer, string | | Refuse if anything changed since you read them. Pass both, from [`inspect_zone`](#inspect-zone) |
+
+```json
+{ "name": "01a24f2e-05b4-7449-819b-822b9d2393e4", "zones": ["Kitchen"] }
+```
+
+Returns the complete live scene. The scene stays in your list, and it keeps what was saved into it. Use its ID: two scenes can share a name, and then the name is refused.
+
+### snapshot_scene
+
+Changes. Not safe to repeat: every call saves another scene. Save what your lights show now as a locked scene, without putting it on.
+
+| Argument | Type | Default | |
+|---|---|---|---|
+| `name` | string, required | | |
+| `description` | string | | |
+| `zones` | list | every zone | The zones to save |
+
+```json
+{ "name": "Before dinner", "zones": ["Kitchen"] }
+```
+
+Returns the new scene with its `id` and the zones it `covers`. Keep the ID for `activate_scene`.
+
+If the primary zone is among them, the scene also holds the faces on your screens and which layout was active, and putting it on brings those back too. For the lights alone, use [`compose_scene`](#compose-scene) and give each zone no color, effect, or role.
+
+### compose_scene
+
+Changes. Not safe to repeat once you save. Design a look for several zones without touching the lights. It shows you the result first, and saves a locked scene when you ask it to.
+
+| Argument | Type | Default | |
+|---|---|---|---|
+| `name` | string, required | | Must not be in use |
+| `zones` | list, required | | One entry for each zone, as below |
+| `palette` | object | | Colors by a name you choose, such as `{"reading": "#ffaa65"}` |
+| `preview` | boolean | `true` | `false` saves the scene |
+| `revision`, `run_epoch` | integer, string | | From the preview. Refuses to save if anything changed since |
+
+Each zone takes a `zone` (ID or complete name) and at most one of `color` (`#rrggbb`), `effect` (ID or complete name), or `role` (a name from `palette`). With none of them it keeps its layers. `brightness` (0 to 100) and `enabled` are optional.
+
+```json
+{
+  "name": "Last chapter",
+  "palette": { "reading": "#ffaa65" },
+  "zones": [
+    { "zone": "Library", "role": "reading", "brightness": 35, "enabled": true },
+    { "zone": "Hall", "brightness": 10 }
+  ]
+}
+```
+
+Returns each zone with its number of lights, level, and power, plus `revision` and `run_epoch`. To save, repeat the call with `"preview": false` and both of those. The answer then has a `scene_id`, which you pass to `activate_scene`.
 
 ### create_scene
 
-Changes. Not safe to repeat. Create an empty scene. It does not save what your lights show now; for that, use `hypercolor scenes snapshot`.
+Changes. Not safe to repeat. Create an empty scene. It does not save what your lights show now; for that, use [`snapshot_scene`](#snapshot-scene).
 
 | Argument | Type | Default | |
 |---|---|---|---|

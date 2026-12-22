@@ -4,13 +4,14 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hypercolor_driver_api::DeviceBackend;
 use hypercolor_driver_api::DeviceLifecyclePolicy;
 use hypercolor_driver_api::DiscoveryConnectBehavior;
+use hypercolor_driver_api::{DeliveryResult, DeviceBackend, Frame, SkipReason};
 use hypercolor_driver_hue::{
     GAMUT_C, HueBackend, HueConfig, HueDiscoveredBridge, build_device_info, rgb_to_cie_xyb,
 };
 use hypercolor_driver_support::CredentialStore;
+use hypercolor_types::device::DeviceId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
@@ -371,7 +372,8 @@ async fn read_http_request(stream: &mut TcpStream) -> std::io::Result<String> {
             let content_length = headers
                 .lines()
                 .find_map(|line| {
-                    line.strip_prefix("Content-Length:")
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
                         .and_then(|value| value.trim().parse::<usize>().ok())
                 })
                 .unwrap_or(0);
@@ -386,4 +388,303 @@ async fn read_http_request(stream: &mut TcpStream) -> std::io::Result<String> {
     }
 
     Ok(String::from_utf8_lossy(&buf[..total]).into_owned())
+}
+
+type LightWrite = (String, serde_json::Value);
+
+#[derive(Default)]
+struct Room {
+    writes: Mutex<Vec<LightWrite>>,
+    state: AtomicU8,
+}
+
+impl Room {
+    fn reply(&self, request: &str) -> Vec<u8> {
+        let state = self.state.load(Ordering::Acquire);
+        if request.starts_with("GET /api/config ") {
+            json_response(r#"{"bridgeid":"house","name":"House"}"#)
+        } else if request.starts_with("GET /clip/v2/resource/entertainment_configuration ") {
+            json_response(r#"{"data":[]}"#)
+        } else if request.starts_with("GET /clip/v2/resource/light ") {
+            let mut lights = vec![
+                serde_json::json!({"id":"native","metadata":{"name":"Lamp"}}),
+                serde_json::json!({"id":"busy","mode":"streaming"}),
+                serde_json::json!({"id":"dim","metadata":{"name":"Lamp"},"dimming":{}}),
+                serde_json::json!({"id":"plug","on":{"on":true}}),
+            ];
+            if state != 1 {
+                lights.push(serde_json::json!({"id":"white","metadata":{"name":"Lamp"},"dimming":{},
+                    "color_temperature":{"mirek_schema":{"mirek_minimum":240,"mirek_maximum":320}}}));
+            }
+            json_response(&serde_json::json!({"data":lights}).to_string())
+        } else if let Some(path) = request.strip_prefix("PUT /clip/v2/resource/light/") {
+            let id = path.split_once(' ').expect("id").0;
+            assert!(
+                request
+                    .to_ascii_lowercase()
+                    .contains("hue-application-key: test-api-key")
+            );
+            let body = serde_json::from_str(request.split_once("\r\n\r\n").expect("body").1)
+                .expect("json");
+            self.writes.lock().expect("writes").push((id.into(), body));
+            if state == 3 && id == "white" {
+                not_found_response()
+            } else if state == 4 {
+                let body = serde_json::json!({"errors":[{"description":"advisory"}],"data":[{"rid":id,"rtype":"light"}]}).to_string();
+                format!("HTTP/1.1 207 Multi-Status\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).into_bytes()
+            } else if state == 2 {
+                json_response(r#"{"errors":[{"description":"unreachable"}],"data":[]}"#)
+            } else {
+                json_response(
+                    &serde_json::json!({"errors":[],"data":[{"rid":id,"rtype":"light"}]})
+                        .to_string(),
+                )
+            }
+        } else {
+            not_found_response()
+        }
+    }
+
+    fn drain(&self) -> Vec<LightWrite> {
+        std::mem::take(&mut *self.writes.lock().expect("writes"))
+    }
+}
+
+struct RoomRig {
+    room: Arc<Room>,
+    id: DeviceId,
+    backend: HueBackend,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for RoomRig {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn connected_room() -> TestResult<RoomRig> {
+    use hypercolor_driver_hue::{HueKnownBridge, HueScanner};
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let room = Arc::new(Room::default());
+    let server = Arc::clone(&room);
+    let api_port = listener.local_addr()?.port();
+    let task = tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let request = read_http_request(&mut stream).await.expect("read");
+            stream
+                .write_all(&server.reply(&request))
+                .await
+                .expect("respond");
+        }
+    });
+    let tempdir = tempfile::tempdir()?;
+    let store = Arc::new(CredentialStore::open(tempdir.path()).await?);
+    store
+        .store_driver_json(
+            "hue",
+            "house",
+            serde_json::json!({
+                "api_key":"test-api-key", "client_key":"unused"
+            }),
+        )
+        .await?;
+    let config = HueConfig {
+        paced_lights: ["white", "dim", "busy", "plug"].map(str::to_owned).to_vec(),
+        ..HueConfig::default()
+    };
+    let mut scanner = HueScanner::with_options(
+        vec![HueKnownBridge {
+            bridge_id: "house".into(),
+            ip: "127.0.0.1".parse()?,
+            api_port,
+            name: String::new(),
+            model_id: String::new(),
+            sw_version: String::new(),
+        }],
+        Arc::clone(&store),
+        Duration::from_secs(1),
+        false,
+        None,
+    )
+    .with_nupnp_url("http://127.0.0.1:9");
+    let default = scanner.scan_bridges().await?.found.remove(0);
+    assert!(default.info.segments.is_empty());
+    assert_eq!(default.connect_behavior, DiscoveryConnectBehavior::Deferred);
+    assert!(default.metadata["light_inventory"].contains("Lamp (native)"));
+    let bridge = scanner
+        .with_paced_lights(config.paced_lights.clone())
+        .scan_bridges()
+        .await?
+        .found
+        .remove(0);
+    assert_eq!(
+        bridge.connect_behavior,
+        DiscoveryConnectBehavior::AutoConnect
+    );
+    let id = bridge.info.id;
+    let backend = HueBackend::new(config, store);
+    backend.adopt_device(&bridge.into_discovered())?;
+    backend.connect(&id).await?;
+    Ok(RoomRig {
+        room,
+        id,
+        backend,
+        task,
+    })
+}
+
+#[tokio::test]
+async fn paced_lights_work_without_an_area_and_never_shift_a_stale_frame() -> TestResult {
+    let rig = connected_room().await?;
+    let room = &rig.room;
+    let backend = &rig.backend;
+    let id = rig.id;
+    let info = backend
+        .connected_device_info(&id)
+        .await?
+        .expect("connected");
+    assert_eq!(info.total_led_count(), 3);
+    assert_eq!(info.segments[1].name, "Lamp (dim)");
+    assert!(room.drain().is_empty());
+    let frame = [[255; 3], [0, 128, 0], [255; 3]];
+    backend.write_colors(&id, &frame).await?;
+    let writes = room.drain();
+    assert_eq!(writes.len(), 3);
+    assert_eq!(writes[0].0, "white");
+    assert_eq!(writes[0].1["color_temperature"]["mirek"], 320);
+    assert_eq!(writes[1].0, "dim");
+    assert!(writes[1].1.get("color").is_none());
+    assert!(writes[1].1.get("color_temperature").is_none());
+    assert!(
+        (writes[1].1["dimming"]["brightness"]
+            .as_f64()
+            .expect("brightness")
+            - 50.2)
+            .abs()
+            < 0.1
+    );
+    assert_eq!(
+        writes[2],
+        ("plug".into(), serde_json::json!({"on":{"on":true}}))
+    );
+    backend.write_colors(&id, &frame).await?;
+    assert!(room.drain().is_empty());
+    room.state.store(1, Ordering::Release);
+    let refreshed = backend
+        .connected_device_info(&id)
+        .await?
+        .expect("refreshed");
+    assert_eq!(refreshed.segments[0], info.segments[1]);
+    backend.write_colors(&id, &[[0; 3]; 3]).await?;
+    assert!(room.drain().is_empty());
+    room.state.store(2, Ordering::Release);
+    let mut frame = Frame::direct(id, Arc::new(vec![[0; 3]; 2]));
+    let reply = frame.wait_for_receipt();
+    let _ = backend.frame_sink(&id).expect("sink").submit(frame).await;
+    assert!(matches!(
+        reply.received().await.expect("declined").result(),
+        DeliveryResult::Written {
+            peer: Some(hypercolor_driver_api::PeerDisposition::Declined),
+            ..
+        }
+    ));
+    assert_eq!(room.drain().len(), 2);
+    room.state.store(1, Ordering::Release);
+    tokio::time::sleep(Duration::from_millis(1050)).await;
+    backend.write_colors(&id, &[[0; 3]; 2]).await?;
+    let writes = room.drain();
+    assert_eq!(writes.len(), 2);
+    assert!(writes.iter().all(|(_, body)| body["on"]["on"] == false));
+    backend.disconnect(&id).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn paced_lights_send_the_latest_frame_at_the_bridge_budget() -> TestResult {
+    let rig = connected_room().await?;
+    let sink = rig.backend.frame_sink(&rig.id).expect("sink");
+    let start = tokio::time::Instant::now();
+    let mut old = Frame::direct(rig.id, Arc::new(vec![[0; 3]; 3]));
+    let discarded = old.wait_for_receipt();
+    let _ = sink.submit(old).await;
+    let mut new = Frame::direct(rig.id, Arc::new(vec![[255; 3]; 3]));
+    let applied = new.wait_for_receipt();
+    let _ = sink.submit(new).await;
+    assert!(matches!(
+        discarded.received().await.expect("discarded").result(),
+        DeliveryResult::NotWritten(SkipReason::Superseded)
+    ));
+    timeout(Duration::from_secs(5), applied.received())
+        .await?
+        .expect("applied")
+        .into_result()?;
+    assert!(start.elapsed() >= Duration::from_millis(200));
+    let writes = rig.room.drain();
+    assert_eq!(writes.len(), 3);
+    assert!(writes.iter().all(|(_, body)| body["on"]["on"] == true));
+    assert_eq!(writes[0].1["dynamics"]["duration"], 300);
+    rig.backend.disconnect(&rig.id).await?;
+    assert!(sink.is_closed());
+    Ok(())
+}
+
+#[tokio::test]
+async fn paced_only_frame_waiting_for_one_lamp_reports_its_retry_deadline() -> TestResult {
+    let rig = connected_room().await?;
+    let sink = rig.backend.frame_sink(&rig.id).expect("sink");
+    rig.backend.write_colors(&rig.id, &[[255; 3]; 3]).await?;
+    assert_eq!(rig.room.drain().len(), 3);
+
+    // Only the white light changes. Refuse it once, leaving the two
+    // acknowledged siblings cached and no other work for the next frame.
+    rig.room.state.store(2, Ordering::Release);
+    let colors = Arc::new(vec![[0; 3], [255; 3], [255; 3]]);
+    let mut frame = Frame::direct(rig.id, Arc::clone(&colors));
+    let declined = frame.wait_for_receipt();
+    let before = std::time::Instant::now();
+    let _ = sink.submit(frame).await;
+    assert!(matches!(
+        declined.received().await.expect("declined").result(),
+        DeliveryResult::Written {
+            peer: Some(hypercolor_driver_api::PeerDisposition::Declined),
+            ..
+        }
+    ));
+    let after = std::time::Instant::now();
+    assert_eq!(rig.room.drain().len(), 1);
+
+    let mut frame = Frame::direct(rig.id, colors);
+    let deferred = frame.wait_for_receipt();
+    let _ = sink.submit(frame).await;
+    let receipt = deferred.received().await.expect("deferred");
+    let backoff = Duration::from_secs(1);
+    assert!(matches!(
+        receipt.result(),
+        DeliveryResult::NotWritten(SkipReason::Deferred { retry_at })
+            if (before + backoff..=after + backoff).contains(retry_at)
+    ));
+    assert!(rig.room.drain().is_empty());
+    rig.backend.disconnect(&rig.id).await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn paced_lights_isolate_a_missing_lamp_and_cache_acknowledged_warnings() -> TestResult {
+    let rig = connected_room().await?;
+    rig.room.state.store(3, Ordering::Release);
+    rig.backend.write_colors(&rig.id, &[[255; 3]; 3]).await?;
+    assert_eq!(rig.room.drain().len(), 3);
+    rig.backend.write_colors(&rig.id, &[[0; 3]; 3]).await?;
+    let writes = rig.room.drain();
+    assert_eq!(writes.len(), 2);
+    assert!(writes.iter().all(|(id, _)| id != "white"));
+    rig.room.state.store(4, Ordering::Release);
+    tokio::time::sleep(Duration::from_millis(1050)).await;
+    rig.backend.write_colors(&rig.id, &[[255; 3]; 3]).await?;
+    assert_eq!(rig.room.drain().len(), 3);
+    rig.backend.write_colors(&rig.id, &[[255; 3]; 3]).await?;
+    assert!(rig.room.drain().is_empty());
+    rig.backend.disconnect(&rig.id).await?;
+    Ok(())
 }

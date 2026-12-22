@@ -164,6 +164,8 @@ fn hue_driver_control_surface_exposes_typed_config_fields() {
     let config = HueConfig {
         bridge_ips: vec![IpAddr::V4(Ipv4Addr::new(10, 0, 0, 10))],
         use_cie_xy: false,
+        paced_lights: vec!["bulb-1".into()],
+        white_kelvin: 2700,
         ..HueConfig::default()
     };
 
@@ -178,6 +180,11 @@ fn hue_driver_control_surface_exposes_typed_config_fields() {
         &[ControlValue::ip("10.0.0.10").expect("fixture IP should be valid")]
     );
     assert_eq!(surface.values["use_cie_xy"], ControlValue::Bool(false));
+    assert_eq!(
+        surface.values["paced_lights"],
+        ControlValue::List(vec![ControlValue::Text("bulb-1".into())])
+    );
+    assert_eq!(surface.values["white_kelvin"], ControlValue::Int(2700));
     assert!(surface.fields.iter().any(
         |field| field.id == "bridge_ips" && field.apply_impact == ApplyImpact::DiscoveryRescan
     ));
@@ -311,4 +318,30 @@ impl DriverHost for FailingDriverHost {
     fn discovery_state(&self) -> &dyn DriverDiscoveryState {
         self
     }
+}
+
+#[test]
+fn hue_rejects_duplicate_ids_unsafe_paths_and_invalid_white_points() -> Result<()> {
+    let tempdir = tempfile::tempdir()?;
+    let module = HueDriverModule::new(Arc::new(CredentialStore::open_blocking(tempdir.path())?));
+    let mut config = module.default_config();
+    module.validate_config(&config)?;
+    for ids in [vec![""], vec!["../config"], vec!["lamp", "lamp"]] {
+        config
+            .settings
+            .insert("paced_lights".into(), serde_json::json!(ids));
+        assert!(module.validate_config(&config).is_err());
+    }
+    config
+        .settings
+        .insert("paced_lights".into(), serde_json::json!(["lamp"]));
+    config
+        .settings
+        .insert("white_kelvin".into(), serde_json::json!(0));
+    assert!(module.validate_config(&config).is_err());
+    config
+        .settings
+        .insert("white_kelvin".into(), serde_json::json!(2700));
+    module.validate_config(&config)?;
+    Ok(())
 }

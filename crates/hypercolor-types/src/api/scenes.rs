@@ -433,3 +433,70 @@ const fn default_true() -> bool {
 const fn default_scene_enabled() -> bool {
     true
 }
+
+/// Design a scene off the live stack. A preview never adds a library entry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ComposeSceneRequest {
+    pub name: String,
+    /// Omit or set true to inspect the result before saving.
+    #[serde(default = "default_scene_enabled")]
+    pub preview: bool,
+    /// Hex colors by fixture role, for example key, fill and accent.
+    #[serde(default)]
+    pub palette: std::collections::BTreeMap<String, String>,
+    pub zones: Vec<ComposeZone>,
+    /// Bind a save to the daemon run and revision returned by the preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_epoch: Option<String>,
+}
+
+/// A zone can keep its content or take one role, color or effect.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ComposeZone {
+    pub zone: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schema(maximum = 100))]
+    pub brightness: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+/// Resolved targets. Only a save returns a scene id for activation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+pub struct ComposedScene {
+    pub name: String,
+    pub preview: bool,
+    pub revision: u64,
+    pub run_epoch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_id: Option<String>,
+    pub zones: Vec<ComposedZone>,
+}
+
+/// The resolved state and number of outputs a scene would address.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
+pub struct ComposedZone {
+    pub id: String,
+    pub name: String,
+    pub member_count: usize,
+    pub brightness: u8,
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<String>,
+}

@@ -44,8 +44,16 @@ expected.
 - Nothing is pushed. Resources are read on demand, so read again after a change.
 - `transition` on `set_effect` accepts only `{"type":"cut"}`. For a fade, put on a scene with
   `transition_ms`.
-- There is no tool for taking a scene off, snapshots, deleting a scene, creating or renaming
-  zones, layouts, pairing, discovery, or config.
+- There is no tool for deleting a scene, creating or renaming zones, layouts, pairing,
+  discovery, or config.
+- `inspect_zone` returns a `revision` and `run_epoch`. Pass both to `activate_scene` or
+  `deactivate_scene` and the call is refused if anyone changed the rig in between. Saving a scene
+  is a change too, so take the pair from the latest answer.
+- `inspect_zone` reports `delivery` counters for whole devices. They show that frames leave
+  Hypercolor, not that a lamp lit up.
+- `set_zone_control {zone, owner:"vendor"}` makes Hypercolor let go of a zone's network devices so
+  their own app can use them, until you pass `owner:"hypercolor"` or the daemon restarts. Use it
+  only when the owner asks. A device in `pending_devices` has not let go yet; repeat the call.
 
 ### Turning it on
 

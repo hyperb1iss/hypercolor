@@ -15,7 +15,13 @@ from hypercolor._generated.models import CreateLayerRequest, ReplaceLayerRequest
 from hypercolor._generated.types import Unset
 from hypercolor.client import HypercolorClient, scene_fence
 from hypercolor.exceptions import HypercolorPreconditionError
-from hypercolor.models import LayerScope, SceneDocument
+from hypercolor.models import (
+    ComposeSceneRequest,
+    ComposeSceneRequestPalette,
+    ComposeZone,
+    LayerScope,
+    SceneDocument,
+)
 
 SCENE_ID = "0193d2c0-0000-7000-8000-00000000aaaa"
 ZONE_ID = "0193d2c0-0000-7000-8000-000000000001"
@@ -329,7 +335,8 @@ async def test_deactivate_scene_uses_live_tree_route(client: HypercolorClient) -
     await client.deactivate_scene(scene="Movie Night")
     assert json.loads(route.calls[2].request.content) == {"scene": "Movie Night"}
 
-    await client.deactivate_scene(scene=SCENE_ID, zones=["Theater"])
+    await client.deactivate_scene(scene=SCENE_ID, zones=["Theater"], if_match="run-1:21")
+    assert route.calls[3].request.headers["if-match"] == '"run-1:21"'
     assert json.loads(route.calls[3].request.content) == {
         "scene": SCENE_ID,
         "zones": ["Theater"],
@@ -364,7 +371,14 @@ async def test_scenes_are_saved_and_activated_for_named_zones(client: Hypercolor
     )
 
     saved = await client.snapshot_scene("Movie Night", zones=("Theater",))
-    await client.activate_scene(saved.id, zones=[ZONE_ID])
+    await client.activate_scene(saved.id, zones=[ZONE_ID], if_match=18)
+    assert activate.calls[0].request.headers["if-match"] == '"18"'
+
+    delete = respx.delete(f"http://hyperia.test:9420/api/v1/scenes/{saved.id}").mock(
+        return_value=httpx.Response(200, content=_envelope({"id": saved.id, "deleted": True}))
+    )
+    await client.delete_scene(saved.id, if_match="run-1:20")
+    assert delete.calls[0].request.headers["if-match"] == '"run-1:20"'
 
     assert saved.covers == [ZONE_ID]
     assert json.loads(snapshot.calls[0].request.content) == {
@@ -662,3 +676,42 @@ async def test_a_refusal_without_an_etag_still_reports_the_current_revision(
 
     assert excinfo.value.current_revision == 14
     assert excinfo.value.current_fence is None
+
+
+@respx.mock
+@pytest.mark.asyncio
+async def test_compose_scene_keeps_palette_and_revision(client: HypercolorClient) -> None:
+
+    recipe = ComposeSceneRequest(
+        name="Dusk",
+        zones=[ComposeZone(zone="Desk", role="accent", enabled=False)],
+        palette=ComposeSceneRequestPalette.from_dict({"accent": "#7700ff"}),
+        preview=False,
+        run_epoch="run-1",
+        revision=17,
+    )
+    route = respx.post("http://hyperia.test:9420/api/v1/scenes/compose").mock(
+        return_value=httpx.Response(
+            200,
+            content=_envelope(
+                {
+                    "name": "Dusk",
+                    "preview": False,
+                    "revision": 18,
+                    "run_epoch": "run-1",
+                    "zones": [],
+                    "scene_id": SCENE_ID,
+                }
+            ),
+        )
+    )
+    saved = await client.compose_scene(recipe)
+    assert saved.scene_id == SCENE_ID
+    assert json.loads(route.calls[0].request.content) == {
+        "name": "Dusk",
+        "preview": False,
+        "run_epoch": "run-1",
+        "revision": 17,
+        "palette": {"accent": "#7700ff"},
+        "zones": [{"zone": "Desk", "role": "accent", "enabled": False}],
+    }

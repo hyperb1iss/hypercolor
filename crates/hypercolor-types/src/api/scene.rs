@@ -678,11 +678,18 @@ pub enum TransitionType {
 #[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ApplyEffectRequest {
-    /// Target zone; omitted means the primary zone, created if the
-    /// scene has none.
+    /// A specific zone never resumes globally paused output. Omit to start
+    /// playback on the primary zone, creating it when the scene has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schema(value_type = Option<String>))]
     pub zone: Option<ZoneId>,
+    /// Zone brightness, from 0 to 1. Omit to preserve its current brightness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schema(minimum = 0, maximum = 1))]
+    pub brightness: Option<f32>,
+    /// Set false to prepare the new effect with this zone switched off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub controls: Option<BTreeMap<String, ControlValue>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -338,6 +338,9 @@ impl SceneManager {
     fn screen_entry(&self, live: &Scene, device_id: DeviceId) -> Option<usize> {
         let speaker = self.speaking_zone(Some(live), device_id);
         self.priority_stack.entries().iter().position(|entry| {
+            if !self.can_own_rig(entry.scene_id) {
+                return false;
+            }
             speaker.is_none_or(|zone_id| entry.coverage.contains(&zone_id))
                 || entry.screens
                     && self
@@ -369,12 +372,28 @@ impl SceneManager {
             .map(|entry| entry.scene_id)
     }
 
-    /// The scene that speaks for what belongs to no zone: the owner of the
-    /// primary zone.
-    pub(super) fn rig_owner(&self) -> Option<SceneId> {
-        self.primary_zone()
-            .and_then(|zone_id| self.led_owner(zone_id))
-            .or_else(|| self.active_scene_id().copied())
+    fn can_own_rig(&self, id: SceneId) -> bool {
+        id.is_default()
+            || self
+                .scenes
+                .get(&id)
+                .and_then(|scene| scene.metadata.get(super::ZONE_ONLY))
+                .is_none_or(|value| value != "true")
+    }
+
+    /// The highest scene on the primary zone that takes responsibility for
+    /// the rig. A zone-only scene leaves that job with the scene beneath.
+    #[must_use]
+    pub fn rig_owner(&self) -> Option<SceneId> {
+        let primary = self.primary_zone();
+        self.priority_stack
+            .entries()
+            .iter()
+            .find(|entry| {
+                primary.is_none_or(|id| entry.coverage.contains(&id))
+                    && self.can_own_rig(entry.scene_id)
+            })
+            .map(|entry| entry.scene_id)
     }
 
     /// The stored scene that a write naming `scene_id` and `zone_id` lands
@@ -414,8 +433,7 @@ impl SceneManager {
     /// rig, this is that scene.
     ///
     /// What unassigned outputs do, the named layout, and the activation
-    /// brightness are about the rig, so they come from the scene that owns
-    /// the primary zone.
+    /// brightness come from the [rig owner](Self::rig_owner).
     #[must_use]
     pub fn active_scene(&self) -> Option<&Scene> {
         self.live.as_deref()

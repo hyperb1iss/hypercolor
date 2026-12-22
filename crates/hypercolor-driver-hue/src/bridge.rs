@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+use hypercolor_driver_api::PeerDisposition;
 use hypercolor_driver_support::http::{BoundedHttpClient, BoundedResponse, Method, ReadBudget};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -215,6 +216,33 @@ impl HueBridgeClient {
         items.iter().map(parse_light).collect()
     }
 
+    pub(crate) async fn update_light(&self, id: &str, body: Value) -> Result<PeerDisposition> {
+        let reply = self
+            .request_value(
+                Method::PUT,
+                &format!("/clip/v2/resource/light/{id}"),
+                true,
+                Some(body),
+                HUE_SMALL_REPLY_BYTES,
+            )
+            .await?;
+        let acknowledged = reply["data"].as_array().is_some_and(|items| {
+            items
+                .iter()
+                .any(|item| item["rid"] == id && item["rtype"] == "light")
+        });
+        if let Some(error) = reply.pointer("/errors/0") {
+            tracing::warn!(light = id, %error, acknowledged, "Hue bridge reported a light error");
+            if !acknowledged {
+                return Ok(PeerDisposition::Declined);
+            }
+        }
+        if !acknowledged {
+            bail!("Hue bridge did not acknowledge light {id}");
+        }
+        Ok(PeerDisposition::Accepted)
+    }
+
     /// Fetch the entertainment configurations available on the bridge.
     ///
     /// # Errors
@@ -419,6 +447,25 @@ fn parse_light(raw: &Value) -> Result<HueLight> {
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
         gamut: parse_gamut(raw.pointer("/color/gamut")),
+        color: raw["color"].is_object(),
+        dimming: raw["dimming"].is_object(),
+        streaming: raw["mode"] == "streaming",
+        mirek: raw
+            .get("color_temperature")
+            .filter(|value| value.is_object())
+            .map(|value| {
+                let limit = |key: &str| {
+                    value["mirek_schema"][key]
+                        .as_u64()
+                        .and_then(|v| u16::try_from(v).ok())
+                        .filter(|v| *v > 0)
+                };
+                (
+                    limit("mirek_minimum").unwrap_or(153),
+                    limit("mirek_maximum").unwrap_or(500),
+                )
+            })
+            .filter(|(min, max)| min <= max),
     })
 }
 
@@ -439,6 +486,12 @@ fn parse_entertainment_config(raw: &Value) -> Result<HueEntertainmentConfig> {
             .get("configuration_type")
             .and_then(Value::as_str)
             .map_or(HueEntertainmentType::Other, HueEntertainmentType::from),
+        light_services: raw["light_services"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|service| required_str(service, "rid").map(str::to_owned))
+            .collect::<Result<_>>()?,
         channels: channels
             .iter()
             .map(parse_channel)

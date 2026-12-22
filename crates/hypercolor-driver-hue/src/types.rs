@@ -30,6 +30,9 @@ pub struct HueEntertainmentConfig {
     pub config_type: HueEntertainmentType,
     #[serde(default)]
     pub channels: Vec<HueChannel>,
+    /// CLIP channel members can reference entertainment services, not lights.
+    #[serde(default)]
+    pub light_services: Vec<String>,
 }
 
 /// One entertainment channel.
@@ -81,6 +84,15 @@ pub struct HueLight {
     pub gamut_type: Option<String>,
     #[serde(default)]
     pub gamut: Option<ColorGamut>,
+    #[serde(default)]
+    pub color: bool,
+    #[serde(default)]
+    pub dimming: bool,
+    /// Coolest and warmest supported white in reciprocal megakelvin.
+    #[serde(default)]
+    pub mirek: Option<(u16, u16)>,
+    #[serde(default)]
+    pub streaming: bool,
 }
 
 impl HueLight {
