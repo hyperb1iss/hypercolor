@@ -25,6 +25,7 @@ struct TestScreenSource {
     running: bool,
     demand: ScreenCaptureDemand,
     stopped: Arc<AtomicBool>,
+    on_stop: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl TestScreenSource {
@@ -33,6 +34,7 @@ impl TestScreenSource {
             running: false,
             demand: ScreenCaptureDemand::Inactive,
             stopped,
+            on_stop: None,
         }
     }
 }
@@ -49,6 +51,9 @@ impl ManagedSource for TestScreenSource {
 
     fn stop(&mut self) {
         self.running = false;
+        if let Some(on_stop) = self.on_stop.take() {
+            on_stop();
+        }
         self.stopped.store(true, Ordering::Release);
     }
 
@@ -535,12 +540,15 @@ async fn capture_transaction_conflict_preserves_publication_capacity() {
         )
         .expect("empty manager should accept test capacity");
 
+    let retirements = state.preview_runtime.screen_retirements();
     let result = apply_capture_config_transaction(&state, &expected, capture).await;
 
     assert!(matches!(
         result,
         Err(CaptureConfigTransactionError::Conflict)
     ));
+    assert!(!retirements.has_changed().expect("preview runtime is live"));
+    assert!(state.scene_transactions.drain().is_empty());
     let capacity = state.input_manager().screen_publication_capacity();
     assert_eq!(capacity, ScreenAdmissionCapacity::new(20_000, 40_000));
     assert_eq!(
@@ -666,9 +674,16 @@ async fn unchanged_disabled_capture_repairs_stale_runtime_source() {
         .build();
     let state = Arc::new(state);
     let stopped = Arc::new(AtomicBool::new(false));
+    let (at_stop, observed) = tokio::sync::oneshot::channel();
     {
         let input_manager = state.input_manager();
         let mut source = Box::new(TestScreenSource::new(Arc::clone(&stopped)));
+        let retirements = state.preview_runtime.screen_retirements();
+        let transactions = state.scene_transactions.clone();
+        source.on_stop = Some(Box::new(move || {
+            let retired = *retirements.borrow();
+            let _ = at_stop.send((retired, transactions.drain()));
+        }));
         source.start().expect("stale source should start");
         input_manager
             .add_source(ManagedSourceRole::screen(source))
@@ -698,4 +713,13 @@ async fn unchanged_disabled_capture_repairs_stale_runtime_source() {
     );
     assert!(!state.input_manager().has_screen_source());
     assert!(stopped.load(Ordering::Acquire));
+    let (retired, transactions) = observed.await.expect("detached source stopped");
+    assert_eq!(
+        retired,
+        Some(state.input_manager().screen_publication_hub().generation())
+    );
+    assert!(matches!(
+        transactions.as_slice(),
+        [crate::scene_transactions::SceneTransaction::SetScreenCaptureConfigured(false)]
+    ));
 }

@@ -495,7 +495,7 @@ impl WsManager {
             last_frame_timestamp.set_value(None);
             smoothed_fps.set_value(0.0);
             requested_preview.set_value(None);
-            requested_screen_preview.set_value(None);
+            clear_screen_preview_subscription(requested_screen_preview, &set_screen_canvas_frame);
             requested_web_viewport_preview.set_value(None);
             preview_counters.end_stream();
             if !zone_selection_supported.get_untracked() {
@@ -646,7 +646,10 @@ impl WsManager {
                                         }
                                     }
                                     PreviewFrameChannel::ScreenCanvas => {
-                                        set_screen_canvas_frame.set(Some(frame));
+                                        // The last frame can arrive after a hidden tab unsubscribes.
+                                        if requested_screen_preview.get_value().is_some() {
+                                            set_screen_canvas_frame.set(Some(frame));
+                                        }
                                     }
                                     PreviewFrameChannel::WebViewportCanvas => {
                                         set_web_viewport_canvas_frame.set(Some(frame));

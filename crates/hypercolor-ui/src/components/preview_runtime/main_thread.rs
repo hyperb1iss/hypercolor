@@ -62,6 +62,15 @@ impl MainThreadJpegRuntime {
         })
     }
 
+    pub(super) fn restart(&mut self) -> bool {
+        let Ok(fresh) = Self::new(&self.presenter.canvas, self.presenter.presented.clone()) else {
+            return false;
+        };
+        // Dropping the old presenter cancels any decode that is still in flight.
+        *self = fresh;
+        true
+    }
+
     pub(super) fn render(&mut self, submitted: SubmittedFrame) -> PreviewRenderOutcome {
         if submitted.frame.pixel_format() != CanvasPixelFormat::Jpeg {
             return PreviewRenderOutcome::Reinitialize;

@@ -1049,3 +1049,92 @@ async fn empty_demand_retires_worker_and_reclaims_after_reader_release() {
         .try_reclaim()
         .expect("retired storage reclaims after reader release");
 }
+
+/// The publication pump can finish retiring the old source's branches
+/// while a restart prepares its worker. The same plan change on a live
+/// source invalidates a replacement prepared against it.
+#[tokio::test]
+async fn only_a_restart_accepts_retirement_of_the_previous_publication_plan() {
+    use hypercolor_core::input::screen::planner::ScreenAdmissionCapacity;
+    use hypercolor_core::input::{ScreenReconfigurationConflict, ScreenSourceSwapCommitError};
+
+    for remove_source in [false, true] {
+        let (manager, hub, _) = manager_fixture();
+        let total = ScreenAdmissionCapacity::new(u64::MAX, u64::MAX);
+        manager
+            .set_screen_capacity_plan(total, total, total)
+            .expect("capacity enforcement should be installed");
+        let active = commit_demand(
+            &manager,
+            &demand(&manager, 5, [branch(ScreenPublicationKind::Surface)]),
+        )
+        .await;
+        let lease = hub
+            .lease(active.plan().branches()[0].descriptor())
+            .expect("viewer holds the original surface");
+        drop(active);
+        if remove_source {
+            let mut removal = manager
+                .plan_screen_source_swap(false, None)
+                .expect("one source can be removed")
+                .prepare(&mut None)
+                .expect("removal needs no replacement");
+            manager
+                .commit_screen_source_swap(&mut removal, |commit| {
+                    Ok::<_, std::convert::Infallible>(commit.commit(|| {}))
+                })
+                .expect("source removal commits before the pump catches up")
+                .retire();
+        }
+        assert_eq!(hub.committed_state().branch_count(), 1);
+        let generation = manager.source_graph_generation();
+        let capacity = manager
+            .prepare_screen_capacity(4_096)
+            .expect("the active plan fits")
+            .expect("capacity enforcement is installed");
+        let mut replacement: Option<Box<dyn ScreenSource>> = Some(Box::new(ExactDemandProbe::new(
+            Arc::new(Mutex::new(None)),
+            Arc::new(ExactWorkerState::default()),
+        )));
+        let mut prepared = manager
+            .plan_screen_source_swap(true, Some(capacity))
+            .expect("one source can be installed")
+            .prepare(&mut replacement)
+            .expect("the new worker is running");
+
+        let (_, retirement) = commit_demand(&manager, &demand(&manager, 6, []))
+            .await
+            .into_parts();
+        assert_eq!(hub.committed_state().branch_count(), 0);
+        assert!(matches!(
+            manager.validate_screen_capacity(&capacity),
+            Err(ScreenReconfigurationConflict::PublicationStateChanged)
+        ));
+        let result = manager.commit_screen_source_swap(&mut prepared, |commit| {
+            Ok::<_, std::convert::Infallible>(commit.commit(|| {}))
+        });
+        if remove_source {
+            result.expect("the retired source can restart").retire();
+            assert!(manager.has_screen_source());
+            assert_eq!(
+                manager.screen_publication_capacity(),
+                capacity.publication_capacity()
+            );
+        } else {
+            assert!(matches!(
+                result,
+                Err(ScreenSourceSwapCommitError::Conflict(
+                    ScreenReconfigurationConflict::PublicationStateChanged
+                ))
+            ));
+            assert_eq!(manager.source_graph_generation(), generation);
+            assert_eq!(manager.screen_publication_capacity(), total);
+            assert!(prepared.has_replacement());
+            prepared.discard();
+        }
+        drop(lease);
+        retirement
+            .try_reclaim()
+            .expect("the viewer has released the surface");
+    }
+}

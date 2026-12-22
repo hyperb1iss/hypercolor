@@ -543,7 +543,6 @@ impl ProducerQueue {
         )
     }
 
-    #[cfg(any(test, feature = "wgpu"))]
     pub(crate) const fn has_latest(&self) -> bool {
         self.latest.is_some()
     }

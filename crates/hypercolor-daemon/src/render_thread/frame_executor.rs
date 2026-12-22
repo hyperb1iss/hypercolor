@@ -486,15 +486,27 @@ pub(crate) async fn execute_frame(
         // scene runs, that one is the fade's own and still to be shown.
         frame_loop.publication_cadence.retire_scene_previews();
     }
-    if frame_loop.publication_cadence.take_scene_previews_retired() {
-        render.sparkleflinger.discard_scene_preview();
-    }
-
     let input_start = Instant::now();
     let screen_plan_generation = frame_loop.inputs.observe_screen_plan(
         state,
         render.sparkleflinger.screen_native_execution_target(),
     );
+    let cadence = &mut frame_loop.publication_cadence;
+    if cadence.screen_preview_plan != screen_plan_generation {
+        // A GPU readback can land after capture was disabled and reopened.
+        // Never give that picture the replacement source's generation.
+        if state
+            .preview_runtime
+            .screen_plan_retired(cadence.screen_preview_plan)
+        {
+            cadence.retire_scene_previews();
+            cadence.make_scene_previews_due();
+        }
+        cadence.screen_preview_plan = screen_plan_generation;
+    }
+    if cadence.take_scene_previews_retired() {
+        render.sparkleflinger.discard_scene_preview();
+    }
     let inputs = frame_loop
         .inputs
         .inputs_for_frame(state, skip_decision, delta_secs);
@@ -927,7 +939,10 @@ pub(crate) async fn execute_frame(
                 },
                 web_viewport_preview_surface: render_stage.web_viewport_preview,
                 effect_running: scene_snapshot.effect_demand.effect_running,
-                screen_capture_active: scene_snapshot.effect_demand.screen_capture_active,
+                // A capture request without a latched source composes black
+                // for the lights. It isn't a picture of the desktop.
+                screen_capture_active: scene_snapshot.effect_demand.screen_capture_active
+                    && render.screen_queue.has_latest(),
             },
             scene_id: scene_snapshot.scene_runtime.active_scene_id,
             display_zone_frames: &render_stage.display_zone_frames,

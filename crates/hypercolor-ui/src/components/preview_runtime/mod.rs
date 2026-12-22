@@ -149,6 +149,13 @@ impl PreviewRuntime {
         matches!(self.backend, PreviewRuntimeBackend::Canvas2d(_))
     }
 
+    pub(super) fn restart_main_thread_jpeg(&mut self) -> bool {
+        let PreviewRuntimeBackend::MainThreadJpeg(runtime) = &mut self.backend else {
+            return false;
+        };
+        runtime.restart()
+    }
+
     pub(super) fn mode_label(&self) -> &'static str {
         match self.backend {
             PreviewRuntimeBackend::Worker(_) => "worker",
@@ -319,6 +326,18 @@ export function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, 
                 .iter()
                 .all(|(number, tag)| *number > 100 && *tag == submitted_tag())
         );
+        shown.borrow_mut().clear();
+        let _ = runtime.render(&canvas, &frame(200, jpeg_bytes()), Some(submitted_tag()));
+        assert!(runtime.restart_main_thread_jpeg());
+        let _ = runtime.render(&canvas, &frame(0, jpeg_bytes()), Some(submitted_tag()));
+        for _ in 0..60 {
+            JsFuture::from(sleep(40)).await.expect("sleep");
+            if !shown.borrow().is_empty() {
+                break;
+            }
+        }
+        assert_eq!(runtime.mode_label(), "main-thread");
+        assert_eq!(shown.borrow().as_slice(), &[(0, submitted_tag())]);
     }
 
     #[wasm_bindgen_test]
