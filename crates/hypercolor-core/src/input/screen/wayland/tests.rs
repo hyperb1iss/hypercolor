@@ -591,6 +591,17 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
     retained_preparing
         .acknowledge(retained_token)
         .expect("retained-only token belongs to the successor plan");
+    // Cleanup for an older plan can arrive while its successor awaits commit.
+    let reap_and_check = |worker: &mut WaylandAnalysisState, expected| {
+        reap_capture_exact_runtimes(
+            CaptureSessionAuthority::new(source.epoch.session_generation),
+            &mut worker.exact_runtimes,
+            &settings.exact,
+        );
+        assert_eq!(worker.exact_runtimes.iter().count(), expected);
+        assert_eq!(settings.exact.owned_source_count(), expected);
+    };
+    reap_and_check(&mut worker, 2);
     let armed = retained_preparing
         .arm(
             builder.current().generation(),
@@ -598,6 +609,7 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
             graph_generation,
         )
         .unwrap_or_else(|failure| panic!("retained-only plan arms: {}", failure.error()));
+    reap_and_check(&mut worker, 2);
     let committed = builder
         .commit(armed, retained_revision, graph_generation)
         .unwrap_or_else(|failure| panic!("retained-only plan commits: {}", failure.error()));
@@ -612,12 +624,7 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
         retained_runtime_binding.state(),
         ScreenWorkerBindingState::Retired
     );
-    reap_capture_exact_runtimes(
-        CaptureSessionAuthority::new(source.epoch.session_generation),
-        &mut worker.exact_runtimes,
-        &settings.exact,
-    );
-    assert_eq!(worker.exact_runtimes.iter().count(), 1);
+    reap_and_check(&mut worker, 1);
 
     let retained_frame = capture_raw(&mut worker, 4, 2, 29);
     worker
@@ -692,12 +699,7 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
             .committed_state()
             .owns_runtime_binding(&mixed_runtime_binding)
     );
-    reap_capture_exact_runtimes(
-        CaptureSessionAuthority::new(source.epoch.session_generation),
-        &mut worker.exact_runtimes,
-        &settings.exact,
-    );
-    assert_eq!(worker.exact_runtimes.iter().count(), 1);
+    reap_and_check(&mut worker, 1);
 
     let mixed_frame = capture_raw(&mut worker, 4, 2, 31);
     worker
@@ -802,13 +804,8 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
     assert!(worker.is_retired_publication(&rejected.into(), &cancel));
     assert!(worker.is_retired_publication(&reduced.into(), &cancel));
     assert!(!worker.is_retired_publication(&malformed.into(), &cancel));
-    reap_capture_exact_runtimes(
-        CaptureSessionAuthority::new(source.epoch.session_generation),
-        &mut worker.exact_runtimes,
-        &settings.exact,
-    );
+    reap_and_check(&mut worker, 0);
     assert!(!settings.exact.owns_source(&owned_source_id));
-    assert_eq!(worker.exact_runtimes.iter().count(), 0);
     for retirement in [retained_retirement, mixed_retirement, retirement] {
         retirement
             .try_reclaim()
@@ -817,7 +814,7 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
 }
 
 #[test]
-fn already_cancelled_exact_preparation_never_creates_runtime_state() {
+fn cancelled_exact_preparation_leaves_no_runtime_before_or_after_installation() {
     let settings = settings(74);
     let mut worker = WaylandAnalysisState::new(
         Arc::clone(&settings),
@@ -832,39 +829,58 @@ fn already_cancelled_exact_preparation_never_creates_runtime_state() {
         .source()
         .expect("captured frame resolves the publication source");
     let mut builder = ScreenPlanBuilder::new();
+    settings.exact.install_hub(builder.publication_hub());
     let revision = InputPublicationDemandRevision::new(1);
     let graph_generation = ScreenInputGraphGeneration::new(1);
-    let mut preparing = builder
-        .prepare(
-            [exact_demand(
-                &source,
-                &settings.exact,
-                ScreenPublicationKind::Surface,
-            )],
-            revision,
-            graph_generation,
-            ScreenAdmissionCapacity::new(u64::MAX, u64::MAX),
-        )
-        .expect("test exact plan prepares");
-    let ticket = preparing
-        .worker_ticket(&source.epoch.source_id)
-        .expect("test source owns an exact worker ticket");
-    let (completion, completed) = tokio::sync::oneshot::channel();
+    let authority = CaptureSessionAuthority::new(source.epoch.session_generation);
+    for already_cancelled in [true, false] {
+        let mut preparing = builder
+            .prepare(
+                [exact_demand(
+                    &source,
+                    &settings.exact,
+                    ScreenPublicationKind::Surface,
+                )],
+                revision,
+                graph_generation,
+                ScreenAdmissionCapacity::new(u64::MAX, u64::MAX),
+            )
+            .expect("test exact plan prepares");
+        let ticket = preparing
+            .worker_ticket(&source.epoch.source_id)
+            .expect("test source owns an exact worker ticket");
+        let (completion, completed) = tokio::sync::oneshot::channel();
 
-    worker.handle_exact_command(CaptureExactCommand::Prepare {
-        authority: CaptureSessionAuthority::new(source.epoch.session_generation),
-        ticket,
-        cancelled: Arc::new(AtomicBool::new(true)),
-        completion,
-    });
+        worker.handle_exact_command(CaptureExactCommand::Prepare {
+            authority,
+            ticket,
+            cancelled: Arc::new(AtomicBool::new(already_cancelled)),
+            completion,
+        });
 
-    let error = completed
-        .blocking_recv()
-        .expect("cancelled preparation reports completion")
-        .expect_err("cancelled preparation cannot return a worker token");
-    assert!(error.to_string().contains("was cancelled"));
-    assert_eq!(worker.exact_runtimes.iter().count(), 0);
-    assert_eq!(settings.exact.owned_source_count(), 0);
+        let result = completed
+            .blocking_recv()
+            .expect("preparation reports completion");
+        if already_cancelled {
+            let error = result.expect_err("cancelled preparation cannot return a worker token");
+            assert!(error.to_string().contains("was cancelled"));
+            drop(preparing.abort());
+        } else {
+            let token = result.expect("worker installs the candidate");
+            preparing
+                .acknowledge(token)
+                .expect("candidate accepts the token");
+            assert_eq!(worker.exact_runtimes.iter().count(), 1);
+            assert_eq!(settings.exact.owned_source_count(), 1);
+            drop(preparing.abort());
+            worker.handle_exact_command(CaptureExactCommand::Reap {
+                authority,
+                completion: None,
+            });
+        }
+        assert_eq!(worker.exact_runtimes.iter().count(), 0);
+        assert_eq!(settings.exact.owned_source_count(), 0);
+    }
 }
 
 #[test]
