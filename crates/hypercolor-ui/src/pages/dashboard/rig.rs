@@ -8,8 +8,7 @@
 use leptos::prelude::*;
 use leptos_router::components::A;
 
-use crate::app::{DevicesContext, EffectsContext, WsContext};
-use crate::components::device_card::identity::plain_name;
+use crate::app::{DeviceNames, DevicesContext, EffectsContext, WsContext};
 use crate::components::zone_now_playing::{SceneSuffix, ZoneBrightness};
 use crate::components::zone_tabs::{OFF_DIM, ZoneDot};
 use crate::zones::ZonesContext;
@@ -195,6 +194,7 @@ fn ZoneList() -> impl IntoView {
 #[component]
 fn DeviceList() -> impl IntoView {
     let devices = expect_context::<DevicesContext>().devices_resource;
+    let names = expect_context::<DeviceNames>();
     let row = |dot: &'static str, label: String, names: String| {
         let title = names.clone();
         view! {
@@ -230,7 +230,7 @@ fn DeviceList() -> impl IntoView {
                     let tally = device_tally(list.iter().map(|device| device.status.as_str()));
                     let apart = devices_apart(
                         list.iter().map(|device| (
-                            plain_name(&device.name, &device.connection),
+                            names.of(device),
                             device.status.as_str(),
                         )),
                     );

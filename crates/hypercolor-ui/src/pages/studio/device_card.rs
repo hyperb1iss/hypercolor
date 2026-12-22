@@ -22,6 +22,7 @@ use hypercolor_types::scene::ZoneRole;
 use hypercolor_types::spatial::Output;
 
 use crate::api::{self, DeviceSummary, SegmentTopologySummary};
+use crate::app::DeviceNames;
 use crate::channel_names;
 use crate::components::device_card::{
     TopologyShape, TopologyShapeKind, brand_colors, brand_label, brand_vendor, classify_brand,
@@ -173,7 +174,11 @@ pub fn StudioDeviceCard(
             driver_identifier_label(id).unwrap_or_else(|| id.to_owned())
         })
     });
-    let device_name = device.name.clone();
+    let names = expect_context::<DeviceNames>();
+    let shown_name = {
+        let device = device.clone();
+        Signal::derive(move || names.of(&device))
+    };
     let name_title = device.name.clone();
     // A screen has no addressable LED tally: its layout topology is a
     // pixel grid. Show the real resolution; LED devices show the count.
@@ -578,7 +583,6 @@ pub fn StudioDeviceCard(
     // what points the panel at it.
     let face_layout_id = device.layout_device_id.clone();
     let face_zone_id = select.clone();
-    let face_device_name = device.name.clone();
     let open_face = move |add: bool| {
         if let Some(display) = open_face_display.clone() {
             studio.screens.open_unplaced(studio, display);
@@ -694,7 +698,7 @@ pub fn StudioDeviceCard(
                             class="line-clamp-2 min-w-0 flex-1 break-words text-xs font-medium leading-4 text-fg-primary"
                             title=name_title
                         >
-                            {device_name}
+                            {shown_name}
                         </span>
                     </div>
                     // A card that lists its outputs counts them, LEDs and
@@ -750,8 +754,8 @@ pub fn StudioDeviceCard(
                         "Give this screen a face"
                     }
                     aria-label=move || match screen_face.get().flatten() {
-                        Some(face) => format!("{face}: face settings for {face_device_name}"),
-                        None => format!("Choose a face for {face_device_name}"),
+                        Some(face) => format!("{face}: face settings for {}", shown_name.get()),
+                        None => format!("Choose a face for {}", shown_name.get()),
                     }
                     data-card-face=""
                     on:click=move |_| {
@@ -909,7 +913,7 @@ fn card_actions(args: CardActionsArgs) -> impl IntoView {
     // Only an Unassigned card shows identify, and it carries the device.
     let identify_label = add_device.as_ref().map_or_else(
         || "Identify".to_owned(),
-        |device| format!("Identify {}", device.name),
+        |device| format!("Identify {}", expect_context::<DeviceNames>().of(device)),
     );
     // Hide-all is only meaningful when the card sits in a real zone
     // (so it has a scene_key) and the device actually owns outputs
@@ -1034,7 +1038,7 @@ fn card_actions(args: CardActionsArgs) -> impl IntoView {
                                 .with(|scene| zone_name_in(scene.as_ref(), &select))
                         })
                     };
-                    let device_name = device.name.clone();
+                    let device_name = expect_context::<DeviceNames>().of(&device);
                     // A screen placed on its own is what was asked for, so
                     // it is selected where it lands and the chip and the
                     // panel follow it. A device that brings lights too

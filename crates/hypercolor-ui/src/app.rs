@@ -17,6 +17,7 @@ use hypercolor_types::spatial::SpatialLayout;
 
 use crate::api;
 use crate::color::CanvasFrameAnalysis;
+use crate::components::device_card::identity::{device_titles, plain_name, scene_outputs};
 use crate::components::modal::Modal;
 use crate::components::shell::Shell;
 use crate::components::startup_hold_notice::StartupHoldNotice;
@@ -252,6 +253,45 @@ pub struct EffectsContext {
 pub struct DevicesContext {
     pub devices_resource: LocalResource<api::ApiResult<Vec<api::DeviceSummary>>>,
     pub layouts_resource: LocalResource<api::ApiResult<Vec<api::LayoutSummary>>>,
+}
+
+/// What the app calls each device: its name without the bus address, and
+/// told apart from its twins.
+#[derive(Clone, Copy)]
+pub struct DeviceNames(Memo<HashMap<String, String>>);
+
+impl DeviceNames {
+    fn new(
+        devices: LocalResource<api::ApiResult<Vec<api::DeviceSummary>>>,
+        scene: Memo<Option<api::SceneDocument>>,
+    ) -> Self {
+        Self(Memo::new(move |_| {
+            let devices = devices.get().and_then(Result::ok).unwrap_or_default();
+            scene.with(|scene| {
+                let mut titles = device_titles(&devices, &scene_outputs(scene.as_ref()));
+                devices
+                    .into_iter()
+                    .filter_map(|device| {
+                        let title = titles.remove(&device.id)?.title;
+                        Some((device.layout_device_id, title))
+                    })
+                    .collect()
+            })
+        }))
+    }
+
+    /// The name for the device a zone holds as `layout_device_id`.
+    #[must_use]
+    pub fn get(self, layout_device_id: &str) -> Option<String> {
+        self.0.with(|names| names.get(layout_device_id).cloned())
+    }
+
+    /// The name for `device`.
+    #[must_use]
+    pub fn of(self, device: &api::DeviceSummary) -> String {
+        self.get(&device.layout_device_id)
+            .unwrap_or_else(|| plain_name(&device.name, &device.connection))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -975,6 +1015,7 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
         devices_resource,
         layouts_resource,
     });
+    provide_context(DeviceNames::new(devices_resource, zones_ctx.active_scene));
     provide_context(DisplaysContext { displays_resource });
     // Competing RGB software, shared by the Devices page and the SMBus
     // support card. Living here lets a dismissal expire on any page.

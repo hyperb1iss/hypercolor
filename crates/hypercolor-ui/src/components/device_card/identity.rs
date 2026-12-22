@@ -1,5 +1,5 @@
-//! What the Devices page calls a device, what it says the device is, and
-//! which group of the page it belongs in.
+//! What the app calls a device, what the Devices page says the device is,
+//! and which group of the page it belongs in.
 //!
 //! Pure and DOM-free so the rules are unit-testable. A driver's name often
 //! ends in the bus address it found the device at, and two of the same fan
@@ -10,9 +10,10 @@ use std::collections::{HashMap, HashSet};
 
 use hypercolor_types::api::devices::{DeviceConnectionSummary, SegmentTopologySummary};
 use hypercolor_types::pairing::DeviceAuthState;
+use hypercolor_types::scene::ZoneRole;
 
 use super::{DeviceClass, classify_device, device_class_label};
-use crate::api::{DeviceMetrics, DeviceSummary};
+use crate::api::{DeviceMetrics, DeviceSummary, SceneDocument};
 use crate::label_utils::{join_names, natural_cmp};
 
 /// The separator between the facts on a summary line.
@@ -78,6 +79,21 @@ fn is_address_of(token: &str, connection: &DeviceConnectionSummary) -> bool {
         .into_iter()
         .flatten()
         .any(|address| address.to_lowercase().contains(&token))
+}
+
+/// The outputs `scene` holds on its zones of lights.
+#[must_use]
+pub fn scene_outputs(scene: Option<&SceneDocument>) -> Vec<SceneOutput<'_>> {
+    scene
+        .iter()
+        .flat_map(|scene| &scene.zones)
+        .filter(|zone| zone.role != ZoneRole::Display)
+        .flat_map(|zone| &zone.members)
+        .map(|member| SceneOutput {
+            layout_device_id: &member.device_id,
+            name: &member.name,
+        })
+        .collect()
 }
 
 /// Titles for every device, by device id.

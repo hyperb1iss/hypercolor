@@ -19,7 +19,7 @@ use hypercolor_types::scene::ZoneRole;
 use hypercolor_types::spatial::Output;
 
 use crate::api::{self, DeviceSummary};
-use crate::app::{CapabilitiesContext, DevicesContext, EffectsContext};
+use crate::app::{CapabilitiesContext, DeviceNames, DevicesContext, EffectsContext};
 use crate::channel_names;
 use crate::components::bottom_sheet::prefers_reduced_motion;
 use crate::components::device_card::{brand_label, classify_brand};
@@ -150,6 +150,7 @@ pub fn DevicePane() -> impl IntoView {
     let studio = expect_context::<StudioContext>();
     let drag = expect_context::<DragController>();
     let devices = expect_context::<DevicesContext>();
+    let device_names = expect_context::<DeviceNames>();
     let search = RwSignal::new(String::new());
     let query = Memo::new(move |_| normalize_search(&search.get()));
     provide_context(super::offline_device_card::SavedControllersRefresh(
@@ -206,7 +207,7 @@ pub fn DevicePane() -> impl IntoView {
             .get()
             .into_iter()
             .map(|device| {
-                let mut terms = Vec::new();
+                let mut terms = vec![device_names.of(&device)];
                 terms.extend(brand_label(&classify_brand(&device)));
                 terms.extend(faces.get(&device.layout_device_id).cloned());
                 for channel in &device.segments {
@@ -776,6 +777,8 @@ fn CompactDeviceRow(
         row.name.clone()
     };
     let label_title = label.clone();
+    let device_names = expect_context::<DeviceNames>();
+    let shown_id = row.device_id.clone();
     let dom_id = compact_row_dom_id(&zone_id, &row.device_id);
     let payload = {
         let (zone_id, device_id, label) = (zone_id.clone(), row.device_id.clone(), label.clone());
@@ -827,7 +830,12 @@ fn CompactDeviceRow(
                 style=move || accent.get().unwrap_or_default()
             />
             <span class="min-w-0 flex-1 truncate text-caption text-fg-secondary" title=label_title>
-                {label}
+                {move || {
+                    device_names
+                        .get(&shown_id)
+                        .filter(|_| !offline)
+                        .unwrap_or_else(|| label.clone())
+                }}
             </span>
             <span class="shrink-0 font-mono text-micro tabular-nums text-fg-tertiary">
                 {(row.led_count > 0).then_some(row.led_count)}

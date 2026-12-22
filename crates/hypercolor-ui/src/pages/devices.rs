@@ -21,7 +21,7 @@ use crate::api::DeviceSummary;
 use crate::app::{DevicesContext, WsContext};
 use crate::components::delete_simulator_modal::DeleteSimulatorModal;
 use crate::components::device_card::identity::{
-    DeviceEntry, DeviceGroup, Remedy, SceneOutput, device_screen, device_titles, grouped_entries,
+    DeviceEntry, DeviceGroup, Remedy, device_screen, device_titles, grouped_entries, scene_outputs,
     standing, updates_failing,
 };
 use crate::components::device_card::{
@@ -75,7 +75,6 @@ fn device_entries(
     devices: Vec<DeviceSummary>,
     scene: Option<&crate::api::SceneDocument>,
 ) -> Vec<DeviceEntry> {
-    let mut outputs = Vec::new();
     let mut zones = HashMap::<&str, Vec<String>>::new();
     for zone in scene.iter().flat_map(|scene| &scene.zones) {
         if zone.role == ZoneRole::Display {
@@ -83,17 +82,13 @@ fn device_entries(
         }
         let label = zone_display_name(&zone.name, zone.role);
         for member in &zone.members {
-            outputs.push(SceneOutput {
-                layout_device_id: &member.device_id,
-                name: &member.name,
-            });
             let held = zones.entry(member.device_id.as_str()).or_default();
             if !held.contains(&label) {
                 held.push(label.clone());
             }
         }
     }
-    let mut titles = device_titles(&devices, &outputs);
+    let mut titles = device_titles(&devices, &scene_outputs(scene));
     devices
         .into_iter()
         .filter_map(|device| {
