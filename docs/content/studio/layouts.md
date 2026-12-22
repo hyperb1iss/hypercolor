@@ -22,9 +22,18 @@ In Studio, the Stage is the layout editor. Each zone has its own canvas, and onl
 
 The preview and your lights follow as you drag.
 
-{% <callout type="tip" title="Tell Hypercolor what is plugged into a controller"> %}
-A fan or strip controller cannot tell what hangs on each channel. Open the controller on the **Devices** page and add its components first, so each box has the right shape and number of lights.
-{% </callout> %}
+## Say what is plugged into a controller {#controller-channels}
+
+A fan or strip controller cannot tell what hangs on each channel, so you tell it once, before you place anything. Each box then has the right shape and number of lights.
+
+1. Open **Devices** and click the controller. Its channels are listed on the right.
+2. If you don't know which channel is which, identify one and watch which part flashes.
+3. Add what is plugged in, in the order it is wired. **Component** searches the parts Hypercolor knows, such as a particular fan. **Strip** takes a number of lights, and **Matrix** takes columns and rows.
+4. Click **Save** on that channel.
+
+{{< img path="img/ui/ui-device-detail.webp" alt="The Devices page with a fan controller open: each channel lists the fans plugged into it, with buttons to add a strip, a matrix, or a component" />}}
+
+A channel can only drive so many lights. If you add more than it can, the total turns red and **Save** stays off until you remove some.
 
 ## The bar under the canvas
 

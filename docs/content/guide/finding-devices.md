@@ -102,7 +102,7 @@ Use the full name from the list. Capital letters don't matter. If two devices sh
 
 ## Add them to your canvas
 
-A device you've just found stays dark until you give it a place. In **Studio**, click **+** on its card under **Unassigned**, then drag it to where it sits in real life. [Device assignment](@/studio/device-assignment.md) covers the rest.
+A device you've just found stays dark until you give it a place. In **Studio**, click **+** on its card under **Unassigned**, then drag it to where it sits in real life. If it is a fan or strip controller, first [say what is plugged into each channel](@/studio/layouts.md#controller-channels). [Device assignment](@/studio/device-assignment.md) covers the rest.
 
 ## Still missing?
 

@@ -93,7 +93,7 @@ sudo fuser -v /dev/i2c-*
 
 ## Reference for contributors
 
-This section describes how the driver works. You do not need it to use your lighting. The code is in `crates/hypercolor-hal/src/drivers/asus/smbus.rs` and `crates/hypercolor-hal/src/smbus_probe.rs`.
+This section describes how the driver works. You do not need it to use your lighting. The code is in `crates/hypercolor-hal/src/drivers/asus/smbus.rs` and `crates/hypercolor-hal/src/drivers/asus/smbus_probe.rs`.
 
 ### Which addresses are probed
 

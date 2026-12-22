@@ -606,11 +606,11 @@ hypercolor service status
 hypercolor service enable      # Autostart on login
 hypercolor service disable
 hypercolor service logs --follow --lines 100
-hypercolor service logs --since 1h
+hypercolor service logs --since "1 hour ago"
 ```
 
 `logs` flags: `-f`/`--follow` to tail live, `-n`/`--lines <N>` (default `50`),
-and `--since <WHEN>` accepting expressions like `1h`, `today`, or an ISO date
+and `--since <WHEN>` accepting expressions like `1 hour ago`, `today`, or an ISO date
 (Linux only).
 
 On macOS, `hypercolor service choose-owner <app-sidecar|direct-launchd|homebrew>` picks which

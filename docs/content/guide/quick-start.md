@@ -64,6 +64,8 @@ Open **Studio**. New devices wait under **Unassigned** in the panel on the left.
 
 The picture in the middle is the **canvas**. Effects are drawn there many times a second, and each device takes its colors from the part it sits on. Drag every device to where it is in real life, and a wave that moves left to right on screen moves left to right across your gear. You can resize and rotate them too. There is no save button, because every change is saved as you make it.
 
+A fan or strip controller can't tell what is plugged into it. If you have one, [set up its channels](@/studio/layouts.md#controller-channels) before you place it.
+
 {{< img path="img/ui/studio.webp" alt="Studio with the device list on the left and every output placed over the live effect on the canvas" />}}
 
 [Device assignment](@/studio/device-assignment.md) and [Layouts](@/studio/layouts.md) go deeper. This step needs the web UI; everything after it works from a terminal too.

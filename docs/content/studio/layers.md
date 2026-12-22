@@ -29,6 +29,8 @@ To put an effect on a zone in place of what it is playing, pick it from the Effe
 
 The **Media** tab lists the files in your Media library. Upload there first.
 
+{{< img path="img/ui/ui-media.webp" alt="The Media page: a grid of uploaded pictures, filters by type, and the details of the selected file" />}}
+
 Pictures, GIF, APNG, and animated WebP work everywhere. Video depends on your system:
 
 | Platform | What plays |

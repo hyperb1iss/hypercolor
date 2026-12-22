@@ -37,6 +37,8 @@ There are three ways to change a setting:
 - **From a terminal**, with `hypercolor config set <key> <value>`, where the key is the section and name joined by a dot, such as `daemon.target_fps`.
 - **By editing the file.** The daemon reads the file only when it starts, so restart it afterwards.
 
+{{< img path="img/ui/ui-settings.webp" alt="The Settings page with its General, Behavior, Connectivity, and System tabs, and the audio and screen capture settings" />}}
+
 When a change takes effect depends on the key:
 
 | Takes effect | Keys |
