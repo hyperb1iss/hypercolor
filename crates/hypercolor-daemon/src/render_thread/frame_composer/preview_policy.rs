@@ -1,4 +1,4 @@
-use super::super::sparkleflinger::PreviewSurfaceRequest;
+use super::super::sparkleflinger::{PreviewSurfaceRequest, ScenePreviewLanes};
 use crate::preview_runtime::{PreviewDemandSummary, uniform_preview_extent};
 
 pub(super) fn requires_cpu_sampling_canvas(can_gpu_sample: bool) -> bool {
@@ -34,6 +34,8 @@ pub(super) struct PreviewSurfaceRequestContext {
     pub(super) canvas_height: u32,
     pub(super) publish_canvas_preview: bool,
     pub(super) publish_screen_canvas_preview: bool,
+    /// The lanes an earlier preview is still being read back for.
+    pub(super) in_flight: ScenePreviewLanes,
     pub(super) effect_running: bool,
     pub(super) screen_capture_active: bool,
     pub(super) scene_canvas: PreviewSurfaceDemandLane,
@@ -57,10 +59,13 @@ pub(super) fn preview_surface_request(
         return None;
     }
 
+    // A request of another size drops the readback in flight, so a lane still
+    // waiting on one takes part in the size as if it were due.
+    let sizes_canvas = context.publish_canvas_preview || context.in_flight.canvas;
+    let sizes_screen_canvas = wants_screen_passthrough || context.in_flight.screen_canvas;
     if context.scene_canvas.receivers > context.scene_canvas.tracked_receivers
-        || (context.publish_canvas_preview
-            && context.canvas.receivers > context.canvas.tracked_receivers)
-        || (wants_screen_passthrough
+        || (sizes_canvas && context.canvas.receivers > context.canvas.tracked_receivers)
+        || (sizes_screen_canvas
             && context.screen_canvas.receivers > context.screen_canvas.tracked_receivers)
     {
         return Some(PreviewSurfaceRequest {
@@ -72,7 +77,7 @@ pub(super) fn preview_surface_request(
     let mut max_width = 0;
     let mut max_height = 0;
     let mut any_full_resolution = false;
-    if context.publish_canvas_preview {
+    if sizes_canvas {
         max_width = max_width.max(context.canvas.demand.max_width);
         max_height = max_height.max(context.canvas.demand.max_height);
         any_full_resolution |= context.canvas.demand.any_full_resolution;
@@ -82,7 +87,7 @@ pub(super) fn preview_surface_request(
         max_height = max_height.max(context.scene_canvas.demand.max_height);
         any_full_resolution |= context.scene_canvas.demand.any_full_resolution;
     }
-    if wants_screen_passthrough {
+    if sizes_screen_canvas {
         max_width = max_width.max(context.screen_canvas.demand.max_width);
         max_height = max_height.max(context.screen_canvas.demand.max_height);
         any_full_resolution |= context.screen_canvas.demand.any_full_resolution;

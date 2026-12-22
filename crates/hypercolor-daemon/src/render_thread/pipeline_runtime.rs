@@ -74,7 +74,7 @@ use super::screen_parity_diagnostics::ScreenParityDiagnosticMailbox;
 #[cfg(feature = "wgpu")]
 use super::sparkleflinger::PendingDisplayFinalization;
 use super::sparkleflinger::{
-    PendingZoneSampling, SparkleFlinger, SparkleFlingerCanvasPreparation,
+    PendingZoneSampling, ScenePreviewLanes, SparkleFlinger, SparkleFlingerCanvasPreparation,
     SparkleFlingerSamplingPreparation,
 };
 use super::zone_brightness::SceneZoneBrightnessCache;
@@ -1047,6 +1047,65 @@ pub(crate) struct PublicationCadenceState {
     pub(crate) last_screen_canvas_preview_publish: Option<LanePublication>,
     pub(crate) last_web_viewport_preview_publish: Option<LanePublication>,
     pub(crate) last_zone_preview_publish: Option<LanePublication>,
+    canvas_readback: PreviewReadback,
+    screen_canvas_readback: PreviewReadback,
+    scene_previews_retired: bool,
+    scene_live: bool,
+}
+
+/// Where a preview lane's GPU readbacks stand. A preview whose readback
+/// outlives its frame counts from the frame that composed it, so a late
+/// readback delays that picture without moving the ones after it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct PreviewReadback {
+    /// A counted preview has not landed yet.
+    in_flight: bool,
+    /// The current frame holds a finished preview made for the lane, which
+    /// publishes whether or not the cadence is due.
+    landed: bool,
+}
+
+/// What became of the scene preview readbacks on one rendered frame.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ScenePreviewReadbacks {
+    /// The lanes this frame started a readback for.
+    pub(crate) started: ScenePreviewLanes,
+    /// The lanes the preview that finished this frame was made for.
+    pub(crate) landed: ScenePreviewLanes,
+    /// The lanes with a readback the GPU has not finished.
+    pub(crate) in_flight: ScenePreviewLanes,
+}
+
+/// A preview lane's subscribers and the fastest rate they ask for.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PreviewLaneDemand {
+    pub(crate) total_receivers: usize,
+    pub(crate) tracked_receivers: usize,
+    pub(crate) max_fps: u32,
+}
+
+/// How one frame's readbacks move a preview lane's cadence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreviewCount {
+    /// The cadence counts the preview this frame composed.
+    Composed,
+    /// A counted preview was lost, so the lane is owed another.
+    Lost,
+    Unchanged,
+}
+
+impl PreviewReadback {
+    fn settle(&mut self, started: bool, landed: bool, in_flight: bool) -> PreviewCount {
+        let lost = self.in_flight && !in_flight && !landed;
+        *self = Self { in_flight, landed };
+        if started && in_flight {
+            PreviewCount::Composed
+        } else if lost {
+            PreviewCount::Lost
+        } else {
+            PreviewCount::Unchanged
+        }
+    }
 }
 
 impl Default for PublicationCadenceState {
@@ -1064,6 +1123,10 @@ impl Default for PublicationCadenceState {
             last_screen_canvas_preview_publish: None,
             last_web_viewport_preview_publish: None,
             last_zone_preview_publish: None,
+            canvas_readback: PreviewReadback::default(),
+            screen_canvas_readback: PreviewReadback::default(),
+            scene_previews_retired: false,
+            scene_live: false,
         }
     }
 }
@@ -1079,6 +1142,7 @@ impl PublicationCadenceState {
             .map(|previous| elapsed_us.checked_sub(previous))
         {
             Some(None) => {
+                self.retire_scene_previews();
                 self.render_gaps_us.clear();
                 self.latest_render_gap_us = None;
                 self.last_canvas_preview_publish = None;
@@ -1097,6 +1161,8 @@ impl PublicationCadenceState {
             Some(Some(_)) => self.latest_render_gap_us = None,
             None => {}
         }
+        self.canvas_readback.landed = false;
+        self.screen_canvas_readback.landed = false;
         self.previous_render_time_us = Some(elapsed_us);
         self.render_frames = self.render_frames.saturating_add(1);
         self.render_time_us = elapsed_us;
@@ -1242,6 +1308,92 @@ impl PublicationCadenceState {
         ));
     }
 
+    /// The lanes with a counted preview that has not landed. A frame that
+    /// composes no preview leaves that readback alone, and one that composes
+    /// a preview for another lane keeps to a size that serves both.
+    pub(crate) const fn scene_previews_in_flight(&self) -> ScenePreviewLanes {
+        ScenePreviewLanes {
+            canvas: self.canvas_readback.in_flight,
+            screen_canvas: self.screen_canvas_readback.in_flight,
+        }
+    }
+
+    /// Stop waiting for the scene previews in flight, whose pictures a dark
+    /// or static frame has replaced. The next rendered frame drops them.
+    pub(crate) fn retire_scene_previews(&mut self) {
+        self.canvas_readback = PreviewReadback::default();
+        self.screen_canvas_readback = PreviewReadback::default();
+        self.scene_previews_retired = true;
+    }
+
+    /// Whether scene previews were retired since the last call.
+    pub(crate) fn take_scene_previews_retired(&mut self) -> bool {
+        std::mem::take(&mut self.scene_previews_retired)
+    }
+
+    /// Note whether this frame renders an effect or a capture. `true` on the
+    /// frame that stops.
+    pub(crate) fn scene_went_dark(&mut self, live: bool) -> bool {
+        std::mem::replace(&mut self.scene_live, live) && !live
+    }
+
+    /// Whether this frame publishes the `canvas` preview it holds: the
+    /// cadence is due, or a preview counted on an earlier frame landed.
+    pub(crate) fn canvas_preview_publishes(&self, demand: PreviewLaneDemand) -> bool {
+        self.canvas_readback.landed
+            || self.canvas_preview_due(
+                demand.total_receivers,
+                demand.tracked_receivers,
+                demand.max_fps,
+            )
+    }
+
+    /// [`Self::canvas_preview_publishes`] for the screen canvas lane.
+    pub(crate) fn screen_canvas_preview_publishes(&self, demand: PreviewLaneDemand) -> bool {
+        self.screen_canvas_readback.landed
+            || self.screen_canvas_preview_due(
+                demand.total_receivers,
+                demand.tracked_receivers,
+                demand.max_fps,
+            )
+    }
+
+    /// Count the scene previews this frame composed whose readbacks outlive
+    /// it, and make a lane whose readback was lost due again.
+    pub(crate) fn settle_scene_previews(
+        &mut self,
+        frame: ScenePreviewReadbacks,
+        canvas: PreviewLaneDemand,
+        screen_canvas: PreviewLaneDemand,
+    ) {
+        match self.canvas_readback.settle(
+            frame.started.canvas,
+            frame.landed.canvas,
+            frame.in_flight.canvas,
+        ) {
+            PreviewCount::Composed => self.record_canvas_publication(
+                canvas.total_receivers,
+                canvas.tracked_receivers,
+                canvas.max_fps,
+            ),
+            PreviewCount::Lost => self.last_canvas_preview_publish = None,
+            PreviewCount::Unchanged => {}
+        }
+        match self.screen_canvas_readback.settle(
+            frame.started.screen_canvas,
+            frame.landed.screen_canvas,
+            frame.in_flight.screen_canvas,
+        ) {
+            PreviewCount::Composed => self.record_screen_canvas_publication(
+                screen_canvas.total_receivers,
+                screen_canvas.tracked_receivers,
+                screen_canvas.max_fps,
+            ),
+            PreviewCount::Lost => self.last_screen_canvas_preview_publish = None,
+            PreviewCount::Unchanged => {}
+        }
+    }
+
     pub(crate) fn scene_canvas_due(
         &self,
         total_receivers: usize,
@@ -1268,12 +1420,13 @@ impl PublicationCadenceState {
         ));
     }
 
-    /// Make the `canvas` and scene canvas previews due on the current frame,
+    /// Make every preview of the scene canvas due on the current frame,
     /// whatever their cadence. A lane nobody watches still publishes
     /// nothing.
     pub(crate) fn make_scene_previews_due(&mut self) {
         self.last_canvas_preview_publish = None;
         self.last_scene_canvas_publish = None;
+        self.last_screen_canvas_preview_publish = None;
     }
 
     pub(crate) fn screen_canvas_preview_due(
@@ -2165,7 +2318,7 @@ impl PreviewRuntime<'_> {
 }
 
 pub(crate) fn needs_gpu_preview_advance(render_stage: &RenderStageStats) -> bool {
-    render_stage.preview_requested
+    (render_stage.preview_requested || render_stage.awaits_earlier_preview)
         && render_stage.composed_frame.preview_surface.is_none()
         && matches!(
             render_stage.composed_frame.backend,
@@ -3851,6 +4004,100 @@ mod tests {
 
     const fn every(fps: u64) -> impl Fn(u64) -> u64 {
         move |_| 1_000_000 / fps
+    }
+
+    /// A frame that lands an old picture and composes the next counts once,
+    /// for the picture it composed.
+    #[test]
+    fn a_picture_that_lands_as_the_next_is_composed_counts_once() {
+        use super::{PreviewLaneDemand, ScenePreviewLanes, ScenePreviewReadbacks};
+
+        let mut cadence = PublicationCadenceState::default();
+        let demand = PreviewLaneDemand {
+            total_receivers: 1,
+            tracked_receivers: 1,
+            max_fps: 15,
+        };
+        let canvas = ScenePreviewLanes {
+            canvas: true,
+            screen_canvas: false,
+        };
+        let mut due = Vec::new();
+        let mut counted_twice = Vec::new();
+        for frame in 0..20_u64 {
+            cadence.begin_render_frame(frame * 16_667);
+            let started = cadence.canvas_preview_due(1, 1, 15);
+            if started {
+                due.push(frame);
+            }
+            // Each picture lands on the frame that composes the next one.
+            let landed = frame % 4 == 0 && frame > 0;
+            cadence.settle_scene_previews(
+                ScenePreviewReadbacks {
+                    started: if started {
+                        canvas
+                    } else {
+                        ScenePreviewLanes::default()
+                    },
+                    landed: if landed {
+                        canvas
+                    } else {
+                        ScenePreviewLanes::default()
+                    },
+                    in_flight: canvas,
+                },
+                demand,
+                demand,
+            );
+            assert_eq!(cadence.canvas_preview_publishes(demand), landed);
+            if cadence.canvas_preview_due(1, 1, 15) {
+                counted_twice.push(frame);
+            }
+        }
+        assert_eq!(due, [0, 4, 8, 12, 16]);
+        assert_eq!(counted_twice, [0_u64; 0]);
+    }
+
+    /// The frame a sleep publishes reaches every preview of the scene,
+    /// the screen canvas included, however recently each published.
+    #[test]
+    fn making_scene_previews_due_covers_each_lane_and_keeps_readbacks() {
+        use super::{PreviewLaneDemand, ScenePreviewLanes, ScenePreviewReadbacks};
+
+        let mut cadence = PublicationCadenceState::default();
+        let demand = PreviewLaneDemand {
+            total_receivers: 1,
+            tracked_receivers: 1,
+            max_fps: 15,
+        };
+        let both = ScenePreviewLanes {
+            canvas: true,
+            screen_canvas: true,
+        };
+        cadence.begin_render_frame(0);
+        cadence.settle_scene_previews(
+            ScenePreviewReadbacks {
+                started: both,
+                landed: ScenePreviewLanes::default(),
+                in_flight: both,
+            },
+            demand,
+            demand,
+        );
+        assert_eq!(cadence.scene_previews_in_flight(), both);
+        assert!(!cadence.canvas_preview_publishes(demand));
+        assert!(!cadence.screen_canvas_preview_publishes(demand));
+
+        cadence.make_scene_previews_due();
+        assert!(cadence.canvas_preview_publishes(demand));
+        assert!(cadence.screen_canvas_preview_publishes(demand));
+        assert_eq!(cadence.scene_previews_in_flight(), both);
+        assert!(!cadence.take_scene_previews_retired());
+
+        cadence.retire_scene_previews();
+        assert!(!cadence.scene_previews_in_flight().any());
+        assert!(cadence.take_scene_previews_retired());
+        assert!(!cadence.take_scene_previews_retired());
     }
 
     #[test]
