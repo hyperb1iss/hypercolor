@@ -8,7 +8,7 @@ SKIP_SYSTEM_HOOKS=0
 ENABLE_SERVICE=1
 START_SERVICE=1
 
-PREFIX="${HOME}/.local"
+PREFIX="${HOME:?HOME must not be empty}/.local"
 BIN_DIR="${PREFIX}/bin"
 DATA_DIR="${PREFIX}/share/hypercolor"
 UI_DIR="${DATA_DIR}/ui"
@@ -216,6 +216,28 @@ install_icons() {
   fi
 }
 
+has_effects() {
+  compgen -G "$1/*.html" >/dev/null
+}
+
+# The complete copy lands beside the target before the old directory moves, so
+# a failed copy leaves the installed files as they were.
+replace_dir() {
+  local source="$1" target="$2"
+  local staged="${target}.new" previous="${target}.old"
+
+  rm -rf "${staged}"
+  install -d "${staged}"
+  cp -R "${source}/." "${staged}/" || die "could not copy ${source}; ${target} is unchanged"
+
+  rm -rf "${previous}"
+  if [[ -e "${target}" || -L "${target}" ]]; then
+    mv "${target}" "${previous}"
+  fi
+  mv "${staged}" "${target}"
+  rm -rf "${previous}"
+}
+
 install_user_files() {
   local artifact_dir
   artifact_dir="$(resolve_artifact_dir)"
@@ -224,6 +246,8 @@ install_user_files() {
   require_file "${artifact_dir}/hypercolor"
   require_file "${artifact_dir}/hypercolor-app"
   require_file "${ROOT_DIR}/crates/hypercolor-ui/dist/index.html"
+  has_effects "${ROOT_DIR}/effects/hypercolor" ||
+    die "no built effects in effects/hypercolor/; run 'just effects-build' first"
 
   info "using build artifacts from ${artifact_dir}"
 
@@ -248,18 +272,11 @@ install_user_files() {
     "${ROOT_DIR}/packaging/systemd/user/hypercolor.service" \
     "${SYSTEMD_USER_DIR}/hypercolor.service"
 
-  rm -rf "${UI_DIR}"
-  install -d "${UI_DIR}"
-  cp -R "${ROOT_DIR}/crates/hypercolor-ui/dist/." "${UI_DIR}/"
+  replace_dir "${ROOT_DIR}/crates/hypercolor-ui/dist" "${UI_DIR}"
 
   # The daemon looks for bundled effects in share/hypercolor/effects/bundled
   # beside its own bin directory. Effects you installed yourself live elsewhere.
-  if [[ ! -d "${ROOT_DIR}/effects/hypercolor" ]]; then
-    die "no built effects found at effects/hypercolor/; run 'just effects-build' first"
-  fi
-  rm -rf "${EFFECTS_DIR}"
-  install -d "${EFFECTS_DIR}"
-  cp -R "${ROOT_DIR}/effects/hypercolor/." "${EFFECTS_DIR}/"
+  replace_dir "${ROOT_DIR}/effects/hypercolor" "${EFFECTS_DIR}"
 
   render_desktop_entry "${APP_DIR}/hypercolor.desktop"
   install_icons
