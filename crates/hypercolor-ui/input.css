@@ -550,19 +550,21 @@ input[type="color"]::-webkit-color-swatch {
 
 /* ── Range Slider ──────────────────────────────────────────────────────── */
 
+/* The track is drawn on the input itself: filled up to `--fill` (the
+   thumb's place, set by the slider) and mixed from the text color beyond
+   it, so both parts show on either theme. */
 input[type="range"].slider-silk {
     -webkit-appearance: none;
     appearance: none;
     height: 4px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.06);
+    background: linear-gradient(to right,
+        color-mix(in srgb, var(--accent) 72%, transparent) var(--fill, 0%),
+        color-mix(in srgb, var(--text-tertiary) 30%, transparent) var(--fill, 0%));
     outline: none;
-    transition: background 0.2s ease;
 }
-@media (hover: hover) {
-    input[type="range"].slider-silk:hover {
-        background: rgba(255, 255, 255, 0.1);
-    }
+input[type="range"].slider-silk::-webkit-slider-runnable-track {
+    background: transparent;
 }
 input[type="range"].slider-silk::-webkit-slider-thumb {
     -webkit-appearance: none;
@@ -611,8 +613,7 @@ input[type="range"].slider-silk::-moz-range-thumb {
 }
 input[type="range"].slider-silk::-moz-range-track {
     height: 4px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.06);
+    background: transparent;
 }
 
 /* ── Entrance Animations ─────────────────────────────────────────────────── */
@@ -947,22 +948,12 @@ input[type="range"].slider-silk::-moz-range-track {
 }
 .player-btn:active { transform: scale(0.9); transition-duration: 0.08s; }
 
-/* Toggle: track glows when on, thumb gets halo */
+/* Toggle: the track changes color and the thumb slides */
 .toggle-track {
-    transition: background-color 0.3s var(--ease-silk),
-                box-shadow 0.3s var(--ease-silk);
-}
-.toggle-track-on {
-    box-shadow: 0 0 14px rgba(var(--glow-rgb, 225, 53, 255), 0.25),
-                inset 0 0 8px rgba(var(--glow-rgb, 225, 53, 255), 0.10);
+    transition: background-color 0.3s var(--ease-silk);
 }
 .toggle-thumb {
-    transition: transform 0.3s var(--ease-spring),
-                background-color 0.2s ease,
-                box-shadow 0.25s ease;
-}
-.toggle-thumb-on {
-    box-shadow: 0 0 8px rgba(255, 255, 255, 0.4);
+    transition: transform 0.3s var(--ease-spring);
 }
 
 /* Search input: animated border glow on focus */
@@ -1261,24 +1252,6 @@ input[type="range"].slider-silk::-moz-range-track {
     box-shadow: 0 0 32px rgba(0, 0, 0, 0.3),
                 0 0 2px rgba(225, 53, 255, 0.08),
                 inset 0 1px 0 rgba(255, 255, 255, 0.04);
-}
-
-/* Color swatch glow — emanates the swatch color */
-.swatch-glow {
-    box-shadow: 0 0 20px var(--swatch-color, rgba(225, 53, 255, 0.3)),
-                inset 0 1px 0 rgba(255, 255, 255, 0.06);
-    transition: box-shadow 0.2s ease, transform 0.15s var(--ease-spring);
-}
-@media (hover: hover) {
-    .swatch-glow:hover {
-        box-shadow: 0 0 28px var(--swatch-color, rgba(225, 53, 255, 0.4)),
-                    inset 0 1px 0 rgba(255, 255, 255, 0.1);
-        transform: scale(1.05);
-    }
-}
-.swatch-glow:active {
-    transform: scale(0.95);
-    transition-duration: 0.08s;
 }
 
 /* Color picker popover — floating wheel container */
@@ -1731,7 +1704,6 @@ html {
     .player-btn,
     .toggle-track,
     .toggle-thumb,
-    .swatch-glow,
     .sheet-panel,
     .sheet-backdrop,
     /* Ambient hue crossfade snaps instead of drifting (§8.5). */

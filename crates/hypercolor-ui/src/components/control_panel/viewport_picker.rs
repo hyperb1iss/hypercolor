@@ -8,6 +8,7 @@ use hypercolor_leptos_ext::events::Change;
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::viewport::{FitMode, MIN_VIEWPORT_EDGE, ViewportRect};
 
+use super::{FIELD, LABEL};
 use crate::api::effects::fetch_primary_effect_view;
 use crate::components::canvas_preview::CanvasPreview;
 use crate::components::viewport_designer::{
@@ -23,6 +24,11 @@ use crate::pointer_gesture::{
 };
 use crate::toasts::toast_error;
 use crate::ws::CanvasFrame;
+
+/// A button in the picker's title row.
+const ACTION: &str = "shrink-0 rounded-md border border-edge-subtle px-2 py-1 text-caption font-medium \
+     text-fg-secondary transition-colors hover:border-edge-default hover:text-fg-primary btn-press \
+     disabled:cursor-wait disabled:text-fg-tertiary pointer-coarse:min-h-[44px]";
 
 #[derive(Clone)]
 pub(super) struct UrlInputBinding {
@@ -61,7 +67,6 @@ pub(super) fn ViewportPicker(
     let (grabbing, set_grabbing) = signal(false);
     let control_key = StoredValue::new(control_id.clone());
     let preview_rect = Signal::derive(move || frame_rect_from_viewport(value.get().clamp()));
-    let readout_rect = Signal::derive(move || preview_rect.get());
     let frame_style = Signal::derive({
         let accent_rgb = accent_rgb.clone();
         move || {
@@ -89,24 +94,10 @@ pub(super) fn ViewportPicker(
          background-size: auto, auto, auto, 12% 12%, 12% 12%;",
         accent_rgb
     );
-    let card_style = format!(
-        "border-color: rgba({}, 0.12); background: linear-gradient(180deg, rgba({}, 0.08), rgba(10, 9, 16, 0.7));",
-        accent_rgb, accent_rgb
-    );
-    let reset_button_style = format!(
-        "border-color: rgba({0}, 0.16); color: rgba({0}, 0.88); background: rgba({0}, 0.08);",
-        accent_rgb
-    );
-    let preview_dot_rgb = accent_rgb.clone();
-    let label_style = format!("color: rgba({}, 0.56); letter-spacing: 0.14em;", accent_rgb);
-    let pill_style = format!(
-        "border-color: rgba({0}, 0.12); background: rgba({0}, 0.08); box-shadow: inset 0 1px 0 rgba(255,255,255,0.03);",
-        accent_rgb
-    );
     let description = if url_input.is_some() {
-        "Drag the frame over the live page render to choose what the effect samples."
+        "Drag the frame to the part of the page your lights should follow."
     } else {
-        "Drag the crop box or pull its corners to aim the viewport."
+        "Drag the frame to the part of the picture your lights should follow."
     };
     let preview_image_rendering = if url_input.is_some() {
         "auto".to_string()
@@ -114,9 +105,9 @@ pub(super) fn ViewportPicker(
         "pixelated".to_string()
     };
     let preview_shell_class = if url_input.is_some() {
-        "mx-auto w-full max-w-[420px]"
+        "w-full max-w-[420px]"
     } else {
-        "mx-auto w-full max-w-[280px]"
+        "w-full max-w-[320px]"
     };
 
     let initial_url = url_input
@@ -325,12 +316,14 @@ pub(super) fn ViewportPicker(
         let placeholder = binding.placeholder;
         let label = binding.label;
         view! {
-            <div class="space-y-1.5">
-                <div class="text-micro font-mono uppercase" style=label_style.clone()>{label}</div>
+            <label class="block space-y-1">
+                <span class=format!("block {LABEL}")>{label}</span>
                 <input
                     type="text"
-                    class="w-full bg-surface-sunken border border-edge-subtle rounded-xl px-3 py-2 text-xs text-fg-primary
-                           focus:outline-none focus:border-accent-muted glow-ring placeholder-fg-tertiary transition-all duration-150"
+                    class=format!(
+                        "w-full rounded-lg {FIELD} pointer-coarse:min-h-[44px] placeholder-fg-tertiary \
+                         focus:border-accent-muted focus:outline-none glow-ring transition-colors",
+                    )
                     placeholder=placeholder
                     prop:value=move || url_text.get()
                     on:change=move |ev| {
@@ -341,7 +334,7 @@ pub(super) fn ViewportPicker(
                         }
                     }
                 />
-            </div>
+            </label>
         }
     });
     let preview_canvas = match preview_consumer_count {
@@ -371,109 +364,75 @@ pub(super) fn ViewportPicker(
     };
 
     view! {
-        <div class="mb-2 rounded-xl border p-3 space-y-3" style=card_style>
-            <div class="flex items-start gap-2">
-                <div>
-                    <div class="text-micro font-mono uppercase" style=label_style.clone()>{label.clone()}</div>
-                    <div class="text-caption text-fg-tertiary mt-1">{description}</div>
-                </div>
-                <div class="flex-1" />
+        <div class="space-y-2 pb-3">
+            <div class="flex items-center gap-1.5">
+                <span class=format!("flex-1 {LABEL}")>{label}</span>
                 <button
                     type="button"
-                    class="rounded-lg border px-2.5 py-1 text-caption font-medium uppercase tracking-[0.12em]
-                           transition-all duration-150 hover:scale-[1.02]
-                           disabled:opacity-60 disabled:cursor-wait disabled:hover:scale-100"
-                    style=reset_button_style.clone()
+                    class=ACTION
                     disabled=move || designer_opening.get()
-                    title="Open pixel-accurate editor"
+                    title="Set the frame by the pixel"
                     on:click=open_designer
                 >
-                    {move || if designer_opening.get() { "Loading…" } else { "Edit…" }}
+                    {move || if designer_opening.get() { "Opening..." } else { "Fine-tune..." }}
                 </button>
-                <button
-                    type="button"
-                    class="rounded-lg border px-2.5 py-1 text-caption font-medium uppercase tracking-[0.12em] transition-all duration-150 hover:scale-[1.02]"
-                    style=reset_button_style
-                    on:click=reset_viewport
-                >
+                <button type="button" class=ACTION title="Use the whole picture" on:click=reset_viewport>
                     "Reset"
                 </button>
             </div>
 
             {url_section}
 
-            <div class="rounded-lg border border-white/[0.06] bg-[#09070f]/90 p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
-                <div class="flex items-center gap-2 text-caption text-fg-tertiary font-mono uppercase tracking-[0.12em] mb-3">
-                    <span class="inline-block h-1.5 w-1.5 rounded-full" style=move || format!("background: rgba({}, 0.85)", preview_dot_rgb) />
-                    <span>
-                        {if url_input.is_some() {
-                            "Live page preview"
-                        } else {
-                            "Live viewport preview"
-                        }}
-                    </span>
-                </div>
-                <div class=preview_shell_class>
+            <p class="text-caption text-fg-tertiary">{description}</p>
+            <div class=preview_shell_class>
+                <div
+                    node_ref=viewport_ref
+                    class="relative overflow-hidden rounded-lg border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] select-none"
+                    role="group"
+                    aria-label="Viewport preview"
+                >
+                    <div class="absolute inset-0" style=preview_style.clone() />
+                    <div class="relative">
+                        {preview_canvas}
+                    </div>
+                    <div class="absolute inset-[7%] rounded-md border border-white/[0.05]" />
+                    <div class="absolute left-1/2 top-0 bottom-0 w-px bg-white/[0.05] -translate-x-1/2" />
+                    <div class="absolute top-1/2 left-0 right-0 h-px bg-white/[0.05] -translate-y-1/2" />
+
                     <div
-                        node_ref=viewport_ref
-                        class="relative overflow-hidden rounded-lg border border-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)] select-none"
-                        role="group"
-                        aria-label="Viewport preview"
+                        node_ref=frame_ref
+                        class="absolute rounded-md border cursor-grab touch-none"
+                        class:cursor-grabbing=move || grabbing.get()
+                        style=move || frame_style.get()
+                        on:pointerdown=move |ev| start_interaction.run((FrameHandle::Move, ev))
+                        on:pointermove=move_interaction
+                        on:pointerup=move |ev| end_interaction(ev, PointerEnd::Up)
+                        on:pointercancel=move |ev| end_interaction(ev, PointerEnd::Cancel)
+                        on:lostpointercapture=move |ev| end_interaction(ev, PointerEnd::LostCapture)
                     >
-                        <div class="absolute inset-0" style=preview_style.clone() />
-                        <div class="relative">
-                            {preview_canvas}
-                        </div>
-                        <div class="absolute inset-[7%] rounded-md border border-white/[0.05]" />
-                        <div class="absolute left-1/2 top-0 bottom-0 w-px bg-white/[0.05] -translate-x-1/2" />
-                        <div class="absolute top-1/2 left-0 right-0 h-px bg-white/[0.05] -translate-y-1/2" />
-
-                        <div
-                            node_ref=frame_ref
-                            class="absolute rounded-md border cursor-grab touch-none"
-                            class:cursor-grabbing=move || grabbing.get()
-                            style=move || frame_style.get()
-                            on:pointerdown=move |ev| start_interaction.run((FrameHandle::Move, ev))
-                            on:pointermove=move_interaction
-                            on:pointerup=move |ev| end_interaction(ev, PointerEnd::Up)
-                            on:pointercancel=move |ev| end_interaction(ev, PointerEnd::Cancel)
-                            on:lostpointercapture=move |ev| end_interaction(ev, PointerEnd::LostCapture)
-                        >
-                            <div class="absolute inset-0 rounded-md bg-white/[0.035] backdrop-blur-[1px]" />
-                            <div class="absolute left-2 top-2 rounded-full bg-black/45 px-2 py-1 text-micro font-semibold uppercase tracking-[0.14em] text-white/80">
-                                {label.clone()}
-                            </div>
-
-                            <FrameHandleGrip
-                                accent_rgb=accent_rgb.clone()
-                                class="left-0 top-0 -translate-x-1/2 -translate-y-1/2 cursor-nwse-resize"
-                                on_pointerdown=Callback::new(move |ev| start_interaction.run((FrameHandle::NorthWest, ev)))
-                            />
-                            <FrameHandleGrip
-                                accent_rgb=accent_rgb.clone()
-                                class="right-0 top-0 translate-x-1/2 -translate-y-1/2 cursor-nesw-resize"
-                                on_pointerdown=Callback::new(move |ev| start_interaction.run((FrameHandle::NorthEast, ev)))
-                            />
-                            <FrameHandleGrip
-                                accent_rgb=accent_rgb.clone()
-                                class="left-0 bottom-0 -translate-x-1/2 translate-y-1/2 cursor-nesw-resize"
-                                on_pointerdown=Callback::new(move |ev| start_interaction.run((FrameHandle::SouthWest, ev)))
-                            />
-                            <FrameHandleGrip
-                                accent_rgb=accent_rgb.clone()
-                                class="right-0 bottom-0 translate-x-1/2 translate-y-1/2 cursor-nwse-resize"
-                                on_pointerdown=Callback::new(move |ev| start_interaction.run((FrameHandle::SouthEast, ev)))
-                            />
-                        </div>
+                        <div class="absolute inset-0 rounded-md bg-white/[0.035] backdrop-blur-[1px]" />
+                        <FrameHandleGrip
+                            accent_rgb=accent_rgb.clone()
+                            class="left-0 top-0 -translate-x-1/2 -translate-y-1/2 cursor-nwse-resize"
+                            on_pointerdown=Callback::new(move |ev| start_interaction.run((FrameHandle::NorthWest, ev)))
+                        />
+                        <FrameHandleGrip
+                            accent_rgb=accent_rgb.clone()
+                            class="right-0 top-0 translate-x-1/2 -translate-y-1/2 cursor-nesw-resize"
+                            on_pointerdown=Callback::new(move |ev| start_interaction.run((FrameHandle::NorthEast, ev)))
+                        />
+                        <FrameHandleGrip
+                            accent_rgb=accent_rgb.clone()
+                            class="left-0 bottom-0 -translate-x-1/2 translate-y-1/2 cursor-nesw-resize"
+                            on_pointerdown=Callback::new(move |ev| start_interaction.run((FrameHandle::SouthWest, ev)))
+                        />
+                        <FrameHandleGrip
+                            accent_rgb=accent_rgb.clone()
+                            class="right-0 bottom-0 translate-x-1/2 translate-y-1/2 cursor-nwse-resize"
+                            on_pointerdown=Callback::new(move |ev| start_interaction.run((FrameHandle::SouthEast, ev)))
+                        />
                     </div>
                 </div>
-            </div>
-
-            <div class="grid grid-cols-4 gap-2">
-                <FrameReadout label="X" value=Signal::derive(move || readout_rect.get().x) pill_style=pill_style.clone() />
-                <FrameReadout label="Y" value=Signal::derive(move || readout_rect.get().y) pill_style=pill_style.clone() />
-                <FrameReadout label="W" value=Signal::derive(move || readout_rect.get().width) pill_style=pill_style.clone() />
-                <FrameReadout label="H" value=Signal::derive(move || readout_rect.get().height) pill_style=pill_style />
             </div>
         </div>
 
@@ -505,22 +464,6 @@ fn FrameHandleGrip(
             style=grip_style
             on:pointerdown=move |ev| on_pointerdown.run(ev)
         />
-    }
-}
-
-#[component]
-fn FrameReadout(
-    label: &'static str,
-    #[prop(into)] value: Signal<f32>,
-    pill_style: String,
-) -> impl IntoView {
-    view! {
-        <div class="rounded-xl border px-2.5 py-2" style=pill_style>
-            <div class="text-micro font-mono uppercase tracking-[0.14em] text-fg-tertiary">{label}</div>
-            <div class="mt-1 text-xs font-semibold tabular-nums text-fg-secondary">
-                {move || format!("{:.2}", value.get())}
-            </div>
-        </div>
     }
 }
 

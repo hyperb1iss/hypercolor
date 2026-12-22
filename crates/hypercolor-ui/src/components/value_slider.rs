@@ -57,6 +57,16 @@ impl ValueRange {
         (self.min + steps * self.step).clamp(low, high)
     }
 
+    /// How far along the range `value` lies, from 0 to 1.
+    #[must_use]
+    pub fn fraction(self, value: f32) -> f32 {
+        let span = self.max - self.min;
+        if span.abs() < f32::EPSILON {
+            return 0.0;
+        }
+        ((value - self.min) / span).clamp(0.0, 1.0)
+    }
+
     /// `value` moved by a number of steps, up for positive.
     #[must_use]
     pub fn stepped(self, value: f32, steps: i16) -> f32 {
@@ -177,12 +187,14 @@ pub fn ValueSlider(
     default: Option<f32>,
     #[prop(optional_no_strip)] on_input: Option<Callback<f32>>,
     #[prop(optional_no_strip)] on_commit: Option<Callback<f32>>,
-    /// An icon ahead of the label, and its inline style.
-    #[prop(optional_no_strip)]
-    icon: Option<(icondata::Icon, String)>,
     #[prop(optional_no_strip)] accent_rgb: Option<String>,
     #[prop(optional_no_strip)] tooltip: Option<String>,
     label_class: &'static str,
+    /// Put the label and the readout on a line of their own, with the track
+    /// across the full width below. Suits a column too narrow for all three
+    /// in a row.
+    #[prop(optional)]
+    stacked: bool,
 ) -> impl IntoView {
     let accent_rgb = accent_rgb.unwrap_or_else(|| ACCENT_RGB.to_owned());
     let on_input = on_input.map(while_mounted);
@@ -307,22 +319,33 @@ pub fn ValueSlider(
         }
     });
 
-    let badge_style =
-        format!("color: rgba({accent_rgb}, 0.9); background: rgba({accent_rgb}, 0.08)");
+    // Stacked, the pieces sit on a grid rather than in a wrapper of their
+    // own, so the label and its track stay siblings either way.
+    let (frame, track_class) = if stacked {
+        (
+            "group grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-0.5 pb-2.5",
+            "slider-silk col-span-3 col-start-1 row-start-2 w-full cursor-pointer pointer-coarse:-my-2.5",
+        )
+    } else {
+        (
+            "group flex items-center gap-2.5 rounded-lg px-3 py-2 transition-colors duration-200 hover:bg-surface-hover/20",
+            "slider-silk min-w-0 flex-1 cursor-pointer",
+        )
+    };
     let reset_title = home.map(|home| format!("Reset to {}", format.write(home)));
 
     view! {
         <div
-            class="group flex items-center gap-2.5 rounded-lg px-3 py-2 transition-colors duration-200 hover:bg-surface-hover/20"
-            title=tooltip.unwrap_or_default()
+            class=frame
+            title=tooltip
             style=format!("--glow-rgb: {accent_rgb}")
         >
-            {icon.map(|(icon, style)| view! { <Icon icon=icon width="15px" height="15px" style=style /> })}
             <label class=label_class on:dblclick=move |_| reset()>{move || label.get()}</label>
             <input
                 node_ref=track
                 type="range"
-                class="slider-silk min-w-0 flex-1 cursor-pointer"
+                class=track_class
+                style=move || format!("--fill: {:.1}%", range.fraction(shown.get()) * 100.0)
                 aria-label=move || label.get()
                 aria-valuetext=move || format.write(shown.get())
                 min=range.min
@@ -359,7 +382,7 @@ pub fn ValueSlider(
             {reset_title.map(|title| view! {
                 <button
                     type="button"
-                    class="-mx-1 flex h-4 w-4 shrink-0 items-center justify-center rounded text-fg-tertiary transition-colors hover:text-fg-primary btn-press"
+                    class="-mx-1 flex h-6 w-6 shrink-0 items-center justify-center rounded text-fg-tertiary transition-colors hover:text-fg-primary btn-press"
                     class:invisible=move || !changed.get()
                     title=title
                     aria-label=move || format!("Reset {}", label.get())
@@ -377,8 +400,7 @@ pub fn ValueSlider(
                 fallback=move || view! {
                     <button
                         type="button"
-                        class="w-[42px] shrink-0 cursor-text rounded px-1.5 py-0.5 text-right font-mono text-caption tabular-nums transition-shadow hover:ring-1 hover:ring-accent/40"
-                        style=badge_style.clone()
+                        class="h-6 min-w-[42px] shrink-0 cursor-text rounded px-1.5 text-right font-mono text-caption tabular-nums text-fg-primary transition-shadow hover:ring-1 hover:ring-accent/40"
                         title="Type a value"
                         aria-label=move || format!("{}: {}", label.get(), format.write(shown.get()))
                         data-value-readout=""
@@ -394,7 +416,7 @@ pub fn ValueSlider(
                     inputmode="decimal"
                     autocomplete="off"
                     spellcheck="false"
-                    class="w-[42px] shrink-0 rounded bg-surface-sunken px-1.5 py-0.5 text-right font-mono text-caption tabular-nums text-fg-primary outline-none ring-1"
+                    class="h-6 w-[42px] shrink-0 rounded bg-surface-sunken px-1.5 text-right font-mono text-caption tabular-nums text-fg-primary outline-none ring-1"
                     class=("ring-accent/60", move || !refused.get())
                     class=("ring-status-error", move || refused.get())
                     aria-label=move || format!("{} value", label.get())

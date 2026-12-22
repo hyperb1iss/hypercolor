@@ -1,4 +1,5 @@
-//! Color picker renderer — hex / wheel color controls (`ControlType::ColorPicker`).
+//! Color picker renderer (`ControlType::ColorPicker`): a chip that shows
+//! the color and its name, and opens a wheel.
 
 use leptos::portal::Portal;
 use leptos::prelude::*;
@@ -20,171 +21,169 @@ pub(super) fn render_color_picker(
     tooltip: Option<String>,
     value: Signal<ControlValue>,
     on_change: Callback<(String, serde_json::Value)>,
-    expanded_picker_id: ReadSignal<Option<String>>,
-    set_expanded_picker_id: WriteSignal<Option<String>>,
+    open_picker: RwSignal<Option<String>>,
 ) -> impl IntoView {
-    let initial = control_value_to_hex(&value.get_untracked());
-    let (color, set_color) = signal(initial);
-    let (hex_input, set_hex_input) = signal(color.get_untracked());
-    let picker_id = control_id.clone();
-    let is_open = Memo::new({
-        let picker_id = picker_id.clone();
-        move |_| expanded_picker_id.get().as_deref() == Some(picker_id.as_str())
-    });
+    let initial = value.with_untracked(control_value_to_hex);
+    let (color, set_color) = signal(initial.clone());
+    let (hex_input, set_hex_input) = signal(initial);
     let control_name = StoredValue::new(control_id);
+    let is_open = Memo::new(move |_| {
+        control_name.with_value(|id| open_picker.with(|open| open.as_ref() == Some(id)))
+    });
     let swatch_ref = NodeRef::<leptos::html::Button>::new();
+    let popover_ref = NodeRef::<leptos::html::Div>::new();
+    let title = move || match &tooltip {
+        Some(tooltip) => format!("{}. {tooltip}", color.get().to_uppercase()),
+        None => color.get().to_uppercase(),
+    };
+    let label = StoredValue::new(name.clone());
 
     Effect::new(move |_| {
-        let next = control_value_to_hex(&value.get());
+        let next = value.with(control_value_to_hex);
         if color.get_untracked() != next {
             set_color.set(next.clone());
             set_hex_input.set(next);
         }
     });
-
-    // Wheel callback — receives hex from ColorWheel, propagates to engine
-    let on_wheel_change = Callback::new(move |hex: String| {
-        if let Some(normalized) = normalize_hex(&hex) {
-            set_color.set(normalized.clone());
-            set_hex_input.set(normalized.clone());
-            if let Some(rgba) = hex_to_opaque_rgba(&normalized) {
-                on_change.run((control_name.get_value(), json!(rgba)));
-            }
+    // The picker opens at the end of the document, so the keyboard is taken
+    // there, and brought back to the chip when it closes.
+    Effect::new(move |was_open: Option<bool>| {
+        let open = is_open.get();
+        if open {
+            request_animation_frame(move || {
+                if let Some(popover) = popover_ref.try_get_untracked().flatten() {
+                    let _ = popover.focus();
+                }
+            });
+        } else if was_open == Some(true)
+            && open_picker.with_untracked(Option::is_none)
+            && let Some(swatch) = swatch_ref.get_untracked()
+        {
+            let _ = swatch.focus();
         }
+        open
     });
 
+    let choose = move |hex: &str| {
+        let Some(normalized) = normalize_hex(hex) else {
+            return;
+        };
+        set_color.set(normalized.clone());
+        if let Some(rgba) = hex_to_opaque_rgba(&normalized) {
+            on_change.run((control_name.get_value(), json!(rgba)));
+        }
+    };
+    let pick = move |hex: &str| {
+        choose(hex);
+        set_hex_input.set(color.get_untracked());
+    };
+    let on_wheel_change = Callback::new(move |hex: String| pick(&hex));
+
     view! {
-        <div class="relative rounded-lg px-3 py-2 hover:bg-surface-hover/20 transition-colors duration-200 group"
-             title=tooltip.unwrap_or_default()>
-            // Trigger row — icon + swatch + label + hex value
-            <div class="flex items-center gap-2.5">
-                <button
-                    type="button"
-                    node_ref=swatch_ref
-                    class="relative touch-hit h-7 w-7 shrink-0 rounded-lg border border-edge-default swatch-glow
-                           transition-all duration-200 hover:border-edge-strong hover:scale-105"
-                    style=move || format!(
-                        "background: linear-gradient(145deg, {0}, color-mix(in srgb, {0} 65%, black)); \
-                         --swatch-color: {0}55",
-                        color.get()
-                    )
-                    on:click={
-                        let picker_id = picker_id.clone();
-                        move |_| {
-                            set_expanded_picker_id.update(|current| {
-                                if current.as_deref() == Some(picker_id.as_str()) {
-                                    *current = None;
-                                } else {
-                                    *current = Some(picker_id.clone());
-                                }
-                            });
-                        }
-                    }
-                />
-                <label class="text-xs text-fg-secondary font-medium truncate flex-1 min-w-0">{name.clone()}</label>
-                <span class="text-caption font-mono text-fg-tertiary uppercase tabular-nums shrink-0">
-                    {move || color.get().to_uppercase()}
-                </span>
-            </div>
+        <button
+            type="button"
+            node_ref=swatch_ref
+            class="inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-md border bg-surface-sunken \
+                   py-1 pl-1 pr-2 text-xs text-fg-secondary transition-colors \
+                   hover:border-edge-default hover:text-fg-primary btn-press pointer-coarse:h-11"
+            class=("border-accent-muted", is_open)
+            class=("border-edge-subtle", move || !is_open.get())
+            title=title
+            aria-haspopup="dialog"
+            aria-expanded=move || is_open.get().to_string()
+            aria-label=move || {
+                label.with_value(|label| format!("{label}, {}", color.get().to_uppercase()))
+            }
+            data-color-trigger=""
+            on:click=move |_| {
+                open_picker.update(|open| {
+                    let id = control_name.get_value();
+                    *open = (open.as_ref() != Some(&id)).then_some(id);
+                });
+            }
+        >
+            <span
+                class="h-5 w-5 shrink-0 rounded border border-edge-default pointer-coarse:h-7 pointer-coarse:w-7"
+                style:background=move || color.get()
+                aria-hidden="true"
+            />
+            <span class="min-w-0 truncate">{name}</span>
+        </button>
 
-            // Popover color picker — portaled to escape overflow clipping
-            <Show when=move || is_open.get()>
-                <Portal>
-                    <div
-                        class="fixed z-[9999] rounded-xl
-                               bg-surface-overlay/98 backdrop-blur-xl
-                               border border-edge-subtle
-                               p-3.5 space-y-2.5
-                               color-picker-popover animate-picker-in"
-                        style=move || color_picker_panel_style(swatch_ref.get())
-                        on:pointerdown=|ev: leptos::ev::PointerEvent| ev.stop_propagation()
-                    >
-                        // Color wheel canvas
-                        <div class="flex justify-center">
-                            <ColorWheel
-                                color=Signal::derive(move || color.get())
-                                on_change=on_wheel_change
-                            />
-                        </div>
+        // Portaled, so no scroller or column clips it.
+        <Show when=move || is_open.get()>
+            <Portal>
+                <div
+                    node_ref=popover_ref
+                    class="fixed z-[9999] space-y-2.5 rounded-xl border border-edge-subtle \
+                           bg-surface-overlay p-3.5 outline-none \
+                           color-picker-popover animate-picker-in"
+                    style=move || color_picker_panel_style(swatch_ref.get())
+                    role="dialog"
+                    aria-label=move || label.get_value()
+                    tabindex="-1"
+                    on:pointerdown=|ev: leptos::ev::PointerEvent| ev.stop_propagation()
+                >
+                    <div class="flex justify-center">
+                        <ColorWheel
+                            color=Signal::derive(move || color.get())
+                            on_change=on_wheel_change
+                        />
+                    </div>
 
-                        // Hex input + preview swatch
-                        <div class="flex items-center gap-2">
-                            <div
-                                class="h-7 w-7 shrink-0 rounded-lg border border-white/[0.08]"
-                                style=move || format!(
-                                    "background: {}; box-shadow: 0 0 12px {}55",
-                                    color.get(), color.get()
-                                )
-                            />
-                            <input
-                                type="text"
-                                class="flex-1 min-w-0 rounded-lg border border-white/[0.06] bg-white/[0.04]
-                                       px-2.5 py-1.5 text-xs font-mono uppercase text-fg-primary
-                                       placeholder-fg-tertiary focus:outline-none
-                                       focus:border-accent-muted/50 transition-all duration-150"
-                                maxlength="7"
-                                placeholder="#E135FF"
-                                prop:value=move || hex_input.get()
-                                on:input=move |ev| {
-                                    let event = Input::from_event(ev);
-                                    if let Some(next) = event.value_string() {
-                                        set_hex_input.set(next.clone());
-                                        if let Some(normalized) = normalize_hex(&next) {
-                                            set_color.set(normalized.clone());
-                                            if let Some(rgba) = hex_to_opaque_rgba(&normalized) {
-                                                on_change.run((control_name.get_value(), json!(rgba)));
-                                            }
-                                        }
-                                    }
+                    <div class="flex items-center gap-2">
+                        <span
+                            class="h-7 w-7 shrink-0 rounded-md border border-edge-default"
+                            style:background=move || color.get()
+                            aria-hidden="true"
+                        />
+                        <input
+                            type="text"
+                            class="min-w-0 flex-1 rounded-md border border-edge-subtle bg-surface-sunken px-2.5 \
+                                   py-1.5 font-mono text-xs uppercase text-fg-primary placeholder-fg-tertiary \
+                                   transition-colors focus:border-accent-muted focus:outline-none \
+                                   pointer-coarse:min-h-[44px]"
+                            maxlength="7"
+                            placeholder="#E135FF"
+                            aria-label="Hex color"
+                            prop:value=move || hex_input.get()
+                            on:input=move |ev| {
+                                if let Some(next) = Input::from_event(ev).value_string() {
+                                    choose(&next);
+                                    set_hex_input.set(next);
                                 }
-                                on:blur=move |_| {
-                                    let next = hex_input.get();
-                                    if let Some(n) = normalize_hex(&next) {
-                                        set_hex_input.set(n);
-                                    } else {
-                                        set_hex_input.set(color.get());
-                                    }
-                                }
-                            />
-                        </div>
+                            }
+                            on:blur=move |_| {
+                                let settled = normalize_hex(&hex_input.get_untracked())
+                                    .unwrap_or_else(|| color.get_untracked());
+                                set_hex_input.set(settled);
+                            }
+                        />
+                    </div>
 
-                        // Quick pick swatches
-                        <div class="grid grid-cols-10 gap-1.5">
-                            {QUICK_COLOR_SWATCHES.into_iter().map(|swatch| {
-                                let swatch_hex = swatch.to_string();
-                                let is_active = {
-                                    let swatch_hex = swatch_hex.clone();
-                                    Memo::new(move |_| color.get() == swatch_hex)
-                                };
+                    <div class="grid grid-cols-10 gap-1.5 pointer-coarse:grid-cols-5 pointer-coarse:gap-2">
+                        {QUICK_COLOR_SWATCHES
+                            .into_iter()
+                            .map(|swatch| {
+                                let is_active = Memo::new(move |_| color.with(|color| color == swatch));
                                 view! {
                                     <button
                                         type="button"
-                                        class=move || {
-                                            if is_active.get() {
-                                                "aspect-square rounded-lg border transition-all duration-150 hover:scale-110 border-white/30 edge-glow-accent"
-                                            } else {
-                                                "aspect-square rounded-lg border transition-all duration-150 hover:scale-110 border-edge-subtle"
-                                            }
-                                        }
-                                        style=format!("background: {swatch_hex}")
-                                        on:click={
-                                            let swatch_hex = swatch_hex.clone();
-                                            move |_| {
-                                                let normalized = normalize_hex(&swatch_hex).expect("hardcoded swatches are valid");
-                                                set_color.set(normalized.clone());
-                                                set_hex_input.set(normalized.clone());
-                                                if let Some(rgba) = hex_to_opaque_rgba(&normalized) {
-                                                    on_change.run((control_name.get_value(), json!(rgba)));
-                                                }
-                                            }
-                                        }
+                                        class="aspect-square rounded-md border transition-transform duration-150 \
+                                               hover:scale-110 pointer-coarse:aspect-auto pointer-coarse:h-9"
+                                        class=("border-fg-primary", is_active)
+                                        class=("border-edge-default", move || !is_active.get())
+                                        style:background=swatch
+                                        aria-label=swatch.to_uppercase()
+                                        aria-pressed=move || is_active.get().to_string()
+                                        on:click=move |_| pick(swatch)
                                     />
                                 }
-                            }).collect_view()}
-                        </div>
+                            })
+                            .collect_view()}
                     </div>
-                </Portal>
-            </Show>
-        </div>
+                </div>
+            </Portal>
+        </Show>
     }
 }

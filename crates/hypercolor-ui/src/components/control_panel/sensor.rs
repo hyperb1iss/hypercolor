@@ -1,21 +1,22 @@
-//! Sensor dropdown renderer — proper picker for `ControlKind::Sensor`.
+//! Sensor dropdown renderer: the picker for `ControlKind::Sensor`.
 //!
 //! Faces declare sensors with `sensor('Label', 'default')`, which surfaces
 //! as `ControlKind::Sensor` with `ControlType::TextInput`. Rendering that as
 //! a raw text field forced users to memorise sensor IDs. This widget fetches
 //! the daemon's current sensor snapshot once per mount and presents a
-//! searchable, grouped dropdown with each sensor's live reading — matching
-//! the visual language of the enum dropdown.
+//! searchable, grouped dropdown with each sensor's live reading.
 
 use leptos::portal::Portal;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_icons::Icon;
 use serde_json::json;
 
 use hypercolor_types::control::ControlValue;
 
-use super::{ControlDropdownDismissHandlers, dropdown_panel_style};
+use super::{
+    ControlDropdownDismissHandlers, FIELD, FIELD_ROW, FIELD_ROW_FIELD, FIELD_ROW_LABEL, LABEL,
+    dropdown_panel_style,
+};
 use crate::api;
 
 #[derive(Clone, PartialEq)]
@@ -55,13 +56,10 @@ fn format_sensor_reading(value: f32, unit: &str) -> String {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_sensor_dropdown(
     name: String,
     control_id: String,
     tooltip: Option<String>,
-    icon: icondata::Icon,
-    icon_style: String,
     value: Signal<ControlValue>,
     on_change: Callback<(String, serde_json::Value)>,
 ) -> impl IntoView {
@@ -71,7 +69,7 @@ pub(super) fn render_sensor_dropdown(
     };
     let (selected, set_selected) = signal(initial);
     let (dropdown_open, set_dropdown_open) = signal(false);
-    let (sensor_options, set_sensor_options) = signal(Vec::<SensorOption>::new());
+    let (sensor_options, set_sensor_options) = signal(None::<Vec<SensorOption>>);
     let (sensor_search, set_sensor_search) = signal(String::new());
     let trigger_ref = NodeRef::<leptos::html::Button>::new();
     let dropdown_class = format!("control-sensor-{}", control_id);
@@ -80,20 +78,24 @@ pub(super) fn render_sensor_dropdown(
     let dropdown_control_name = StoredValue::new(control_id.clone());
 
     spawn_local(async move {
-        if let Ok(snapshot) = api::fetch_system_sensors().await {
-            let mut options: Vec<SensorOption> = snapshot
-                .readings()
-                .into_iter()
-                .map(|reading| SensorOption {
-                    group: sensor_group(&reading.label),
-                    live: format_sensor_reading(reading.value, reading.unit.symbol()),
-                    label: reading.label,
-                })
-                .collect();
-            options.sort_by(|a, b| a.group.cmp(b.group).then_with(|| a.label.cmp(&b.label)));
-            options.dedup_by(|a, b| a.label == b.label);
-            set_sensor_options.set(options);
-        }
+        // A failed read lists nothing, the same as a machine without sensors.
+        let mut options: Vec<SensorOption> = api::fetch_system_sensors()
+            .await
+            .map(|snapshot| {
+                snapshot
+                    .readings()
+                    .into_iter()
+                    .map(|reading| SensorOption {
+                        group: sensor_group(&reading.label),
+                        live: format_sensor_reading(reading.value, reading.unit.symbol()),
+                        label: reading.label,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        options.sort_by(|a, b| a.group.cmp(b.group).then_with(|| a.label.cmp(&b.label)));
+        options.dedup_by(|a, b| a.label == b.label);
+        set_sensor_options.set(Some(options));
     });
 
     Effect::new(move |_| {
@@ -106,23 +108,29 @@ pub(super) fn render_sensor_dropdown(
         }
     });
 
+    let shown = move || {
+        let sensor = selected.get();
+        if sensor.is_empty() {
+            "Not set".to_owned()
+        } else {
+            sensor
+        }
+    };
+
+    let title = tooltip.unwrap_or_else(|| name.clone());
     view! {
-        <div
-            class="flex items-center gap-2.5 rounded-lg px-3 py-2 hover:bg-surface-hover/20 transition-colors duration-200 group"
-            class=("relative", move || dropdown_open.get())
-            class=("z-[100]", move || dropdown_open.get())
-            title=tooltip.unwrap_or_default()
-        >
-            <Icon icon=icon width="15px" height="15px" style=icon_style.clone() />
-            <label class="text-xs text-fg-secondary font-medium shrink-0 min-w-[80px] max-w-[120px] truncate">
-                {name.clone()}
-            </label>
-            <div class=format!("relative flex-1 min-w-0 {dropdown_wrapper_class}")>
+        <div class=FIELD_ROW title=title>
+            <span class=format!("{FIELD_ROW_LABEL} {LABEL}")>{name.clone()}</span>
+            <div class=format!("relative {FIELD_ROW_FIELD} {dropdown_wrapper_class}")>
                 <button
                     type="button"
                     node_ref=trigger_ref
-                    class="w-full flex items-center gap-1.5 bg-surface-sunken border px-2.5 py-1.5
-                           text-xs cursor-pointer select-silk-trigger"
+                    class=format!(
+                        "flex w-full cursor-pointer items-center gap-1.5 {FIELD} select-silk-trigger \
+                         pointer-coarse:min-h-[44px]",
+                    )
+                    aria-label=move || format!("{name}: {}", shown())
+                    aria-expanded=move || dropdown_open.get().to_string()
                     class=("rounded-t-lg", move || dropdown_open.get())
                     class=("rounded-lg", move || !dropdown_open.get())
                     class=("border-accent-muted", move || dropdown_open.get())
@@ -136,10 +144,7 @@ pub(super) fn render_sensor_dropdown(
                     }
                 >
                     <span class="flex-1 min-w-0 text-left truncate text-fg-primary font-mono">
-                        {move || {
-                            let v = selected.get();
-                            if v.is_empty() { "(unassigned)".to_owned() } else { v }
-                        }}
+                        {shown}
                     </span>
                     <svg
                         class="w-3 h-3 shrink-0 transition-transform duration-200"
@@ -177,7 +182,7 @@ pub(super) fn render_sensor_dropdown(
                                     <input
                                         type="search"
                                         class="w-full rounded-md border border-edge-subtle bg-surface-sunken px-2 py-1 text-xs text-fg-primary outline-none transition focus:border-accent-primary"
-                                        placeholder="Search sensors…"
+                                        placeholder="Search sensors..."
                                         prop:value=move || sensor_search.get()
                                         on:input=move |event| {
                                             set_sensor_search.set(
@@ -190,14 +195,20 @@ pub(super) fn render_sensor_dropdown(
                                     />
                                 </div>
                                 {move || {
-                                    let options = sensor_options.get();
-                                    if options.is_empty() {
-                                        return view! {
-                                            <div class="px-3 py-2 text-xs text-fg-tertiary">
-                                                "Loading sensors…"
-                                            </div>
-                                        }.into_any();
-                                    }
+                                    let options = match sensor_options.get() {
+                                        Some(options) if !options.is_empty() => options,
+                                        read => {
+                                            return view! {
+                                                <div class="px-3 py-2 text-xs text-fg-tertiary">
+                                                    {if read.is_none() {
+                                                        "Loading sensors..."
+                                                    } else {
+                                                        "No sensors found on this computer."
+                                                    }}
+                                                </div>
+                                            }.into_any();
+                                        }
+                                    };
                                     let query = sensor_search.get().trim().to_lowercase();
                                     let filtered: Vec<SensorOption> = options
                                         .into_iter()
