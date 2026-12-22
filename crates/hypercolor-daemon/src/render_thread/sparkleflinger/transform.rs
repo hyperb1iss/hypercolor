@@ -9,6 +9,18 @@ use super::{CompositionAdjust, CompositionTransform};
 /// target. The compose shader holds the same number.
 const MINIMUM_SCALE: f32 = 0.01;
 
+#[cfg(test)]
+thread_local! {
+    static LAYER_DRAWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many layers this thread has drawn through a transform or an
+/// adjustment.
+#[cfg(test)]
+pub(crate) fn layer_draws_for_test() -> usize {
+    LAYER_DRAWS.with(std::cell::Cell::get)
+}
+
 pub(super) fn process_layer_canvas(
     source: Canvas,
     target_width: u32,
@@ -16,6 +28,8 @@ pub(super) fn process_layer_canvas(
     transform: Option<CompositionTransform>,
     adjust: Option<CompositionAdjust>,
 ) -> Canvas {
+    #[cfg(test)]
+    LAYER_DRAWS.with(|draws| draws.set(draws.get().saturating_add(1)));
     let transform_required =
         transform.is_some() || source.width() != target_width || source.height() != target_height;
     let mut canvas = if transform_required {
