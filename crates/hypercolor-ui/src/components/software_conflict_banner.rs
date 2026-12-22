@@ -1,6 +1,5 @@
-//! Competing RGB software: the shared conflict state, the Devices page
-//! warning banner, and the one-line hint on every device a program competes
-//! for.
+//! Competing RGB software: the shared conflict state and the Devices page
+//! warning banner.
 //!
 //! Freshness rides signals, never timers. The daemon rescans on its own and
 //! publishes `software_conflicts_changed` when the set changes, so the status
@@ -20,6 +19,7 @@ use leptos_icons::Icon;
 
 use crate::api::{self, ApiResult, SoftwareConflict, SoftwareConflictsStatus};
 use crate::app::WsContext;
+use crate::components::device_card::{ACTION_BUTTON, ICON_BUTTON};
 use crate::components::status_banner::StatusBannerTone;
 use crate::icons::{LuRefreshCw, LuTriangleAlert, LuX};
 use crate::software_conflicts::{
@@ -184,10 +184,7 @@ pub fn SoftwareConflictBanner(state: SoftwareConflictsState) -> impl IntoView {
                             <Icon icon=LuTriangleAlert width="14px" height="14px" />
                         </div>
                         <div class="min-w-0 flex-1">
-                            <div class="flex flex-wrap items-center justify-between gap-2">
-                                <div class=tone.title_class()>"Competing RGB software"</div>
-                                <CheckAgainButton state=state />
-                            </div>
+                            <div class=tone.title_class()>"Competing RGB software"</div>
                             {move || state.stale.get().map(|note| view! {
                                 <p class="mt-1 text-caption leading-4 text-fg-tertiary">{note}</p>
                             })}
@@ -196,6 +193,9 @@ pub fn SoftwareConflictBanner(state: SoftwareConflictsState) -> impl IntoView {
                                     <ConflictRow conflict=conflict state=state />
                                 }).collect_view()}
                             </ul>
+                            <div class="mt-3">
+                                <CheckAgainButton state=state />
+                            </div>
                         </div>
                     </div>
                 </section>
@@ -230,12 +230,12 @@ fn ConflictRow(conflict: SoftwareConflict, state: SoftwareConflictsState) -> imp
             </div>
             <button
                 type="button"
-                class="shrink-0 rounded-md p-1 text-fg-tertiary transition-colors hover:text-fg-primary"
+                class=format!("-my-1 {ICON_BUTTON}")
                 aria-label=dismiss_label
                 title=dismiss_title
                 on:click=move |_| state.dismiss(&id)
             >
-                <Icon icon=LuX width="12px" height="12px" />
+                <Icon icon=LuX width="14px" height="14px" />
             </button>
         </li>
     }
@@ -248,8 +248,7 @@ fn CheckAgainButton(state: SoftwareConflictsState) -> impl IntoView {
     view! {
         <button
             type="button"
-            class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-caption font-medium transition-all btn-press shrink-0 disabled:opacity-60
-                   text-fg-primary bg-surface-overlay/70 border border-edge-subtle hover:border-accent-muted hover:bg-surface-overlay glow-ring"
+            class=ACTION_BUTTON
             prop:disabled=move || scanning.get()
             on:click=move |_| state.check_again()
         >
@@ -258,19 +257,5 @@ fn CheckAgainButton(state: SoftwareConflictsState) -> impl IntoView {
             </span>
             {move || if scanning.get() { "Checking" } else { "Check again" }}
         </button>
-    }
-}
-
-/// Compact line on a device naming the software that may hold it. It
-/// explains a device that will not light; it is not an alarm.
-#[component]
-pub fn SoftwareConflictHint(text: String) -> impl IntoView {
-    view! {
-        <div class="flex items-start gap-1.5 text-caption leading-4 text-fg-secondary">
-            <span class="mt-px inline-flex shrink-0 text-status-warning/90">
-                <Icon icon=LuTriangleAlert width="11px" height="11px" />
-            </span>
-            <span class="min-w-0 break-words">{text}</span>
-        </div>
     }
 }
