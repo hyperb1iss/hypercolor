@@ -1362,41 +1362,46 @@ async fn screens_hold_their_cadence(mode: RenderAccelerationMode) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
+    let before = running.render_loop.read().await.stats();
     let window_start = Instant::now();
     tokio::time::sleep(WINDOW).await;
     let window_end = Instant::now();
+    let after = running.render_loop.read().await.stats();
     running.stop().await;
 
-    let frames_in_window = |screen: &Screen| {
+    let [encoded_frames, raw_frames, faced_frames] = [&encoded, &raw, &faced].map(|screen| {
         rig.writes
             .of(screen.device_id)
             .iter()
             .filter(|write| write.at >= window_start && write.at < window_end)
             .count()
-    };
-    let (encoded_frames, raw_frames, faced_frames) = (
-        frames_in_window(&encoded),
-        frames_in_window(&raw),
-        frames_in_window(&faced),
+    });
+    let rendered = after.total_frames - before.total_frames;
+    let elapsed = window_end.duration_since(window_start);
+    let details = format!(
+        "{mode:?} completed {rendered} renders in {elapsed:?}, tier {} to {}, \
+         ending frame EWMA {:?}, consecutive misses {}, \
+         panel writes encoded={encoded_frames} raw={raw_frames} faced={faced_frames}",
+        before.tier, after.tier, after.avg_frame_time, after.consecutive_misses
     );
     // A cap is a ceiling the pacing never exceeds, give or take the frame
     // that straddles a window edge. The floors are loose so a loaded
     // machine fails only a lane that lost most of its frames.
     assert!(
         (8..=25).contains(&encoded_frames),
-        "an encoded panel showing its backdrop took {encoded_frames} frames in 1.5 s at a 15 fps cap"
+        "encoded backdrop outside 8..=25 frames at a 15 fps cap. {details}"
     );
     assert!(
         (16..=48).contains(&raw_frames),
-        "a raw panel showing its backdrop took {raw_frames} frames in 1.5 s at a 30 fps cap"
+        "raw backdrop outside 16..=48 frames at a 30 fps cap. {details}"
     );
     assert!(
         (16..=48).contains(&faced_frames),
-        "a panel showing a face took {faced_frames} frames in 1.5 s at the 30 fps face cadence"
+        "face outside 16..=48 frames at the 30 fps face cadence. {details}"
     );
     assert!(
         faced_frames > encoded_frames,
-        "the face ({faced_frames} frames) should outpace the encoded backdrop ({encoded_frames})"
+        "the face should outpace the encoded backdrop. {details}"
     );
 }
 
