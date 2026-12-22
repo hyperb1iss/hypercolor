@@ -234,21 +234,19 @@ fn zone_name_slot_alias_matching_is_symmetric() {
 fn attachment_binding_slot_alias_matches_generated_zone_ids_and_names() {
     assert!(layout_utils::attachment_binding_matches_slot_alias(
         "gpu-strimer",
-        Some("zone_1"),
-        Some("GPU Strimer"),
-        "GPU Strimer",
+        [Some("zone_1"), Some("GPU Strimer")],
     ));
     assert!(layout_utils::attachment_binding_matches_slot_alias(
         "channel-1",
-        Some("channel-1"),
-        Some("Channel 1"),
-        "Radiator",
+        [Some("channel-1"), None],
     ));
     assert!(!layout_utils::attachment_binding_matches_slot_alias(
         "atx-strimer",
-        Some("zone_1"),
-        Some("GPU Strimer"),
-        "GPU Strimer",
+        [Some("zone_1"), Some("GPU Strimer")],
+    ));
+    assert!(!layout_utils::attachment_binding_matches_slot_alias(
+        "channel-1",
+        [None, None],
     ));
 }
 
@@ -485,21 +483,38 @@ fn a_generated_output_name_takes_its_channel_row_from_the_rail() {
 #[test]
 fn a_renamed_channel_reads_the_same_in_the_bar_as_on_the_rail() {
     let devices = panel_device();
-    channel_names::save_channel_name("physical:prism8", "segment_0", "Panel 22959", "Corner");
+    // The Devices page saves it under the channel's slot, not its segment.
+    channel_names::save_channel_name("physical:prism8", "panel-22959", "Panel 22959", "Corner");
 
     let rail = layout_utils::rail_output_name(
         &plain_output("Canvas 449E: Panel 22959", Some("Panel 22959")),
         &devices,
     );
 
+    assert_eq!(rail.map(|rail| rail.name).as_deref(), Some("Corner"));
     assert_eq!(
-        rail.map(|rail| rail.name),
-        Some(channel_names::effective_channel_name(
-            "physical:prism8",
-            "segment_0",
-            "Panel 22959"
-        ))
+        channel_names::effective_channel_name(&devices[0], &devices[0].segments[0]),
+        "Corner"
     );
+}
+
+#[test]
+fn channels_that_share_a_slot_name_keep_their_own() {
+    let device = sample_device_summary(
+        "Hub",
+        vec![
+            sample_zone_summary("segment_0", "Fan", 20),
+            sample_zone_summary("segment_1", "Fan", 20),
+        ],
+    );
+    channel_names::save_channel_name("physical:prism8", "fan", "Fan", "Radiator");
+
+    for channel in &device.segments {
+        assert_eq!(
+            channel_names::effective_channel_name(&device, channel),
+            "Fan"
+        );
+    }
 }
 
 #[test]

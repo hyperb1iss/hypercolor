@@ -92,13 +92,13 @@ pub struct Elsewhere {
 
 /// One row in the per-channel breakdown beneath the card body.
 ///
-/// Captures the channel's identity (slot id, zone name, and display
-/// name) so the component-binding match helper can surface live
+/// Captures the channel's identity (slot id, zone name, and the name shown
+/// for it) so the component-binding match helper can surface live
 /// attachment data against the channel's aliases, plus the output id
 /// when the channel has an output in this zone so the row can be
 /// hidden individually.
 struct ComponentRow {
-    /// User-facing channel label, identical to the row's display name.
+    /// What the channel is called: the name its owner gave it, else its own.
     name: String,
     shape: TopologyShapeKind,
     led_count: usize,
@@ -108,7 +108,6 @@ struct ComponentRow {
     output_id: Option<String>,
     slot_id: String,
     zone_name: Option<String>,
-    display_name: String,
     /// What dragging the row, or choosing it in "Move to", moves.
     payload: MovePayload,
     dom_id: String,
@@ -294,8 +293,7 @@ pub fn StudioDeviceCard(
         .segments
         .iter()
         .filter_map(|channel| {
-            let display_name =
-                channel_names::effective_channel_name(&device.id, &channel.id, &channel.name);
+            let display_name = channel_names::effective_channel_name(&device, channel);
             let output_id = zone_outputs.as_ref().and_then(|outputs| {
                 outputs
                     .iter()
@@ -329,14 +327,13 @@ pub fn StudioDeviceCard(
                 Some(channel.name.clone()),
             );
             Some(ComponentRow {
-                name: display_name.clone(),
+                name: display_name,
                 shape: topology_shape_kind(&channel.topology),
                 led_count: channel.led_count as usize,
                 output_id,
                 dom_id: channel_row_dom_id(&zone_key, &device.layout_device_id, &channel.id),
                 slot_id: channel.id.clone(),
                 zone_name: Some(channel.name.clone()),
-                display_name,
                 payload,
             })
         })
@@ -347,13 +344,7 @@ pub fn StudioDeviceCard(
     // The outputs a search found, once it found any of them.
     let search_keys: Vec<(String, Option<String>, String)> = component_rows
         .iter()
-        .map(|row| {
-            (
-                row.slot_id.clone(),
-                row.zone_name.clone(),
-                row.display_name.clone(),
-            )
-        })
+        .map(|row| (row.slot_id.clone(), row.zone_name.clone(), row.name.clone()))
         .collect();
     let physical_id_for_search = device.id.clone();
     let found = Memo::new(move |_| {
@@ -373,9 +364,7 @@ pub fn StudioDeviceCard(
                     for binding in bindings.iter().filter(|binding| {
                         layout_utils::attachment_binding_matches_slot_alias(
                             &binding.slot_id,
-                            Some(slot_id),
-                            zone_name.as_deref(),
-                            display_name,
+                            [Some(slot_id.as_str()), zone_name.as_deref()],
                         )
                     }) {
                         names.push(binding.template_name.clone());
@@ -444,7 +433,7 @@ pub fn StudioDeviceCard(
         scopes.extend(
             component_rows
                 .iter()
-                .map(|row| (row.display_name.clone(), row.payload.clone())),
+                .map(|row| (row.name.clone(), row.payload.clone())),
         );
     }
     let scopes = StoredValue::new(scopes);
@@ -1258,7 +1247,6 @@ fn component_row_view(
         output_id,
         slot_id,
         zone_name,
-        display_name,
         payload,
         dom_id,
     } = row;
@@ -1271,12 +1259,10 @@ fn component_row_view(
     });
 
     // Bindings that target THIS channel, filtered through the shared
-    // alias helper so slot id, zone name, and display name are all
-    // accepted as matches.
+    // alias helper so its slot id and its channel name both match.
     let binding_device = physical_device_id;
     let binding_slot_id = slot_id;
     let binding_zone_name = zone_name;
-    let binding_display = display_name;
     let bindings = Signal::derive(move || {
         studio.attachment_cache.with(|cache| {
             cache
@@ -1286,9 +1272,7 @@ fn component_row_view(
                         .filter(|binding| {
                             layout_utils::attachment_binding_matches_slot_alias(
                                 &binding.slot_id,
-                                Some(&binding_slot_id),
-                                binding_zone_name.as_deref(),
-                                &binding_display,
+                                [Some(binding_slot_id.as_str()), binding_zone_name.as_deref()],
                             )
                         })
                         .cloned()

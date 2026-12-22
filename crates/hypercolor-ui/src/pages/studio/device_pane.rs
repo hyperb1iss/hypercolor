@@ -218,11 +218,7 @@ pub fn DevicePane() -> impl IntoView {
                         terms.push("Screen".to_owned());
                     }
                     terms.push(channel.name.clone());
-                    terms.push(channel_names::effective_channel_name(
-                        &device.id,
-                        &channel.id,
-                        &channel.name,
-                    ));
+                    terms.push(channel_names::effective_channel_name(&device, channel));
                 }
                 for binding in attachments.get(&device.id).into_iter().flatten() {
                     terms.push(binding.template_name.clone());
@@ -422,18 +418,17 @@ fn output_names(
         .as_ref()
         .map(|part| part.slot_id.as_str())
         .or(output.zone_name.as_deref());
-    let channel =
-        slot.and_then(|slot| layout_utils::effective_slot_name(&output.device_id, slot, devices));
-    names.extend(channel.clone());
-    // The driver, the layout, and the owner can each spell a channel their
-    // own way, so a component is found by whichever one it is saved under.
+    names.extend(
+        slot.and_then(|slot| layout_utils::effective_slot_name(&output.device_id, slot, devices)),
+    );
+    // The driver and the layout can each spell a channel their own way, so
+    // a component is found by whichever one it is saved under.
+    let segment = slot
+        .and_then(|slot| layout_utils::device_segment(&output.device_id, slot, devices))
+        .map(|(_, segment)| segment.name.as_str());
+    let spellings = [slot, output.zone_name.as_deref(), segment];
     for binding in bindings.iter().filter(|binding| {
-        layout_utils::attachment_binding_matches_slot_alias(
-            &binding.slot_id,
-            slot,
-            output.zone_name.as_deref(),
-            channel.as_deref().unwrap_or(&output.name),
-        )
+        layout_utils::attachment_binding_matches_slot_alias(&binding.slot_id, spellings)
     }) {
         names.push(binding.template_name.clone());
         names.extend(binding.name.clone());

@@ -92,13 +92,22 @@ pub fn effective_slot_name(
     slot_alias: &str,
     devices: &[api::DeviceSummary],
 ) -> Option<String> {
+    let (device, zone) = device_segment(layout_device_id, slot_alias, devices)?;
+    Some(channel_names::effective_channel_name(device, zone))
+}
+
+/// The channel `slot_alias` names on a device, with the device it is on.
+#[must_use]
+pub fn device_segment<'a>(
+    layout_device_id: &str,
+    slot_alias: &str,
+    devices: &'a [api::DeviceSummary],
+) -> Option<(&'a api::DeviceSummary, &'a api::SegmentSummary)> {
     let device = devices
         .iter()
         .find(|device| device.layout_device_id == layout_device_id)?;
-    let zone = resolve_device_segment_summary(device, Some(slot_alias))?;
-    Some(channel_names::effective_channel_name(
-        &device.id, &zone.id, &zone.name,
-    ))
+    let segment = resolve_device_segment_summary(device, Some(slot_alias))?;
+    Some((device, segment))
 }
 
 /// Whether a device's rail card lists its channels as rows. A device with
@@ -150,7 +159,7 @@ pub fn rail_output_name(zone: &Output, devices: &[api::DeviceSummary]) -> Option
         .iter()
         .find(|device| device.layout_device_id == zone.device_id)?;
     let segment = resolve_device_segment_summary(device, zone.zone_name.as_deref())?;
-    let channel = channel_names::effective_channel_name(&device.id, &segment.id, &segment.name);
+    let channel = channel_names::effective_channel_name(device, segment);
     let generated = zone.name == device.name
         || [channel.as_str(), segment.name.as_str()]
             .into_iter()
@@ -300,9 +309,7 @@ fn effective_device_output_display(
 
     let channel_label = matched_zone.map_or_else(
         || slot_alias.to_owned(),
-        |matched_zone| {
-            channel_names::effective_channel_name(&device.id, &matched_zone.id, &matched_zone.name)
-        },
+        |matched_zone| channel_names::effective_channel_name(device, matched_zone),
     );
     let raw_channel_label = matched_zone.map_or_else(
         || slot_alias.to_owned(),
@@ -488,22 +495,19 @@ pub fn replace_attachment_layout(
     layout.zones.extend(seeded.zones);
 }
 
-pub fn attachment_binding_matches_slot_alias(
+/// Whether a component saved under `binding_slot_id` sits on the channel
+/// that goes by `spellings`: its id, and the names the driver and the layout
+/// give it. The name its owner gave it is not one of them, since a channel
+/// can be called what another one is.
+#[must_use]
+pub fn attachment_binding_matches_slot_alias<'a>(
     binding_slot_id: &str,
-    zone_id: Option<&str>,
-    zone_name: Option<&str>,
-    display_name: &str,
+    spellings: impl IntoIterator<Item = Option<&'a str>>,
 ) -> bool {
-    zone_id_matches_attachment_slot(binding_slot_id, zone_id)
-        || zone_id_matches_attachment_slot(binding_slot_id, zone_name)
-        || slot_id_matches_channel_name(binding_slot_id, display_name)
-}
-
-fn zone_id_matches_attachment_slot(binding_slot_id: &str, candidate: Option<&str>) -> bool {
-    candidate.is_some_and(|candidate| {
-        binding_slot_id.eq_ignore_ascii_case(candidate)
-            || slot_id_matches_channel_name(binding_slot_id, candidate)
-    })
+    spellings
+        .into_iter()
+        .flatten()
+        .any(|spelling| slot_id_matches_channel_name(binding_slot_id, spelling))
 }
 
 pub fn suppressed_attachment_source_zone_ids(layout: &SpatialLayout) -> HashSet<String> {
