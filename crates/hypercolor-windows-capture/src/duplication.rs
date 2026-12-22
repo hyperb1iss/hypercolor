@@ -400,6 +400,11 @@ fn session_rebuild_error(error: CaptureError) -> CaptureError {
     }
 }
 
+// A positive sub-millisecond wait must not turn into DXGI polling.
+fn acquisition_timeout_millis(timeout: Duration) -> u32 {
+    u32::try_from(timeout.as_nanos().div_ceil(1_000_000)).unwrap_or(u32::MAX)
+}
+
 fn gpu_surface_acquire_timeout(requested: Duration, has_pending_routes: bool) -> Duration {
     if has_pending_routes {
         Duration::ZERO
@@ -1199,7 +1204,7 @@ impl DesktopDuplicator {
         )
     }
 
-    fn publish_acquired_clean<F>(
+    fn publish_clean<F>(
         &mut self,
         clean: &RetainedDesktop,
         gpu: Option<&mut PreparedGpuSurfacePlan>,
@@ -1210,7 +1215,9 @@ impl DesktopDuplicator {
         F: FnMut(GpuSurfacePublishOutcome) -> GpuSurfacePublicationDisposition,
     {
         if let Some(plan) = gpu {
-            let pointer_result = self.prepare_gpu_pointer_resource(plan, clean);
+            let pointer_result = self
+                .prepare_gpu_pointer_resource(plan, clean)
+                .inspect_err(|_| plan.clear_route_selection());
             report.gpu = match pointer_result.and_then(|()| {
                 plan.publish_with_feedback(
                     clean,
@@ -1644,15 +1651,15 @@ impl DesktopDuplicator {
 
         let gpu_pending = gpu
             .as_deref()
-            .is_some_and(PreparedGpuSurfacePlan::has_pending_routes);
+            .zip(self.clean_desktop.as_ref())
+            .is_some_and(|(plan, clean)| plan.needs_retained(clean, Instant::now()));
         let cpu_pending = cpu
             .as_deref()
-            .is_some_and(PreparedCpuDesktopReadback::has_pending);
+            .is_some_and(|readback| readback.needs_progress(self.clean_desktop.as_ref()));
         let reduction_pending = reduction
             .as_deref()
-            .is_some_and(PreparedGpuReductionPlan::has_pending_routes);
-        let return_ready = matches!(cpu_lane, CaptureLane::Ready(_) | CaptureLane::Busy)
-            || matches!(reduction_lane, CaptureLane::Ready(_));
+            .is_some_and(|plan| plan.needs_progress(self.clean_desktop.as_ref(), &reduction_lane));
+        let return_ready = matches!(cpu_lane, CaptureLane::Ready(_) | CaptureLane::Busy);
         let acquire_timeout = gpu_surface_acquire_timeout(
             timeout,
             gpu_pending || reduction_pending || cpu_pending || return_ready,
@@ -1687,88 +1694,49 @@ impl DesktopDuplicator {
             reduction: reduction_lane,
             cpu: cpu_lane,
         };
-        if acquired {
-            let clean = clean.as_ref().ok_or_else(|| {
-                CaptureError::windows(
+        let Some(clean) = clean.as_ref() else {
+            if acquired {
+                return Err(CaptureError::windows(
                     "fan out desktop capture",
                     "acquisition produced no retained clean desktop",
-                )
-            })?;
-            if reduction
-                .as_deref()
-                .is_some_and(PreparedGpuReductionPlan::requires_pointer_for_next_publication)
-                && clean.metadata.pointer.visible
-            {
-                let available_bytes = self.available_gpu_memory_bytes()?;
-                gpu_surface::ensure_pointer_resource(
-                    &self.device,
-                    &mut self.gpu_pointer,
-                    &clean.metadata.pointer,
-                    available_bytes,
-                    self.resource_admission.as_ref(),
-                )?;
+                ));
             }
-            self.publish_acquired_clean(
+            return Ok(report);
+        };
+        if reduction
+            .as_deref()
+            .is_some_and(PreparedGpuReductionPlan::requires_pointer_for_next_publication)
+            && clean.metadata.pointer.visible
+        {
+            let available_bytes = self.available_gpu_memory_bytes()?;
+            gpu_surface::ensure_pointer_resource(
+                &self.device,
+                &mut self.gpu_pointer,
+                &clean.metadata.pointer,
+                available_bytes,
+                self.resource_admission.as_ref(),
+            )?;
+        }
+        if !acquired
+            && let Some(plan) = gpu.as_deref_mut()
+            && !plan.select_retained_routes(clean, Instant::now())
+        {
+            gpu = None;
+        }
+        self.publish_clean(clean, gpu, cpu, &mut report, &mut emit);
+        if let Some(plan) = reduction {
+            match plan.submit_selected(
                 clean,
-                gpu.as_deref_mut(),
-                cpu.as_deref_mut(),
-                &mut report,
-                &mut emit,
-            );
-            if let Some(plan) = reduction {
-                match plan.submit_selected(
-                    clean,
-                    self.gpu_pointer.as_ref(),
-                    self.duplication_generation,
-                ) {
-                    Ok(submitted) => match &mut report.reduction {
-                        CaptureLane::Ready(info) => info.merge(submitted),
-                        lane => *lane = CaptureLane::Ready(submitted),
-                    },
-                    Err(error) => report.reduction = CaptureLane::Failed(error),
-                }
-            }
-        } else {
-            if let (Some(plan), Some(clean)) = (gpu, clean.as_ref())
-                && plan.has_pending_routes()
-            {
-                let pointer_result = self.prepare_gpu_pointer_resource(plan, clean);
-                report.gpu = match pointer_result.and_then(|()| {
-                    plan.retry_pending_with_feedback(clean, self.gpu_pointer.as_ref(), &mut emit)
-                }) {
-                    Ok(info) => CaptureLane::Ready(info),
-                    Err(error) => CaptureLane::Failed(error),
-                };
-            }
-            if let (Some(plan), Some(clean)) = (reduction, clean.as_ref()) {
-                if plan.requires_pointer_for_next_publication() && clean.metadata.pointer.visible {
-                    let available_bytes = self.available_gpu_memory_bytes()?;
-                    gpu_surface::ensure_pointer_resource(
-                        &self.device,
-                        &mut self.gpu_pointer,
-                        &clean.metadata.pointer,
-                        available_bytes,
-                        self.resource_admission.as_ref(),
-                    )?;
-                }
-                match plan.submit_selected(
-                    clean,
-                    self.gpu_pointer.as_ref(),
-                    self.duplication_generation,
-                ) {
-                    Ok(submitted) => match &mut report.reduction {
-                        CaptureLane::Ready(info) => info.merge(submitted),
-                        lane => *lane = CaptureLane::Ready(submitted),
-                    },
-                    Err(error) => report.reduction = CaptureLane::Failed(error),
-                }
+                self.gpu_pointer.as_ref(),
+                self.duplication_generation,
+            ) {
+                Ok(submitted) => match &mut report.reduction {
+                    CaptureLane::Ready(info) => info.merge(submitted),
+                    lane => *lane = CaptureLane::Ready(submitted),
+                },
+                Err(error) => report.reduction = CaptureLane::Failed(error),
             }
         }
-
-        if !acquired && let Some(clean) = clean.as_ref() {
-            advance_cpu_clean(clean, cpu, &mut report.cpu);
-        }
-
         Ok(report)
     }
 
@@ -1874,7 +1842,7 @@ impl DesktopDuplicator {
             }
         }
 
-        let timeout_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+        let timeout_ms = acquisition_timeout_millis(timeout);
         let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
         // SAFETY: both out-params are owned locals living past the call, and

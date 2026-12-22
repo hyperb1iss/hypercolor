@@ -22,8 +22,8 @@ cbuffer ReductionParams : register(b0)
     uint RegionHeight;
     uint Filter;
     uint ColorPipeline;
-    uint CursorPolicy;
-    uint Padding;
+    float CurrentWeight;
+    float SceneCutThreshold;
 };
 
 int2 scanout_to_logical(int2 scanout)
@@ -58,7 +58,7 @@ int2 logical_to_scanout(int2 logical)
 
 float4 compose_cursor(uint2 scanout, float4 desktop_sample)
 {
-    if (CursorPolicy == 0 || PointerVisible == 0) {
+    if (PointerVisible == 0) {
         return desktop_sample;
     }
 
@@ -180,21 +180,116 @@ float3 sample_area_exact(uint2 target)
     return sum / max(total_weight, 1.0e-20);
 }
 
+float4 reduce_pixel(uint2 pixel, uint2 extent)
+{
+    // Sample the centered content in its own coordinate space. Padding
+    // outside it must be written on every reuse of the shared texture.
+    uint2 content = uint2(OutputWidth, OutputHeight);
+    uint2 origin = (extent - content) / 2;
+    if (any(pixel < origin) || any(pixel >= origin + content)) {
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+    uint2 target_pixel = pixel - origin;
+    float3 sample;
+    if (Filter == 0) {
+        sample = sample_nearest_exact(target_pixel);
+    } else if (Filter == 1) {
+        sample = sample_bilinear_exact(target_pixel);
+    } else {
+        sample = sample_area_exact(target_pixel);
+    }
+    return float4(encode_color(sample), 1.0);
+}
+
 [numthreads(8, 8, 1)]
 void reduce_desktop_exact(uint3 thread_id : SV_DispatchThreadID)
 {
-    if (thread_id.x >= OutputWidth || thread_id.y >= OutputHeight) {
+    uint2 extent;
+    Target.GetDimensions(extent.x, extent.y);
+    if (all(thread_id.xy < extent)) {
+        Target[thread_id.xy] = reduce_pixel(thread_id.xy, extent);
+    }
+}
+
+Texture2D<float4> Previous : register(t2);
+Texture2D<float> Metric : register(t3);
+RWTexture2D<float4> Staged : register(u1);
+RWTexture2D<float> MetricOut : register(u2);
+
+groupshared float partial[64];
+
+void sum_group(float value, uint lane)
+{
+    partial[lane] = value;
+    GroupMemoryBarrierWithGroupSync();
+    [unroll]
+    for (uint step = 32; step > 0; step >>= 1) {
+        if (lane < step) {
+            partial[lane] += partial[lane + step];
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+}
+
+// Match the CPU materializer's RGBA8 boundary before temporal processing.
+[numthreads(8, 8, 1)]
+void reduce_temporal(uint3 thread_id : SV_DispatchThreadID,
+                     uint3 group_id : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    uint2 extent;
+    Target.GetDimensions(extent.x, extent.y);
+    float delta = 0.0;
+    if (all(thread_id.xy < extent)) {
+        float4 pixel = reduce_pixel(thread_id.xy, extent);
+        pixel.rgb = round(saturate(pixel.rgb) * 255.0) / 255.0;
+        Target[thread_id.xy] = pixel;
+        if (CurrentWeight < 1.0) {
+            float3 previous = Previous.Load(int3(thread_id.xy, 0)).rgb;
+            float3 diff = abs(previous - decode_color(pixel.rgb));
+            delta = diff.r + diff.g + diff.b;
+        }
+    }
+    sum_group(delta, lane);
+    if (lane == 0) {
+        MetricOut[group_id.xy] = partial[0];
+    }
+}
+
+// One group reduces the tile deltas and chooses a single weight for the frame.
+[numthreads(64, 1, 1)]
+void temporal_weight(uint lane : SV_GroupIndex)
+{
+    uint2 tiles;
+    Metric.GetDimensions(tiles.x, tiles.y);
+    float sum = 0.0;
+    for (uint i = lane; i < tiles.x * tiles.y; i += 64) {
+        sum += Metric.Load(int3(i % tiles.x, i / tiles.x, 0));
+    }
+    sum_group(sum, lane);
+    if (lane == 0) {
+        uint2 extent;
+        Desktop.GetDimensions(extent.x, extent.y);
+        float mean = partial[0] / (3.0 * extent.x * extent.y);
+        MetricOut[uint2(0, 0)] = mean > SceneCutThreshold ? 1.0 : CurrentWeight;
+    }
+}
+
+[numthreads(8, 8, 1)]
+void blend_temporal(uint3 thread_id : SV_DispatchThreadID)
+{
+    uint2 extent;
+    Target.GetDimensions(extent.x, extent.y);
+    if (any(thread_id.xy >= extent)) {
         return;
     }
-    float3 sample;
-    if (Filter == 0) {
-        sample = sample_nearest_exact(thread_id.xy);
-    } else if (Filter == 1) {
-        sample = sample_bilinear_exact(thread_id.xy);
-    } else {
-        sample = sample_area_exact(thread_id.xy);
+    float weight = Metric.Load(int3(0, 0, 0));
+    float3 next = decode_color(Desktop.Load(int3(thread_id.xy, 0)).rgb);
+    if (weight < 1.0) {
+        float3 previous = Previous.Load(int3(thread_id.xy, 0)).rgb;
+        next = previous + weight * (next - previous);
     }
-    Target[thread_id.xy] = float4(encode_color(sample), 1.0);
+    Staged[thread_id.xy] = float4(next, 1.0);
+    Target[thread_id.xy] = float4(encode_color(next), 1.0);
 }
 
 [numthreads(8, 8, 1)]
@@ -219,25 +314,4 @@ void reduce_desktop(uint3 thread_id : SV_DispatchThreadID)
     }
 
     Target[thread_id.xy] = float4(sum / max(samples, 1), 1.0);
-}
-
-[numthreads(8, 8, 1)]
-void publish_surface_exact(uint3 thread_id : SV_DispatchThreadID)
-{
-    if (thread_id.x >= OutputWidth || thread_id.y >= OutputHeight) {
-        return;
-    }
-
-    uint2 centered = thread_id.xy * 2 + 1;
-    uint2 numerator = centered * uint2(RegionWidth, RegionHeight);
-    uint2 denominator = uint2(OutputWidth, OutputHeight) * 2;
-    uint2 logical = uint2(RegionX, RegionY) + numerator / denominator;
-    logical = min(
-        logical,
-        uint2(RegionX + RegionWidth - 1, RegionY + RegionHeight - 1)
-    );
-    uint2 source = uint2(logical_to_scanout(int2(logical)));
-
-    float4 desktop = Desktop.Load(int3(source, 0));
-    Target[thread_id.xy] = float4(compose_cursor(source, desktop).rgb, 1.0);
 }

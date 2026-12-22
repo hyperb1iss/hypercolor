@@ -88,14 +88,37 @@ impl GpuReductionBatchInfo {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum ReadbackState {
+    Idle,
+    InFlight,
+    AwaitingAcceptance,
+}
+
 struct ReductionRoute {
     descriptor: Arc<GpuSurfaceDescriptor>,
     reducer: GpuReducer,
     rgba: Box<[u8]>,
-    in_flight: bool,
-    completed: Option<GpuReductionProvenance>,
-    last_submitted_sequence: Option<u64>,
+    state: ReadbackState,
+    provenance: Option<GpuReductionProvenance>,
     selected_for_next_acquisition: bool,
+}
+
+impl ReductionRoute {
+    fn can_submit(&self, sequence: u64) -> bool {
+        self.state == ReadbackState::Idle
+            && self
+                .provenance
+                .as_ref()
+                .is_none_or(|previous| sequence > previous.source_sequence)
+    }
+
+    fn outcome(&self) -> Option<GpuReductionPublishOutcome<'_>> {
+        Some(GpuReductionPublishOutcome {
+            provenance: self.provenance.as_ref()?,
+            pixels: &self.rgba,
+        })
+    }
 }
 
 /// Allocation-complete immutable descriptor-keyed D3D11 reduction plan.
@@ -198,9 +221,8 @@ impl PreparedGpuReductionPlan {
                 descriptor: Arc::new(descriptor.clone()),
                 reducer,
                 rgba: rgba.into_boxed_slice(),
-                in_flight: false,
-                completed: None,
-                last_submitted_sequence: None,
+                state: ReadbackState::Idle,
+                provenance: None,
                 selected_for_next_acquisition: false,
             });
         }
@@ -230,6 +252,16 @@ impl PreparedGpuReductionPlan {
         self.routes.iter().map(|route| route.descriptor.as_ref())
     }
 
+    /// Borrow the last accepted pixels in descriptor preparation order.
+    /// A newer submission leaves them intact until its readback completes.
+    #[must_use]
+    pub fn retained(&self, index: usize) -> Option<GpuReductionPublishOutcome<'_>> {
+        self.routes
+            .get(index)
+            .filter(|route| route.state != ReadbackState::AwaitingAcceptance)
+            .and_then(ReductionRoute::outcome)
+    }
+
     /// Select due physical routes for the next retained acquisition.
     pub fn select_routes_for_next_acquisition<F>(&mut self, mut select: F)
     where
@@ -246,8 +278,7 @@ impl PreparedGpuReductionPlan {
     pub fn has_selected_routes(&self) -> bool {
         self.routes.iter().any(|route| {
             (!self.selection_controlled || route.selected_for_next_acquisition)
-                && !route.in_flight
-                && route.completed.is_none()
+                && route.state == ReadbackState::Idle
         })
     }
 
@@ -256,7 +287,23 @@ impl PreparedGpuReductionPlan {
     pub fn has_pending_routes(&self) -> bool {
         self.routes
             .iter()
-            .any(|route| route.in_flight || route.completed.is_some())
+            .any(|route| route.state != ReadbackState::Idle)
+    }
+
+    pub(super) fn needs_progress(
+        &self,
+        clean: Option<&RetainedDesktop>,
+        poll: &super::CaptureLane<GpuReductionBatchInfo>,
+    ) -> bool {
+        // A successful poll can be empty on an unchanged desktop.
+        matches!(poll, super::CaptureLane::Ready(info) if info.completed() > 0)
+            || self.has_pending_routes()
+            || clean.is_some_and(|clean| {
+                self.routes.iter().any(|route| {
+                    (!self.selection_controlled || route.selected_for_next_acquisition)
+                        && route.can_submit(clean.metadata.sequence)
+                })
+            })
     }
 
     /// Checked D3D11 texture bytes retained by this plan.
@@ -319,8 +366,7 @@ impl PreparedGpuReductionPlan {
     pub(super) fn requires_pointer_for_next_publication(&self) -> bool {
         self.routes.iter().any(|route| {
             (!self.selection_controlled || route.selected_for_next_acquisition)
-                && !route.in_flight
-                && route.completed.is_none()
+                && route.state == ReadbackState::Idle
                 && route.descriptor.cursor() == GpuSurfaceCursorPolicy::Include
         })
     }
@@ -361,16 +407,18 @@ impl PreparedGpuReductionPlan {
     {
         let mut report = GpuReductionBatchInfo::default();
         for route in &mut self.routes {
-            if route.completed.is_none()
-                && route.in_flight
+            if route.state == ReadbackState::InFlight
                 && let Some(frame) = route
                     .reducer
                     .poll_preallocated(&mut route.rgba)
                     .map_err(capture_gpu_error)?
             {
+                // The copy replaced the retained pixels. Invalidate their old
+                // identity even if validation of the new frame fails.
+                route.provenance = None;
+                route.state = ReadbackState::Idle;
                 validate_reduced_frame(route, &frame)?;
-                route.in_flight = false;
-                route.completed = Some(provenance(
+                route.provenance = Some(provenance(
                     self.plan_generation,
                     self.adapter_luid,
                     self.duplication_generation,
@@ -379,20 +427,17 @@ impl PreparedGpuReductionPlan {
                     &route.descriptor,
                     &frame,
                 )?);
+                route.state = ReadbackState::AwaitingAcceptance;
                 report.readback_bytes = report
                     .readback_bytes
                     .saturating_add(u64::try_from(frame.bytes).unwrap_or(u64::MAX));
             }
-            let Some(provenance) = route.completed.as_ref() else {
-                continue;
-            };
-            report.completed += 1;
-            let disposition = emit(GpuReductionPublishOutcome {
-                provenance,
-                pixels: &route.rgba,
-            });
-            if disposition == GpuReductionPublicationDisposition::Accepted {
-                route.completed = None;
+            if route.state == ReadbackState::AwaitingAcceptance {
+                report.completed += 1;
+                let outcome = route.outcome().expect("completed readback has provenance");
+                if emit(outcome) == GpuReductionPublicationDisposition::Accepted {
+                    route.state = ReadbackState::Idle;
+                }
             }
         }
         Ok(report)
@@ -423,14 +468,7 @@ impl PreparedGpuReductionPlan {
             if self.selection_controlled && !route.selected_for_next_acquisition {
                 continue;
             }
-            if route.in_flight || route.completed.is_some() {
-                report.busy += 1;
-                continue;
-            }
-            if route
-                .last_submitted_sequence
-                .is_some_and(|sequence| sequence >= clean.metadata.sequence)
-            {
+            if !route.can_submit(clean.metadata.sequence) {
                 report.busy += 1;
                 continue;
             }
@@ -446,8 +484,7 @@ impl PreparedGpuReductionPlan {
                 .map_err(capture_gpu_error)?
             {
                 SubmitOutcome::Submitted => {
-                    route.in_flight = true;
-                    route.last_submitted_sequence = Some(clean.metadata.sequence);
+                    route.state = ReadbackState::InFlight;
                     report.submitted += 1;
                 }
                 SubmitOutcome::Busy => report.busy += 1,

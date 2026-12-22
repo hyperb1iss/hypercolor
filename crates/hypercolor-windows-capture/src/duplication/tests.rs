@@ -159,6 +159,110 @@ fn gpu_reduction_resource_quote_matches_prepared_backing_and_buffers() {
 }
 
 #[test]
+fn reduction_waits_for_new_desktop_content_once_the_retained_frame_is_delivered() {
+    use super::{CaptureLane, GpuReductionPublicationDisposition, PreparedGpuReductionPlan};
+
+    let (device, context) = super::gpu_reduction::test_device().expect("WARP device opens");
+    let extent = CaptureExtent::try_new(4, 4).expect("valid extent");
+    let texture =
+        super::gpu_reduction::test_source(&device, &[127; 64], 4, 4).expect("WARP source opens");
+    let mut clean = super::RetainedDesktop {
+        srv: super::gpu_reduction::create_srv(&device, &texture).expect("source view"),
+        texture,
+        metadata: super::cpu_readback::test_metadata(4, 4, 42),
+        _resource_lease: None,
+    };
+    let descriptor = reduction_quote_descriptor(
+        1,
+        extent,
+        CaptureExtent::try_new(2, 2).expect("valid reduction extent"),
+        GpuSurfaceFilter::Area,
+    );
+    let mut plan = PreparedGpuReductionPlan::prepare(
+        &device,
+        &context,
+        GpuSurfacePlanGeneration::new(NonZeroU64::MIN),
+        Arc::clone(&clean.metadata.source_id),
+        clean.metadata.topology_generation,
+        5,
+        GpuAdapterLuid::new(0, 0),
+        extent,
+        extent,
+        DisplayRotation::Identity,
+        GpuSurfaceSourceColorSpace::RgbFullG22P709,
+        &[descriptor],
+        GpuReductionAdmission::new(u64::MAX, NonZeroU32::MIN),
+    )
+    .expect("WARP reduction plan prepares");
+    let empty = CaptureLane::Ready(super::GpuReductionBatchInfo::default());
+    assert!(!plan.needs_progress(None, &empty));
+    plan.select_routes_for_next_acquisition(|_| false);
+    assert!(!plan.needs_progress(Some(&clean), &empty));
+    plan.select_routes_for_next_acquisition(|_| true);
+    assert!(plan.needs_progress(Some(&clean), &empty));
+    assert_eq!(
+        plan.submit_selected(&clean, None, 5)
+            .expect("submit")
+            .submitted(),
+        1
+    );
+    assert!(plan.needs_progress(None, &empty));
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let info = plan
+            .poll_with_feedback(|_| GpuReductionPublicationDisposition::Retry)
+            .expect("poll WARP readback");
+        assert!(plan.needs_progress(Some(&clean), &CaptureLane::Ready(info)));
+        if info.completed() > 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "WARP readback did not complete");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    assert!(plan.retained(0).is_none(), "unaccepted bytes stay pending");
+    let mut published = None;
+    let accepted = plan
+        .poll_with_feedback(|outcome| {
+            published = Some(outcome.pixels().as_ptr());
+            GpuReductionPublicationDisposition::Accepted
+        })
+        .expect("accept completed readback");
+    assert_eq!(accepted.completed(), 1);
+    let retained = plan
+        .retained(0)
+        .expect("slower consumer can reuse the plane");
+    assert_eq!(retained.provenance().source_sequence, 42);
+    assert_eq!(Some(retained.pixels().as_ptr()), published);
+    let idle = plan
+        .poll_with_feedback(|_| panic!("replay must not re-emit a completed readback"))
+        .expect("static desktop poll");
+    assert_eq!(idle.completed(), 0);
+    plan.select_routes_for_next_acquisition(|_| true);
+    assert!(!plan.needs_progress(Some(&clean), &empty));
+    assert_eq!(
+        plan.submit_selected(&clean, None, 5)
+            .expect("same frame")
+            .submitted(),
+        0
+    );
+    clean.metadata.sequence += 1;
+    plan.select_routes_for_next_acquisition(|_| true);
+    assert!(plan.needs_progress(Some(&clean), &empty));
+    assert_eq!(
+        plan.submit_selected(&clean, None, 5)
+            .expect("new frame")
+            .submitted(),
+        1
+    );
+    let previous = plan
+        .retained(0)
+        .expect("GPU work keeps the old pixels intact");
+    assert_eq!(previous.provenance().source_sequence, 42);
+}
+
+#[test]
 fn native_cpu_readback_resource_quote_matches_prepared_backing() {
     let (device, context) =
         super::gpu_reduction::test_device().expect("WARP readback device opens");
@@ -330,12 +434,11 @@ fn assert_gpu_parity(
 
 #[test]
 fn embedded_capture_shaders_compile_with_the_system_compiler() {
-    super::gpu_reduction::compile_shaders_for_test().expect("both compute entries compile");
+    super::gpu_reduction::compile_shaders_for_test().expect("capture compute entries compile");
 }
 
-#[test]
-fn exact_linear_area_shader_reads_back_only_the_reduced_plane() {
-    let descriptor = GpuSurfaceDescriptor::new(GpuSurfaceDescriptorConfig {
+fn linear_area_config() -> GpuSurfaceDescriptorConfig {
+    GpuSurfaceDescriptorConfig {
         id: GpuSurfaceDescriptorId::new(
             std::num::NonZeroU64::new(71).expect("fixture id is non-zero"),
         ),
@@ -350,7 +453,12 @@ fn exact_linear_area_shader_reads_back_only_the_reduced_plane() {
         cursor: GpuSurfaceCursorPolicy::Exclude,
         algorithm_revision: std::num::NonZeroU32::MIN,
         freshness: Duration::from_secs(1),
-    });
+    }
+}
+
+#[test]
+fn exact_linear_area_surface_matches_reduced_readback_without_staging() {
+    let descriptor = GpuSurfaceDescriptor::new(linear_area_config());
     let checkerboard = [
         0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0xFF,
     ];
@@ -360,6 +468,110 @@ fn exact_linear_area_shader_reads_back_only_the_reduced_plane() {
 
     assert_eq!(reduced, [188, 188, 188, 0xFF]);
     assert_eq!(reduced.len(), 4);
+
+    let fixture = super::gpu_surface::fixture::publish(&checkerboard, 2, 2, &[descriptor])
+        .expect("linear Area publishes to the shared texture");
+    assert_eq!(fixture.plan.readback_byte_len(), 0);
+    assert_eq!(fixture.plan.publication_buffer_byte_len(), 0);
+    let crate::GpuSurfacePublishOutcome::Published(publication) = &fixture.outcomes[0] else {
+        panic!("first Area publication unexpectedly busy");
+    };
+    assert_eq!(
+        publication.provenance().color_pipeline,
+        GpuSurfaceColorPipeline::LinearSdr
+    );
+    let observed = super::gpu_surface::fixture::readback_and_release(&fixture.plan, publication)
+        .expect("test consumer reads the shared texture");
+    assert_eq!(observed, reduced);
+}
+
+#[test]
+fn native_area_weights_partial_cursor_coverage_and_writes_opaque_padding() {
+    let descriptor = GpuSurfaceDescriptor::new(GpuSurfaceDescriptorConfig {
+        source_region: CaptureRegion::full(3, 1),
+        output_extent: CaptureExtent::try_new(2, 3).expect("output extent"),
+        cursor: GpuSurfaceCursorPolicy::Include,
+        ..linear_area_config()
+    })
+    .with_centered_content(CaptureExtent::try_new(2, 1).expect("content extent"))
+    .expect("content fits");
+    let fixture = super::gpu_surface::fixture::publish_with_pointer(
+        &[0, 0, 0, 255].repeat(3),
+        3,
+        1,
+        &[descriptor],
+        pointer(PointerShapeKind::Color, vec![0, 0, 255, 255]),
+    )
+    .expect("cursor-inclusive Area publication");
+    let crate::GpuSurfacePublishOutcome::Published(publication) = &fixture.outcomes[0] else {
+        panic!("first Area publication unexpectedly busy");
+    };
+    assert!(publication.provenance().cursor_composed);
+    let observed = super::gpu_surface::fixture::readback_and_release(&fixture.plan, publication)
+        .expect("test consumer reads the shared texture");
+    // One red pixel spans two thirds of the first footprint in linear light.
+    let mut expected = [0, 0, 0, 255].repeat(6);
+    expected[8] = 213;
+    assert_eq!(observed, expected);
+}
+
+#[test]
+fn native_temporal_area_blends_in_linear_light_and_bypasses_scene_cuts() {
+    use super::gpu_surface::fixture;
+    use crate::{GpuSurfacePublicationDisposition, GpuSurfacePublishOutcome};
+
+    let surface = |id, threshold| {
+        GpuSurfaceDescriptor::new(GpuSurfaceDescriptorConfig {
+            id: GpuSurfaceDescriptorId::new(NonZeroU64::new(id).expect("fixture id")),
+            source_region: CaptureRegion::full(1, 1),
+            cursor: GpuSurfaceCursorPolicy::Include,
+            ..linear_area_config()
+        })
+        .with_temporal_smoothing(Duration::from_millis(10), threshold)
+        .expect("valid temporal policy")
+    };
+    let mut capture = fixture::publish_with_pointer(
+        &[0, 0, 0, 255],
+        1,
+        1,
+        &[surface(21, 1.0), surface(22, 0.3)],
+        pointer(PointerShapeKind::Color, vec![255; 4]),
+    )
+    .expect("initial white frame publishes");
+    let GpuSurfacePublishOutcome::Published(first) = &capture.outcomes[0] else {
+        panic!("first temporal publication unexpectedly busy");
+    };
+    let captured_at = first.provenance().captured_at;
+    for outcome in capture.outcomes.drain(..) {
+        let GpuSurfacePublishOutcome::Published(publication) = outcome else {
+            panic!("initial frame unexpectedly busy");
+        };
+        assert_eq!(
+            fixture::readback_and_release(&capture.plan, &publication).expect("read first frame"),
+            [255; 4]
+        );
+    }
+    // Remove the cursor at one half-life. One branch keeps the exponential
+    // response while the other recognizes the white-to-black scene cut.
+    let half_life = Duration::from_secs_f64(0.01 * std::f64::consts::LN_2);
+    let outcomes = fixture::republish_at(
+        &mut capture,
+        42,
+        GpuSurfacePublicationDisposition::Accepted,
+        captured_at + half_life,
+    )
+    .expect("black frame publishes");
+    assert_eq!(outcomes.len(), 2);
+    for (outcome, expected) in outcomes.iter().zip([[188, 188, 188, 255], [0, 0, 0, 255]]) {
+        let GpuSurfacePublishOutcome::Published(publication) = outcome else {
+            panic!("second temporal frame unexpectedly busy");
+        };
+        assert_eq!(
+            fixture::readback_and_release(&capture.plan, publication).expect("read second frame"),
+            expected
+        );
+    }
+    assert_eq!(capture.plan.readback_byte_len(), 0);
 }
 
 #[test]
@@ -552,6 +764,86 @@ fn exact_gpu_route_selection_is_allocation_free_and_consumed_per_acquisition() {
     let skipped = super::gpu_surface::fixture::republish(&mut fixture, 43)
         .expect("an empty exact selection remains healthy");
     assert!(skipped.is_empty());
+}
+
+#[test]
+fn slower_native_route_consumes_the_last_fresh_frame_once_when_the_desktop_stops() {
+    use super::gpu_surface::fixture;
+    use crate::{GpuSurfacePublicationDisposition::Accepted, GpuSurfacePublishOutcome::Published};
+
+    let fast = Duration::from_secs_f64(1.0 / 60.0);
+    let slow = Duration::from_secs_f64(1.0 / 30.0);
+    let route = |id, period: Duration| {
+        GpuSurfaceDescriptor::new(GpuSurfaceDescriptorConfig {
+            id: GpuSurfaceDescriptorId::new(NonZeroU64::new(id).expect("route id")),
+            freshness: period * 2,
+            ..linear_area_config()
+        })
+    };
+    let routes = [route(1, fast), route(2, slow)];
+    let mut capture = fixture::publish(&[0; 16], 2, 2, &routes).expect("both routes publish");
+    let Published(first) = &capture.outcomes[0] else {
+        panic!("first publication busy")
+    };
+    let start = first.provenance().captured_at;
+    capture
+        .plan
+        .select_routes_for_next_acquisition(|route| route.id() == routes[0].id());
+    let last_update = fixture::republish_at(&mut capture, 42, Accepted, start + fast)
+        .expect("60 Hz route acquires the final update");
+    let [Published(fast_frame)] = last_update.as_slice() else {
+        panic!("only the fast route was due")
+    };
+    assert_eq!(fast_frame.provenance().descriptor.id(), routes[0].id());
+
+    capture.plan.select_routes_for_next_acquisition(|_| true);
+    let retained = fixture::retry_at(&mut capture, Accepted, start + slow)
+        .expect("30 Hz route catches up on the static desktop");
+    let [Published(slow_frame)] = retained.as_slice() else {
+        panic!("only the slower route missed the frame")
+    };
+    assert_eq!(slow_frame.provenance().descriptor.id(), routes[1].id());
+    assert_eq!(slow_frame.provenance().source_sequence, 42);
+    assert_eq!(slow_frame.provenance().captured_at, start + fast);
+    capture.plan.select_routes_for_next_acquisition(|_| true);
+    assert!(
+        fixture::retry_at(&mut capture, Accepted, start + slow + fast)
+            .expect("accepted routes wait for a new acquisition")
+            .is_empty()
+    );
+}
+
+#[test]
+fn retained_cpu_acquisition_respects_each_native_routes_freshness_deadline() {
+    use super::gpu_surface::fixture;
+    use crate::{GpuSurfacePublicationDisposition::Accepted, GpuSurfacePublishOutcome::Published};
+
+    let route = |id, millis| {
+        fixture::descriptor_with_freshness(
+            id,
+            CaptureRegion::full(1, 1),
+            CaptureExtent::try_new(1, 1).expect("output extent"),
+            DisplayRotation::Identity,
+            Duration::from_millis(millis),
+        )
+    };
+    let routes = [route(1, 20), route(2, 80)];
+    let mut capture = fixture::publish(&[0; 4], 1, 1, &routes).expect("initial publication");
+    let captured_at = Instant::now();
+    fixture::retain_cpu_frame(&mut capture, 42, captured_at);
+
+    capture.plan.select_routes_for_next_acquisition(|_| true);
+    let retained = fixture::retry_at(
+        &mut capture,
+        Accepted,
+        captured_at + Duration::from_millis(20),
+    )
+    .expect("an expired sibling does not poison the pump");
+    let [Published(publication)] = retained.as_slice() else {
+        panic!("only the fresh route should dispatch")
+    };
+    assert_eq!(publication.provenance().descriptor.id(), routes[1].id());
+    assert_eq!(publication.provenance().source_sequence, 42);
 }
 
 #[test]
@@ -1343,6 +1635,17 @@ fn static_retry_publishes_only_routes_that_missed_the_latest_clean_frame() {
         .expect("route A retries from retained clean content after reclaim");
     assert_eq!(retried.provenance().source_sequence, 43);
     drop(second_a);
+}
+
+#[test]
+fn native_acquisition_rounds_up_positive_waits_and_preserves_polling() {
+    use super::acquisition_timeout_millis;
+
+    assert_eq!(acquisition_timeout_millis(Duration::ZERO), 0);
+    assert_eq!(acquisition_timeout_millis(Duration::from_nanos(1)), 1);
+    assert_eq!(acquisition_timeout_millis(Duration::from_millis(8)), 8);
+    assert_eq!(acquisition_timeout_millis(Duration::from_micros(8_001)), 9);
+    assert_eq!(acquisition_timeout_millis(Duration::MAX), u32::MAX);
 }
 
 #[test]

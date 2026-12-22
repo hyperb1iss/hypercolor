@@ -235,7 +235,9 @@ fn public_capture_error(error: GpuReductionError) -> CaptureError {
 struct ShaderBytecode {
     reduce: Vec<u8>,
     reduce_exact: Vec<u8>,
-    publish_surface: Vec<u8>,
+    reduce_temporal: Vec<u8>,
+    temporal_weight: Vec<u8>,
+    blend_temporal: Vec<u8>,
 }
 
 static SHADER_BYTECODE: OnceLock<Result<ShaderBytecode, String>> = OnceLock::new();
@@ -262,12 +264,14 @@ fn compiled_shaders() -> Result<&'static ShaderBytecode, GpuReductionError> {
             let entry = unsafe { GetProcAddress(library.0, PCSTR(c"D3DCompile".as_ptr().cast())) }
                 .ok_or_else(|| "resolve D3DCompile: entry point missing".to_owned())?;
             // SAFETY: D3DCompile has the documented ABI represented by the
-            // local function type. The library stays loaded through both calls.
+            // local function type. The library stays loaded through compilation.
             let compile: D3DCompileFn = unsafe { transmute(entry) };
             Ok(ShaderBytecode {
                 reduce: compile_entry(compile, c"reduce_desktop")?,
                 reduce_exact: compile_entry(compile, c"reduce_desktop_exact")?,
-                publish_surface: compile_entry(compile, c"publish_surface_exact")?,
+                reduce_temporal: compile_entry(compile, c"reduce_temporal")?,
+                temporal_weight: compile_entry(compile, c"temporal_weight")?,
+                blend_temporal: compile_entry(compile, c"blend_temporal")?,
             })
         })
         .as_ref()
@@ -356,8 +360,8 @@ struct ShaderParams {
     region_height: u32,
     filter: u32,
     color_pipeline: u32,
-    cursor_policy: u32,
-    padding: u32,
+    current_weight: f32,
+    scene_cut_threshold: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -546,8 +550,8 @@ impl GpuReducer {
             region_height: resources.key.region.height(),
             filter: filter_code(GpuSurfaceFilter::Area),
             color_pipeline: color_pipeline_code(GpuSurfaceColorPipeline::PreserveEncoded),
-            cursor_policy: cursor_policy_code(GpuSurfaceCursorPolicy::Include),
-            padding: 0,
+            current_weight: 1.0,
+            scene_cut_threshold: 1.0,
         };
         update_params(&context, &params_buffer, &params);
         let srvs = [
@@ -625,32 +629,14 @@ impl GpuReducer {
                     && resource.height == shape.visible_height()
             })
         });
-        let params = ShaderParams {
-            source_width: resources.key.width,
-            source_height: resources.key.height,
-            output_width: resources.key.output_width,
-            output_height: resources.key.output_height,
-            stride: 0,
-            rotation: rotation_code(metadata.rotation),
-            pointer_kind: shape.map_or(0, |shape| pointer_kind_code(shape.kind)),
-            pointer_visible: u32::from(
-                descriptor.cursor() == GpuSurfaceCursorPolicy::Include
-                    && pointer_resource.is_some(),
-            ),
-            pointer_x: pointer.position_x,
-            pointer_y: pointer.position_y,
-            pointer_width: shape.map_or(0, |shape| shape.width),
-            pointer_height: shape.map_or(0, |shape| shape.visible_height()),
-            region_x: resources.key.region.origin_x(),
-            region_y: resources.key.region.origin_y(),
-            region_width: resources.key.region.width(),
-            region_height: resources.key.region.height(),
-            filter: filter_code(descriptor.filter()),
-            color_pipeline: color_pipeline_code(descriptor.color_pipeline()),
-            cursor_policy: cursor_policy_code(descriptor.cursor()),
-            padding: 0,
-        };
-        update_params(&context, &params_buffer, &params);
+        update_exact_params(
+            &context,
+            &params_buffer,
+            descriptor,
+            &metadata,
+            pointer_resource.is_some(),
+            None,
+        );
         let srvs = [
             Some(clean.srv.clone()),
             pointer_resource.map(|resource| resource.srv.clone()),
@@ -896,6 +882,58 @@ fn query_poll_flags(progress_kicked: &mut bool) -> u32 {
     }
 }
 
+pub(super) fn update_exact_params(
+    context: &ID3D11DeviceContext,
+    params_buffer: &ID3D11Buffer,
+    descriptor: &GpuSurfaceDescriptor,
+    metadata: &CaptureMetadata,
+    pointer_available: bool,
+    committed_at: Option<std::time::Instant>,
+) {
+    let (current_weight, scene_cut_threshold) =
+        match (descriptor.temporal_smoothing(), committed_at) {
+            (Some((time_constant, threshold)), Some(committed)) => {
+                let elapsed = metadata.captured_at.saturating_duration_since(committed);
+                let alpha = if elapsed.is_zero() {
+                    0.0
+                } else if time_constant.is_zero() {
+                    1.0
+                } else {
+                    1.0 - (-(elapsed.as_secs_f64() / time_constant.as_secs_f64())).exp()
+                };
+                (alpha as f32, threshold)
+            }
+            _ => (1.0, 1.0),
+        };
+    let pointer = &metadata.pointer;
+    let shape = pointer.shape.as_ref().filter(|_| pointer.visible);
+    let params = ShaderParams {
+        source_width: metadata.source_width,
+        source_height: metadata.source_height,
+        output_width: descriptor.content_extent().width(),
+        output_height: descriptor.content_extent().height(),
+        stride: 0,
+        rotation: rotation_code(metadata.rotation),
+        pointer_kind: shape.map_or(0, |shape| pointer_kind_code(shape.kind)),
+        pointer_visible: u32::from(
+            descriptor.cursor() == GpuSurfaceCursorPolicy::Include && pointer_available,
+        ),
+        pointer_x: pointer.position_x,
+        pointer_y: pointer.position_y,
+        pointer_width: shape.map_or(0, |shape| shape.width),
+        pointer_height: shape.map_or(0, |shape| shape.visible_height()),
+        region_x: descriptor.source_region().origin_x(),
+        region_y: descriptor.source_region().origin_y(),
+        region_width: descriptor.source_region().width(),
+        region_height: descriptor.source_region().height(),
+        filter: filter_code(descriptor.filter()),
+        color_pipeline: color_pipeline_code(descriptor.color_pipeline()),
+        current_weight,
+        scene_cut_threshold,
+    };
+    update_params(context, params_buffer, &params);
+}
+
 fn update_params(context: &ID3D11DeviceContext, buffer: &ID3D11Buffer, params: &ShaderParams) {
     // SAFETY: the constant buffer matches ShaderParams byte size and the
     // source pointer remains live through this immediate copy call.
@@ -1107,13 +1145,6 @@ const fn color_pipeline_code(pipeline: GpuSurfaceColorPipeline) -> u32 {
     }
 }
 
-const fn cursor_policy_code(policy: GpuSurfaceCursorPolicy) -> u32 {
-    match policy {
-        GpuSurfaceCursorPolicy::Exclude => 0,
-        GpuSurfaceCursorPolicy::Include => 1,
-    }
-}
-
 fn require_format_support(
     device: &ID3D11Device,
     format: DXGI_FORMAT,
@@ -1147,7 +1178,24 @@ fn create_compute_shader(
 pub(super) fn create_surface_compute_shader(
     device: &ID3D11Device,
 ) -> Result<ID3D11ComputeShader, GpuReductionError> {
-    create_compute_shader(device, &compiled_shaders()?.publish_surface)
+    create_compute_shader(device, &compiled_shaders()?.reduce_exact)
+}
+
+pub(super) struct TemporalShaders {
+    pub(super) reduce: ID3D11ComputeShader,
+    pub(super) weight: ID3D11ComputeShader,
+    pub(super) blend: ID3D11ComputeShader,
+}
+
+impl TemporalShaders {
+    pub(super) fn new(device: &ID3D11Device) -> Result<Self, GpuReductionError> {
+        let shaders = compiled_shaders()?;
+        Ok(Self {
+            reduce: create_compute_shader(device, &shaders.reduce_temporal)?,
+            weight: create_compute_shader(device, &shaders.temporal_weight)?,
+            blend: create_compute_shader(device, &shaders.blend_temporal)?,
+        })
+    }
 }
 
 pub(super) fn create_constant_buffer(
@@ -1170,15 +1218,31 @@ pub(super) fn create_constant_buffer(
         .ok_or_else(|| GpuReductionError::operation("constant buffer creation returned no buffer"))
 }
 
+fn texture_row_units(desc: &D3D11_TEXTURE2D_DESC) -> Result<u32, GpuReductionError> {
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32G32B32A32_FLOAT;
+    // Geometry helpers count four-byte units, including single-channel R32F.
+    if desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT {
+        desc.Width
+            .checked_mul(4)
+            .ok_or_else(|| GpuReductionError::operation("RGBA32F row width overflow"))
+    } else {
+        Ok(desc.Width)
+    }
+}
+
 pub(super) fn create_texture(
     device: &ID3D11Device,
     desc: &D3D11_TEXTURE2D_DESC,
     initial: Option<&D3D11_SUBRESOURCE_DATA>,
 ) -> Result<ID3D11Texture2D, GpuReductionError> {
-    let requested_bytes = checked_rgba_len(desc.Width, desc.Height, "admit D3D11 texture")?;
+    let requested_bytes =
+        checked_rgba_len(texture_row_units(desc)?, desc.Height, "admit D3D11 texture")?;
     if let Some(initial) = initial {
-        let minimum_pitch =
-            checked_rgba_row_pitch(desc.Width, desc.Height, "admit D3D11 texture row pitch")?;
+        let minimum_pitch = checked_rgba_row_pitch(
+            texture_row_units(desc)?,
+            desc.Height,
+            "admit D3D11 texture row pitch",
+        )?;
         if initial.pSysMem.is_null() || initial.SysMemPitch < minimum_pitch {
             return Err(GpuReductionError::operation(
                 "initial D3D11 texture data has invalid row geometry",
@@ -1247,7 +1311,7 @@ fn texture_rgba_bytes(
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     // SAFETY: GetDesc fills a caller-owned descriptor and cannot fail.
     unsafe { texture.GetDesc(&mut desc) };
-    checked_rgba_len(desc.Width, desc.Height, context)
+    checked_rgba_len(texture_row_units(&desc)?, desc.Height, context)
 }
 
 fn classify_allocation_error(
