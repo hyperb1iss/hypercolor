@@ -522,16 +522,20 @@ pub fn decode_chunk(view: &SpaChunkView<'_>, buffers: &mut DoubleBuffer) -> Copy
         return CopyStats::dropped(ChunkDropReason::BufferUnavailable);
     };
     let chunk = &view.data[view.offset..chunk_end];
-    for row in 0..height {
-        let source_row = if view.stride < 0 {
-            height - 1 - row
-        } else {
-            row
-        };
-        let source_start = source_row * stride;
-        let destination_start = row * row_bytes;
-        output[destination_start..destination_start + row_bytes]
-            .copy_from_slice(&chunk[source_start..source_start + row_bytes]);
+    if view.stride >= 0 && stride == row_bytes {
+        output[..total_bytes].copy_from_slice(&chunk[..total_bytes]);
+    } else {
+        for row in 0..height {
+            let source_row = if view.stride < 0 {
+                height - 1 - row
+            } else {
+                row
+            };
+            let source_start = source_row * stride;
+            let destination_start = row * row_bytes;
+            output[destination_start..destination_start + row_bytes]
+                .copy_from_slice(&chunk[source_start..source_start + row_bytes]);
+        }
     }
     buffers.completed = Some(DecodedChunk {
         plane: DoubleBufferedPlane {
@@ -3747,9 +3751,9 @@ impl WaylandAnalysisState {
                 }
                 .byte_len()
                 .ok_or(CaptureFrameError::StorageSizeOverflow)?;
-                let mut plane = self.plane_pool().try_acquire(rgba_len)?;
-                plane.resize(rgba_len, 0);
-                convert_packed_to_rgba(&decoded, &mut plane);
+                let plane = self
+                    .plane_pool()
+                    .try_overwrite(rgba_len, |rgba| convert_packed_to_rgba(&decoded, rgba))?;
                 drop(decoded.plane);
                 self.capture_frame(
                     decoded.captured_at,
@@ -3757,7 +3761,7 @@ impl WaylandAnalysisState {
                     decoded.height,
                     decoded.crop,
                     decoded.transform,
-                    rgba_storage(decoded.width, plane.freeze()),
+                    rgba_storage(decoded.width, plane),
                     CaptureColorimetry::SRGB,
                 )
             }

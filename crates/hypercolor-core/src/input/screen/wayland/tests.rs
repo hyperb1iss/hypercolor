@@ -1332,6 +1332,60 @@ fn decode_honors_chunk_offset_size_and_row_padding() {
 }
 
 #[test]
+fn tight_rows_copy_only_the_active_pixels_at_the_chunk_offset() {
+    let mapped = [90, 1, 2, 3, 4, 5, 6, 7, 8, 91];
+    let mut buffers = DoubleBuffer::try_with_capacity(8).expect("two callback planes");
+    for stride in [0, 4] {
+        let stats = decode_chunk(&rgba_view(&mapped, 1, 9, stride, 1, 2), &mut buffers);
+        assert_eq!(stats.bytes_copied(), 8);
+        assert_eq!(stats.rows_copied(), 2);
+        assert_eq!(buffers.latest_bytes(), Some(&mapped[1..9]));
+    }
+}
+
+#[test]
+fn analysis_reuses_initialized_pixels_and_readmits_larger_planes() {
+    let coordinator = ScreenByteAdmissionCoordinator::new(ScreenAdmissionCapacity::new(24, 24));
+    let pool = super::CapturePlanePool::with_admission_coordinator(coordinator.clone());
+    let first = pool
+        .try_overwrite(8, |bytes| bytes.fill(0xa5))
+        .expect("first plane");
+    let pointer = first.as_ref().as_ptr();
+    drop(first);
+
+    let next = pool
+        .try_overwrite(8, |bytes| {
+            assert_eq!(bytes, &[0xa5; 8]);
+            bytes.fill(0x42);
+        })
+        .expect("same-size plane");
+    assert_eq!(next.as_ref().as_ptr(), pointer);
+    assert_eq!(next.as_ref(), &[0x42; 8]);
+    drop(next);
+    assert!(matches!(
+        pool.try_overwrite(20, |_| panic!("rejected growth must not call the writer")),
+        Err(CaptureFrameError::PlaneCapacityExceeded {
+            requested_bytes: 20,
+            available_bytes: 16
+        })
+    ));
+    assert_eq!(coordinator.snapshot().reserved_bytes(), 8);
+    assert_eq!(pool.allocation_count(), 1);
+
+    let larger = pool
+        .try_overwrite(16, |bytes| {
+            assert_eq!(bytes, &[0; 16]);
+            bytes.fill(0x55);
+        })
+        .expect("growth fits with overlap");
+    assert_eq!(larger.as_ref(), &[0x55; 16]);
+    assert_eq!(coordinator.snapshot().reserved_bytes(), 16);
+    assert_eq!(pool.allocation_count(), 2);
+    drop(larger);
+    assert!(pool.try_acquire(16).expect("public lease").is_empty());
+}
+
+#[test]
 fn callback_planes_are_admitted_before_allocation_and_retained_by_inflight_frames() {
     let coordinator = ScreenByteAdmissionCoordinator::new(ScreenAdmissionCapacity::new(32, 32));
     let mut buffers = DoubleBuffer::try_with_capacity_and_admission(16, &coordinator)
