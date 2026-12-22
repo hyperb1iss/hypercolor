@@ -1691,9 +1691,13 @@ impl PreviewPacer {
 
     fn advance(&mut self, now: tokio::time::Instant) {
         self.last_attempt = Some(now);
-        let next = self.deadline + self.period;
-        // Don't replay missed ticks after a stall.
-        self.deadline = if next > now { next } else { now + self.period };
+        // Skip missed ticks without shifting the next send behind the next picture.
+        self.deadline = crate::deadline::advance_deadline(
+            self.deadline.into_std(),
+            self.period,
+            now.into_std(),
+        )
+        .into();
     }
 }
 
@@ -3843,13 +3847,14 @@ mod tests {
     }
 
     #[test]
-    fn preview_stalls_resume_one_full_interval_after_the_attempt() {
+    fn preview_stalls_skip_expired_ticks_without_moving_future_deadlines() {
         let mut pacer = PreviewPacer::new();
         let period = Duration::from_millis(100);
-        for intervals in [1, 5] {
-            let stalled = pacer.deadline(10) + intervals * period;
+        for (intervals, extra_ms) in [(1, 0), (5, 0), (3, 75), (2, 99)] {
+            let missed = pacer.deadline(10) + intervals * period;
+            let stalled = missed + Duration::from_millis(extra_ms);
             pacer.advance(stalled);
-            assert_eq!(pacer.deadline(10), stalled + period);
+            assert_eq!(pacer.deadline(10), missed + period);
         }
     }
 
