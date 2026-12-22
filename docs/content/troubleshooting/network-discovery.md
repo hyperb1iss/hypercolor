@@ -1,47 +1,49 @@
 +++
 title = "Network device not discovered"
-description = "VLAN/AP isolation, mDNS not crossing subnets, firewall blocking multicast, and the known-IP escape hatch."
+description = "Find out why a network light does not show up: vendor app switches, firewalls, Wi-Fi client isolation, separate subnets, and how to give Hypercolor a fixed address instead."
 weight = 30
 +++
 
-Network devices (Hue, Nanoleaf, WLED, Govee, Twinkly, WiZ, Yeelight) rely on mDNS multicast or UDP broadcast for automatic discovery. Three network configurations reliably break that: **AP/client isolation**, **VLAN segmentation**, and **multicast firewall rules**. This page walks through diagnosing which one you have and how to work around it using per-driver static IP lists.
+Work through these steps in order when a Hue bridge, Nanoleaf controller, WLED board, or any other network light does not appear in `hypercolor devices list`. Most cases come down to a switch in the vendor's app, a firewall, or a network that keeps the search from reaching the light.
 
-{{< img path="img/ui/ui-devices.webp" alt="Device discovery in the Hypercolor web UI" />}}
+Pixel controllers (sACN, Art-Net, DDP) are never searched for. If one is missing, check its entry in the config; see [Pixel controllers](@/hardware/pixel-controllers.md#troubleshooting).
 
-## How discovery works
+## 1. Check the vendor app
 
-When a scan runs (at startup, on a periodic interval, or triggered manually), each network driver uses mDNS multicast on `224.0.0.251:5353`. Devices on the same Layer 2 segment respond; the daemon registers them and keeps them connected. If mDNS reaches the device, discovery is automatic and requires no configuration.
+Some lights ignore local control until you allow it:
 
-The daemon also advertises itself using the service type `_hypercolor._tcp.local.` via the `network.mdns_publish` config flag (default `true`). If you can resolve that name from another machine on the same subnet, basic mDNS is working.
+- **Govee:** LAN Control must be on for each light in the Govee Home app. [Details](@/hardware/govee.md#turn-on-lan-control)
+- **Yeelight:** LAN Control must be on for each light in the Yeelight app. [Details](@/hardware/yeelight.md#turn-on-lan-control-first)
+- **WiZ:** local communication must be allowed in the WiZ app. [Details](@/hardware/wiz.md#prerequisites)
 
-Discovery is controlled by `discovery.mdns_enabled` in `hypercolor.toml` (default `true`). Disabling it suppresses the mDNS listener but does not affect direct IP probe paths; those run regardless.
+Every light also has to be set up in its own app once, so that it is on your Wi-Fi.
 
-Default scan timeout is **10 seconds**, clamped between 100 ms and 60 seconds.
+## 2. Check that the light is reachable
 
-## Diagnosing the problem
-
-Before touching config, confirm the device is actually reachable at the IP level:
+Find the light's address in its app or your router's device list, then ping it from the machine that runs Hypercolor:
 
 ```bash
-# Replace 192.168.1.42 with your device's IP
 ping -c 3 192.168.1.42
 ```
 
-If `ping` fails, the issue is IP routing, not mDNS. Fix the network path first.
+If the ping gets no answer, go to [Client isolation](#client-isolation) and [Separate subnets](#separate-subnets). A few lights never answer a ping, so also check that the address is right and that the vendor's app can reach the light over Wi-Fi with your phone's mobile data off.
 
-If `ping` succeeds but discovery still misses the device, run a targeted scan and watch the result:
-
-```bash
-hypercolor devices discover --target wled --timeout 15
-```
-
-The scan returns a `scan_id` and `status: scanning`. After it completes, list devices:
+## 3. Scan and read the result
 
 ```bash
+hypercolor devices discover --timeout 20
 hypercolor devices list
 ```
 
-For the full machine-readable scan result including per-scanner diagnostics, use the API directly with `wait: true`:
+The scan runs in the background, so wait until the timeout has passed before you list. A light listed as `known` was found. Before Hypercolor connects to it, it has to be [added to a zone](@/hardware/network-devices.md#add-a-new-light-to-a-zone). Hue and Nanoleaf need [pairing](@/hardware/network-devices.md#pairing-and-credentials) before that.
+
+If you get `Discovery target 'wled' is disabled by config (drivers.wled.enabled=false)`, the driver is turned off. Turn it on under **Settings > Finding devices**, or run:
+
+```bash
+hypercolor config set drivers.wled.enabled true
+```
+
+For details on what the scan did, ask the API to wait for it:
 
 ```bash
 curl -s -X POST http://localhost:9420/api/v1/devices/discover \
@@ -49,189 +51,126 @@ curl -s -X POST http://localhost:9420/api/v1/devices/discover \
   -d '{"targets": ["wled"], "timeout_ms": 15000, "wait": true}'
 ```
 
-The response includes a `scanners` array with each scanner's duration, discovered count, status, and any error message. A `partial` status means the scan may have missed devices, and its `gaps` list says why (a failed send, a device that answered but could not be read, more replies than one scan admits). Hypercolor applies what a partial scan found. A gap that names one device keeps only that device, and any other gap keeps all of the driver's devices connected, because a device missing from such a scan may simply not have been seen.
+The `scanners` list shows each driver's `status`, how many devices it found, and any `error`. `partial` means the scan may have missed something, and `gaps` says why: a search that could not be sent, a light that answered but could not be read, or more replies than one scan accepts. Hypercolor does not disconnect a light just because an incomplete scan missed it.
 
-## Common causes
+## 4. Rule out the cause
 
-### AP/client isolation
+### A firewall on your machine
 
-Consumer Wi-Fi access points and most enterprise Wi-Fi controllers support **client isolation** (also called AP isolation or wireless isolation). When enabled, this drops all Layer 2 traffic between wireless clients, including mDNS multicast. Your host machine and your WLED controller may be on the same SSID but cannot reach each other.
+Searches go out by multicast or broadcast, and each light replies from its own address. Many Linux firewalls treat those replies as unrequested traffic and drop them, so the scan finds nothing although the light answered. What to do depends on the light.
 
-**Fix:** Disable client isolation in your AP's settings. The option is usually under Wireless > Advanced or a "Client Isolation" toggle. On enterprise gear (UniFi, Meraki, Aruba) it is a per-SSID or per-WLAN policy.
+**LIFX, Twinkly, WiZ, and Yeelight** reply to a port that changes with every scan, so there is no narrow rule to write. List their [addresses](#fixed-addresses) instead. Hypercolor then contacts each light directly, and the firewall lets the answer in. If one still does not appear, [allow that light by its address](#allow-one-light-by-its-address).
 
-If you cannot change the AP policy, use the [known-IP escape hatch](#the-known-ip-escape-hatch) below.
-
-### mDNS not crossing subnets
-
-mDNS is link-local by definition: multicast packets with TTL=1 die at the first router hop. If your devices are on a different subnet than the machine running Hypercolor (even a VLAN on the same physical switch), mDNS will not cross that boundary without a multicast proxy.
-
-**Fix:** Run an mDNS reflector or proxy on your router to bridge the two segments. Common options:
-
-- **Avahi** (`avahi-daemon --reflector`) on Linux routers
-- **mdns-repeater** on OpenWrt
-- **Bonjour Proxy** on UniFi (Settings > Networks > your VLAN > mDNS)
-
-Alternatively, move the device to the same subnet as the Hypercolor host, or use the [known-IP escape hatch](#the-known-ip-escape-hatch).
-
-### Multicast blocked by firewall rules
-
-Some firewall configurations block `224.0.0.251` (the mDNS group address) or all multicast traffic on the interface. This is common on hardened server setups or when iptables/nftables rules are generated automatically.
-
-**Diagnosis:**
+**Govee** lights reply to UDP port 4002. Open that port to your own network, replacing the range with yours:
 
 ```bash
-# Check if mDNS traffic is reaching the interface
-sudo tcpdump -i <interface> port 5353 -n
+# ufw
+sudo ufw allow proto udp from 192.168.1.0/24 to any port 4002
+
+# firewalld
+sudo firewall-cmd --add-rich-rule='rule family="ipv4" source address="192.168.1.0/24" port port="4002" protocol="udp" accept'
 ```
 
-Trigger a scan from another terminal while `tcpdump` is running. If you see outgoing queries but no replies, the device is not responding (or AP isolation is blocking it). If you see neither, the kernel or a firewall rule is dropping the multicast traffic outbound.
+This works while Hypercolor has port 4002 to itself. If another program holds it, Hypercolor listens on a port Linux picks, and the rule does not help.
 
-**Fix on Linux (iptables):**
+**Philips Hue, Nanoleaf, and WLED** announce themselves over mDNS, on UDP port 5353. ufw lets that in unless you changed its defaults. With firewalld, turn it on:
 
 ```bash
-sudo iptables -A OUTPUT -p udp --dport 5353 -d 224.0.0.251 -j ACCEPT
-sudo iptables -A INPUT  -p udp --sport 5353 -s 224.0.0.0/4  -j ACCEPT
+sudo firewall-cmd --add-service=mdns
 ```
 
-Persist via your distribution's iptables service or an equivalent nftables ruleset.
+A ufw rule stays until you delete it. A firewalld rule is gone after a reload or a restart, so scan first, and if your lights appear, run the same command again with `--permanent` added.
 
-## The known-IP escape hatch
-
-When mDNS is unavailable and you cannot fix the network topology, each network driver supports a list of IPs that are always probed directly during discovery, no multicast required. Add these in `~/.config/hypercolor/hypercolor.toml` (Linux) or `%APPDATA%\hypercolor\hypercolor.toml` (Windows).
-
-The key name differs per driver:
-
-### WLED
-
-```toml
-[drivers.wled]
-known_ips = ["192.168.10.50", "192.168.10.51"]
-```
-
-WLED merges `known_ips` with any cached probe results from previous scans, so the list only needs to contain devices not already known.
-
-### Govee
-
-```toml
-[drivers.govee]
-known_ips = ["192.168.10.60"]
-```
-
-The Govee driver uses LAN UDP for local control. Devices in `known_ips` are always probed; cloud-only SKUs still require the Govee Cloud API regardless of IP reachability.
-
-### Nanoleaf
-
-Nanoleaf uses `device_ips` rather than `known_ips`:
-
-```toml
-[drivers.nanoleaf]
-device_ips = ["192.168.10.70"]
-```
-
-Devices at these addresses are contacted directly; mDNS is used in addition when available.
-
-### LIFX
-
-LIFX discovers by UDP broadcast rather than mDNS, so it fails in the same places broadcast does (separate subnets, AP isolation). It also uses `device_ips`:
-
-```toml
-[drivers.lifx]
-device_ips = ["192.168.10.80"]
-```
-
-Set `broadcast_discovery = false` as well if you want Hypercolor to contact only the listed lights.
-### Twinkly
-
-Twinkly also uses `device_ips`:
-
-```toml
-[drivers.twinkly]
-device_ips = ["192.168.10.80"]
-```
-
-Each address is probed over HTTP on port 80, so lights on another VLAN only need TCP 80 and UDP 7777 open from the Hypercolor host. Set `broadcast_discovery = false` to stop the discovery broadcast entirely.
-
-### WiZ
-
-WiZ uses `device_ips` as well:
-
-```toml
-[drivers.wiz]
-device_ips = ["192.168.10.90"]
-```
-
-Each address is probed on UDP port 38899, which is the only port WiZ needs. `broadcast_discovery = false` stops the registration broadcast.
-
-### Yeelight
-
-Yeelight uses `device_ips` too:
-
-```toml
-[drivers.yeelight]
-device_ips = ["192.168.10.95"]
-```
-
-Each address is searched on UDP port 1982 and controlled on TCP port 55443. Music mode also needs the light to open a TCP connection back to the Hypercolor host, so allow incoming TCP from the lights' VLAN. LAN Control must be on in the Yeelight app either way.
-
-### Philips Hue
-
-Hue uses `bridge_ips` to locate the Hue Bridge when mDNS is unavailable:
-
-```toml
-[drivers.hue]
-bridge_ips = ["192.168.10.1"]
-```
-
-Only the Bridge IP is needed; individual Hue lights are enumerated from the bridge automatically after pairing.
-
-After editing the config, trigger a fresh scan to pick up the statically configured devices:
+To take the rules out again:
 
 ```bash
-hypercolor devices discover --timeout 15
+# ufw
+sudo ufw delete allow proto udp from 192.168.1.0/24 to any port 4002
+
+# firewalld
+sudo firewall-cmd --remove-rich-rule='rule family="ipv4" source address="192.168.1.0/24" port port="4002" protocol="udp" accept'
+sudo firewall-cmd --remove-service=mdns
 ```
 
-## Checking driver enabled state
+With firewalld, a rule you also added with `--permanent` comes back at the next restart. Run its remove command a second time with `--permanent`.
 
-If you scan a specific target and get an error like `Discovery target 'wled' is disabled by config (drivers.wled.enabled=false)`, the driver has been explicitly disabled. Re-enable it:
+The Windows installer adds rules for Hypercolor itself. If you use another firewall there, allow `hypercolor-daemon.exe`.
 
-```toml
-[drivers.wled]
-enabled = true
-```
+#### Allow one light by its address
 
-Drivers default to enabled unless explicitly set otherwise. The error message always names the exact config key to change.
+Start with a [fixed address](#fixed-addresses), which is enough to find and control a light. Two features need more. Yeelight [music mode](@/hardware/yeelight.md#music-mode) and Nanoleaf [touch](@/hardware/nanoleaf.md#touch-input) have the light contact your machine, on a port Linux picks each time, normally between 32768 and 60999.
 
-## Disabling mDNS entirely
+No narrow rule covers that. The one below opens the whole range to a single address, and so to every program on your machine that listens there. Use it to find out whether the firewall is the cause, then remove it. If you decide to keep it for one of those features, reserve the light's address in your router first. Otherwise the rule will one day apply to another device.
 
-If your network has no mDNS infrastructure and you are using static IPs for all devices, you can turn off the mDNS listener to reduce startup noise:
-
-```toml
-[discovery]
-mdns_enabled = false
-```
-
-This does not affect the known-IP probe path: direct IP probes run regardless of this flag.
-
-## Still not found?
-
-{% <callout type="tip"> %}
-After adding static IPs, run `hypercolor devices discover --timeout 15` or higher. Some devices (especially Govee on cold probes) take longer than the 10-second default.
-{% </callout> %}
-
-If a device appears in the scan result but immediately disappears, it likely requires pairing before it will accept connections. Run:
+Music mode uses `tcp`, as shown. For touch, or for a search reply, write `udp` instead:
 
 ```bash
-hypercolor devices pair <device-name-or-id>
+# ufw
+sudo ufw allow proto tcp from 192.168.1.60 to any port 32768:60999
+
+# firewalld, until the next restart
+sudo firewall-cmd --add-rich-rule='rule family="ipv4" source address="192.168.1.60" port port="32768-60999" protocol="tcp" accept'
 ```
 
-For device-specific pairing flows and known quirks, see the hardware pages:
+To remove it:
 
-- [Philips Hue](@/hardware/hue.md)
-- [Nanoleaf](@/hardware/nanoleaf.md)
-- [WLED](@/hardware/wled.md)
-- [Govee](@/hardware/govee.md)
-- [Twinkly](@/hardware/twinkly.md)
-- [WiZ](@/hardware/wiz.md)
-- [Yeelight](@/hardware/yeelight.md)
+```bash
+# ufw
+sudo ufw delete allow proto tcp from 192.168.1.60 to any port 32768:60999
 
-For general device-not-found problems covering USB and SMBus devices as well, see [Devices not found](@/troubleshooting/devices-not-found.md).
+# firewalld; add --permanent and run it again if you made the rule permanent
+sudo firewall-cmd --remove-rich-rule='rule family="ipv4" source address="192.168.1.60" port port="32768-60999" protocol="tcp" accept'
+```
+
+To see whether replies reach the machine at all, watch the light's address while you scan from another terminal. Your router or the vendor's app shows the address:
+
+```bash
+sudo tcpdump -n -i <interface> host 192.168.1.60
+```
+
+Searches going out with no replies coming back point to the network or the light. Replies arriving while Hypercolor still finds nothing point to the firewall.
+
+### Client isolation
+
+Many access points can stop Wi-Fi devices from talking to each other. The setting is called client isolation, AP isolation, or wireless isolation, and guest networks usually have it on. Turn it off for the network your lights use, or move the lights to a network without it. If the machine running Hypercolor is on Wi-Fi as well, fixed addresses do not help, because the access point blocks direct traffic too.
+
+### Separate subnets
+
+Multicast and broadcast searches stop at the router. If your lights are on another subnet or VLAN, such as an IoT network, give Hypercolor their [addresses](#fixed-addresses) and let your router pass the [ports](@/hardware/network-devices.md#ports-and-firewalls) each vendor needs.
+
+For Hue, Nanoleaf, and WLED you can instead forward mDNS between the networks. Avahi does it with `enable-reflector=yes`, and many routers have an mDNS or Bonjour option. That does not help Govee, LIFX, Twinkly, WiZ, or Yeelight, which use their own searches.
+
+### Docker and virtual machines
+
+A daemon inside a bridged container or a NAT virtual machine is on a separate subnet, so the same rules apply. Use host networking, or fixed addresses.
+
+## Fixed addresses
+
+Hypercolor contacts these addresses directly on every scan, without multicast or broadcast:
+
+| Vendor | Setting |
+|---|---|
+| Philips Hue | `drivers.hue.bridge_ips` (the bridge only; it lists its own lights) |
+| Nanoleaf | `drivers.nanoleaf.device_ips` |
+| WLED | `drivers.wled.known_ips` |
+| Govee | `drivers.govee.known_ips` |
+| LIFX | `drivers.lifx.device_ips` |
+| Twinkly | `drivers.twinkly.device_ips` |
+| WiZ | `drivers.wiz.device_ips` |
+| Yeelight | `drivers.yeelight.device_ips` |
+
+```bash
+hypercolor config set drivers.wled.known_ips '["192.168.10.50", "192.168.10.51"]'
+```
+
+The change applies right away and starts a scan. Each `config set` replaces the whole list. If you edit `hypercolor.toml` by hand instead, restart the daemon afterwards. Reserve the addresses in your router so they do not change.
+
+With every address listed, you can also turn the searches off. `discovery.mdns_enabled` covers Hue, Nanoleaf, and WLED. LIFX, Twinkly, and WiZ have `broadcast_discovery`, and Yeelight has `multicast_discovery`:
+
+```bash
+hypercolor config set discovery.mdns_enabled false
+```
+
+## Still missing?
+
+Run `hypercolor diagnose`, and include its output and the light's model when you [open an issue](https://github.com/hyperb1iss/hypercolor/issues). For USB and motherboard devices, see [Devices not found](@/troubleshooting/devices-not-found.md).

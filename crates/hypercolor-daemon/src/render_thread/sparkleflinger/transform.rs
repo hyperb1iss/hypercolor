@@ -143,22 +143,10 @@ fn sample_transformed_layer(
     let mut pixels = vec![0; len];
     let sampler = LayerSampler::new(source.width(), source.height(), target_width, target_height);
     let prepared = sampler.prepare(transform);
-    let stride = target_width as usize * BYTES_PER_PIXEL;
-    for (y, row) in (0..target_height).zip(pixels.chunks_exact_mut(stride)) {
-        let (mut local_x, mut local_y) = prepared.row_origin(y);
-        for pixel in row.as_chunks_mut::<BYTES_PER_PIXEL>().0 {
-            let color = match transform.fit {
-                FitMode::Tile | FitMode::Mirror => {
-                    prepared.sample_repeated(source, local_x, local_y)
-                }
-                FitMode::Contain | FitMode::Cover | FitMode::Stretch => prepared
-                    .source_normalized_for(local_x, local_y)
-                    .map_or(Rgba::TRANSPARENT, |(nx, ny)| source.sample_nearest(nx, ny)),
-            };
-            *pixel = [color.r, color.g, color.b, color.a];
-            local_x += prepared.step_x.0;
-            local_y += prepared.step_x.1;
-        }
+    if transform.rotation == 0.0 {
+        prepared.sample_axis_aligned(source, &mut pixels, target_width, target_height);
+    } else {
+        prepared.sample_general(source, &mut pixels, target_width, target_height);
     }
     Canvas::from_vec(pixels, target_width, target_height)
 }
@@ -279,6 +267,77 @@ struct PreparedLayerSampler {
 }
 
 impl PreparedLayerSampler {
+    fn sample_axis_aligned(self, source: &Canvas, pixels: &mut [u8], width: u32, height: u32) {
+        let fit = self.transform.fit;
+        // The axes are independent. A zero on the unused axis samples the
+        // center of the drawn image and always passes the bounds check.
+        // Keep the same incremental x positions as the rotated scanline. Computing
+        // x * step instead changes which texel wins at half-pixel boundaries.
+        let mut local_x = self.row_origin(0).0;
+        let columns: Vec<u32> = (0..width)
+            .map(|_| {
+                let column = match fit {
+                    FitMode::Tile | FitMode::Mirror => {
+                        repeated_axis(self.repeat_anchor.0 + local_x, source.width(), fit)
+                    }
+                    FitMode::Contain | FitMode::Cover | FitMode::Stretch => self
+                        .source_normalized_for(local_x, 0.0)
+                        .map(|(nx, _)| nearest_axis(nx, source.width())),
+                };
+                local_x += self.step_x.0;
+                // An out-of-range column leaves the target transparent.
+                column.unwrap_or(source.width())
+            })
+            .collect();
+        let source_pixels = source.as_rgba_bytes().as_chunks::<BYTES_PER_PIXEL>().0;
+        let source_width = source.width() as usize;
+        let rows = pixels
+            .as_chunks_mut::<BYTES_PER_PIXEL>()
+            .0
+            .chunks_exact_mut(width as usize);
+        for (y, row) in (0..height).zip(rows) {
+            let local_y = self.row_origin(y).1;
+            let source_y = match fit {
+                FitMode::Tile | FitMode::Mirror => {
+                    repeated_axis(self.repeat_anchor.1 + local_y, source.height(), fit)
+                }
+                FitMode::Contain | FitMode::Cover | FitMode::Stretch => self
+                    .source_normalized_for(0.0, local_y)
+                    .map(|(_, ny)| nearest_axis(ny, source.height())),
+            };
+            let Some(source_y) = source_y else {
+                continue;
+            };
+            let start = source_y as usize * source_width;
+            let source_row = &source_pixels[start..start + source_width];
+            for (pixel, &x) in row.iter_mut().zip(&columns) {
+                if let Some(sample) = source_row.get(x as usize) {
+                    *pixel = *sample;
+                }
+            }
+        }
+    }
+
+    fn sample_general(self, source: &Canvas, pixels: &mut [u8], width: u32, height: u32) {
+        let stride = width as usize * BYTES_PER_PIXEL;
+        for (y, row) in (0..height).zip(pixels.chunks_exact_mut(stride)) {
+            let (mut local_x, mut local_y) = self.row_origin(y);
+            for pixel in row.as_chunks_mut::<BYTES_PER_PIXEL>().0 {
+                let color = match self.transform.fit {
+                    FitMode::Tile | FitMode::Mirror => {
+                        self.sample_repeated(source, local_x, local_y)
+                    }
+                    FitMode::Contain | FitMode::Cover | FitMode::Stretch => self
+                        .source_normalized_for(local_x, local_y)
+                        .map_or(Rgba::TRANSPARENT, |(nx, ny)| source.sample_nearest(nx, ny)),
+                };
+                *pixel = [color.r, color.g, color.b, color.a];
+                local_x += self.step_x.0;
+                local_y += self.step_x.1;
+            }
+        }
+    }
+
     fn row_origin(self, y: u32) -> (f32, f32) {
         let y = y as f32;
         (
@@ -335,6 +394,17 @@ struct FitGeometry {
     crop_height: f32,
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::as_conversions,
+    reason = "match Canvas::sample_nearest for a nonempty source axis"
+)]
+fn nearest_axis(normalized: f32, extent: u32) -> u32 {
+    let last = extent - 1;
+    ((normalized * last as f32).round() as u32).min(last)
+}
+
 fn normalize_source_axis(value: f32, extent: f32) -> f32 {
     if extent <= 1.0 {
         0.0
@@ -366,4 +436,71 @@ fn repeated_axis(value: f32, extent: u32, fit: FitMode) -> Option<u32> {
         period.saturating_sub(1).saturating_sub(phase)
     };
     u32::try_from(mirrored).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use hypercolor_types::spatial::NormalizedPosition;
+
+    use super::{
+        BYTES_PER_PIXEL, Canvas, CompositionTransform, FitMode, LayerSampler,
+        sample_transformed_layer,
+    };
+
+    #[test]
+    fn axis_aligned_sampling_matches_the_general_scanline_byte_for_byte() {
+        for (sw, sh, width, height) in [
+            (1, 1, 7, 5),
+            (1, 13, 12, 7),
+            (17, 1, 9, 16),
+            (5, 7, 1, 1),
+            (97, 53, 640, 41),
+            (641, 61, 33, 29),
+        ] {
+            let mut source = Canvas::new(sw, sh);
+            let pixels = source
+                .as_rgba_bytes_mut()
+                .as_chunks_mut::<BYTES_PER_PIXEL>()
+                .0;
+            for (i, pixel) in (0_u32..).zip(pixels) {
+                *pixel = i.wrapping_mul(0x9e37_79b1).to_le_bytes();
+            }
+            for fit in [
+                FitMode::Contain,
+                FitMode::Cover,
+                FitMode::Stretch,
+                FitMode::Tile,
+                FitMode::Mirror,
+            ] {
+                for (x, y, scale) in [
+                    (0.5, 0.5, [1.0, 1.0]),
+                    (0.35, 0.75, [1.3, 0.7]),
+                    (0.0, 1.0, [0.0, -0.5]),
+                    (-0.1, 1.2, [3.5, 2.75]),
+                    (f32::INFINITY, 0.0, [f32::NAN, f32::INFINITY]),
+                ] {
+                    let transform = CompositionTransform {
+                        anchor: NormalizedPosition::new(x, y),
+                        scale,
+                        rotation: -0.0,
+                        fit,
+                    };
+                    let actual = sample_transformed_layer(&source, width, height, transform);
+                    let mut expected = vec![0; actual.as_rgba_bytes().len()];
+                    LayerSampler::new(sw, sh, width, height)
+                        .prepare(transform)
+                        .sample_general(&source, &mut expected, width, height);
+                    let mismatch = actual
+                        .as_rgba_bytes()
+                        .iter()
+                        .zip(&expected)
+                        .position(|(a, b)| a != b);
+                    assert_eq!(
+                        mismatch, None,
+                        "{sw}x{sh} to {width}x{height} {transform:?}"
+                    );
+                }
+            }
+        }
+    }
 }

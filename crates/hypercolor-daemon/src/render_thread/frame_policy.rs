@@ -4,7 +4,7 @@ use hypercolor_core::engine::FrameStats;
 use hypercolor_core::engine::{FpsTier, RenderLoop, RenderLoopState};
 
 use super::frame_admission::FrameAdmissionController;
-use crate::deadline::advance_deadline;
+use crate::deadline::FrameDeadline;
 
 pub(crate) use super::frame_admission::FrameAdmissionSample;
 
@@ -46,8 +46,8 @@ impl FrameExecution {
         }
     }
 
-    pub(crate) fn resolve_deadline(self, scheduled_start: Instant, now: Instant) -> Instant {
-        self.next_wake.resolve_deadline(scheduled_start, now)
+    pub(crate) fn resolve_deadline(self, current: FrameDeadline, now: Instant) -> FrameDeadline {
+        self.next_wake.resolve_deadline(current, now)
     }
 
     /// Whether the loop parked because nothing consumes its frames.
@@ -58,8 +58,8 @@ impl FrameExecution {
 
 /// Scheduler decision for when the next render iteration should begin.
 pub(crate) enum NextWake {
-    /// Continue on the regular render cadence using the current FPS interval.
-    Interval(Duration),
+    /// Continue on the regular render cadence at the current frame rate.
+    Fps(u32),
     /// Hold the loop for a fixed delay before checking again.
     Delay(Duration),
     /// Sleep until output demand appears; the pipeline driver owns the wait.
@@ -67,11 +67,11 @@ pub(crate) enum NextWake {
 }
 
 impl NextWake {
-    pub(crate) fn resolve_deadline(self, scheduled_start: Instant, now: Instant) -> Instant {
+    pub(crate) fn resolve_deadline(self, current: FrameDeadline, now: Instant) -> FrameDeadline {
         match self {
-            Self::Interval(interval) => advance_deadline(scheduled_start, interval, now),
-            Self::Delay(delay) => now.checked_add(delay).unwrap_or(now),
-            Self::Park => now,
+            Self::Fps(fps) => current.next(fps, now),
+            Self::Delay(delay) => FrameDeadline::new(now.checked_add(delay).unwrap_or(now)),
+            Self::Park => FrameDeadline::new(now),
         }
     }
 }
@@ -99,7 +99,7 @@ impl FramePolicy {
         let ceiling_tier = self.admission.record_frame(sample);
         match render_loop.frame_complete_with_max_tier(Some(ceiling_tier)) {
             Some(frame_stats) => FrameExecution {
-                next_wake: NextWake::Interval(render_loop.target_interval()),
+                next_wake: NextWake::Fps(render_loop.fps_controller().target_fps()),
                 next_skip_decision: SkipDecision::from_frame_stats(&frame_stats),
             },
             None => FrameExecution::throttle(Duration::ZERO),
@@ -173,6 +173,7 @@ mod tests {
     use hypercolor_core::engine::{FpsTier, RenderLoop, RenderLoopState};
 
     use super::{FrameAdmissionSample, FrameExecution, FramePolicy, NextWake, SkipDecision};
+    use crate::deadline::FrameDeadline;
 
     fn clean_sample() -> FrameAdmissionSample {
         FrameAdmissionSample {
@@ -200,7 +201,7 @@ mod tests {
                 ..clean_sample()
             },
         );
-        assert!(matches!(first.next_wake, NextWake::Interval(_)));
+        assert!(matches!(first.next_wake, NextWake::Fps(_)));
         assert_eq!(first.next_skip_decision, SkipDecision::None);
 
         assert!(render_loop.tick());
@@ -212,7 +213,7 @@ mod tests {
             },
         );
 
-        assert!(matches!(second.next_wake, NextWake::Interval(_)));
+        assert!(matches!(second.next_wake, NextWake::Fps(_)));
         assert_eq!(second.next_skip_decision, SkipDecision::None);
         assert_eq!(render_loop.stats().max_tier, FpsTier::High);
     }
@@ -229,7 +230,7 @@ mod tests {
         policy.set_configured_max_tier(FpsTier::Full);
         let execution = policy.complete_render_frame(&mut render_loop, clean_sample());
 
-        assert!(matches!(execution.next_wake, NextWake::Interval(_)));
+        assert!(matches!(execution.next_wake, NextWake::Fps(60)));
         assert_eq!(render_loop.stats().tier, FpsTier::Full);
         assert_eq!(render_loop.stats().max_tier, FpsTier::Full);
     }
@@ -239,10 +240,10 @@ mod tests {
         let scheduled_start = Instant::now();
         let late_now = scheduled_start + Duration::from_millis(50);
 
-        let next = NextWake::Interval(Duration::from_millis(16))
-            .resolve_deadline(scheduled_start, late_now);
+        let next =
+            NextWake::Fps(60).resolve_deadline(FrameDeadline::new(scheduled_start), late_now);
 
-        assert_eq!(next, scheduled_start + Duration::from_millis(64));
+        assert_eq!(next.at, scheduled_start + Duration::from_nanos(66_666_667));
     }
 
     #[test]
@@ -250,10 +251,10 @@ mod tests {
         let scheduled_start = Instant::now();
         let now = scheduled_start + Duration::from_millis(50);
 
-        let next =
-            NextWake::Delay(Duration::from_millis(120)).resolve_deadline(scheduled_start, now);
+        let next = NextWake::Delay(Duration::from_millis(120))
+            .resolve_deadline(FrameDeadline::new(scheduled_start), now);
 
-        assert_eq!(next, now + Duration::from_millis(120));
+        assert_eq!(next.at, now + Duration::from_millis(120));
     }
 
     #[test]

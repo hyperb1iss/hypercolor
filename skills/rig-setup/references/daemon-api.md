@@ -1,9 +1,9 @@
 # Daemon surfaces the setup touches
 
 Everything runs against a live daemon on `http://localhost:9420/api/v1` (override with
-`--base` on the generator). Three surfaces exist; use whichever the session has:
+`--base` on the scripts). Use whichever surface the session has:
 
-- **MCP tools** (`mcp__hypercolor__*`) for inspection and activation: `get_devices`,
+- **MCP tools** for inspection and activation: `get_devices`,
   `get_layout`, `list_effects`, `activate_scene`, `set_brightness`, `diagnose`.
 - **REST** for everything the generator does (attachments, layouts, scenes, identify).
   `curl` works; the generator uses plain `urllib`.
@@ -16,7 +16,8 @@ Everything runs against a live daemon on `http://localhost:9420/api/v1` (overrid
   daemons lack the `openrgb` verb and the two coverage reads, and `scripts/coverage.py`
   covers that gap.
 - **MCP for the bridge**: the `openrgb_setup` prompt walks the whole ladder, the
-  `openrgb_status` tool returns what `hypercolor openrgb status` prints, and `diagnose`
+  `openrgb_status` tool returns the bridge's live state (routes, coverage, what is
+  installed), and `diagnose`
   carries the `openrgb` check (endpoint reachable, protocol version, controller count,
   output-disabled routes with reasons).
 
@@ -101,15 +102,21 @@ Facts that bite:
   binding list, default 0, so set it whenever a slot carries several bindings such as two
   strips on one channel) and `instance` (zero-based template instance within that binding,
   default all instances).
+- A device without slots (a keyboard, RAM, an onboard header) flashes through
+  `POST /devices/{id}/segments/{segment}/identify` or `POST /devices/{id}/identify`, with
+  the same `color` and `duration_ms`.
 
 ## Layouts
 
-- `POST /layouts` `{name, description, canvas_width, canvas_height}` creates an empty
-  layout; `PUT /layouts/{id}` `{zones: [...]}` replaces its outputs wholesale and returns
-  a **summary** (id, name, canvas, zone_count, is_active), not the layout.
+- `POST /layouts` `{name, description}` creates an empty layout; `PUT /layouts/{id}`
+  `{zones: [...]}` replaces its outputs wholesale and returns a **summary** (`id`, `name`,
+  `zone_count`, `is_active`), not the layout.
 - Editing the active layout with `PUT` does not re-apply the live copy. Follow with
   `POST /layouts/{id}/apply`. The generator does this automatically.
-- A layout carries its own canvas size; non-4:3 sizes are fine (the render loop retunes).
+- A layout has no canvas size. Positions and sizes are normalized to `[0, 1]`, and every
+  layout shares the daemon's render size, `daemon.canvas_width` by `daemon.canvas_height`.
+  Any aspect works and a change applies live, so set it once for the rig rather than per
+  layout: `hypercolor config set daemon.canvas_width 640`.
 - Zone routing: `zone_name` selects the device segment by alias (`channel-3` matches
   `Channel 3`, `atx-strimer` matches `ATX Strimer`); `attachment.led_start` is read as a
   device-global index when it falls inside that segment, otherwise as an offset from the

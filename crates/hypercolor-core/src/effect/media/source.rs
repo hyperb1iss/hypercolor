@@ -48,6 +48,11 @@ pub(super) struct RunSize {
 
 /// Frames in presentation order, decoded as they are asked for.
 pub(super) trait FrameSource {
+    /// Resolution for sampling deadlines, or zero for exact positions.
+    fn delay_unit_us(&self) -> u64 {
+        0
+    }
+
     /// What one whole run decodes to, when the source can say without
     /// decoding it.
     fn run_size(&self) -> Option<RunSize>;
@@ -298,6 +303,14 @@ fn open_frames(
 }
 
 impl FrameSource for AnimationSource {
+    fn delay_unit_us(&self) -> u64 {
+        match self.format {
+            AnimationFormat::WebP => 1_000,
+            AnimationFormat::Gif => 10_000,
+            AnimationFormat::Apng => 0,
+        }
+    }
+
     fn run_size(&self) -> Option<RunSize> {
         Some(self.info.run_size())
     }

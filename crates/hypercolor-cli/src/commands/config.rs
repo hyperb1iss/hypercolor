@@ -117,14 +117,14 @@ pub struct ProfileDefaultArgs {
 /// Arguments for `config get`.
 #[derive(Debug, Args)]
 pub struct ConfigGetArgs {
-    /// Dotted key path (e.g., daemon.fps, audio.gain).
+    /// Dotted key path (e.g., daemon.target_fps, audio.beat_sensitivity).
     pub key: String,
 }
 
 /// Arguments for `config set`.
 #[derive(Debug, Args)]
 pub struct ConfigSetArgs {
-    /// Dotted key path (e.g., daemon.fps, audio.gain).
+    /// Dotted key path (e.g., daemon.target_fps, audio.beat_sensitivity).
     pub key: String,
 
     /// New value to set.

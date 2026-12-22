@@ -1,27 +1,33 @@
 # hypercolor-tui
 
-*Full-screen Ratatui terminal UI for Hypercolor — a live instrument for controlling light.*
+*The full-screen terminal interface for Hypercolor, built with Ratatui.*
 
-hypercolor-tui is a library crate, not a standalone binary. It is launched exclusively via the
-`hypercolor tui` subcommand in hypercolor-cli. The TUI connects to a running daemon's REST API
-and WebSocket, renders a live dashboard of effects, devices, layouts, and performance metrics,
-and supports mouse and keyboard interaction. Live LED canvas previews are displayed using
-Kitty, Sixel, iTerm2, or halfblock protocols depending on what the terminal supports. Themes
-are persisted in a user config file. Output is logged to a file rather than stderr to avoid
-corrupting the alternate screen.
+![The effects screen, with the effect list on the left, a live preview at the top right, and the selected effect's controls below it](../../docs/static/img/tui/tui-effects.png)
 
-## Role in the Workspace
+This is a library, not a program. `hypercolor tui` launches it. It connects to a running
+daemon over REST and WebSocket and has screens for the dashboard, effects, and devices, with
+pickers for scenes and themes.
 
-Library consumed by hypercolor-cli (behind the `tui` feature flag). Depends on
-hypercolor-types, hypercolor-color, and hypercolor-core for shared vocabulary;
-hypercolor-leptos-ext (feature `ws-core`) for the canonical binary WebSocket frame codecs,
-so the TUI never hand-rolls a frame layout; and third-party UI crates: ratatui, crossterm,
-tachyonfx, ratatui-image, tokio-tungstenite. No workspace crate depends on it other than
-hypercolor-cli.
+`docs/content/guide/tui.md` is the user guide, with every key.
 
-## Public Entry Point
+## Usage
 
-`launch` is the intended entry point:
+```bash
+hypercolor tui
+just tui          # From a checkout; starts the daemon if it is not running
+just tui-dev      # Daemon and TUI together
+```
+
+## Position in the Workspace
+
+- Consumed by `hypercolor-cli`, behind its `tui` feature, which is on by default.
+- Depends on `hypercolor-types` and `hypercolor-color` for shared vocabulary,
+  `hypercolor-core` for config paths, and `hypercolor-leptos-ext` (feature `ws-core`) for the
+  WebSocket frame codecs. Never decode a frame by hand here.
+- Built on `ratatui`, `ratatui-image` for previews, `opaline` for themes, and `tachyonfx` for
+  motion.
+
+## Entry Point
 
 ```rust
 pub async fn launch(
@@ -33,24 +39,30 @@ pub async fn launch(
 ) -> anyhow::Result<()>
 ```
 
-This is called by hypercolor-cli when the `tui` subcommand is dispatched. The function takes
-over the terminal, runs the event loop, and returns when the user quits. The crate's other
-modules are public for testing and internal composition and carry no stability guarantee.
+`launch` takes over the terminal and returns when the user quits. It installs its own
+`tracing` subscriber, which writes to `hypercolor-tui.log` in the system temp directory,
+because anything printed would corrupt the screen. The caller must not install one first.
+
+The other modules are public so tests can reach them. They carry no stability promise.
+
+## Where Things Live
+
+| Path | Responsibility |
+|---|---|
+| `src/app.rs`, `src/state.rs`, `src/action.rs` | Event loop, application state, and the actions that change it |
+| `src/client/`, `src/bridge.rs` | REST and WebSocket clients, and the task that feeds them to the app |
+| `src/views/` | Dashboard, effect browser, and device manager |
+| `src/scene_picker.rs`, `src/theme_picker.rs`, `src/zone_brightness.rs` | Overlays and zone controls |
+| `src/preview.rs`, `src/preview/` | Live preview: Kitty, Sixel, and iTerm2 graphics, with block characters as the fallback |
+| `src/widgets/`, `src/chrome/` | Shared widgets and the frame around every screen |
+
+A `--theme` flag wins over the theme saved from the picker.
 
 ## Cargo Features
 
-None. hypercolor-tui has no `[features]` table; the full UI surface is always compiled in.
-
-## Usage
-
-The TUI is not invoked directly — run it through the CLI:
-
-```bash
-hypercolor tui
-just tui          # Via the justfile (auto-starts daemon if needed)
-```
+None.
 
 ---
 
-Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor) — open-source RGB lighting
-orchestration for Linux, Windows, and macOS. Apache-2.0 licensed.
+Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor), open-source RGB lighting
+orchestration for Linux, Windows, and macOS. Apache-2.0.

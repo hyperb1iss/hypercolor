@@ -1,10 +1,11 @@
-//! Security and resolution tests for the builtin `media_player` effect.
+//! Asset resolution and playback tests for the builtin `media_player` effect.
 
 #[path = "support/control_renderer.rs"]
 mod control_renderer;
 
 use std::io::Cursor;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use hypercolor_core::asset::{AssetLibrary, AssetUploadOptions};
 use hypercolor_core::effect::builtin::create_builtin_renderer;
@@ -49,41 +50,47 @@ fn render_media_player_with_controls(
     for (name, value) in controls {
         renderer.as_mut().apply_test_control(name, value);
     }
-    render_settled(renderer.as_mut())
+    render_settled(renderer.as_mut(), &frame(0.0, None))
 }
 
 /// Render until the player has its asset or knows it has none. An asset
 /// decodes off the thread that draws it, so the first frames may be black.
-fn render_settled(renderer: &mut dyn EffectRenderer) -> Canvas {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+fn render_settled(renderer: &mut dyn EffectRenderer, input: &FrameInput<'_>) -> Canvas {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
     loop {
-        let canvas = render_frame(renderer);
+        let canvas = render_frame(renderer, input);
         if !renderer.is_warming() || std::time::Instant::now() >= deadline {
             return canvas;
         }
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 
-fn render_frame(renderer: &mut dyn EffectRenderer) -> Canvas {
-    let audio = AudioData::silence();
-    let interaction = InteractionData::default();
-    let sensors = SystemSnapshot::empty();
-    let input = FrameInput {
-        time_secs: 0.0,
+fn frame(time_secs: f64, media_time: Option<Duration>) -> FrameInput<'static> {
+    static AUDIO: LazyLock<AudioData> = LazyLock::new(AudioData::silence);
+    static INTERACTION: LazyLock<InteractionData> = LazyLock::new(InteractionData::default);
+    static SENSORS: LazyLock<SystemSnapshot> = LazyLock::new(SystemSnapshot::empty);
+    FrameInput {
+        time_secs,
         delta_secs: 1.0 / 60.0,
         frame_number: 0,
-        audio: &audio,
-        interaction: &interaction,
+        audio: &AUDIO,
+        interaction: &INTERACTION,
         screen: None,
-        sensors: &sensors,
-        sources: hypercolor_core::effect::FrameDataSources::default(),
+        sensors: &SENSORS,
+        sources: hypercolor_core::effect::FrameDataSources {
+            media_time,
+            ..Default::default()
+        },
         canvas_width: W,
         canvas_height: H,
-    };
+    }
+}
+
+fn render_frame(renderer: &mut dyn EffectRenderer, input: &FrameInput<'_>) -> Canvas {
     let mut canvas = Canvas::new(W, H);
     renderer
-        .render_into(&input, &mut canvas)
+        .render_into(input, &mut canvas)
         .expect("media_player render");
     canvas
 }
@@ -145,11 +152,15 @@ fn media_player_warms_until_the_library_answers() {
             .as_mut()
             .apply_test_control("asset", &ControlValue::Text(asset.to_string()));
         let busy = library.try_write().expect("nothing else holds the library");
-        assert!(!canvas_has_content(&render_frame(renderer.as_mut())));
+        let input = frame(0.0, None);
+        assert!(!canvas_has_content(&render_frame(
+            renderer.as_mut(),
+            &input
+        )));
         assert!(renderer.is_warming(), "found {found}: the library is busy");
         drop(busy);
         assert_eq!(
-            canvas_has_content(&render_settled(renderer.as_mut())),
+            canvas_has_content(&render_settled(renderer.as_mut(), &input)),
             found
         );
         assert!(
@@ -157,6 +168,59 @@ fn media_player_warms_until_the_library_answers() {
             "found {found}: the library answered"
         );
     }
+}
+
+#[test]
+fn media_player_keeps_local_deadlines_across_warmup_and_skips() {
+    let mut gif = Vec::new();
+    {
+        let mut encoder = gif::Encoder::new(&mut gif, 1, 1, &[]).expect("GIF encoder");
+        for mut pixel in [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]] {
+            let mut picture = gif::Frame::from_rgba_speed(1, 1, &mut pixel, 10);
+            picture.delay = 10; // 100 ms per frame
+            encoder.write_frame(&picture).expect("encode GIF frame");
+        }
+    }
+    let tempdir = TempDir::new().expect("tempdir");
+    let mut library = AssetLibrary::open(tempdir.path().join("assets")).expect("open library");
+    let asset = library
+        .add_bytes(&gif, AssetUploadOptions::new("clock.gif"))
+        .expect("add GIF")
+        .record
+        .id;
+    let library = Arc::new(RwLock::new(library));
+    let mut player = create_builtin_renderer("media_player").expect("media player");
+    player.bind_asset_library(Arc::clone(&library));
+    let player = player.as_mut();
+    player.apply_test_control("asset", &ControlValue::Text(asset.to_string()));
+
+    // The effect starts on a skipped output, long after the daemon started.
+    let first = Duration::from_millis(3_600_213);
+    let tick = |wall, delta_us| frame(wall, Some(first + Duration::from_micros(delta_us)));
+    player.advance_output(&tick(0.016, 0)).expect("advance");
+    let busy = library.try_write().expect("hold the library");
+    assert!(!canvas_has_content(&render_frame(
+        player,
+        &tick(0.034, 16_000)
+    )));
+    assert!(player.is_warming());
+    drop(busy);
+
+    // A GIF encodes hundredths of a second. The two scheduled samples
+    // straddle the 95 ms midpoint even though both wakes land past 100 ms.
+    let mut pixel = |input| {
+        let color = render_settled(player, &input).get_pixel(W / 2, H / 2);
+        [color.r, color.g, color.b]
+    };
+    assert_eq!(pixel(tick(0.101, 78_999)), [255, 0, 0]);
+    assert_eq!(pixel(tick(0.101, 79_000)), [0, 255, 0]);
+    assert_eq!(pixel(tick(0.101, 83_800)), [0, 255, 0]);
+    assert_eq!(pixel(tick(0.116, 100_000)), [0, 255, 0]);
+    assert_eq!(pixel(tick(0.194, 179_000)), [0, 0, 255]);
+
+    // An explicit position keeps the existing rounding to whole milliseconds.
+    assert_eq!(pixel(frame(0.2998, None)), [255, 0, 0]);
+    assert_eq!(pixel(tick(0.401, 500_000)), [0, 255, 0]);
 }
 
 #[test]

@@ -1,22 +1,21 @@
 +++
 title = "LIFX"
-description = "Drive LIFX bulbs, strips, beams, Tiles, Candles, and Ceilings with Hypercolor over the LIFX LAN protocol: broadcast discovery, manual IPs, zone mapping, and the message budget."
+description = "Drive LIFX bulbs, strips, beams, Tiles, Candles, and Ceilings with Hypercolor over the LIFX LAN protocol: broadcast discovery, manual IPs, layouts, and the message budget."
 weight = 75
 +++
-
-{{< img path="img/ui/ui-devices.webp" alt="Device discovery in the Hypercolor web UI" />}}
 
 Hypercolor drives LIFX lights directly over the official LIFX LAN protocol. No LIFX
 account, cloud connection, or pairing step is involved: any LIFX light on the same network
 is found by a UDP broadcast and streamed to in real time. Bulbs, multizone strips and
 beams, and matrix products (Tile chains, Candle, Ceiling, Tube, Spot, Path, Luna, Mirror)
-are all supported, and every zone becomes an addressable LED in the spatial canvas.
+are all supported. LIFX calls the separately colored parts of a light "zones"; each one
+becomes an LED you can place on the canvas.
 
 {% <callout type="warning"> %}
 The LIFX driver is **experimental**. It has been tested against a protocol emulator but
 not yet on real LIFX hardware. It is enabled by default like the other network drivers;
-if something looks wrong, please open an issue with your product name and firmware
-version from the device diagnostics panel.
+if something looks wrong, please open an issue and include the output of
+`hypercolor devices controls "<light>"`, which has your product name and firmware version.
 {% </callout> %}
 
 ## Prerequisites
@@ -45,8 +44,9 @@ you set in the LIFX app becomes the device name.
 hypercolor devices discover --target lifx
 ```
 
-Or use the **Discover** button on the Devices page in the web UI. Lights connect
-automatically after discovery; when a light connects, Hypercolor turns it on.
+Or press **Scan** on the Devices page in the web UI. A new light waits until you add it to a
+[zone in Studio](@/studio/device-assignment.md), then connects by itself from then on.
+Hypercolor turns a light on when it connects.
 
 LIFX Switches answer discovery too, but they have no lights and are skipped.
 
@@ -55,29 +55,30 @@ LIFX Switches answer discovery too, but they have no lights and are skipped.
 | Device class | Examples | How Hypercolor paints it |
 |---|---|---|
 | Single zone | A19, BR30, GU10, Mini, Downlight, PAR38, Filament | One color per frame |
-| Multizone strip | LIFX Z, Beam, Neon, String, Lightstrip, Permanent Outdoor | Every zone, 82 per message |
-| Older multizone | First generation LIFX Z, and Z or Beam on firmware before 2.77 | Every zone, merged into runs of equal color |
-| Matrix | Tile chains (up to 5), Candle, Ceiling, Ceiling 13x26, Tube, Spot, Path, Luna, Mirror | Every zone, one message per tile |
+| Multizone strip | LIFX Z, Beam, Neon, String, Lightstrip, Permanent Outdoor | Every LIFX zone, 82 per message |
+| Older multizone | First generation LIFX Z, and Z or Beam on firmware before 2.77 | Every LIFX zone, merged into runs of equal color |
+| Matrix | Tile chains (up to 5), Candle, Ceiling, Ceiling 13x26, Tube, Spot, Path, Luna, Mirror | Every LIFX zone, one message per tile |
 
 White-only lights (the LIFX White and White to Warm ranges) follow the brightness of the
 effect, since they cannot show hue.
 
-## Zones and layout
+## Layout
 
-Each light appears as a device whose zones map into the spatial canvas:
+Each light appears on the canvas in its own shape:
 
 - **Bulbs** are a single point.
-- **Strips and beams** are a strip, zone 0 at the end nearest the controller.
+- **Strips and beams** are a strip that starts at the end nearest the controller.
 - **Single matrix devices** (Tube, Spot, Path, Luna, Mirror) are a grid of their real size.
-- **Tile chains** become one zone whose LED positions follow the arrangement you set in the
+- **Tile chains** become one segment whose LED positions follow the arrangement you set in the
   LIFX app, including each tile's rotation. If you never arranged the tiles, they line up
   left to right in chain order.
-- **Candle** maps its top zone above a five by five wrap.
-- **Ceiling** gets two zones: the downlight grid and its uplight, so the uplight is not
-  sampled from a corner of the grid.
+- **Candle** has its top light above a five by five wrap.
+- **Ceiling** has two segments, the downlight grid and the uplight, which you can place
+  separately.
 
-If you add a tile or extend a strip, use **Refresh Topology** in the device diagnostics
-panel (or run the `refresh_topology` action) so Hypercolor re-reads the layout.
+If you add a tile or extend a strip, open the light on the Devices page and run **Refresh
+Topology** under **Device options** so Hypercolor reads the layout again. From the command
+line:
 
 ```bash
 hypercolor devices action <device-id> refresh_topology --yes
@@ -102,7 +103,7 @@ light's own update rate depends on how many messages each frame needs:
 | Ceiling 13x26 (128 zones) | 2 to 3 | 6 to 10 |
 | Older multizone, N zones | one per run of equal colors | 20 for solid colors; a frame with N different zones takes N / 20 seconds |
 
-The **Max FPS** value in a device's diagnostics panel shows the rate for the device's
+**Max FPS** in `hypercolor devices controls "<light>"` shows the rate for the light's
 cheapest frame. If you accept the risk of exceeding LIFX's recommendation, you can raise
 `max_messages_per_second`. Setting a short `transition_ms` (close to the frame interval)
 lets the light fade between frames, which smooths slow updates at the cost of that much
@@ -119,46 +120,43 @@ brightness, and kelvin. Saturated colors stay fully saturated, and pastels keep 
 of white light they have on screen. Whites and greys render at the `white_kelvin` setting
 (6500 K by default, the white point of sRGB), limited to the range each light supports.
 
-## Driver controls
+## Settings
 
-| Field | Default | Effect |
+| Key under `[drivers.lifx]` | Default | Effect |
 |---|---|---|
 | `device_ips` | `[]` | Addresses probed directly on every scan |
 | `broadcast_discovery` | `true` | Find lights with a UDP broadcast; turn off to rely on `device_ips` only |
 | `max_messages_per_second` | `20` | Per-light message budget (1 to 200) |
 | `transition_ms` | `0` | Fade time the light applies to each frame (0 to 10000) |
 | `white_kelvin` | `6500` | Kelvin for whites and greys (1500 to 9000) |
-| `refresh_topology` (action) | | Reconnects one device and re-reads its zones or tiles |
 
-Find these under **Devices → LIFX driver** in the web UI, or with:
-
-```bash
-hypercolor devices controls <device-id>
-```
+[Change a driver setting](@/hardware/network-devices.md#change-a-driver-setting) shows both ways to set these.
 
 ## Manual IP configuration
 
 If broadcast does not reach your lights (separate VLAN, AP isolation, or a router that
 drops broadcast), list their addresses:
 
-```toml
-# ~/.config/hypercolor/hypercolor.toml
-[drivers.lifx]
-enabled = true
-device_ips = ["192.168.10.80", "192.168.10.81"]
+```bash
+hypercolor config set drivers.lifx.device_ips '["192.168.10.80", "192.168.10.81"]'
 ```
 
 Give the lights DHCP reservations so their addresses stay put. Hypercolor identifies each
 light by its serial, so an address change alone does not create a duplicate device.
 
-To stop Hypercolor from broadcasting at all, set `broadcast_discovery = false` and list
-every light in `device_ips`. To turn the driver off, set `enabled = false`.
+To stop Hypercolor from broadcasting at all, set `broadcast_discovery` to `false` and list
+every light in `device_ips`.
 
 ## Port reference
 
 | Purpose | Protocol | Port |
 |---|---|---|
 | Discovery, control, and streaming | UDP | 56700 |
+
+## When Hypercolor disconnects
+
+The light stays on at the last color it received. Change it from the LIFX app, or run
+`hypercolor effects pause` before you stop Hypercolor to leave it dark.
 
 ## Troubleshooting
 
@@ -173,19 +171,13 @@ every light in `device_ips`. To turn the driver off, set `enabled = false`.
 Run **Refresh Topology** after physical changes. For Tile chains, arrange the tiles in the
 LIFX app; Hypercolor reads the stored positions. The LIFX documentation does not say which
 way the vertical tile coordinate points, so Hypercolor assumes it grows upward. If your
-chain appears upside down, flip or rotate its zone in the layout editor, and please report
+chain appears upside down, rotate it on the canvas in Studio, and please report
 it so the default can be corrected.
 
 **Colors update slowly on a Tile chain**
 
 That is the message budget at work: a five-tile chain needs five messages per frame. See
 [Frame rate and the message budget](#frame-rate-and-the-message-budget).
-
-**Enable debug logging:**
-
-```bash
-RUST_LOG=hypercolor_driver_lifx=debug just daemon
-```
 
 See also: [Network devices overview](@/hardware/network-devices.md),
 [Network discovery troubleshooting](@/troubleshooting/network-discovery.md).

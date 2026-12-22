@@ -1,99 +1,67 @@
 +++
 title = "Effects & controls"
-description = "Apply effects to a zone and tune the live control panel inside a layer: debounced patching, media playback, and screen-reactive controls."
+description = "Put an effect on a zone, add one as a layer instead, tune its controls live, play media, and adjust screen capture for effects that follow your screen."
 weight = 80
 template = "page.html"
 +++
 
-To light a zone, add an effect layer to it and tune that effect from the layer's own control panel. Every slider, color, and toggle edits live: your change applies optimistically the instant you move it, then a debounced patch lands the final value on the daemon without restarting the effect or tearing down the layer between frames.
+There are two ways to play an effect on a zone. Pick it from the **Effects** page to replace what the zone is playing, or add it in Studio as a [layer](@/studio/layers.md) over what is there.
 
-This page covers picking an effect for a zone, the live control panel, media playback settings, and the extra controls that appear when an effect reacts to your screen.
+## From the Effects page
 
-{{< img path="img/ui/studio.webp" alt="The Studio composition panel with an effect layer's live controls open" />}}
+Click an effect, and it plays on the zone you have selected. Favorites and the command palette do the same.
 
-## Put an effect on a zone
+{{< img path="img/ui/ui-effect-controls.webp" alt="The Effects page: Apply to above the effects, and at the right the live preview with its zone tabs, the preset menu, and the effect's controls" />}}
 
-There are two ways to light a zone with an effect, and they differ in what happens to the zone's existing layers.
+With more than one zone, **Apply to** beside the effects names the selected zone and lets you choose another. The zone tabs over the preview, the tabs in Studio, and the zone menu in the [sidebar's player](@/studio/now-playing-transport.md) all select the same zone. In the command palette, which opens with `Ctrl+K` (`⌘K` on a Mac), the zone's name is beside the search field.
 
-**From Studio, add a layer.** Open the zone's tab, click the now-playing chip on the Stage to open the composition panel, and use **Add layer**. The picker opens with two tabs:
+{{< img path="img/ui/ui-command-palette.webp" alt="The command palette with a search for neon, the matching effects, and the zone they apply to" />}}
 
-- **Effect**: the runnable effect catalog. On an LED zone it leaves out the display faces meant for screens.
-- **Media**: uploaded images and video from your Media library.
+The effect replaces the zone's layers, with two exceptions: layers you limited to certain outputs stay, and so do the faces on the zone's screens.
 
-Search filters as you type. Click an effect to add it on top of the zone's stack; the layers already there stay.
+If the zone shows a [locked scene](@/studio/scenes.md#locked-scenes), your effect still plays. The scene comes off that zone, unchanged.
 
-{% <callout type="info" title="Lights and screens"> %}
-When you add a layer to a screen (select its box, then **+ Layer** or **Face settings**), the **Effect** tab reads **Face** and puts clocks, gauges, and other screen art first. The picker always leads with what makes sense for what you are adding to. A face's own controls are called its settings and come first in its row.
-{% </callout> %}
+If the zone is off, or all output is paused, the page says so above the controls, with a button that starts it again.
 
-**From the Effects page, apply.** Click an effect card and it applies to the target zone, replacing that zone's layer stack with one layer running the effect. A favorite or a command palette pick applies the same way.
+Faces are not on the Effects page, because they play on screens. Add them in Studio; see [A screen's layers](@/studio/layers.md#a-screen-s-layers).
 
-The catalog spans the native built-in effects compiled into the daemon plus the SDK HTML effects. The exact count grows with every release, so browse the full library with parameters and previews in the [Effects](@/effects/_index.md) section.
+## From Studio
 
-### Where an applied effect lands
+Open the zone's tab, click the now-playing chip, and click **Add layer**. The effect you pick goes on top of what is playing. See [Adding a layer](@/studio/layers.md#adding-a-layer).
 
-An apply lands in the app's **target zone**, which is always one LED zone of the active scene:
+## Tuning an effect
 
-- The zone whose tab you last had open in Studio.
-- Or the zone you pick with the compact zone tabs on the Effects page or Dashboard preview. They appear only in a multi-zone rig, and they move the preview, the controls, the presets, and the target together.
+Every effect brings its own controls: sliders, colors, menus, and switches chosen by whoever made it. You find them on the Effects page beside the preview, and in Studio under the effect's layer. Your lights follow as you change one, and the effect keeps playing without a restart.
 
-In a multi-zone rig the command palette names the target zone next to its search field, so an apply never lands blind. With one zone, every apply lands in Main. A screen is never a target, and a target zone that has left the scene falls back to Main. For how zones and scenes compose, read [Zones](@/studio/zones.md) and [Scenes](@/studio/scenes.md).
+Controls are saved with the scene. To keep a set of them under a name, use a **preset**. The menu is under the preview on the Effects page and the Dashboard: pick one from it, or save the current controls as a new one. **Default** puts the effect's own settings back.
 
-An apply works whatever scene the zone shows. Over a [locked scene](@/studio/scenes.md#locked-scenes) it takes that scene off the zone and leaves the saved scene unchanged. Changing a control does not work there: the Effects page says so above the grid, with a button that returns the zone to Default.
+While a zone shows a locked scene, its controls are dimmed.
 
-## The live control panel
+## Media
 
-Once an effect layer exists, its parameter controls render inline under the layer in the composition panel. The panel reads the effect's own control schema from the daemon, so you get exactly the sliders, color pickers, dropdowns, and toggles that effect author defined. No two effects share a fixed control set.
+A picture or video layer has **Playback** settings instead:
 
-Every edit follows the same path:
+- **Speed**, from 0.1 to 4 times normal.
+- What happens at the end: **Loop**, **Ping-pong** (forward, then back), or **Play once**.
+- **Auto-play**, which starts it as soon as the layer is on.
 
-1. **Optimistic apply.** The moment you move a control, the local value updates and the canvas reflects it. The UI never waits on a network round-trip to feel responsive.
-2. **Coalesce.** The raw edit is queued into a pending batch keyed by control id. Last write per key wins, so dragging a slider sends only its final resting position, not every intermediate frame.
-3. **Debounced patch.** After 120 ms of quiet, the coalesced batch is sent as a single partial patch through the dedicated `patch_layer_controls` route.
+Upload files on the **Media** page first. To play one, choose **Show on lights** there and pick a zone, or add it from the **Media** tab of **Add layer** in Studio.
 
-The 120 ms debounce is a Studio product contract. It is fast enough to feel live while still collapsing a rapid drag into one clean write.
+## Effects that follow your screen
 
-{% <callout type="tip" title="Why the layer never flickers"> %}
-Effect-control edits go through a partial, *debounced* patch that updates only the changed control values. They never rewrite the whole layer or restructure the stack, so dragging a slider does not tear the layer row down and rebuild it between frames. The effect keeps rendering the entire time.
-{% </callout> %}
+An effect that reacts to your screen has a **Screen capture** group under its own controls:
 
-### Concurrent edits stay consistent
+| Control | What it does |
+| --- | --- |
+| **Saturation** | Makes the captured colors stronger or weaker |
+| **Brightness** | Makes them brighter or darker |
+| **Gamma** | Shapes the midtones; above 1 deepens the darks |
+| **Smoothing** | Sets how closely your lights follow: low follows gently, high follows every change |
 
-Control patches are unguarded and apply in commit order against the real layer
-id. A whole-layer replacement retires that id, so a late control patch cannot
-land on the replacement. The control session keeps local edits coalesced while
-requests are in flight, and newer values always win.
+These are shared by the whole rig. Change one here, and every effect that follows your screen changes with it. To set up screen capture, see [Input capture](@/guide/input-capture.md).
 
-This is the same shared control-patch session that powers display-face controls and the standalone effect panel, so the behavior is identical everywhere you tune live controls.
+## Related pages
 
-{{< img path="img/ui/ui-effect-controls.webp" alt="Effect control panel in the Hypercolor Studio" />}}
-
-## Media playback controls
-
-A media layer (image or video from your library) carries playback settings instead of effect parameters. Three controls appear under the layer:
-
-- **Speed**: a `0.1×` to `4×` multiplier on playback rate, in `0.05` steps.
-- **Loop mode**: **Loop** (repeat from the start), **Ping-pong** (play forward then backward), or **Play once** (stop at the end).
-- **Auto-play**: whether the media starts playing as soon as the layer becomes active.
-
-Unlike effect controls, media playback edits rewrite the layer through the standard layer update rather than the debounced control patch. Each change is a discrete, deliberate setting, so there is no slider-drag stream to coalesce.
-
-To add media to a zone, upload it first from the Media library, then pick it from the **Media** tab in the add-layer picker. For how layers stack, blend, and reorder, see [Layers](@/studio/layers.md).
-
-## Screen-reactive controls
-
-When an effect is tagged `screen-reactive`, the control panel grows a **Capture · Shared** section below the effect's own controls. It holds four knobs that tune the captured pixels before they reach your lights: **Saturation**, **Brightness**, **Gamma**, and **Smoothing** (low smoothing is cinematic, high is twitchy).
-
-These knobs are deliberately global. One screen-capture pipeline feeds every screen-reactive effect and layer, so they write the daemon's shared capture config rather than this one layer's controls. Adjust them here and every screen-reactive effect on your rig responds.
-
-The section only appears for effects that actually consume screen input, so a non-reactive effect never shows capture controls it cannot use. For setting up screen capture as an input source and the ambilight workflow, see [audio setup](@/guide/audio-setup.md) for the parallel reactive-input model and the [Effects](@/effects/_index.md) section for screen-reactive effects to try.
-
-{{< img path="img/ui/ui-screen-controls.webp" alt="Screen-reactive capture controls in the Hypercolor Studio" />}}
-
-## Where to go next
-
-- [Layers](@/studio/layers.md): stack effects and media, blend modes, opacity, reorder, per-layer health.
-- [Zones](@/studio/zones.md): partition your hardware into zones, each with its own canvas and its own looks.
-- [Now playing & transport](@/studio/now-playing-transport.md): the sidebar's zone card with its power and brightness, the preview's zone tabs, and pause and resume.
-- [Multi-zone walkthrough](@/studio/multi-zone-walkthrough.md): split a rig into zones and give each one its own look.
-- [Effect controls reference](@/effects/controls.md): how effect authors define the control schema this panel renders.
+- [Effect catalog](@/effects/catalog.md): every effect, with its controls.
+- [Audio setup](@/guide/audio-setup.md): for effects that react to sound. To keep one zone out of it, turn off [React to audio](@/studio/zones.md#zone-settings).
+- [Effect controls reference](@/effects/controls.md): for effect authors, how controls are defined.

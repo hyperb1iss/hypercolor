@@ -165,7 +165,7 @@ pub enum Commands {
     #[command(display_order = 4)]
     Zones(commands::zones::ZonesArgs),
 
-    /// Automated lighting triggers and schedules
+    /// Saved looks: list, create, snapshot, put on, and take off
     #[command(display_order = 5)]
     Scenes(commands::scenes::ScenesArgs),
 
@@ -197,7 +197,7 @@ pub enum Commands {
     #[command(display_order = 13)]
     Layouts(commands::layouts::LayoutsArgs),
 
-    /// Audio input device selection
+    /// List the audio inputs the daemon can capture from
     #[command(display_order = 14)]
     Audio(commands::audio::AudioArgs),
 

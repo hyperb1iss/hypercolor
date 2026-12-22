@@ -35,14 +35,14 @@ protocol = "ddp"            # e131 | artnet | ddp
 pixel_count = 1000
 ```
 
-Then run a discovery pass, or restart the daemon:
+The daemon reads the file when it starts, so restart it, then check the list. With the desktop app, quit it from its tray menu and open it again instead of running the first command:
 
 ```bash
-hypercolor devices discover --target pixel
+hypercolor service restart
 hypercolor devices list
 ```
 
-The device appears like any other, ready for the layout editor. Its identity comes from `id`, so you can rename it or move it to a new IP address without losing its place in your layouts.
+Add the device to a [zone in Studio](@/studio/device-assignment.md) and Hypercolor starts streaming to it. Its identity comes from `id`, so you can rename it or move it to a new IP address without losing its place in your layouts.
 
 ## Examples
 
@@ -68,7 +68,7 @@ pixel_count = 150
 start_universe = 4          # jump instead of continuing in universe 2
 ```
 
-Each segment becomes its own zone in the layout editor. A segment without `start_universe` continues right after the previous one.
+You can place each segment on the canvas by itself. A segment without `start_universe` continues right after the previous one.
 
 ### ESPixelStick or FPP over DDP
 
@@ -133,11 +133,14 @@ Per-device settings under `[[drivers.pixel.devices]]`:
 
 Settings that do not apply to a device's protocol are rejected with a message naming the field, so a typo like a `priority` on a DDP device fails loudly instead of being ignored. One device can stream up to 4,194,304 channels (about 8,200 universes); split anything bigger into several devices.
 
-You can also read and edit the whole device list through the driver's control surface:
+To change the list without a restart, set all of it at once as JSON. Hypercolor checks it, saves it, and reconnects:
 
 ```bash
-hypercolor drivers controls pixel
+hypercolor config set drivers.pixel.devices \
+  '[{"id": "tree", "name": "Mega Tree", "host": "192.168.1.61", "protocol": "ddp", "pixel_count": 1000}]'
 ```
+
+This replaces the whole list, so include every controller. `hypercolor drivers controls pixel` prints the current one.
 
 ## Protocol details
 
@@ -162,7 +165,7 @@ Physical DMX512 tops out around 44 Hz for a full universe. Pixel controllers dri
 ### The device never shows up
 
 - Check the daemon log for a `pixel` configuration error. One invalid entry stops the whole list from loading, and the message names the device and the field.
-- Run `hypercolor devices discover --target pixel` after editing the file.
+- [Restart the daemon](@/hardware/network-devices.md#change-a-driver-setting) after editing the file. It does not notice the change by itself.
 
 ### The device is connected but nothing lights
 

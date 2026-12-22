@@ -56,6 +56,8 @@ Every scenario writes a directory under `receipts/` (ignored by git):
 - `NN-state-<label>.txt`: the install journal summary, active pointer,
   `hypercolor.service` properties, whether the session bus was reachable,
   and `/health`, after each run and before each recovery.
+- `NN-launch-<version>.json`: how the daemon was started, in the scenarios that
+  check it.
 - `service-journal.txt`: the user journal of `hypercolor.service`.
 
 Quote receipts in PR descriptions; do not commit them.
@@ -75,8 +77,8 @@ only, so the installer's ownership checks can enumerate every principal.
 that denies the session bus.
 
 **Builds.** `builder.Containerfile` installs the toolchain pinned by
-`rust-toolchain.toml` on the same Ubuntu base. The harness builds
-`hypercolor-cli` from this checkout inside it, so the CLI links against the
+`rust-toolchain.toml` on the same Ubuntu base. The harness builds the
+`hypercolor` CLI from this checkout inside it, so the CLI links against the
 guest's glibc, and compiles `hc-qual-daemon.rs` with plain `rustc`. Build
 output stays in `target/linux-user-guest/`.
 
@@ -122,9 +124,9 @@ installer, or with `--kill-service` to the daemon's main process instead.
 The `DRIVER` line records the watched action, the action the journal named
 when the driver acted, and the one it names once the installer is gone. A
 scenario fails unless the driver acted at the watched action and, when it
-killed the installer, the journal still names that action afterwards. Only the installer process is
-killed, so a `systemctl` child it was waiting on can still finish, as after
-any single-process crash.
+killed the installer, the journal still names that action afterwards. Only the
+installer process is killed, so a `systemctl` child it was waiting on can still
+finish, as after any single-process crash.
 
 **Power cut.** `podman kill --signal KILL` takes down the whole guest; the
 harness then starts it again from its disk. The user manager comes back and
@@ -171,6 +173,7 @@ the helpers in `guest-proof.sh` (`install_run`, `set_faults`, `power_cut`,
 ## Checking the harness itself
 
 ```bash
+mkdir -p target/linux-user-guest/lint
 shellcheck -x scripts/qualification/linux-user-guest/*.sh
 python3 -m py_compile scripts/qualification/linux-user-guest/make_release.py
 rustfmt --edition 2024 --check scripts/qualification/linux-user-guest/hc-qual-daemon.rs

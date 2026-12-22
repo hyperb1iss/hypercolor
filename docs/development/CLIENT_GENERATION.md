@@ -1,14 +1,14 @@
 # Client Generation
 
-Hypercolor has two client contracts:
+Hypercolor's client contracts are machine-readable:
 
 - REST is generated from the daemon OpenAPI document.
 - WebSocket helpers are generated from `protocol/websocket-v1.json`, which is
   itself generated from the daemon's topic registry.
 
-The Rust daemon is the source of truth for both. Generated clients stay in this
-repository so Home Assistant, Python packaging, and the future TypeScript client
-all evolve with the daemon API.
+The Rust daemon is the source of truth for each. Generated clients stay in this
+repository so the Python client and the Home Assistant integration built on it
+change together with the daemon API.
 
 ## REST Contract
 
@@ -49,8 +49,8 @@ The shared WebSocket manifest lives at:
 protocol/websocket-v1.json
 ```
 
-It records channel names, advertised capabilities, binary frame tags, preview
-pixel formats, and subscription config bounds.
+It records topic names, event names, advertised capabilities, binary frame
+layouts, preview pixel formats, and subscription config bounds.
 
 **That file is generated output, not input. Do not hand-edit it.** Every fact
 about a topic comes from `define_ws_topics!`, the event vocabulary comes from
@@ -94,14 +94,15 @@ automated: stable release tags build sdist and wheel artifacts, and the
 `publish-pypi` job in `ci.yml` uploads them through PyPI trusted publishing
 (OIDC, no token).
 
-## TypeScript Client Path
+## Other languages
 
-When the TypeScript client lands, it should use the same two inputs:
+There is no TypeScript client yet. A new client in any language should start
+from the same inputs:
 
 - OpenAPI JSON from `hypercolor-openapi` for REST types and endpoint helpers.
-- `protocol/websocket-v1.json` for WebSocket channels, binary tags, preview
+- `protocol/websocket-v1.json` for WebSocket topics, binary tags, preview
   frame decoding, and subscription config types.
 
-Keep generated TypeScript output isolated from hand-written ergonomic wrappers,
-matching the Python split between private `hypercolor._generated` plumbing and
-the public `HypercolorClient`.
+Keep generated output apart from hand-written wrappers, matching the
+Python split between private `hypercolor._generated` plumbing and the public
+`HypercolorClient`.

@@ -1,219 +1,178 @@
-# Signal Patterns in Hypercolor UI
+# Reactivity Patterns in the Hypercolor UI
 
-Leptos 0.8 reactivity patterns specific to this codebase.
+Leptos 0.8 rules that this codebase learned from its own bugs. Paths are
+relative to `crates/hypercolor-ui/`.
 
-## StoredValue for Closure State
+## Contents
 
-WebSocket manager uses `StoredValue<T>` to hold mutable state across callback invocations without triggering reactivity:
+- Lifetimes: what outlives the view, and what does not
+- Fields that commit on Enter and on blur
+- Resource, memo, effect
+- Counters over latest-value events
+- Bookkeeping without reactivity
+- Component props
+- Async helpers
+
+## Lifetimes
+
+A component's signals and callbacks belong to the reactive owner that created
+them. When the view goes, they are disposed, and a plain `.get()`, `.set()`, or
+`.run()` on one panics.
+
+**After an `await`, a timer, or an animation frame**, assume the view is gone.
+Use the `try_` forms and return early:
 
 ```rust
-let last_frame_number: StoredValue<Option<u32>> = StoredValue::new(None);
-let smoothed_fps: StoredValue<f64> = StoredValue::new(0.0);
-
-// Inside WS message handler (closure) — read with get_value, write with set_value:
-if let Some(prev_number) = last_frame_number.get_value() {
-    // ... compute FPS from frame delta ...
-    smoothed_fps.set_value(next);
-}
-last_frame_number.set_value(Some(current_frame_number));
+leptos::task::spawn_local(async move {
+    let result = api::fetch_devices().await;
+    // None means the page closed while the request was out.
+    let Some(selected) = selected_device.try_get_untracked() else {
+        return;
+    };
+    let _ = set_devices.try_set(result.ok());
+});
 ```
 
-**Key methods**: `get_value()` reads, `set_value(v)` writes, and
-`update_value(|v| ...)` mutates in place. Reach for `update_value` when the new
-value is derived from the old one and the type is expensive to clone, which is
-why the WS layer uses it for the interactive-preview lifecycle tracker and the
-output-power reconciler (`ws/connection.rs:302,307`).
+Check again after every further `await`. One check at the top covers only the
+first one.
 
-**When to use**: Accumulator state inside event callbacks (FPS smoothing, reconnect counters, debounce timers). These don't need to trigger re-renders — they're internal bookkeeping.
+**A `Callback` made inside an event handler belongs to that handler's view.** If
+the click also closes the picker, the callback is disposed before the write it
+was meant to report on lands, and nothing runs. Pass a completion as
+`Box<dyn FnOnce(..)>`, which is owned by whoever holds it. `LayerAddDone` in
+`src/components/layer_panel/mod.rs` and `EditDone` in
+`src/pages/studio/history.rs` are that shape.
 
-## Untracked Access for Snapshots
-
-`get_untracked()` reads a signal's value without creating a reactive dependency:
+**`window_event_listener` does not remove itself**, on drop or on cleanup. Keep
+the handle:
 
 ```rust
-fn capture_active_effect_state(ctx: &EffectsContext) -> ActiveEffectSnapshot {
-    ActiveEffectSnapshot {
-        id: ctx.active_effect_id.get_untracked(),
-        target: ctx.active_effect_target.get_untracked(),
-        name: ctx.active_effect_name.get_untracked(),
-        category: ctx.active_effect_category.get_untracked(),
-        controls: ctx.active_controls.get_untracked(),
-        control_values: ctx.active_control_values.get_untracked(),
-        preset_id: ctx.active_preset_id.get_untracked(),
+let handle = window_event_listener(ev::keydown, move |event| { /* ... */ });
+on_cleanup(move || handle.remove());
+```
+
+A shortcut that should work anywhere listens on the window. A `keydown` handler
+on an element hears nothing until focus is inside it. The
+`leptos-use-event-listener` crate does clean up after itself;
+`use_event_listener_with_options` takes the target first, then the event, the
+handler, and the options.
+
+## Fields that commit on Enter and on blur
+
+Enter commits and closes the field. Closing it unmounts a focused input, and
+Chromium fires `blur` on the way out, so the blur handler commits the same value
+again. The second write carries the old scene revision and the user sees
+"Scene changed elsewhere". Escape leaks the same way and saves what the user
+meant to discard.
+
+Guard the blur path on the field still being open, read untracked:
+
+```rust
+on:blur=move |_| {
+    if editing.get_untracked() {
+        commit();
     }
 }
 ```
 
-`target` is an `Option<api::EffectLayerTarget>` carrying `effect_id`,
-`zone_id`, and `layer_id`. Layer ids are real server ids, so a snapshot that
-omits it restores the effect into the wrong zone.
+## Resource, memo, effect
 
-**When to use**: Capturing state for undo/rollback, logging, or one-time reads inside `Effect::new()` where you don't want the effect to re-run when that particular signal changes.
-
-## Resource + Memo Composition
-
-The device list is a `LocalResource` refetched from WebSocket events and connection epochs, never a timer:
+Live data has one shape: a resource fetches, a memo derives the view, and an
+effect refetches on a hint. Devices, in `src/app.rs`, work this way.
 
 ```rust
-// Resource fetches data. Use api::daemon_resource, not LocalResource::new:
-// it folds WsContext::connection_generation into the fetcher so the resource
-// refetches after a reconnect gap, which plain events never cover.
-let devices_resource = api::daemon_resource(api::fetch_devices);
+let devices = api::daemon_resource(api::fetch_devices);
 
-// Memo derives indexed view
-let devices_index = Memo::new(move |_| {
-    devices_resource.get()
+Effect::new(move |_| {
+    let Some(event) = ws.last_device_event.get() else { return };
+    let current: Vec<(String, String)> = devices
+        .get_untracked()
         .and_then(Result::ok)
         .unwrap_or_default()
-});
-
-// Effect watches for refetch triggers
-Effect::new(move |_| {
-    let Some(event) = ws_ctx.last_device_event.get() else { return; };
-    let current_device_ids = devices_resource
-        .get_untracked()
-        .and_then(|result| result.ok())
-        .map(|devices| devices.into_iter().map(|d| d.id).collect::<Vec<_>>())
-        .unwrap_or_default();
-
+        .into_iter()
+        .map(|device| (device.id, device.status))
+        .collect();
     if should_refetch_devices_for_event(
         &event.event_type,
         event.device_id.as_deref(),
         event.found_count,
-        &current_device_ids,
+        &current,
     ) {
-        devices_resource.refetch();
+        devices.refetch();
     }
 });
 ```
 
-Pattern: Resource (async data) → Memo (derived view) → Effect (trigger refetch). Each layer has a single responsibility.
+Read the resource untracked inside the effect. A tracked read makes the effect
+depend on what it refetches, and it loops.
 
-`should_refetch_devices_for_event` is a real, tested helper in
-`src/device_event_logic.rs`. Call it rather than reimplementing the match: it
-already covers `device_state_changed` and the `device_discovery_completed`
-case where the current list is empty but the scan found devices.
+Keep a memo's output narrow. `HashMap` iteration order is not stable, so sort
+before collecting to a `Vec`, or an unchanged value compares unequal and
+everything below it rebuilds.
 
-## Signal-Based Props Convention
+## Counters over latest-value events
 
-```rust
-#[component]
-pub fn EffectCard(
-    effect: EffectSummary,
-    #[prop(into)] is_active: Signal<bool>,
-    #[prop(into)] is_favorite: Signal<bool>,
-    /// LED zone names this effect is running in; renders a badge when non-empty.
-    #[prop(optional, into)]
-    active_zone_names: Signal<Vec<String>>,
-    #[prop(into)] on_apply: Callback<String>,
-    #[prop(into)] on_toggle_favorite: Callback<String>,
-    /// Index for stagger animation (clamped to 12).
-    #[prop(default = 0)]
-    index: usize,
-) -> impl IntoView
-```
-
-- `Signal<T>` for reactive inputs (fine-grained — only re-renders when value changes)
-- `Callback<T>` for event handlers (Rc-wrapped, zero-copy)
-- `#[prop(into)]` for ergonomic conversion at call sites
-- Plain types (`EffectSummary`) for static data that doesn't change
-
-## Click-Outside Handler Pattern
-
-Used by color picker expansion in the control panel
-(`components/control_panel/mod.rs:432`):
+A hint signal holds one event. When two arrive before effects run, only the
+second is seen. `SceneEventHint` therefore carries counters, and a consumer
+memoizes the one it cares about:
 
 ```rust
-fn install_click_outside_handler(
-    expanded_picker_id: ReadSignal<Option<String>>,
-    set_expanded: WriteSignal<Option<String>>,
-) {
-    let Some(win) = window() else { return; };
-
-    let _ = use_event_listener_with_options(
-        win,
-        ev::mousedown,
-        move |ev: leptos::ev::MouseEvent| {
-            if expanded_picker_id.get_untracked().is_none() {
-                return;
-            }
-            let inside = ev.target().is_some_and(|target| {
-                target_closest(Some(target.clone()), ".color-picker-popover")
-                    || target_closest(Some(target), ".swatch-glow")
-            });
-            if !inside {
-                set_expanded.set(None);
-            }
-        },
-        UseEventListenerOptions::default().capture(true),
-    );
-}
+let scene_generation = Memo::new(move |_| {
+    ws.last_scene_event
+        .get()
+        .map_or(0, |hint| hint.scene_generation)
+});
 ```
 
-Four details that are easy to get wrong:
+| Counter | Moves when |
+| ------- | ---------- |
+| `generation` | Any scene event lands |
+| `scene_generation` | Any scene event except `effect_control_changed` lands |
+| `structural_generation` | A scene event other than a control change lands |
+| `active_effect_generation` | The playing effect may have changed |
+| `control_generations` | A zone's controls were patched, counted per zone |
 
-- `use_event_listener_with_options` takes the **target first**, then the event,
-  then the handler, then the options. A three-argument call does not compile.
-- The event is `mousedown`, not `click`. Closing on mousedown fires before the
-  browser moves focus, so the popover is already gone when the click lands.
-- The handler parameter is `MouseEvent`, not `PointerEvent`.
-- The hit test is against the real class names, `.color-picker-popover` and
-  `.swatch-glow`. There is no `[data-picker]` attribute in the tree.
+React to a changed value, not a larger one: `control_generations` starts over
+when the active scene changes. The counters count events, and one commit can send
+several, so never use one as a commit count or a scene revision.
 
-**Capture phase** (not bubble) ensures the handler runs before any child click handlers that might stop propagation. The early return on a closed picker keeps the listener nearly free while nothing is open.
+`metrics` compares for equality, so a steady rig stops notifying. Code that
+smooths over time tracks `WsContext::metrics_tick` instead, which moves on every
+message.
 
-## FPS Calculation with Smoothed Average
+Stamp an arrival time in an `Effect`, not a `Memo`. A memo runs when it is first
+read, which can be hours after the value arrived.
 
-From WsManager — calculates FPS from frame metadata, not wall-clock timing:
+## Bookkeeping without reactivity
 
-```rust
-// Using metadata timestamps avoids measuring WebSocket delivery jitter
-// FPS is computed from frame_number delta / timestamp delta (not 1/elapsed)
-let instant_fps = frame_delta as f64 * 1000.0 / elapsed_ms as f64;
+Use `StoredValue` for state that no view renders: accumulators, request
+counters, whether a topic was requested. `get_untracked` is for one-time reads
+in handlers, where tracking would subscribe the wrong thing.
 
-// Exponential moving average (0.82/0.18 weighting)
-let next = if previous <= 0.0 {
-    instant_fps
-} else {
-    previous * 0.82 + instant_fps * 0.18
-};
-smoothed_fps.set_value(next);
-```
+An async refresh that can overlap itself needs a request number. Take the next
+one when it starts, and drop the answer if a later one has started since.
 
-**Reset on reconnect** — stale timestamps from previous connection would produce bogus FPS spikes.
+## Component props
 
-## Derived Signals for Dynamic Styling
+- `Signal<T>` with `#[prop(into)]` for anything that changes; a plain value for
+  what is fixed for the life of the component. Collections that change are
+  `Signal<Vec<T>>`, never `Vec<Signal<T>>`.
+- `#[prop(optional)]` strips the `Option` from the type a caller passes.
+  `#[prop(optional_no_strip)]` keeps it, which is what you need to forward an
+  `Option` you were given. `ValueSlider` in `src/components/value_slider.rs`
+  uses both.
+- rust-analyzer reports `E0308` on `optional_no_strip` props that compile. Trust
+  `cargo check`.
+- `leptos_icons::Icon` takes `style` as `MaybeProp<String>`. A closure does not
+  compile; pick between two icons with `Show` or a `move ||` block around the
+  whole icon.
 
-The dominant hue is computed once by the shared frame-analysis pass, which
-publishes `FrameAnalysisContext::live_canvas` as a `CanvasFrameAnalysis
-{ palette, dominant_hue }`. The shell consumes it with an `Effect`, not a
-`Memo`, because the job is a side effect on the DOM rather than a derived value
-(`components/shell.rs:55`):
+## Async helpers
 
-```rust
-let frame_analysis = use_context::<FrameAnalysisContext>();
-let last_ambient_hue = StoredValue::new(None::<i16>);
+`src/async_helpers.rs` covers the usual fire-and-forget calls. Use them instead
+of a fresh `spawn_local` with a hand-written match:
 
-if let Some(frame_analysis) = frame_analysis {
-    Effect::new(move |_| {
-        let Some(analysis) = frame_analysis.live_canvas.get() else { return; };
-        let hue = analysis.dominant_hue.round() as i16;
-        if last_ambient_hue.get_value() == Some(hue) { return; }
-
-        if let Some(doc) = browser_document()
-            && let Some(root) = doc.document_element()
-            && let Some(html_el) = root.dyn_ref::<web_sys::HtmlElement>()
-        {
-            let _ = html_el.style().set_property("--ambient-hue", &hue.to_string());
-            last_ambient_hue.set_value(Some(hue));
-        }
-    });
-}
-```
-
-Two things are load-bearing. The property goes on the **document element**, not
-the shell div: custom-property `var()` substitution resolves where a property is
-declared, and every `--ambient-*` token is declared in a `:root` block of
-`tokens/semantic.css`, so a hue set lower in the tree would never reach them.
-And the rounded-hue guard in `StoredValue` skips the DOM write when the hue has
-not moved a whole degree, which is most frames.
+- `spawn_mutation(future, on_ok, on_err)` is the base.
+- `toast_on_err("Rename failed")` builds the common error arm.
+- `with_rollback(undo, on_err)` undoes an optimistic change first.
+- `spawn_api_call` and `spawn_identify` cover the two most common cases whole.

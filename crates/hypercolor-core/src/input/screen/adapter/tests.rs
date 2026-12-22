@@ -2223,7 +2223,7 @@ impl CaptureOwnedSource for FakeOwnedSource {
         &self.id
     }
 
-    fn belongs_to_authority(&self, _authority: &ScreenCommittedState) -> bool {
+    fn should_retain(&self, _hub: &ScreenPublicationHub) -> bool {
         false
     }
 }
@@ -2312,7 +2312,7 @@ impl CaptureOwnedSource for ReentrantOwnedSource {
         &self.id
     }
 
-    fn belongs_to_authority(&self, _authority: &ScreenCommittedState) -> bool {
+    fn should_retain(&self, _hub: &ScreenPublicationHub) -> bool {
         false
     }
 }

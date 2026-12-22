@@ -36,6 +36,7 @@ use crate::render_thread::failure_log::CapturedLogs;
 use crate::render_thread::frame_executor::execute_frame;
 use crate::render_thread::frame_policy::SkipDecision;
 use crate::render_thread::pipeline_runtime::PipelineRuntime;
+use crate::render_thread::scene_snapshot::RenderLoopSnapshot;
 use crate::render_thread::sparkleflinger::MediaTextureSourceKey;
 use crate::render_thread::{
     CanvasDims, InputPublicationConsumer, InputPublicationDemand, RenderThreadState,
@@ -171,14 +172,12 @@ impl SteppedPipeline {
     /// Run one frame under `skip_decision` and return the frame it
     /// published.
     async fn frame_with(&mut self, skip_decision: SkipDecision) -> FrameData {
-        let _ = self.state.render_loop.write().await.tick();
-        let _ = execute_frame(
-            &self.state,
-            &mut self.runtime,
-            Instant::now(),
-            skip_decision,
-        )
-        .await;
+        let timing = {
+            let mut render_loop = self.state.render_loop.write().await;
+            let _ = render_loop.tick();
+            RenderLoopSnapshot::on_time(&render_loop, Instant::now())
+        };
+        let _ = execute_frame(&self.state, &mut self.runtime, timing, skip_decision).await;
         tokio::time::sleep(FRAME_PACING).await;
         self.state.event_bus.frame_lane().borrow().clone()
     }
@@ -455,6 +454,52 @@ fn preview_demand(fps: u32, width: u32, height: u32) -> PreviewStreamDemand {
         width,
         height,
         ..PreviewStreamDemand::default()
+    }
+}
+
+#[tokio::test]
+async fn preview_cadence_follows_the_deadlines_of_back_to_back_frames() {
+    let solid = builtin_effect_id(&builtin_registry(), "solid_color");
+    let mut scene = make_scene("Scheduled previews");
+    scene.transition.duration_ms = 0;
+    scene.zones = overlapping_zones(solid, [255, 0, 0], [0, 0, 255]);
+    let mut pipeline = SteppedPipeline::start(
+        RenderAccelerationMode::Cpu,
+        vec![scene.clone()],
+        scene.id,
+        BackendManager::new(),
+    )
+    .await
+    .expect("CPU pipeline");
+    let mut full = pipeline.state.preview_runtime.canvas_receiver();
+    let mut half = pipeline.state.preview_runtime.scene_canvas_receiver();
+    full.update_demand(preview_demand(60, 0, 0));
+    half.update_demand(preview_demand(30, 0, 0));
+
+    // Dispatch without sleeping, as when the loop catches up after a late wake.
+    let start = Instant::now();
+    for frame in 0..12 {
+        let deadline = start + Duration::from_nanos(frame * 1_000_000_000 / 60);
+        let timing = {
+            let mut render_loop = pipeline.state.render_loop.write().await;
+            assert!(render_loop.tick());
+            RenderLoopSnapshot::on_time(&render_loop, deadline)
+        };
+        drop(full.borrow_and_update());
+        drop(half.borrow_and_update());
+        let _ = execute_frame(
+            &pipeline.state,
+            &mut pipeline.runtime,
+            timing,
+            SkipDecision::None,
+        )
+        .await;
+        assert!(full.has_changed().expect("canvas"), "60 fps frame {frame}");
+        assert_eq!(
+            half.has_changed().expect("scene canvas"),
+            frame % 2 == 0,
+            "30 fps frame {frame}"
+        );
     }
 }
 

@@ -1,132 +1,90 @@
 +++
 title = "Troubleshooting"
-description = "Symptom-first guide: find your failure mode and jump straight to the fix."
+description = "Start from what your lights are doing, run one check, and go straight to the fix."
 weight = 70
 sort_by = "weight"
 template = "section.html"
 +++
 
-Something is not working. Find your symptom in the table below and follow the link: each entry goes directly to the relevant fix, not a general overview.
+Something is not working. Run one check, match your symptom in the tables below, and follow the link to the fix.
 
-{{< img path="img/ui/ui-devices.webp" alt="Device discovery in the Hypercolor web UI" />}}
-
-## Find your symptom
-
-| Symptom | Where to look |
-|---|---|
-| Device is plugged in but does not appear in Hypercolor | [Devices not found](@/troubleshooting/devices-not-found.md) |
-| Device shows up but will not connect or light up | [Devices not found: connection failures](@/troubleshooting/devices-not-found.md) |
-| `Permission denied` on USB device | [Devices not found: udev rules](@/troubleshooting/devices-not-found.md) |
-| Another RGB tool (Aura Sync, openrazer, a hand-run OpenRGB) is holding the device | [Devices not found: conflicting software](@/troubleshooting/devices-not-found.md) |
-| OpenRGB is installed but Hypercolor cannot reach it | [Devices not found: OpenRGB](@/troubleshooting/devices-not-found.md#openrgb-is-installed-but-hypercolor-cannot-reach-it) |
-| Device is visible to the OS but no Hypercolor driver claims it | [My device isn't supported](@/hardware/unsupported-devices.md) |
-| Bridged device shows "native driver owns this device" | [OpenRGB fallback: conflict guard](@/hardware/openrgb-fallback.md#hand-a-device-to-the-bridge) |
-| Lian Li Uni Hub AL detected but not controlling correctly | [Devices not found: firmware split](@/troubleshooting/devices-not-found.md) |
-| PrismRGB Prism 8 shows as "Nollie 8 v2" in the device list | [Devices not found: known rebrands](@/troubleshooting/devices-not-found.md) |
-| Audio-reactive effects are static (no reaction to music) | [Audio not reacting](@/troubleshooting/audio-not-reacting.md) |
-| Microphone is selected instead of system speaker output | [Audio not reacting: monitor source](@/troubleshooting/audio-not-reacting.md) |
-| Audio capture shows `audio_available: false` in status | [Audio not reacting: capture pipeline](@/troubleshooting/audio-not-reacting.md) |
-| WLED / Hue / Nanoleaf / Govee device not discovered | [Network discovery](@/troubleshooting/network-discovery.md) |
-| Govee shows "no devices found" even on the same network | [Network discovery: Govee LAN control](@/troubleshooting/network-discovery.md) |
-| Philips Hue link-button pairing fails or times out | [Network discovery: Hue pairing](@/troubleshooting/network-discovery.md) |
-| Network device vanishes after a DHCP lease renewal | [Network discovery: stable addressing](@/troubleshooting/network-discovery.md) |
-| Effect applies but all LEDs show the same color (no gradient) | [Studio: spatial layout](@/troubleshooting/studio.md) |
-| Scene picker or zone tabs behave unexpectedly | [Studio troubleshooting](@/troubleshooting/studio.md) |
-| Daemon port 9420 already in use | [Common issues: port conflict](@/troubleshooting/common-issues.md) |
-| Daemon fails to start on first login (`XDG_RUNTIME_DIR` not set) | [Common issues: systemd linger](@/troubleshooting/common-issues.md) |
-| Effects apply but the web UI preview is dark | [Common issues: WebSocket preview](@/troubleshooting/common-issues.md) |
-| Low FPS, stuttering, or render loop lag | [Performance](@/troubleshooting/performance.md) |
-| Render loop running but no frames are sent to devices | [Performance: device output queues](@/troubleshooting/performance.md) |
-| Servo circuit breaker open (HTML effects frozen) | [Performance: Servo circuit breaker](@/troubleshooting/performance.md) |
-
-## Run a quick self-check first
-
-Before digging into a specific page, run the built-in diagnostic command. It checks the render loop, device output queues, and config in about one second:
+## Run one check first
 
 ```bash
 hypercolor diagnose
 ```
 
-Or call the endpoint directly if the CLI is not in scope:
+It asks the running daemon (the background service that drives your lights) to inspect itself, and prints one row per check, marked as passed, a warning, or failed. Read the rows that did not pass:
+
+| Row that is not passing | What it means | Go to |
+|---|---|---|
+| The command cannot connect | The daemon is not running, or it listens on another port | [The daemon will not start](@/troubleshooting/common-issues.md#the-daemon-will-not-start) |
+| `render loop` says `state=paused` | Output is paused, stopped, or asleep with your session | [Everything is dark](@/troubleshooting/common-issues.md#everything-is-dark) |
+| `competing software` | Another lighting program is running and may be holding your devices | [Conflicting software](@/hardware/conflicting-software.md) |
+| `output queues` has failed | Writes to a device are failing. A mere warning is usually harmless | [One device stutters or freezes](@/troubleshooting/performance.md#one-device-stutters-or-freezes) |
+| Any row in the `input` group, such as `audio` | A sound, screen, or keyboard source an effect needs is not delivering | [Audio not reacting](@/troubleshooting/audio-not-reacting.md) or [Input capture](@/guide/input-capture.md#checking-whether-it-is-working) |
+| `config persistence` | Settings are not reaching the disk | [Settings do not survive a restart](@/troubleshooting/common-issues.md#settings-do-not-survive-a-restart) |
+| `openrgb` | The OpenRGB bridge cannot reach its server | [OpenRGB bridge troubleshooting](@/hardware/openrgb-fallback.md#troubleshooting) |
+
+A `servo memory` warning is not a fault. It appears on Windows, and anywhere no web-based effect has run yet.
+
+If you only have the desktop app, open its tray menu and choose **Export Diagnostics**. It saves a zip to your Desktop with the logs and, on Windows, this same report.
+
+## Lights are dark or missing
+
+| What you see | Go to |
+|---|---|
+| Every light is off, but the app says it is running | [Everything is dark](@/troubleshooting/common-issues.md#everything-is-dark) |
+| Part of the rig is dark and the rest is fine | [One zone is dark](@/troubleshooting/common-issues.md#one-zone-is-dark) |
+| A new device is listed, but it stays dark | Add it to a zone: [Device assignment](@/studio/device-assignment.md) |
+| A USB device is plugged in but not listed | [Devices not found](@/troubleshooting/devices-not-found.md) |
+| `Permission denied` in the log for a USB device | [Devices not found](@/troubleshooting/devices-not-found.md) |
+| A network light (WLED, Hue, Nanoleaf, Govee, LIFX, Twinkly, WiZ, Yeelight) is not listed | [Network discovery](@/troubleshooting/network-discovery.md) |
+| No driver recognizes the device at all | [My device isn't supported](@/hardware/unsupported-devices.md) |
+| A device is listed under a different name than the one on the box | [Device quirks](@/hardware/device-quirks.md) |
+| Motherboard or RAM lighting is dark on Windows | [Windows hardware support](@/troubleshooting/common-issues.md#windows-motherboard-and-ram-lighting-stays-dark) |
+
+## Lights are on but wrong
+
+| What you see | Go to |
+|---|---|
+| Effects ignore the music | [Audio not reacting](@/troubleshooting/audio-not-reacting.md) |
+| Effects react to your voice instead of the music | [Lights follow the room, not the music](@/troubleshooting/audio-not-reacting.md#lights-follow-the-room-not-the-music) |
+| Every LED shows one flat color | [All LEDs show the same color](@/troubleshooting/studio.md#all-leds-show-the-same-color) |
+| Lights stutter or lag | [Low FPS and stuttering](@/troubleshooting/performance.md) |
+| An effect froze, or vanished with "crashed" | [An effect froze or crashed](@/troubleshooting/performance.md#an-effect-froze-or-crashed) |
+| Your keyboard or mouse does not affect a reactive effect | [Input capture](@/guide/input-capture.md#checking-whether-it-is-working) |
+| Something changed and you did not change it | [Undoing an unwanted change](@/troubleshooting/common-issues.md#undoing-an-unwanted-change) |
+
+## The app or web UI misbehaves
+
+| What you see | Go to |
+|---|---|
+| The daemon exits right after starting | [The daemon will not start](@/troubleshooting/common-issues.md#the-daemon-will-not-start) |
+| Lights do not come back after a reboot (Linux) | [The service does not start on its own](@/troubleshooting/common-issues.md#the-service-does-not-start-on-its-own-linux) |
+| Lights work but the preview is black | [The preview is black](@/troubleshooting/common-issues.md#the-preview-is-black-but-the-lights-work) |
+| `403` with "not a name this daemon answers to" | [403 from a host name](@/troubleshooting/common-issues.md#403-not-a-name-this-daemon-answers-to) |
+| Studio rejects or loses an edit | [Studio issues](@/troubleshooting/studio.md) |
+| You went back to an older release and it will not start | [An older release will not start](@/troubleshooting/common-issues.md#an-older-release-will-not-start) |
+
+If you write effects and the build is what failed, see [effect build troubleshooting](@/effects/troubleshooting.md).
+
+## Read the log
+
+When a check fails without an obvious cause, the log usually names it.
+
+- **Linux service:** `hypercolor service logs --follow`
+- **macOS LaunchAgent:** the same command
+- **Desktop app, any platform:** tray menu, **Open Logs Folder**. The daemon writes `daemon-supervised.log` there, beside the app's own log.
+
+The daemon logs at `info` by default. For more detail, open **Settings > Developer**, set **Log detail** to **Detailed**, restart the daemon, and reproduce the problem. Set it back to **Normal** afterwards.
+
+## Report a bug
+
+Save a full report while the problem is happening:
 
 ```bash
-curl -s -X POST http://localhost:9420/api/v1/diagnose | jq '.data.summary'
+hypercolor diagnose --report hypercolor-diag.json
 ```
 
-The response includes a `summary` with `passed`, `warnings`, and `failed` counts and a `checks` array with per-subsystem detail. A warning on `render_loop` or `output_queues` tells you which page to read next.
-
-Target specific check categories to narrow the output:
-
-```bash
-# Check only device output state
-hypercolor diagnose --check devices
-
-# Check render pipeline only
-hypercolor diagnose --check render
-
-# Reach the OpenRGB server and list output-disabled bridge routes
-hypercolor diagnose --check openrgb
-
-# Full report to file; attach to bug reports
-hypercolor diagnose --report ~/hypercolor-diag.json --system
-```
-
-## Check the logs
-
-When a diagnostic check fails and you need more context, structured logs are the fastest path to the root cause. The daemon uses `tracing` throughout; set `RUST_LOG` before starting it:
-
-```bash
-# Recommended starting point for most issues
-RUST_LOG=debug just daemon
-
-# USB device problems
-RUST_LOG=hypercolor_hal=debug just daemon
-
-# Render pipeline and FPS issues
-RUST_LOG=hypercolor_core::engine=trace just daemon
-
-# Audio input
-RUST_LOG=hypercolor_core::input=debug just daemon
-```
-
-The daemon defaults to `info` level, which is quiet by design. `debug` gives you device connections, protocol steps, and effect changes without flooding the terminal. `trace` on a specific module is only needed when a subsystem is actively misbehaving.
-
-## Troubleshooting pages
-
-{% <callout type="tip"> %}
-Each page below is organized by symptom, not by subsystem. If your symptom does not appear in the table above, check the page closest to your failure category: the symptoms within each page are more specific than the summary table here.
-{% </callout> %}
-
-### [Devices not found](@/troubleshooting/devices-not-found.md)
-
-USB devices that are visible in `lsusb` but do not appear in Hypercolor, permission failures, conflicting software holding the HID device, an OpenRGB server the bridge cannot reach, unclaimed hardware, and firmware-split or rebrand quirks for Lian Li and PrismRGB hardware.
-
-### [Audio not reacting](@/troubleshooting/audio-not-reacting.md)
-
-Audio-reactive effects that stay static: selecting the right PipeWire or PulseAudio monitor source, verifying the audio capture pipeline, and fixing the most common configuration mistakes.
-
-### [Network discovery](@/troubleshooting/network-discovery.md)
-
-WLED, Philips Hue, Nanoleaf, and Govee devices that do not appear in discovery. Covers mDNS requirements, per-protocol pairing flows (Govee LAN control toggle, Hue link-button timing, Nanoleaf power-button hold), VLAN and AP-isolation issues, and firewall rules.
-
-### [Studio](@/troubleshooting/studio.md)
-
-Spatial layout problems (all LEDs showing the same color), zone configuration issues, scene activation not behaving as expected, and layer ordering surprises.
-
-### [Common issues](@/troubleshooting/common-issues.md)
-
-First-run and daemon startup issues that are not hardware or audio related: daemon port conflicts, systemd user session constraints and `XDG_RUNTIME_DIR` on headless Linux, Windows service and hardware-support quirks, and the WebSocket preview channel not connecting.
-
-### [Performance](@/troubleshooting/performance.md)
-
-Low FPS, render loop budget misses, device output lag, GPU sampling fallbacks, and Servo circuit breaker trips. Includes how to read the performance snapshot from `hypercolor diagnose` and how to enable per-phase timing traces.
-
-## Still stuck?
-
-If none of the above pages resolve your issue:
-
-1. Run `hypercolor diagnose --report ~/hypercolor-diag.json --system` to capture a full diagnostic snapshot.
-2. Check `RUST_LOG=debug` daemon output for the first ERROR or WARN line that appears when the problem occurs.
-3. Open an issue on [GitHub](https://github.com/hyperb1iss/hypercolor) and attach the report file.
-
-For developer-level log analysis, internal bus tracing, and WebSocket stream inspection, see [Debugging](@/contributing/debugging.md) in the contributing section.
+Attach it to a [GitHub issue](https://github.com/hyperb1iss/hypercolor/issues) with the first `WARN` or `ERROR` line from the log and what you were doing when it appeared. The report contains your device names and identifiers, so read it before posting it in public.

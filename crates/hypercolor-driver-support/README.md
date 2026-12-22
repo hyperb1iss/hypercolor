@@ -12,7 +12,8 @@ and wire values remain in `hypercolor-driver-api`.
 - Depends on `hypercolor-driver-api`, `hypercolor-types`,
   `hypercolor-persistence`, and `hypercolor-platform-fs`; never
   `hypercolor-core` or the daemon.
-- Consumed by network drivers, `hypercolor-driver-builtin`, and the daemon.
+- Consumed by every standalone driver, `hypercolor-driver-builtin`,
+  `hypercolor-core`, and the daemon.
 - Owns native dependencies such as `aes-gcm`, `mdns-sd`, `reqwest`, and
   filesystem I/O. Drivers reach HTTP through this crate rather than depending
   on `reqwest`, which keeps its unbounded readers out of driver code.
@@ -23,7 +24,10 @@ and wire values remain in `hypercolor-driver-api`.
   driver-scoped JSON values and private file permissions.
 - `MdnsBrowser` resolves deterministic IPv4 service endpoints, keeping a
   bounded set of hosts beyond the ones the caller already knows.
-- `MdnsService` carries one resolved endpoint and its TXT properties.
+- `MdnsService` carries one resolved endpoint and its TXT properties, and
+  `MdnsScope` limits a browser to loopback, which is how tests stay off the LAN.
+- `ConfiguredDevices` tracks devices that exist because the user wrote them in
+  config, for drivers that cannot scan.
 - `discovery` bounds a scan: `CandidateAdmission` caps what unsolicited replies
   can make it retain and gives known targets priority, `probe_candidates`
   bounds concurrency under a deadline, and `ScanOutcome` carries what they
@@ -41,6 +45,9 @@ and wire values remain in `hypercolor-driver-api`.
 - `SessionTable`, `Session`, and `SessionSink` are revocable device sessions:
   one owner per connection, frame sinks that hold no transport, and close and
   retirement that end a session the same way in every driver.
+
+The `testing` feature adds helpers for driver test suites; turn it on only in
+dev-dependencies.
 
 ---
 

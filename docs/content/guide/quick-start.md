@@ -1,162 +1,184 @@
 +++
 title = "Quick start"
-description = "Zero to RGB in five minutes, including a no-hardware simulator path and a conflicting-software callout."
+description = "Go from a fresh install to your first lit scene: see your devices, apply an effect, tune it, split the rig into zones, and save the result."
 weight = 70
+aliases = ["/guide/your-first-10-minutes/", "/guide/first-session/"]
 +++
 
-This guide assumes you have completed [installation](@/guide/installation.md) and understand the [pieces](@/guide/the-pieces.md) (daemon, CLI, web UI). If you just ran the installer, the daemon is probably already running. If not, start it now:
+This walkthrough takes you from a fresh install to a lighting setup you can save and come back to. You need Hypercolor [installed](@/guide/installation.md). You don't need any RGB hardware to follow along, because the web UI shows a live preview of everything the engine draws.
 
-```bash
-just daemon
-# or, for a packaged install:
-hypercolor service start
-```
+You can do nearly all of it in the web UI, and most steps have a terminal command too. Both talk to the same **daemon**, the background program that finds your devices and renders the lighting, so you can switch whenever you want. With the Windows or macOS desktop app, stay in the web UI or [find the command first](@/agents/cli-scripting.md#find-the-command), because the app doesn't add `hypercolor` to your terminal.
 
-Then verify it is up:
+## Before you start
 
-```bash
-curl -s http://localhost:9420/health
-```
+**Close other lighting software.** iCUE, Armoury Crate, Razer Synapse, SignalRGB, and the openrazer daemon can hold the same USB devices Hypercolor needs, and a device can only take orders from one of them. The Devices page warns you when it spots one, and so does `hypercolor diagnose`. OpenRGB is a special case that can run alongside Hypercolor. [Conflicting software](@/hardware/conflicting-software.md) has the details.
 
-A `200 OK` response means the daemon is running and the REST API is reachable.
+**Open the web UI.** Use the desktop app window, or visit [http://localhost:9420](http://localhost:9420) in a browser on the same machine. If the page loads, the daemon is running and you're ready. If it doesn't, open the desktop app, which starts the daemon, or [start it yourself](@/guide/first-launch.md#without-the-desktop-app). [Common issues](@/troubleshooting/common-issues.md) covers what else can be wrong.
 
-{% <callout type="warning"> %}
-**Close other RGB software first.** OpenRGB, Aura Sync, openrazer daemon, iCUE wine layers, and similar tools all grab USB HID devices exclusively. If one of them is running, Hypercolor cannot claim the same device. Stop those tools before continuing. If a USB device appears in `lsusb` but not in `hypercolor devices list`, a conflicting tool is the most likely cause. See [conflicting software](@/hardware/conflicting-software.md) for diagnosis steps.
-{% </callout> %}
+{{< img path="img/ui/dashboard.webp" alt="The Hypercolor dashboard with the live preview of the running effect, the scene picker, and favorite effects" />}}
 
-## 1. Check device discovery
+On a brand new install the dashboard is already glowing. Hypercolor loads an effect called Hyperbloom the first time it runs, so there is something to look at right away.
 
-The daemon discovers USB HID devices automatically on startup and rescans when you plug in hardware. Network devices (WLED via mDNS, Hue, Nanoleaf, Govee) are discovered on the same background loop.
+## 1. See your devices
+
+Open **Devices** in the sidebar, or list them from a terminal:
 
 ```bash
 hypercolor devices list
 ```
 
-You should see a table of connected devices with their name, driver, output route, LED count, status, and firmware. If the list is empty and you have hardware plugged in, check the [udev rules](@/guide/installation.md) and confirm no conflicting software is running.
-
-{{< img path="img/ui/ui-devices.webp" alt="Device discovery in the Hypercolor web UI" />}}
-
-{% <callout type="info"> %}
-**No hardware? Use a simulated display.** The daemon has a built-in virtual display simulator; no physical LEDs required. Create one via the REST API and it will appear in `devices list` like real hardware:
+USB devices show up on their own when the daemon starts and when you plug them in. Most network lights are found on their own too, though some, such as Philips Hue and Nanoleaf, have to be paired first. If something is missing, scan again:
 
 ```bash
-curl -s -X POST http://localhost:9420/api/v1/simulators/displays \
-  -H "Content-Type: application/json" \
-  -d '{"name": "My Simulator", "width": 32, "height": 8}'
+hypercolor devices discover
 ```
 
-You can then apply effects to it and preview frames at `GET /api/v1/simulators/displays/{id}/frame` (returns JPEG). Delete it when you are done with `DELETE /api/v1/simulators/displays/{id}`. The web UI canvas preview at `http://localhost:9420` works without any physical devices at all.
-{% </callout> %}
-
-## 2. Browse effects
-
-The library ships with a large collection of built-in effects spanning audio-reactive visualizers, ambient gradients, particle systems, and more. Browse the full gallery in the [effect catalog](@/effects/_index.md).
+To find out which physical device an entry belongs to, make it flash. Use the full device name as it appears in the list, or its ID:
 
 ```bash
-# List all effects
-hypercolor effects list
-
-# Filter to audio-reactive effects only
-hypercolor effects list --audio
-
-# Search by name or description
-hypercolor effects list --search borealis
-
-# Filter by category
-hypercolor effects list --category ambient
+hypercolor devices identify "Desk Keyboard"
 ```
 
-The web UI at `http://localhost:9420` has a visual effect browser with search, category filters, and canvas preview before you apply anything.
+Still missing something? [Finding devices](@/guide/finding-devices.md) walks through USB permissions, pairing, and network lights.
 
-{{< img path="img/ui/dashboard.webp" alt="Web UI dashboard showing the effect browser" />}}
+## 2. Add them to your canvas
+
+Hypercolor finds your hardware, and you decide where it goes. Until you do, a new device stays dark.
+
+Open **Studio**. New devices wait under **Unassigned** in the panel on the left. Click **+** on a card to add that device, and it lights up with whatever is playing.
+
+The picture in the middle is the **canvas**. Effects are drawn there many times a second, and each device takes its colors from the part it sits on. Drag every device to where it is in real life, and a wave that moves left to right on screen moves left to right across your gear. You can resize and rotate them too. There is no save button, because every change is saved as you make it.
+
+A fan or strip controller can't tell what is plugged into it. If you have one, [set up its channels](@/studio/layouts.md#controller-channels) before you place it.
+
+{{< img path="img/ui/studio.webp" alt="Studio with the device list on the left and every output placed over the live effect on the canvas" />}}
+
+[Device assignment](@/studio/device-assignment.md) and [Layouts](@/studio/layouts.md) go deeper. This step needs the web UI; everything after it works from a terminal too.
 
 ## 3. Apply an effect
 
-Effect names are fuzzy-matched, so you do not need an exact ID.
+Open **Effects**, browse or search, and click one to run it. From a terminal:
 
 ```bash
-# Activate by name (fuzzy match)
+hypercolor effects list
+hypercolor effects list --search aurora
+hypercolor effects list --category ambient
+hypercolor effects list --audio
+
 hypercolor effects activate borealis
-
-# With shorthand controls
-hypercolor effects activate audio-pulse --speed 60 --intensity 80
-
-# With arbitrary control parameters
-hypercolor effects activate color-wave --param palette=SilkCircuit --param speed=40
-
-# Effect switches are immediate today
-hypercolor effects activate nebula-drift
 ```
 
-Via REST:
+Capital letters, spaces, and punctuation don't matter in an effect name, so `"Audio Pulse"` and `audio-pulse` are the same effect. You do need the whole name.
+
+A few to try first:
+
+- **Borealis** is a slow aurora, good for a calm background.
+- **Audio Pulse** blooms and throws rings with the beat of whatever is playing.
+- **Digital Rain** is falling code.
+- **Color Wave** sweeps color across the whole rig.
+- **Breathing** is a gentle fade for focus time.
+
+If an audio effect sits still while music plays, [Audio setup](@/guide/audio-setup.md) gets sound into Hypercolor.
+
+## 4. Make it yours
+
+Most effects have controls such as speed, palette, and glow. In the web UI they appear beside the preview, and every change shows up as you make it.
+
+{{< img path="img/ui/ui-effect-controls.webp" alt="The Effects page with Bubble Garden running: the effect cards on the left, the live preview at the top right, and its color, theme, and speed controls below" />}}
+
+From a terminal, change controls on the running effect with `effects patch`:
 
 ```bash
-curl -X POST http://localhost:9420/api/v1/effects/borealis/apply \
-  -H "Content-Type: application/json" \
-  -d '{"controls": {"speed": {"kind": "float", "value": 50.0}, "intensity": {"kind": "float", "value": 75.0}}}'
-```
-
-## 4. Tweak controls in real time
-
-Most effects expose configurable parameters (speed, color palette, intensity, audio sensitivity). Changes apply immediately without re-applying the effect:
-
-```bash
-# Patch one or more controls on the running effect
-hypercolor effects patch --param speed=30 --param palette=Midnight
-
-# Reset all controls to their defaults
+hypercolor effects patch --param palette=Ice --param speed=3
 hypercolor effects reset
 ```
 
-Via REST:
+Each effect has its own controls and its own ranges. Borealis speed runs from 1 to 10, for example, while Audio Pulse uses 0 to 100. Values outside the range are moved to the nearest end. To see the control names for an effect, with their defaults and limits:
 
 ```bash
-scene=$(curl -s http://localhost:9420/api/v1/scene)
-zone_id=$(printf '%s' "$scene" | jq -r '.data.zones[0].id')
-layer_id=$(printf '%s' "$scene" | jq -r '.data.zones[0].layers[-1].id')
-
-curl -X PATCH \
-  "http://localhost:9420/api/v1/scene/zones/$zone_id/layers/$layer_id/controls" \
-  -H "Content-Type: application/json" \
-  -d '{"values": {"speed": {"kind": "float", "value": 30.0}, "palette": {"kind": "enum", "value": "Midnight"}}}'
+hypercolor effects info borealis --json
 ```
 
-The control route uses the real layer id from the live scene document and never
-takes `If-Match`. The render loop picks up new values on the next frame. It
-targets up to 60 fps and adapts down across five tiers under load, so a change
-lands in roughly 17 to 100 ms depending on the active tier.
+Brightness is separate from the effect and applies on top of it:
 
-## 5. Try the TUI
+```bash
+hypercolor brightness set 70
+hypercolor brightness get
+```
 
-The terminal UI gives you a full interactive control surface in one pane (device list, effect browser, live canvas preview, and spectrum meter), all over the same WebSocket connection the web UI uses.
+## 5. Give parts of the rig their own look
+
+A **zone** is a group of devices that shows one thing at a time. You start with a single zone called Main. In Studio, use the **+** beside the zone tabs to add another, then move devices into it from the panel on the left.
+
+Now the desk can run one effect while the shelves run another. In a terminal, name the zone you mean:
+
+```bash
+hypercolor zones list
+hypercolor effects activate lava-lamp --zone "Shelves"
+hypercolor brightness set 40 --zone "Shelves"
+hypercolor zones off "Shelves"
+```
+
+Without `--zone`, effects go to your main zone and brightness applies to the whole rig. [Studio zones](@/studio/zones.md) covers everything you can do with them.
+
+## 6. Save it as a scene
+
+A **scene** remembers what your zones are showing: effects, control settings, and each zone's brightness and power. Save what you have now:
+
+```bash
+hypercolor scenes snapshot "Evening"
+```
+
+A snapshot is a locked copy, so it always comes back the same way. Change the lights as much as you like, then bring it back or take it off again:
+
+```bash
+hypercolor scenes activate "Evening"
+hypercolor scenes deactivate
+```
+
+In the web UI, the scene picker at the top of Dashboard, Effects, and Studio does the same job, and scenes you create there stay editable. When the daemon restarts, it puts back the scenes that were on. [Scenes and snapshots](@/guide/scenes-and-snapshots.md) explains how scenes stack and how to switch them from a timer or a smart home.
+
+## 7. Try the terminal interface
+
+If you live in a terminal, or you are connected over SSH, there is a full-screen interface with the same preview, effects, and controls:
 
 ```bash
 hypercolor tui
 ```
 
-{{< img path="img/tui/tui-dashboard.png" alt="TUI dashboard view" />}}
+Press `?` for the keys and `q` to leave. [The TUI](@/guide/tui.md) has the full tour.
 
-See [the TUI guide](@/guide/tui.md) for keyboard shortcuts and layout details.
-
-## 6. Stop the effect
+## Turning it all off
 
 ```bash
-hypercolor effects stop
+hypercolor effects stop        # clear every zone
+hypercolor effects pause       # turn the output off and keep the effects
+hypercolor effects resume      # turn the output back on
 ```
 
-Or via REST:
+## No hardware yet? { #no-hardware-use-the-simulator }
+
+Everything above works without a single light, because the previews in the web UI and the terminal interface come straight from the engine. If you want a device to point at, such as a small screen for trying [display faces](@/effects/display-faces.md), create a simulated one:
 
 ```bash
-curl -X POST http://localhost:9420/api/v1/scene/clear \
+curl -s -X POST http://localhost:9420/api/v1/simulators/displays \
   -H "Content-Type: application/json" \
-  -d '{}'
+  -d '{"name": "Test Screen", "width": 480, "height": 480, "circular": true}'
 ```
 
-## What's next
+It shows up in the device list like any other screen, and it is still there after a restart. The response includes an `id`, which you can use to save the picture it is showing or to remove it:
 
-- [Your first 10 minutes](@/guide/your-first-10-minutes.md): an opinionated golden path through the web UI
-- [First session](@/guide/first-session.md): a longer hands-on walkthrough of devices, layouts, and scenes
-- [Audio setup](@/guide/audio-setup.md): configure an audio loopback source so reactive effects respond to your music
-- [Scenes and snapshots](@/guide/scenes-and-snapshots.md): save your lighting state and switch between setups
-- [Effect catalog](@/effects/_index.md): browse every built-in effect with parameters and previews
-- [Configuration](@/guide/configuration.md): tune FPS, canvas size, network access, and more
+```bash
+curl -s http://localhost:9420/api/v1/simulators/displays/<id>/frame --output frame.jpg
+curl -s -X DELETE http://localhost:9420/api/v1/simulators/displays/<id>
+```
+
+## Where to go next
+
+- [Studio](@/studio/_index.md): zones, layers, and placement in depth
+- [Audio setup](@/guide/audio-setup.md): make effects react to your music
+- [Input and screen capture](@/guide/input-capture.md): effects that respond to your keys or mirror your screen
+- [Effect catalog](@/effects/catalog.md): every effect that ships with Hypercolor
+- [Creating effects](@/effects/creating-effects.md): write your own
+- [Configuration](@/guide/configuration.md): frame rate, canvas size, network access, and the rest
+- [CLI reference](@/api/cli.md): every command and flag

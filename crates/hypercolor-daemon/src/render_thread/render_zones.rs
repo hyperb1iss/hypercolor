@@ -436,14 +436,15 @@ impl ZoneRuntime {
     }
 
     /// Park every producer while the render loop requests no frames.
-    ///
-    /// Effect producers quiesce in place. Live media streams decode on a
-    /// worker of their own, so they are dropped instead and reconnect when
-    /// a layer next renders; a live stream has no past frame worth keeping.
-    /// Dropping one joins its decoder, which waits on the stream source, so
-    /// the drop runs on a short-lived thread rather than the render thread.
     pub(crate) fn park_producers(&mut self) {
         self.effect_pool.park();
+        self.release_live_streams();
+    }
+
+    /// Live streams decode continuously and reconnect on the next draw.
+    /// Join their workers off the render thread. File players keep their
+    /// position while the render clock is held.
+    pub(crate) fn release_live_streams(&mut self) {
         let live_streams = self
             .media_producers
             .extract_if(|_, cached| cached.producer.is_live_stream())

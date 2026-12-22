@@ -26,7 +26,8 @@ website = "https://razer.com"
 notes = ""               # Optional vendor-level note
 
 [[devices]]
-pid = 0x026C
+pid = 0x026C             # Leave out for devices with no USB product ID
+# vid = 0x04D8           # Only when it differs from the vendor's `vid`
 name = "Huntsman V2"
 type = "keyboard"        # keyboard | mouse | mousepad | headset | microphone
                          # speakers | aio | fan_controller | argb_controller
@@ -43,10 +44,14 @@ verification = "hardware"  # hardware | community | unverified (default)
 driver = "razer"         # Hypercolor driver family (if supported/in_progress)
 transport = "usb_hid"    # usb_hid | usb_hid_raw | usb_control | usb_bulk
                          # usb_serial | usb_vendor | usb_midi | i2c_smbus
-                         # network_http | network_udp | network_mdns
+                         # network_http | network_tcp | network_udp
+                         # network_mdns
 leds = 22                # LED count (optional, 0 = unknown)
 notes = ""               # Anything notable (firmware requirements, quirks, etc.)
 ```
+
+The generator rejects unknown keys, duplicate keys, and unknown status or
+verification values, and says which row is wrong.
 
 ## Status Definitions
 
@@ -101,7 +106,7 @@ When researching a new vendor, create a new TOML file from the template above.
 
 ## Generated Outputs
 
-Editing any vendor TOML makes four artifacts stale. `just compat` regenerates
+Editing any vendor TOML makes these artifacts stale. `just compat` regenerates
 all of them from `data/drivers/vendors/*.toml`:
 
 | Artifact | What it feeds |
@@ -112,7 +117,7 @@ all of them from `data/drivers/vendors/*.toml`:
 | The `<!-- BEGIN COMPAT -->` block in the root `README.md` | Front-door summary table |
 
 `just compat-check` runs the generator's own tests
-(`scripts/gen-compat.test.ts`) and then verifies all four are current without
+(`scripts/gen-compat.test.ts`) and then verifies every artifact is current without
 writing anything. It is a CI gate: the `compat` job runs both on
 any pull request touching `data/drivers/vendors/**`, `data/compat/**`,
 `docs/content/hardware/compatibility.md`, or the generator and its tests. Skipping

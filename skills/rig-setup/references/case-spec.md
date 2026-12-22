@@ -39,8 +39,8 @@ applies the view transform, so a case spec never encodes "left" or "right".
 }
 ```
 
-`envelope.depth` and `envelope.height` define the canvas aspect the rig should use
-(e.g. 478:471 → a 640×630 canvas). Width is recorded for completeness.
+`envelope.depth` and `envelope.height` define the aspect of the rig's `canvas`
+(e.g. 478:471 → 640×630). Width is recorded for completeness.
 
 ## Mount kinds
 
@@ -88,11 +88,8 @@ that each output sits where the eye sees it through the glass.
 Record every assumption in the spec's `notes` or per-mount `chain_order` strings so a
 later identify pass knows what to check.
 
-## Relation to Spec 70 rig templates
+## What stays out of a case spec
 
-`docs/specs/70-agent-rig-setup.md` plans daemon-side `RigTemplate`s: mounts in normalized
-front-view canvas coordinates, loaded from `data/rigs/` and searchable over MCP. A case
-spec is the research artifact one layer below that: millimetres plus a view flag, so a
-single file serves both a standard and a reversed build of the same case. When the
-daemon-side registry lands, the generator's `Geometry` class is the export path (case spec
-plus view → normalized mounts); until then the skill carries the geometry itself.
+Keep it to what is true of every unit of that case. Which way the build is flipped, what
+hangs on each port, chain order, and winding belong in the rig spec, so one case file
+serves a standard and a reversed build alike.

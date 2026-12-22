@@ -53,10 +53,13 @@ with SyncHypercolorClient() as client:
     print(client.get_status().global_brightness)
 ```
 
+Both clients connect to `127.0.0.1:9420`. For a daemon on another machine, pass
+its address and a key: `HypercolorClient("192.0.2.10", api_key="...")`.
+
 ## Drivers
 
-Driver inventory includes module capabilities, config keys, optional control
-surface paths, and protocol catalogs for HAL-backed modules.
+`get_drivers()` lists the drivers the daemon was built with, what each one can do,
+and, for USB drivers, the device protocols it speaks.
 
 ```python
 import asyncio
@@ -69,7 +72,7 @@ async def main() -> None:
         for driver in await client.get_drivers():
             if driver.descriptor.capabilities.protocol_catalog:
                 print(driver.descriptor.display_name)
-                print([protocol.display_name for protocol in driver.protocols])
+                print([protocol.display_name for protocol in driver.protocols or []])
 
 
 asyncio.run(main())
@@ -98,20 +101,46 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-## Control Surfaces
-
-Control surfaces are dynamic device and driver settings. Request helpers accept
-normal Python values and return the canonical API resource contracts.
+Without `zone`, the effect goes to the main zone. To change one part of the rig,
+name the zone:
 
 ```python
 import asyncio
+
+from hypercolor import HypercolorClient, scene_fence
+
+
+async def main() -> None:
+    async with HypercolorClient() as client:
+        scene = await client.get_live_scene()
+        print([zone.name for zone in scene.zones])
+
+        await client.update_zone("Desk", brightness=0.5, if_match=scene_fence(scene))
+
+
+asyncio.run(main())
+```
+
+`if_match` is optional. With it, the daemon refuses the change and the client
+raises `HypercolorPreconditionError` if something else changed the lights since
+you read the scene.
+
+## Control Surfaces
+
+A control surface is the set of settings and actions a device or driver offers.
+Pass ordinary Python values. Use a `timedelta` for a duration, because a bare
+number is sent as an integer and refused.
+
+```python
+import asyncio
+from datetime import timedelta
 
 from hypercolor import HypercolorClient
 
 
 async def main() -> None:
     async with HypercolorClient() as client:
-        surface = await client.get_device_controls("keyboard")
+        surface = await client.get_device_controls("Desk Keyboard")
 
         await client.set_control_values(
             surface.surface_id,
@@ -124,21 +153,22 @@ async def main() -> None:
         await client.invoke_control_action(
             surface.surface_id,
             "identify",
-            {"duration_ms": 750},
+            {"duration_ms": timedelta(milliseconds=750)},
         )
 
 
 asyncio.run(main())
 ```
 
-Inside an async function, typed daemon values can pass through directly:
+For a type Python has no value for, such as a color, spell out the kind. Inside
+the same function:
 
 ```python
-async with HypercolorClient() as client:
-    await client.set_control_values(
-        "device:keyboard",
-        {"accent": {"kind": "color_rgb", "value": [128, 255, 234]}},
-    )
+await client.invoke_control_action(
+    surface.surface_id,
+    "identify",
+    {"color": {"kind": "color_rgb", "value": [128, 255, 234]}},
+)
 ```
 
 ## WebSocket Events
@@ -165,8 +195,9 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Binary frame, spectrum, and canvas messages are decoded into dataclasses, so
-callers do not need to parse the wire format.
+LED frames, the audio spectrum, and previews arrive as dataclasses, so you never
+parse the wire format. Events are not replayed after a reconnect, so read again
+whatever you keep a copy of.
 
 Event and metrics messages carry `mono_us`, the publication time in
 microseconds on the daemon's monotonic clock, beside the wall-clock
@@ -187,11 +218,8 @@ just generate
 just generate-check
 ```
 
-The full project recipe also runs the Python gate:
-
-```bash
-just python-verify
-```
+From the root of the repository, `just python-verify` runs the same checks as
+`just verify` here.
 
 Manual equivalents:
 

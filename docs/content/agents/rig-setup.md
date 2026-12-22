@@ -1,7 +1,7 @@
 +++
 title = "Set up your rig with an agent"
 description = "Install Hypercolor's user skills, map your PC from its case and wiring, and dial in a reusable spatial layout on the real hardware."
-weight = 5
+weight = 20
 +++
 
 A lighting effect looks connected when it moves through your PC in physical order:
@@ -13,36 +13,19 @@ confirm the result.
 The output includes a reusable rig specification as well as a layout and scene. You can
 edit the specification and apply it again when you move a fan or replace a controller.
 
-## Install the skills
+## Before you start
 
-Start Hypercolor with your devices connected. You need an agent that can read local
-files and run shell commands, plus Python 3 for the setup scripts. No source checkout
-is needed.
+- **An agent with a terminal** on the computer that runs Hypercolor, such as Claude Code or Codex. The skill runs scripts, so a chat app that only has MCP cannot do this.
+- **Python 3.11 or newer.** The scripts need nothing else.
+- **Hypercolor running, with your devices connected.** `hypercolor devices list` should show your controllers.
 
-Copy both complete folders from the release bundle's `share/hypercolor/skills/` into
-your agent host's skills directory:
-
-| Skill | Use it for |
-| --- | --- |
-| `rig-setup` | Device coverage, case research, wiring interview, layout generation, and hardware dial-in |
-| `hypercolor-control` | Inspecting the daemon, choosing effects, tuning controls, saving scenes, and diagnostics |
-
-You can also get the folders from the repository's
-[user skills directory](https://github.com/hyperb1iss/hypercolor/tree/main/skills).
-Keep each folder intact, including `SKILL.md`, `scripts/`, and `references/` where
-present. Ask your agent to read the installed `SKILL.md` if its host does not discover
-skills automatically.
-
-The CLI and REST API are enough for the setup workflow. Check the connection first:
+Install the skill:
 
 ```bash
-hypercolor status
-hypercolor devices list
+npx skills add hyperb1iss/hypercolor --skill rig-setup hypercolor-control -a claude-code -y
 ```
 
-For structured MCP tools, follow [MCP setup](@/agents/mcp-setup.md). MCP is disabled by
-default and is optional for agents with shell access. A chat client with only MCP tools
-cannot run the rig generator; use a host with local file and command access for setup.
+Put your own agent after `-a`. [Skills](@/agents/skills.md) covers the others, and installing without `npx`.
 
 ## Give the agent your build
 
@@ -69,19 +52,18 @@ match yours.
 2. **Describe the wiring.** Answer questions such as which port drives the bottom fans,
    how many fans are chained there, and which end connects to the controller. Detection
    can identify a controller; it cannot see what you plugged into its headers.
-3. **Review the preview.** The generator validates bindings against the daemon's
-   component templates and produces layout artifacts plus an SVG preview. Check that
-   each group sits where you see it through the case glass.
-4. **Apply and activate.** The agent creates or updates attachment profiles, the layout,
-   and a scene. Activate the scene when you are ready to watch the hardware. Keep the
-   previous scene available for switching back.
+3. **Review the preview.** The agent checks your answers against the parts Hypercolor
+   knows, then shows you a picture of the layout. Your lights and layouts have not changed yet. If a part of yours was unknown, its description has already been saved for reuse.
+   Check that each group sits where you see it through the case glass.
+4. **Apply and activate.** The agent tells Hypercolor what hangs on each port, saves the
+   layout, and creates a scene. It notes what was there before, so it can go back.
 5. **Dial in on the LEDs.** Watch a directional effect and report observations such as
    "the top row runs backwards." The agent adjusts chain order, rotation, or mirroring
    and reapplies. An identify flash separates a mapping problem from a device that is
    not receiving output.
 
-For bridged hubs, the agent also asks for LED counts and saves the zone sizes. A hub
-can be discovered successfully while its unsized channels still contain zero LEDs.
+For a hub that runs through OpenRGB, the agent also asks how many LEDs are on each
+channel. Such a hub can be found and still show nothing until those counts are set.
 
 ## Keep the result
 
@@ -97,17 +79,11 @@ python3 scripts/gen_layout.py apply --case /path/to/case.json \
 ```
 
 The rig spec records which wiring and orientation facts were verified on hardware and
-which remain assumptions. Keep those files somewhere durable. After changing hardware,
-ask the agent to inspect it again and update the saved rig before applying.
+which remain assumptions. Keep those files somewhere you will find them again, outside
+the skill's own folder, which an update may replace.
 
-## Use the agent after setup
+## Change it later
 
-The `hypercolor-control` skill works with the same live scene you see in the UI. Try:
+Moved a fan, or added a strip? Tell your agent, point it at the saved rig file, and ask it to look at the hardware again, update the file, and apply it. If the lights are right and only the effect is wrong, you want [`hypercolor-control`](@/agents/skills.md) instead, and [Agent workflows](@/agents/workflows.md) shows what to ask.
 
-> Save my current lighting as "Evening," then find a slow purple and cyan effect.
-
-> The side strip is dark. Inspect the device and active layout before changing anything.
-
-> Pause the lighting output, keeping the scene ready to resume.
-
-Browse [Agents & MCP](@/agents/_index.md) for the available tools and automation flows.
+You can always adjust the layout by hand in [Studio](@/studio/layouts.md). Applying the rig file again replaces those edits, so put lasting changes in the file.

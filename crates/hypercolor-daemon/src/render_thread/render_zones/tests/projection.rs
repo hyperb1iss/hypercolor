@@ -23,7 +23,7 @@ use hypercolor_core::spatial::DISPLAY_ZONE_NAME;
 #[cfg(feature = "wgpu")]
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 #[cfg(feature = "wgpu")]
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 #[test]
 fn single_zone_preview_publishes_surface_frame() {
@@ -586,6 +586,7 @@ fn projected_contributors_refresh_current_cpu_replay() {
         active_scene_id: Some(SceneId::DEFAULT),
         dependency_key,
         elapsed_ms: 0,
+        media_time: Duration::ZERO,
         display_zone_target_fps: &target_fps,
         display_zone_descriptors: &HashMap::new(),
         registry: &registry,
@@ -902,6 +903,7 @@ fn projected_scene_layers_put_display_backdrops_last() {
         active_scene_id: Some(SceneId::DEFAULT),
         dependency_key,
         elapsed_ms: 0,
+        media_time: Duration::ZERO,
         display_zone_target_fps: &target_fps,
         display_zone_descriptors: &HashMap::new(),
         registry: &registry,
@@ -1168,6 +1170,7 @@ fn two_gpu_resident_zones_produce_stable_projected_scene_frame() {
         active_scene_id: Some(SceneId::DEFAULT),
         dependency_key,
         elapsed_ms: 0,
+        media_time: Duration::ZERO,
         display_zone_target_fps: &target_fps,
         display_zone_descriptors: &HashMap::new(),
         registry: &registry,
@@ -1406,6 +1409,7 @@ fn projected_bind_groups_retire_by_exact_source_lease_and_surface_generation() {
         active_scene_id: Some(SceneId::DEFAULT),
         dependency_key: first_dependency,
         elapsed_ms: 0,
+        media_time: Duration::ZERO,
         display_zone_target_fps: &target_fps,
         display_zone_descriptors: &display_descriptors,
         registry: &registry,
@@ -2517,6 +2521,7 @@ fn render_projected_layers_for_test(
         active_scene_id: Some(SceneId::DEFAULT),
         dependency_key,
         elapsed_ms,
+        media_time: Duration::from_millis(elapsed_ms),
         display_zone_target_fps: &target_fps,
         display_zone_descriptors: &display_descriptors,
         registry,

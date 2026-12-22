@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_4;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use gif::{Encoder, Frame, Repeat};
@@ -526,6 +527,7 @@ fn render_scene_for_test_with_screen_and_sparkleflinger(
         zones,
         zones_revision,
         elapsed_ms,
+        Duration::from_millis(elapsed_ms),
         display_zone_target_fps,
         registry,
         zone_colors,
@@ -540,6 +542,7 @@ fn render_scene_for_test_with_screen_start(
     zones: &[Zone],
     zones_revision: u64,
     elapsed_ms: u64,
+    media_time: Duration,
     display_zone_target_fps: &HashMap<ZoneId, u32>,
     registry: &EffectRegistry,
     zone_colors: &mut Vec<ZoneColors>,
@@ -574,6 +577,7 @@ fn render_scene_for_test_with_screen_start(
         active_scene_id: Some(SceneId::DEFAULT),
         dependency_key,
         elapsed_ms,
+        media_time,
         display_zone_target_fps,
         display_zone_descriptors: &HashMap::new(),
         registry,

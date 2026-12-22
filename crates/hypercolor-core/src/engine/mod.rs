@@ -387,9 +387,19 @@ impl RenderLoop {
     /// Active render time since the loop was started.
     #[must_use]
     pub fn elapsed(&self) -> Duration {
+        self.elapsed_at(Instant::now())
+    }
+
+    /// Active time at a frame deadline in the current run interval.
+    ///
+    /// Pauses and parking suspend this clock. Capture the deadline under
+    /// the tick lock and rebase it on resume. Completed holds are counted
+    /// in full, so deadlines from a previous run interval are invalid.
+    #[must_use]
+    pub fn elapsed_at(&self, deadline: Instant) -> Duration {
         self.start_time.map_or(Duration::ZERO, |started_at| {
-            let now = self.held_since.unwrap_or_else(Instant::now);
-            now.duration_since(started_at)
+            let end = self.held_since.map_or(deadline, |held| held.min(deadline));
+            end.saturating_duration_since(started_at)
                 .saturating_sub(self.held_duration)
         })
     }

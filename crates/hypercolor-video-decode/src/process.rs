@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
+use crate::timing::FrameDurations;
 use crate::{Container, QuarterTurns, VideoError, VideoFrame, VideoRequest, fit_within};
 
 const WHAT_IS_MISSING: &str = "ffmpeg and ffprobe installed and on the PATH";
@@ -60,7 +61,7 @@ pub(crate) struct Decoder {
     input: Input,
     request: VideoRequest,
     run_us: Option<u64>,
-    frame_us: u64,
+    rate: Option<(u64, u64)>,
     /// The filter chain: frame rate and, when the picture is too large, size.
     filters: String,
     running: Option<Running>,
@@ -94,7 +95,7 @@ impl Decoder {
             input: Input::File(path.to_path_buf()),
             request: *request,
             run_us: probed.run_us,
-            frame_us: probed.frame_us(),
+            rate: Some(probed.rate),
             filters,
             running: None,
             stop: StopHandle::default(),
@@ -115,7 +116,7 @@ impl Decoder {
             input: Input::Stream(url.to_owned()),
             request: *request,
             run_us: None,
-            frame_us: FALLBACK_FRAME_US,
+            rate: None,
             filters,
             running: None,
             stop: StopHandle::default(),
@@ -140,7 +141,7 @@ impl Decoder {
             self.request.max_width.max(1),
             self.request.max_height.max(1),
         );
-        match running.read_frame(self.frame_us, limit) {
+        match running.read_frame(self.rate, limit) {
             Ok(Some(frame)) => Ok(Some(frame)),
             Ok(None) => match self.running.take() {
                 Some(running) => running.finish().map(|()| None),
@@ -276,6 +277,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Running {
     child: SharedChild,
     frames: BufReader<ChildStdout>,
+    durations: FrameDurations,
     log: Arc<Mutex<VecDeque<String>>>,
     log_reader: Option<JoinHandle<()>>,
 }
@@ -301,6 +303,7 @@ impl Running {
         Ok(Self {
             child: Arc::new(Mutex::new(child)),
             frames: BufReader::new(frames),
+            durations: FrameDurations::default(),
             log,
             log_reader,
         })
@@ -309,7 +312,7 @@ impl Running {
     /// The next frame, or `None` when the process has written its last.
     fn read_frame(
         &mut self,
-        frame_us: u64,
+        rate: Option<(u64, u64)>,
         limit: (u32, u32),
     ) -> Result<Option<VideoFrame>, VideoError> {
         let Some((width, height)) = read_header(&mut self.frames, limit)? else {
@@ -326,6 +329,9 @@ impl Running {
         if read as u64 != bytes {
             return Err(cut_short());
         }
+        let frame_us = rate.map_or(FALLBACK_FRAME_US, |(frames, seconds)| {
+            self.durations.next_us(seconds, frames)
+        });
         VideoFrame::from_rgba(width, height, rgba, frame_us)
             .map(Some)
             .ok_or_else(cut_short)
@@ -519,10 +525,6 @@ impl Probed {
             QuarterTurns::Zero | QuarterTurns::Two => (self.width, self.height),
             QuarterTurns::One | QuarterTurns::Three => (self.height, self.width),
         }
-    }
-
-    fn frame_us(&self) -> u64 {
-        (1_000_000 * self.rate.1 / self.rate.0).max(1)
     }
 }
 

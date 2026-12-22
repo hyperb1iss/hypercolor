@@ -1,7 +1,7 @@
 +++
 title = "Docker"
 description = "Run Hypercolor on a Linux server with Docker, the web UI, HTML effects, and network lighting."
-weight = 35
+weight = 36
 template = "page.html"
 +++
 
@@ -11,11 +11,6 @@ CLI, web UI, and bundled HTML effects. Linux amd64 and arm64 use the same
 release binaries as the native packages.
 
 ## Start with Compose
-
-Docker images are published with releases that include container support.
-Check the [available images](https://github.com/hyperb1iss/hypercolor/pkgs/container/hypercolor)
-before starting. If no public image is available, use the
-[local build instructions](#build-and-verify-an-image-locally).
 
 Install Docker Engine and the Compose plugin on a Linux host, then download
 the Compose file into its own directory:
@@ -35,10 +30,11 @@ asks for a **Network API Key**. The daemon listens on the host's network
 interfaces; the key protects control requests. Keep access on your trusted
 LAN, or use a VPN or an authenticated HTTPS proxy for remote access.
 
-The image is `ghcr.io/hyperb1iss/hypercolor:latest`. Pin a release by adding
-`HYPERCOLOR_VERSION=X.Y.Z` to `.env` (replace `X.Y.Z` with an available
-release). Prerelease images use their full version, such as `X.Y.Z-rc.1`, and
-never replace `latest`.
+The image is `ghcr.io/hyperb1iss/hypercolor:latest`. To stay on one release,
+add `HYPERCOLOR_VERSION=X.Y.Z` to `.env` and replace `X.Y.Z` with one of the
+[published versions](https://github.com/hyperb1iss/hypercolor/pkgs/container/hypercolor).
+Prerelease images use their full version, such as `X.Y.Z-rc.1`, and never
+replace `latest`.
 
 Check startup and health:
 
@@ -141,7 +137,9 @@ docker compose up -d
 
 For a pinned deployment, change `HYPERCOLOR_VERSION` before pulling. Use the
 same Compose directory and volume when upgrading. Docker does not update a
-running container automatically.
+running container automatically. Moving between minor versions can change the
+stored files, so read
+[Upgrade Hypercolor](@/guide/installation.md#from-0-10-to-0-11) first.
 
 Stop and remove the container with `docker compose down`; the named volume
 remains. Back up that volume before migrating or restoring a deployment.

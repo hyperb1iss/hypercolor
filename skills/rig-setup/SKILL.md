@@ -1,31 +1,25 @@
 ---
 name: rig-setup
 description: >-
-  Set up a Hypercolor spatial layout and scene for a PC build from scratch: research
-  the case's real dimensions, inventory the connected controllers and devices, interview
-  the owner about what hangs on each port and where it sits, generate the attachment
-  bindings, layout, and scene with the bundled generator, then dial the result in on the
-  lit hardware until every fan, strip, strimer, LCD, and RAM stick animates in the right
-  place and direction. Use this whenever someone wants their case, rig, PC, or build
-  "mapped", "laid out", "set up", "onboarded", or "auto-configured" in Hypercolor, asks
-  why a device animates backwards or upside down, wants to add a new controller or case
-  to an existing layout, or mentions a case model (O11D, Hyte Y70, NZXT H9, Lancool,
-  Torrent), a hub (Nollie, Uni Hub, iCUE LINK, L-Connect), or Strimer cables together
-  with layout or positioning. Also use it when a device is missing from Hypercolor:
-  "unsupported device", "device not found", "not detected", "nothing drives my X",
-  anything about OpenRGB (install it, bridge a device through it, "OpenRGB sees it but
-  Hypercolor doesn't"), or a request to "request support" for hardware. The coverage
-  phase decides native driver, OpenRGB bridge, or a prefilled support request per device.
-  Works with the REST API, the MCP tools, and the `hypercolor` CLI; it never needs the
-  source tree.
+  Set up a Hypercolor layout and scene for a PC build: research the case's dimensions,
+  inventory the controllers, ask the owner what hangs on each port, generate the bindings,
+  layout, and scene, then dial it in on the lit hardware until every fan, strip, strimer,
+  LCD, and RAM stick animates in the right place and direction. Use it whenever someone
+  wants a case, rig, PC, or build "mapped", "laid out", or "set up" in Hypercolor, asks why
+  a device animates backwards or upside down, adds a controller or case to a layout, or
+  mentions a case model (O11D, Hyte Y70, NZXT H9, Lancool, Torrent), a hub (Nollie, Uni
+  Hub, iCUE LINK, L-Connect), or Strimer cables together with positioning. Also use it when
+  hardware is missing from Hypercolor: "unsupported device", "not detected", "nothing
+  drives my X", "OpenRGB sees it but Hypercolor doesn't", installing or bridging OpenRGB,
+  or requesting device support. Needs a shell and Python; never needs the source tree.
 ---
 
 # Rig setup
 
 You are about to turn a physical PC into a Hypercolor layout the owner can trust: every
 LED sits where the eye sees it through the glass, animations sweep across the case in
-one direction, and displays sit on the fans they belong to. Two files carry the work and
-one script turns them into daemon state:
+one direction, and displays sit on the fans they belong to. A case spec and a rig spec
+carry the work, and the generator turns them into daemon state:
 
 - a **case spec** (`references/cases/<case>.json`) describes the chassis in millimetres,
   once per case model, reusable by anyone with that case;
@@ -48,12 +42,23 @@ for the surfaces and their sharp edges before the first write.
 
 A daemon on `localhost:9420` with the devices connected. Check with the `get_status` and
 `get_devices` MCP tools, `hypercolor status` / `hypercolor devices list`, or
-`curl localhost:9420/api/v1/devices`. A native device in state `known` rather than
+`curl localhost:9420/api/v1/devices`. Run the scripts on the machine the daemon runs on:
+they send no API key, so a daemon that asks for one refuses them over the network, and
+the USB fallback reads the local host. A native device in state `known` rather than
 `connected` cannot be placed meaningfully; sort that out first (pairing, power, USB) or
 leave it out and say so. Devices reached through the OpenRGB bridge are the exception:
 they sit at `known` until the active layout targets them, by design, and identify still
-flashes them. Python 3 is the only tool the scripts need; `rsvg-convert` makes a PNG of
-the preview when present.
+flashes them. Python 3.11 or newer is the only tool the scripts need (`python` or `py -3` instead of
+`python3` on Windows); `rsvg-convert` makes a PNG of the preview when present. Commands
+below assume you are in this skill's folder.
+
+Before the first write, record what you are about to change so it can go back: which
+scene each zone shows (`hypercolor zones list`), the active layout (`GET /layouts/active`),
+and the current bindings of each controller (`GET /devices/{id}/attachments`). `apply`
+replaces a controller's bindings wholesale. It also overwrites a layout or scene that already
+has the rig's `name`, so save both documents to files first (`GET /layouts/{id}`,
+`GET /scenes/{id}`), or pick a new name. For a bridged hub, save
+`hypercolor config get drivers.openrgb.zone_sizes` too.
 
 ## Phase 1: inventory
 
@@ -79,7 +84,7 @@ alone decides whether OpenRGB enters the picture. Run `python3 scripts/coverage.
 (or `hypercolor devices coverage` and `hypercolor devices unclaimed`, or
 `GET /devices/coverage` and `GET /devices/unclaimed`; the script falls back to the host's
 USB list against `GET /drivers` on daemons without those routes). Every physical device
-lands in one group: native, bridge, unclaimed, or conflict.
+lands in a group: native, bridge, unclaimed, or conflict.
 
 The rule is native first. Hypercolor drives everything it has a driver for, the bridge
 drives only what native cannot, and OpenRGB gets installed only when an unclaimed device
@@ -147,8 +152,12 @@ blocker. The owner is looking at the case; you are not.
 
 **Taste**
 
-- Canvas: default to the case's own aspect (`depth:height`, e.g. 640×630 for 478×471 mm)
-  so one canvas pixel is roughly a millimetre. Say why.
+- Canvas: set the rig's `canvas` to the case's own aspect (`depth:height`, e.g. 640×630
+  for 478×471 mm). It shapes the preview and nothing else, because layouts store
+  normalized positions. The size effects render at is one daemon setting shared by every
+  layout (`daemon.canvas_width` and `daemon.canvas_height`, 640×480 by default). Matching
+  it to the case keeps circles round; `plan` and `apply` name the difference and print the
+  commands, and the owner decides.
 - Starting effect for the scene: something directional (Color Wave horizontal) makes the
   dial-in loop legible; they can change it afterwards.
 
@@ -206,6 +215,10 @@ zone's lighting and placement, so do it when the owner is ready to look: the
 `POST /scenes/{id}/activate`. The previous scene stays on beneath it:
 `hypercolor scenes deactivate <name>` goes back to it.
 
+To undo the setup rather than just the scene, apply the layout that was active before
+(`hypercolor layouts apply <name>`) and `PUT` the bindings you recorded in Phase 0. If `apply`
+overwrote a layout, a scene, or the bridge's zone sizes, put those back from your copies as well.
+
 Expect the daemon to auto-place devices the layout does not mention (keyboards, desk
 strips) at default positions once the layout applies. Tell the owner; it is not a bug.
 
@@ -218,7 +231,8 @@ group per round, `apply`, look again. The flag table in `references/rig-spec.md`
 `mirror`, or `mirror_y`.
 
 Before blaming the mapping for a dark or wrong-coloured output, flash it through
-`POST /devices/{id}/attachments/{slot}/identify` with an explicit colour. Identify skips
+`POST /devices/{id}/attachments/{slot}/identify` with an explicit colour, or
+`POST /devices/{id}/segments/{segment}/identify` for a device without slots. Identify skips
 the layout, so a blue flash that comes out blue proves the device path and points you at
 the zone position or the effect; no flash points at seating or the driver.
 
@@ -244,9 +258,6 @@ When the owner says it looks right:
   dim, and any hardware seating rule you discovered (narrow ribbons in wide sockets).
 
 ## Why the loop is shaped this way
-
-This skill is the setup experience Spec 70 (`docs/specs/70-agent-rig-setup.md`) describes,
-delivered as data and a script ahead of the daemon-side rig template registry.
 
 Geometry is knowable from a spec sheet; wiring is not. Fan chain order, ring winding,
 which strip of a strimer is row 0, and which LCD receiver is which fan can only be read
