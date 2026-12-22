@@ -1,55 +1,58 @@
 # hypercolor-leptos-ext
 
-In-tree canary for Hypercolor's future Leptos, browser, and stream extension
-crate.
+*The WebSocket wire format, and the browser helpers the web UI is built on.*
 
-This crate exists to prove the extraction boundary before any public
-`cinder-*` crate is published. It keeps the first production user inside
-Hypercolor, where API mistakes are cheap to fix and the daemon/UI protocol is
-available for real load testing.
+This crate has a protocol half and a browser half:
 
-## Feature Matrix
+- **`ws`** is the only definition of Hypercolor's WebSocket topics and binary frames. The
+  daemon encodes with it, and the web UI and the TUI decode with it. It is plain Rust, with
+  no Leptos or WASM dependency.
+- **`events`, `canvas`, `raf`, and `prelude`** are thin wrappers over `web-sys` for the
+  browser.
 
-- `ws-core`: the Hypercolor preview, zone, screen-zones, spectrum, and input
-  event frame codecs, plus the reconnect backoff schedule the clients share.
-- `ws-client-wasm`: browser `web_sys::WebSocket` helpers for
-  `wasm32-unknown-unknown`.
-- `axum`: server-side Axum WebSocket upgrade handler.
-- `events`, `canvas`, `raf`, `prelude`: browser helper modules, gated to
-  `wasm32`.
+`docs/content/api/websocket.md` and `docs/content/api/websocket-binary-frames.md` describe
+the protocol for clients in other languages.
 
-Default features are empty. Consumers opt into exactly the runtime surface they
-need.
+## Features
 
-## Current Extraction Target
+Default features are empty. Each consumer turns on what it needs.
 
-The generic stream layer this crate originally prototyped (a transport trait,
-typed binary channels, backpressure policies, reconnect wrappers, RPC envelopes,
-and session replay) never acquired a production consumer and has been removed.
-What survives is what Hypercolor actually runs on, so the extraction candidates
-are now:
+| Feature | What it adds | Used by |
+|---|---|---|
+| `ws-core` | Topic registry, frame codecs, chunk reassembly, the `hello` clock, and the reconnect backoff | daemon, TUI, UI |
+| `axum` | The server-side WebSocket upgrade handler; includes `ws-core` | daemon |
+| `ws-client-wasm` | Browser WebSocket helpers and zero-copy frame views; includes `ws-core` | UI |
+| `events` | Typed DOM events | UI |
+| `canvas` | Canvas, bitmap, and WebGL helpers | UI |
+| `raf` | Animation frame scheduler | UI |
+| `prelude` | Timers, local storage, page location, and viewport size | UI |
 
-- `cinder-web`: browser-native event, animation frame, canvas, and WebSocket
-  wrappers once the UI migration proves the ergonomics.
-- `cinder-leptos`: Leptos adapters layered above `cinder-web`.
+The browser features build only for `wasm32`.
 
-The visual preview media path is intentionally not locked into a new protocol
-yet. Hypercolor's current raw/JPEG WebSocket preview remains the Year 1 V1 codec
-while WebCodecs/WebRTC are evaluated for the long-term preview plane. Extraction
-progress is tracked in the project issue tracker.
+## Changing the Protocol
 
-## Verification
+1. Declare a new topic in `src/ws/registry.rs`. The macro in `src/ws/topic.rs` refuses to
+   compile if two topics claim the same binary tag.
+2. Put a new frame layout in `src/ws/`, with a round-trip test in `tests/`.
+3. Describe it in `protocol/websocket-v1.descriptions.json`, then run `just ws-manifest` to
+   regenerate `protocol/websocket-v1.json`. CI fails when the committed file is stale.
+4. Update the two protocol pages in `docs/content/api/`.
 
-Run the extension and its known consumers separately:
+The WebSocket interface is covered by the stability promise in
+`docs/content/api/stability.md`, so changes to it are additive.
+
+## Tests
 
 ```bash
 cargo test -p hypercolor-leptos-ext --features ws-core,axum
-cargo check --workspace
-cargo check -p hypercolor-leptos-ext --target wasm32-unknown-unknown --features ws-client-wasm
-cargo check -p hypercolor-leptos-ext --target wasm32-unknown-unknown --tests --features events,canvas,raf,prelude,ws-client-wasm
-cargo check --manifest-path crates/hypercolor-ui/Cargo.toml --target wasm32-unknown-unknown
+cargo check -p hypercolor-leptos-ext --target wasm32-unknown-unknown --tests \
+  --features events,canvas,raf,prelude,ws-client-wasm
 ```
 
-The `browser_*_tests.rs` files are `wasm-bindgen-test` suites. They compile
-under the wasm test target today; running them requires a local
-`wasm-bindgen-test-runner` or equivalent browser test harness.
+The `browser_*_tests.rs` files are `wasm-bindgen-test` suites. Running them needs a local
+`wasm-bindgen-test-runner` and a browser.
+
+---
+
+Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor), open-source RGB lighting
+orchestration for Linux, Windows, and macOS. Apache-2.0.
