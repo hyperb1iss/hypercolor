@@ -262,6 +262,78 @@ impl SessionSocket {
         }
     }
 
+    /// Write one message, returning whether the session should requeue this cursor.
+    async fn send_preview_chunk(
+        &mut self,
+        cursor: &mut PreviewSendCursor,
+        current: bool,
+    ) -> Result<bool, SessionSocketError> {
+        if current {
+            let started = cursor.has_started();
+            match cursor.next_message() {
+                Ok(Some(message)) => {
+                    let sent_len = message.len();
+                    if self
+                        .send_preview_bytes(message, cursor.publication().fresh_until)
+                        .await?
+                    {
+                        track_ws_bytes_sent(sent_len);
+                        if cursor.is_chunked() {
+                            WS_PREVIEW_CHUNK_SENT_COUNT
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        if cursor.is_complete() {
+                            WS_PREVIEW_PUBLICATION_SENT_COUNT
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        return Ok(!cursor.is_complete());
+                    }
+                    if !started {
+                        return Ok(false);
+                    }
+                }
+                Ok(None) if !started || cursor.is_complete() => return Ok(false),
+                Ok(None) => {}
+                Err(error) => warn!(%error, "Failed to encode WebSocket preview chunk"),
+            }
+        }
+
+        // An expired partial publication must release the peer's reassembly buffer.
+        let cancellation = hypercolor_leptos_ext::ws::PreviewCancelFrame {
+            stream: cursor.publication().stream().clone(),
+            publication_id: cursor.publication().publication_id(),
+        };
+        if let Ok(message) = cancellation.try_encode() {
+            let sent_len = message.len();
+            self.send(Message::Binary(message)).await?;
+            track_ws_bytes_sent(sent_len);
+        }
+        Ok(false)
+    }
+
+    async fn send_preview_bytes(
+        &mut self,
+        message: Bytes,
+        fresh_until: Option<tokio::time::Instant>,
+    ) -> Result<bool, SessionSocketError> {
+        if let Some(until) = fresh_until {
+            // Chunk encoding may have consumed the rest of the delivery window.
+            if tokio::time::Instant::now() > until {
+                return Ok(false);
+            }
+            // Local sends wait for a channel slot and can be dropped until committed.
+            // A network send can already have written bytes when it yields.
+            if matches!(self.transport, SessionTransport::Local(_)) {
+                tokio::select! {
+                    biased;
+                    () = tokio::time::sleep_until(until) => return Ok(false),
+                    result = self.send(Message::Binary(message)) => return result.map(|()| true),
+                }
+            }
+        }
+        self.send(Message::Binary(message)).await.map(|()| true)
+    }
+
     async fn recv(&mut self) -> Option<Result<Message, SessionSocketError>> {
         self.transport.recv().await
     }
@@ -563,58 +635,14 @@ async fn handle_socket(
                     .is_none_or(|(preview_id, publication_id)| {
                         browser_previews.is_current_publication(preview_id, publication_id)
                     });
-                if !preview_rx.is_current(cursor.publication()) || !interactive_is_current {
-                    if let Ok(message) = (hypercolor_leptos_ext::ws::PreviewCancelFrame {
-                        stream: cursor.publication().stream().clone(),
-                        publication_id: cursor.publication().publication_id(),
-                    }).try_encode() {
-                        let sent_len = message.len();
-                        if socket.send(Message::Binary(message)).await.is_err() {
-                            preview_rx.complete(cursor.publication());
-                            break;
-                        }
-                        track_ws_bytes_sent(sent_len);
-                    }
-                    preview_rx.complete(cursor.publication());
-                    continue;
-                }
-                let message = match cursor.next_message() {
-                    Ok(Some(message)) => message,
-                    Ok(None) => {
+                let current = interactive_is_current && preview_rx.is_current(cursor.publication());
+                match socket.send_preview_chunk(&mut cursor, current).await {
+                    Ok(true) => preview_cursors.requeue(cursor),
+                    Ok(false) => preview_rx.complete(cursor.publication()),
+                    Err(_) => {
                         preview_rx.complete(cursor.publication());
-                        continue;
+                        break;
                     }
-                    Err(error) => {
-                        warn!(%error, "Failed to encode WebSocket preview chunk");
-                        if let Ok(message) = (hypercolor_leptos_ext::ws::PreviewCancelFrame {
-                            stream: cursor.publication().stream().clone(),
-                            publication_id: cursor.publication().publication_id(),
-                        }).try_encode() {
-                            let sent_len = message.len();
-                            if socket.send(Message::Binary(message)).await.is_err() {
-                                preview_rx.complete(cursor.publication());
-                                break;
-                            }
-                            track_ws_bytes_sent(sent_len);
-                        }
-                        preview_rx.complete(cursor.publication());
-                        continue;
-                    }
-                };
-                let sent_len = message.len();
-                if socket.send(Message::Binary(message)).await.is_err() {
-                    break;
-                }
-                track_ws_bytes_sent(sent_len);
-                if cursor.is_chunked() {
-                    WS_PREVIEW_CHUNK_SENT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-                if cursor.is_complete() {
-                    WS_PREVIEW_PUBLICATION_SENT_COUNT
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    preview_rx.complete(cursor.publication());
-                } else {
-                    preview_cursors.requeue(cursor);
                 }
             }
 
@@ -2244,6 +2272,140 @@ async fn send_json(
         debug!("WebSocket send error: {e}");
         e
     })
+}
+
+#[cfg(test)]
+mod preview_delivery_tests {
+    use std::time::Duration;
+
+    use axum::extract::ws::Message;
+    use futures_util::FutureExt;
+    use hypercolor_leptos_ext::ws::{PreviewCancelFrame, PreviewFrameChannel, PreviewStreamId};
+    use tokio::time::{Instant, advance, timeout};
+
+    use super::{SessionSocket, SessionTransport, trusted_local_socket_pair};
+    use crate::api::ws::relays::{
+        PreviewOutboundItem, PreviewOutboundReceiver, PreviewPayload, PreviewSendCursor,
+        preview_outbound_channel,
+    };
+    use crate::api::ws::tests::preview_test_frame;
+
+    const WINDOW: Duration = Duration::from_millis(33);
+
+    fn queued_screen() -> PreviewOutboundReceiver {
+        let (sender, receiver) = preview_outbound_channel();
+        let channel = PreviewFrameChannel::ScreenCanvas;
+        sender
+            .publish(
+                PreviewStreamId::Passive(channel),
+                PreviewPayload {
+                    encoded: preview_test_frame(channel, 42, 512),
+                    fresh_until: Some(Instant::now() + WINDOW),
+                },
+                None,
+            )
+            .expect("queue fresh screen");
+        receiver
+    }
+
+    fn dequeue(receiver: &PreviewOutboundReceiver, max_bytes: usize) -> PreviewSendCursor {
+        let Some(PreviewOutboundItem::Publication(publication)) = receiver.try_recv() else {
+            panic!("expected screen publication");
+        };
+        PreviewSendCursor::new(publication, max_bytes).expect("screen cursor")
+    }
+
+    fn pair() -> (super::TrustedLocalWebSocket, SessionSocket) {
+        let (peer, transport) = trusted_local_socket_pair();
+        (
+            peer,
+            SessionSocket {
+                transport: SessionTransport::Local(transport),
+                grant: None,
+                closing: false,
+            },
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn screen_expiring_in_the_outbound_queue_never_reaches_the_socket() {
+        let (mut peer, mut socket) = pair();
+        let queue = queued_screen();
+        advance(WINDOW * 2).await;
+        let mut cursor = dequeue(&queue, 1024);
+        assert!(
+            !socket
+                .send_preview_chunk(&mut cursor, true)
+                .await
+                .expect("skip stale frame")
+        );
+        assert!(peer.recv().now_or_never().is_none());
+        queue.complete(cursor.publication());
+        assert!(!queue.is_current(cursor.publication()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn screen_expiring_between_chunks_cancels_the_partial_publication() {
+        let (mut peer, mut socket) = pair();
+        let queue = queued_screen();
+        let mut cursor = dequeue(&queue, 128);
+        assert!(
+            socket
+                .send_preview_chunk(&mut cursor, true)
+                .await
+                .expect("first chunk")
+        );
+        assert!(matches!(
+            peer.recv().now_or_never(),
+            Some(Some(Message::Binary(_)))
+        ));
+        advance(WINDOW * 2).await;
+        assert!(
+            !socket
+                .send_preview_chunk(&mut cursor, true)
+                .await
+                .expect("cancel stale remainder")
+        );
+        let Some(Some(Message::Binary(bytes))) = peer.recv().now_or_never() else {
+            panic!("expected cancellation");
+        };
+        let cancel =
+            PreviewCancelFrame::decode_bytes(&bytes).expect("cancel instead of another chunk");
+        assert_eq!(&cancel.stream, cursor.publication().stream());
+        assert_eq!(cancel.publication_id, cursor.publication().publication_id());
+        queue.complete(cursor.publication());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn blocked_local_screen_write_releases_control_at_the_source_deadline() {
+        let (mut peer, mut socket) = pair();
+        let filler = Message::Text("queued".into());
+        let mut filled = 0;
+        while let Some(result) = socket.send(filler.clone()).now_or_never() {
+            result.expect("fill transport");
+            filled += 1;
+            tokio::task::yield_now().await;
+        }
+        let queue = queued_screen();
+        let mut cursor = dequeue(&queue, 1024);
+        let pending = socket.send_preview_chunk(&mut cursor, true);
+        let requeue = timeout(WINDOW * 2, pending)
+            .await
+            .expect("writer released before peer reads")
+            .expect("transport remains open");
+        assert!(!requeue);
+        assert!(Instant::now() >= cursor.publication().fresh_until.expect("source deadline"));
+        queue.complete(cursor.publication());
+
+        peer.send(Message::Text("control".into()))
+            .await
+            .expect("client remains live");
+        assert!(matches!(socket.recv().await, Some(Ok(Message::Text(text))) if text == "control"));
+        for _ in 0..filled {
+            assert_eq!(peer.recv().await, Some(filler.clone()));
+        }
+        assert!(peer.recv().now_or_never().is_none());
+    }
 }
 
 #[cfg(test)]

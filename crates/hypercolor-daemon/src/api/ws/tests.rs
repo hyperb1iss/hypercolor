@@ -2150,7 +2150,7 @@ fn display_preview_test_frame(frame_number: u32, payload_len: usize) -> Bytes {
     .expect("display preview test frame")
 }
 
-fn preview_test_frame(
+pub(super) fn preview_test_frame(
     channel: PreviewFrameChannel,
     frame_number: u32,
     payload_len: usize,

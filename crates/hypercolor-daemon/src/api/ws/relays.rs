@@ -126,10 +126,27 @@ pub(super) enum PreviewOutboundError {
     ChunkEncoding(String),
 }
 
+/// Only exact screen publications have a source deadline. Keep it off the wire.
+#[derive(Clone, Debug)]
+pub(super) struct PreviewPayload {
+    pub(super) encoded: Bytes,
+    pub(super) fresh_until: Option<tokio::time::Instant>,
+}
+
+impl From<Bytes> for PreviewPayload {
+    fn from(encoded: Bytes) -> Self {
+        Self {
+            encoded,
+            fresh_until: None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct PreviewPublication {
     metadata: PreviewPublicationMetadata,
     encoded: Bytes,
+    pub(super) fresh_until: Option<tokio::time::Instant>,
     interactive_fence: Option<BrowserInputPublicationId>,
     _resource_guard: Option<PreviewResourceLease>,
 }
@@ -436,10 +453,10 @@ impl PreviewOutboundSender {
     pub(super) fn publish(
         &self,
         stream: PreviewStreamId,
-        encoded: Bytes,
+        payload: impl Into<PreviewPayload>,
         interactive_fence: Option<BrowserInputPublicationId>,
     ) -> Result<PreviewPublishOutcome, PreviewOutboundError> {
-        self.publish_with_optional_resource_guard(stream, encoded, interactive_fence, None)
+        self.publish_with_optional_resource_guard(stream, payload.into(), interactive_fence, None)
     }
 
     pub(super) fn publish_with_resource_guard(
@@ -451,7 +468,7 @@ impl PreviewOutboundSender {
     ) -> Result<PreviewPublishOutcome, PreviewOutboundError> {
         self.publish_with_optional_resource_guard(
             stream,
-            encoded,
+            encoded.into(),
             interactive_fence,
             Some(resource_guard),
         )
@@ -460,11 +477,11 @@ impl PreviewOutboundSender {
     fn publish_with_optional_resource_guard(
         &self,
         stream: PreviewStreamId,
-        encoded: Bytes,
+        payload: PreviewPayload,
         interactive_fence: Option<BrowserInputPublicationId>,
         resource_guard: Option<PreviewResourceLease>,
     ) -> Result<PreviewPublishOutcome, PreviewOutboundError> {
-        let result = self.publish_inner(stream, encoded, interactive_fence, resource_guard);
+        let result = self.publish_inner(stream, payload, interactive_fence, resource_guard);
         if result.is_err() {
             WS_PREVIEW_PUBLICATION_REJECTED_COUNT.fetch_add(1, Ordering::Relaxed);
         }
@@ -474,7 +491,10 @@ impl PreviewOutboundSender {
     fn publish_inner(
         &self,
         stream: PreviewStreamId,
-        encoded: Bytes,
+        PreviewPayload {
+            encoded,
+            fresh_until,
+        }: PreviewPayload,
         interactive_fence: Option<BrowserInputPublicationId>,
         resource_guard: Option<PreviewResourceLease>,
     ) -> Result<PreviewPublishOutcome, PreviewOutboundError> {
@@ -551,6 +571,7 @@ impl PreviewOutboundSender {
                 format: fields.format,
             },
             encoded,
+            fresh_until,
             interactive_fence,
             _resource_guard: resource_guard,
         };
@@ -885,8 +906,17 @@ impl PreviewSendCursor {
         &self.publication
     }
 
+    pub(super) const fn has_started(&self) -> bool {
+        self.next_offset > 0
+    }
+
     pub(super) fn next_message(&mut self) -> Result<Option<Bytes>, PreviewOutboundError> {
-        if self.next_offset >= self.publication.encoded.len() {
+        if self.is_complete()
+            || self
+                .publication
+                .fresh_until
+                .is_some_and(|until| tokio::time::Instant::now() > until)
+        {
             return Ok(None);
         }
         if !self.chunked {
@@ -1326,9 +1356,10 @@ impl Drop for BackpressureReporter {
 pub(super) async fn publish_preview(
     preview_tx: &PreviewOutboundSender,
     stream: PreviewStreamId,
-    payload: Bytes,
+    payload: impl Into<PreviewPayload>,
     channel: &'static str,
 ) -> bool {
+    let payload: PreviewPayload = payload.into();
     loop {
         let capacity_available = preview_tx.shared.capacity_notify.notified();
         tokio::pin!(capacity_available);
@@ -1357,7 +1388,7 @@ pub(super) enum PreviewRelayPublish {
 pub(super) async fn publish_preview_while_subscribed(
     preview_tx: &PreviewOutboundSender,
     stream: PreviewStreamId,
-    payload: Bytes,
+    payload: impl Into<PreviewPayload>,
     channel: &'static str,
     subscriptions: &mut watch::Receiver<SubscriptionState>,
 ) -> PreviewRelayPublish {
@@ -1855,16 +1886,17 @@ pub(super) async fn relay_screen_canvas(
                     continue;
                 };
 
+                let fresh_until = frame.fresh_until.map(tokio::time::Instant::from_std);
                 let send = publish_preview_while_subscribed(
                     &preview_tx,
                     PreviewStreamId::Passive(PreviewFrameChannel::ScreenCanvas),
-                    payload,
+                    PreviewPayload { encoded: payload, fresh_until },
                     "screen_canvas",
                     &mut subscriptions,
                 );
                 // A full connection can outlive the source's delivery window.
-                let outcome = if let Some(until) = frame.fresh_until {
-                    let Ok(result) = tokio::time::timeout_at(until.into(), send).await else {
+                let outcome = if let Some(until) = fresh_until {
+                    let Ok(result) = tokio::time::timeout_at(until, send).await else {
                         pending_send = false;
                         continue;
                     };
