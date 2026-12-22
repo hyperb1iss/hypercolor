@@ -7,25 +7,25 @@ weight = 70
 The daemon ships a machine-readable OpenAPI 3.1 document describing its `/api/v1`
 surface, plus a bundled Swagger UI to browse it. The spec is generated at compile
 time by [utoipa](https://github.com/juhaku/utoipa) from the same Rust types the
-handlers serialize, so it never drifts from the wire. This page covers where to
+handlers serialize. This page covers where to
 reach it, how to export it for codegen, and the boundary of what it covers.
 
 {% <callout type="info"> %}
-The OpenAPI document and Swagger UI are always mounted. They are not gated
-behind the MCP feature flag or an API key on loopback, so if the daemon is up
-on `:9420`, the spec is reachable.
+The OpenAPI document and Swagger UI are always on and never ask for an API key,
+because a browser has no way to send one while loading the page. From another
+machine they are still subject to the daemon's
+[network access policy](@/api/auth-and-security.md#network-access-policy).
 {% </callout> %}
 
 ## Where to reach it
 
-The Swagger UI router is merged into the daemon's Axum app unconditionally. Three
-entry points, all relative to the daemon base URL (default `http://localhost:9420`):
+Both paths are relative to the daemon's address, `http://localhost:9420` by
+default:
 
 | Path | What it serves |
 |---|---|
 | `/api/v1/docs` | Swagger UI, the interactive browser for the spec |
 | `/api/v1/openapi.json` | The raw OpenAPI 3.1 document as JSON |
-| `/api/v1/docs/openapi.json` | Same document, resolved by the Swagger UI bundle |
 
 Open the interactive UI in a browser:
 
@@ -38,14 +38,6 @@ Or pull the raw document straight from the running daemon:
 ```bash
 curl -s http://localhost:9420/api/v1/openapi.json | jq '.info'
 ```
-
-{% <callout type="tip"> %}
-Loopback clients are exempt from API-key auth, so the local `curl` above works
-with no token. Over the network, send `Authorization: Bearer <token>` when a read
-key is configured. The daemon uses a dual-key model (a control key,
-`HYPERCOLOR_API_KEY`, and a read-only key, `HYPERCOLOR_READ_API_KEY`) with
-loopback always exempt.
-{% </callout> %}
 
 ## Export the spec without a running daemon
 
@@ -101,7 +93,7 @@ The schema components are drawn from `hypercolor-types`, the shared contract cra
 Request and response bodies for the core domains live in one place:
 `hypercolor-types::api`, grouped by resource domains such as `assets`, `capture`,
 `devices`, `effects`, `layouts`, `scene`, and `scenes`. The daemon serializes
-these exact types and both UIs
+these exact types, and the web UI, the TUI, the CLI, and the desktop app
 deserialize them, so a wire change is a compile error rather than a runtime
 surprise. When the OpenAPI document references a schema like `CaptureMonitor`,
 `EffectSummary`, or `CreateZoneRequest`, it is referencing those shared
@@ -176,7 +168,7 @@ generator.
 
 ## Related
 
-- [API overview](@/api/_index.md): the four daemon surfaces and the response envelope.
+- [API overview](@/api/_index.md): the daemon's interfaces and the response envelope.
 - [REST reference](@/api/rest.md): every `/api/v1` endpoint, grouped by domain.
 - [REST schemas](@/api/rest-schemas.md): every request and response type the endpoints use.
 - [Envelope & errors](@/api/rest-envelope-and-errors.md): the `{ data, meta }` and `{ error, meta }` shapes and the error-code-to-HTTP-status table.

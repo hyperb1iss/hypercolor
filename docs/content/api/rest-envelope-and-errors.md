@@ -4,17 +4,15 @@ description = "The shared REST envelope: meta fields, success and error shapes, 
 weight = 20
 +++
 
-Every `/api/v1` response the daemon returns is wrapped in one of two envelopes.
-Success bodies carry their payload under `data`; error bodies carry an error
-detail under `error`. Both always include a `meta` block with the API version, a
-correlation ID, and a generation timestamp. This page is the canonical contract
-for those shapes and for the error code to HTTP status mapping. Every endpoint
-in the [REST reference](@/api/rest.md) returns one of these two envelopes, so the
-shapes are documented once here and linked from each route.
+Every JSON response under `/api/v1` is wrapped in one of two envelopes. Success
+bodies carry their payload under `data`; error bodies carry an error detail under
+`error`. Both always include a `meta` block with the API version, a correlation
+ID, and a generation timestamp.
 
-Success bodies come from `ApiResponse<T>` in `api/envelope.rs`. Failures come
-from `DomainError` in `domain/mod.rs`, which renders itself and is the daemon's
-only error rendering. There is no per-endpoint variation in either wrapper.
+Two kinds of success body are not wrapped. Routes that serve a file or a picture
+(asset contents, effect covers, canvas and display frames, a backup) answer with
+the bytes themselves, and `GET /health` answers with a plain JSON object so that
+simple health checks can read it. Their errors use the envelope like any other.
 
 ## Success envelope
 
@@ -24,11 +22,7 @@ response.
 
 ```json
 {
-  "data": {
-    "id": "borealis",
-    "name": "Borealis",
-    "category": "ambient"
-  },
+  "data": { "...": "endpoint-specific payload" },
   "meta": {
     "api_version": "1.0",
     "request_id": "req_0190d4c8-7e21-7c3a-9f0b-3a2e8c1d4f56",
@@ -37,15 +31,15 @@ response.
 }
 ```
 
-The daemon emits three success statuses, depending on the operation:
+The success status depends on the operation:
 
-| Status | Builder | When |
-| --- | --- | --- |
-| `200 OK` | `ApiResponse::ok` | Read succeeded, or a mutation completed inline. |
-| `201 Created` | `ApiResponse::created` | A new resource was created (scene, layout, preset). |
-| `202 Accepted` | `ApiResponse::accepted` | Work was queued and will complete asynchronously. |
+| Status | When |
+| --- | --- |
+| `200 OK` | A read succeeded, or a change is done. |
+| `201 Created` | A new resource was created, such as a scene, layout, or preset. |
+| `202 Accepted` | The request was accepted and the work finishes afterwards, as with device discovery. |
 
-All three carry the same `{ data, meta }` body. The status line is the only
+They all carry the same `{ data, meta }` body. The status line is the only
 difference, so a client that only inspects the body sees a uniform shape.
 
 ## List responses
@@ -69,14 +63,15 @@ everything that matched, and an optional `page` block.
 
 `page` is present only where the route genuinely pages, so its absence means
 the response is complete rather than implying a page size nobody enforces.
-Three routes page today: `GET /api/v1/devices`, `GET /api/v1/layouts`, and
+The routes that page are `GET /api/v1/devices`, `GET /api/v1/layouts`, and
 `GET /api/v1/attachments/templates`. Each defaults `limit` to 50 and rejects a
 `limit` above 200 with `validation_error`. Read every item by following
 `page.has_more`, advancing `offset` by the number of items the last page
 returned.
 
-A few collection routes still answer a bare array or a named wrapper instead.
-The [REST reference](@/api/rest.md) shows the exact body every route returns.
+`GET /api/v1/effects/console` is a window over a log rather than a collection. It
+answers with `entries`, `next_seq`, and `truncated`; pass `next_seq` back to read
+what came after.
 
 ## Error envelope
 
@@ -103,7 +98,7 @@ can branch on.
 }
 ```
 
-The `error` object has three fields:
+The `error` object has these fields:
 
 | Field | Type | Notes |
 | --- | --- | --- |
@@ -141,9 +136,8 @@ independently.
 ## Error codes and HTTP status
 
 Every error maps to exactly one HTTP status. The `code` string in the body and
-the HTTP status line always agree, so a client can switch on either. The full set
-of codes lives in the `DomainError` enum in `domain/mod.rs`, which is the
-daemon's only error rendering; this is the complete mapping.
+the HTTP status line always agree, so a client can switch on either. This is the
+complete mapping.
 
 | `code` | HTTP status | Meaning |
 | --- | --- | --- |
@@ -200,17 +194,19 @@ returns:
 }
 ```
 
-### Status flow
+### While the daemon starts
 
-The same `DomainError` variant drives both the body and the response status.
-There is no path where they disagree.
+The daemon answers before it has finished starting. Until then every route but
+`/health` returns `503` with `service_unavailable`. From the same machine,
+`details` says how far startup has got. Wait a moment and retry.
 
-{% <mermaid> %}
-graph LR
-  H[Handler] -->|DomainError::validation| C[DomainError::Validation]
-  C -->|serialize| B["body.error.code = validation_error"]
-  C -->|status map| S["HTTP 422"]
-{% </mermaid> %}
+## The run epoch header
+
+Once startup is done, every response, errors included, carries a
+`hypercolor-run-epoch` header. It names this run of the daemon and changes when
+the daemon restarts. Scene revisions only count within one run, so when the value
+changes, read the scene again before you send another `If-Match`. See
+[Revisions across daemon restarts](@/studio/zone-api-and-concurrency.md#revisions-across-daemon-restarts).
 
 ## Rate-limit responses
 
@@ -253,14 +249,14 @@ Throttling is a property of specific operation classes, so a 429 on one endpoint
 does not mean every endpoint is throttled.
 
 {% <callout type="info"> %}
-Rate limiting follows the scale-not-nerf rule: it protects shared hardware paths
-like device discovery, not ordinary reads. Loopback clients (a local CLI, TUI, or
-the web UI) generally never see a 429 in normal use.
+Requests from the same machine are not rate limited, so a local CLI, TUI, or web
+UI never sees a 429 from the daemon's own routes. The limits themselves are in
+[Auth & security](@/api/auth-and-security.md#rate-limiting).
 {% </callout> %}
 
 ## Handling errors in a client
 
-A robust client follows the same three steps regardless of language.
+A client in any language follows the same three steps.
 
 1. Check for the `error` key (or equivalently, a non-2xx status). If present, you
    have a failure envelope.
@@ -272,8 +268,8 @@ A robust client follows the same three steps regardless of language.
 ```bash
 # Inspect the envelope of any endpoint with curl + jq.
 curl -s http://localhost:9420/api/v1/effects/does-not-exist \
-  | jq '{status_code: .error.code, message: .error.message, request_id: .meta.request_id}'
-# => { "status_code": "effect_not_found", "message": "...", "request_id": "req_..." }
+  | jq '{code: .error.code, message: .error.message, request_id: .meta.request_id}'
+# => { "code": "effect_not_found", "message": "...", "request_id": "req_..." }
 ```
 
 For the routes that return these envelopes, see the [REST API

@@ -29,13 +29,13 @@ default. The same daemon also speaks [WebSocket](@/api/websocket.md), the
 [CLI](@/api/cli.md), and an [MCP server](@/agents/_index.md); this page
 covers HTTP only.
 
-## Base URL and surfaces 🎯
+## Base URL 🎯
 
 ```
 http://localhost:9420
 ```
 
-Two paths sit outside the `/api/v1` tree:
+These paths sit outside the `/api/v1` tree:
 
 | Path | Purpose |
 | --- | --- |
@@ -54,7 +54,8 @@ device route is `/api/v1/devices/{id}`, not `:id`.
 - **Collections.** List routes put `items` and `total` under `data`, plus a
   `page` block on the routes that genuinely page. See
   [list responses](@/api/rest-envelope-and-errors.md#list-responses).
-- **Authentication.** Loopback clients need no key. Remote clients send
+- **Authentication.** Loopback clients need no key, except for screen capture
+  and host input. Remote clients send
   `Authorization: Bearer <key>`: `HYPERCOLOR_API_KEY` grants control and
   `HYPERCOLOR_READ_API_KEY` grants reads. See
   [auth & security](@/api/auth-and-security.md).
@@ -62,6 +63,9 @@ device route is `/api/v1/devices/{id}`, not `:id`.
   `If-Match`, so a stale write returns `412 Precondition Failed` instead of
   overwriting a concurrent edit. Control-value patches never use `If-Match`.
   See [Zone API and concurrency](@/studio/zone-api-and-concurrency.md#optimistic-concurrency).
+- **Daemon restarts.** Every response carries a `hypercolor-run-epoch` header
+  that changes when the daemon restarts. See
+  [the run epoch header](@/api/rest-envelope-and-errors.md#the-run-epoch-header).
 
 # @outro
 
@@ -72,7 +76,8 @@ and REST-over-WebSocket), see the [WebSocket protocol](@/api/websocket.md). To
 drive the same surface from a shell or an agent, see the
 [CLI reference](@/api/cli.md) and the [Agents and MCP guide](@/agents/_index.md).
 The request and response types are defined once in `hypercolor-types::api` and
-shared by the daemon, both UIs, the CLI, and the generated Python client.
+shared by the daemon, the web UI, the TUI, the desktop app, the CLI, and the
+generated Python client.
 
 # @tag system
 
@@ -91,7 +96,7 @@ step is running, a `detail` naming it. Every other route returns
 ```json
 {
   "status": "starting",
-  "version": "0.6.2",
+  "version": "0.11.0",
   "uptime_seconds": 4,
   "checks": { "render_loop": "starting", "device_backends": "starting", "event_bus": "starting" },
   "startup": {
@@ -107,24 +112,25 @@ step is running, a `detail` naming it. Every other route returns
 `identity` is always present so discovery probes can verify the daemon.
 `status` is present for loopback clients and requests with a valid read or
 control key. Anonymous remote requests to a keyed daemon receive the public
-identity without the status block.
+identity without the status block. This answer is trimmed; the `SystemStatus`
+schema lists every field.
 
 ```json
 {
   "data": {
     "identity": {
-      "instance_id": "studio-daemon",
+      "instance_id": "0190f3c2-7a4e-7b21-9c83-2f6e1a4d5b90",
       "instance_name": "Studio",
-      "version": "0.3.2",
+      "version": "0.11.0",
       "device_count": 3,
       "auth_required": true
     },
     "status": {
       "running": true,
-      "version": "0.3.2",
+      "version": "0.11.0",
       "device_count": 3,
-      "effect_count": 59,
-      "active_effect": "borealis",
+      "effect_count": 60,
+      "active_effect": "Borealis",
       "global_brightness": 85,
       "audio_available": true,
       "screen_capture_capacity": {
@@ -279,25 +285,29 @@ masks every `drivers` entry.
 
 # @tag devices
 
-{{< img path="img/ui/ui-devices.webp" alt="The devices panel in the web UI" />}}
-
 # GET /api/v1/devices
 
 This route genuinely pages: `limit` defaults to 50 and anything above 200 is
 rejected with `validation_error`. Follow `page.has_more`, advancing `offset` by
-the number of items you received, until it reads `false`. Add
-`?include=attachments` to embed each device's attachment profile in the same
-response.
+the number of items you received, until it reads `false`.
+
+- `status` keeps devices that are `known`, `connected`, `active`,
+  `reconnecting`, or `disabled`.
+- `driver` and `backend_id` match the origin fields, ignoring case.
+- `q` searches device names and vendors.
+- `include=attachments` adds each device's attachment profile.
 
 ```json
 {
   "data": {
     "items": [
       {
-        "id": "razer-blackwidow-v4-001",
-        "layout_device_id": "razer-blackwidow-v4-001",
+        "id": "0190f3c2-7a4e-7b21-9c83-2f6e1a4d5b90",
+        "layout_device_id": "razer:1532:0287:001-6-4-4",
         "name": "Razer BlackWidow V4",
-        "status": "connected",
+        "origin": { "driver_id": "razer", "backend_id": "usb", "transport": "usb" },
+        "presentation": { "label": "Razer" },
+        "status": "active",
         "brightness": 100,
         "total_leds": 126,
         "segments": []
@@ -318,6 +328,10 @@ response.
 }
 ```
 
+A device has two identities. `id` addresses it under `/devices/{id}`.
+`layout_device_id` is what a layout output puts in its `device_id`, and it stays
+the same when the device is found again.
+
 # GET /api/v1/devices/unclaimed
 
 Each item includes vendor and product IDs, identifying strings, bus path,
@@ -334,7 +348,9 @@ effective output state and disabled reason.
 
 # GET /api/v1/devices/{id}
 
-Segments, LED layout, firmware version, and attachment configuration.
+Segments, LED counts, firmware version, and how the device is connected. Every
+`/devices/{id}` route takes the device's ID or its exact name in any case. A name
+two devices share answers `409 conflict`.
 
 # PUT /api/v1/devices/{id}
 
@@ -359,9 +375,12 @@ Temporary disconnection preserves saved content.
 
 # POST /api/v1/devices/discover
 
-Runs a discovery scan across every backend and returns the newly found devices.
+Scans every enabled target, or only the ones in `targets`. The answer is `202`
+with a `scan_id` right away, and `device_discovery_completed` on the WebSocket
+says when the scan is done. Send `"wait": true` to hold the request open until
+then and get `200` with the result.
 
-Each entry in `scanners` has a `status` of `ok`, `partial`, or `error`. A
+Each entry in the result's `scanners` has a `status` of `ok`, `partial`, or `error`. A
 `partial` scanner may have missed devices and lists why in `gaps`. What it did
 see still applies. A gap that names one device holds only that device, and any
 other gap keeps all of that scanner's devices from being reported vanished.
@@ -378,7 +397,8 @@ Forgets the device's stored pairing credentials.
 
 # POST /api/v1/devices/{id}/identify
 
-Flashes the device's LEDs so you can spot it physically.
+Flashes the device's LEDs so you can spot it physically. `duration_ms` runs from
+1 to 120000 and defaults to 3000; `color` is a hex color such as `80ffea`.
 
 # PUT /api/v1/devices/{id}/attachments
 
@@ -412,37 +432,33 @@ Actions are typed operations such as Discover, Sync, and Reset.
 
 # @tag effects
 
-{{< img path="img/ui/effects.webp" alt="Browsing the effect catalog in the web UI" />}}
-
 Live effect state belongs to `GET /scene`. Patch controls through the real
 layer id embedded in that document, and clear the show through
-`POST /scene/clear`. Spatial layout selection belongs to `scene.layout_id`;
-effects do not carry layout associations.
+`POST /scene/clear`.
 
 # GET /api/v1/effects
 
-The catalog combines around a dozen native Rust built-ins with the HTML and
-GLSL effects discovered on disk. Don't hardcode the count; read `data.total`.
-The catalog answers complete, so it carries no `data.page` block.
+The catalog holds the native built-ins and every effect installed on the daemon.
+It answers complete, so it carries no `data.page` block.
 
 ```json
 {
   "data": {
     "items": [
       {
-        "id": "borealis",
+        "id": "0199c1f2-3a4b-7c5d-8e6f-0a1b2c3d4e5f",
         "name": "Borealis",
-        "description": "Aurora borealis with domain-warped fBm noise",
+        "description": "Aurora curtains ripple across a star-dusted polar sky.",
         "author": "Hypercolor",
-        "category": "ambient",
+        "category": "scenic",
         "source": "html",
         "runnable": true,
-        "tags": ["ambient", "shader"],
+        "tags": ["html", "scenic", "webgl"],
         "version": "1.0.0",
         "audio_reactive": false
       }
     ],
-    "total": 59
+    "total": 1
   },
   "meta": {
     "api_version": "1.0",
@@ -601,7 +617,7 @@ for the authoring contract.
 # GET /api/v1/displays/{id}/frame
 
 A JPEG preview frame from the display. Live frame streaming runs over the
-`display_preview` WebSocket channel.
+`display_preview` [WebSocket topic](@/api/websocket.md#topics).
 
 A screen is an output of the zone that places it, and its face is a layer of
 that zone whose `scope` names the screen. Any layer source can be scoped to a
@@ -658,8 +674,8 @@ The latest composited frame from the simulated display.
 
 # @tag attachments
 
-Attachment templates describe physical accessories (keycaps, case panels,
-stands) that clip onto device slots and carry their own LED zones.
+Attachment templates describe the LED hardware you plug into a controller, such
+as strips and fans: how many LEDs it has and where they sit.
 
 # GET /api/v1/attachments/templates
 
@@ -707,8 +723,6 @@ stay the same whatever is on. A scene is what to show in them. It holds a look
 (layers, brightness, power) for each zone it covers, which may be the whole rig
 or one zone. Activating it changes the zones it covers and leaves the others as
 they are, so several scenes can be on at once, each in its own zones.
-
-{{< img path="img/ui/ui-scenes.webp" alt="The scenes panel in the web UI" />}}
 
 # @section scenes Stored scenes /api/v1/scenes
 
@@ -891,7 +905,7 @@ while one is. To make such a zone dark, switch it off with `PATCH
 # @section scenes Scene zones /api/v1/scene/zones /api/v1/scene/members
 
 Zones are flexible partitions of the rig. A zone keeps its id under every
-scene, so a client can hold on to it. Two kinds of edit go through these routes:
+scene, so a client can hold on to it. These routes make different kinds of edit:
 
 - What the zone is: its name, color, place in the order, members, and layout.
   These are true in every scene at once, and no scene's lock refuses them.
@@ -906,8 +920,6 @@ effect goes into the scene beneath.
 
 Fine-grained editing is live-tree-only under `/scene`; stored scenes use
 whole-document `PUT /scenes/{id}`.
-
-{{< img path="img/ui/ui-studio-zones.webp" alt="Building zones in Studio" />}}
 
 # GET /api/v1/scene/zones
 
@@ -1138,18 +1150,39 @@ normalized `[0.0, 1.0]` coordinates so effects stay resolution-independent.
 This route pages: `limit` defaults to 50 and anything above 200 is rejected
 with `validation_error`.
 
+# POST /api/v1/layouts
+
+A new layout starts without outputs. It has no size of its own: every layout
+renders at `daemon.canvas_width` by `daemon.canvas_height`. Names are unique,
+ignoring case, and a taken one answers `409 conflict`.
+
 # PUT /api/v1/layouts/active/preview
 
-Returns the zone-to-LED mapping the layout would produce without applying it,
-so a UI can render it visually.
+Shows a layout on the real lights without saving it. The body is the whole
+layout. It stays until another layout goes live, such as one you apply or one a
+scene brings with it, or until the daemon restarts.
 
 # GET /api/v1/layouts/{id}
 
-Device outputs, positions, and LED mappings.
+Every `/layouts/{id}` route takes the layout's ID (such as `layout_0190f3c2-...`)
+or its exact name in any case.
+
+# PUT /api/v1/layouts/{id}
+
+Leave out `name` or `zones` to keep them. A `zones` list replaces every output in
+the layout, so send the full set. Send `description` again each time; leaving it
+out clears it. Changing the active layout this way does not move any lights until
+you apply it.
+
+# DELETE /api/v1/layouts/{id}
+
+Deleting the active layout switches to the first remaining one by name, or to an
+empty default when none is left.
 
 # POST /api/v1/layouts/{id}/apply
 
-Makes the layout the active spatial mapping.
+Makes this the active layout. `persistence_pending: true`, sent with a `202`,
+means the lights already follow it and saving the choice is still being retried.
 
 # @tag library
 
@@ -1163,13 +1196,16 @@ favorites list is empty.
 
 ```json
 {
-  "effect_id": "borealis"
+  "effect": "Borealis"
 }
 ```
 
+Takes an effect ID or name. Adding a favorite again moves it to the front of the
+list, and the answer says `"created": false`.
+
 # DELETE /api/v1/library/favorites/{effect}
 
-The path key is the effect ID, not a favorite ID.
+The path takes the effect's ID or name. Favorites have no ID of their own.
 
 # @section library Presets /api/v1/library/presets
 
@@ -1177,31 +1213,74 @@ A preset is an effect plus a set of control values. Apply one through
 `POST /api/v1/effects/{effect}/presets/{preset}/apply`: the effect-scoped route
 is the only apply contract, and the library owns storage and CRUD.
 
+Every `/library/presets/{id}` route takes the preset's ID or its name in any
+case. The list starts with the most recently changed.
+
 # POST /api/v1/library/presets
 
-Saves the current effect and controls as a named preset.
+Saves the effect and control values you send; it does not read what is playing.
+
+```json
+{
+  "name": "Warm Sweep",
+  "effect": "Borealis",
+  "controls": { "speed": 7.5 },
+  "tags": ["night"]
+}
+```
+
+Control values are plain JSON here: a number, `true` or `false`, text, or four
+numbers from 0 to 1 for a color with alpha. They are checked against the effect's
+controls. The answer carries them in the typed form the rest of the API uses.
 
 # @section library Playlists /api/v1/library/playlists
 
+A playlist plays effects and presets one after another. Every
+`/library/playlists/{id}` route takes the playlist's ID or its name in any case.
+Changing or deleting the playlist that is playing stops it.
+
 # POST /api/v1/library/playlists
 
-A playlist is a sequence of effects with transition timing.
+```json
+{
+  "name": "Night Rotation",
+  "loop_enabled": true,
+  "items": [
+    { "target": { "type": "effect", "effect": "Borealis" }, "duration_ms": 60000 },
+    { "target": { "type": "preset", "preset_id": "Warm Sweep" } }
+  ]
+}
+```
+
+An item without `duration_ms` plays for 30 seconds. `loop_enabled` defaults to
+`true`. `transition_ms` is stored but not used yet.
+
+# PUT /api/v1/library/playlists/{id}
+
+Replaces the name, the description, and the whole item list. Only `loop_enabled`
+keeps its value when you leave it out.
 
 # GET /api/v1/library/playlists/active
 
-Answers with the running playlist, if any.
+Answers `404 playlist_not_found` when nothing is playing.
 
 # POST /api/v1/library/playlists/{id}/activate
 
-Effects cycle on the playlist's timing.
+Starts with the first item right away, in place of any playlist already playing.
+An empty playlist is a `422`.
+
+# POST /api/v1/library/playlists/deactivate
+
+Stops moving through the list. The effect that is on stays on.
 
 # @tag capture Capture and input
 
-The four protected capture operations below require protected control: the
+The protected capture operations below require protected control: the
 control-tier `HYPERCOLOR_API_KEY`, the desktop app's session credential, or a
 trusted in-process connection. Every other caller receives `403 Forbidden`,
-including a keyless loopback client, a read key, and a credential from a
-downstream credential authority. Where the request comes from plays no part.
+including a keyless client on the same machine and a read key. Writing the config
+keys that start or redirect a capture needs it too; see
+[auth & security](@/api/auth-and-security.md#the-loopback-exemption).
 
 The system status response keeps the selected session source identifier only
 for a caller with protected control. Every other response replaces application
@@ -1362,9 +1441,9 @@ Install effects or reconnect media separately where needed.
 
 # POST /api/v1/diagnose
 
-Checks device connectivity, audio capture, effect-engine health, memory, and
-configuration validity. Memory failures are reported as the named `memory`
-check in the same response. The `conflicts` check scans for competing RGB
+Runs the checks named in `checks`, or the standard set: `daemon`, `render`,
+`devices`, `conflicts`, `config`, `input`, `memory`, and `openrgb`.
+`macos_screen_parity` runs only when you name it. The `conflicts` check scans for competing RGB
 software before it reports, as `devices.competing_software`. On Windows the
 `devices` checks include `devices.smbus_broker`, which fails when the
 `HypercolorSmBus` broker is installed but not running. The `diagnose` CLI
@@ -1374,7 +1453,7 @@ command and MCP tool use this exact check vocabulary.
 
 # GET /api/v1/ws
 
-Upgrades to the `hypercolor-v1` WebSocket subprotocol. Its channels, JSON
+Upgrades to the `hypercolor-v1` WebSocket subprotocol. Its topics, JSON
 messages, and binary frames are outside what OpenAPI can describe; the
 [WebSocket protocol](@/api/websocket.md) and
 [binary frame format](@/api/websocket-binary-frames.md) pages document them.

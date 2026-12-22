@@ -42,13 +42,13 @@ graph TD
   C2 -- yes --> L{Under its class limit?}
   L -- no --> R5
   L -- yes --> P
-  C2 -- no --> D{Loopback client?}
-  D -- yes --> E{Cross-site mutating request?}
+  C2 -- no --> D{Loopback client, or no keys configured?}
+  D -- yes --> E{Write from another site's page?}
   E -- yes --> R2[403 forbidden - CSRF]
-  E -- no --> J{Protected capture or input?}
-  D -- no --> F{Auth enabled?}
-  F -- no --> J
-  F -- yes --> G{Valid Bearer token?}
+  E -- no --> F{No credential and an unknown Host?}
+  F -- yes --> R7[403 forbidden]
+  F -- no --> J{Protected capture or input?}
+  D -- no --> G{Valid Bearer token?}
   G -- no --> R3[401 unauthorized]
   G -- yes --> H{Tier satisfies method?}
   H -- no --> R4[403 forbidden]
@@ -116,8 +116,10 @@ The tier a token grants is resolved against the configured keys:
   `hc_ak_r_` convention to name keys you intend to be read-only and the daemon
   will enforce that intent.
 
-A read-tier token that hits a mutating method (`POST`/`PUT`/`PATCH`/`DELETE`)
-gets `403 forbidden` with a detail body naming the required and current tiers:
+Over the network, a read-tier token that hits a mutating method
+(`POST`/`PUT`/`PATCH`/`DELETE`) gets `403 forbidden` with a detail body naming
+the required and current tiers. From the same machine a write needs no key at
+all, so a read key doesn't block it there.
 
 ```json
 {
@@ -168,9 +170,15 @@ control authority even when the TCP peer is loopback:
 
 - `POST /api/v1/input/authorize`
 - `POST /api/v1/capture/authorize`
+- `POST /api/v1/media/authorize`
 - `PUT /api/v1/capture/source`
 - `GET /api/v1/capture/monitors`
-- WebSocket subscriptions to `screen_canvas`, `screen_zones`, or `input_events`
+- `POST /api/v1/config/reset`, and writes to the config keys that start or
+  redirect a capture: everything under `capture`, plus `audio.enabled`,
+  `audio.device`, `input.enabled`, `input.keyboard`, `input.mouse`, and the
+  `audio` and `input` sections as a whole
+- WebSocket subscriptions to `screen_canvas`, `screen_zones`, `input_events`, or
+  `interactive_preview`
 
 The system endpoint remains available. Its public identity needs no key, its
 status block needs read authority, and capture selection IDs stay redacted
@@ -217,6 +225,7 @@ config change under `[network]`.
 | `network.allowed_hosts` | list | `[]` | Extra `Host` names a request without a key may use, e.g. `["hypercolor.home"]` (see [Host names](#host-names)) |
 | `network.allow_unauthenticated_remote_access` | bool | `false` | Permit remote clients without a key (see warning); implied by `lan_trusted`, ignored by `lan_protected` |
 | `network.mdns_publish` | bool | `true` | Advertise the daemon over mDNS |
+| `network.instance_name` | string | unset | The name the daemon goes by on the network |
 
 How the scopes resolve when remote access is on:
 
@@ -367,7 +376,8 @@ Each configured origin must be a bare `scheme://host[:port]` with an `http` or
 `https` scheme and no path; malformed entries are logged and dropped. The
 allowed methods are `GET`, `HEAD`, `OPTIONS`, `POST`, `PUT`, `PATCH`, `DELETE`,
 and the allowed request headers are `Accept`, `Authorization`, `Content-Type`,
-and `If-Match`. Responses expose `ETag` to scripts. When auth is **off**,
+`If-Match`, and `Idempotency-Key`. Responses expose `ETag`,
+`hypercolor-run-epoch`, and `idempotency-replayed` to scripts. When auth is **off**,
 configured origins are ignored; only loopback and Tauri origins get CORS,
 matching the local-only posture.
 
@@ -380,12 +390,13 @@ Authenticated, non-loopback traffic is rate-limited per client IP over a rolling
 | --- | --- | --- |
 | Read (`GET`/`HEAD`/`OPTIONS`) | 120 | Per client |
 | Write (other mutating routes) | 60 | Per client |
-| Pairing (`/api/v1/devices/{id}/pair`) | 6 | Per client |
+| Pairing (`POST` and `DELETE /api/v1/devices/{id}/pair`) | 6 | Per client |
 | Discovery (`POST /api/v1/devices/discover`) | 2 | **Global** |
 
 Discovery is intentionally a single global budget: a network rescan is
 expensive, so two per minute is the ceiling across all clients combined, not
-per client.
+per client. A discovery request also counts as one write for the client that
+sent it.
 
 Every rate-limited response carries the standard headers, and a rejection adds
 `Retry-After`:
@@ -420,8 +431,9 @@ than the read limit allows.
 
 The health route needs no key in any configuration, so liveness checks work
 however authentication is set up. Once startup finishes it passes the network
-access policy like every exempt path; while the daemon is still starting, a
-remote peer gets a bare `503` and only a loopback peer sees startup progress:
+access policy like every exempt path. While the daemon is still starting, every
+other route answers `503` with `service_unavailable`, and only a loopback peer
+sees how far startup has got, on `/health` or in the error's `details`:
 
 - `GET /health`: liveness probe.
 
@@ -481,9 +493,9 @@ ws://studio.local:9420/api/v1/ws?token=hc_ak_super_secret
 Query-string tokens are accepted **only** on the `GET` WebSocket upgrade. Plain
 HTTP endpoints reject `?token=` and demand the `Authorization` header, so a
 token never leaks into an ordinary request URL or access log. A loopback socket
-needs no token for ordinary channels. The three sensitive channels require a
-control token in the upgrade URL or a trusted in-process connection. For the
-channel and frame protocol once connected, see
+needs no token for ordinary topics. `screen_canvas`, `screen_zones`,
+`input_events`, and `interactive_preview` need a control token on the upgrade
+or a trusted in-process connection. For the protocol once connected, see
 [WebSocket protocol](@/api/websocket.md).
 
 The upgrade also checks the browser `Origin`. An upgrade that sends no
@@ -500,12 +512,9 @@ matches its `Host`), so the bundled UI opened at a keyless daemon's LAN
 address goes live. A rebinding page is same-origin too, but its `Host` is not
 one of the daemon's names, so [the Host check](#host-names) refuses it first.
 
-A WebSocket upgrade that presents a valid API key is no longer subject to the
-browser origin allowlist. This is a behavior change for every key holder,
-environment keys included: such an upgrade is admitted from any `Origin`,
-including the daemon's own LAN address when the bundled UI was loaded from
-there, where earlier releases refused it with `403`. The key carries its own
-authority, so there is no ambient credential for another page to ride.
+An upgrade that presents a valid API key is admitted from any `Origin`. The key
+carries its own authority, so there is no ambient credential for another page to
+ride.
 
 ## Hardening checklist
 

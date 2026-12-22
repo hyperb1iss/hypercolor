@@ -1,6 +1,6 @@
 +++
 title = "CLI reference"
-description = "The hypercolor command-line tool: 18 commands, global flags, env vars, and scripting-friendly JSON output."
+description = "The hypercolor command-line tool: every command, global flags, env vars, and scripting-friendly JSON output."
 weight = 50
 template = "page.html"
 +++
@@ -54,7 +54,7 @@ hypercolor [OPTIONS] <COMMAND>
 
 {% <callout type="tip"> %}
 `--format` hides its allowed values in `--help`, so they are easy to miss. The
-three valid formats are **`table`** (the styled default), **`json`** (machine
+valid formats are **`table`** (the styled default), **`json`** (machine
 output: the daemon's `data` payload with the envelope stripped), and
 **`plain`** (one bare value per line, ideal for piping into `cut`, `grep`, or
 a shell loop).
@@ -71,8 +71,9 @@ page.
 
 ## Command tree
 
-Eighteen top-level commands, grouped by what they touch. Three of them are easy
-to confuse, so read the next callout before you script against them.
+The top-level commands, grouped by what they touch. `server`, `servers`, and
+`service` are easy to confuse, so read the next callout before you script
+against them.
 
 ```
 hypercolor
@@ -95,6 +96,8 @@ hypercolor
 ├── scenes            {list | active | create | snapshot | activate | deactivate | delete | info}
 ├── devices           Discovery, pairing, hardware control
 │   ├── list
+│   ├── unclaimed
+│   ├── coverage
 │   ├── discover
 │   ├── pair
 │   ├── info
@@ -106,13 +109,15 @@ hypercolor
 ├── drivers           {list | controls | set-control | action}
 ├── layouts           {list | show | update | create | delete | active | apply | preview}
 ├── audio             {devices}
+├── access            {authorize-input-monitoring | authorize-screen-recording | choose-screen-source}
+├── openrgb           {status | hints | partition | start | stop | resize}
 ├── library
 │   ├── favorites     {list | add | remove}
 │   ├── presets       {create | list | info | update | apply | delete}
-│   └── playlists     {create | list | info | update | activate | active | stop | delete}
+│   └── playlists     {create | list | info | update | activate | active | deactivate | delete}
 ├── server            {info | health}
 ├── servers           {discover | adopt}
-├── service           {start | stop | restart | status | enable | disable | logs}
+├── service           {start | stop | restart | status | enable | disable | logs | choose-owner}
 ├── config            {show | get | set | reset | path | profile {…}}
 ├── diagnose          Health checks and diagnostic reports
 ├── completions       {bash | zsh | fish | powershell}
@@ -120,7 +125,7 @@ hypercolor
 ```
 
 {% <callout type="warning"> %}
-**`server`, `servers`, and `service` are three different commands.**
+**`server`, `servers`, and `service` are different commands.**
 
 - `hypercolor server` (singular) queries the **one daemon you are connected
   to**: its version, identity, and health.
@@ -134,36 +139,33 @@ hypercolor
 
 ### status
 
-Show the current system state: the active effect, connected device count, render
-FPS, and audio capture status.
+Show the current system state: daemon version and uptime, the active effect and
+scene, render rate against its target, frame timing, and how many devices and
+effects the daemon knows about. Under `--format plain` it prints only the active
+effect's name, or `Off`.
 
 ```bash
 hypercolor status
 ```
 
-```
-Effect:  Borealis (borealis)
-FPS:     60.0
-Devices: 3 connected
-Audio:   enabled (level: 0.42)
-```
-
 | Flag | Default | Purpose |
 | --- | --- | --- |
 | `--watch` | | Live-updating status that re-renders on state change. Stop with Ctrl-C. |
-| `--interval <SECONDS>` | `1` | Refresh interval for `--watch`. Floored at `0.2`. |
+| `--interval <SECONDS>` | `1` | Shortest gap between two renders under `--watch`. Floored at `0.2`. |
 
 ```bash
 hypercolor status --watch --interval 0.5
 hypercolor status --json | jq '.active_effect'
 ```
 
+`status --watch` exits `2` when it cannot reach the daemon to begin with, and `1`
+when it loses the connection later.
+
 ### effects
 
-Browse the catalog, activate an effect, tune its live controls, and manage the
-spatial layout it renders against. Hypercolor ships native built-in effects plus
-a large library of HTML effects from the SDK, so rather than memorize a count,
-list the catalog and search it.
+Browse the catalog, activate an effect, and tune its live controls. The catalog
+holds the native built-in effects plus every HTML effect installed on the
+daemon.
 
 ```bash
 hypercolor effects list
@@ -181,17 +183,19 @@ hypercolor effects list --search aurora
 | `--category <NAME>` | Filter by category. |
 
 The daemon narrows the catalog, so every flag above is one query parameter on
-`GET /api/v1/effects` and the payload carries only the matching rows. A flag
-naming a category or source that does not exist answers with a validation
-error rather than an empty list.
+`GET /api/v1/effects` and the payload carries only the matching rows. A category
+or source that does not exist is refused as a usage error (exit code `2`)
+rather than answered with an empty list.
 
-Activate an effect by name or slug (fuzzy-matched). Tune it with repeatable
+Activate an effect by name or ID. Case, spaces, and punctuation in a name are
+ignored, so `plasma-engine` finds Plasma Engine, but a part of a name is not
+enough. Tune it with repeatable
 `--param key=value` pairs, or the `--speed` / `--intensity` shorthands.
 
 ```bash
 hypercolor effects activate borealis
-hypercolor effects activate borealis --speed 30 --intensity 70
-hypercolor effects activate plasma-engine --param hue_shift=120 --param density=0.8
+hypercolor effects activate borealis --speed 7 --intensity 70
+hypercolor effects activate plasma-engine --param theme=Aurora --param density=60
 ```
 
 `effects activate` flags:
@@ -199,22 +203,26 @@ hypercolor effects activate plasma-engine --param hue_shift=120 --param density=
 | Flag | Default | Purpose |
 | --- | --- | --- |
 | `-p`, `--param <KEY=VALUE>` | | Arbitrary control value. Repeatable. Values parse as JSON when valid, otherwise as a string. |
-| `--speed <0-100>` | | Speed-control shorthand. |
-| `--intensity <0-100>` | | Intensity-control shorthand. |
+| `--speed <N>` | | Same as `--param speed=N`. |
+| `--intensity <N>` | | Same as `--param intensity=N`. |
 | `--zone <name\|id>` | primary zone | Load the effect into this zone. |
 
 {% <callout type="tip"> %}
-`--param` values are parsed as JSON first. So `--param density=0.8` sends a
-number, `--param wrap=true` sends a boolean, and `--param label=neon` falls back
+Each effect sets the range of its own controls, and a number outside it is moved
+to the nearest end. `hypercolor effects info <effect> --json` lists the controls
+with their ranges. `--param` values are parsed as JSON first, so `--param
+density=60` sends a number, `--param wrap=true` sends a boolean, and `--param label=neon` falls back
 to a string. Quote anything with shell-special characters.
 {% </callout> %}
 
-The remaining `effects` subcommands act on the **currently running** effect or
-on effect metadata:
+These subcommands act on the **currently running** effect, on the whole output,
+or on effect metadata:
 
 ```bash
 hypercolor effects info borealis          # Show effect details
-hypercolor effects stop                   # Stop the active effect
+hypercolor effects stop                   # Clear the effects from every zone
+hypercolor effects pause                  # Pause all output, keeping what is set up
+hypercolor effects resume                 # Pick up where pause left off
 hypercolor effects patch --param speed=45 # Live-patch controls, no re-apply
 hypercolor effects reset                  # Restore controls to defaults
 hypercolor effects rescan                 # Re-scan the library for new effects
@@ -227,17 +235,18 @@ of the primary zone's.
 `effects patch` updates the live effect without re-applying it. The CLI reads
 `GET /api/v1/scene`, resolves the real zone and layer ids, then calls
 `PATCH /api/v1/scene/zones/{zone}/layers/{layer}/controls`. The command requires
-at least one `--param`. `effects reset` follows the same path with the effect's
-default values, and `effects stop` calls `POST /api/v1/scene/clear`.
+at least one `--param`. `effects reset` replaces that layer's controls with the
+effect's defaults through `PUT /api/v1/scene/zones/{zone}/layers/{layer}`,
+`effects stop` calls `POST /api/v1/scene/clear`, and `pause` and `resume` set
+`power` through `PATCH /api/v1/output`.
 
 Run `hypercolor effects rescan` after dropping a freshly built HTML effect into
-the effects directory so the daemon picks it up. Spatial layout selection lives
-on scenes through `scene.layout_id`; effects do not carry layout associations.
+the effects directory so the daemon picks it up.
 
 #### Writing effects
 
-Three subcommands cover the loop of writing an HTML effect against a running
-daemon: install the page, read what it printed, and look at what it drew.
+`install`, `console`, and `capture` cover the loop of writing an HTML effect
+against a running daemon: install the page, read what it printed, and look at what it drew.
 
 ```bash
 hypercolor effects install ember.html --activate   # Install, then apply it
@@ -277,8 +286,6 @@ maps it onto LEDs.
 
 A burst stops early when nothing is rendering, since every further frame would
 repeat the last one.
-
-{{< img path="img/ui/effects.webp" alt="The effects gallery in the Hypercolor web UI" />}}
 
 ### brightness
 
@@ -364,8 +371,8 @@ the scene, so it never takes off one that was put on a moment ago.
 ### devices
 
 Discover hardware, pair network lights, and drive individual devices. USB and
-HID devices are auto-discovered; network devices (Hue, Nanoleaf, WLED, Govee)
-need a discovery scan and, for credential-based vendors, a pairing step.
+HID devices are found on their own; network lights such as Hue, Nanoleaf, or WLED
+need a discovery scan and, for some vendors, a pairing step.
 
 ```bash
 hypercolor devices list
@@ -377,7 +384,15 @@ hypercolor devices identify "Razer Huntsman" --duration 8
 
 `devices list` filters by `--status`, `--backend-id`, and `--driver`.
 `devices discover` takes repeatable `--target` values (for example `wled`,
-`usb`, `hue`) and a `--timeout` in seconds (default `10`).
+`usb`, `hue`) and a `--timeout` in seconds (default `10`). Without `--target` it
+scans everything that is enabled.
+
+When a device does not show up, these say who has it:
+
+```bash
+hypercolor devices unclaimed   # USB devices no enabled driver claims
+hypercolor devices coverage    # Native driver, OpenRGB bridge, or neither, per device
+```
 
 Network devices that require credentials are paired with `devices pair`. This is
 the credential path for Hue's link button, Nanoleaf's power-button hold, and
@@ -385,7 +400,7 @@ similar flows; see the per-vendor pages under
 [Hardware](@/hardware/_index.md) for the timed pairing steps.
 
 ```bash
-hypercolor devices pair "Living Room Bridge"
+hypercolor devices pair "Hue Bridge"
 hypercolor devices pair "Shapes" --no-activate
 ```
 
@@ -395,17 +410,12 @@ order, mode toggles, per-device actions):
 ```bash
 hypercolor devices controls "Aura Motherboard"
 hypercolor devices set-control <device> color_order enum:grb
-hypercolor devices set-control <device> brightness duration:1500 --dry-run
 hypercolor devices action <device> reset --input force=true --yes
 ```
 
 `set-control` takes a `<device> <field> <value>` triple where the value is
-typed, for example `enum:grb`, `bool:true`, or `duration:1500`. Add
-`--expected-revision <N>` for optimistic concurrency and `--dry-run` to validate
-without applying. `action` takes a `<device> <action>` pair with repeatable
+typed, for example `enum:grb`, `bool:true`, or `duration:1500`. `action` takes a `<device> <action>` pair with repeatable
 `-i`/`--input` assignments and `--yes` to confirm guarded actions.
-
-{{< img path="img/ui/ui-devices.webp" alt="Connected devices in the Hypercolor web UI" />}}
 
 ### controls
 
@@ -422,7 +432,10 @@ hypercolor controls action <surface> reboot --yes
 ```
 
 `controls set` requires at least one `-v`/`--value` assignment in
-`field=type:value` form, and accepts `--expected-revision` and `--dry-run`.
+`field=type:value` form. `controls show` works out whether you named a surface,
+a driver, or a device; `--driver` and `--device` settle it when the names clash.
+`action` takes repeatable `-i`/`--input` assignments, here and under `drivers`,
+and `--yes` for actions that ask for confirmation.
 
 ### drivers
 
@@ -432,8 +445,8 @@ that belong to the driver as a whole, not a single device).
 ```bash
 hypercolor drivers list
 hypercolor drivers controls wled
-hypercolor drivers set-control wled transport enum:ddp
-hypercolor drivers action wled rescan --yes
+hypercolor drivers set-control wled default_protocol enum:ddp
+hypercolor drivers action <driver> <action> --input key=value --yes
 ```
 
 ### layouts
@@ -446,15 +459,18 @@ inspect, apply, and preview them here. The coordinate system is normalized to
 hypercolor layouts list
 hypercolor layouts active
 hypercolor layouts show desk-ring
-hypercolor layouts create --name desk-ring --data ./ring.json
-hypercolor layouts update desk-ring --data '{"rotation": 90}'
+hypercolor layouts create --name desk-ring --data '{"description": "Ring light on the desk"}'
+hypercolor layouts update desk-ring --data "$(cat ring.json)"
 hypercolor layouts apply desk-ring      # Make it the active layout
 hypercolor layouts preview desk-ring    # Preview without committing
 hypercolor layouts delete desk-ring
 ```
 
-`create` and `update` take `--data`, which accepts inline JSON or a path to a
-JSON file describing the layout.
+`create` and `update` take `--data` as inline JSON; to send a file, let the shell
+read it as above. A new layout starts without outputs. `update` accepts `name`,
+`description`, and `zones`, and a `zones` list replaces the whole set. A layout
+has no size of its own: every layout renders at `daemon.canvas_width` by
+`daemon.canvas_height`.
 
 ### audio
 
@@ -466,16 +482,51 @@ PipeWire/PulseAudio setup live in the [Guide](@/guide/_index.md).
 hypercolor audio devices
 ```
 
-The active capture device is marked in the table; `--json` returns the full
-list with sample rates and channel counts.
+The selected device is marked in the table. `--json` returns `devices` (each with
+an `id`, `name`, and `description`) and `current`, the selected ID. To switch,
+write that ID to the config: `hypercolor config set audio.device <id>`. Choosing
+what the daemon listens to needs
+[protected control](@/api/auth-and-security.md#the-loopback-exemption), so pass a
+control key.
+
+### access
+
+Ask for the permissions that protected inputs need. Nothing here runs on its
+own; each command is one request you make on purpose.
+
+```bash
+hypercolor access authorize-input-monitoring   # macOS: keyboard and pointer input
+hypercolor access authorize-screen-recording   # macOS: screen capture
+hypercolor access choose-screen-source         # Open the system's screen picker
+```
+
+These need [protected control](@/api/auth-and-security.md#the-loopback-exemption), and the daemon has to
+be able to show the prompt. Where it can't, the command fails and says it needs
+a UI. `choose-screen-source` also needs `capture.enabled` to be on.
+
+### openrgb
+
+Set up the optional OpenRGB bridge, which covers hardware Hypercolor has no
+native driver for.
+
+```bash
+hypercolor openrgb status      # What is installed, reachable, and covered
+hypercolor openrgb hints       # Install commands for your platform
+hypercolor openrgb partition   # Turn off OpenRGB detectors native drivers cover
+hypercolor openrgb start       # Start a local OpenRGB server, or use the running one
+hypercolor openrgb stop        # Stop the server Hypercolor started
+hypercolor openrgb resize <device> "<zone>" 60   # Save an LED count for one OpenRGB zone
+```
+
+`resize` takes the zone name exactly as OpenRGB reports it, and the count is held
+to the range the controller advertises.
 
 ## Library
 
 ### library
 
-Saved effect configurations in three flavors: **favorites** (quick-access
-effect bookmarks), **presets** (an effect plus a saved set of control values),
-and **playlists** (timed sequences of effects and presets).
+Saved effect configurations: **favorites** (quick-access effect bookmarks),
+**presets** (an effect plus a saved set of control values), and **playlists** (timed sequences of effects and presets).
 
 ```bash
 # Favorites
@@ -485,7 +536,7 @@ hypercolor library favorites remove borealis
 
 # Presets
 hypercolor library presets create "Warm Pulse" --effect breathing \
-  -c hue=30 -c speed=20 -t cozy --description "Slow amber breathing"
+  -c speed=8 -c max_brightness=0.8 -t cozy --description "Slow amber breathing"
 hypercolor library presets list
 hypercolor library presets info "Warm Pulse"
 hypercolor library presets apply "Warm Pulse"
@@ -496,17 +547,21 @@ hypercolor library presets delete "Warm Pulse" --yes
 hypercolor library playlists create "Evening" \
   -i effect:borealis:30000 -i preset:warm-pulse:60000:1500
 hypercolor library playlists list
+hypercolor library playlists info "Evening"
+hypercolor library playlists update "Evening" \
+  --data '{"name": "Evening", "items": [{"target": {"type": "effect", "effect": "borealis"}, "duration_ms": 60000}]}'
 hypercolor library playlists activate "Evening"
 hypercolor library playlists active
-hypercolor library playlists stop
+hypercolor library playlists deactivate
 hypercolor library playlists delete "Evening" --yes
 ```
 
 `presets create` takes repeatable `-c`/`--control key=value` pairs and
 `-t`/`--tag` values. `playlists create` takes repeatable `-i`/`--item` specs in
 the form `effect:<name>` or `preset:<name>`, optionally suffixed with
-`:duration_ms` and `:duration_ms:transition_ms`. Playlists loop by default; pass
-`--no-loop` to play through once.
+`:duration_ms` and `:duration_ms:transition_ms`. The transition time is saved but
+not used yet. `playlists update` replaces the description and the whole item list,
+so send every item you want to keep. Playlists loop by default; pass `--no-loop` to play through once.
 
 ## Network
 
@@ -515,6 +570,7 @@ the form `effect:<name>` or `preset:<name>`, optionally suffixed with
 Query the daemon you are connected to.
 
 ```bash
+hypercolor --version       # Version of this CLI
 hypercolor server info     # Version, identity, capabilities
 hypercolor server health   # Quick health check
 ```
@@ -554,22 +610,26 @@ hypercolor service logs --since 1h
 ```
 
 `logs` flags: `-f`/`--follow` to tail live, `-n`/`--lines <N>` (default `50`),
-and `--since <WHEN>` accepting expressions like `1h`, `today`, or an ISO date.
+and `--since <WHEN>` accepting expressions like `1h`, `today`, or an ISO date
+(Linux only).
+
+On macOS, `hypercolor service choose-owner <app-sidecar|direct-launchd|homebrew>` picks which
+installation runs the daemon when more than one is present.
 
 ## System
 
 ### config
 
 Read and write daemon configuration, and manage CLI connection profiles. Keys
-are dotted paths into the config tree (for example `daemon.fps`, `audio.gain`,
-`daemon.canvas_width`).
+are dotted paths into the config tree (for example `daemon.target_fps` or
+`audio.smoothing`).
 
 ```bash
 hypercolor config show
 hypercolor config get daemon.canvas_width
-hypercolor config set audio.gain 1.5
-hypercolor config set daemon.fps 60 --no-live  # Persist without touching the daemon
-hypercolor config reset audio.gain
+hypercolor config set audio.smoothing 0.6
+hypercolor config set daemon.target_fps 60 --no-live  # Persist without touching the daemon
+hypercolor config reset audio.smoothing
 hypercolor config reset --yes                  # Full reset
 hypercolor config path                         # Print the config file location
 ```
@@ -605,16 +665,16 @@ report for bug filing.
 
 ```bash
 hypercolor diagnose
-hypercolor diagnose --check audio --check render
+hypercolor diagnose --check devices --check render
 hypercolor diagnose --system
 hypercolor diagnose --report ./hypercolor-report.txt
 ```
 
 | Flag | Purpose |
 | --- | --- |
-| `--check <NAME>` | Run specific checks only. Repeatable: `daemon`, `devices`, `audio`, `render`, `config`, `permissions`. |
+| `--check <NAME>` | Run specific checks only. Repeatable: `daemon`, `render`, `devices`, `conflicts`, `config`, `input`, `memory`, `openrgb`, and `macos_screen_parity`, which runs only when named. |
 | `--report <PATH>` | Write a full diagnostic report file for bug reports. |
-| `--system` | Include verbose system info (GPU, kernel, audio version). |
+| `--system` | Add the daemon's uptime to the checks. |
 
 ### completions
 
@@ -631,8 +691,9 @@ Supported shells: `bash`, `zsh`, `fish`, `powershell`.
 
 ### tui
 
-Launch the interactive terminal dashboard. The TUI auto-starts a local daemon if
-one is not already running, so it is a one-command way into a live session.
+Launch the interactive terminal dashboard. It connects to a daemon that is
+already running; start one first with `hypercolor service start`. The
+[TUI guide](@/guide/tui.md) covers its views and keys.
 
 ```bash
 hypercolor tui
@@ -640,12 +701,12 @@ hypercolor tui --log-level info
 ```
 
 `--log-level` sets the TUI session log level (`error`, `warn`, `info`, `debug`,
-`trace`); the default is `warn`. TUI logs route to a file rather than your
-terminal so they do not corrupt the display.
+`trace`); the default is `warn`. The log goes to `hypercolor-tui.log` in your
+system's temporary directory, so it never draws over the display.
 
 ## Scripting and JSON output
 
-The CLI is built for automation. Three output modes cover the common shapes:
+The CLI is built for automation. Its output modes cover the common shapes:
 
 ```bash
 hypercolor effects list --format table   # Styled, human-readable (default)
@@ -670,8 +731,8 @@ if [ "$(hypercolor devices list --json | jq '.items | length')" -gt 0 ]; then
 fi
 ```
 
-On error the CLI prints the message to stderr and exits non-zero, so the usual
-shell control flow (`&&`, `||`, `set -e`) works as expected. Pair `--quiet` with
+On error the CLI prints the message to stderr and exits `1`, or `2` for a mistake
+on the command line, so the usual shell control flow (`&&`, `||`, `set -e`) works as expected. Pair `--quiet` with
 `--format plain` or `--json` to keep output clean inside scripts.
 
 ## Environment variables
@@ -683,6 +744,11 @@ shell control flow (`&&`, `||`, `set -e`) works as expected. Pair `--quiet` with
 | `HYPERCOLOR_API_KEY` | Bearer token (same as `--api-key`). |
 | `HYPERCOLOR_PROFILE` | CLI connection profile (same as `--profile`). |
 | `HYPERCOLOR_THEME` | Color theme (same as `--theme`). |
+| `HYPERCOLOR_CLI_CONFIG` | Path of the CLI's own `cli.toml`, where connection profiles live. |
+| `HYPERCOLOR_CONFIG` | The path `config path` reports, for a daemon started with a custom config file. |
+| `NO_COLOR` | Turns colored output off when set. |
+
+A flag beats its environment variable, and both beat the connection profile.
 
 ## Related references
 

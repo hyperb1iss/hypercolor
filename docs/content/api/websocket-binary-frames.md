@@ -10,12 +10,10 @@ binary frame opens with one or two header bytes that tell a decoder exactly what
 it is holding before it reads a single byte of payload. This page is the byte-level
 contract for those frames.
 
-The format is owned by one crate: `hypercolor-leptos-ext::ws` (feature `ws-core`,
-pure Rust with no Leptos or WASM dependency). The daemon's encoders conform to it,
-the web UI and the TUI both decode with it, and the round-trip is tested in
-`daemon/src/api/ws/tests.rs`. There is no second copy of these layouts anywhere in
-the codebase, and you should never hand-roll one. If you are building a non-Rust
-client, mirror the bytes documented here exactly.
+In Rust, decode with `hypercolor-leptos-ext::ws` (feature `ws-core`, with no
+Leptos or WASM dependency), as the web UI and the TUI do. It covers every frame
+here except the LED color frame. The Python client decodes these frames for you.
+In any other language, follow the bytes below exactly.
 
 For the JSON control channel, the subprotocol token (`hypercolor-v1`), and how you
 subscribe to the topics that produce these frames, see the
@@ -53,12 +51,11 @@ right convention.
 
 ## Tag byte map
 
-Every binary frame is identified by its first byte. These are the load-bearing
-magic numbers, taken straight from the source constants.
+The first byte says which frame you have.
 
 | Tag | Frame | Convention | Source constant |
 |---|---|---|---|
-| `0x01` | LED color frames | single byte | `led_frame` |
+| `0x01` | LED color frames | single byte | `led_frame` in the manifest |
 | `0x02` | Audio spectrum | single byte | `SPECTRUM_FRAME_TAG` |
 | `0x03` | Preview: render canvas | single byte | `PreviewFrameChannel::Canvas` |
 | `0x05` | Preview: screen-capture canvas | single byte | `PreviewFrameChannel::ScreenCanvas` |
@@ -76,24 +73,32 @@ magic numbers, taken straight from the source constants.
 | `0x11` | Extended screen zones | single byte | `EXTENDED_SCREEN_ZONES_FRAME_TAG` |
 | `0x12` | Wide display preview | tag + identity length | `WIDE_DISPLAY_PREVIEW_FRAME_TAG` |
 
-The LED color frame at `0x01` has an 11-byte fixed header:
+{% <callout type="info"> %}
+`0x04` is unused. Skip a tag you don't know rather than closing the connection,
+because new ones can be added.
+{% </callout> %}
+
+## LED color frame (`0x01`)
+
+The colors sent to your LEDs, on the `frames` topic. An 11-byte header is
+followed by one block per output.
 
 ```text
-Byte(s)  Field
-0        tag = 0x01
-1-4      frame_number (u32 LE)
-5-8      timestamp_ms (u32 LE)
-9-10     zone_count (u16 LE)
+offset  size  field
+0       1     tag (0x01)
+1       4     frame_number  u32
+5       4     timestamp_ms  u32
+9       2     zone_count    u16
+
+then, zone_count times:
+        2     zone_id length  u16
+        N     zone_id         UTF-8
+        2     led_count       u16
+        3×M   RGB, one byte per color, M = led_count
 ```
 
-Each zone then carries a `u16 LE` UTF-8 id length, the id bytes, a `u16 LE`
-LED count, and `led_count * 3` RGB bytes.
-
-{% <callout type="info"> %}
-`0x04` is intentionally unused in the current tag set. Treat any unknown tag as a
-frame you should skip rather than reject the connection; the tag space is
-designed to grow.
-{% </callout> %}
+The IDs here are layout output IDs, not the UUIDs of the rig's zones. Blocks vary
+in length, so walk them from the start.
 
 ## Passive preview frame (`0x03`, `0x05`, `0x06`)
 
@@ -138,9 +143,8 @@ of copying it. Browser clients decode straight from a `js_sys::ArrayBuffer` via
 whole frame with one boundary crossing through `to_rgba_vec`.
 {% </callout> %}
 
-The default render canvas is 640×480 but is configurable, so never hardcode
-dimensions, so always read `width` and `height` from the header. The canvas can resize
-live, and the next frame's header will simply carry the new size.
+The canvas is 640×480 unless the daemon is configured otherwise, and it can be
+resized while running, so read `width` and `height` from every header.
 
 ## Display preview frame (`0x07`)
 
@@ -170,15 +174,18 @@ on this tag today.
 The identity is validated on both sides: non-empty, at most
 `DISPLAY_PREVIEW_ID_MAX_BYTES` (128) bytes, and free of control characters. The
 wide form under `0x12` widens both dimensions to `u32` and moves the device id to
-offset 19. Interactive preview (`0x0A` / `0x0D`) uses the same layout with a
-preview id in place of the device id, so one decoder serves both.
+offset 19.
 
-## Legacy zone preview frame (`0x08`)
+## Interactive preview frame (`0x0A`)
 
-A zone preview is a preview canvas scoped to one zone of one scene. Scenes are
-whole-rig configurations; zones are flexible partitions of the canvas within a scene.
-The frame carries both identifiers so a client subscribed to several zones can route
-each frame without ambiguity. The header is 46 bytes
+The same layout as the display preview, with the preview ID you chose in place of
+the device ID, and any of the three formats. Route frames by that ID rather than
+by the order they arrive. The wide form is `0x0D`.
+
+## Zone preview frame (`0x08`)
+
+The picture one zone of your rig is showing. The frame names the zone and the
+active scene, so a client watching several zones can tell them apart. The header is 46 bytes
 (`ZONE_PREVIEW_FRAME_HEADER_LEN = 46`).
 
 ```text
@@ -206,11 +213,10 @@ land at offsets 41 and 43, not 9 and 11. The two layouts are not interchangeable
 branch on the tag and apply the matching offsets.
 {% </callout> %}
 
-For the REST and concurrency side of zones (the routes, `If-Match` revisions, and
-`ZoneOutcome::Stale`) see the Studio zone documentation. This page covers only the
-preview wire format.
+To work with zones over REST, see
+[Zone API and concurrency](@/studio/zone-api-and-concurrency.md).
 
-## Legacy screen zones frame (`0x09`)
+## Screen zones frame (`0x09`)
 
 The screen zones frame is the ambilight grid: the smoothed, color-tuned per-sector
 colors extracted from screen capture, exactly as screen-reactive effects consume
@@ -243,8 +249,8 @@ coordinate is out of range.
 
 ## Wide preview frames (`0x0B` through `0x0E`, and `0x12`)
 
-Wide layouts are additive. They keep legacy tags byte-exact for existing clients
-and replace only dimension fields with `u32` when an axis exceeds `u16::MAX`.
+When a width or height doesn't fit in 16 bits, the daemon sends the wide form of
+the frame instead, with 32-bit dimensions. A client has to accept both.
 
 | Tag | Frame | Wide header change |
 |---|---|---|
@@ -254,16 +260,16 @@ and replace only dimension fields with `u32` when an axis exceeds `u16::MAX`.
 | `0x0E` | Screen zones | source dimensions are at offsets 9 and 13; grid metadata starts at 17; payload starts at 23 |
 | `0x12` | Display preview | dimensions are at offsets 10 and 14; device id starts at 19 |
 
-There is no fixed axis ceiling below `u32::MAX`. The daemon admits a requested
-surface using checked pixel and byte arithmetic, with a 512 MiB publication
-resource budget. Passive width and height may both be zero to select source size;
-if exactly one is zero, the daemon preserves the source aspect ratio. Interactive
-previews require both axes to be nonzero.
+A JPEG preview can be up to 65,535 pixels a side; the raw formats have no limit
+per side. Either way the surface has to fit in 512 MiB, counted at four bytes a
+pixel. For a passive preview, set both width and height to zero to get the source
+size, or just one of them to zero to keep the source's shape. An interactive
+preview needs both.
 
 ## Extended screen zones frame (`0x11`)
 
 Screen zones widen in two steps rather than one. Its grid and letterbox fields
-are `u8` in the legacy layout, so a grid can outgrow 255 sectors on an axis while
+are `u8` in the ordinary layout, so a grid can outgrow 255 sectors on an axis while
 the source dimensions still fit `u16`. Tag `0x0E` widens only the source
 dimensions; tag `0x11` widens everything, so `grid_cols`, `grid_rows`, and the
 four letterbox bars each become `u32` and the header is 41 bytes
@@ -283,7 +289,7 @@ offset  size  field
 ```
 
 The encoder picks the narrowest layout each frame fits, so a client must accept
-all three tags on the `screen_zones` channel and read the grid from whichever
+all three tags on the `screen_zones` topic and read the grid from whichever
 header it received.
 
 ## Preview chunk envelope (`0x0F`)
@@ -319,10 +325,12 @@ Clients reassemble by stream and publication id, require contiguous ordered
 chunks with stable metadata, and bound both per-publication and per-connection
 memory. Reassembly state is connection-scoped and must be cleared on reconnect.
 
-The envelope carries no payload format of its own. Reassembled bytes are one of
-the ordinary frames documented above, identified by the `channel` byte at offset
-3, so a client concatenates the chunks and hands the result to the same decoder
-it would have used for a direct publication.
+The reassembled bytes are one of the ordinary frames above, tag included. Join the
+chunks and hand the result to the decoder for its first byte. Don't pick the
+decoder from the channel tag at offset 3: that names the stream, and stays the
+same when the frame inside is a wide one.
+
+Give up on a partial publication after 5 seconds without a new chunk.
 
 ## Preview cancellation (`0x10`)
 
@@ -373,39 +381,30 @@ normalized energies that audio-reactive effects key off. `beat` is a hard 0/1 fl
 and `beat_confidence` is its `f32` certainty.
 
 {% <callout type="info"> %}
-BPM is deliberately **not** in the binary spectrum frame. Clients that need tempo
-read it from the JSON metrics channel instead. The binary frame stays lean so it can
-stream at audio rate without dragging slow-moving fields along on every packet.
+Tempo is not on the WebSocket. The MCP tool `get_audio_state` reports a BPM
+estimate; see the [tool reference](@/agents/tools-reference.md).
 {% </callout> %}
 
 ## Decode errors
 
-Every codec on this page reports failures through `PreviewFrameDecodeError`.
+Check the header against the length of the message before you read or allocate
+anything. The Rust decoders report these problems:
 
-| Variant | Meaning |
-|---|---|
-| `TooShort` | message shorter than the fixed header |
-| `UnknownChannel` | tag byte is not a known channel |
-| `UnknownPixelFormat` | `format` byte is not 0/1/2 |
-| `DimensionsOverflow` | `width × height × bpp` overflows `usize` |
-| `PayloadTooShort` | header valid but payload truncated |
+| Variant | Meaning | From |
+|---|---|---|
+| `TooShort` | Shorter than the fixed header | all |
+| `UnknownChannel` | The tag is not one this decoder reads | previews, chunks |
+| `UnknownPixelFormat` | `format` is not 0, 1, or 2 | previews, chunks |
+| `DimensionsOverflow` | `width × height × bytes per pixel` doesn't fit in memory | previews |
+| `AllocationFailed` | There was no memory for the pixels | previews |
+| `PayloadTooShort`, `PayloadLengthMismatch` | The payload isn't the length the header calls for | previews |
+| `JpegDimensionsUnavailable`, `JpegDimensionsMismatch` | The JPEG's own size is missing or disagrees with the header | previews |
+| `EmptyPreviewId`, `PreviewIdTooLong`, `InvalidPreviewIdUtf8`, `InvalidPreviewIdCharacter` | The device or preview ID is not usable | display and interactive previews |
+| `UnknownTag`, `BinsTooShort` | Not a spectrum frame, or fewer bins than `bin_count` says | spectrum |
 
-A robust client validates the header before allocating for the payload. Every codec
-here checks its declared length against the actual message length, so a truncated or
-malformed frame fails cleanly instead of reading past the buffer.
-
-## Schema bytes
-
-Every schema byte on the wire today is `1`, on both preview transport control
-frames. The byte exists so a control frame's layout can be revised without
-burning a new tag; a decoder rejects a schema value it does not recognize rather
-than guessing at the body.
-
-The preview transport's own `v1` and `v2` capability strings are a separate
-mechanism, and they never reach the binary wire. They negotiate the memory
-budgets a receiver will honor, in JSON, on the control channel; see the
-[WebSocket protocol reference](@/api/websocket.md#the-hello-handshake). A decoder
-reading the bytes on this page never needs to know which one was negotiated.
+The types are `PreviewFrameDecodeError`, `SpectrumFrameDecodeError`, and
+`PreviewChunkError`. The schema byte on chunk and cancellation frames is `1`;
+refuse any other value.
 
 ## Where this lives
 
@@ -415,12 +414,11 @@ reading the bytes on this page never needs to know which one was negotiated.
 | Preview, zone-preview, screen-zones codecs | `ws/preview.rs` |
 | Spectrum codec | `ws/spectrum.rs` |
 | Codec round-trip tests | `crates/hypercolor-leptos-ext/tests/ws_preview_frame_tests.rs` |
-| Daemon conformance tests | `daemon/src/api/ws/tests.rs` |
+| LED color frame encoder | `crates/hypercolor-daemon/src/api/ws/cache.rs` |
+| Daemon conformance tests | `crates/hypercolor-daemon/src/api/ws/tests.rs` |
 | Machine-checked frame manifest | `protocol/websocket-v1.json` |
 
-All source paths are relative to `crates/hypercolor-leptos-ext/src/`; the two test
-paths and the manifest are repo-relative. The manifest lists every tag, layout
-name, and transport budget, and the daemon test suite asserts it against the code,
-so a layout change that skips the manifest fails CI. When any layout on this page
-changes, the source constant and its round-trip test change with it; read those,
-never this prose, when the bytes have to be exactly right.
+The `ws/` paths are under `crates/hypercolor-leptos-ext/src/`; the others start at
+the root of the repository. The manifest lists every tag, layout, and limit, is
+generated from the code, and is checked in CI, so it is the best starting point
+for generating a decoder.
