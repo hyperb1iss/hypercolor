@@ -89,10 +89,9 @@ For an effect that reacts to keys or touch, `just effect-sheet your-effect --dev
 
 The image beside `main.ts` is the card people see when they browse. The build embeds it in the effect file.
 
-Taking the pictures disturbs the daemon you take them on. `just capture-screenshots` puts your effect on the primary zone, then clears the lighting of **every** zone, and it does not put anything back. Give it something you can lose:
+Taking the pictures disturbs the daemon you take them on. `just capture-screenshots` puts your effect on the primary zone, then clears the lighting of **every** zone and stops output, and it does not put anything back. If a zone shows a saved scene, that scene loses its effects too.
 
-- **On Linux, a private daemon.** The [private daemon recipe](https://github.com/hyperb1iss/hypercolor/blob/main/.agents/skills/running-hypercolor/references/private-daemon.md) starts one beside your own that drives no lights. Put its `nsenter` prefix in front of the capture command below.
-- **Anywhere else, a scene of your own.** Your lights still change while it runs, but the scene takes the changes, and deleting it brings back what was there. Run `hypercolor scenes create "Covers"` and `hypercolor scenes activate "Covers"` before the capture, and `hypercolor scenes delete "Covers" --yes` after it.
+On Linux, use a private daemon. The [private daemon recipe](https://github.com/hyperb1iss/hypercolor/blob/main/.agents/skills/running-hypercolor/references/private-daemon.md) starts one beside your own that drives no lights. Put its `nsenter` prefix in front of the capture command below. On macOS and Windows, run it only against a daemon whose lighting you are ready to set up again.
 
 Then capture, save, and rebuild:
 

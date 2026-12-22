@@ -199,7 +199,13 @@ just face-dev system-pulse
 
 It talks to `http://127.0.0.1:9420`, or to the address in `HYPERCOLOR_URL`. Leave it running while you work, and stop it with `Ctrl+C`.
 
-To watch a screen, open `http://127.0.0.1:9420/preview?display=<id>` in your browser. `GET /api/v1/displays` lists the ids. To save a picture of both shapes, run `just capture-faces --face system-pulse` in a second terminal. The pictures go to `effects/screenshots/drafts/` and show the face without the zone behind it. They are also the way to look at a face on a private daemon, which your browser cannot reach.
+To watch a screen, open `http://127.0.0.1:9420/preview?display=<id>` in your browser. `GET /api/v1/displays` lists the ids. To save a picture of both shapes, run this in a second terminal:
+
+```bash
+just capture-faces --face system-pulse --daemon http://127.0.0.1:9420
+```
+
+`capture-faces` ignores `HYPERCOLOR_URL`, so give it the address that `face-dev` uses, and the same `nsenter` prefix if that is a private daemon. It looks for screens named exactly `Face Dev Round` and `Face Dev Strip`. If `face-dev` reused a screen of yours with another name, rename it first. The pictures go to `effects/screenshots/drafts/` and show the face without the zone behind it. They are also the way to look at a face on a private daemon, which your browser cannot reach.
 
 Those two shapes catch most layout mistakes. A face is ready when it looks deliberate on both, with live data and without.
 
