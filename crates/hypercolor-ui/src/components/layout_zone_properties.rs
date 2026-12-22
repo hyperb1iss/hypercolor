@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use leptos_icons::Icon;
 use wasm_bindgen::JsCast;
 
-use crate::app::DevicesContext;
+use crate::app::{DeviceNames, DevicesContext};
 use crate::async_helpers::spawn_identify;
 use crate::icons::*;
 use crate::layout_geometry::{self, SizeAxis};
@@ -206,7 +206,10 @@ pub fn LayoutZoneProperties() -> impl IntoView {
                 let zone_id = zone.id.clone();
                 // The rail's short name fits the bar; the stored one, with
                 // its device in front, is a hover away.
-                let rail_name = crate::layout_utils::rail_output_name(&zone, &devices);
+                let names = expect_context::<DeviceNames>();
+                let device_title = untrack(|| names.get(&zone.device_id));
+                let rail_name = crate::layout_utils::rail_output_name(&zone, &devices)
+                    .map(|rail| rail.titled(device_title));
                 let zone_title = zone_display.label.clone();
                 let detail_lead = rail_name
                     .as_ref()

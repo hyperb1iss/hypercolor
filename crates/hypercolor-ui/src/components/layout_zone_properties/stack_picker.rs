@@ -5,13 +5,12 @@ use std::collections::HashSet;
 
 use leptos::prelude::*;
 
-use crate::app::DevicesContext;
+use crate::app::{DeviceNames, DevicesContext};
 use crate::components::layout_builder::{LayoutEditorContext, LayoutZoneDisplayContext};
 use crate::components::layout_canvas::labels::pile_label;
 use crate::components::layout_canvas::output_name;
 use crate::components::layout_canvas::picking::selection_depth;
 use crate::components::silk_select::SilkSelect;
-use crate::layout_utils::effective_device_name;
 
 /// A menu of the outputs piled up where the canvas was last pressed. An
 /// option lights its box while it is pointed at, and choosing it selects
@@ -21,6 +20,7 @@ use crate::layout_utils::effective_device_name;
 pub(super) fn StackPicker() -> impl IntoView {
     let editor = expect_context::<LayoutEditorContext>();
     let devices = expect_context::<DevicesContext>().devices_resource;
+    let device_names = expect_context::<DeviceNames>();
     let profiles = expect_context::<LayoutZoneDisplayContext>().attachment_profiles;
     let options = Memo::new(move |_| {
         let stack = editor.press_stack.get();
@@ -35,8 +35,8 @@ pub(super) fn StackPicker() -> impl IntoView {
                     .iter()
                     .filter_map(|id| outputs.clone().find(|output| output.id == *id))
                     .map(|output| {
-                        let name = output_name(output, &devices, profiles);
-                        let device = effective_device_name(&output.device_id, &devices);
+                        let device = device_names.find(&output.device_id, &devices);
+                        let name = output_name(output, device.as_deref(), &devices, profiles);
                         (output.id.clone(), pile_label(device.as_deref(), &name))
                     })
                     .collect::<Vec<_>>()
@@ -65,10 +65,17 @@ pub(super) fn StackPicker() -> impl IntoView {
         editor.set_selected_zone_ids.set(alone);
     });
     let light = Callback::new(move |id: Option<String>| {
-        editor.set_hovered_zone_ids.set(id.into_iter().collect());
+        editor.stack_lit.set(id);
     });
     on_cleanup(move || {
-        editor.set_hovered_zone_ids.try_set(HashSet::new());
+        // The bar rebuilds with every selection, menu closed or not.
+        if editor
+            .stack_lit
+            .try_with_untracked(Option::is_some)
+            .unwrap_or(false)
+        {
+            editor.stack_lit.try_set(None);
+        }
     });
     view! {
         <Show when=move || { options.with(Vec::len) > 1 }>

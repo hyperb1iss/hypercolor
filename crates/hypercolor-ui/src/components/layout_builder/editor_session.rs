@@ -116,6 +116,9 @@ pub(crate) struct LayoutEditorContext {
     /// selection has something to do with it: what a pile of lights is
     /// picked apart from.
     pub press_stack: RwSignal<Vec<String>>,
+    /// The output the pile's menu is on, which the host lights over whatever
+    /// else it was lighting.
+    pub stack_lit: RwSignal<Option<String>>,
     /// Outputs a layer names, which the host is pointing at: they take the
     /// accent outline and the rest of the canvas recedes.
     pub layer_focus: RwSignal<HashSet<String>>,
@@ -190,6 +193,7 @@ pub(super) struct LayoutEditorSession {
     pub(super) pointer_zone_id: RwSignal<Option<String>>,
     pub(super) primary_zone_id: RwSignal<Option<String>>,
     pub(super) press_stack: RwSignal<Vec<String>>,
+    pub(super) stack_lit: RwSignal<Option<String>>,
     pub(super) layer_focus: RwSignal<HashSet<String>>,
     pub(super) picking: RwSignal<Option<HashSet<String>>>,
     pub(super) pick_blocked: RwSignal<HashSet<String>>,
@@ -244,6 +248,7 @@ impl LayoutEditorSession {
             pointer_zone_id,
             primary_zone_id: RwSignal::new(None),
             press_stack: RwSignal::new(Vec::new()),
+            stack_lit: RwSignal::new(None),
             layer_focus: RwSignal::new(HashSet::new()),
             picking: RwSignal::new(None),
             pick_blocked: RwSignal::new(HashSet::new()),
@@ -272,6 +277,7 @@ impl LayoutEditorSession {
             pointer_zone_id: self.pointer_zone_id,
             primary_zone_id: self.primary_zone_id,
             press_stack: self.press_stack,
+            stack_lit: self.stack_lit,
             layer_focus: self.layer_focus,
             picking: self.picking,
             pick_blocked: self.pick_blocked,

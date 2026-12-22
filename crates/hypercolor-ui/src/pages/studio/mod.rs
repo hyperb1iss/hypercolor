@@ -365,6 +365,7 @@ fn StudioWorkspace() -> impl IntoView {
         storage::set(PANE_WIDTH_KEY, &pane_width.get().to_string());
     });
     let pane_drag_start = StoredValue::new(0.0_f64);
+    let pane_ref = NodeRef::<leptos::html::Div>::new();
 
     // Narrow viewports collapse the pane into a slide-over drawer (§13).
     let pane_drawer = RwSignal::new(false);
@@ -661,8 +662,9 @@ fn StudioWorkspace() -> impl IntoView {
             <div
                 // Named so the layout can ask how much room navigation leaves
                 // the workspace: with too little for the pane beside the
-                // canvas, `input.css` puts the pane beneath it.
-                class="@container/studio relative flex min-h-0 flex-1 overflow-hidden"
+                // canvas, `input.css` puts the pane beneath it. Its height
+                // counts too, and comes from the page, never its content.
+                class="studio-room relative flex min-h-0 flex-1 overflow-hidden"
                 style:--stage-h=move || format!("{}%", stage_height.get())
                 data-layers=move || composition_open.get().to_string()
                 role="tabpanel"
@@ -679,13 +681,20 @@ fn StudioWorkspace() -> impl IntoView {
                     class="studio-device-drawer w-80 shrink-0 overflow-hidden md:w-[min(var(--pane-w),38%)] max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-[45] max-md:max-w-[85vw] max-md:bg-surface-base max-md:border-r max-md:border-edge-subtle/70 max-md:pb-[env(safe-area-inset-bottom)]"
                     class=("max-md:-translate-x-full", move || !pane_drawer.get())
                     style:--pane-w=move || format!("{}px", pane_width.get())
+                    node_ref=pane_ref
                 >
                     <DevicePane />
                 </div>
                 <div class="studio-pane-handle hidden md:contents">
                     <ResizeHandle
                         on_drag_start=Callback::new(move |()| {
-                            pane_drag_start.set_value(pane_width.get_untracked());
+                            // From where the divider is: a narrow workspace
+                            // draws the pane under its chosen width.
+                            let drawn = pane_ref
+                                .get_untracked()
+                                .map(|pane| pane.get_bounding_client_rect().width());
+                            pane_drag_start
+                                .set_value(drawn.unwrap_or_else(|| pane_width.get_untracked()));
                         })
                         on_drag=Callback::new(move |delta: f64| {
                             let next = (pane_drag_start.get_value() + delta)

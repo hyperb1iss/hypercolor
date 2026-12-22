@@ -118,6 +118,25 @@ pub struct RailOutputName {
     pub card: Option<String>,
 }
 
+impl RailOutputName {
+    /// The same row with its device called `title`, which is what every page
+    /// shows for it.
+    #[must_use]
+    pub fn titled(self, title: Option<String>) -> Self {
+        match (title, self.card) {
+            (Some(title), Some(_)) => Self {
+                card: Some(title),
+                ..self
+            },
+            (Some(title), None) => Self {
+                name: title,
+                card: None,
+            },
+            (None, card) => Self { card, ..self },
+        }
+    }
+}
+
 /// The rail's name for `zone`, for surfaces that have no room for the
 /// stored one. `None` when the rail has nothing shorter to offer: an
 /// unknown device, a component output, a channel the device no longer

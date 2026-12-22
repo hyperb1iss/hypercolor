@@ -23,11 +23,11 @@ const LABEL_INSET: f32 = 4.0;
 /// A name wraps onto at most this many lines.
 const MAX_NAME_LINES: f32 = 2.0;
 /// Estimated advance of one character of a caption, in pixels.
-const CAPTION_CHAR_WIDTH: f32 = 5.4;
+const CAPTION_CHAR_WIDTH: f32 = 5.7;
 /// A caption's side padding, both sides together, in pixels.
-const CAPTION_PADDING: f32 = 16.0;
+const CAPTION_PADDING: f32 = 18.0;
 /// A caption's height, in pixels.
-const CAPTION_HEIGHT: f32 = 18.0;
+const CAPTION_HEIGHT: f32 = 21.0;
 /// Gap between the bounds a caption names and the caption, in pixels.
 const CAPTION_GAP: f32 = 5.0;
 /// Margin a caption keeps from the canvas edge, in pixels.

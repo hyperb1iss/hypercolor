@@ -95,13 +95,20 @@ pub fn Stage() -> impl IntoView {
         }
     });
     Effect::new(move |_| {
-        // What the rail points at, else what its search finds.
+        // What the pile's menu is on, else what the rail points at, else
+        // what its search finds.
+        let picking = editor.stack_lit.get();
         let pointed = studio.hovered_output_ids.get();
-        editor.set_hovered_zone_ids.set(if pointed.is_empty() {
-            studio.found_output_ids.get()
-        } else {
-            pointed
-        });
+        let found = studio.found_output_ids.get();
+        editor
+            .set_hovered_zone_ids
+            .set(if let Some(output) = picking {
+                HashSet::from([output])
+            } else if pointed.is_empty() {
+                found
+            } else {
+                pointed
+            });
     });
     // Mirror the canvas's box-under-pointer out to the rail, so hovering
     // a box softly highlights the card that owns it.

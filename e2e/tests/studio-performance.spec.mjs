@@ -195,7 +195,7 @@ test("Studio preserves all compound positions when a member is hovered during dr
     const bounds = element.getBoundingClientRect();
     const clientX = Math.round(bounds.x + bounds.width / 2);
     const clientY = Math.round(bounds.y + bounds.height / 2);
-    element.dispatchEvent(new MouseEvent("mouseenter", { clientX, clientY }));
+    element.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX, clientY }));
     const pointer = { pointerId: 1, pointerType: "mouse", isPrimary: true };
     element.dispatchEvent(new PointerEvent("pointerdown", {
       bubbles: true, cancelable: true, ...pointer, button: 0, buttons: 1, clientX, clientY,
@@ -210,8 +210,17 @@ test("Studio preserves all compound positions when a member is hovered during dr
   expect(painted).not.toEqual(original);
   // Hovering another member must not replace its direct drag paint with the
   // committed layout, which intentionally stays unchanged until release.
-  await member.dispatchEvent("mouseenter", { bubbles: false });
+  // A box outside the selection shows the pointer in its outline, so it
+  // proves that hovers land mid-drag, and that this one moved to the member.
+  const bystander = page.locator('[data-zone-id="studio-output-0"]');
+  const outline = (element) => element.style.border;
+  const resting = await bystander.evaluate(outline);
+  await bystander.dispatchEvent("mousemove");
   await nextPaint(page);
+  expect(await bystander.evaluate(outline)).not.toBe(resting);
+  await member.dispatchEvent("mousemove");
+  await nextPaint(page);
+  expect(await bystander.evaluate(outline)).toBe(resting);
   expect(await member.evaluate(geometry)).toEqual(painted);
   expect(await output.evaluate(geometry)).toEqual(paintedPrimary);
 });

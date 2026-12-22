@@ -2,6 +2,7 @@ use leptos::prelude::*;
 use leptos_icons::Icon;
 
 use crate::api;
+use crate::app::DeviceNames;
 use crate::compound_selection::CompoundDepth;
 use crate::icons::LuChevronLeft;
 use crate::layout_utils;
@@ -14,6 +15,7 @@ pub(super) fn CanvasDepthBreadcrumb(
     devices_resource: LocalResource<api::ApiResult<Vec<api::DeviceSummary>>>,
     on_step_out: Callback<()>,
 ) -> impl IntoView {
+    let device_names = expect_context::<DeviceNames>();
     let trail = Memo::new(move |_| {
         let (device_id, slot_id) = match compound_depth.get() {
             CompoundDepth::Root => return None,
@@ -24,7 +26,8 @@ pub(super) fn CanvasDepthBreadcrumb(
             .get()
             .and_then(Result::ok)
             .unwrap_or_default();
-        let device = layout_utils::effective_device_name(&device_id, &devices)
+        let device = device_names
+            .find(&device_id, &devices)
             .unwrap_or_else(|| "Device".to_owned());
         Some(match slot_id {
             None => device,

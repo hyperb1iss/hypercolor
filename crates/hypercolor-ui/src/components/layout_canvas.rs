@@ -24,7 +24,7 @@ use leptos::reactive::owner::LocalStorage;
 use hypercolor_leptos_ext::raf::Scheduler;
 
 use crate::api;
-use crate::app::{DevicesContext, WsContext};
+use crate::app::{DeviceNames, DevicesContext, WsContext};
 use crate::components::canvas_preview::CanvasPreview;
 use crate::compound_selection::{self, CompoundDepth};
 use crate::icons::LuCheck;
@@ -53,7 +53,7 @@ use labels::LabelBox;
 use overlays::CanvasDepthBreadcrumb;
 use picking::HitBox;
 use render::{
-    BoxLook, ZoneRenderData, handle_inset, is_ring, rotated_cursor, upright_label_style,
+    BoxLook, ZoneRenderData, handle_insets, is_ring, rotated_cursor, upright_label_style,
     zone_position_style, zone_shape_style,
 };
 
@@ -94,27 +94,25 @@ struct Caption {
 }
 
 /// What an output is called beside its device's name: the device pane's own
-/// word for it when it has one.
+/// word for it when it has one. `device_title` is what the pane calls the
+/// device.
 pub(crate) fn output_name(
     output: &Output,
+    device_title: Option<&str>,
     devices: &[api::DeviceSummary],
     attachment_profiles: &HashMap<String, api::DeviceComponentsResponse>,
 ) -> String {
     layout_utils::rail_output_name(output, devices).map_or_else(
         || layout_utils::effective_zone_display(output, devices, attachment_profiles).label,
-        |rail| rail.name,
+        |rail| rail.titled(device_title.map(ToOwned::to_owned)).name,
     )
-}
-
-/// The device an output belongs to, by name.
-fn output_device(output: &Output, devices: &[api::DeviceSummary]) -> Option<String> {
-    layout_utils::effective_device_name(&output.device_id, devices)
 }
 
 /// What a box shows: its geometry style and its identity.
 fn zone_render_data(
     zone: &Output,
     canvas_aspect: f32,
+    device_title: Option<&str>,
     devices: &[api::DeviceSummary],
     attachment_profiles: &HashMap<String, api::DeviceComponentsResponse>,
 ) -> ZoneRenderData {
@@ -126,8 +124,8 @@ fn zone_render_data(
         layout_utils::display_resolution(zone, devices),
     );
     let caption = labels::output_caption(
-        output_device(zone, devices).as_deref(),
-        &output_name(zone, devices, attachment_profiles),
+        device_title,
+        &output_name(zone, device_title, devices, attachment_profiles),
         &detail,
     );
     ZoneRenderData {
@@ -194,6 +192,7 @@ pub fn LayoutCanvas() -> impl IntoView {
     let set_is_dirty = editor.set_is_dirty;
     let push_preview = editor.push_preview;
     let devices_ctx = expect_context::<DevicesContext>();
+    let device_names = expect_context::<DeviceNames>();
     let zone_display_ctx =
         expect_context::<crate::components::layout_builder::LayoutZoneDisplayContext>();
     let drag_out = use_context::<CanvasDragOut>();
@@ -394,6 +393,9 @@ pub fn LayoutCanvas() -> impl IntoView {
                                             zone_render_data(
                                                 zone,
                                                 aspect,
+                                                device_names
+                                                    .find(&zone.device_id, devices)
+                                                    .as_deref(),
                                                 devices,
                                                 attachment_profiles,
                                             ),
@@ -529,7 +531,7 @@ pub fn LayoutCanvas() -> impl IntoView {
                 let device_name = one_device.then_some(()).and_then(|()| {
                     devices_ctx.devices_resource.with(|devices| {
                         let devices = devices.as_ref()?.as_ref().ok()?;
-                        layout_utils::effective_device_name(&first.device_id, devices)
+                        device_names.find(&first.device_id, devices)
                     })
                 });
                 labels::group_caption(device_name.as_deref(), boxes.len())
@@ -1185,6 +1187,9 @@ pub fn LayoutCanvas() -> impl IntoView {
                                             }
                                             return;
                                         }
+                                        // The pile under this press, whichever way it
+                                        // changes the selection.
+                                        press_stack.set(stack.clone());
                                         if ev.shift_key() {
                                             // Shift+click: toggle compound in/out of selection (no
                                             // drag). Adding from another device keeps the depth you
@@ -1213,7 +1218,6 @@ pub fn LayoutCanvas() -> impl IntoView {
                                                 picking::held_hit(&stack, selected, primary.as_deref())
                                             })
                                         };
-                                        press_stack.set(stack);
                                         let target = match held {
                                             Some(held) => {
                                                 primary_zone_id.set(Some(held.clone()));
@@ -1446,13 +1450,17 @@ pub fn LayoutCanvas() -> impl IntoView {
                                                 drag_runtime.update_value(|g| g.start(pointer_id, button, runtime));
                                             };
                                             let handle_style = move || {
-                                                let (rotation, inset) = zone_style.with(|zd| {
-                                                    zd.as_ref().map_or((0.0, 0), |zd| {
-                                                        (zd.rotation_deg, handle_inset(zd.half, viewport_px.get().1))
+                                                let side = (
+                                                    if horizontal == "left" { -1.0 } else { 1.0 },
+                                                    if vertical == "top" { -1.0 } else { 1.0 },
+                                                );
+                                                let (rotation, (across, down)) = zone_style.with(|zd| {
+                                                    zd.as_ref().map_or((0.0, (0, 0)), |zd| {
+                                                        (zd.rotation_deg, handle_insets(zd, side, viewport_px.get()))
                                                     })
                                                 });
                                                 format!(
-                                                    "{vertical}: {inset}px; {horizontal}: {inset}px; cursor: {}",
+                                                    "{vertical}: {down}px; {horizontal}: {across}px; cursor: {}",
                                                     rotated_cursor(handle, rotation),
                                                 )
                                             };
@@ -1513,7 +1521,15 @@ pub fn LayoutCanvas() -> impl IntoView {
                     <CanvasDepthBreadcrumb
                         compound_depth=compound_depth
                         devices_resource=devices_ctx.devices_resource
-                        on_step_out=Callback::new(move |()| step_out())
+                        on_step_out=Callback::new(move |()| {
+                            // The breadcrumb goes away with the depth it
+                            // names; Escape has to keep working after it.
+                            if let Some(viewport) = viewport_ref.get_untracked() {
+                                pressed_into_focus.set(true);
+                                let _ = viewport.focus();
+                            }
+                            step_out();
+                        })
                     />
 
                     // Empty canvas hint — shown over the live effect when no zones are placed

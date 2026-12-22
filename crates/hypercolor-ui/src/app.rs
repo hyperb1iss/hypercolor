@@ -286,6 +286,14 @@ impl DeviceNames {
         self.0.with(|names| names.get(layout_device_id).cloned())
     }
 
+    /// The name for the device a zone holds as `layout_device_id`, or the
+    /// one it reports while the scene has yet to say.
+    #[must_use]
+    pub fn find(self, layout_device_id: &str, devices: &[api::DeviceSummary]) -> Option<String> {
+        self.get(layout_device_id)
+            .or_else(|| crate::layout_utils::effective_device_name(layout_device_id, devices))
+    }
+
     /// The name for `device`.
     #[must_use]
     pub fn of(self, device: &api::DeviceSummary) -> String {

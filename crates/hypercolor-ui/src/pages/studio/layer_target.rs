@@ -26,6 +26,7 @@ use leptos_icons::Icon;
 use wasm_bindgen::JsCast;
 
 use crate::api::{self, DeviceSummary};
+use crate::app::DeviceNames;
 use crate::components::bottom_sheet::BottomSheet;
 use crate::components::layer_panel::scope::{
     Target, TargetOutput, draft_words, is_new_selection, is_screen_member, offers_targets,
@@ -102,6 +103,7 @@ pub(crate) struct LayerTargets {
 pub(crate) fn target_outputs_for(
     zone: &ZoneResource,
     devices: &[DeviceSummary],
+    names: Option<DeviceNames>,
     screens: &[PlacedScreen],
 ) -> Vec<TargetOutput> {
     let placed = api::zone_outputs(zone);
@@ -112,10 +114,10 @@ pub(crate) fn target_outputs_for(
             .find(|screen| screen.zone_id == zone_id && screen.output_id == member.id.0)
     };
     let mut outputs = zone_target_outputs(zone, |member| {
-        let device_name = devices
-            .iter()
-            .find(|device| device.layout_device_id == member.device_id)
-            .map_or_else(|| member.name.clone(), |device| device.name.clone());
+        let title = names
+            .and_then(|names| names.get(&member.device_id))
+            .or_else(|| layout_utils::effective_device_name(&member.device_id, devices));
+        let device_name = title.clone().unwrap_or_else(|| member.name.clone());
         if is_screen_member(member) {
             let name =
                 screen_of(member).map_or_else(|| member.name.clone(), |screen| screen.name.clone());
@@ -125,7 +127,7 @@ pub(crate) fn target_outputs_for(
             .iter()
             .find(|output| output.id == member.id.0)
             .and_then(|output| layout_utils::rail_output_name(output, devices))
-            .map_or_else(|| member.name.clone(), |rail| rail.name);
+            .map_or_else(|| member.name.clone(), |rail| rail.titled(title).name);
         (name, device_name)
     });
     for output in outputs.iter_mut().filter(|output| output.screen) {
@@ -147,6 +149,7 @@ impl LayerTargets {
     ) -> Self {
         let caps = expect_context::<crate::app::CapabilitiesContext>();
         let devices = expect_context::<crate::app::DevicesContext>().devices_resource;
+        let names = use_context::<DeviceNames>();
         let enabled = Memo::new(move |_| caps.has(api::LAYER_SCOPE_CAPABILITY));
         let open_zone = move || {
             let zone_id = selected_surface_id.get()?;
@@ -166,7 +169,7 @@ impl LayerTargets {
             let devices = devices.get().and_then(Result::ok).unwrap_or_default();
             screens
                 .placed
-                .with(|placed| target_outputs_for(&zone, &devices, placed))
+                .with(|placed| target_outputs_for(&zone, &devices, names, placed))
         });
         let chosen = RwSignal::new(None::<(String, Target)>);
         let add_target = Memo::new(move |_| {
@@ -966,7 +969,7 @@ pub(crate) fn pickable_in(
         return Vec::new();
     };
     // Names play no part in what can be picked.
-    let targets = target_outputs_for(zone, &[], screens);
+    let targets = target_outputs_for(zone, &[], None, screens);
     if !offers_targets(&targets) {
         return Vec::new();
     }

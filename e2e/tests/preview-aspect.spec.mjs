@@ -172,7 +172,7 @@ test.describe("live preview keeps the source's aspect", () => {
     await readEnvelope(await api.post(`/api/v1/effects/${screen.id}/apply`));
     await page.setViewportSize(VIEWPORTS.desktop);
     await page.goto(`${getStack().appOrigin}/studio`, { waitUntil: "networkidle" });
-    const layers = page.getByRole("button", { name: "Screen Cast Layers" });
+    const layers = page.getByRole("button", { name: /^Layers\b.*Screen Cast$/ });
     await expect(layers).toBeVisible();
     if (await layers.getAttribute("aria-expanded") === "false") {
       await layers.click();

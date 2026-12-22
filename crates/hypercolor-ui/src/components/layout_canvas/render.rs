@@ -100,15 +100,44 @@ impl BoxLook {
 /// handles outside its corners.
 const HANDLES_INSIDE_FROM: f32 = 36.0;
 
-/// How far in from the box's edge a resize handle starts, in pixels, for a
-/// box whose half size is `half` in units of a canvas `height` pixels
-/// tall. A handle straddles the corner of a box with room for it.
-pub(super) fn handle_inset(half: (f32, f32), height: f32) -> i32 {
-    if half.0.min(half.1) * 2.0 * height < HANDLES_INSIDE_FROM {
+/// Half a resize handle's width, in pixels.
+const HANDLE_RADIUS: f32 = 6.75;
+
+/// How far in from the box's edges a resize handle starts, in pixels:
+/// across, then down. `side` names its corner in the box's own frame, -1 or
+/// 1 each way, and `canvas` is the canvas in pixels.
+///
+/// A handle straddles the corner of a box with room for it and sits outside
+/// a small one. The canvas clips what leaves it, so a handle that would end
+/// up past the canvas edge comes back inside the box on that axis.
+pub(super) fn handle_insets(
+    zone: &ZoneRenderData,
+    side: (f32, f32),
+    canvas: (f32, f32),
+) -> (i32, i32) {
+    let half = (zone.half.0 * canvas.1, zone.half.1 * canvas.1);
+    let center = (zone.center.0 * canvas.1, zone.center.1 * canvas.1);
+    let out = if half.0.min(half.1) * 2.0 < HANDLES_INSIDE_FROM {
         -14
     } else {
         -7
-    }
+    };
+    let (sin, cos) = zone.rotation_deg.to_radians().sin_cos();
+    let on_canvas = |(across, down): (i32, i32)| {
+        #[allow(clippy::cast_precision_loss, reason = "a few pixels")]
+        let local = (
+            side.0 * (half.0 - across as f32 - HANDLE_RADIUS),
+            side.1 * (half.1 - down as f32 - HANDLE_RADIUS),
+        );
+        let x = center.0 + local.0 * cos - local.1 * sin;
+        let y = center.1 + local.0 * sin + local.1 * cos;
+        // A straddling handle's middle sits a hair outside its corner.
+        (-1.0..=canvas.0 + 1.0).contains(&x) && (-1.0..=canvas.1 + 1.0).contains(&y)
+    };
+    [(out, out), (0, out), (out, 0)]
+        .into_iter()
+        .find(|insets| on_canvas(*insets))
+        .unwrap_or((0, 0))
 }
 
 /// Per-zone render data extracted from layout signal.
@@ -186,13 +215,54 @@ pub(super) fn rotated_cursor(handle: ResizeHandle, rotation_deg: f32) -> &'stati
 
 #[cfg(test)]
 mod tests {
-    use super::{handle_inset, upright_label_style};
+    use super::{ZoneRenderData, handle_insets, upright_label_style};
+
+    const CANVAS: (f32, f32) = (800.0, 600.0);
+    const TOP_LEFT: (f32, f32) = (-1.0, -1.0);
+    const BOTTOM_RIGHT: (f32, f32) = (1.0, 1.0);
+
+    /// A box by its center and half size, in canvas heights.
+    fn drawn(center: (f32, f32), half: (f32, f32), rotation_deg: f32) -> ZoneRenderData {
+        ZoneRenderData {
+            position_style: String::new(),
+            label_style: String::new(),
+            center,
+            reach: half,
+            half,
+            rotation_deg,
+            device_id: String::new(),
+            name: String::new(),
+            caption: String::new(),
+            detail: String::new(),
+            shape: None,
+            polygon_points: None,
+        }
+    }
 
     #[test]
     fn a_small_box_wears_its_handles_outside_so_it_can_still_be_dragged() {
-        // Half sizes in canvas heights, on a canvas 600 px tall.
-        assert_eq!(handle_inset((0.1, 0.1), 600.0), -7);
-        assert_eq!(handle_inset((0.2, 0.01), 600.0), -14, "a thin strip");
+        let roomy = drawn((0.5, 0.5), (0.1, 0.1), 0.0);
+        assert_eq!(handle_insets(&roomy, TOP_LEFT, CANVAS), (-7, -7));
+        let strip = drawn((0.5, 0.5), (0.2, 0.01), 0.0);
+        assert_eq!(handle_insets(&strip, TOP_LEFT, CANVAS), (-14, -14));
+    }
+
+    #[test]
+    fn a_strip_across_the_whole_canvas_keeps_its_handles_on_it() {
+        let across = drawn((800.0 / 1200.0, 0.5), (800.0 / 1200.0, 0.01), 0.0);
+        assert_eq!(handle_insets(&across, TOP_LEFT, CANVAS), (0, -14));
+        assert_eq!(handle_insets(&across, BOTTOM_RIGHT, CANVAS), (0, -14));
+        // The same strip stood on end at the left edge.
+        let upright = drawn((0.01, 0.5), (0.5, 0.01), 90.0);
+        assert_eq!(handle_insets(&upright, TOP_LEFT, CANVAS), (0, -14));
+    }
+
+    #[test]
+    fn a_small_box_in_a_corner_keeps_only_its_free_sides_outside() {
+        let corner = drawn((0.02, 0.02), (0.02, 0.02), 0.0);
+        assert_eq!(handle_insets(&corner, TOP_LEFT, CANVAS), (0, 0));
+        assert_eq!(handle_insets(&corner, BOTTOM_RIGHT, CANVAS), (-14, -14));
+        assert_eq!(handle_insets(&corner, (1.0, -1.0), CANVAS), (-14, 0));
     }
 
     #[test]

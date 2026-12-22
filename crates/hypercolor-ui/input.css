@@ -43,12 +43,19 @@
     transition: translate 240ms var(--ease-silk);
 }
 
+/* Phones hold the pane in a fixed drawer, which older engines would pin to
+   a size container instead of the window. */
+@media (width >= 48rem) {
+    .studio-room { container: studio / size; }
+}
+
 /* With too little room for the device pane beside the canvas, the pane runs
    beneath it. An open layer panel shares that row, so the canvas, the
-   devices, and the layers stay on screen together. A short window keeps
-   them side by side. */
+   devices, and the layers stay on screen together. So it does in a workspace
+   taller than it is wide, where a pane beside the canvas would leave a small
+   picture in a tall empty column. A short window keeps them side by side. */
 @media (width >= 48rem) and (height >= 44rem) {
-    @container studio (width < 740px) {
+    @container studio (width < 740px) or ((width < 1000px) and (aspect-ratio < 1)) {
         .studio-stage { height: var(--stage-h); }
         .studio-pane-handle { display: none; }
         .studio-device-drawer {

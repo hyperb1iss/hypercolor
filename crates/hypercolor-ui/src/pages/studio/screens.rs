@@ -1784,7 +1784,9 @@ pub(super) fn ScreenSheet(screen: PlacedScreen, on_close: Callback<()>) -> impl 
                         .find(|zone| zone.id.to_string() == screen.zone_id)
                 })
                 .map_or_else(Vec::new, |zone| {
-                    placed.with(|placed| super::layer_target::target_outputs_for(zone, &[], placed))
+                    placed.with(|placed| {
+                        super::layer_target::target_outputs_for(zone, &[], None, placed)
+                    })
                 })
         })
     });

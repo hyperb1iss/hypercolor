@@ -576,3 +576,21 @@ fn a_chosen_output_name_is_not_replaced_by_the_rail() {
         None
     );
 }
+
+#[test]
+fn a_rail_name_takes_the_title_the_pages_show() {
+    let channel = layout_utils::RailOutputName {
+        name: "Fan 1".to_owned(),
+        card: Some("Hub".to_owned()),
+    };
+    let titled = channel.clone().titled(Some("Hub 2".to_owned()));
+    assert_eq!(titled.name, "Fan 1");
+    assert_eq!(titled.card.as_deref(), Some("Hub 2"));
+    assert_eq!(channel.clone().titled(None), channel);
+
+    let whole = layout_utils::RailOutputName {
+        name: "TL LCD".to_owned(),
+        card: None,
+    };
+    assert_eq!(whole.titled(Some("TL LCD 2".to_owned())).name, "TL LCD 2");
+}

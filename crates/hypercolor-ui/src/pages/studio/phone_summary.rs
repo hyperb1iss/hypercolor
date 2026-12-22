@@ -486,6 +486,7 @@ fn ZoneCard(
     let fx = expect_context::<EffectsContext>();
     let caps = expect_context::<crate::app::CapabilitiesContext>();
     let devices = expect_context::<crate::app::DevicesContext>().devices_resource;
+    let names = use_context::<crate::app::DeviceNames>();
     let zone = state.zone.clone();
     // The zone's layers that play on only some of its outputs. A daemon
     // that cannot limit a layer has none to list.
@@ -505,7 +506,7 @@ fn ZoneCard(
                 }) else {
                     return Vec::new();
                 };
-                let outputs = target_outputs_for(zone, &devices, &[]);
+                let outputs = target_outputs_for(zone, &devices, names, &[]);
                 limited_layers(zone, &outputs, |effect_id| {
                     fx.effects_index.with(|effects| {
                         effects
@@ -674,6 +675,7 @@ fn ZoneCard(
 fn LayerTargetSheet(layer: EditedLayer, on_close: Callback<()>) -> impl IntoView {
     let zones_ctx = expect_context::<ZonesContext>();
     let devices = expect_context::<crate::app::DevicesContext>().devices_resource;
+    let names = use_context::<crate::app::DeviceNames>();
     let layer = StoredValue::new(layer);
     // The zone and layer as the scene has them now.
     let found = move || {
@@ -701,7 +703,7 @@ fn LayerTargetSheet(layer: EditedLayer, on_close: Callback<()>) -> impl IntoView
                         .iter()
                         .find(|zone| zone.id.to_string() == zone_id)
                 })
-                .map(|zone| target_outputs_for(zone, &devices, &[]))
+                .map(|zone| target_outputs_for(zone, &devices, names, &[]))
                 .unwrap_or_default()
         })
     });

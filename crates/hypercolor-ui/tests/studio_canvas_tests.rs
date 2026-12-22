@@ -317,15 +317,15 @@ fn close(actual: (f32, f32), expected: (f32, f32)) -> bool {
 
 #[test]
 fn a_caption_sits_centered_over_the_bounds_it_names() {
-    // Half the bounds, a 5 px gap, and half the caption's own 18 px.
+    // Half the bounds, a 5 px gap, and half the caption's own 21 px.
     let center = caption_center((320.0, 240.0), (20.0, 12.0), 18, CANVAS);
-    assert!(close(center, (320.0, 214.0)), "{center:?}");
+    assert!(close(center, (320.0, 212.5)), "{center:?}");
 }
 
 #[test]
 fn a_caption_the_canvas_clips_above_sits_below() {
     let center = caption_center((320.0, 14.0), (20.0, 12.0), 18, CANVAS);
-    assert!(close(center, (320.0, 40.0)), "{center:?}");
+    assert!(close(center, (320.0, 41.5)), "{center:?}");
 }
 
 #[test]
@@ -333,24 +333,24 @@ fn a_caption_with_no_room_either_way_stays_inside_the_top_edge() {
     // Bounds as tall as the canvas: the caption keeps its margin from the
     // top edge instead of leaving the canvas.
     let center = caption_center((320.0, 240.0), (40.0, 240.0), 18, CANVAS);
-    assert!(close(center, (320.0, 13.0)), "{center:?}");
+    assert!(close(center, (320.0, 14.5)), "{center:?}");
 }
 
 #[test]
 fn a_caption_slides_sideways_to_keep_its_width_on_the_canvas() {
-    // 20 characters draw 124 px wide, so the center stays 66 px in.
+    // 20 characters draw 132 px wide, so the center stays 70 px in.
     let left = caption_center((10.0, 240.0), (8.0, 8.0), 20, CANVAS);
-    assert!(close(left, (66.0, 218.0)), "{left:?}");
+    assert!(close(left, (70.0, 216.5)), "{left:?}");
     let right = caption_center((630.0, 240.0), (8.0, 8.0), 20, CANVAS);
-    assert!(close(right, (574.0, 218.0)), "{right:?}");
+    assert!(close(right, (570.0, 216.5)), "{right:?}");
     let inside = caption_center((300.0, 240.0), (8.0, 8.0), 20, CANVAS);
-    assert!(close(inside, (300.0, 218.0)), "{inside:?}");
+    assert!(close(inside, (300.0, 216.5)), "{inside:?}");
 }
 
 #[test]
 fn a_caption_wider_than_the_canvas_centers_on_it() {
     let center = caption_center((100.0, 240.0), (8.0, 8.0), 200, CANVAS);
-    assert!(close(center, (320.0, 218.0)), "{center:?}");
+    assert!(close(center, (320.0, 216.5)), "{center:?}");
 }
 
 #[test]

@@ -5,7 +5,7 @@ use hypercolor_leptos_ext::events::{Change, Input};
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
-use crate::app::DevicesContext;
+use crate::app::{DeviceNames, DevicesContext};
 use crate::components::layout_builder::LayoutWriteHandle;
 use crate::components::layout_builder::gesture::merge_gesture;
 use crate::compound_selection::CompoundDepth;
@@ -84,7 +84,8 @@ pub(super) fn CompoundZoneProperties(
             .get_untracked()
             .and_then(Result::ok)
             .unwrap_or_default();
-        crate::layout_utils::effective_device_name(&first.device_id, &devices)
+        let names = expect_context::<DeviceNames>();
+        untrack(|| names.find(&first.device_id, &devices))
     });
     let hint = (owner.is_some() && compound_depth.get_untracked() == CompoundDepth::Root)
         .then_some("Double-click one to pick it alone");
