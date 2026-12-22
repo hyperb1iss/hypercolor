@@ -64,6 +64,7 @@ pub(crate) async fn run_pipeline(
                 // would charge the completed pause against the previous run.
                 deadline = FrameDeadline::new(Instant::now());
                 runtime.frame_loop.clock.rebase(deadline.at);
+                runtime.frame_loop.publication_cadence.resume_previews();
             }
             (
                 tick,

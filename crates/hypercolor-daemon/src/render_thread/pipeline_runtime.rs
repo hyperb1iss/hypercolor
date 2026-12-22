@@ -1138,6 +1138,17 @@ impl Default for PublicationCadenceState {
 }
 
 impl PublicationCadenceState {
+    /// A pause can split a frame anywhere. Keep the measured rate, but
+    /// exclude the partial interval and replace the static pause picture.
+    pub(crate) fn resume_previews(&mut self) {
+        self.previous_render_time_us = None;
+        self.latest_render_gap_us = None;
+        self.retire_scene_previews();
+        self.make_scene_previews_due();
+        self.last_web_viewport_preview_publish = None;
+        self.last_zone_preview_publish = None;
+    }
+
     /// Starts a rendered frame at `elapsed_us` of render-loop time. Its gap
     /// from the frame before joins the interval estimate unless it is a
     /// pause. A clock that ran backwards (a restarted loop) forgets the
@@ -1148,14 +1159,8 @@ impl PublicationCadenceState {
             .map(|previous| elapsed_us.checked_sub(previous))
         {
             Some(None) => {
-                self.retire_scene_previews();
+                self.resume_previews();
                 self.render_gaps_us.clear();
-                self.latest_render_gap_us = None;
-                self.last_canvas_preview_publish = None;
-                self.last_scene_canvas_publish = None;
-                self.last_screen_canvas_preview_publish = None;
-                self.last_web_viewport_preview_publish = None;
-                self.last_zone_preview_publish = None;
             }
             Some(Some(gap)) if gap > 0 && gap <= MAX_RENDER_GAP_US => {
                 if self.render_gaps_us.len() == RENDER_GAP_WINDOW {
@@ -4105,6 +4110,32 @@ mod tests {
         assert!(!cadence.scene_previews_in_flight().any());
         assert!(cadence.take_scene_previews_retired());
         assert!(!cadence.take_scene_previews_retired());
+    }
+
+    #[test]
+    fn preview_rate_excludes_the_partial_frame_across_a_pause() {
+        let mut cadence = PublicationCadenceState::default();
+        let interval = 16_667;
+        for frame in 0..=10 {
+            cadence.begin_render_frame(frame * interval);
+            cadence.record_canvas_publication(1, 1, 60);
+        }
+
+        // The active clock stopped two milliseconds into the next frame.
+        let resumed_at = 10 * interval + 2_000;
+        cadence.record_zone_preview_publication(1, 1, 1);
+        cadence.resume_previews();
+        cadence.begin_render_frame(resumed_at);
+        assert!(cadence.canvas_preview_due(1, 1, 60));
+        assert!(cadence.zone_preview_due(1, 1, 1));
+        cadence.record_canvas_publication(1, 1, 60);
+        cadence.record_zone_preview_publication(1, 1, 1);
+        for frame in 1..=10 {
+            cadence.begin_render_frame(resumed_at + frame * interval);
+            assert!(cadence.canvas_preview_due(1, 1, 60), "frame {frame}");
+            assert!(!cadence.zone_preview_due(1, 1, 1), "frame {frame}");
+            cadence.record_canvas_publication(1, 1, 60);
+        }
     }
 
     #[test]
