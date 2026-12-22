@@ -137,8 +137,8 @@ A descriptor names every field, so copy a current one
   protocol parsed. It runs during the scan, before anything is opened.
 - `release_predicate` receives `bcdDevice`. A descriptor with one never matches
   a device whose release is unknown.
-- Leave one descriptor per USB ID without a predicate as the fallback, unless
-  an unrecognized unit must stay unclaimed.
+- `firmware_predicate` picks between descriptors and never rules a unit out.
+  Read [Unknown firmware](#unknown-firmware) before you split one USB ID.
 - `stability` starts as `DriverStability::Experimental`. Descriptors that share
   a protocol ID must agree on it.
 
@@ -147,13 +147,51 @@ Then add `descriptors.extend_from_slice(..)` for the family in
 `BUILTIN_DRIVERS` is needed: `hypercolor-driver-builtin` derives HAL modules
 from the database.
 
+An SMBus device has no USB ID, so it has no `DeviceDescriptor` and none of the
+steps above find it. It registers through a probe in `src/smbus_registry.rs`.
+`references/transports.md` lists every place to touch.
+
+#### Unknown firmware
+
+`ProtocolDatabase::lookup_with_firmware` (`src/database.rs`) drops the
+descriptors whose `release_predicate` rejects the unit, then takes the first
+match in this order:
+
+1. a descriptor whose `firmware_predicate` accepts the product string
+2. a descriptor with no `firmware_predicate`
+3. the first descriptor registered for that USB ID, **even though its
+   `firmware_predicate` said no**
+
+A missing product string starts at step 2. So a revision you have never seen is
+still opened and sent an init sequence, unless `release_predicate` stops it.
+When the wrong protocol could harm the device:
+
+- **`bcdDevice` tells the revisions apart.** Put a `release_predicate` that
+  accepts only the releases you know on every descriptor for that USB ID. A unit
+  with any other release then matches nothing and is never opened. One
+  descriptor without a release predicate undoes this. The ASUS NEO logo in
+  `asus/devices.rs` works this way, and `tests/asus_neo_tests.rs` proves it.
+- **Only the product string tells them apart.** Assume the descriptor from step
+  2 or 3 will meet hardware it does not know. Its init sequence must begin with
+  a read-only identity query, or `ProtocolCommand::listen`, and `parse_response`
+  must return `ProtocolError::DeviceError` with `ResponseStatus::Unsupported`
+  for a model it does not recognize. The connect fails, nothing after the query
+  is sent, and the daemon does not retry it on its own. Copy `parse_response` in
+  `thermalright/hid_lcd.rs`.
+- **Neither works and there is no safe query.** Leave the USB ID unregistered.
+
+Test the answer you chose with
+`ProtocolDatabase::lookup_with_firmware(vid, pid, Some("made-up string"), Some(0x9999))`,
+and once more with `None` for the product string.
+
 ### 3. udev
 
-Every descriptor needs a grant in `udev/99-hypercolor.rules`, scoped to the
+Every USB descriptor needs a grant in `udev/99-hypercolor.rules`, scoped to the
 product and, on any vendor that also makes input devices, to the exact
 interface you open. `tests/udev_rules_tests.rs` evaluates the rules against
 every descriptor and prints the line to add when one is missing.
-`references/udev-and-input-safety.md` has the forms and the reasoning.
+`references/udev-and-input-safety.md` has the forms and the reasoning. SMBus
+needs no new rule: one existing rule covers every `/dev/i2c-*` node.
 
 ### 4. Tests
 
@@ -235,16 +273,18 @@ Then place the fault using the JSON `snapshot`:
   `fps_target`, then read `avg_queue_wait_ms`, `avg_write_ms`, `errors_total`,
   and `last_error`. One family with slow writes or errors is a transport or
   protocol problem. Every family slow at once is not.
-- `frames_dropped` alone is healthy. A device capped below the render rate
-  replaces its pending frame on purpose.
+- `frames_dropped` is a sum of two counters beside it. `coalesced_target_cadence`
+  is healthy: a device capped below the render rate replaces its pending frame
+  on purpose. `coalesced_backend_overrun` is not: a newer frame arrived while the
+  transport or its worker was still behind.
 - `usb.display_frames_delayed_for_led_total` and
   `display_led_priority_wait_avg_ms`: an LCD sharing the actor with LEDs is
   waiting its turn.
 
 `RUST_LOG=info,hypercolor_hal=trace,hypercolor_core::device=trace just daemon`
 prints packets in both directions. Keep the leading `info`: `RUST_LOG` replaces the
-whole filter, so without it every other target goes silent. Do not lower FPS, LED counts, or resolution to hide
-a symptom.
+whole filter, so without it every other target goes silent. Do not lower FPS,
+LED counts, or resolution to hide a symptom.
 
 ## References
 

@@ -64,7 +64,10 @@ Use saturating or checked arithmetic on timeouts. Public options reach the scann
 - `PortableIdentityClaim::mac_address(mac, NetworkAttachment::Peer(ip))` lets the host match the
   same hardware across drivers. Claim only what the device itself proved.
 - `connect_behavior` is `AutoConnect` for a verified device and `Deferred` for placeholders and
-  cloud-only entries. `AutoConnect` still waits until a layout uses the device.
+  cloud-only entries. The host decides when an `AutoConnect` device connects. One with LEDs a layout
+  can place waits until the active layout uses it. One without any (no segments yet, or only a
+  screen) connects as soon as it is found, because nothing could target it before. A device the user
+  turned off never connects.
 - Do not repoint a tracked device at a new address until the device there proved its identity.
 - Metadata is strings for the backend and control surface. Never put a secret in it.
 

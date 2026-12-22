@@ -6,7 +6,9 @@
   secrets and unset options out of the map.
 - `validate_config` parses the same struct the backend uses, checks ranges, and runs
   `hypercolor_driver_support::network::validate_ip` on addresses. It rejects loopback, multicast,
-  link-local, broadcast, and unspecified. Canonicalize IPv4-mapped IPv6 before checking.
+  and unspecified addresses, plus IPv4 link-local and broadcast. IPv6 link-local (`fe80::/10`)
+  passes, so check for it yourself if the driver cannot use it: a bare `IpAddr` carries no scope ID.
+  Canonicalize IPv4-mapped IPv6 before checking.
 - Put `#[serde(default)]` on the struct. Config keys are covered by the 1.x stability promise:
   add keys, never rename or remove them.
 - Conventional names: `device_ips`, `broadcast_discovery` or `multicast_discovery`, `max_fps`.
@@ -54,8 +56,12 @@ apply_driver_value_changes}`. `hypercolor-driver-wiz/src/lib.rs` is the short ve
 ## Redaction
 
 - Secrets never go in metadata, control values, `default_config`, error text, or a derived `Debug`.
-- If a token is part of the URL, build that URL in one type and log only the path. See
-  `AuthenticatedApi` in `hypercolor-driver-nanoleaf`, and `src/token_log_tests.rs` beside it.
+- If a token is part of the URL, the whole URL is a secret, path included. Nanoleaf's path is
+  `/api/v1/<token>/...`. Build it in one type with no `Debug` or `Display`, and never return, log, or
+  attach it to an error. In logs and errors, name the call and the controller's address instead.
+  Copy `AuthenticatedApi` in `crates/hypercolor-driver-nanoleaf/src/api.rs`. Copy
+  `src/token_log_tests.rs` too: it makes each call fail, renders the error every way a log line
+  could, and asserts that the token is absent and the address is there.
 - `HttpError` never contains the URL. Do not add it back with `context`.
 
 ## HTTP

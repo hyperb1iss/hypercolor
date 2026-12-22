@@ -24,11 +24,34 @@ Because the open runs on the table's task, its future is `'static`. Clone what i
 opener struct first. `WizOpener` in `crates/hypercolor-driver-wiz/src/backend.rs` is the pattern:
 
 ```rust
-self.sessions.open(id, || {
-    let opener = self.opener();
-    async move { opener.open_session(&id, addr).await.map_err(...) }
-}).await
+async fn connect(&self, id: &DeviceId) -> Result<(), DeviceError> {
+    let id = *id;
+    self.sessions
+        .open(&id, || {
+            let addr = self
+                .adopted
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&id)
+                .copied();
+            let opener = self.opener();
+            async move {
+                let addr = addr.ok_or(DeviceError::NotAdopted { device_id: id })?;
+                opener
+                    .open_session(&id, addr)
+                    .await
+                    .map_err(|error| DeviceError::connection(id, format!("{error:#}")))
+            }
+        })
+        .await
+}
 ```
+
+`let id = *id;` is required. `connect` is handed a borrowed `DeviceId`, and a future that captured
+the borrow would not be `'static`. The closure may borrow `self`, because it runs before `open`
+returns. The future may not, so the closure copies the address and clones the opener out first. Here
+`adopted` is a `std::sync::RwLock<HashMap<DeviceId, SocketAddr>>`, and `open_session` returns
+`anyhow::Result<Session<WizSession>>`.
 
 - Probe the device inside the open and compare its identity with the adopted one.
 - Use `open_unless(id, keep, open)` when the target can move, so a session on the old address closes

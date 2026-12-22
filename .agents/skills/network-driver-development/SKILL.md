@@ -39,8 +39,10 @@ out, and the mistakes review has already caught.
 | Devices that exist only because config names them | `hypercolor-driver-pixel`, `hypercolor-driver-adalight` |
 | An optional cloud path beside LAN | `hypercolor-driver-govee` |
 
-Check `docs/specs/` for the protocol before writing code. If there is no spec, write one from
-primary sources first (`protocol-research` skill).
+Check `docs/specs/` for the protocol before writing code. If there is no spec, write one first with
+the `protocol-research` skill. It covers network lights: what to find out, how to capture LAN
+traffic, which sources to trust, and a spec outline for a driver crate. Come back here to implement
+it.
 
 ## Dependency rules
 

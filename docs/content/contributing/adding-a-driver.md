@@ -45,7 +45,8 @@ registered until someone has proven them safe.
 | `crates/hypercolor-hal/src/drivers/<family>/` | Packets, the encoder, descriptors |
 | `crates/hypercolor-hal/src/drivers/mod.rs` | `pub mod <family>;` |
 | `crates/hypercolor-hal/src/database.rs` | One line that adds your descriptors |
-| `udev/99-hypercolor.rules` | Device permission on Linux |
+| `crates/hypercolor-hal/src/smbus_registry.rs` | SMBus only: the probe and the protocol ID |
+| `udev/99-hypercolor.rules` | Permission to open a USB device on Linux |
 | `crates/hypercolor-hal/tests/` | Encoding and registration tests |
 | `data/drivers/vendors/<vendor>.toml` | The public compatibility entry |
 | `e2e/harness/browser-config.toml` | A disabled entry, for a new family only |
@@ -255,7 +256,11 @@ impl Protocol for AcmeProtocol {
     fn parse_response(&self, data: &[u8]) -> Result<ProtocolResponse, ProtocolError> {
         let status = match data {
             [CMD_MODE | CMD_BRIGHTNESS, 0x00, ..] => ResponseStatus::Ok,
-            [CMD_MODE | CMD_BRIGHTNESS, 0x01, ..] => ResponseStatus::Busy,
+            [CMD_MODE | CMD_BRIGHTNESS, 0x01, ..] => {
+                return Err(ProtocolError::DeviceError {
+                    status: ResponseStatus::Busy,
+                });
+            }
             [CMD_MODE | CMD_BRIGHTNESS, ..] => {
                 return Err(ProtocolError::DeviceError {
                     status: ResponseStatus::Failed,
@@ -325,15 +330,23 @@ full during init as the example does.
 
 | Return | Effect |
 |---|---|
-| `Ok` | Continue |
-| `Busy` or `Timeout` | Wait briefly and resend the command, a few times at most |
-| `Unsolicited` | Read the next report without resending |
-| `Err(..)` | Stop. During init, the connection fails and is retried later |
+| A response with status `Ok` | Continue |
+| `Err(DeviceError)` with status `Busy` or `Timeout` | Wait briefly and resend the command, up to three times. If the device is still busy, stop |
+| A response with status `Busy` or `Timeout` | The same resends, but then **accept** the reply and continue |
+| A response with status `Unsolicited` | Read the next report without resending |
+| Any other `Err` | Stop |
+
+When a command stops during init, the connection fails. The daemon tries again later, unless
+the error's status was `Unsupported`.
+
+A device that is still busy after the last resend never confirmed that it took the command. If
+the command matters, as both init commands do here, return the error form so the user sees a
+failed connection and not a connected device that stays dark. Do the same when a required
+reply is missing or wrong. On Windows and macOS an input report that never came reaches you as
+an empty slice.
 
 Use `Unsolicited` for status reports the device sends on its own. Answering them with `Busy`
-resends the command over and over. Return an error when a required reply is missing or
-wrong, so the user sees a failed connection and not a connected device that stays dark. On
-Windows and macOS a read that timed out reaches you as an empty slice.
+resends the command over and over.
 
 ### Optional hooks
 
@@ -447,11 +460,39 @@ input device that stops the keyboard or mouse.
 
 Register one descriptor per protocol and tell them apart with what USB reports before the
 device is opened: `firmware_predicate` receives the product string and `release_predicate`
-receives `bcdDevice`. Leave one descriptor without a predicate as the fallback. If a version
-can only be learned by asking, handle it inside the protocol.
+receives `bcdDevice`. If a version can only be learned by asking, handle it inside the
+protocol.
+
+Then decide what happens to a revision you have never seen, because the two predicates treat
+it differently:
+
+- `release_predicate` is a filter. If every descriptor for the USB ID has one and none accepts
+  the device's release, the device is left alone.
+- `firmware_predicate` is only a preference. When no product string matches, the device gets
+  the descriptor without a `firmware_predicate`, and if there is none, the first one
+  registered.
+
+So if the wrong protocol could harm the device, give every descriptor for that ID a
+`release_predicate` that accepts only the releases you know. If `bcdDevice` does not tell the
+revisions apart, start `init_sequence` with a command that only reads the model, and return
+`Err(ProtocolError::DeviceError { status: ResponseStatus::Unsupported })` for one you do not
+recognize. Nothing after that command is sent. If there is no safe way to ask, do not register
+the ID.
+
+Test the outcome with `ProtocolDatabase::lookup_with_firmware`, passing a product string and a
+release nobody has reported.
 
 If every unit of a product reports the same serial number, list that value in `serial_quirk`
 so that two of them stay two devices.
+
+### SMBus devices
+
+RAM, motherboards, and graphics cards on SMBus have no USB ID, so they get no descriptor. They
+are found by a probe that `crates/hypercolor-hal/src/smbus_registry.rs` calls, and the same
+file maps a protocol ID to your encoder. Until your probe is called from both functions there,
+the device never appears. "Registering an SMBus family" in
+`.agents/skills/hal-driver-development/references/transports.md` lists every place to change.
+Skip step 5: one existing rule covers all SMBus devices.
 
 ---
 
@@ -510,6 +551,16 @@ fn unrelated_reports_are_not_replies() {
 }
 
 #[test]
+fn a_busy_reply_is_an_error() {
+    assert!(matches!(
+        AcmeProtocol.parse_response(&[0x01, 0x01]),
+        Err(ProtocolError::DeviceError {
+            status: ResponseStatus::Busy
+        })
+    ));
+}
+
+#[test]
 fn silence_fails_the_handshake() {
     assert!(matches!(
         AcmeProtocol.parse_response(&[]),
@@ -553,6 +604,9 @@ transport = "usb_hid_raw"
 leds = 90
 notes = "Wire format from a public protocol write-up; not run on hardware yet."
 ```
+
+The first device from a vendor needs a new file that starts with a `[vendor]` table, as shown
+in `data/drivers/README.md`.
 
 Leave `verification` out unless someone ran it. Regenerate the matrix with `just compat` and
 commit what it writes. Never edit the generated files yourself.
@@ -620,7 +674,9 @@ device.
 - [ ] No brightness or gamma math in the encoder
 - [ ] A required reply that never comes is an error
 - [ ] Input devices use the system HID stack and have a safety test
-- [ ] Descriptor registered with `DriverStability::Experimental`
+- [ ] Descriptor registered with `DriverStability::Experimental`, or for SMBus, the probe and
+      its catalog entry
+- [ ] One USB ID with several protocols: a test for an unknown revision
 - [ ] udev rule scoped to the product, and to the interface on input vendors
 - [ ] Tests for bytes, chunk boundaries, replies, and registration
 - [ ] Database row added and `just compat` run

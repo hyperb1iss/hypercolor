@@ -33,7 +33,10 @@ work and the stopping rules; the detail lives there.
 - `hal-driver-development`: trait contract, transports, udev, lessons, touch list
 
 If the device talks over the network, needs pairing or credentials, or has no
-USB or SMBus identity to match, stop and use `network-driver-development`.
+USB or SMBus identity to match, it gets its own crate. Do the research and the
+spec below as written, since `protocol-research` covers those devices too. Then
+implement with `network-driver-development` in place of the HAL skill and
+sections 3 to 5.
 
 ## Stopping rules
 
@@ -83,13 +86,31 @@ assertions, and leave gamma and brightness alone.
 
 ## 4. Register
 
-1. `pub mod <family>;` in `src/drivers/mod.rs`
-2. `descriptors.extend_from_slice(..)` in `src/database.rs`
-3. `stability: DriverStability::Experimental` on every new descriptor
-4. A rule in `udev/99-hypercolor.rules`, scoped to the interface when the vendor
+Every family needs `pub mod <family>;` in `src/drivers/mod.rs` and, if it is new,
+a disabled `[drivers.<id>]` entry in `e2e/harness/browser-config.toml`.
+
+**USB, HID, serial, and MIDI:**
+
+1. `descriptors.extend_from_slice(..)` in `src/database.rs`
+2. `stability: DriverStability::Experimental` on every new descriptor
+3. A rule in `udev/99-hypercolor.rules`, scoped to the interface when the vendor
    makes input devices
-5. For a new family, a disabled `[drivers.<id>]` entry in
-   `e2e/harness/browser-config.toml`
+4. If one USB ID covers several protocols, a decision about revisions nobody has
+   seen, and a test for it. The HAL skill's "Unknown firmware" section explains
+   why a `firmware_predicate` alone does not keep them out
+
+**SMBus** has no USB ID, so none of those four apply. The family registers through
+a probe:
+
+1. The probe, called from both `probe_smbus_devices_in_root` and
+   `probe_smbus_devices_system` in `src/smbus_registry.rs`
+2. A protocol ID constant and an arm in `build_smbus_protocol`, in the same file
+3. An experimental `DriverProtocolDescriptor` and the module's SMBus transport in
+   `src/database.rs`
+
+Follow "Registering an SMBus family" in
+`hal-driver-development/references/transports.md`. Until the first step is done the
+device is never found, and nothing reports an error.
 
 ## 5. Test
 
@@ -98,7 +119,8 @@ the spec, including any example packet a source gives. Cover chunk boundaries,
 short and long color slices, buffer reuse across two frames, a good reply, an
 empty one, a malformed one, and an unsolicited one ahead of it. Check
 registration, the stability label, and the resolved transport. Input devices get
-a safety test first.
+a safety test first. An SMBus family gets a probe test against a temporary root,
+never the real `/dev`.
 
 Expected bytes come from the spec or a capture. Pasting the encoder's own output
 into the assertion proves nothing.

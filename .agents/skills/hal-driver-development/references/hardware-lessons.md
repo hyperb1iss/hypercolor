@@ -34,8 +34,9 @@ bodies carry the evidence.
 **Read past reports you did not ask for.** NZXT controllers stream fan and pump
 status continuously, so the reply to a topology query sits behind a queue of
 them. Answering `Busy` resends the query and never catches up. Answer
-`Unsolicited`. When a retry does resend, the backend drains the queue first, so
-a leftover reply is not taken for the new one (`7b3a3f323`).
+`Unsolicited`. When a retry does resend a command that expects several reports,
+the backend first discards the ones it had not read yet, so a leftover is not
+taken for the new reply (`7b3a3f323`). It does not empty the whole queue.
 
 **Never block an async worker.** Serial once called `flush`, and one stalled
 port froze unrelated devices (`e7f5ca166`). Closing a port had the same problem
@@ -73,7 +74,8 @@ out does not know it missed anything (`2a395c84f`).
   several collections (`e47a9db16`).
 - One USB ID can cover hardware with different protocols. Product string and
   `bcdDevice` are all a descriptor can see. Everything else has to be settled in
-  `parse_response` during init.
+  `parse_response` during init. An unknown product string still gets a protocol;
+  only `release_predicate` keeps a unit unclaimed (SKILL.md, "Unknown firmware").
 - Several IDs can be one board. When you add an ID, search the family for the
   model name: the K70 Core RGB shipped its third ID without a key grid
   (`0250255ce`).

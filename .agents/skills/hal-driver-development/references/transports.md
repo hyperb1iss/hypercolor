@@ -34,11 +34,14 @@ on Windows and macOS. The same protocol meets two different contracts:
 | --- | --- | --- |
 | Transfer types | `Primary` only; anything else is `UnsupportedTransfer`, which ends the session | `Primary`, `Bulk` (same as primary), `HidReport` (feature report) |
 | Read size | Fixed at 91 bytes. `max_report_len` is ignored and longer replies are truncated | `max_report_len` |
-| Read timeout | `TransportError::Timeout` | `Ok` with an empty buffer |
+| Input report read past its timeout | `TransportError::Timeout` | `Ok` with an empty buffer |
+| Feature report read | Ignores the timeout you set and returns when the OS call does | Same |
 | Several matching units | Opens the first match, so pin `interface` and rely on the serial or USB path | Refuses when distinct paths match and none can be told apart |
 | Written length | Exact | Windows reports 0 or a padded length for a good write |
 
-Test the empty-reply path in the protocol even if you develop on Linux.
+Test the empty-reply path in the protocol even if you develop on Linux. For a
+device that needs time to prepare a feature reply, set `response_delay`: the
+read happens once, and a longer `response_timeout` does not make it wait.
 
 Windows splits one interface into a HID path per top-level collection, so an
 interface number alone can match several. Pin `usage_page` and `usage` when
@@ -107,7 +110,8 @@ than guessed.
 
 SMBus devices are not in the USB descriptor path. `smbus_registry.rs` holds the
 probe and the protocol builder, and the backend is
-`crates/hypercolor-core/src/device/smbus_backend.rs`.
+`crates/hypercolor-core/src/device/smbus_backend.rs`. Linux and Windows are
+supported, macOS is not.
 
 - A protocol encodes a batch of `SmBusOperation` values into one command.
   `SmBusOperation::Delay` sleeps inside the batch; use it for a device's own
@@ -120,6 +124,37 @@ probe and the protocol builder, and the backend is
   name before it accepts a responder (`asus/smbus_probe.rs`).
 - Windows goes through the PawnIO broker. The operation set in
   `hypercolor-windows-pawnio` is what is available there.
+
+### Registering an SMBus family
+
+ASUS Aura is the only family today, and parts of the wiring name it directly.
+A second one touches:
+
+1. **Probe.** Write `probe_<family>_smbus_devices_in_root` and `_system`, shaped
+   like the ASUS pair in `asus/smbus_probe.rs`. The Windows version of the first
+   returns nothing, because its buses are not device nodes.
+2. **`src/smbus_registry.rs`.** `probe_smbus_devices_in_root` and
+   `probe_smbus_devices_system` each forward to ASUS alone. Call your probe from
+   both and merge the results, or the device is never found. `SmBusProbe` and
+   `SmBusProbeError` are defined in the ASUS module, so move them somewhere
+   shared first.
+3. **Protocol ID.** Add a constant beside `ASUS_AURA_SMBUS_PROTOCOL_ID` and an
+   arm in `build_smbus_protocol`. Set the same ID on the probe's
+   `DeviceInfo::origin` with `with_protocol_id`.
+4. **Probe metadata.** The backend adopts a device only when the metadata has
+   `bus_path` and a hexadecimal `smbus_address`.
+5. **`src/database.rs`.** Push a `DriverProtocolDescriptor` in
+   `PROTOCOL_DESCRIPTORS` with the SMBus transport, `SMBUS_OUTPUT_BACKEND_ID` as
+   its route, and the experimental label. Then add the SMBus transport to the
+   module in `derive_module_descriptors`. That function builds modules from USB
+   descriptors and patches `asus` afterwards, so a family with no USB device has
+   to insert its own module there.
+
+The scanner, backend, and udev rule are shared and need no change. Test the probe
+against a temporary root as `tests/asus_smbus_probe_tests.rs` does, the registry
+in `tests/smbus_registry_tests.rs`, and adoption in
+`crates/hypercolor-core/tests/smbus_backend_tests.rs`. Never point a test at the
+real `/dev`.
 
 ## DriverUsb, companions, and MIDI
 

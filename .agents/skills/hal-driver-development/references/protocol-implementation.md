@@ -86,15 +86,15 @@ capture timestamps and record them in the spec.
 | You return | The backend does |
 | --- | --- |
 | `Ok(Ok)` | Accepts the report |
-| `Ok(Busy)` or `Ok(Timeout)` | Discards queued reports, waits 100 ms, resends the whole command, up to 3 retries. After the last one the reply is **accepted** and the batch continues |
+| `Ok(Busy)` or `Ok(Timeout)` | Waits 100 ms, discards any reports this command was still owed, resends the whole command, up to 3 retries. After the last one the reply is **accepted** and the batch continues |
 | `Err(DeviceError { status: Busy or Timeout })` | The same retries, then the batch fails |
-| `Ok(Unsolicited)` | Reads the next report without resending. More than 16 in a row fails the command |
+| `Ok(Unsolicited)` | Reads the next report without resending. The command fails past 16 of them, counted across all of its reports: an accepted report in between does not reset the count, a resend does |
 | `Ok(Unsupported)` | Logs a warning and continues |
 | `Ok(Failed)` | Accepts it. A rejection that matters must be `Err(DeviceError { .. })` |
 | Any other `Err` | Stops the batch. During init, the connect fails |
 
-On hidapi a read that times out arrives as an **empty slice**, not as a timeout
-error. Handle `data.is_empty()` explicitly for a required reply
+On hidapi an input report read that times out arrives as an **empty slice**, not
+as a timeout error. Handle `data.is_empty()` explicitly for a required reply
 (`nzxt/gen2.rs`), or a silent device looks connected on Windows and macOS while
 the same code fails correctly on Linux.
 

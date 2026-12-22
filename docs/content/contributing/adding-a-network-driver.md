@@ -23,32 +23,37 @@ Two checks before you start:
 
 If a coding agent does the work, have it load the `network-driver-development`
 skill in `.agents/skills/`. It holds the edge cases and review lessons this page
-leaves out.
+leaves out. If `docs/specs/` has nothing on the protocol yet, the
+`protocol-research` skill beside it covers finding, capturing, and writing down
+how a network light talks.
 
 ---
 
 ## The driver-api boundary
 
 `hypercolor-driver-api` defines every trait and type the daemon needs from a driver. The
-dependency rule is strict:
+dependency rule is strict. Each arrow points from a crate to one that depends on it:
 
 ```
 hypercolor-types ──▶ hypercolor-driver-api ──▶ hypercolor-driver-support
-                              │                         │
-                              ╰───────────┬─────────────╯
-                                          ▼
-                                  your-driver-crate
-                                          │
-                         ╭────────────────┴────────────────╮
-                         ▼                                 ▼
-             hypercolor-network (registry)   hypercolor-driver-builtin (bundle)
+                          │           │                     │
+                          │           ╰──────────┬──────────╯
+                          ▼                      ▼
+                 hypercolor-network       your-driver-crate
+                     (registry)                  │
+                          │                      │
+                          ╰──────────┬───────────╯
+                                     ▼
+                     hypercolor-driver-builtin (bundle)
 ```
 
 Never reach into `hypercolor-core` from a driver crate. Core depends on `driver-api`, not
 the reverse. The API crate contains only capability contracts and shared wire values. The
 support crate owns what drivers share at runtime: sessions, discovery bounds, mDNS, HTTP,
 framing, credentials, and control-surface helpers. `hypercolor-network` is only the
-`DriverModuleRegistry`; protocol logic stays in your crate.
+`DriverModuleRegistry` and knows no driver by name; protocol logic stays in your crate.
+`hypercolor-driver-builtin` is the one place that depends on your crate and puts it in the
+registry.
 
 ### Key types at a glance
 
@@ -166,12 +171,15 @@ The backend owns routes. Everything that lives and dies with one connection, the
 included, belongs in a `DeviceSession` kept in a `SessionTable`:
 
 ```rust
+use std::sync::Arc;
+
 use hypercolor_driver_api::{
     BackendInfo, DeviceBackend, DeviceFrameSink, DiscoveredDevice, Frame, OutputPolicy,
     SkipReason, Submission,
 };
 use hypercolor_driver_support::{DeviceSession, Session, SessionTable};
 use hypercolor_types::device::{DeviceError, DeviceId};
+use tokio::net::UdpSocket;
 
 struct AcmeSession {
     device_id: DeviceId,
@@ -472,7 +480,9 @@ impl PairingCapability for AcmeDriverModule {
 ```
 
 The store encrypts what you give it and keeps it apart from other drivers' entries. Keep secrets
-out of config, control surfaces, `Debug` output, and logs.
+out of config, control surfaces, `Debug` output, and logs. If the device takes its token in the
+URL, treat the whole URL as a secret, path included, and name the call and the device's address in
+errors instead.
 
 A user who has not pressed the button yet is not an error. Return
 `PairDeviceStatus::ActionRequired` with a message that says what to do. The web UI offers pairing
