@@ -11,7 +11,6 @@ pub mod delete_simulator_modal;
 pub mod device_card;
 pub mod device_detail;
 pub mod device_driver_controls;
-pub mod device_metrics_strip;
 pub mod device_pairing_modal;
 pub mod display_preview_surface;
 pub mod effect_card;
@@ -59,6 +58,5 @@ pub mod welcome_overlay;
 pub mod zone_now_playing;
 pub mod zone_tabs;
 
-pub mod bridge_status;
 pub mod unclaimed_hardware;
 pub mod value_slider;

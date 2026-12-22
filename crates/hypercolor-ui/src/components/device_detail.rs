@@ -1,573 +1,625 @@
-//! Device detail sidebar — hardware spec sheet with channels and components.
+//! One device's detail: what it is, how it is doing, and its settings.
+//!
+//! The page docks it beside the list when there is room and lays it over
+//! the list when there is not, so it carries both a back button and a close
+//! button, and the page's width picks one. Facts nobody acts on stay folded
+//! under "Connection and diagnostics".
 
-use std::time::Duration;
+mod diagnostics;
+mod name;
 
-use hypercolor_leptos_ext::events::Input;
-use hypercolor_leptos_ext::prelude::sleep;
+use hypercolor_types::scene::ZoneRole;
 use leptos::prelude::*;
 use leptos_icons::Icon;
 use leptos_use_fn_debounce_throttle::use_throttle_fn_with_arg;
 
-use crate::api::{self, DeviceAuthState};
+use self::diagnostics::Diagnostics;
+use self::name::DeviceName;
+use crate::api::{self, ApiResult, DeviceAuthState, DeviceSummary};
 use crate::app::DevicesContext;
 use crate::components::attachment_panel::WiringPanel;
+use crate::components::device_card::identity::{
+    DeviceEntry, DeviceGroup, Remedy, can_identify, device_screen, kind_summary,
+};
 use crate::components::device_card::{
-    brand_colors, brand_label, brand_vendor, classify_brand, driver_identifier_label,
+    ACCENT_BUTTON, ACTION_BUTTON, DANGER_BUTTON, DeviceMark, DeviceScreenView, ICON_BUTTON,
+    Identify, IdentifyButton, Switch,
 };
 use crate::components::device_driver_controls::DeviceDriverControls;
-use crate::components::device_pairing_modal::needs_pairing;
+use crate::components::empty_state::EmptyState;
 use crate::components::mounting_select::MountingSelect;
-use crate::components::software_conflict_banner::SoftwareConflictHint;
+use crate::components::section_label::{LabelSize, LabelTone, label_class};
+use crate::components::value_slider::{ValueFormat, ValueRange, ValueSlider};
 use crate::icons::*;
+use crate::route_ui::route_href;
 use crate::toasts;
-use crate::vendors::{VendorMark, VendorMarkSize};
+use crate::zones::ZonesContext;
 
-/// Device detail sidebar.
+type DevicesResource = LocalResource<ApiResult<Vec<DeviceSummary>>>;
+
+/// Address of Studio's editor at any width.
+const STUDIO: &str = "/studio?view=editor";
+/// Address of Studio's screens at any width.
+const STUDIO_SCREENS: &str = "/studio?view=editor&surface=screens";
+
+/// Turn a device on or off, and say so if that fails.
+pub fn set_device_enabled(devices: DevicesResource, id: String, enabled: bool) {
+    leptos::task::spawn_local(async move {
+        let change = api::UpdateDeviceRequest {
+            enabled: Some(enabled),
+            ..api::UpdateDeviceRequest::default()
+        };
+        if let Err(error) = api::update_device(&id, &change).await {
+            let verb = if enabled { "on" } else { "off" };
+            toasts::toast_error(&format!("Could not turn this device {verb}: {error}"));
+        }
+        devices.refetch();
+    });
+}
+
 #[component]
 pub fn DeviceDetail(
-    #[prop(into)] device_id: Signal<String>,
-    #[prop(into)] on_pair: Callback<String>,
-    #[prop(into)] on_forget: Callback<String>,
-    #[prop(into)] on_delete_simulator: Callback<String>,
-    /// Names the running software that may be holding this device, if any.
-    #[prop(into, optional)]
-    conflict_hint: MaybeProp<String>,
+    #[prop(into)] entry: Signal<Option<DeviceEntry>>,
+    /// Whether the device list has yet to arrive.
+    #[prop(into)]
+    loading: Signal<bool>,
+    device_id: String,
+    identify: Identify,
+    /// What is wrong right now, beyond what the device itself reports.
+    #[prop(into)]
+    trouble: Signal<Option<String>>,
+    on_close: Callback<()>,
+    on_remedy: Callback<(String, Remedy)>,
+    on_forget: Callback<String>,
+    on_delete_simulator: Callback<String>,
 ) -> impl IntoView {
-    let ctx = expect_context::<DevicesContext>();
-
-    let device = Memo::new(move |_| {
-        let id = device_id.get();
-        ctx.devices_resource
-            .get()
-            .and_then(|r| r.ok())
-            .and_then(|devices| devices.into_iter().find(|d| d.id == id))
-    });
-
-    let (editing_name, set_editing_name) = signal(false);
-    let (name_input, set_name_input) = signal(String::new());
-    let (identify_active, set_identify_active) = signal(false);
-    let (device_brightness, set_device_brightness) = signal(100_u8);
-    let device_signal = Signal::derive(move || device.get());
-
+    let known = Memo::new(move |_| entry.with(Option::is_some));
+    let back = NodeRef::<leptos::html::Button>::new();
+    // Over the list, the detail is a new page and takes focus. Beside it,
+    // the button is not rendered, this does nothing, and focus stays on the
+    // card.
     Effect::new(move |_| {
-        if let Some(dev) = device.get() {
-            set_device_brightness.set(dev.brightness);
+        if let Some(back) = back.get() {
+            let _ = back.focus();
         }
     });
-
-    let save_name = move || {
-        let id = device_id.get();
-        let Some(current_device) = device.get() else {
-            set_editing_name.set(false);
-            return;
-        };
-        let new_name = name_input.get();
-        let next_name = new_name.trim().to_string();
-        if next_name.is_empty() {
-            set_editing_name.set(false);
-            return;
-        }
-        let previous_name = current_device.name.clone();
-        let layout_device_id = current_device.layout_device_id.clone();
-        set_editing_name.set(false);
-        let devices_resource = ctx.devices_resource;
-        leptos::task::spawn_local(async move {
-            let req = api::UpdateDeviceRequest {
-                name: Some(next_name.clone()),
-                enabled: None,
-                brightness: None,
-                display_rotation: None,
-            };
-            if api::update_device(&id, &req).await.is_ok()
-                && let Ok(mut layout) = api::fetch_active_layout().await
-            {
-                let layout_id = layout.id.clone();
-                if crate::layout_utils::sync_device_display_name_in_layout(
-                    &mut layout,
-                    &layout_device_id,
-                    &previous_name,
-                    &next_name,
-                ) {
-                    let _ = api::update_layout(
-                        &layout_id,
-                        &api::UpdateLayoutRequest {
-                            name: None,
-                            description: None,
-                            zones: Some(layout.zones),
-                        },
-                    )
-                    .await;
-                    let _ = api::apply_layout(&layout_id).await;
-                }
-            }
-            devices_resource.refetch();
-        });
-    };
-
-    let toggle_enabled = move || {
-        let Some(dev) = device.get() else { return };
-        let id = dev.id.clone();
-        let currently_active = dev.status != "disabled";
-        let devices_resource = ctx.devices_resource;
-        leptos::task::spawn_local(async move {
-            let req = api::UpdateDeviceRequest {
-                name: None,
-                enabled: Some(!currently_active),
-                brightness: None,
-                display_rotation: None,
-            };
-            match api::update_device(&id, &req).await {
-                Ok(_) => {
-                    devices_resource.refetch();
-                    if currently_active {
-                        toasts::toast_info("Device disabled");
-                    } else {
-                        toasts::toast_success("Device enabled");
-                    }
-                }
-                Err(error) => toasts::toast_error(&format!("Device update failed: {error}")),
-            }
-        });
-    };
-
-    let push_brightness = use_throttle_fn_with_arg(
-        move |brightness: u8| {
-            let Some(dev) = device.get_untracked() else {
-                return;
-            };
-            let id = dev.id.clone();
-            let devices_resource = ctx.devices_resource;
-            leptos::task::spawn_local(async move {
-                let req = api::UpdateDeviceRequest {
-                    name: None,
-                    enabled: None,
-                    brightness: Some(brightness),
-                    display_rotation: None,
-                };
-                if let Err(error) = api::update_device(&id, &req).await {
-                    toasts::toast_error(&format!("Brightness failed: {error}"));
-                    devices_resource.refetch();
-                }
-            });
-        },
-        50.0,
-    );
-
-    let identify = move || {
-        let id = device_id.get();
-        set_identify_active.set(true);
-        leptos::task::spawn_local(async move {
-            if let Err(error) = api::identify_device(&id).await {
-                set_identify_active.set(false);
-                toasts::toast_error(&format!("Identify failed: {error}"));
-                return;
-            }
-            toasts::toast_success("Flashing device");
-            sleep(Duration::from_secs(3)).await;
-            set_identify_active.set(false);
-        });
-    };
 
     view! {
-        <div class="space-y-2.5">
-            {move || device.get().map(|dev| {
-                let brand = classify_brand(&dev);
-                let (rgb, secondary_rgb) = brand_colors(&brand);
-                let vendor_label = brand_label(&brand);
-                let vendor = brand_vendor(&brand);
-                let driver_label = vendor_label.clone().unwrap_or_else(|| {
-                    let identifier = if dev.origin.driver_id.trim().is_empty() {
-                        &dev.origin.backend_id
-                    } else {
-                        &dev.origin.driver_id
-                    };
-                    driver_identifier_label(identifier).unwrap_or_else(|| identifier.to_string())
-                });
-                let route_backend = dev.origin.backend_id.clone();
-                let route_label = (!dev.origin.driver_id.trim().is_empty()
-                    && route_backend != dev.origin.driver_id
-                    && !route_backend.trim().is_empty())
-                .then(|| {
-                    driver_identifier_label(&route_backend).unwrap_or_else(|| route_backend.clone())
-                });
-                let rgb_for_border = rgb.clone();
-                let rgb_for_slider = rgb.clone();
-                let rgb_for_identify = rgb.clone();
-                let dot_rgb = match dev.status.as_str() {
-                    "active" => "80, 250, 123",
-                    "connected" => "130, 170, 255",
-                    "disabled" => "255, 99, 99",
-                    _ => "139, 133, 160",
-                };
-                let enabled = dev.status != "disabled";
-                let pairing_required = needs_pairing(&dev.auth);
-                let auth_state = dev.auth.as_ref().map(|a| a.state);
-                let can_pair = dev.auth.as_ref().map(|a| a.can_pair).unwrap_or(false);
-                let dev_id_for_pair = dev.id.clone();
-                let dev_id_for_forget = dev.id.clone();
-                let descriptor = dev.auth.as_ref().and_then(|a| a.descriptor.clone());
-                let last_error = dev.auth.as_ref().and_then(|a| a.last_error.clone());
-                let bridge_device = dev.clone();
-                let dev_name_for_edit = dev.name.clone();
-                let push_brightness = push_brightness.clone();
-                let mount_device_id = dev.id.clone();
-                let mount_rotation = dev.display_rotation;
-                let hero_bg = format!(
-                    "background: \
-                     radial-gradient(ellipse at 15% 0%, rgba({rgb_for_border}, 0.32) 0%, transparent 55%), \
-                     radial-gradient(ellipse at 95% 15%, rgba({secondary_rgb}, 0.22) 0%, transparent 60%), \
-                     linear-gradient(180deg, rgba({rgb_for_border}, 0.10) 0%, transparent 58%)"
-                );
-
-                let zone_count = dev.segments.len();
-                let connection_endpoint = dev.connection.endpoint.clone();
-                let is_network = dev.connection.transport == "network";
-
-                view! {
-                    // ── Header: Driver chip + Name + status + actions ─────────
-                    // No border-top accent strip — the hero gradient does the branding.
-                    <div class="relative rounded-xl bg-surface-raised border border-edge-subtle/60 overflow-hidden"
-                         style:--glow-rgb=rgb.clone()
-                         style=format!("box-shadow: 0 0 18px rgba({rgb_for_border}, 0.08), inset 0 1px 0 rgba(255,255,255,0.03)")>
-                        // Hero duotone wash
-                        <div class="absolute inset-0 pointer-events-none rounded-xl" style=hero_bg />
-                        // Cross-hatch for depth
-                        <div class="absolute inset-0 pointer-events-none rounded-xl opacity-40"
-                             style="background-image: repeating-linear-gradient(135deg, rgba(255,255,255,0.015) 0px, rgba(255,255,255,0.015) 1px, transparent 1px, transparent 6px)" />
-
-                        <div class="relative px-4 py-3">
-                            // Brand mark + driver label — status lives in the dot next to the name
-                            {(vendor.is_some() || vendor_label.is_some()).then(|| {
-                                let chip_rgb = rgb.clone();
-                                let label = vendor_label.clone();
-                                view! {
-                                    <div class="mb-2 flex items-center gap-2">
-                                        {vendor.map(|v| view! {
-                                            <VendorMark vendor=v size=VendorMarkSize::Sm />
-                                        })}
-                                        {label.map(|label| view! {
-                                            <span class="text-caption font-mono font-bold tracking-[0.16em]"
-                                                  style=format!("color: rgba({chip_rgb}, 0.9)")>
-                                                {label}
-                                            </span>
-                                        })}
-                                    </div>
-                                }
-                            })}
-
-                            <div class="flex items-center gap-2.5 mb-2">
-                                <div class="w-2 h-2 rounded-full shrink-0 dot-alive"
-                                     style=format!("background: rgb({dot_rgb}); box-shadow: 0 0 10px rgba({dot_rgb}, 0.7)") />
-                                {move || if editing_name.get() {
-                                    view! {
-                                        <input
-                                            type="text"
-                                            class="flex-1 bg-surface-overlay border border-edge-subtle rounded px-2 py-0.5 text-sm text-fg-primary
-                                                   focus:outline-none focus:border-accent-muted"
-                                            prop:value=move || name_input.get()
-                                            on:input=move |ev| {
-                                                let event = Input::from_event(ev);
-                                                if let Some(value) = event.value_string() {
-                                                    set_name_input.set(value);
-                                                }
-                                            }
-                                            on:keydown=move |ev| {
-                                                if ev.key() == "Enter" { save_name(); }
-                                                if ev.key() == "Escape" { set_editing_name.set(false); }
-                                            }
-                                            on:blur=move |_| save_name()
-                                        />
-                                    }.into_any()
-                                } else {
-                                    let name = dev_name_for_edit.clone();
-                                    view! {
-                                        <span
-                                            class="text-sm font-medium text-fg-primary cursor-pointer hover:text-accent transition-colors group flex items-center gap-1.5"
-                                            on:click=move |_| {
-                                                set_name_input.set(name.clone());
-                                                set_editing_name.set(true);
-                                            }
-                                        >
-                                            {dev.name.clone()}
-                                            <span class="w-3 h-3 text-fg-tertiary opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-                                                <Icon icon=LuPencil width="12px" height="12px" />
-                                            </span>
-                                        </span>
-                                    }.into_any()
-                                }}
-                            </div>
-
-                            <div class="flex items-center gap-2 text-caption font-mono text-fg-tertiary mb-3">
-                                <span>{driver_label}</span>
-                                {route_label.clone().map(|backend| view! {
-                                    <span class="text-edge-strong">{"\u{b7}"}</span>
-                                    <span>"via " {backend}</span>
-                                })}
-                                {dev.firmware_version.clone().map(|fw| view! {
-                                    <span class="text-edge-strong">{"\u{b7}"}</span>
-                                    <span>"v" {fw}</span>
-                                })}
-                            </div>
-
-                            <crate::components::bridge_status::BridgeStatus device=bridge_device />
-                            {move || conflict_hint.get().map(|text| view! {
-                                <div class="mb-2.5">
-                                    <SoftwareConflictHint text=text />
-                                </div>
-                            })}
-                            // ── Stats chips: LEDs · channels · connection ──
-                            <div class="flex items-center gap-1.5 flex-wrap mb-3">
-                                <span class="inline-flex items-center gap-1 text-caption font-mono px-1.5 py-0.5 rounded-md"
-                                      style=format!(
-                                          "color: rgba({rgb_for_border}, 0.9); \
-                                           background: rgba({rgb_for_border}, 0.10); \
-                                           border: 1px solid rgba({rgb_for_border}, 0.22)"
-                                      )>
-                                    <span class="font-bold tabular-nums">{dev.total_leds}</span>
-                                    <span class="opacity-70">"LEDs"</span>
-                                </span>
-                                <span class="inline-flex items-center gap-1 text-caption font-mono px-1.5 py-0.5 rounded-md
-                                             text-fg-tertiary bg-surface-overlay/25 border border-edge-subtle/35">
-                                    <span class="font-bold tabular-nums text-fg-secondary">{zone_count}</span>
-                                    <span>{if zone_count == 1 { "channel" } else { "channels" }}</span>
-                                </span>
-                                {connection_endpoint.clone().map(|ep| {
-                                    let ep_title = ep.clone();
-                                    view! {
-                                        <span class="inline-flex items-center gap-1 text-caption font-mono px-1.5 py-0.5 rounded-md
-                                                     text-fg-tertiary bg-surface-overlay/25 border border-edge-subtle/35 max-w-[180px]"
-                                              title=ep_title>
-                                            <Icon icon={if is_network { LuGlobe } else { LuCable }}
-                                                  width="10px" height="10px"
-                                                  style=format!("color: rgba({rgb_for_border}, 0.7)") />
-                                            <span class="truncate">{ep}</span>
-                                        </span>
-                                    }
-                                })}
-                            </div>
-
-                            // ── Pairing panel ────────────────────────────────
-                            {match auth_state.as_ref() {
-                                Some(DeviceAuthState::Required) if can_pair => {
-                                    let pair_id = dev_id_for_pair.clone();
-                                    let rgb_pair = rgb.clone();
-                                    let desc_title = descriptor.as_ref().map(|d| d.title.clone());
-                                    Some(view! {
-                                        <div class="mb-3 px-3 py-2.5 rounded-lg border"
-                                             style="background: rgba(255, 183, 77, 0.05); border-color: rgba(255, 183, 77, 0.12)">
-                                            <div class="flex items-center gap-2 mb-1.5">
-                                                <Icon icon=LuKeyRound width="12px" height="12px" style="color: rgba(255, 183, 77, 0.7)" />
-                                                <span class="text-caption font-medium" style="color: rgba(255, 183, 77, 0.8)">
-                                                    {desc_title.unwrap_or_else(|| "Pairing required".to_string())}
-                                                </span>
-                                            </div>
-                                            <p class="text-caption text-fg-tertiary mb-2">
-                                                "This device requires pairing before it can be controlled."
-                                            </p>
-                                            <button
-                                                class="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-caption font-medium transition-all btn-press"
-                                                style=format!(
-                                                    "background: rgba({rgb_pair}, 0.1); color: rgb({rgb_pair}); border: 1px solid rgba({rgb_pair}, 0.15)"
-                                                )
-                                                on:click=move |_| on_pair.run(pair_id.clone())
-                                            >
-                                                <Icon icon=LuZap width="10px" height="10px" />
-                                                "Start pairing"
-                                            </button>
-                                        </div>
-                                    }.into_any())
-                                }
-                                Some(DeviceAuthState::Error) => {
-                                    let pair_id = dev_id_for_pair.clone();
-                                    let forget_id = dev_id_for_forget.clone();
-                                    let rgb_pair = rgb.clone();
-                                    let err_msg = last_error.clone();
-                                    Some(view! {
-                                        <div class="mb-3 px-3 py-2.5 rounded-lg border"
-                                             style="background: rgba(255, 99, 99, 0.05); border-color: rgba(255, 99, 99, 0.12)">
-                                            <div class="flex items-center gap-2 mb-1">
-                                                <Icon icon=LuTriangleAlert width="12px" height="12px" style="color: rgba(255, 99, 99, 0.7)" />
-                                                <span class="text-caption font-medium" style="color: rgba(255, 99, 99, 0.8)">
-                                                    "Authentication error"
-                                                </span>
-                                            </div>
-                                            {err_msg.map(|msg| view! {
-                                                <p class="text-caption text-fg-tertiary mb-2">{msg}</p>
-                                            })}
-                                            <div class="flex items-center gap-2">
-                                                {can_pair.then(|| {
-                                                    let pair_id = pair_id.clone();
-                                                    let rgb_pair = rgb_pair.clone();
-                                                    view! {
-                                                        <button
-                                                            class="flex items-center gap-1 px-2 py-1 rounded-md text-caption font-medium transition-all btn-press"
-                                                            style=format!(
-                                                                "background: rgba({rgb_pair}, 0.1); color: rgb({rgb_pair}); border: 1px solid rgba({rgb_pair}, 0.15)"
-                                                            )
-                                                            on:click=move |_| on_pair.run(pair_id.clone())
-                                                        >
-                                                            <Icon icon=LuRefreshCw width="9px" height="9px" />
-                                                            "Repair"
-                                                        </button>
-                                                    }
-                                                })}
-                                                <button
-                                                    class="flex items-center gap-1 px-2 py-1 rounded-md text-caption font-medium transition-all btn-press
-                                                           text-fg-tertiary bg-surface-overlay/20 border border-edge-subtle hover:text-fg-tertiary"
-                                                    on:click=move |_| on_forget.run(forget_id.clone())
-                                                >
-                                                    <Icon icon=LuTrash2 width="9px" height="9px" />
-                                                    "Forget"
-                                                </button>
-                                            </div>
-                                        </div>
-                                    }.into_any())
-                                }
-                                Some(DeviceAuthState::Configured) => {
-                                    let forget_id = dev_id_for_forget.clone();
-                                    Some(view! {
-                                        <div class="mb-3 px-3 py-2 rounded-lg border flex items-center justify-between"
-                                             style="background: rgba(80, 250, 123, 0.03); border-color: rgba(80, 250, 123, 0.08)">
-                                            <div class="flex items-center gap-2">
-                                                <Icon icon=LuShieldCheck width="11px" height="11px" style="color: rgba(80, 250, 123, 0.5)" />
-                                                <span class="text-caption text-fg-tertiary">"Credentials configured"</span>
-                                            </div>
-                                            <button
-                                                class="text-micro font-medium text-fg-tertiary hover:text-fg-secondary transition-colors"
-                                                on:click=move |_| on_forget.run(forget_id.clone())
-                                            >
-                                                "Forget"
-                                            </button>
-                                        </div>
-                                    }.into_any())
-                                }
-                                _ => None,
-                            }}
-
-                            // ── Brightness (gated when pairing required) ────────
-                            <div class=if pairing_required { "flex items-center gap-3 opacity-40 pointer-events-none" } else { "flex items-center gap-3" }>
-                                <Icon icon=LuSun width="12px" height="12px" style="color: rgba(139, 133, 160, 0.5)" />
-                                <input
-                                    type="range" min="0" max="100" step="1"
-                                    class="flex-1 h-1 rounded-full appearance-none cursor-pointer"
-                                    style=format!("accent-color: rgb({rgb_for_slider})")
-                                    disabled=pairing_required
-                                    prop:value=move || device_brightness.get().to_string()
-                                    on:input=move |ev| {
-                                        let event = Input::from_event(ev);
-                                        if let Some(brightness) = event.value::<u8>() {
-                                            set_device_brightness.set(brightness);
-                                            push_brightness(brightness);
-                                        }
-                                    }
-                                />
-                                <span class="text-caption font-mono tabular-nums text-fg-tertiary w-8 text-right">
-                                    {move || format!("{}%", device_brightness.get())}
-                                </span>
-                            </div>
-
-                            // ── Mounting (display-capable devices only) ────────
-                            <MountingSelect
-                                device_id=Signal::derive(move || Some(mount_device_id.clone()))
-                                rotation=Signal::derive(move || mount_rotation)
-                                class="flex-1 border border-edge-subtle bg-surface-sunken/55 px-2.5 py-1.5 text-caption text-fg-primary"
-                            />
-                        </div>
-
-                        <div class="relative px-4 py-2 bg-surface-overlay/10 border-t border-edge-subtle flex items-center gap-2">
-                            <button
-                                class="text-caption font-medium px-2 py-1 rounded-md transition-all btn-press flex items-center gap-1"
-                                style=move || {
-                                    if enabled {
-                                        "color: rgba(255, 99, 99, 0.7); background: rgba(255, 99, 99, 0.06)".to_string()
-                                    } else {
-                                        "color: rgba(80, 250, 123, 0.7); background: rgba(80, 250, 123, 0.06)".to_string()
-                                    }
-                                }
-                                on:click=move |_| toggle_enabled()
-                            >
-                                {if enabled {
-                                    view! { <Icon icon=LuBan width="10px" height="10px" /> }.into_any()
-                                } else {
-                                    view! { <Icon icon=LuPower width="10px" height="10px" /> }.into_any()
-                                }}
-                                {if enabled { "Disable" } else { "Enable" }}
-                            </button>
-                            // Identify (gated when pairing required)
-                            <button
-                                class="text-caption font-medium px-2 py-1 rounded-md transition-all btn-press flex items-center gap-1"
-                                class:opacity-40=pairing_required
-                                class:pointer-events-none=pairing_required
-                                disabled=pairing_required
-                                style=move || {
-                                    let r = rgb_for_identify.clone();
-                                    if identify_active.get() {
-                                        format!("color: rgb({r}); background: rgba({r}, 0.15)")
-                                    } else {
-                                        format!("color: rgba({r}, 0.6); background: rgba({r}, 0.06)")
-                                    }
-                                }
-                                on:click=move |_| identify()
-                            >
-                                <span class=move || if identify_active.get() { "animate-pulse" } else { "" }>
-                                    <Icon icon=LuZap width="10px" height="10px" />
-                                </span>
-                                {move || if identify_active.get() { "Flashing..." } else { "Identify" }}
-                            </button>
-                        </div>
-                    </div>
-
-                    <DeviceDriverControls device_id=device_id />
-
-                    // ── Empty topology hint (when no zones) ─────────────────
-                    {dev.segments.is_empty().then(|| {
-                        let hint_rgb = rgb.clone();
-                        view! {
-                            <div class="rounded-xl bg-surface-raised border border-edge-subtle overflow-hidden edge-glow">
-                                <div class="px-4 py-3">
-                                    <div class="flex items-center gap-2 mb-2">
-                                        <Icon icon=LuInfo width="13px" height="13px" style=format!("color: rgba({hint_rgb}, 0.6)") />
-                                        <h3 class="text-caption font-medium" style=format!("color: rgba({hint_rgb}, 0.8)")>
-                                            "No Addressable Zones"
-                                        </h3>
-                                    </div>
-                                    <p class="text-caption text-fg-tertiary leading-relaxed">
-                                        "This driver has not reported any controllable LED zones for this device yet."
-                                    </p>
-                                </div>
-                            </div>
-                        }
-                    })}
-
-                    // ── Channels (unified: zone info + component editor) ─────
-                    <WiringPanel device_id=device_id device=device_signal />
-
-                    // ── Simulator lifecycle ─────────────────────────────────
-                    {(dev.origin.driver_id == "simulator").then(|| {
-                        let delete_id = dev.id.clone();
-                        view! {
-                            <div class="rounded-xl bg-surface-raised border border-edge-subtle overflow-hidden edge-glow">
-                                <div class="px-4 py-3 flex items-center justify-between gap-3">
-                                    <div>
-                                        <h3 class="text-caption font-medium text-fg-secondary mb-0.5">"Simulated display"</h3>
-                                        <p class="text-caption text-fg-tertiary leading-relaxed">
-                                            "Deleting stops its face rendering and removes it from layouts and scenes."
-                                        </p>
-                                    </div>
-                                    <button
-                                        class="flex items-center gap-1 px-2 py-1 rounded-md text-caption font-medium transition-all btn-press shrink-0"
-                                        style="background: rgba(255, 99, 99, 0.08); color: rgb(255, 99, 99); border: 1px solid rgba(255, 99, 99, 0.15)"
-                                        on:click=move |_| on_delete_simulator.run(delete_id.clone())
-                                    >
-                                        <Icon icon=LuTrash2 width="9px" height="9px" />
-                                        "Delete"
-                                    </button>
-                                </div>
-                            </div>
-                        }
-                    })}
-                }
-            })}
+        <div class="sticky top-0 z-10 flex h-12 items-center border-b border-edge-subtle bg-surface-base px-2 @min-[760px]:hidden">
+            <button
+                node_ref=back
+                type="button"
+                class="glow-ring inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-lg pl-1 pr-3 text-sm text-fg-secondary hover:text-fg-primary"
+                on:click=move |_| on_close.run(())
+            >
+                <Icon icon=LuChevronLeft width="18px" height="18px" />
+                "Devices"
+            </button>
         </div>
+        {move || if known.get() {
+            view! {
+                <KnownDevice
+                    entry=entry
+                    device_id=device_id.clone()
+                    identify=identify
+                    trouble=trouble
+                    on_close=on_close
+                    on_remedy=on_remedy
+                    on_forget=on_forget
+                    on_delete_simulator=on_delete_simulator
+                />
+            }.into_any()
+        } else if loading.get() {
+            view! {
+                <p class="px-4 py-6 text-sm text-fg-tertiary" role="status">"Loading"</p>
+            }.into_any()
+        } else {
+            view! {
+                <EmptyState
+                    icon=LuCpu
+                    title="This device is gone"
+                    hint="It was removed, or this link is from another computer."
+                >
+                    <button type="button" class=ACTION_BUTTON on:click=move |_| on_close.run(())>
+                        "See all devices"
+                    </button>
+                </EmptyState>
+            }.into_any()
+        }}
+    }
+}
+
+/// The detail of a device the list holds. Built once per device: each part
+/// follows `entry` on its own, so an update to the list never takes an
+/// unsaved edit with it.
+#[component]
+fn KnownDevice(
+    entry: Signal<Option<DeviceEntry>>,
+    device_id: String,
+    identify: Identify,
+    trouble: Signal<Option<String>>,
+    on_close: Callback<()>,
+    on_remedy: Callback<(String, Remedy)>,
+    on_forget: Callback<String>,
+    on_delete_simulator: Callback<String>,
+) -> impl IntoView {
+    let device = Memo::new(move |_| entry.with(|entry| entry.as_ref().map(|e| e.device.clone())));
+    let title = Memo::new(move |_| {
+        entry.with(|entry| {
+            entry
+                .as_ref()
+                .map_or_else(String::new, |entry| entry.title.title.clone())
+        })
+    });
+    let group = Memo::new(move |_| entry.with(|e| e.as_ref().map(|e| e.standing.group)));
+    let id = StoredValue::new(device_id);
+    let is_simulator = Memo::new(move |_| {
+        device.with(|d| {
+            d.as_ref()
+                .is_some_and(|d| d.origin.driver_id == "simulator")
+        })
+    });
+    let is_paired = Memo::new(move |_| {
+        device.with(|device| {
+            device
+                .as_ref()
+                .and_then(|device| device.auth.as_ref())
+                .is_some_and(|auth| {
+                    matches!(
+                        auth.state,
+                        DeviceAuthState::Configured | DeviceAuthState::Error
+                    )
+                })
+        })
+    });
+    // Its lights and options are worth showing once it can be reached or has
+    // been before. One waiting to be paired has reported none.
+    let has_settings = Memo::new(move |_| {
+        group.get() != Some(DeviceGroup::Attention)
+            || device.with(|device| device.as_ref().is_some_and(|d| !d.segments.is_empty()))
+    });
+
+    view! {
+        <div class="divide-y divide-edge-subtle pb-4">
+            <header class="space-y-3 px-4 py-4">
+                <div class="flex items-start gap-3">
+                    {move || device.get().map(|device| view! {
+                        <DeviceMark device=device quiet=!matches!(
+                            group.get(),
+                            Some(DeviceGroup::Connected | DeviceGroup::Attention)
+                        ) />
+                    })}
+                    <div class="min-w-0 flex-1">
+                        <DeviceName device=device title=title />
+                        <p class="mt-0.5 text-xs leading-snug text-fg-secondary">
+                            {move || entry.get().map(|entry| about(&entry))}
+                        </p>
+                    </div>
+                    <div class="-mr-1 -mt-1 hidden @min-[760px]:block">
+                        <button
+                            type="button"
+                            class=ICON_BUTTON
+                            aria-label="Close device details"
+                            title="Close"
+                            on:click=move |_| on_close.run(())
+                        >
+                            <Icon icon=LuX width="16px" height="16px" />
+                        </button>
+                    </div>
+                </div>
+
+                <Health entry=entry trouble=trouble identify=identify device_id=id.get_value() title=title />
+                <Notices entry=entry trouble=trouble on_remedy=on_remedy />
+            </header>
+
+            <Screen device=device title=title group=group />
+
+            <Show when=move || has_settings.get()>
+                <Settings device=device group=group />
+                <Placement entry=entry />
+                <DeviceDriverControls device_id=id.get_value() />
+                <WiringPanel device_id=Signal::stored(id.get_value()) device=device />
+            </Show>
+
+            <Diagnostics device=device device_id=id.get_value() />
+
+            <Show when=move || is_paired.get()>
+                <FarewellRow
+                    title="Paired"
+                    detail="Forgetting the pairing stops Hypercolor from lighting this device until you pair it again."
+                    action="Forget pairing"
+                    on_click=Callback::new(move |()| on_forget.run(id.get_value()))
+                />
+            </Show>
+            <Show when=move || is_simulator.get()>
+                <FarewellRow
+                    title="Simulated screen"
+                    detail="Deleting it also takes it out of your scenes and layouts."
+                    action="Delete"
+                    on_click=Callback::new(move |()| on_delete_simulator.run(id.get_value()))
+                />
+            </Show>
+        </div>
+    }
+}
+
+/// What the device is, under its name.
+fn about(entry: &DeviceEntry) -> String {
+    let kind = kind_summary(&entry.device);
+    let mut facts = Vec::new();
+    if let Some(product) = &entry.title.product {
+        facts.push(product.clone());
+    }
+    facts.push(kind);
+    if entry.device.bridge.is_some() {
+        facts.push("through OpenRGB".to_owned());
+    }
+    facts.join(" \u{b7} ")
+}
+
+/// How the device is doing, in one line, with the way to find it.
+#[component]
+fn Health(
+    entry: Signal<Option<DeviceEntry>>,
+    trouble: Signal<Option<String>>,
+    identify: Identify,
+    device_id: String,
+    title: Memo<String>,
+) -> impl IntoView {
+    let id = StoredValue::new(device_id);
+    let can_flash =
+        Memo::new(move |_| entry.with(|e| e.as_ref().is_some_and(|e| can_identify(&e.device))));
+    view! {
+        {move || entry.get().map(|entry| {
+            let group = entry.standing.group;
+            let tone = match (group, trouble.with(Option::is_some)) {
+                (DeviceGroup::Attention, _) | (DeviceGroup::Connected, true) => "bg-status-warning",
+                (DeviceGroup::Connected, false) => "bg-status-success",
+                (DeviceGroup::Away | DeviceGroup::Off, _) => "bg-fg-tertiary",
+            };
+            view! {
+                <div class="flex min-h-8 items-center justify-between gap-3">
+                    <p class="flex min-w-0 items-center gap-2 text-sm text-fg-primary">
+                        <span class=format!("h-1.5 w-1.5 shrink-0 rounded-full {tone}") />
+                        {entry.standing.label.clone()}
+                    </p>
+                    <Show when=move || can_flash.get()>
+                        <IdentifyButton identify=identify device_id=id.get_value() title=title with_label=true />
+                    </Show>
+                </div>
+                {twins_note(&entry).map(|note| view! {
+                    <p class="text-xs leading-relaxed text-fg-secondary">{note}</p>
+                })}
+            }
+        })}
+    }
+}
+
+/// How to tell this device from its twins, while it can be reached.
+fn twins_note(entry: &DeviceEntry) -> Option<String> {
+    let twins = entry.title.twins;
+    if twins < 2 || entry.standing.group != DeviceGroup::Connected {
+        return None;
+    }
+    let how = if can_identify(&entry.device) {
+        "Identify flashes this one, so you know which to name."
+    } else {
+        "The picture below is what this one is showing."
+    };
+    Some(format!("You have {twins} of these. {how}"))
+}
+
+// ── Notices ─────────────────────────────────────────────────────────────────
+
+/// A short note with its action, in a box.
+#[component]
+fn Notice(
+    warns: bool,
+    #[prop(into)] title: String,
+    #[prop(into)] detail: String,
+    #[prop(optional)] children: Option<Children>,
+) -> impl IntoView {
+    let (frame, icon) = if warns {
+        (
+            "border-status-warning/30 bg-status-warning/8",
+            "text-status-warning",
+        )
+    } else {
+        ("border-edge-subtle bg-surface-overlay", "text-fg-tertiary")
+    };
+    view! {
+        <div class=format!("flex gap-2.5 rounded-lg border px-3 py-2.5 {frame}")>
+            <span class=format!("mt-px inline-flex shrink-0 {icon}")>
+                <Icon icon=if warns { LuTriangleAlert } else { LuInfo } width="14px" height="14px" />
+            </span>
+            <div class="min-w-0 flex-1 text-xs leading-relaxed">
+                <p class="font-medium text-fg-primary">{title}</p>
+                <p class="text-fg-secondary [overflow-wrap:anywhere]">{detail}</p>
+                {children.map(|children| view! { <div class="mt-2">{children()}</div> })}
+            </div>
+        </div>
+    }
+}
+
+/// Everything standing between this device and its light, and what to do.
+#[component]
+fn Notices(
+    entry: Signal<Option<DeviceEntry>>,
+    trouble: Signal<Option<String>>,
+    on_remedy: Callback<(String, Remedy)>,
+) -> impl IntoView {
+    move || {
+        let entry = entry.get()?;
+        let standing = entry.standing.clone();
+        let warns = standing.group == DeviceGroup::Attention;
+        let id = entry.device.id.clone();
+        // Turning it on is the switch's job, a little further down.
+        let remedy = standing.remedy.filter(|remedy| *remedy != Remedy::TurnOn);
+        let connected = standing.group == DeviceGroup::Connected;
+        let no_parts = connected && entry.device.segments.is_empty();
+        Some(view! {
+            {standing.help.map(|help| view! {
+                <Notice warns=warns title=if warns { "What to do" } else { "What this means" } detail=help>
+                    {remedy.map(|remedy| {
+                        let id = id.clone();
+                        view! {
+                            <button
+                                type="button"
+                                class=ACCENT_BUTTON
+                                on:click=move |_| on_remedy.run((id.clone(), remedy))
+                            >
+                                <Icon icon=LuKeyRound width="12px" height="12px" />
+                                {remedy.label()}
+                            </button>
+                        }
+                    })}
+                </Notice>
+            })}
+            {connected.then(|| trouble.get()).flatten().map(|trouble| view! {
+                <Notice
+                    warns=true
+                    title=trouble
+                    detail="If its lights look stuck, quit other lighting programs or plug the device in again."
+                />
+            })}
+            {no_parts.then(|| view! {
+                <Notice
+                    warns=false
+                    title="No lights found yet"
+                    detail="This device is connected but has not reported any lights Hypercolor can set."
+                />
+            })}
+            {entry.device.experimental.then(|| view! {
+                <Notice
+                    warns=false
+                    title="Experimental support"
+                    detail="Nobody has confirmed this device on real hardware yet. If something is off, please report it."
+                />
+            })}
+        })
+    }
+}
+
+// ── Sections ────────────────────────────────────────────────────────────────
+
+/// The heading of a detail section.
+#[component]
+pub(crate) fn SectionTitle(#[prop(into)] text: String) -> impl IntoView {
+    view! {
+        <h3 class=label_class(LabelSize::Small, LabelTone::Default)>{text}</h3>
+    }
+}
+
+/// What the device's own screen is showing.
+#[component]
+fn Screen(
+    device: Memo<Option<DeviceSummary>>,
+    title: Memo<String>,
+    group: Memo<Option<DeviceGroup>>,
+) -> impl IntoView {
+    // Rebuilt only when the panel or its mount changes: a rebuilt preview
+    // starts from its still again.
+    let panel = Memo::new(move |_| {
+        if group.get() != Some(DeviceGroup::Connected) {
+            return None;
+        }
+        device.with(|device| {
+            let device = device.as_ref()?;
+            Some((device_screen(device)?, device.display_rotation))
+        })
+    });
+    move || {
+        let (screen, _) = panel.get()?;
+        let device = device.get_untracked()?;
+        Some(view! {
+            <section class="space-y-3 px-4 py-4">
+                <div class="flex items-center justify-between gap-3">
+                    <SectionTitle text="On its screen" />
+                    <a class="glow-ring touch-hit relative rounded text-xs text-accent hover:underline" href=route_href(STUDIO_SCREENS)>
+                        "Change in Studio"
+                    </a>
+                </div>
+                <DeviceScreenView
+                    device=device
+                    screen=screen
+                    title=title.get_untracked()
+                    class=if screen.circular { "mx-auto w-44" } else { "w-full" }
+                />
+            </section>
+        })
+    }
+}
+
+/// On or off, brightness, and how a screen is mounted.
+#[component]
+fn Settings(
+    device: Memo<Option<DeviceSummary>>,
+    group: Memo<Option<DeviceGroup>>,
+) -> impl IntoView {
+    let devices = expect_context::<DevicesContext>().devices_resource;
+    let enabled =
+        Memo::new(move |_| device.with(|d| d.as_ref().is_some_and(|d| d.status != "disabled")));
+    // A bridge copy of a device lit directly is off by the daemon's rule,
+    // and no switch changes that.
+    let switchable = Memo::new(move |_| group.get() != Some(DeviceGroup::Off) || !enabled.get());
+    let brightness = Memo::new(move |_| {
+        device.with(|device| {
+            device
+                .as_ref()
+                .map_or(1.0, |device| f32::from(device.brightness) / 100.0)
+        })
+    });
+    let mount = Memo::new(move |_| device.with(|d| d.as_ref().and_then(|d| d.display_rotation)));
+
+    let write_brightness = move |value: f32, settled: bool| {
+        let Some(id) = device.with_untracked(|d| d.as_ref().map(|d| d.id.clone())) else {
+            return;
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let percent = (value * 100.0).round().clamp(0.0, 100.0) as u8;
+        leptos::task::spawn_local(async move {
+            let change = api::UpdateDeviceRequest {
+                brightness: Some(percent),
+                ..api::UpdateDeviceRequest::default()
+            };
+            let written = api::update_device(&id, &change).await;
+            if let Err(error) = &written {
+                toasts::toast_error(&format!("Could not change the brightness: {error}"));
+            }
+            if settled || written.is_err() {
+                devices.refetch();
+            }
+        });
+    };
+    let follow_drag =
+        use_throttle_fn_with_arg(move |value: f32| write_brightness(value, false), 50.0);
+
+    view! {
+        <section class="space-y-1 px-4 py-3" aria-label="Settings">
+            <Show when=move || switchable.get()>
+                <div class="flex min-h-9 items-center justify-between gap-4 pointer-coarse:min-h-11">
+                    <span class="text-sm text-fg-primary">"Light this device"</span>
+                    <Switch
+                        label="Light this device"
+                        checked=enabled
+                        on_change=Callback::new(move |on: bool| {
+                            if let Some(id) = device.with_untracked(|d| d.as_ref().map(|d| d.id.clone())) {
+                                set_device_enabled(devices, id, on);
+                            }
+                        })
+                    />
+                </div>
+            </Show>
+            <Show when=move || enabled.get()>
+                <div class="-mx-3">
+                    <ValueSlider
+                        label="Brightness"
+                        value=brightness
+                        range=ValueRange { min: 0.0, max: 1.0, step: 0.01 }
+                        format=ValueFormat::percent()
+                        default=Some(1.0)
+                        on_input=Some(Callback::new({
+                            let follow_drag = follow_drag.clone();
+                            move |value: f32| { follow_drag(value); }
+                        }))
+                        on_commit=Some(Callback::new(move |value: f32| write_brightness(value, true)))
+                        label_class="w-24 shrink-0 text-sm text-fg-primary"
+                    />
+                </div>
+            </Show>
+            <Show when=move || mount.get().is_some()>
+                <div class="flex min-h-9 items-center justify-between gap-4 pointer-coarse:min-h-11">
+                    <span class="shrink-0 text-sm text-fg-primary">"Mounting"</span>
+                    <MountingSelect
+                        device_id=Signal::derive(move || device.with(|d| d.as_ref().map(|d| d.id.clone())))
+                        rotation=mount
+                        class="min-w-36 border border-edge-subtle bg-surface-overlay px-3 py-1.5 text-xs text-fg-primary"
+                    />
+                </div>
+            </Show>
+        </section>
+    }
+}
+
+/// Which zones hold the device, with the way to change that.
+#[component]
+fn Placement(entry: Signal<Option<DeviceEntry>>) -> impl IntoView {
+    let zones = use_context::<ZonesContext>();
+    let place = Memo::new(move |_| {
+        entry.with(|entry| {
+            let entry = entry.as_ref()?;
+            let reachable = entry.standing.group == DeviceGroup::Connected;
+            match entry.zone_phrase() {
+                Some(phrase) => Some((phrase, entry.device.layout_device_id.clone(), true)),
+                None if reachable && entry.is_unplaced() => {
+                    Some((String::new(), entry.device.layout_device_id.clone(), false))
+                }
+                None => None,
+            }
+        })
+    });
+    move || {
+        let (phrase, layout_device_id, placed) = place.get()?;
+        // Studio opens on the zone the app is looking at.
+        let open_zone = move |_| {
+            let Some(zones) = zones.filter(|_| placed) else {
+                return;
+            };
+            let holder = zones.active_scene.with_untracked(|scene| {
+                scene.as_ref().and_then(|scene| {
+                    scene
+                        .zones
+                        .iter()
+                        .find(|zone| {
+                            zone.role != ZoneRole::Display
+                                && zone.members.iter().any(|m| m.device_id == layout_device_id)
+                        })
+                        .map(|zone| zone.id.to_string())
+                })
+            });
+            if holder.is_some() {
+                zones.focused_zone.set(holder);
+            }
+        };
+        Some(view! {
+            <section class="flex items-start justify-between gap-4 px-4 py-3" aria-label="Zone">
+                <div class="min-w-0">
+                    <p class="text-sm text-fg-primary">
+                        {if placed { phrase } else { "Not in a zone".to_owned() }}
+                    </p>
+                    <p class="text-xs leading-relaxed text-fg-tertiary">
+                        {if placed {
+                            "The zone it plays in"
+                        } else {
+                            "Nothing plays on it until you add it to one."
+                        }}
+                    </p>
+                </div>
+                <a class=ACTION_BUTTON href=route_href(STUDIO) on:click=open_zone>
+                    {if placed { "Open in Studio" } else { "Add in Studio" }}
+                </a>
+            </section>
+        })
+    }
+}
+
+/// The last rows: undoing the pairing, or removing a simulated screen.
+#[component]
+fn FarewellRow(
+    title: &'static str,
+    detail: &'static str,
+    action: &'static str,
+    on_click: Callback<()>,
+) -> impl IntoView {
+    view! {
+        <section class="flex items-start justify-between gap-4 px-4 py-3" aria-label=title>
+            <div class="min-w-0">
+                <p class="text-sm text-fg-primary">{title}</p>
+                <p class="text-xs leading-relaxed text-fg-tertiary">{detail}</p>
+            </div>
+            <button type="button" class=DANGER_BUTTON on:click=move |_| on_click.run(())>
+                {action}
+            </button>
+        </section>
     }
 }
