@@ -68,7 +68,11 @@ lsusb -v -d <vid>:<pid>
 udevadm info -a -n /dev/hidrawN
 ```
 
-Unplug and replug before you decide a rule does not work.
+Unplug and replug before you decide a rule does not work, and check that the
+account is in the `users` group. `GROUP="users"` is what grants access. On
+current systemd the `uaccess` tag does nothing in a file numbered 99, because
+`73-seat-late.rules` has already run. "Check your access" in
+`docs/content/hardware/usb-devices.md` has the whole account.
 
 ## Proving the interface is safe
 

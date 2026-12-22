@@ -1,44 +1,92 @@
-# Live Preview Workflow
+# See what your build draws
 
-The live preview surface is the web UI. Run the daemon and the UI dev server
-together and open the UI:
+How to look at the web UI, the canvas, an effect, or a display face while you
+work on Hypercolor from a checkout.
 
-```bash
-just dev
-```
+If Hypercolor is already running on this machine, everything here that talks to
+port 9420 talks to that one, and changes its lights. Only one daemon runs at a
+time, so stop the installed one before you start your own.
 
-That serves the UI on `http://127.0.0.1:9430` and proxies its API calls to the
-daemon on `:9420`. The dashboard's canvas preview shows the composed render
-canvas; `/preview?display=<device-id>` opens one display's full-screen face.
+## Pick a view
 
-The daemon used to serve its own standalone preview page at
-`http://127.0.0.1:9420/preview`. Spec 76 wave 3.2c deleted it: the UI renders
-the same surfaces through the real preview pipeline, and the daemon's route
-shadowed the UI's own `/preview` route whenever the daemon served the UI.
+| You are changing | Look at it with | Needs a daemon |
+| --- | --- | --- |
+| The web UI | `just dev`, or `just ui-dev` beside a running daemon | Yes |
+| The compositor, layers, or a scene | The dashboard preview, or `hypercolor effects capture` | Yes |
+| An effect, by itself | `just effect-sheet NAME` | No |
+| A display face | `just face-dev NAME`, then `/preview` in the web UI | Yes |
 
-## HTML Effects (Servo)
-
-LightScript-compatible HTML effects require the Servo renderer feature:
+## The web UI
 
 ```bash
-./scripts/run-preview-servo.sh
+just dev         # a daemon and the UI dev server together
+just ui-dev      # the UI dev server only, against a daemon on :9420
+just ui-dev 9431 # on another port, beside someone else's dev server
 ```
 
-This uses `./scripts/servo-cache-build.sh` under the hood so Servo/mozjs
-artifacts are reused across runs. Use this script when you want a Servo daemon
-with its hard-coded test environment; use `just daemon-servo` when you need the
-full general-purpose Servo daemon (the recipe is also what
-`SERVO_BUILD_CACHING.md` documents for CI and service-mode use).
+Open `http://127.0.0.1:9430`. The page reloads when you save. `just dev` also
+prints a link that ends in `#` and a long code. Use that one to change the
+protected capture settings, such as screen capture and keyboard input.
 
-If you need a custom bind address:
+The page at `http://localhost:9420` is not the dev server. The daemon serves the
+last production build there, so run `just ui-build` before you judge anything on
+that port. A build older than a week logs a warning when the daemon starts.
+
+## The canvas
+
+The dashboard shows the canvas as the compositor finished it. To save what is
+rendering right now:
 
 ```bash
-./scripts/run-preview-servo.sh --bind 0.0.0.0:9420
+hypercolor effects capture -o canvas.png
+hypercolor effects capture -o wave.png --frames 6 --interval-ms 200
 ```
 
-## Notes
+The second command writes one file per frame, which is the way to judge motion.
 
-- The effect library defaults to runnable effects only; the filter in the UI
-  reveals the rest.
-- Without the Servo feature the daemon logs that HTML rendering is unavailable
-  and HTML effects stay non-runnable.
+## An effect
+
+`just effect-sheet` builds an effect, plays it in headless Chromium, and saves a
+contact sheet: the canvas on top, and what a device's LEDs would sample from it
+underneath. It never contacts a daemon.
+
+```bash
+just effect-sheet fracture --device huntsman
+```
+
+[The effect dev workflow](../content/effects/dev-workflow.md) covers its options
+and the loop for running an effect on real lights.
+
+## A display face
+
+`just face-dev system-pulse` builds a face, puts it on a simulated round screen
+and a simulated strip, and does it again on every save. Watch one at:
+
+```text
+http://127.0.0.1:9430/preview?display=<device-id>
+```
+
+Without `?display=`, the page picks the first display. `hypercolor devices list`
+prints the IDs.
+
+A simulated display draws only while someone is watching. If you ask
+`GET /api/v1/displays/{id}/frame` for a picture with no preview open, it answers
+404.
+
+## Card artwork
+
+The pictures on effect cards come from a running daemon:
+
+```bash
+just capture-screenshots --effect borealis  # leave the flag off to do them all
+just browse-drafts                          # a page for comparing the drafts
+just sync-covers --effect borealis --force  # save the draft as the effect's cover
+```
+
+`just capture-screenshots` applies each effect in turn to the daemon's primary
+zone and clears the scene when it finishes. It does not put back what was
+playing. `just capture-faces` does the same job for faces, on the simulated
+displays that `just face-dev` creates, and does restore them.
+
+[Adding an effect](../content/contributing/adding-an-effect.md) covers what the
+cover has to look like.

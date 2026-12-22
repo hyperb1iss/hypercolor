@@ -1,317 +1,262 @@
 +++
 title = "Common issues"
-description = "First-run and daemon startup issues: port 9420 conflicts, systemd-user linger and XDG_RUNTIME_DIR on Linux, and Windows service gotchas."
+description = "Every light is dark, one zone is dark, the daemon will not start or does not come back after a reboot, the preview is black, or something changed and you want it back."
 weight = 50
 +++
 
-This page covers first-run and daemon startup failures that are not hardware, audio, or network related. They share a common character: the daemon either silently refuses to start, starts with reduced capability, or appears healthy while one subsystem is broken.
+Each section starts from something you can see, gives you one check, and then the fix. If you have not run `hypercolor diagnose` yet, [start there](@/troubleshooting/_index.md#run-one-check-first): it often names the section you need.
 
-Run the built-in self-check first; it catches most of these automatically:
+## Everything is dark
 
-```bash
-hypercolor diagnose
-```
-
-For devices not showing up at all, see [Devices not found](@/troubleshooting/devices-not-found.md). For audio-reactive effects staying static, see [Audio not reacting](@/troubleshooting/audio-not-reacting.md).
-
----
-
-## Port 9420 already in use
-
-**Symptom:** The daemon exits immediately with an error containing `failed to bind API server to 127.0.0.1:9420` or `Os error 98 (address already in use)`.
-
-**Why it happens:** Only one process can bind a given address and port. The daemon has a single-instance guard that prints `hypercolor-daemon is already running; exiting` when it fires correctly, but if the previous process died uncleanly (or something else claimed port 9420), the TCP bind fails before the guard is relevant.
-
-**Find what is on the port:**
+The app says Hypercolor is running, but no light is on.
 
 ```bash
-ss -tlnp | grep 9420
+hypercolor diagnose --check render
 ```
 
-Three outcomes:
+Look at the first row, `render loop`:
 
-1. **Another `hypercolor-daemon` process.** A previous instance did not exit cleanly. Stop it:
+| It says | What happened | Fix |
+|---|---|---|
+| `paused by output power: a manual pause` | Someone, or something such as Home Assistant, paused all output. A pause outlives restarts on purpose. | Press the play button (**Resume all output**) in the sidebar, or run `hypercolor effects resume`. |
+| `paused by output power: the last effect was stopped` | The effect was stopped and nothing replaced it. | Apply an effect. |
+| `paused while the session sleeps` | Your session is locked or suspended, and Hypercolor is set to go dark then. | Unlock it. To change that, open **Settings > Session & Power**. |
+| `parked=no_output_consumers` | No connected device wants frames. | Your devices are the problem: see [Devices not found](@/troubleshooting/devices-not-found.md). |
+| `state=running`, and nothing after the tier | Hypercolor is drawing. | Check for unassigned devices, then the brightness, below. |
 
-   ```bash
-   hypercolor service stop
-   # or directly:
-   pkill -x hypercolor-daemon
-   ```
+If it is running and still dark, open Studio and look at the bottom of the device pane. A device Hypercolor has just found waits under **Unassigned**, and stays dark until you add it to a zone. Click **+** on its card. This is the usual reason on a new setup, and after you plug in something new. [Device assignment](@/studio/device-assignment.md) has more.
 
-   Then start fresh: `hypercolor service start`.
+If your devices are already in a zone, the brightness may be at zero. There is one level for the whole rig and one for each zone, and they multiply:
 
-2. **A different process.** Something else owns port 9420. Change Hypercolor's port in `~/.config/hypercolor/hypercolor.toml`:
+```bash
+hypercolor brightness get
+hypercolor zones list
+```
 
-   ```toml
-   [daemon]
-   port = 9421
-   ```
+## One zone is dark
 
-   Tell the CLI where to reach the daemon, either per-command or exported for the session:
+Part of the rig is dark and the rest is fine. Look at that zone's row:
 
-   ```bash
-   export HYPERCOLOR_PORT=9421
-   ```
+```bash
+hypercolor zones list
+```
 
-3. **Nothing is there.** The port is free but the error appeared anyway. This is rare and usually means a stale Unix socket or a loopback-interface permission issue. Check `hypercolor service status` and review the log:
+- **Power is off.** Turn it on from the **Zone options** menu on its tab in **Studio**, or run `hypercolor zones on "Desk"` with your zone's name.
+- **Brightness is low.** It multiplies with the rig's brightness, so a zone at 20% while the rig is at 50% is close to dark. Raise it in the same menu, or run `hypercolor zones set "Desk" --brightness 100`.
+- **There is no effect.** Open the zone in Studio and give it a layer, or apply an effect to it.
+- **It has no members.** Its devices belong to another zone or to none. See [Assigning devices](@/studio/device-assignment.md).
 
-   ```bash
-   hypercolor service logs --lines 50
-   ```
+If the row looks right, the device itself is not lighting: see [Devices not found](@/troubleshooting/devices-not-found.md).
 
-**Verify the daemon is accepting connections:**
+## The daemon will not start
+
+The web UI does not load, and the CLI says it cannot connect. Run the daemon in a terminal and read the last line it prints:
+
+```bash
+hypercolor-daemon
+```
+
+On Windows and macOS the desktop app starts the daemon for you, so read the end of `daemon-supervised.log` instead (tray menu, **Open Logs Folder**).
+
+| Last line | What it means | Fix |
+|---|---|---|
+| `hypercolor-daemon is already running; exiting` | It *is* running, probably on another port or address. | See [Running, but not where you expect](#running-but-not-where-you-expect). |
+| `failed to bind API server to 127.0.0.1:9420` | Another program owns the port. | See [Another program owns port 9420](#another-program-owns-port-9420). |
+| `failed to load config from` a path | The config file has a mistake in it. | The rest of the message says where. Fix it, or rename the file and Hypercolor starts with defaults. |
+| A schema `newer Hypercolor` wrote | You went back to an older release. | See [An older release will not start](#an-older-release-will-not-start). |
+| Nothing: it keeps running | It works. The service is what does not start. | See [The service does not start on its own](#the-service-does-not-start-on-its-own-linux). Press `Ctrl+C` first. |
+
+### Running, but not where you expect
+
+Only one daemon runs at a time. If you changed its port, tell the CLI:
+
+```bash
+export HYPERCOLOR_PORT=9421
+hypercolor status
+```
+
+If you cannot tell what started the running one, stop it and start the one you want. `hypercolor service stop` stops the service. A daemon that came from a terminal stops with `Ctrl+C` there. One that came from the desktop app stops when you quit the app from its tray menu.
+
+### Another program owns port 9420
+
+Find out which:
+
+```bash
+ss -tlnp | grep 9420                      # Linux
+lsof -nP -iTCP:9420 -sTCP:LISTEN          # macOS
+Get-NetTCPConnection -LocalPort 9420      # Windows PowerShell
+```
+
+Stop that program, or move Hypercolor. In [the config file](@/guide/configuration.md#config-file-location):
+
+```toml
+[daemon]
+port = 9421
+```
+
+Start the daemon again and set `HYPERCOLOR_PORT=9421` wherever you use the CLI.
+
+### Check that it is healthy
 
 ```bash
 curl -i http://localhost:9420/health
 ```
 
-A `200 OK` with a JSON body (`status`, `version`, `uptime_seconds`, `checks`) means the daemon is up and healthy. A `503` means it is running but a subsystem is degraded. Connection refused means it is not running.
+`200` means the daemon is up and healthy. `503` means it is still starting, or that a part of it is in trouble: the body lists which, and `hypercolor diagnose` explains it.
 
----
+## The service does not start on its own (Linux)
 
-## Systemd user service fails on first login (Linux)
-
-**Symptom:** `hypercolor service status` shows the service as failed or not started after `hypercolor service enable`. Running `hypercolor service start` manually works, but it does not start automatically at login.
-
-**Why it happens:** Hypercolor installs a systemd *user* unit at `~/.config/systemd/user/hypercolor.service`, managed with `systemctl --user`. The unit is ordered after `graphical-session.target`:
-
-```ini
-After=graphical-session.target dbus.socket
-Wants=graphical-session.target
-```
-
-On headless or SSH-only machines `graphical-session.target` is never reached, so the service never starts automatically. A second issue on headless systems: user systemd sessions are created at login and destroyed at logout, so a daemon started via SSH dies when you disconnect.
-
-**Fix for desktop systems (graphical session present):**
-
-The service should start on login. If it does not, confirm it is enabled:
+The lights work once you run `hypercolor service start`, but not after a reboot. Ask whether the service is enabled:
 
 ```bash
 systemctl --user is-enabled hypercolor
 ```
 
-If the output is `disabled`:
+**It says `disabled`.** Enable it, and it starts each time you log in:
 
 ```bash
 hypercolor service enable
-# equivalent to:
-systemctl --user enable hypercolor
 ```
 
-**Fix for headless and server systems:**
-
-Enable systemd user linger so the user session persists when no one is logged in:
+**It says `enabled`, and nobody logs in to this machine.** Hypercolor runs as a service of your user account, and Linux starts those at your first login and stops them after your last logout. On a headless machine, or one you only reach over SSH, let them run without a login:
 
 ```bash
-loginctl enable-linger "$USER"
+sudo loginctl enable-linger "$USER"
 ```
 
-With linger active the user's systemd instance starts at boot and keeps running indefinitely. The `hypercolor` service can then activate without a graphical session.
-
-Verify linger took effect:
-
-```bash
-loginctl show-user "$USER" | grep Linger
-# Linger=yes
-```
-
-Reload and restart:
-
-```bash
-systemctl --user daemon-reload
-systemctl --user restart hypercolor
-systemctl --user status hypercolor
-```
-
-{% <callout type="info"> %}
-Linger requires systemd 230 or later, which is standard on any distribution shipping systemd since 2016. If `loginctl enable-linger` returns an error, confirm that `systemd-logind` is running: `systemctl status systemd-logind`.
-{% </callout> %}
-
----
-
-## XDG_RUNTIME_DIR not set (Linux, silent failure)
-
-**Symptom:** The daemon starts and LEDs light up, but audio-reactive effects stay static, D-Bus integration is absent, or PipeWire screen capture fails. No error is logged. This appears most often on headless or SSH-only machines.
-
-**Why it happens:** `XDG_RUNTIME_DIR` points to a per-user runtime directory (`/run/user/$UID` on most systems) that holds sockets for PipeWire, PulseAudio, D-Bus, and XDG portals. `systemd-logind` creates it when a user session starts and removes it when the last session ends.
-
-When the daemon runs outside an active user session (started via cron, or via linger but before a first interactive login), `XDG_RUNTIME_DIR` may not exist. The daemon treats the variable as optional and starts successfully, but any subsystem that depends on the runtime directory to locate its socket degrades silently.
-
-Specifically affected:
-
-- **Audio.** PipeWire locates its socket at `$XDG_RUNTIME_DIR/pipewire-0` and PulseAudio at `$XDG_RUNTIME_DIR/pulse/native`. Without the directory, audio capture is unavailable and audio-reactive effects are static.
-- **D-Bus session bus.** The session bus socket lives at `$XDG_RUNTIME_DIR/bus`. Desktop notifications and MPRIS media-player control will not connect.
-- **Screen capture.** `xdg-desktop-portal` (which manages PipeWire screen sharing) depends on the runtime directory.
-
-{% <callout type="warning"> %}
-The daemon does not log a warning when `XDG_RUNTIME_DIR` is missing. Silent static effects on a server install with no errors in the log is the tell. Check the runtime directory first.
-{% </callout> %}
-
-**Diagnose:**
-
-```bash
-# Check whether the directory exists
-ls /run/user/$(id -u)/
-
-# Check for audio sockets
-ls /run/user/$(id -u)/pipewire-0 2>/dev/null || echo "PipeWire socket missing"
-ls /run/user/$(id -u)/pulse/native 2>/dev/null || echo "PulseAudio socket missing"
-
-# Check what the daemon sees
-hypercolor audio devices
-```
-
-**Fix on desktop systems:**
-
-Log out and log back in. `systemd-logind` recreates the runtime directory and restarts the user services that populate it. If the problem persists after a fresh login, check that `systemd-logind` is running:
-
-```bash
-systemctl status systemd-logind
-```
-
-**Fix on headless systems:**
-
-Enable linger first (see [Systemd user service fails on first login](#systemd-user-service-fails-on-first-login-linux) above). With linger active, `systemd-logind` maintains `XDG_RUNTIME_DIR` even without an active session.
-
-If audio or D-Bus integration is required on a headless machine, enable socket activation for those services explicitly:
-
-```bash
-systemctl --user enable --now pipewire.socket pipewire-pulse.socket
-```
-
-For audio-reactive effects on a headless server you may also need a virtual sink or a hardware audio device accessible to the daemon's user. See your distribution's documentation for headless PipeWire or PulseAudio setup.
-
----
-
-## Windows: service mode, hardware support, and firewall
-
-Three Windows-specific situations look like general breakage but have narrow causes.
-
-**A daemon installed as a Windows service sees no keyboard or mouse input.**
-Raw Input cannot cross the session boundary: a service runs on its own window
-station and never receives your desktop's input, and no error is produced
-anywhere. Input-reactive effects silently do nothing. Run the daemon in your
-own session (the desktop app does this for you) rather than as a service. Full
-detail in [Input capture](@/guide/input-capture.md).
-
-**PawnIO hardware setup failed during install.** The installer's
-hardware-access step (PawnIO SMBus modules plus the `HypercolorSmBus` broker
-service) can fail without failing the install. USB and network lighting still
-work, but motherboard and DRAM SMBus lighting stays dark. Re-run the setup from
-Settings → Device Discovery → Hardware Support in the app, or run
-`install-windows-hardware-support.ps1` (shipped in the `tools` folder of the
-install directory, and as `scripts/install-windows-hardware-support.ps1` in the
-repo) from an elevated PowerShell.
-
-**Windows Firewall prompts when the daemon binds beyond loopback.** The
-installer pre-grants inbound firewall rules for the installed daemon and app,
-so a default install never prompts. A daemon run from a different path (a
-source build, a portable copy) or reconfigured to bind non-loopback addresses
-triggers the standard Windows Firewall prompt; allow it, or add an equivalent
-inbound rule, otherwise mDNS discovery responses are dropped.
-
----
-
-## WebSocket preview not connecting
-
-**Symptom:** The daemon is running and devices are lit up, but the web UI canvas preview shows a black rectangle or the TUI spectrum display is empty. The effect is applying to LEDs correctly.
-
-**Why it happens:** The canvas preview and spectrum data travel over a WebSocket connection to `/api/v1/ws` on port 9420. The preview channel is separate from the LED output pipeline, so devices can light up even when the WebSocket handshake fails.
-
-Common causes:
-
-- **Browser extension or proxy blocking the upgrade.** Ad blockers and privacy extensions sometimes intercept WebSocket connections. Try disabling extensions or opening the UI in a private window.
-
-- **Reverse proxy not forwarding WebSocket.** If Hypercolor is behind nginx or Caddy for remote access, the proxy must forward the `Upgrade` header. A misconfigured proxy returns `400 Bad Request` on the handshake, leaving the preview dark while the REST API works.
-
-- **Browser origin refused.** The WebSocket upgrade always admits loopback origins (`localhost`, `127.0.0.1`, and `[::1]`, on any port), the desktop app, the daemon's own origin, and any upgrade that carries an API key, so the bundled UI opened at `localhost` or at the daemon's own address never hits this, and neither does a remote UI you connected with the key. It bites a page served from some other origin, such as a UI dev server on another host, when the daemon has no API key: a keyless daemon refuses every other browser origin, and `cors_origins` does not apply. Set `HYPERCOLOR_API_KEY`, choose `access_mode = "lan_protected"`, and enter the key when the UI asks for its Network API Key. On a keyed daemon, listing an origin in `cors_origins` in `~/.config/hypercolor/hypercolor.toml` lets a page from that origin connect without the key, but only from a browser on the daemon's own machine; a remote browser still needs the key:
-
-  ```toml
-  [web]
-  cors_origins = ["https://lights.example.com"]
-  ```
-
-**Verify the WebSocket endpoint directly:**
-
-```bash
-# requires: cargo install websocat
-websocat ws://localhost:9420/api/v1/ws
-```
-
-You should see a stream of JSON events. If the connection is refused or immediately closed, check the daemon log:
+**It says `enabled` and it failed.** The reason is in the log:
 
 ```bash
 hypercolor service logs --lines 50
 ```
 
-If events arrive in `websocat` but the browser preview is still dark, the problem is on the browser side. Open the developer console and look for WebSocket errors in the Network tab.
+## The daemon cannot reach your desktop session (Linux)
 
----
+USB lighting works, but music, screen capture, and album art do not. This happens when the daemon starts outside your login session: from cron, from a root service, or over SSH on a machine where you are not logged in. Those features live in your session, and the daemon finds them through a variable called `XDG_RUNTIME_DIR`.
 
-## 403: "not a name this daemon answers to"
-
-**Symptom:** the web UI loads from a name like `http://hypercolor.home:9420`,
-but every API call fails with `403 forbidden` and a message saying the host is
-not a name the daemon answers to without an API key.
-
-**Cause:** a request without an API key has to call the daemon by an IP
-address, `localhost`, one of the machine's own host names, or the daemon's
-mDNS name. That rule keeps a malicious web page from reaching your daemon
-through DNS rebinding. A name from your router's DNS is none of those.
-
-**Fix:** add the name to `network.allowed_hosts` and restart the daemon:
-
-```toml
-[network]
-allowed_hosts = ["hypercolor.home"]
-```
-
-Or browse to the daemon's IP address instead, or use an API key. See
-[Host names](@/api/auth-and-security.md#host-names).
-
-If the name belongs to a reverse proxy in front of the daemon, give the daemon
-an API key instead: a keyless daemon refuses relayed requests unless you have
-opened keyless remote access on purpose (see
-[Behind a reverse proxy](@/api/auth-and-security.md#behind-a-reverse-proxy)).
-
----
-
-## Undoing an unwanted change
-
-**Symptom:** Your lights changed, or a scene, layout, or device setting is not what you left it, and you did not change it.
-
-**Find out what changed it.** Every request that changes state (a REST `POST`, `PUT`, `PATCH`, or `DELETE`, a WebSocket `command` with one of those methods, or an MCP tool call that is not read-only) is recorded with its time, method, path, status, the client's socket address, any address it claimed through `X-Forwarded-For` or `X-Real-IP` (kept separately, since any local process can send those headers), its user agent, and the state files it changed. A request whose client disconnects before the response is still recorded, with status `499`, once the work it started has finished. Request bodies, query strings, credentials, and tool arguments are never recorded. Ask the daemon for the newest entries:
+Check whether the running daemon has it:
 
 ```bash
-curl -s 'http://127.0.0.1:9420/api/v1/system/audit?limit=20'
+tr '\0' '\n' < "/proc/$(pidof hypercolor-daemon)/environ" | grep XDG_RUNTIME_DIR
 ```
 
-The same entries are kept on disk as JSON Lines, one object per line, newest at the end of the file, so they survive restarts. The file is `logs/api-audit.jsonl` in the daemon's state directory:
-
-```text
-${XDG_STATE_HOME:-~/.local/state}/hypercolor/logs/api-audit.jsonl   # Linux
-~/Library/Application Support/hypercolor/logs/api-audit.jsonl       # macOS
-%LOCALAPPDATA%\hypercolor\logs\api-audit.jsonl                      # Windows
-```
-
-The file rotates at 4 MiB into `api-audit.1.jsonl` through `api-audit.4.jsonl`, about 70,000 entries in all. Each entry also appears in the daemon log at `info` level.
-
-**Put the previous state back.** The daemon keeps the last ten versions of each state file under `history/` in the same state directory (see `state_history_generations` in [Configuration](@/guide/configuration.md)). List them:
+You should see `XDG_RUNTIME_DIR=/run/user/` and your user number. If nothing prints, stop that daemon and start the user service, which always has it:
 
 ```bash
-hypercolor-daemon history list                  # every store
-hypercolor-daemon history list runtime-state    # just the live session
-hypercolor-daemon history list scenes --json
-```
-
-Each version shows when it was replaced and when it was originally saved. Stop the daemon, restore the version you want, and start it again:
-
-```bash
-hypercolor service stop
-hypercolor-daemon history restore runtime-state 12
 hypercolor service start
 ```
 
-`restore` refuses to run while the daemon is up, because the daemon would write its in-memory state over the restored file. The restore saves the content it replaced as a new version and prints its number, so restoring that number undoes it. Run the command as the same user, with the same `XDG_*` environment, as the daemon, and pass `--config <path>` if the daemon uses a non-default config file.
+On a headless machine, [enable lingering](#the-service-does-not-start-on-its-own-linux) as well, so that the directory exists before anyone logs in. For sound you also need an audio server there:
 
-The stores with history are `config`, `layouts`, `layout-auto-exclusions`, `scenes`, `logical-devices`, `attachment-profiles`, `display-preferences`, `device-settings`, `simulated-displays`, `runtime-state`, `device-aliases`, and `library`. Credentials, discovery caches, and migration journals keep no history.
+```bash
+systemctl --user enable --now pipewire.socket pipewire-pulse.socket
+```
+
+Screen capture needs a desktop to capture, so it does not work on a headless machine.
+
+## The preview is black but the lights work
+
+The preview reaches your browser over a WebSocket, a connection that stays open so the daemon can send frames. The lights do not depend on it. Open the same page in a private window at `http://localhost:9420`, on the machine that runs the daemon.
+
+**It works there.** Something between your browser and the daemon blocks the connection:
+
+- **A browser extension.** Ad blockers and privacy extensions sometimes do this. Allow the Hypercolor address.
+- **A reverse proxy.** The proxy has to forward WebSocket upgrades to `/api/v1/ws`. See [Behind a reverse proxy](@/api/auth-and-security.md#behind-a-reverse-proxy).
+- **A page served from another address**, such as a dashboard that embeds Hypercolor. A daemon without an API key refuses those. See [WebSocket authentication](@/api/auth-and-security.md#websocket-authentication).
+
+**It is black there too.** The effect may be drawing nothing. Apply another one. If that works, see [An effect froze or crashed](@/troubleshooting/performance.md#an-effect-froze-or-crashed).
+
+## 403: "not a name this daemon answers to"
+
+The web UI loads from a name like `http://lights.home:9420`, but every action fails with `403`.
+
+Without an API key, the daemon only answers to an IP address, `localhost`, the machine's own host names, and the name it announces on your network. That stops a malicious web page from reaching it. A name from your router is none of those.
+
+Browse to the daemon's IP address instead, or add the name and restart the daemon:
+
+```toml
+[network]
+allowed_hosts = ["lights.home"]
+```
+
+If the name belongs to a reverse proxy, set an API key instead. See [Host names](@/api/auth-and-security.md#host-names) and [Behind a reverse proxy](@/api/auth-and-security.md#behind-a-reverse-proxy).
+
+## Settings do not survive a restart
+
+A setting works until the daemon restarts, then goes back.
+
+```bash
+hypercolor diagnose --check config
+```
+
+If `config persistence` is a warning, the daemon could not write the file. The row names the file and the error, which is usually a full disk, a read-only folder, or a file that belongs to root because the daemon once ran with `sudo`. Fix that and the daemon saves on its own; it keeps retrying.
+
+If the row passes, the setting may only take effect at startup, or something else may be writing it. See [Undoing an unwanted change](#undoing-an-unwanted-change) to find out what.
+
+If it is a Studio edit that vanished, see [Changes vanish after a daemon restart](@/troubleshooting/studio.md#changes-vanish-after-a-daemon-restart).
+
+## An older release will not start
+
+You went back to 0.10, and it stops with `failed to load scenes from`. Release 0.11 changed how scenes are stored, and 0.10 refuses the new files instead of damaging them. The upgrade kept a copy of the old ones: [Go back to 0.10](@/guide/installation.md#go-back-to-0-10) shows where they are and how to restore them.
+
+## Windows: motherboard and RAM lighting stays dark
+
+USB and network lights work, but the motherboard and memory do not. Open **Settings > Device Discovery** and look at the **Windows SMBus Support** card. That lighting needs a driver called PawnIO and a small background service, and the installer can finish without them.
+
+- **The button says Install support.** Press it, and restart Windows if it asks you to.
+- **The button says Ready.** The support is in place, so the cause is elsewhere. Close other lighting software, then check [SMBus and I2C](@/hardware/smbus-i2c.md) for the hardware Hypercolor can drive.
+- **There is no card.** Hypercolor recognized a motherboard whose lighting it cannot drive over this path.
+
+## Windows: key-reactive effects do nothing
+
+You installed the daemon as a Windows service. Windows keeps services apart from your desktop, so they never see your keyboard or mouse, and `hypercolor diagnose --check input` reports that it needs an interactive desktop session. Let the desktop app run the daemon instead. See [Input capture](@/guide/input-capture.md).
+
+## Windows Firewall asks about Hypercolor
+
+The installer already adds the rules for the copy it installs. You only see the prompt for a copy that runs from somewhere else, such as one you built yourself. Allow it on private networks, or Hypercolor cannot find lights on your network.
+
+## Undoing an unwanted change
+
+A scene, a layout, or a setting is not what you left, and you did not change it.
+
+### Find out what changed it
+
+The daemon records every request that changes something, whether it came from the web UI, a script, or an AI agent. Ask for the newest:
+
+```bash
+curl -s 'http://localhost:9420/api/v1/system/audit?limit=20'
+```
+
+Each entry has the time, what was called, the program and address it came from, and which files it changed. It never contains passwords or the content of the request.
+
+The same entries are on disk, so they outlast a restart. Look for `api-audit.jsonl` under the daemon's state directory, with the newest entry last:
+
+```text
+~/.local/state/hypercolor/logs/                      Linux
+~/Library/Application Support/hypercolor/logs/       macOS
+%LOCALAPPDATA%\hypercolor\logs\                      Windows
+```
+
+### Put it back
+
+If you saved a backup file, **Settings > Backup files > Import backup** restores the whole setup from it.
+
+Otherwise, the daemon keeps earlier versions of each file it stores ([`state_history_generations`](@/guide/configuration.md#daemon) sets how many). List them:
+
+```bash
+hypercolor-daemon history list                  # everything
+hypercolor-daemon history list scenes           # your zones and saved scenes
+hypercolor-daemon history list runtime-state    # which scenes are on, and unsaved looks
+```
+
+Each version has a number and the time it was saved. Stop the daemon, restore the one you want, and start it again:
+
+```bash
+hypercolor service stop
+hypercolor-daemon history restore scenes 12
+hypercolor service start
+```
+
+The restore first saves what it replaces as a new version and prints that number, so you can undo it the same way. It refuses to run while the daemon is up, because the daemon would write over the result.
+
+Run it as the same user as the daemon, and add `--config <path>` if your daemon uses a config file somewhere else. API keys and pairing credentials have no history, so a restore never brings an old key back.

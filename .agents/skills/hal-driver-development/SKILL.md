@@ -241,8 +241,9 @@ Then place the fault using the JSON `snapshot`:
   `display_led_priority_wait_avg_ms`: an LCD sharing the actor with LEDs is
   waiting its turn.
 
-`RUST_LOG=hypercolor_hal=trace,hypercolor_core::device=trace just daemon` prints
-packets in both directions. Do not lower FPS, LED counts, or resolution to hide
+`RUST_LOG=info,hypercolor_hal=trace,hypercolor_core::device=trace just daemon`
+prints packets in both directions. Keep the leading `info`: `RUST_LOG` replaces the
+whole filter, so without it every other target goes silent. Do not lower FPS, LED counts, or resolution to hide
 a symptom.
 
 ## References

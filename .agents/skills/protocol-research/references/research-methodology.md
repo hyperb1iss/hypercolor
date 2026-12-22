@@ -84,7 +84,7 @@ sudo wireshark              # interface usbmon<bus>, filter usb.device_address =
 
 Useful for comparing what Hypercolor sends against a vendor capture, or for
 vendor software in a VM with the device passed through. Hypercolor's own packets
-are also visible with `RUST_LOG=hypercolor_hal=trace just daemon`, which prints
+are also visible with `RUST_LOG=info,hypercolor_hal=trace just daemon`, which prints
 the first 32 bytes.
 
 ## Reading the capture

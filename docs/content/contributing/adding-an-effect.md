@@ -95,7 +95,7 @@ just sync-covers --effect your-effect
 just effect-build your-effect
 ```
 
-The first command applies your effect to the running daemon while it takes pictures, so your lights change, and turns it off afterwards. It leaves its best frames in `effects/screenshots/drafts/`. The second shrinks the top pick and saves it as `cover.webp`. Commit that file. The [screenshots README](https://github.com/hyperb1iss/hypercolor/blob/main/effects/screenshots/README.md) covers effects that need sound or key presses, and faces.
+The first command applies your effect to the running daemon while it takes pictures, so your lights change, and turns it off afterwards. It leaves its best frames in `effects/screenshots/drafts/`. The second shrinks the top pick and saves it as `cover.webp`. Commit that file. If the effect already has a cover, add `--force` to the second command to replace it. The [screenshots README](https://github.com/hyperb1iss/hypercolor/blob/main/effects/screenshots/README.md) covers effects that need sound or key presses, and faces.
 
 Covers are at most 960 pixels wide. The build warns when one is over 256 KB, and the daemon ignores a cover over 1 MB. For an effect without one, the daemon takes its own picture the first time the effect has had the scene to itself for a few seconds.
 

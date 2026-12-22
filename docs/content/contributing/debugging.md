@@ -1,51 +1,155 @@
 +++
 title = "Debugging & diagnostics"
-description = "RUST_LOG targets, trace spans, diagnose command, Servo troubleshooting, and display-face simulator debugging."
+description = "For contributors: find out why a running Hypercolor build misbehaves, from logs and the diagnose report down to frame timing, Servo, and display faces."
 weight = 10
 template = "page.html"
 +++
 
-When things go wrong (devices not responding, effects rendering incorrectly, audio not reacting,
-Servo hanging), here is how to find and fix the problem.
+This page is for people changing Hypercolor who have a daemon running from their checkout. If your lights are wrong and you only want them back, start at [Troubleshooting](@/troubleshooting/_index.md). If you are writing a driver and need to see packets, use the [driver debugging guide](https://github.com/hyperb1iss/hypercolor/blob/main/docs/development/DEBUGGING.md).
 
-## Daemon logs
+| You want to know | Look here |
+|---|---|
+| Why something failed | [Logs](#logs) |
+| Which part of the daemon is unhealthy | [The diagnose report](#read-the-diagnose-report) |
+| Where the time in a frame goes | [Frame timing](#frame-timing) and [GPU passes](#gpu-passes-and-readbacks) |
+| Why an effect is black, frozen, or throws | [HTML effects](#html-effects) |
+| Why a face looks wrong on an LCD | [Display faces](#display-faces) |
+| What changed, and when | [Live events](#live-events) |
 
-The daemon uses `tracing` with a themed console formatter. Control verbosity with `RUST_LOG` or
-the `--log-level` flag. The default is `info`, which logs device connections, effect changes, and
-errors without flooding the terminal.
+## Logs
+
+A daemon you start with `just daemon` prints to its terminal at `debug` for Hypercolor's own crates and `warn` for everything else. An installed service logs at `info`; read it with `hypercolor service logs --follow`.
+
+The filter comes from the first of these that is set: the `RUST_LOG` variable, the `--log-level` flag, `daemon.log_level` in the config file, then `info`.
+
+`RUST_LOG` replaces the whole filter. A filter that names one module silences the rest, warnings included, so give it a base level first:
 
 ```bash
-# Debug logging (recommended starting point)
-RUST_LOG=debug just daemon
-
-# Maximum verbosity: every frame, every USB packet
-RUST_LOG=trace just daemon
-
-# Specific module, rest at info
-RUST_LOG=hypercolor_hal=debug,hypercolor_core::engine=trace just daemon
-
-# Warnings and errors only
-RUST_LOG=warn just daemon
+RUST_LOG=info,hypercolor_core::effect::servo=debug just daemon
 ```
 
-The app shell (`hypercolor-app`) writes a separate rolling log file to the data directory.
-Its default filter is `hypercolor_app=debug,tauri=info,wry=warn`. Override it the same way
-with `RUST_LOG`.
+Avoid a bare `RUST_LOG=debug`. It turns on debug output for every dependency and buries Hypercolor's own lines.
 
-### Key log targets
+A target matches by prefix, so a module path covers everything below it. These are the useful ones:
 
 | Target | What it shows |
 |---|---|
-| `hypercolor_daemon` | API requests, WebSocket connections, startup sequence |
-| `hypercolor_core::engine` | Render loop timing, FPS tier shifts, frame drops |
-| `hypercolor_core::effect` | Effect loading, control updates, renderer state |
-| `hypercolor_core::effect::servo` | Servo worker lifecycle, session create/destroy, circuit breaker |
-| `hypercolor_core::input` | Audio capture, FFT processing, beat detection |
-| `hypercolor_hal` | Device discovery, USB communication, protocol encoding |
-| `hypercolor_hal::drivers::razer` | Razer-specific USB packet detail |
-| `hypercolor_hal::drivers::prismrgb` | PrismRGB chunked protocol detail |
+| `hypercolor_daemon::render_thread` | Slow frames as warnings, and every finished frame with its stage timings at `trace` |
+| `hypercolor_core::engine` | Frame rate tier changes and pauses |
+| `hypercolor_core::effect::servo` | HTML effect sessions, page loads, stalls, and worker failures |
+| `hypercolor_core::input` | Audio, screen, keyboard, and sensor sources |
+| `hypercolor_core::device` | Discovery, connects, and the USB and SMBus output workers |
+| `hypercolor_hal` | Packets and protocol decisions, by driver family |
+| `hypercolor_daemon::api` | REST and WebSocket handling |
+| `hypercolor_daemon::audit_log` | One line per request that changed something |
 
-## GPU execution and readbacks
+The desktop app keeps its own log. [Logs](@/guide/desktop-app.md#logs) says where it and the daemon it supervises write.
+
+## Read the diagnose report
+
+```bash
+hypercolor diagnose                                      # a table
+hypercolor diagnose --check render --check devices       # only some checks
+hypercolor diagnose -j | jq '.snapshot.render'           # the numbers behind it
+hypercolor diagnose --report /tmp/hypercolor-diag.json   # the whole report
+```
+
+The CLI calls `POST /api/v1/diagnose`, which wraps the same body in `.data`. The checks that run by default are `daemon`, `render`, `devices`, `conflicts`, `config`, `input`, `memory`, and `openrgb`. A name the daemon does not know answers with a warning whose detail is `unknown check`. `--system` adds one row with the uptime. `macos_screen_parity` runs only when you ask for it by name, and needs [protected control](@/api/auth-and-security.md).
+
+The table shows row names with spaces where the JSON has underscores.
+
+### Render rows
+
+| Row | Read it like this |
+|---|---|
+| `render_loop` | `state`, and the frame rate `tier` the loop is at. `parked=no_output_consumers` means nothing wants frames, so none are drawn. A paused loop says what paused it. |
+| `render_thread` | The thread behind the loop. `restarts` counts how often it rebuilt itself since startup, and `last_failure` says why. It fails after 3 seconds without a frame. |
+| `gpu_errors` | GPU errors nothing handled. One in the last 10 minutes is a warning. A lost device fails. |
+| `frame_liveness` | The age of the last finished frame: a warning from 2 seconds, a failure from 10. |
+| `led_freshness` | How the last frame reached the LEDs. Any output error fails it. |
+| `multi_zone_sampling` | With several zones on the GPU, how each was sampled. A held zone had no frame, so its LEDs keep their last colors. |
+| `recent_output_sources` | How many of the last 120 frames were new and how many were reused. It never fails. |
+
+When the render thread fails, the daemon rebuilds the pipeline and carries on. After five restarts in five minutes, or when the GPU device is lost, it exits so that its service manager can start a fresh process. Each failure is also written to `render-failure.json` in the state directory, and the next run reports that one as `(earlier daemon run)`.
+
+`led_freshness` and the snapshot carry these flags. They describe the compositor reading LED colors back from the GPU, and have nothing to do with Servo:
+
+| Flag | Meaning |
+|---|---|
+| `gpu_sample_deferred` | The readback was not ready, so the last published colors went out while it finished. |
+| `gpu_sample_stale` | A readback from an earlier frame was still outstanding. |
+| `gpu_sample_queue_saturated` | The sampler had no free slot. |
+| `gpu_sample_wait_blocked` | The render thread had to wait for the GPU. |
+| `gpu_sample_cpu_fallback` | This frame's LEDs were sampled on the CPU instead. |
+
+`output_source` is `current_frame` when the LEDs got the frame that was just drawn. `published_frame` and `routed_reuse` are reused colors: normal when nothing changed, and a sign of a slow GPU when the scene is moving.
+
+### Device rows
+
+| Row | Read it like this |
+|---|---|
+| `registry` | How many devices the daemon tracks. |
+| `output_queues` | One queue per device. `worker_finished` or `errors_total` above zero fails it. |
+| `usb_actor_display_lane` | LED writes go before LCD writes on the same USB device. This is how long the LCD waited; 2 ms or more is a warning. |
+| `display_output_encoder` | Encoding frames for LCD screens. |
+| `smbus_broker` | Windows only: the service that reaches motherboard and memory lighting. |
+| `competing_software` | From the `conflicts` check: other lighting programs that are running. |
+
+`output_queues` warns as soon as `lagging` or `dropped_total` is above zero, and both also count devices that are slower than the render loop by design. To tell a slow device from a struggling one, look at its item in the snapshot:
+
+```bash
+hypercolor diagnose -j | jq '.snapshot.device_output.items[]
+  | {backend_id, fps_target, delivered_fps, coalesced_target_cadence,
+     coalesced_backend_overrun, avg_write_ms, errors_total, last_error}'
+```
+
+A healthy device delivers close to its `fps_target`, and its skipped frames land in `coalesced_target_cadence`. When `coalesced_backend_overrun` climbs, the transport cannot keep up. An `avg_write_ms` above `1000 / fps_target` says the same.
+
+### Other rows
+
+- `config_persistence` warns while the config file on disk is behind the live config, and names the file and the error.
+- The `input` check passes as one row, `source_health`. When a source that something needs is not delivering, you get a row named after it instead, with an error code, the reason, and a remedy.
+- `servo_memory` reads Servo's own memory report. It warns when no HTML effect has started Servo yet, on Windows, where the reporter could bring the daemon down, and in builds without Servo.
+
+## Frame timing
+
+`hypercolor status` shows the current tier and the last frame's total. The snapshot has the breakdown, in microseconds:
+
+```bash
+hypercolor diagnose -j | jq '.snapshot.render.latest_frame
+  | {input_us, producer_us, composition_us, render_us, sample_us, push_us, publish_us, total_us}'
+```
+
+| Field | What it covers |
+|---|---|
+| `producer_us` | Getting the newest picture from each effect |
+| `composition_us` | Blending zones and layers |
+| `render_us` | Both of the above together |
+| `sample_us` | Mapping the canvas to LED positions |
+| `push_us` | Handing colors to the device queues |
+| `publish_us` | Sending frames to previews and other subscribers |
+| `total_us` | The whole frame |
+
+Compare `total_us` with the budget of the tier you expect: 16.6 ms at 60 FPS, 22.2 at 45, 33.3 at 30, 50 at 20, and 100 at 10. A frame that runs over logs `slow LED pipeline frame` with every stage and a `reason`, at most once every two seconds.
+
+`.snapshot.render.recent_window` holds the same counters over the last 120 frames, with averages and 95th percentiles for the device and publish stages.
+
+HTML effects draw on Servo's own thread, so a slow page may not show up in `producer_us`. Its timings are maximums since startup, in milliseconds:
+
+```bash
+curl -s http://localhost:9420/api/v1/system | jq '.data.status.effect_health
+  | {servo_render_frame_max_ms, servo_render_evaluate_scripts_max_ms,
+     servo_render_paint_max_ms, servo_render_readback_max_ms,
+     servo_soft_stalls_total, servo_gpu_import_fallback_reason}'
+```
+
+`servo_render_evaluate_scripts_max_ms` is the effect's JavaScript. A `servo_gpu_import_fallback_reason` that is not `null` means each page is copied through main memory instead of staying on the GPU.
+
+[Effect performance](@/effects/performance.md) explains when the frame rate steps up and down, and [Render pipeline](@/architecture/render-pipeline.md) explains the stages. Fix what makes a frame slow. Never lower a frame rate, resolution, or output rate to make the numbers look better: those are what the project promises.
+
+If the numbers look bad on a machine that should cope, check how the daemon was started. A process inherits the scheduling class of the shell that started it, and on Linux the daemon moves itself back to the normal class where the system allows it. `.data.status.cpu_scheduling` in the same response shows what it runs in, and startup logs a warning when it could not change it.
+
+## GPU passes and readbacks
 
 GPU utilization alone does not measure Hypercolor's rendering cost. Compare delivered FPS,
 GPU clocks, board power, and stage timings over the same workload. Keep the scene, controls,
@@ -104,405 +208,75 @@ pixel copy between readers. WebSocket framing still copies the payload into a co
 wire buffer. The older `full_frame_copy_count` covers producer/publication copies and does
 not include every GPU readback or wire-encoding copy.
 
-## Built-in diagnostics
+## HTML effects
 
-`hypercolor diagnose` posts to `POST /api/v1/diagnose` and runs a set of named health checks
-against the live daemon. The default check set is `daemon`, `render`, `devices`, `conflicts`, `config`, `input`, `memory`, and `openrgb`.
+Nearly every effect is a web page that Servo, an embedded browser engine, draws inside the daemon: canvas and GLSL effects from the SDK, hand-written HTML, and display faces. `just daemon` includes Servo. Only a build with `--no-default-features`, such as the one behind `just e2e-build-cpu`, leaves it out.
 
-```bash
-# Tabular output (the default, easiest to read)
-hypercolor diagnose
-
-# Run specific checks only (repeatable)
-hypercolor diagnose --check render --check devices
-
-# Add verbose system information (GPU, kernel, audio version, uptime)
-hypercolor diagnose --system
-
-# Write a full report file for bug reports
-hypercolor diagnose --report /tmp/hypercolor-report.json
-
-# Raw JSON via REST
-curl -s -X POST http://localhost:9420/api/v1/diagnose | jq
-```
-
-Each check produces a `pass`, `warning`, or `fail` status with a detail string. The summary
-line at the end counts totals across all checks.
-
-### Diagnose checks reference
-
-| Check | Category | What it tests |
-|---|---|---|
-| `daemon` | system | Daemon is running and returns its version |
-| `render` | render | Render loop state, frame liveness (stale > 2 s → warning, > 10 s → fail), LED freshness |
-| `devices` | devices | Registry count, output queue health, USB actor display lane, display output encoder |
-| `config` | config | Config manager availability, and whether the config file holds the live config (`config_persistence` warns with the file and the last write error while a failed write is still retrying) |
-| `input` | input | Input-source lifecycle and data freshness: a demanded source that is failed, unavailable, stopped, degraded, or stale |
-| `memory` | memory | Servo memory-profiler summary (warning on Windows and on builds without the `servo` feature) |
-
-One further check, `macos_screen_parity`, is opt-in: it never runs by default, and requesting it
-requires protected-control authorization, so an unauthenticated call asking for it is rejected
-rather than answered.
-
-The response also includes a `snapshot` object with detailed render timing, USB actor metrics,
-display output encoder counters, and per-device queue state. Inspect it with:
+**Start with what the page printed.** Script errors and console output come back with the line in the author's own file:
 
 ```bash
-curl -s -X POST http://localhost:9420/api/v1/diagnose | jq '.data.snapshot'
+hypercolor effects console --level warn
+hypercolor effects capture -o /tmp/canvas.png
 ```
 
-The per-device items under `snapshot.device_output.items` include accepted and delivered FPS,
-target-cadence versus backend-overrun coalescing, actual transport latency, terminal counters,
-and `last_error`. That split distinguishes healthy latest-wins pacing from a lagging device.
-
-### Servo memory diagnostics
-
-On non-Windows builds with the `servo` feature enabled, the `memory` diagnostic check captures
-Servo's internal memory profiler summary:
+[Dev workflow](@/effects/dev-workflow.md#read-what-your-effect-printed) covers that loop. If the page is fine and it still does not draw, look at the session:
 
 ```bash
-curl -s -X POST http://localhost:9420/api/v1/diagnose \
-  -H 'Content-Type: application/json' \
-  -d '{"checks":["memory"]}' | jq '.data.checks[]'
+curl -s http://localhost:9420/api/v1/system | jq '.data.status.effect_health
+  | {servo_session_creates_total, servo_session_create_failures_total,
+     servo_page_loads_total, servo_page_load_failures_total,
+     servo_soft_stalls_total, servo_breaker_opens_total}'
 ```
 
-The check detail reports process and report counts plus explicit and non-explicit bytes. It is
-useful for tracking long-session Servo memory growth without exposing a parallel endpoint.
+Then read the log with `RUST_LOG=info,hypercolor_core::effect::servo=debug`. All sessions share one worker thread, and these lines tell you what state it is in:
 
-{% <callout type="warning"> %}
-Servo memory reporting is disabled on Windows because the embedded reporter can abort the daemon
-process. The `memory` check returns a warning there, and on builds without the `servo` feature.
-{% </callout> %}
-
-## REST and WebSocket inspection
-
-```bash
-# Full system status (includes audio_available and effect_health)
-curl -s http://localhost:9420/api/v1/system | jq '.data.status'
-
-# Connected devices and their current state
-curl -s http://localhost:9420/api/v1/devices | jq
-
-# Live scene, including real zone and layer ids
-curl -s http://localhost:9420/api/v1/scene | jq
-
-# Real-time event stream (install websocat if needed: cargo install websocat)
-websocat ws://localhost:9420/api/v1/ws | jq
-```
-
-The WebSocket stream shows effect changes, device events, control updates, and frame metrics as
-they happen. It is the fastest way to understand timing and sequencing. See the
-[WebSocket reference](@/api/websocket.md) for channel details and binary frame layout.
-
-## USB debugging
-
-### Permission issues
-
-If devices are discovered but fail to connect, it is almost always a permissions problem:
-
-```bash
-# Check if udev rules are installed
-ls -la /etc/udev/rules.d/99-hypercolor.rules
-
-# Install them (requires sudo)
-just udev-install
-
-# Verify device file permissions
-ls -la /dev/hidraw*
-
-# See recent kernel messages for HID/USB events
-sudo dmesg | grep -i "hid\|usb" | tail -20
-```
-
-The rules grant access to the physically logged-in user via systemd-logind (`TAG+="uaccess"`),
-with `GROUP="users"` as a fallback. After installing them, re-plug the device or reboot so
-existing device nodes pick up the new ACLs.
-
-### Device not discovered
-
-```bash
-# Check if the device is visible to the system
-lsusb
-
-# Get detailed USB descriptor info for a specific device
-lsusb -v -d VENDOR:PRODUCT 2>/dev/null
-
-# List HID device files
-ls /dev/hidraw*
-
-# Watch udev events in real time, then plug in the device
-sudo udevadm monitor --property
-```
-
-If `lsusb` shows the device but it does not appear in Hypercolor, run the daemon at `debug`
-level and look for discovery output from `hypercolor_hal`. The vendor/product ID may not be in
-the device database yet.
-
-## Audio debugging
-
-### Effects not reacting to audio
-
-1. Check that audio capture is working at the system level:
-
-   ```bash
-   # List PulseAudio/PipeWire sources
-   pactl list sources short
-
-   # Confirm a monitor source exists (what you hear through speakers)
-   pactl list sources short | grep monitor
-   ```
-
-2. Check the daemon audio state:
-
-   ```bash
-   curl -s http://localhost:9420/api/v1/system | jq '.data.status.audio_available'
-   ```
-
-3. Enable audio input tracing to see what the daemon receives:
-
-   ```bash
-   RUST_LOG=hypercolor_core::input=debug just daemon
-   ```
-
-{% <callout type="tip"> %}
-For audio-reactive effects, you want a "monitor" source that captures your system audio output.
-On PulseAudio and PipeWire these are named like `alsa_output.*.monitor`.
-{% </callout> %}
-
-## Effect debugging
-
-### Effect not loading
-
-```bash
-# Check daemon logs for loading errors
-RUST_LOG=hypercolor_core::effect=debug just daemon
-
-# List loaded effects after startup
-curl -s http://localhost:9420/api/v1/effects | jq '.data.items[].name'
-```
-
-### Effect rendering issues
-
-Run with effect engine and render loop tracing:
-
-```bash
-RUST_LOG=hypercolor_core::effect=trace,hypercolor_core::engine=debug just daemon
-```
-
-This surfaces which renderer is active, frame timing, control value injection, and audio
-delivery to the effect.
-
-## Servo troubleshooting
-
-HTML effects (TypeScript SDK canvas effects, GLSL shaders via WebGL2, raw HTML, and display
-faces) all render through the Servo worker. Servo has its own failure modes.
-
-### Start the Servo-enabled daemon
-
-The standard `just daemon` command does not include Servo. To test HTML effects you need:
-
-```bash
-just daemon-servo
-```
-
-### Servo-specific log targets
-
-```bash
-RUST_LOG=hypercolor_core::effect::servo=debug just daemon-servo
-```
-
-Key sub-targets:
-
-| Target | What it shows |
+| Log or error | What happened |
 |---|---|
-| `hypercolor_core::effect::servo` | Session lifecycle, page loads, render requests, circuit breaker |
-| `hypercolor_core::effect::servo::worker` | Worker thread spawn/teardown, command channel health |
-| `hypercolor_core::effect::servo::renderer` | `EffectRenderer` facade, render submission timing |
+| `Servo frame render is late; reusing previous frame` | A soft stall: the page took longer than five frames of its own frame rate. The last picture stays up. |
+| `Servo frame render is hard-stalled; surfacing degraded state` | One frame has run for 500 ms. The effect is reported as degraded. |
+| `Servo worker is cooling down after repeated failures; retry in Ns` | The worker failed to start three times in a row. New sessions are refused for 30 seconds, doubling up to 5 minutes. |
+| `Marked shared Servo worker unrecoverable` | A load or a render never came back, and the worker cannot be interrupted safely. Every later HTML effect fails until you restart the daemon. No cooldown clears this. |
 
-### Circuit breaker
+A page that works in Chrome and not here usually relies on something Servo lacks. [Servo CSS support](@/effects/display-faces.md#servo-css-support) lists the CSS that is known to work. For a shader, check which WebGL2 extensions it asks for.
 
-The Servo worker has a circuit breaker that opens after 3 consecutive soft failures and applies
-exponential backoff starting at 30 seconds, capped at 5 minutes. If effects suddenly stop
-rendering after a crash or hang, the breaker may be open.
-
-Signs the breaker has opened:
-
-- Effect applies without error but LEDs stop updating.
-- `hypercolor_core::effect::servo` logs show repeated worker acquisition failures.
-- `servo_breaker_opens_total` increments in the `effect_health` field of the status endpoint.
-
-The breaker resets automatically after the cooldown. Restarting the daemon also clears it.
-Servo telemetry lives under `effect_health` on the status endpoint, not in the diagnose
-snapshot:
+If memory grows over a long session, compare the `servo_memory` row before and after a few effect changes:
 
 ```bash
-curl -s http://localhost:9420/api/v1/system | jq '.data.status.effect_health'
+hypercolor diagnose --check memory
 ```
 
-### Servo session failures
+## Display faces
 
-The Servo worker manages sessions in an `Idle → Loading → Running` state machine. Session
-creation and page load failures are counted under `effect_health`:
+A face draws to an LCD, and a simulated display stands in for the hardware. `just face-dev NAME` builds a face, creates a round and a wide simulator, puts the face on both, and rebuilds on every save. It does that on the daemon at `HYPERCOLOR_URL` (`http://127.0.0.1:9420` by default), so point it at one whose displays you are free to change.
+
+**A simulator only draws while someone is watching.** Its frame route answers `404` until something subscribes to its preview, so a script that only polls the route never gets a picture. Open the display on the **Displays** page, or at `/preview?display=<id>`, and then:
 
 ```bash
-curl -s http://localhost:9420/api/v1/system | jq '
-  .data.status.effect_health |
-  {
-    session_creates: .servo_session_creates_total,
-    session_create_failures: .servo_session_create_failures_total,
-    page_loads: .servo_page_loads_total,
-    page_load_failures: .servo_page_load_failures_total,
-    breaker_opens: .servo_breaker_opens_total
-  }
-'
+curl -s http://localhost:9420/api/v1/displays/<id>/frame -o /tmp/face.jpg
 ```
 
-For full Servo telemetry (render queue waits, GPU import stats, per-frame timing), inspect every
-`servo_*` field under `effect_health`:
+A client can subscribe by itself with the [`display_preview`](@/api/websocket.md#topics) topic.
+
+To check that a face draws at all, watch `servo_render_display_requests_total` in `effect_health` climb. LED effects count in `servo_render_scene_requests_total` instead. If a face is cut off at the edges of a round screen, it ignores the safe area: see [One layout per shape](@/effects/display-faces.md#one-layout-per-shape).
+
+## Live events
+
+The daemon announces every change over its WebSocket, which makes the order of things easy to see:
 
 ```bash
-curl -s http://localhost:9420/api/v1/system | jq '.data.status.effect_health | with_entries(select(.key | startswith("servo_")))'
+websocat ws://localhost:9420/api/v1/ws | jq -c 'select(.type == "event") | {event, data}'
 ```
 
-### Servo CSS and layout constraints
+You are subscribed to events as soon as you connect. [WebSocket](@/api/websocket.md) covers the other topics, among them frame colors, audio spectrum, and per-device metrics.
 
-Servo is not Chrome. The CSS a face can rely on is the pixel-proven matrix in
-[display faces](@/effects/display-faces.md#servo-css-support); anything outside it may be
-ignored without an error, so check the matrix before blaming your layout code.
-
-WebGL2 works via the Servo canvas but not all extensions available in Chrome are present. If a
-GLSL effect works in a browser but not in Hypercolor, check for extension dependencies.
-
-{% <callout type="info"> %}
-There is no native GPU/wgpu shader lane. `EffectSource::Shader` is reserved for future work and
-is not currently executed. GLSL effects run as WebGL2 inside Servo. Do not expect a native
-compiled shader path to be available.
-{% </callout> %}
-
-### Servo OOM or crash
-
-If the daemon process exits or becomes unresponsive while running HTML effects:
-
-1. Run `just daemon-servo` with `RUST_LOG=hypercolor_core::effect::servo=trace` to capture the
-   last log lines before exit.
-
-2. Check Servo memory before and after loading the problematic effect:
-
-   ```bash
-   curl -s -X POST http://localhost:9420/api/v1/diagnose \
-     -H 'Content-Type: application/json' \
-     -d '{"checks":["memory"]}' | jq '.data.checks[]'
-   ```
-
-3. If explicit heap grows unboundedly across effect restarts, the effect may be holding DOM
-   references across render frames. Move all allocations inside the draw callback.
-
-## Display-face simulator debugging
-
-Display faces render to virtual LCD displays. When debugging face effects, use the virtual
-simulator instead of requiring physical hardware.
-
-### Create a simulator via REST
+To find out who made a change after the fact, ask the audit log:
 
 ```bash
-# Create a rectangular simulator (e.g., Corsair LCD module size)
-curl -s -X POST http://localhost:9420/api/v1/simulators/displays \
-  -H 'Content-Type: application/json' \
-  -d '{"name":"test-lcd","width":480,"height":270,"circular":false}' | jq
-
-# Create a circular simulator (e.g., AIO cooler LCD)
-curl -s -X POST http://localhost:9420/api/v1/simulators/displays \
-  -H 'Content-Type: application/json' \
-  -d '{"name":"round-lcd","width":240,"height":240,"circular":true}' | jq
+curl -s 'http://localhost:9420/api/v1/system/audit?limit=20' | jq '.data.items'
 ```
-
-The SDK's `just face-dev NAME` command builds and installs the face, creates a round and a strip
-simulator display, assigns the face to both, and rebuilds on save; it is the recommended
-development loop for display faces.
-
-### Inspect simulator output
-
-The daemon serves a JPEG frame per simulated display. List active simulators first:
-
-```bash
-curl -s http://localhost:9420/api/v1/simulators/displays | jq
-```
-
-Then fetch the current frame:
-
-```bash
-curl -s http://localhost:9420/api/v1/simulators/displays/{id}/frame -o /tmp/face-preview.jpg
-```
-
-The display preview WebSocket channel (binary tags `0x07` and `0x12`) streams JPEG frames to subscribers.
-Those payloads are binary JPEG, not JSON, so you subscribe with a config message rather than
-piping through `jq`. See the [WebSocket reference](@/api/websocket.md) for the `display_preview`
-channel configuration and frame layout.
-
-### Face dev log targets
-
-```bash
-RUST_LOG=hypercolor_core::effect::servo=debug,hypercolor_daemon::render_thread::display_lane=debug just daemon-servo
-```
-
-The `ServoProducerRole::DisplayFaceHtml` variant is tracked separately from scene HTML rendering
-in telemetry. Look for `servo_render_display_requests_total` versus
-`servo_render_scene_requests_total` under `effect_health` on the status endpoint to confirm
-the face is actually submitting render requests.
-
-### Two-geometry face dev
-
-`just face-dev NAME` spins up two simulators at once (a 480x480 round display and a 960x160
-strip) so you can watch a face render on both a circular and a rectangular surface side by
-side. Validate the built artifact before installing with `bun run validate`, which checks
-metadata and render surfaces.
-
-If a face looks wrong on the round display:
-
-1. Check `ctx.display.circular` in your draw function. Round displays clip to a circle, so
-   honor the `safeArea` inset (339x339 centered on a 480x480 round LCD) for content that must
-   stay visible.
-2. Mask with `clip-path: circle()` or the SDK's container mask so corners stay dark on the
-   round panel.
-
-## Common issues quick reference
-
-**"Permission denied" on USB devices**: install udev rules with `just udev-install`, then
-re-plug the device or reboot so existing nodes pick up the new ACLs. The rules use `uaccess`
-for the logged-in user with `GROUP="users"` as a fallback.
-
-**Daemon starts but no devices connect**: run `lsusb` to confirm the device is visible. If
-visible, the VID/PID may not be in the device database. Run at `debug` level and look for
-discovery output from `hypercolor_hal`.
-
-**Effects apply but LEDs show wrong colors**: likely a spatial layout mismatch. In Studio, open
-the zone's tab and check that the device's outputs sit where the device physically is on the
-canvas. Use `hypercolor devices identify <id>` to confirm the device is receiving data.
-
-**Low FPS in the render loop**: enable `RUST_LOG=hypercolor_core::engine=trace` and look for
-frame time spikes. Common causes: slow USB writes (check `avg_write_ms` per device in the
-diagnose snapshot), Servo rendering overhead (check `servo_render_frame_max_ms` under
-`effect_health` on the status endpoint), or too many devices on one USB controller.
-
-**WebSocket connection drops**: the daemon pings clients periodically and drops non-responding
-ones. Verify your client handles WebSocket ping/pong. Also check for reverse proxy or firewall
-idle-connection timeouts.
-
-**Servo circuit breaker open, effects frozen**: wait for the cooldown to expire (30 s minimum,
-up to 5 min with repeated failures) or restart the daemon. If it reopens immediately, set
-`RUST_LOG=hypercolor_core::effect::servo=trace` to capture the failure reason before the
-breaker trips again.
-
-**Servo memory check reports a warning**: on Windows the embedded reporter can abort the daemon
-process, so the check is disabled and answers `warning` with "Servo memory reporting is disabled
-on Windows"; a build without the `servo` feature answers the same way. There is no separate memory
-endpoint, so nothing here returns `404`: `memory` is a check inside `POST /api/v1/diagnose`, which
-is always routed.
 
 ## Related pages
 
-- [Architecture: render pipeline](@/architecture/render-pipeline.md)
-- [Effects: display faces](@/effects/display-faces.md)
-- [Troubleshooting: common issues](@/troubleshooting/common-issues.md)
-- [API: REST reference](@/api/rest.md)
-- [API: WebSocket reference](@/api/websocket.md)
+- [Render pipeline](@/architecture/render-pipeline.md) and [renderer internals](@/architecture/renderer-internals.md)
+- [Adding an effect](@/contributing/adding-an-effect.md)
+- [Adding a driver](@/contributing/adding-a-driver.md)

@@ -12,23 +12,26 @@ just setup
 ```
 
 `scripts/setup.sh` (and `scripts/setup.ps1` on Windows) is the supported
-bootstrap. It installs system packages through apt, dnf, pacman, or Homebrew
-depending on the host, installs rustup and the pinned toolchain, adds the
-`wasm32-unknown-unknown` target to every installed toolchain, installs `just`,
-`trunk`, `cargo-deny`, `tauri-cli`, and optionally `sccache` (preferring
-`cargo-binstall` when present), installs Bun, and runs `bun install` in both
-`crates/hypercolor-ui` and `sdk/`. It is idempotent, so re-running is safe.
+bootstrap. It is safe to run again, and skips what you already have. It installs:
 
-Useful flags, all passed straight through:
+- System packages, through apt, dnf, pacman, Homebrew, or winget
+- rustup, the pinned toolchain, and the `wasm32-unknown-unknown` target
+- `just`, `trunk`, `cargo-deny`, `tauri-cli`, and, if you agree, `sccache`
+- Bun, and the packages of the web UI and the effect SDK
+- The packages of the end-to-end tests if you have npm, and of the Python client
+  if you have uv
 
-- `-y` skips the confirmation prompts.
-- `--no-system` skips system packages, so no sudo is needed.
-- `--minimal` stops after the Rust toolchain and wasm target.
-- `--with-servo` adds the extra dependencies the Servo HTML renderer needs.
+Flags go straight through to the script. Windows spells them its own way:
 
-The rest of this document is the manual fallback: what each operating system
-needs when you would rather install it yourself, plus the platform-specific
-setup the script deliberately leaves alone.
+| Linux and macOS | Windows | What it does |
+| --- | --- | --- |
+| `-y` | `-Yes` | Answers yes to every prompt |
+| `--no-system` | `-NoSystem` | Skips system packages, so Linux needs no sudo |
+| `--minimal` | `-Minimal` | Stops after the Rust toolchain |
+| `--with-servo` | | Adds the extra libraries Servo can need |
+
+The rest of this document is for installing things yourself, plus the
+platform-specific setup the script leaves alone.
 
 ## All platforms
 
@@ -42,9 +45,10 @@ setup the script deliberately leaves alone.
 - **Trunk** and the `wasm32-unknown-unknown` target for the web UI
   (`just ui-dev` prints what it needs if something is missing).
 
-Every `just` build routes through `scripts/cargo-cache-build.sh`, which
-wires up sccache or ccache automatically when installed. Neither is
-required, but Servo builds are dramatically faster with a warm cache; see
+Every `just` build goes through `scripts/cargo-cache-build.sh`, which uses
+sccache or ccache when it finds them. The daemon includes Servo by default, and
+the first build compiles a browser engine, so expect it to take a while. A warm
+cache makes the next clean build much faster; see
 [SERVO_BUILD_CACHING.md](SERVO_BUILD_CACHING.md).
 
 ## Linux
@@ -54,29 +58,27 @@ link against. On Debian/Ubuntu:
 
 ```bash
 sudo apt install \
-  build-essential pkg-config cmake nasm clang lld \
+  build-essential pkg-config cmake nasm clang lld jq \
   libudev-dev libusb-1.0-0-dev libhidapi-dev \
   libasound2-dev libpulse-dev libpipewire-0.3-dev libssl-dev \
   libxdo-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
   libayatana-appindicator3-dev librsvg2-dev
 ```
 
-That set matches what `scripts/setup.sh` installs, so `just setup` covers it.
-The last two lines (GTK, WebKitGTK, appindicator, rsvg) are only needed for the
-desktop app shell and tray; daemon-only work can skip them. `clang` and `lld`
-are load-bearing: the build wrapper selects them for linking.
+`just setup` installs the same set, `jq` included. The last two lines are for the desktop app
+and its tray, so daemon-only work can skip them. The build wrapper links with
+`clang` and `lld`, and `just verify` needs `jq`. Installing `ccache` as well is
+worth it: `just setup` does not, and the build wrapper uses it for C and C++.
 
-Two more worth having: `jq`, which `just verify` needs for the
-`api-doc-route-check` gate, and `ccache`, which the build wrapper picks up
-automatically when installed. Neither is installed by `just setup`.
-
-Building the Servo HTML renderer needs more on top. Passing `--with-servo` to
-the setup script installs the same set:
+Servo, which the daemon includes by default, can need a few more. Plain
+`just setup` leaves them out, and `just setup --with-servo` installs them:
 
 ```bash
 sudo apt install \
   gperf libegl1 libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev
 ```
+
+If you skipped the desktop libraries, install `libfontconfig1-dev` too.
 
 USB and HID device access needs the udev rules:
 
@@ -165,10 +167,11 @@ page offers that restart when it applies.
   full Visual Studio install.
 - **WebView2 runtime** for the app shell. Preinstalled on Windows 11;
   the packaged installer bootstraps it on Windows 10.
-- The build, test, and run recipes carry `[windows]` variants that route
-  through `scripts/cargo-cache-build.ps1`; 41 of the 128 recipes have one. The
-  rest either run unchanged on both platforms or are Unix-only, so check
-  `just --list` before assuming a recipe exists here.
+- The build, test, and run recipes have Windows variants that go through
+  `scripts/cargo-cache-build.ps1`. Some others exist only on Linux and macOS.
+  `just --list` shows the ones you can use.
+- `just app-bundle` accepts exactly one version of `tauri-cli`, the one
+  `just setup` installs.
 
 Optional hardware support:
 
@@ -181,15 +184,18 @@ Optional hardware support:
   requires an interactive session, so prefer the foreground app while
   developing input features.
 
-## Smoke test
-
-Any platform, once set up:
+## Check that it works
 
 ```bash
-just verify     # fmt + lint + test
-just daemon     # daemon on :9420
-just ui-dev     # web UI on :9430, proxying to the daemon
+just verify     # every check for the Rust workspace
+just daemon     # the daemon on :9420
+just ui-dev     # the web UI on :9430, using that daemon
 ```
 
-macOS and Windows app-shell work uses `just app` for the iteration
-build and `just app-bundle` for a native bundle.
+`just daemon` drives real hardware as soon as it starts. If Hypercolor is
+already installed and running on this machine, stop that one first, because only
+one daemon runs at a time.
+
+For the desktop app, use `just app` while you work on it and `just app-bundle`
+for a native bundle. [LIVE_PREVIEW.md](LIVE_PREVIEW.md) shows how to look at
+what your build draws.
