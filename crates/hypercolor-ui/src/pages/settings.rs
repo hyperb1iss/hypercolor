@@ -43,6 +43,11 @@ struct SectionEntry {
 /// Every built-in section, in page order.
 const SECTIONS: &[SectionEntry] = &[
     SectionEntry {
+        id: "appearance",
+        label: "Appearance",
+        icon: LuPalette,
+    },
+    SectionEntry {
         id: "audio",
         label: "Audio",
         icon: LuAudioLines,
@@ -533,6 +538,7 @@ pub fn SettingsPage() -> impl IntoView {
                                 <Show when=move || !searching.get()>
                                     <CaptureLockNotice />
                                 </Show>
+                                <AppearanceSection />
                                 <AudioSection
                                     config=config
                                     on_change=on_change

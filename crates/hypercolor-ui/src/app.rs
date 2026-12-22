@@ -536,6 +536,7 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
     provide_meta_context();
     provide_context(mount.clone());
     crate::viewport::provide_phone_layout();
+    crate::theme::provide_theme();
     leptoaster::provide_toaster();
     crate::toasts::install_root_context();
     provide_context(NavExtensionItems(extension_nav));

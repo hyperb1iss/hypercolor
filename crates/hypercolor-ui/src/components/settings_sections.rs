@@ -24,6 +24,7 @@ const DEFAULT_CANVAS_PRESET: &str = "640x480";
 pub(crate) type SettingsStatus = LocalResource<crate::api::ApiResult<SystemStatus>>;
 
 mod about;
+mod appearance;
 mod audio;
 mod backups;
 mod developer;
@@ -35,6 +36,7 @@ mod session;
 use input::MacosSystemSettingsButton;
 
 pub use about::AboutSection;
+pub use appearance::AppearanceSection;
 pub use audio::AudioSection;
 pub use backups::BackupsSection;
 pub use developer::DeveloperSection;

@@ -58,6 +58,7 @@ pub mod software_conflicts;
 pub mod storage;
 pub mod style_utils;
 pub mod tauri_bridge;
+pub mod theme;
 pub mod thumbnails;
 pub mod toasts;
 pub mod vendors;

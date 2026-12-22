@@ -35,9 +35,12 @@
     <link href="https://api.fontshare.com/v2/css?f[]=satoshi@1,2&display=swap" rel="stylesheet" />
     <link href="https://fonts.bunny.net/css?family=jetbrains-mono:400,500,600,400i|sora:400,500,600" rel="stylesheet" />
     <script>
-        // Restore explicit theme preference before first paint; default stays dark.
+        // Restore the chosen theme before first paint; the default stays dark.
         (function() {
             var t = localStorage.getItem('hc-theme');
+            if (t === 'system') {
+                t = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+            }
             if (t === 'light' || t === 'dark') {
                 document.documentElement.setAttribute('data-theme', t);
             }
