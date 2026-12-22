@@ -1,216 +1,63 @@
 +++
 title = "Choose your install"
-description = "Pick the right Hypercolor install path for your OS and skill level: prebuilt, packaged, or source."
+description = "Compare the ways to install Hypercolor: what each one sets up for you, what it leaves to you, and how it updates."
 weight = 20
 +++
 
-Not every install path is right for every person. This page routes you to the correct one before you spend time on the wrong steps.
+Start with your system. If the first table gives you one answer, take it and go to the steps. The second table is for when you have a choice.
 
-{% <callout type="info"> %}
-Linux, Windows, and macOS are all supported install platforms. Linux
-additionally gets udev rules and a systemd user service. macOS supports screen
-capture and native host input, but it has no SMBus motherboard/DRAM RGB path.
-Screen-lock and suspend behavior works on all three platforms; the idle-dimming
-and laptop-lid settings are accepted but nothing emits those events yet.
-{% </callout> %}
+| You have | Use |
+|---|---|
+| Windows | [The Windows installer](@/guide/installation.md#windows) |
+| A Mac with Apple silicon | [The desktop app](@/guide/installation.md#macos), from Homebrew or the DMG |
+| Ubuntu 24.04 or newer, or Debian 13 or newer | [The `.deb` package](@/guide/installation.md#debian-and-ubuntu-deb) |
+| Arch Linux | [The AUR package](@/guide/installation.md#arch-linux-aur) |
+| NixOS | [The NixOS module](@/guide/installation.md#nixos-and-nix) |
+| Another Linux distribution | [The release installer](@/guide/installation.md#other-distributions-release-installer) |
+| A server or NAS, with lights on the network | [Docker](@/guide/docker.md) |
+| A plan to change Hypercolor itself | [A source build](@/guide/installation.md#build-from-source) |
 
-## Decide in 30 seconds
+## What each path does for you
 
-| I am... | My OS | Go here |
-|---|---|---|
-| A Debian or Ubuntu user | Linux | [`.deb` package](@/download.md#debian-and-ubuntu-deb) |
-| A user on another distribution | Linux | [Prebuilt installer and permissions](#prebuilt-linux) |
-| A regular user who wants things to work | Windows | [Desktop installer](#windows-installer) |
-| A regular user who wants things to work | macOS | [DMG or Homebrew](#macos-dmg) |
-| An Arch Linux user | Linux | [AUR package](#aur) |
-| A WLED or network lighting user with a server or NAS | Linux | [Docker](@/guide/docker.md) |
-| A developer or contributor | Any | [Build from source](#build-from-source) |
+| Path | Device permissions | Starts at login | New versions |
+|---|---|---|---|
+| Windows installer | Sets up motherboard and memory lighting support | Offered on first launch | Run the newer installer |
+| macOS app | None needed for USB devices | Offered on first launch | `brew upgrade --cask`, or replace the app from a new DMG |
+| `.deb` | Installs the udev rules | After one command | Install the newer `.deb` |
+| AUR | Installs the udev rules | After one command | With your AUR helper |
+| NixOS module | Installs the udev rules | Yes | Update the flake input and rebuild |
+| Release installer | You copy the udev rules with `sudo` | Yes | Run it again |
+| Homebrew formula | Does not include the udev rules for Linux | With `brew services` | `brew upgrade` |
+| Docker | No USB or motherboard access | With the container | Pull the new image |
+| Source build, on Linux | Installs the USB rule | Yes | Pull, then install again |
 
-If you are not sure whether you are a developer, you are not a developer. Start with the prebuilt path.
+[Upgrading](@/guide/installation.md#upgrade-hypercolor) has the exact commands, and what to know before moving between versions.
 
----
+## Where the choice matters
 
-## Prebuilt installer (Linux) {% raw %}{#prebuilt-linux}{% endraw %}
+### Release installer {% raw %}{#prebuilt-linux}{% endraw %}
 
-The fastest path on Linux. Downloads the latest release binaries from GitHub,
-verifies them, installs them to `~/.local/bin`, and sets up the systemd user
-service. It never asks for `sudo`, so the udev rules and the `i2c-dev` kernel
-module are left to you.
-
-Run the installer from a trusted Hypercolor checkout with Python 3. The
-checkout pins v0.10.0 for installations transitioning from unsigned releases. Signed releases require
-OpenSSL 3.5 or newer and the authenticated release public key. [Release trust and key setup](https://github.com/hyperb1iss/hypercolor/blob/main/SECURITY.md#release-verification).
-
-```bash
-bash scripts/install-release.sh
-```
-
-No Rust toolchain required. The script is idempotent, so it is safe to re-run to upgrade.
-
-**Supported platforms:** Linux x86_64 and aarch64. The installer also supports
-macOS on Apple silicon and refuses Intel Macs. Use the
-[desktop app](#macos-dmg) for the macOS setup flow.
-
-### Installer options
-
-Pass flags to the local installer:
-
-```bash
-# Pin any tagged release (replace vX.Y.Z with the tag)
-bash scripts/install-release.sh --version vX.Y.Z
-
-# Skip service setup (useful for custom init systems)
-bash scripts/install-release.sh --no-service
-
-# Skip the uninstall confirmation prompt
-bash scripts/install-release.sh --uninstall --yes
-
-# Remove Hypercolor
-bash scripts/install-release.sh --uninstall
-```
-
-On macOS you can set `HYPERCOLOR_INSTALL_PREFIX` and `HYPERCOLOR_INSTALL_DIR` to move the install root. On Linux the prefix is fixed at `~/.local` and the command directory at `~/.local/bin`; the script refuses anything else. Releases and update state follow `XDG_DATA_HOME` and `XDG_STATE_HOME` as recorded by the first install.
-
-### What the installer does
-
-1. Detects your architecture and downloads the matching release tarball from GitHub.
-2. Authenticates the archive and the tagged verifier before extraction.
-3. Installs the release under `~/.local/share/hypercolor/releases` and links `hypercolor`, `hypercolor-daemon`, `hypercolor-app`, `hypercolor-tui`, and `hypercolor-open` into `~/.local/bin`.
-4. Installs the systemd **user** service to `~/.config/systemd/user/hypercolor.service`, enables it, and proves the new daemon is healthy before it commits. A failed start restores the previous release.
-
-[How Linux release installs are managed](@/guide/linux-release-installs.md) covers the layout, upgrades from older installs, uninstall, and the directory permissions the installer requires.
-
-The release tarball carries the udev rules and the `i2c-dev` modules-load config,
-but the installer never applies them because it never asks for `sudo`. Debian,
-Ubuntu, and Arch users can avoid the manual step by using the `.deb` or AUR
-package. Other distributions should follow the
-[manual permissions steps](@/guide/installation.md#linux-udev-rules-usb-and-input-device-access)
-after the installer finishes.
-
-After the installer finishes, see [First launch](@/guide/first-launch.md) to open the UI for the first time.
-
----
-
-## Windows installer {% raw %}{#windows-installer}{% endraw %}
-
-Download the installer from the [download page](@/download.md) and run it. The
-install is per-machine and asks for administrator elevation (UAC). The same
-elevated pass runs hardware setup: it installs the
-[PawnIO](https://github.com/namazso/PawnIO) SMBus modules and registers the
-`HypercolorSmBus` broker service. For a signed release, verify the detached signature before granting elevation.
-Tested on Windows 10 22H2 and Windows 11 23H2/24H2, x64.
-
-USB-HID lighting (Razer, Corsair, Lian Li, and others) and network devices (Hue,
-WLED, Nanoleaf, Govee) work out of the box. Native ASUS Aura motherboard and
-DRAM lighting uses the PawnIO hardware support installed above. MSI, Gigabyte,
-and other hardware without a native Hypercolor driver can use the separately
-installed [OpenRGB bridge](@/hardware/openrgb-fallback.md). If Hypercolor's
-PawnIO setup was skipped or failed, re-run it from Settings → Device Discovery
-→ Hardware Support.
-
----
-
-## macOS {% raw %}{#macos-dmg}{% endraw %}
-
-### DMG
-
-Download `Hypercolor-<version>-arm64.dmg` from the
-[download page](@/download.md), drag the app into `/Applications`, and launch.
-Hypercolor for macOS requires Apple silicon and macOS 15.2 (Sequoia) or newer;
-Intel Macs are not supported.
-
-Hypercolor requests Screen Recording permission when you enable screen capture.
-It asks for Microphone permission only when it first opens an audio input you
-set up; the default system-audio source never falls back to the microphone
-before you grant access. For system audio, follow
-[Audio setup](@/guide/audio-setup.md).
+It installs for your user only and never asks for `sudo`, so it works on a machine you do not administer, for network lights at least. It watches a new version before keeping it, and [goes back to the old one](@/guide/linux-release-installs.md) if the daemon fails. In exchange, USB and motherboard lighting need a manual permissions step, and the installer needs OpenSSL 3.5 or newer to check what it downloads. Prefer a package when your distribution has one.
 
 ### Homebrew {% raw %}{#homebrew}{% endraw %}
 
-Install the desktop app for the full setup and permissions UI, or choose the
-formula for a daemon managed by `brew services`.
+There are two packages:
 
-```bash
-# Desktop app
-brew install --cask hyperb1iss/tap/hypercolor-app
+- **`hyperb1iss/tap/hypercolor-app`** is the desktop app for macOS. Take this one unless you have a reason not to: macOS permissions for keyboard input and screen capture are easiest to grant from the app.
+- **`hyperb1iss/tap/hypercolor`** is the daemon and the `hypercolor` command, run by `brew services`. It suits a headless Mac, and also installs on Linux.
 
-# Daemon and CLI
-brew install hyperb1iss/tap/hypercolor
-```
+### Docker
 
-The formula covers macOS arm64 plus Linux amd64 and arm64. The cask is the full
-desktop app for Apple silicon. On Intel Macs, Homebrew refuses both the formula
-and the cask.
+The container sees the network and nothing else on the host. It drives WLED and other network lights well, but it cannot reach USB devices, motherboard lighting, system audio, or your screen.
 
-The formula selects the Homebrew service topology when managed with
-`brew services`. Install the cask when protected macOS permissions or the
-system screen picker require the app UI.
+### Source build {% raw %}{#build-from-source}{% endraw %}
 
----
+Every release already includes the full renderer and all the bundled effects, so building it yourself gains you nothing unless you want to change the code or run something newer than the latest release.
 
-## AUR (Arch Linux) {% raw %}{#aur}{% endraw %}
+## What differs between systems
 
-The `hypercolor-bin` package is live on the AUR and updates automatically on every tagged release:
+- **Motherboard and memory lighting** works on Linux and Windows. macOS has no way to reach it.
+- **Screen lock and suspend** can dim your lights or turn them off on every system. The idle-dimming and laptop-lid settings are saved, but nothing triggers them yet.
+- **Starting at login** is the desktop app's job on Windows and macOS. On Linux a user service runs the daemon, and the desktop app is optional.
 
-```bash
-yay -S hypercolor-bin
-```
-
-The AUR package installs the prebuilt binaries, sets up the systemd user service, and places both udev rules files in the correct system paths.
-
----
-
-## Build from source {% raw %}{#build-from-source}{% endraw %}
-
-Building from source is the right path for contributors, packagers, and people who need a custom build (e.g., with Servo HTML effect rendering enabled). It is not necessary for end users.
-
-You need:
-- Rust 1.95+ (Edition 2024), installed via `rustup`
-- `just`, the task runner
-- System libraries for your OS (USB, audio, GTK, WebKit)
-
-```bash
-git clone https://github.com/hyperb1iss/hypercolor.git
-cd hypercolor
-cargo install just
-just setup
-just install
-```
-
-`just setup` bootstraps the Rust toolchain, system packages, Bun, Trunk, cargo-deny, and frontend dependencies. It detects your Linux distribution (Debian/Ubuntu, Fedora, Arch) and uses the right package manager. It is idempotent, so it is safe to re-run.
-
-`just install` builds the daemon, CLI, and web UI at release profile, installs binaries to `~/.local/bin`, enables the systemd user service, installs udev rules, and persists `i2c-dev`.
-
-Full system dependency lists and optional flags (`--minimal`, `--no-system`, `--with-servo`) are in the [Installation reference](@/guide/installation.md).
-
-{% <callout type="tip"> %}
-On Linux, the source and prebuilt paths both install Hypercolor under
-`~/.local` and use the same systemd user service. A source install applies the
-USB rule and
-`i2c-dev` setup; run `just udev-install` from the checkout to add the input
-capture rule too. The prebuilt installer leaves every system hook to the
-separate permissions step above.
-{% </callout> %}
-
----
-
-## Release notifications
-
-The standalone OSS daemon checks GitHub for a newer stable release at startup
-when its cached check is older than a day, then checks daily while running.
-Failed checks retry after 15 minutes. An available release appears in a banner;
-release notes are available in Settings or on GitHub.
-
-Open **Settings → System → About → Updates** to check manually, turn automatic
-checks off, or skip a release. Downloading opens the published asset for the
-machine running the daemon. Run the Windows installer or open the macOS DMG
-to complete a desktop upgrade. If you
-installed through Homebrew, AUR, or another package manager, update through
-that same package manager. Linux release-installer users can rerun the
-[prebuilt installer](#prebuilt-linux).
-
-## After installing
-
-Whichever path you took, your next stop is [First launch](@/guide/first-launch.md), which walks through the first-run wizard, device discovery, and opening the web UI for the first time.
-
-If a USB device does not appear after install, the most common cause is udev rules not applied yet. Re-plug the device or log out and back in. The [Quick start](@/guide/quick-start.md) covers this and has a one-command health check.
+Once it is installed, [First launch](@/guide/first-launch.md) walks through the welcome screen and your first device.
