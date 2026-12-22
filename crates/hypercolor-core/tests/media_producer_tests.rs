@@ -664,6 +664,24 @@ fn wait_for_decoded_frames(producer: &MediaProducer, count: usize) {
 }
 
 #[test]
+fn explicit_playback_positions_round_scaled_time_to_microseconds() {
+    let playback = MediaPlayback {
+        speed: 0.7,
+        ..Default::default()
+    };
+    for count in [12, 16_400] {
+        let colors = numbered_colors(count);
+        let producer =
+            MediaProducer::from_bytes(&gif_bytes(1, &colors), "image/gif").expect("timed GIF");
+        if producer.is_streaming() {
+            wait_for_decoded_frames(&producer, 8);
+        }
+        assert_eq!(pixel_at(&producer, &playback, 0), rgba(colors[0]));
+        assert_eq!(pixel_at(&producer, &playback, 1_000), rgba(colors[7]));
+    }
+}
+
+#[test]
 fn sampling_a_stream_at_an_exact_position_keeps_the_whole_delay() {
     let colors = numbered_colors(16_400);
     let producer = MediaProducer::from_bytes(&gif_bytes(1, &colors), "image/gif")
@@ -671,8 +689,11 @@ fn sampling_a_stream_at_an_exact_position_keeps_the_whole_delay() {
     wait_for_decoded_frames(&producer, 2);
     let playback = MediaPlayback::default();
     assert_eq!(
-        first_streamed_pixel(&producer, &playback, 0),
-        Some(rgba(colors[0]))
+        producer
+            .frame_for_deadline(0, &playback, Duration::ZERO)
+            .expect("buffered GIF")
+            .get_pixel(0, 0),
+        rgba(colors[0])
     );
     assert_eq!(pixel_at(&producer, &playback, 99), rgba(colors[0]));
     assert_eq!(
@@ -687,6 +708,37 @@ fn streamed_webp_preserves_each_frame_across_rounded_delays() {
     let producer = MediaProducer::from_bytes(&bytes, "image/webp").expect("animated WebP");
     wait_for_decoded_frames(&producer, 30);
     let playback = MediaPlayback::default();
+    assert_pixel_near(pixel_at(&producer, &playback, 0), Rgba::new(255, 0, 0, 255));
+    assert_webp_ticks(&producer, &playback);
+}
+
+#[test]
+fn short_webp_preserves_each_frame_across_rounded_delays() {
+    let bytes = animated_webp_run([17, 16, 17], 1);
+    let producer = MediaProducer::from_bytes(&bytes, "image/webp").expect("animated WebP");
+    assert!(!producer.is_streaming());
+    assert_webp_ticks(&producer, &MediaPlayback::default());
+}
+
+#[test]
+fn seeking_a_streamed_webp_keeps_the_encoded_clock() {
+    let bytes = animated_webp_run([17, 16, 17], 5_500);
+    let producer = MediaProducer::from_bytes(&bytes, "image/webp").expect("animated WebP");
+    wait_for_decoded_frames(&producer, 32);
+    let playback = MediaPlayback {
+        start_offset_secs: 1.0,
+        ..Default::default()
+    };
+    assert!(
+        producer
+            .frame_for_deadline(0, &playback, Duration::ZERO)
+            .is_none()
+    );
+    wait_for_decoded_frames(&producer, 62);
+    assert_webp_ticks(&producer, &playback);
+}
+
+fn assert_webp_ticks(producer: &MediaProducer, playback: &MediaPlayback) {
     let colors = [
         Rgba::new(255, 0, 0, 255),
         Rgba::new(0, 255, 0, 255),
@@ -696,7 +748,7 @@ fn streamed_webp_preserves_each_frame_across_rounded_delays() {
         let tick = Duration::from_nanos(16_666_666);
         let elapsed = tick * u32::try_from(step).expect("short test");
         let frame = producer
-            .frame_for_deadline(0, &playback, elapsed)
+            .frame_for_deadline(0, playback, elapsed)
             .expect("buffered WebP frame");
         assert_pixel_near(frame.get_pixel(0, 0), expected);
     }

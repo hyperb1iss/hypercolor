@@ -38,10 +38,10 @@ pub(super) enum Opened {
     Source(Box<dyn FrameSource>),
 }
 
-/// Explicit positions read the exact frame. A display tick samples a
-/// streamed animation at the nearest unit its format can represent.
+/// A display deadline samples an animation at the nearest unit its
+/// format can represent. Explicit positions stay exact.
 #[derive(Clone, Copy)]
-pub(super) enum FrameTime {
+pub(crate) enum FrameTime {
     Position(Duration),
     Deadline(Duration),
 }
@@ -52,66 +52,107 @@ impl FrameTime {
             Self::Position(elapsed) | Self::Deadline(elapsed) => elapsed,
         }
     }
+
+    fn scaled(self, elapsed: Duration, speed: f32) -> Duration {
+        if speed == 0.0 {
+            return Duration::ZERO;
+        }
+        if speed == 1.0 {
+            return elapsed;
+        }
+        if matches!(self, Self::Position(_)) && elapsed.subsec_nanos().is_multiple_of(1_000_000) {
+            let ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+            return Duration::from_micros(millis_to_scaled_us(ms, speed));
+        }
+        Duration::try_from_secs_f64(elapsed.as_secs_f64() * f64::from(speed))
+            .unwrap_or(Duration::MAX)
+    }
+
+    /// Round only the lookup. One consumer can request both display
+    /// deadlines and exact positions without moving the underlying clock.
+    fn sample_us(self, elapsed: Duration, unit_us: u64) -> u64 {
+        if matches!(self, Self::Deadline(_)) && unit_us == 1 {
+            return u64::try_from((elapsed.as_nanos() + 500) / 1_000).unwrap_or(u64::MAX);
+        }
+        let us = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
+        if matches!(self, Self::Deadline(_)) && unit_us > 1 {
+            us.saturating_add(unit_us / 2) / unit_us * unit_us
+        } else {
+            us
+        }
+    }
+}
+
+fn playback_speed(playback: &MediaPlayback) -> f32 {
+    if !playback.auto_play {
+        0.0
+    } else if playback.speed.is_finite() {
+        playback.speed.max(0.0)
+    } else {
+        1.0
+    }
 }
 
 /// A run held whole, read by position.
 #[derive(Debug)]
 struct Timeline {
-    frames: Vec<DecodedMediaFrame>,
+    frames: Vec<TimelineFrame>,
     total_duration_us: u64,
+    delay_unit_us: u64,
+}
+
+#[derive(Debug)]
+struct TimelineFrame {
+    canvas: Canvas,
+    end_us: u64,
 }
 
 impl Timeline {
-    fn new(frames: Vec<DecodedMediaFrame>) -> Self {
-        let total_duration_us = frames
-            .iter()
-            .map(|frame| frame.duration_us.max(1))
-            .fold(0_u64, u64::saturating_add);
+    fn new(frames: Vec<DecodedMediaFrame>, delay_unit_us: u64) -> Self {
+        let mut total_duration_us = 0_u64;
+        let frames = frames
+            .into_iter()
+            .map(|frame| {
+                total_duration_us = total_duration_us.saturating_add(frame.duration_us.max(1));
+                TimelineFrame {
+                    canvas: frame.canvas,
+                    end_us: total_duration_us,
+                }
+            })
+            .collect();
         Self {
             frames,
             total_duration_us,
+            delay_unit_us,
         }
     }
 
-    fn index_at(&self, playback: &MediaPlayback, elapsed: Duration) -> usize {
+    fn index_at(&self, playback: &MediaPlayback, time: FrameTime) -> usize {
         if self.frames.len() <= 1 || self.total_duration_us == 0 {
             return 0;
         }
 
-        let advanced_us =
-            u64::try_from(playback_time(elapsed, playback).as_micros()).unwrap_or(u64::MAX);
-        let playback_us = seconds_to_us(playback.start_offset_secs).saturating_add(advanced_us);
+        let advanced = time.scaled(time.elapsed(), playback_speed(playback));
+        let playback_us = seconds_to_us(playback.start_offset_secs)
+            .saturating_add(time.sample_us(advanced, self.delay_unit_us));
 
-        match playback.loop_mode {
-            LoopMode::None => {
-                self.index_for_elapsed_us(playback_us.min(self.total_duration_us.saturating_sub(1)))
-            }
-            LoopMode::Loop => self.index_for_elapsed_us(playback_us % self.total_duration_us),
+        let position_us = match playback.loop_mode {
+            LoopMode::None => playback_us.min(self.total_duration_us.saturating_sub(1)),
+            LoopMode::Loop => playback_us % self.total_duration_us,
             LoopMode::PingPong => {
                 let cycle_us = self.total_duration_us.saturating_mul(2);
                 let phase_us = playback_us % cycle_us;
                 if phase_us < self.total_duration_us {
-                    self.index_for_elapsed_us(phase_us)
+                    phase_us
                 } else {
-                    let reverse_us = self
-                        .total_duration_us
+                    self.total_duration_us
                         .saturating_sub(1)
-                        .saturating_sub(phase_us - self.total_duration_us);
-                    self.index_for_elapsed_us(reverse_us)
+                        .saturating_sub(phase_us - self.total_duration_us)
                 }
             }
-        }
-    }
-
-    fn index_for_elapsed_us(&self, elapsed_us: u64) -> usize {
-        let mut cursor_us = 0_u64;
-        for (index, frame) in self.frames.iter().enumerate() {
-            cursor_us = cursor_us.saturating_add(frame.duration_us.max(1));
-            if elapsed_us < cursor_us {
-                return index;
-            }
-        }
-        self.frames.len().saturating_sub(1)
+        };
+        self.frames
+            .partition_point(|frame| frame.end_us <= position_us)
     }
 }
 
@@ -128,11 +169,8 @@ impl Timeline {
 #[derive(Debug, Default)]
 struct Stream {
     window: VecDeque<DecodedMediaFrame>,
-    /// How long the front frame has been on screen.
-    front_shown: Duration,
-    /// Sample a fresh run at the center of its first time unit. This rounds
-    /// the playhead to the source clock without rounding individual ticks.
-    half_unit: Duration,
+    playhead: Playhead,
+    delay_unit_us: u64,
     /// The layer that steers the run, and when it last drew. Its draws are
     /// what move the playhead.
     steered_by: Option<(u64, Duration)>,
@@ -161,6 +199,46 @@ struct Stream {
     run: Option<(usize, u64)>,
     frames_decoded: usize,
     error: Option<MediaProducerError>,
+}
+
+#[derive(Debug)]
+enum Playhead {
+    /// Lead into the first decoded frame at startup or after a seek.
+    Start(u64),
+    /// Time since the last seek or stall and the front frame's exclusive end.
+    Playing { clock: PlaybackClock, end_us: u64 },
+    /// The front frame expired before the decoder supplied a successor.
+    Waiting,
+}
+
+/// Scale a whole span at once. Rounding each tick separately can put even
+/// half-speed playback one nanosecond behind the next frame boundary.
+#[derive(Debug, Default, Clone, Copy)]
+struct PlaybackClock {
+    base: Duration,
+    span: Duration,
+    speed: f32,
+}
+
+impl PlaybackClock {
+    fn advance(&mut self, time: FrameTime, passed: Duration, speed: f32) {
+        if self.speed != speed {
+            self.base = self.elapsed(time);
+            self.span = Duration::ZERO;
+            self.speed = speed;
+        }
+        self.span = self.span.saturating_add(passed);
+    }
+
+    fn elapsed(self, time: FrameTime) -> Duration {
+        self.base.saturating_add(time.scaled(self.span, self.speed))
+    }
+}
+
+impl Default for Playhead {
+    fn default() -> Self {
+        Self::Start(0)
+    }
 }
 
 impl Stream {
@@ -217,43 +295,36 @@ impl Stream {
         let Some(front) = self.window.front().filter(|_| !self.seeking) else {
             return (None, wake);
         };
-        let phase = match time {
-            FrameTime::Deadline(_) => self.half_unit,
-            FrameTime::Position(_) => Duration::ZERO,
+        let (clock, mut end_us) = match self.playhead {
+            Playhead::Start(lead_us) => (
+                PlaybackClock::default(),
+                front.duration_us.max(1).saturating_sub(lead_us),
+            ),
+            Playhead::Playing { mut clock, end_us } => {
+                let passed = elapsed.saturating_sub(steering.unwrap_or(elapsed));
+                clock.advance(time, passed, playback_speed(playback));
+                (clock, end_us)
+            }
+            // The next decoded frame gets its own tick, even when the
+            // worker has supplied several since the previous draw.
+            Playhead::Waiting => (PlaybackClock::default(), 0),
         };
-        let duration = Duration::from_micros(front.duration_us.max(1));
-        if !self.shown && self.start_offset_us == 0 {
-            self.front_shown = phase;
-        } else if self.front_shown >= duration {
-            // The decoder fell behind. The successor gets a fresh tick
-            // even when several frames arrived between draws.
-            self.front_shown = duration + phase;
-        } else if self.shown
-            && let Some(drew_at) = steering
+        let position = time.sample_us(clock.elapsed(time), self.delay_unit_us);
+        while position >= end_us
+            && let Some(next) = self.window.get(1)
         {
-            let passed = elapsed.saturating_sub(drew_at);
-            self.front_shown = self
-                .front_shown
-                .saturating_add(playback_time(passed, playback));
-        }
-        while self.window.len() > 1
-            && let Some(front) = self.window.front()
-            && let Some(remaining) = self
-                .front_shown
-                .checked_sub(Duration::from_micros(front.duration_us.max(1)))
-        {
-            self.front_shown = remaining;
+            end_us = end_us.saturating_add(next.duration_us.max(1));
             self.retired.extend(self.window.pop_front());
             wake = true;
         }
         let Some(front) = self.window.front() else {
             return (None, wake);
         };
-        // The newest frame holds until the next one is decoded, which is
-        // then due at once.
-        self.front_shown = self
-            .front_shown
-            .min(Duration::from_micros(front.duration_us.max(1)));
+        self.playhead = if position >= end_us {
+            Playhead::Waiting
+        } else {
+            Playhead::Playing { clock, end_us }
+        };
         self.shown = true;
         (Some(front.canvas.clone()), wake)
     }
@@ -263,9 +334,8 @@ impl Stream {
     fn push(&mut self, frame: DecodedMediaFrame, lead_us: u64) {
         if std::mem::take(&mut self.replace_window) {
             self.retired.extend(self.window.drain(..));
-            self.front_shown = Duration::from_micros(lead_us);
+            self.playhead = Playhead::Start(lead_us);
             self.seeking = false;
-            self.shown = false;
         }
         self.window.push_back(frame);
     }
@@ -392,7 +462,7 @@ impl Player {
             Content::Loading | Content::Failed(_) => None,
             Content::Whole(timeline) => timeline
                 .frames
-                .get(timeline.index_at(playback, time.elapsed()))
+                .get(timeline.index_at(playback, time))
                 .map(|frame| frame.canvas.clone()),
             Content::Stream(stream) => {
                 let (canvas, wake) = stream.present(consumer, playback, time);
@@ -514,7 +584,7 @@ fn decode(shared: &Shared, opened: Opened) -> Result<(), MediaProducerError> {
             if frames.is_empty() {
                 return Err(MediaProducerError::EmptySequence);
             }
-            shared.settle(Content::Whole(Timeline::new(frames)));
+            shared.settle(Content::Whole(Timeline::new(frames, 0)));
             return Ok(());
         }
         Opened::Source(source) => source,
@@ -533,7 +603,7 @@ fn decode(shared: &Shared, opened: Opened) -> Result<(), MediaProducerError> {
                 if held.is_empty() {
                     return Err(MediaProducerError::EmptySequence);
                 }
-                shared.settle(Content::Whole(Timeline::new(held)));
+                shared.settle(Content::Whole(Timeline::new(held, source.delay_unit_us())));
                 return Ok(());
             };
             held_bytes = held_bytes.saturating_add(frame.byte_len());
@@ -575,7 +645,7 @@ fn stream(
         .map(|frame| frame.duration_us.max(1))
         .fold(0_u64, u64::saturating_add);
     shared.settle(Content::Stream(Stream {
-        half_unit: source.delay_unit() / 2,
+        delay_unit_us: source.delay_unit_us(),
         frames_decoded: held.len(),
         window: VecDeque::from(held),
         ..Stream::default()
@@ -689,17 +759,6 @@ fn stream(
     }
 }
 
-fn playback_time(elapsed: Duration, playback: &MediaPlayback) -> Duration {
-    if !playback.auto_play {
-        return Duration::ZERO;
-    }
-    if !playback.speed.is_finite() || playback.speed == 1.0 {
-        return elapsed;
-    }
-    Duration::try_from_secs_f64(elapsed.as_secs_f64() * f64::from(playback.speed.max(0.0)))
-        .unwrap_or(Duration::MAX)
-}
-
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -714,9 +773,78 @@ fn seconds_to_us(seconds: f32) -> u64 {
     }
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::as_conversions,
+    reason = "scaled media time maps through saturating float-to-integer conversion"
+)]
+fn millis_to_scaled_us(elapsed_ms: u64, speed: f32) -> u64 {
+    (elapsed_ms as f64 * f64::from(speed) * 1_000.0)
+        .round()
+        .max(0.0) as u64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consecutive_seeks_keep_presenting_the_last_decoded_picture() {
+        let mut stream = Stream::default();
+        let mut playback = MediaPlayback::default();
+        let draw = |stream: &mut Stream, playback: &MediaPlayback| {
+            stream
+                .present(0, playback, FrameTime::Deadline(Duration::ZERO))
+                .0
+        };
+        let frame = || DecodedMediaFrame {
+            canvas: Canvas::new(1, 1),
+            duration_us: 100_000,
+        };
+        stream.push(frame(), 0);
+        assert!(draw(&mut stream, &playback).is_some());
+        playback.start_offset_secs = 1.0;
+        assert!(draw(&mut stream, &playback).is_some());
+        stream.replace_window = true;
+        let replacement = frame();
+        let id = replacement.canvas.storage_identity();
+        stream.push(replacement, 0);
+        playback.start_offset_secs = 2.0;
+        assert_eq!(
+            draw(&mut stream, &playback)
+                .expect("latest picture")
+                .storage_identity(),
+            id
+        );
+    }
+
+    #[test]
+    fn timeline_endpoints_are_exclusive_even_with_a_zero_delay() {
+        let frames = [3, 0, 2].map(|duration_us| DecodedMediaFrame {
+            canvas: Canvas::new(1, 1),
+            duration_us,
+        });
+        let timeline = Timeline::new(frames.into(), 0);
+        assert_eq!(timeline.total_duration_us, 6);
+        for (loop_mode, expected) in [
+            (LoopMode::None, [0, 0, 0, 1, 2, 2, 2, 2, 2, 2, 2, 2]),
+            (LoopMode::Loop, [0, 0, 0, 1, 2, 2, 0, 0, 0, 1, 2, 2]),
+            (LoopMode::PingPong, [0, 0, 0, 1, 2, 2, 2, 2, 1, 0, 0, 0]),
+        ] {
+            let playback = MediaPlayback {
+                loop_mode,
+                ..MediaPlayback::default()
+            };
+            for (us, index) in (0..).zip(expected) {
+                assert_eq!(
+                    timeline.index_at(&playback, FrameTime::Position(Duration::from_micros(us))),
+                    index
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_buffered_successor_after_a_stall_gets_its_own_tick() {
@@ -742,8 +870,35 @@ mod tests {
     }
 
     #[test]
+    fn changing_video_speed_keeps_the_frame_at_the_boundary() {
+        let frames: Vec<_> = (0_u64..12)
+            .map(|i| DecodedMediaFrame {
+                canvas: Canvas::new(1, 1),
+                duration_us: (i + 1) * 1_000_000 / 60 - i * 1_000_000 / 60,
+            })
+            .collect();
+        let mut stream = Stream {
+            window: frames.clone().into(),
+            delay_unit_us: 1,
+            ..Stream::default()
+        };
+        for (tick, expected) in (1_u64..).zip([0, 0, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9]) {
+            let playback = MediaPlayback {
+                speed: if tick <= 5 { 0.5 } else { 1.0 },
+                ..MediaPlayback::default()
+            };
+            let elapsed = Duration::from_nanos((tick * 1_000_000_000).div_ceil(60));
+            let (frame, _) = stream.present(0, &playback, FrameTime::Deadline(elapsed));
+            assert_eq!(
+                frame.expect("buffered frame").storage_identity(),
+                frames[expected].canvas.storage_identity(),
+                "tick {tick}"
+            );
+        }
+    }
+
+    #[test]
     fn a_buffered_stream_matches_the_timeline_at_render_deadlines() {
-        let tick = Duration::from_nanos(16_666_666);
         for (fps, speed, rate) in [
             (60, 1.0, 60),
             (30, 1.0, 30),
@@ -755,23 +910,28 @@ mod tests {
                 speed,
                 ..MediaPlayback::default()
             };
-            let timeline = Timeline::new(
-                (0..STREAM_WINDOW_MAX_FRAMES)
-                    .map(|_| DecodedMediaFrame {
-                        canvas: Canvas::new(1, 1),
-                        duration_us: 1_000_000 / fps,
-                    })
-                    .collect(),
-            );
+            let frames: Vec<_> = (0..STREAM_WINDOW_MAX_FRAMES)
+                .map(|index| u64::try_from(index).expect("a window fits u64"))
+                .map(|index| DecodedMediaFrame {
+                    canvas: Canvas::new(1, 1),
+                    duration_us: (index + 1) * 1_000_000 / fps - index * 1_000_000 / fps,
+                })
+                .collect();
+            let timeline = Timeline::new(frames.clone(), 1);
             let mut stream = Stream {
-                window: timeline.frames.clone().into(),
+                window: frames.into(),
+                delay_unit_us: 1,
                 ..Stream::default()
             };
 
             for step in 0..STREAM_WINDOW_MAX_FRAMES {
-                let elapsed = tick * u32::try_from(step).expect("a window fits u32");
+                let ns = u64::try_from(step).expect("a window fits u64") * 1_000_000_000;
+                let elapsed = Duration::from_nanos(ns.div_ceil(60));
                 let expected = step * rate / 60;
-                assert_eq!(timeline.index_at(&playback, elapsed), expected);
+                assert_eq!(
+                    timeline.index_at(&playback, FrameTime::Deadline(elapsed)),
+                    expected
+                );
                 let (canvas, _) = stream.present(0, &playback, FrameTime::Deadline(elapsed));
                 assert_eq!(
                     canvas.expect("buffered frame").storage_identity(),

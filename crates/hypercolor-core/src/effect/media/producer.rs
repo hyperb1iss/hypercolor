@@ -294,7 +294,7 @@ impl MediaProducer {
     }
 
     /// Present a frame at the scheduled render time, excluding pauses.
-    /// Streamed GIF and WebP runs round to their encoded delay unit so
+    /// GIF and WebP runs round to their encoded delay unit so
     /// adjacent deadlines do not repeatedly skip short frames.
     #[must_use]
     pub fn frame_for_deadline(
@@ -340,7 +340,26 @@ impl MediaProducer {
         height: u32,
         fit_mode: FitMode,
     ) -> Canvas {
-        let source = self.intrinsic_frame(playback, elapsed_ms);
+        self.render_at(
+            playback,
+            FrameTime::Position(Duration::from_millis(elapsed_ms)),
+            width,
+            height,
+            fit_mode,
+        )
+    }
+
+    pub(crate) fn render_at(
+        &self,
+        playback: &MediaPlayback,
+        time: FrameTime,
+        width: u32,
+        height: u32,
+        fit_mode: FitMode,
+    ) -> Canvas {
+        let source = self
+            .frame_at(0, playback, time)
+            .unwrap_or_else(|| Canvas::new(1, 1));
         if source.width() == width && source.height() == height {
             return source;
         }
