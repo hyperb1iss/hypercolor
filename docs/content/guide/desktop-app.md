@@ -108,9 +108,9 @@ Server configuration lives in your CLI config file. See [Configuration](@/guide/
 After the export completes the app opens the Desktop folder so the zip is easy to find.
 
 The daemon logs at info level by default. When you're reporting a device that shows up but
-never lights, set **Settings > Developer > Log detail** to **Debug**, quit and reopen the app
+never lights, set **Settings > Developer > Log detail** to **Detailed**, quit and reopen the app
 so the daemon restarts with the new level, reproduce the problem, then export. Set it back
-to Info afterwards.
+to **Normal** afterwards.
 
 To share the bundle with the Hypercolor team, attach it to your bug report or support thread. No personally identifiable information is collected beyond what is listed above.
 
