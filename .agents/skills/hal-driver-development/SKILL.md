@@ -173,11 +173,14 @@ When the wrong protocol could harm the device:
   `asus/devices.rs` works this way, and `tests/asus_neo_tests.rs` proves it.
 - **Only the product string tells them apart.** Assume the descriptor from step
   2 or 3 will meet hardware it does not know. Its init sequence must begin with
-  a read-only identity query, or `ProtocolCommand::listen`, and `parse_response`
-  must return `ProtocolError::DeviceError` with `ResponseStatus::Unsupported`
-  for a model it does not recognize. The connect fails, nothing after the query
-  is sent, and the daemon does not retry it on its own. Copy `parse_response` in
-  `thermalright/hid_lcd.rs`.
+  a read-only identity query whose reply is required, and `parse_response` must
+  return `ProtocolError::DeviceError` with `ResponseStatus::Unsupported` for a
+  model it does not recognize. The connect fails, nothing after the query is
+  sent, and the daemon does not retry it on its own. `parse_response` in
+  `thermalright/hid_lcd.rs` shows the refusal.
+- **`ProtocolCommand::listen` does not identify anything.** Its reply is
+  optional, so a device that stays silent passes and gets the next command. Use
+  it only when that command is safe to send to a stranger.
 - **Neither works and there is no safe query.** Leave the USB ID unregistered.
 
 Test the answer you chose with
