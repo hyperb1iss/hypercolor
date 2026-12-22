@@ -306,7 +306,7 @@ pub fn StudioPhoneSummary() -> impl IntoView {
                     <ScenePicker />
                 </HeaderTrailing>
                 <HeaderToolbar slot>
-                    <span class="truncate font-mono text-[11px] tabular-nums text-fg-tertiary">
+                    <span class="truncate font-mono text-caption tabular-nums text-fg-tertiary">
                         {move || toolbar_summary.get()}
                     </span>
                 </HeaderToolbar>
@@ -486,6 +486,7 @@ fn ZoneCard(
     let fx = expect_context::<EffectsContext>();
     let caps = expect_context::<crate::app::CapabilitiesContext>();
     let devices = expect_context::<crate::app::DevicesContext>().devices_resource;
+    let names = use_context::<crate::app::DeviceNames>();
     let zone = state.zone.clone();
     // The zone's layers that play on only some of its outputs. A daemon
     // that cannot limit a layer has none to list.
@@ -505,7 +506,7 @@ fn ZoneCard(
                 }) else {
                     return Vec::new();
                 };
-                let outputs = target_outputs_for(zone, &devices, &[]);
+                let outputs = target_outputs_for(zone, &devices, names, &[]);
                 limited_layers(zone, &outputs, |effect_id| {
                     fx.effects_index.with(|effects| {
                         effects
@@ -586,7 +587,7 @@ fn ZoneCard(
                     {move || {
                         let scene = scene_name.get();
                         (!category.is_empty() || scene.is_some()).then(|| view! {
-                            <span class="block truncate text-[11px] text-fg-tertiary">
+                            <span class="block truncate text-caption text-fg-tertiary">
                                 <span class="capitalize">{category.clone()}</span>
                                 {scene.map(|scene| {
                                     if category.is_empty() {
@@ -674,6 +675,7 @@ fn ZoneCard(
 fn LayerTargetSheet(layer: EditedLayer, on_close: Callback<()>) -> impl IntoView {
     let zones_ctx = expect_context::<ZonesContext>();
     let devices = expect_context::<crate::app::DevicesContext>().devices_resource;
+    let names = use_context::<crate::app::DeviceNames>();
     let layer = StoredValue::new(layer);
     // The zone and layer as the scene has them now.
     let found = move || {
@@ -701,7 +703,7 @@ fn LayerTargetSheet(layer: EditedLayer, on_close: Callback<()>) -> impl IntoView
                         .iter()
                         .find(|zone| zone.id.to_string() == zone_id)
                 })
-                .map(|zone| target_outputs_for(zone, &devices, &[]))
+                .map(|zone| target_outputs_for(zone, &devices, names, &[]))
                 .unwrap_or_default()
         })
     });
@@ -850,7 +852,7 @@ fn ZoneEffectPicker(zone: Surface, on_close: Callback<()>) -> impl IntoView {
                                         />
                                         <span class="min-w-0 flex-1">
                                             <span class="block truncate text-sm text-fg-primary">{choice.name.clone()}</span>
-                                            <span class="block truncate text-[11px] capitalize text-fg-tertiary">{choice.category.clone()}</span>
+                                            <span class="block truncate text-caption capitalize text-fg-tertiary">{choice.category.clone()}</span>
                                         </span>
                                         {choice.favorite.then(|| view! {
                                             <span class="flex shrink-0 text-coral" title="Favorite">

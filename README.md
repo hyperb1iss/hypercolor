@@ -265,8 +265,8 @@ rig.
   </tr>
   <tr>
     <td align="center">
-      <img src="docs/images/devices.png" alt="Devices page with a card for each connected device" width="400"><br>
-      <sub>Every device, with live frame rates</sub>
+      <img src="docs/images/devices.png" alt="Devices page listing each connected device" width="400"><br>
+      <sub>Every device, and which ones need attention</sub>
     </td>
     <td align="center">
       <img src="docs/images/scenes.png" alt="Scene picker open over the dashboard" width="400"><br>
@@ -290,10 +290,10 @@ rig.
 - **Effects browser:** search, filter, favorites, and presets
 - **Auto-generated controls:** sliders, dropdowns, color pickers, and toggles derived from
   effect metadata
-- **Zone controls everywhere:** power and brightness for each zone in the sidebar, next to the
-  master slider
+- **Zone controls everywhere:** the selected zone's power and brightness in the sidebar, next to
+  the brightness of the whole rig
 - **Ambient reactivity:** the UI tints its edges to match the active effect
-- **Command palette** (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>K</kbd>) for effects and scenes
+- **Command palette** (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>K</kbd>) for effects, favorites, scenes, and pages
 
 ## 🖥️ The TUI
 

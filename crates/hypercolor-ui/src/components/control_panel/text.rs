@@ -1,57 +1,51 @@
-//! Text input renderer — free-form string controls (`ControlType::TextInput`).
+//! Text input renderer for free-form text controls (`ControlType::TextInput`).
 
 use leptos::prelude::*;
-use leptos_icons::Icon;
 use serde_json::json;
 
 use hypercolor_leptos_ext::events::Change;
 use hypercolor_types::control::ControlValue;
 
+use super::{FIELD, LABEL};
+
 pub(super) fn render_text_input(
     name: String,
     control_id: String,
     tooltip: Option<String>,
-    icon: icondata::Icon,
-    icon_style: String,
     value: Signal<ControlValue>,
     on_change: Callback<(String, serde_json::Value)>,
 ) -> impl IntoView {
-    let initial = match value.get_untracked() {
-        ControlValue::Enum(s) | ControlValue::Text(s) => s.clone(),
+    let written = |value: &ControlValue| match value {
+        ControlValue::Text(text) | ControlValue::Enum(text) => text.clone(),
         _ => String::new(),
     };
-    let (text, set_text) = signal(initial);
-    let control_name = control_id;
+    let (text, set_text) = signal(value.with_untracked(written));
 
     Effect::new(move |_| {
-        let next = match value.get() {
-            ControlValue::Text(s) | ControlValue::Enum(s) => s,
-            _ => String::new(),
-        };
+        let next = value.with(written);
         if text.get_untracked() != next {
             set_text.set(next);
         }
     });
 
     view! {
-        <div class="flex items-center gap-2.5 rounded-lg px-3 py-2 hover:bg-surface-hover/20 transition-colors duration-200 group"
-             title=tooltip.unwrap_or_default()>
-            <Icon icon=icon width="15px" height="15px" style=icon_style.clone() />
-            <label class="text-xs text-fg-secondary font-medium shrink-0 min-w-[80px] max-w-[120px] truncate">{name.clone()}</label>
+        <label class="block space-y-1 py-1.5" title=tooltip>
+            <span class=format!("block {LABEL}")>{name}</span>
             <input
                 type="text"
-                class="flex-1 min-w-0 bg-surface-sunken border border-edge-subtle rounded-lg px-2.5 py-1.5 text-xs text-fg-primary
-                       focus:outline-none focus:border-accent-muted glow-ring
-                       placeholder-fg-tertiary/40 transition-all duration-150"
+                class=format!(
+                    "w-full rounded-lg {FIELD} pointer-coarse:min-h-[44px] \
+                     focus:border-accent-muted focus:outline-none glow-ring transition-colors",
+                )
                 prop:value=move || text.get()
                 on:change=move |ev| {
                     let event = Change::from_event(ev);
                     if let Some(val) = event.value_string() {
                         set_text.set(val.clone());
-                        on_change.run((control_name.clone(), json!(val)));
+                        on_change.run((control_id.clone(), json!(val)));
                     }
                 }
             />
-        </div>
+        </label>
     }
 }

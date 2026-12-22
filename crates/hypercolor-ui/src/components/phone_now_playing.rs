@@ -120,7 +120,7 @@ fn NowPlayingStrip(sheet_open: ReadSignal<bool>, on_open: Callback<()>) -> impl 
                     <span class="block truncate text-[13px] font-medium leading-tight text-fg-primary">
                         {move || caption.get().title}
                     </span>
-                    <span class="mt-0.5 block truncate text-[11px] leading-tight text-fg-tertiary">
+                    <span class="mt-0.5 block truncate text-caption leading-tight text-fg-tertiary">
                         {move || caption.get().detail}
                     </span>
                 </span>

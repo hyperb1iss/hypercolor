@@ -134,7 +134,7 @@ pub fn InputAccessBanner() -> impl IntoView {
                                 view! {
                                     <span>
                                         "This effect reacts to your keyboard and mouse. \
-                                         Turn on Input Access to let it respond."
+                                         Turn on keyboard and mouse access to let it respond."
                                     </span>
                                 }.into_any()
                             } else if is_session {
@@ -153,7 +153,7 @@ pub fn InputAccessBanner() -> impl IntoView {
                                          input devices. Install the udev rules and replug:"
                                         <code class="ml-1.5 select-all rounded-md border \
                                                      border-edge-subtle bg-surface-sunken/60 \
-                                                     px-1.5 py-0.5 font-mono text-[11px] \
+                                                     px-1.5 py-0.5 font-mono text-caption \
                                                      text-fg-primary whitespace-nowrap">
                                             {UDEV_INSTALL_COMMAND}
                                         </code>
@@ -164,7 +164,7 @@ pub fn InputAccessBanner() -> impl IntoView {
                         {is_consent.then(|| view! {
                             <button
                                 type="button"
-                                class="shrink-0 rounded-lg bg-accent px-3 py-1.5 text-[11px] \
+                                class="shrink-0 rounded-lg bg-accent px-3 py-1.5 text-caption \
                                        font-medium text-white transition hover:bg-accent-hover \
                                        disabled:cursor-wait disabled:opacity-60"
                                 aria-label="Enable input access"

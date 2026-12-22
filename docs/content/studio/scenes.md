@@ -92,6 +92,6 @@ When the selected zone shows a locked scene, the Effects page says so and offers
 
 ## Where a picked effect lands
 
-An effect you pick on the Effects page, from your favorites, or in the command palette goes to one zone, the selected one. In Studio that is the open tab. On the Dashboard and the Effects page, choose it with the zone tabs over the preview, and in the sidebar with the player's zone menu. They all move together.
+An effect you pick on the Effects page, from your favorites, or in the command palette goes to one zone, the selected one. In Studio that is the open tab. On the Dashboard and the Effects page, choose it with the zone tabs over the preview, and on Media, Devices, and Settings with the zone menu in the sidebar's player. They all move together.
 
 A picked effect never lands on several zones at once. To give your whole rig one look, keep it in one zone.

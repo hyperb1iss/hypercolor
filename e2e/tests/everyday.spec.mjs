@@ -52,7 +52,7 @@ test("cold Settings link focuses Discovery once after delayed configuration", as
   expect(position.section).toBeLessThan(160);
   expect(position.section).toBeGreaterThanOrEqual(88);
   expect(position.title).toBeGreaterThanOrEqual(position.toolbarBottom);
-  const toggle = page.getByRole("switch", { name: "Session Awareness" });
+  const toggle = page.getByRole("switch", { name: "React to sleep and lock" });
   await toggle.focus();
   await toggle.press("Space");
   await expect.poll(() => pending.length).toBe(1);
@@ -64,8 +64,8 @@ test("cold Settings link focuses Discovery once after delayed configuration", as
 test("Settings waits for all writes, rolls back refusals and retries the same value", async ({ page }) => {
   const pending = await writes(page);
   await settings(page, "/settings");
-  const first = page.getByRole("switch", { name: "Session Awareness" });
-  const second = page.getByRole("switch", { name: "Idle Detection" });
+  const first = page.getByRole("switch", { name: "React to sleep and lock" });
+  const second = page.getByRole("switch", { name: "Find network lights" });
   await expect(first).toBeVisible();
   const original = await first.getAttribute("aria-checked");
   await first.click();
@@ -114,6 +114,7 @@ test("phone audio meters keep their usable width and settings controls have name
     }),
   }));
   await settings(page, "/settings");
+  await page.getByRole("button", { name: "How to install OpenRGB" }).click();
   await expect(page.getByText(note)).toBeVisible();
   for (const width of [320, 390, 767, 768, 1023, 1024, 1279, 1280, 1440]) {
     await page.setViewportSize({ width, height: 800 });
@@ -157,6 +158,27 @@ test("Dashboard keeps Favorites beside or below the preview and preserves panel 
   await expect(performance).toBeVisible();
   await page.reload();
   await expect(performance).toBeVisible();
+});
+
+test("nothing on a phone draws over the open Dashboard menu", async ({ page }) => {
+  await page.routeWebSocket(/\/api\/v1\/ws(?:\?|$)/, () => {});
+  await page.setViewportSize({ width: 390, height: 660 });
+  await page.goto(getStack().appOrigin);
+  await page.getByTitle("Dashboard layout").click();
+  const menu = page.getByRole("group", { name: "Dashboard panels" });
+  await expect(menu.getByRole("button", { name: "Reset to default layout" })).toBeInViewport();
+  const strangers = () => menu.evaluate((element) => {
+    const { left, right, top, bottom } = element.getBoundingClientRect();
+    const found = new Set();
+    for (let y = top + 8; y < bottom - 8; y += 8) {
+      for (let x = left + 8; x < right - 8; x += 16) {
+        const hit = document.elementFromPoint(x, y);
+        if (!element.contains(hit)) found.add(hit?.textContent.trim().slice(0, 40));
+      }
+    }
+    return [...found];
+  });
+  await expect.poll(strangers).toEqual([]);
 });
 
 test("Favorites and phone Browse agree about paused assignments and the target", async ({ page }) => {
@@ -235,7 +257,7 @@ test("Favorites and phone Browse agree about paused assignments and the target",
 async function editSwitchTwice(page) {
   const pending = await writes(page);
   await settings(page, "/settings");
-  const toggle = page.getByRole("switch", { name: "Session Awareness" });
+  const toggle = page.getByRole("switch", { name: "React to sleep and lock" });
   await expect(toggle).toBeVisible();
   const original = await toggle.getAttribute("aria-checked");
   await toggle.click();

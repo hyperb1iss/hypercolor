@@ -1,12 +1,12 @@
 use hypercolor_types::config::{HypercolorConfig, InteractionRoutePolicy};
 use leptos::prelude::*;
 
-use super::{MacosCaptureOwnerRestartAction, read_config, validate_macos_restart_owner};
-use crate::api::{self, InputStatus, SourceDiagnosticsDisplayField, SystemStatusServiceExt};
-use crate::components::settings_controls::{
-    AdvancedDisclosure, CaptureLockNotice, SectionHeader, SectionReset, SettingDropdown,
-    SettingToggle,
+use super::{
+    MacosCaptureOwnerRestartAction, SettingsStatus, read_config, stored_options,
+    validate_macos_restart_owner,
 };
+use crate::api::{self, InputStatus, SourceDiagnosticsDisplayField, SystemStatusServiceExt};
+use crate::components::settings_controls::*;
 use crate::icons::LuKeyboard;
 use crate::input_access::{StatusLineTone, input_status_line};
 
@@ -58,7 +58,7 @@ pub(super) fn MacosSystemSettingsButton(
     view! {
         <button
             type="button"
-            class="inline-flex shrink-0 items-center rounded-md border border-edge-subtle bg-surface-overlay/60 px-2.5 py-1.5 text-xs text-fg-secondary hover:border-accent-muted hover:text-accent disabled:opacity-50"
+            class=SETTINGS_BUTTON
             disabled=move || !native_available
             on:click=open_settings
         >
@@ -92,13 +92,20 @@ pub fn InputSection(
                 })
         }))
     });
-    let route_options = Signal::stored(vec![
-        ("host".to_owned(), "Where Hypercolor runs".to_owned()),
-        ("browser".to_owned(), "Addressed browser".to_owned()),
-        ("merge".to_owned(), "Both".to_owned()),
+    let route_options = stored_options(&[
+        ("host", "Hypercolor's computer"),
+        ("browser", "The browser preview"),
+        ("merge", "Both"),
     ]);
 
-    let input_status = expect_context::<crate::components::settings_sections::SettingsStatus>();
+    let input_status = expect_context::<SettingsStatus>();
+    let interaction_diagnostics = Memo::new(move |_| {
+        input_status
+            .get()
+            .and_then(Result::ok)
+            .map(|status| source_diagnostics_fields(&status.input, "interaction"))
+            .unwrap_or_default()
+    });
     let (authorizing, set_authorizing) = signal(false);
     let (authorization_error, set_authorization_error) = signal(None::<String>);
     let authorize_keyboard = move |_| {
@@ -117,83 +124,39 @@ pub fn InputSection(
     };
 
     view! {
-        <section id="section-input" class="pt-5 pb-3 space-y-0">
-            <SectionHeader title="Input Access" icon=LuKeyboard />
-            <CaptureLockNotice subject="The input capture, keyboard, and mouse switches" />
+        <SettingsSection id="input" title="Keyboard and mouse" icon=LuKeyboard>
             <SettingToggle
                 label="Keyboard and mouse input"
-                description="Allow explicitly input-reactive effects to receive the keyboard and pointer where Hypercolor runs"
+                description="Lets effects react to your typing and mouse. Hypercolor only pays attention while one of those effects is running."
                 key="input.enabled"
                 value=enabled
                 on_change=on_change
             />
-            <AdvancedDisclosure>
-                <SettingToggle
-                    label="Keyboard"
-                    description="Capture physical key state and ordered key events while an effect demands them"
-                    key="input.keyboard"
-                    value=keyboard
-                    on_change=on_change
-                />
-                <SettingToggle
-                    label="Mouse"
-                    description="Capture pointer position, buttons, wheel travel, and motion while demanded"
-                    key="input.mouse"
-                    value=mouse
-                    on_change=on_change
-                />
-                <SettingDropdown
-                    label="Effects on your devices"
-                    description="Choose which interaction source authoritative device output receives"
-                    key="input.daemon_route"
-                    value=daemon_route
-                    options=route_options
-                    on_change=on_change
-                />
-                <SettingDropdown
-                    label="Interactive previews"
-                    description="Route each preview to its addressed browser's input, the input where Hypercolor runs, or both"
-                    key="input.preview_route"
-                    value=preview_route
-                    options=route_options
-                    on_change=on_change
-                />
-                {move || {
-                    let status = input_status.get().and_then(Result::ok)?;
-                    source_diagnostics_view(source_diagnostics_fields(
-                        &status.input,
-                        "interaction",
-                    ))
-                }}
-            </AdvancedDisclosure>
-
             <Show when=move || {
                 input_status
                     .get()
                     .and_then(Result::ok)
                     .is_some_and(|status| keyboard_needs_authorization(&status.input))
             }>
-                <div class="flex items-center justify-between gap-4 border-b border-edge-subtle/40 py-3">
-                    <div class="min-w-0">
-                        <div class="text-[13px] text-fg-primary">"Input Monitoring"</div>
-                        <div class="text-xs text-fg-tertiary">
-                            "Open Input Monitoring in System Settings, enable Hypercolor, then return here."
-                        </div>
-                    </div>
-                    <div class="flex shrink-0 items-center gap-2">
+                <SettingRow
+                    label="Input Monitoring"
+                    description="Open Input Monitoring in System Settings, turn on Hypercolor, then come back here."
+                    policy=RowPolicy::local()
+                >
+                    <div class="flex flex-wrap items-center gap-2">
                         <MacosSystemSettingsButton
                             pane=crate::tauri_bridge::MacosSystemSettingsPane::InputMonitoring
                         />
                         <button
                             type="button"
-                            class="glow-ring inline-flex shrink-0 items-center rounded-md border border-accent-muted bg-accent-subtle px-2.5 py-1.5 text-xs text-accent hover:bg-accent-muted/20 disabled:opacity-50"
+                            class=SETTINGS_BUTTON_ACCENT
                             disabled=move || authorizing.get()
                             on:click=authorize_keyboard
                         >
-                            {move || if authorizing.get() { "Requesting…" } else { "Authorize" }}
+                            {move || if authorizing.get() { "Asking…" } else { "Allow" }}
                         </button>
                     </div>
-                </div>
+                </SettingRow>
             </Show>
             {move || input_status
                 .get()
@@ -207,11 +170,8 @@ pub fn InputSection(
                     />
                 })}
             {move || authorization_error.get().map(|error| view! {
-                <div class="mt-2 rounded-lg border border-status-error/24 bg-status-error/8 px-3 py-2 text-xs text-status-error">
-                    {error}
-                </div>
+                <p class="mt-2 text-xs text-status-error" role="alert">{error}</p>
             })}
-
             {move || {
                 let status = input_status.get().and_then(Result::ok)?;
                 if keyboard_needs_authorization(&status.input) {
@@ -220,22 +180,56 @@ pub fn InputSection(
                 input_status_line(&status.input)
                     .map(|(tone, text)| status_line_view(tone, text))
             }}
+            <AdvancedDisclosure>
+                <SettingToggle
+                    label="Keyboard"
+                    description="React to key presses."
+                    key="input.keyboard"
+                    value=keyboard
+                    on_change=on_change
+                />
+                <SettingToggle
+                    label="Mouse"
+                    description="React to movement, clicks, and scrolling."
+                    key="input.mouse"
+                    value=mouse
+                    on_change=on_change
+                />
+                <SettingDropdown
+                    label="Your lights react to"
+                    description="Whose keyboard and mouse effects follow on your devices."
+                    key="input.daemon_route"
+                    value=daemon_route
+                    options=route_options
+                    on_change=on_change
+                />
+                <SettingDropdown
+                    label="Previews react to"
+                    description="Whose keyboard and mouse effects follow in an interactive preview."
+                    key="input.preview_route"
+                    value=preview_route
+                    options=route_options
+                    on_change=on_change
+                />
+                <SourceDiagnostics fields=interaction_diagnostics />
+            </AdvancedDisclosure>
             <SectionReset
-                section_label="Input"
+                section_label="Keyboard and mouse"
+                policy_key="input"
                 on_reset=Callback::new(move |()| on_reset.run("input".to_owned()))
             />
-        </section>
+        </SettingsSection>
     }
 }
 
 pub(super) fn status_line_view(tone: StatusLineTone, text: String) -> impl IntoView {
     let (dot_class, text_class) = match tone {
         StatusLineTone::Active => ("bg-status-success", "text-fg-secondary"),
-        StatusLineTone::Ready => ("bg-fg-tertiary/50", "text-fg-tertiary"),
+        StatusLineTone::Ready => ("bg-fg-tertiary", "text-fg-secondary"),
         StatusLineTone::Warn => ("bg-status-warning", "text-status-warning"),
     };
     view! {
-        <div class="mt-3 flex items-center gap-2 py-1 text-xs">
+        <div class="flex items-center gap-2 pb-3 text-xs">
             <span class=format!("h-1.5 w-1.5 shrink-0 rounded-full {dot_class}") />
             <span class=text_class>{text}</span>
         </div>
@@ -280,27 +274,33 @@ pub(super) fn source_diagnostics_fields(
         .collect()
 }
 
-pub(super) fn source_diagnostics_view(
-    fields: Vec<SourceDiagnosticsDisplayField>,
-) -> Option<impl IntoView> {
-    (!fields.is_empty()).then(|| {
-        view! {
-            <div class="mt-3 border-t border-edge-subtle/40 pt-3">
-                <div class="text-sm font-medium text-fg-primary">"Source diagnostics"</div>
-                <div class="mt-1">
-                    {fields
+/// What a source reports about itself. Its rows follow each status update,
+/// and an open disclosure stays open through them.
+#[component]
+pub(super) fn SourceDiagnostics(
+    #[prop(into)] fields: Signal<Vec<SourceDiagnosticsDisplayField>>,
+) -> impl IntoView {
+    let reported = Memo::new(move |_| fields.with(|fields| !fields.is_empty()));
+    view! {
+        <Show when=move || reported.get()>
+            <AdvancedDisclosure label="Technical details">
+                <SettingBlock keywords="technical details diagnostics">
+                <dl class="space-y-1.5 pb-3 text-xs">
+                    {move || fields
+                        .get()
                         .into_iter()
                         .map(|field| view! {
-                            <div class="flex items-start justify-between gap-4 py-1.5 text-xs">
-                                <span class="text-fg-tertiary">{field.label}</span>
-                                <span class="text-right text-fg-secondary">{field.value}</span>
+                            <div class="flex items-start justify-between gap-4">
+                                <dt class="text-fg-secondary">{field.label}</dt>
+                                <dd class="min-w-0 text-right wrap-anywhere text-fg-primary">{field.value}</dd>
                             </div>
                         })
                         .collect_view()}
-                </div>
-            </div>
-        }
-    })
+                </dl>
+                </SettingBlock>
+            </AdvancedDisclosure>
+        </Show>
+    }
 }
 
 fn macos_keyboard_restart_coordinates(

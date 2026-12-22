@@ -1,12 +1,14 @@
-//! Dashboard time-based panels — frame timeline, pacing, latest frame, backpressure.
+//! Dashboard time-based panels — frame history, timing, latest frame, and
+//! the notice that this window falls behind.
 
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
-use crate::components::perf_charts::{PhaseFrame, PhaseWaterfall, Sparkline};
-use crate::components::section_label::{LabelSize, LabelTone, label_class};
+use crate::components::perf_charts::{PhaseFrame, PhaseWaterfall, READING_ROW, Sparkline};
 use crate::icons::*;
 use crate::ws::{BackpressureNotice, PerformanceMetrics};
+
+use super::panel_card::PanelCard;
 
 // ── Frame timeline (rolling phase waterfall) ────────────────────────
 
@@ -18,78 +20,10 @@ pub(super) fn FrameTimelinePanel(
     let budget = Memo::new(move |_| {
         metrics.with(|m| m.as_ref().map_or(33.33, |m| m.timeline.budget_ms.max(0.1)))
     });
-    let token_text = Memo::new(move |_| {
-        metrics.with(|m| {
-            m.as_ref()
-                .map(|m| {
-                    format!(
-                        "frame #{} · {} · {} layer{} · {} zone{}",
-                        m.timeline.frame_token,
-                        m.timeline.compositor_backend.replace('_', " "),
-                        m.timeline.logical_layer_count,
-                        if m.timeline.logical_layer_count == 1 {
-                            ""
-                        } else {
-                            "s"
-                        },
-                        m.timeline.render_zone_count,
-                        if m.timeline.render_zone_count == 1 {
-                            ""
-                        } else {
-                            "s"
-                        },
-                    )
-                })
-                .unwrap_or_else(|| "waiting for frame".into())
-        })
-    });
-    let scene_badge = Memo::new(move |_| {
-        metrics.with(|m| {
-            m.as_ref().map(|m| {
-                let active = m.timeline.scene_active;
-                let xfade = m.timeline.scene_transition_active;
-                (active, xfade)
-            })
-        })
-    });
-
     view! {
-        <div
-            class="rounded-lg bg-surface-overlay/40 border border-transparent"
-            style="border-top: 2px solid rgba(241, 250, 140, 0.25)"
-        >
-            <div class="px-4 py-2.5 flex items-center justify-between gap-2">
-                <div class="flex items-center gap-2">
-                    <Icon icon=LuTimer width="14px" height="14px" style="color: var(--color-status-warning)" />
-                    <h2 class="text-[13px] font-medium text-fg-secondary">"Frame Timeline"</h2>
-                    <span class="text-[9px] font-mono uppercase tracking-[0.1em] text-fg-tertiary/50">
-                        "last 30s"
-                    </span>
-                </div>
-                <div class="flex items-center gap-2">
-                    {move || scene_badge.get().map(|(active, xfade)| view! {
-                        <div class="flex items-center gap-1.5">
-                            {active.then(|| view! {
-                                <span class="text-[9px] font-mono uppercase tracking-[0.1em] px-1.5 py-0.5 rounded bg-accent/10 text-accent border border-accent/20">
-                                    "scene"
-                                </span>
-                            })}
-                            {xfade.then(|| view! {
-                                <span class="text-[9px] font-mono uppercase tracking-[0.1em] px-1.5 py-0.5 rounded bg-coral/10 text-coral border border-coral/20">
-                                    "xfade"
-                                </span>
-                            })}
-                        </div>
-                    })}
-                    <div class="text-[10px] font-mono text-fg-tertiary">
-                        {move || token_text.get()}
-                    </div>
-                </div>
-            </div>
-            <div class="px-4 pb-4">
-                <PhaseWaterfall frames=phase_history budget_ms=budget />
-            </div>
-        </div>
+        <PanelCard title="Frame history" note=Signal::derive(|| "Last 30 seconds".to_owned())>
+            <PhaseWaterfall frames=phase_history budget_ms=budget />
+        </PanelCard>
     }
 }
 
@@ -103,99 +37,58 @@ pub(super) fn PacingPanel(
     #[prop(into)] frame_age_series: Signal<Vec<f64>>,
     #[prop(into)] frame_p95_series: Signal<Vec<f64>>,
 ) -> impl IntoView {
-    let jitter_label = Memo::new(move |_| {
-        metrics.with(|m| {
-            m.as_ref()
-                .map(|m| {
-                    format!(
-                        "p95 {:.2} ms · max {:.2} ms",
-                        m.pacing.jitter_p95_ms, m.pacing.jitter_max_ms
-                    )
-                })
-                .unwrap_or_else(|| "—".into())
+    let reading = move |read: fn(&PerformanceMetrics) -> f64| {
+        Signal::derive(move || {
+            metrics.with(|m| {
+                m.as_ref()
+                    .map_or_else(|| "\u{2013}".to_owned(), |m| format!("{:.1} ms", read(m)))
+            })
         })
-    });
-    let wake_label = Memo::new(move |_| {
-        metrics.with(|m| {
-            m.as_ref()
-                .map(|m| {
-                    format!(
-                        "p95 {:.2} ms · max {:.2} ms",
-                        m.pacing.wake_delay_p95_ms, m.pacing.wake_delay_max_ms
-                    )
-                })
-                .unwrap_or_else(|| "—".into())
-        })
-    });
-    let age_label = Memo::new(move |_| {
-        metrics.with(|m| {
-            m.as_ref()
-                .map(|m| format!("{:.2} ms", m.pacing.frame_age_ms))
-                .unwrap_or_else(|| "—".into())
-        })
-    });
-    let frame_p95_label = Memo::new(move |_| {
-        metrics.with(|m| {
-            m.as_ref()
-                .map(|m| format!("{:.2} ms", m.frame_time.p95_ms))
-                .unwrap_or_else(|| "—".into())
-        })
-    });
+    };
 
     view! {
-        <div class="pt-1">
-            <div class="flex items-center gap-2 mb-3">
-                <Icon icon=LuWifi width="14px" height="14px" style="color: var(--color-accent)" />
-                <h2 class="text-[13px] font-medium text-fg-secondary">"Frame Pacing"</h2>
-            </div>
-            <div class="space-y-4">
+        <PanelCard title="Timing">
+            <div class="space-y-1.5">
                 <PacingRow
-                    label="Jitter"
-                    detail=jitter_label
+                    label="Uneven spacing"
+                    detail=reading(|m| m.pacing.jitter_p95_ms)
                     values=jitter_series
-                    color="var(--color-accent)"
                 />
                 <PacingRow
-                    label="Wake Delay"
-                    detail=wake_label
+                    label="Late starts"
+                    detail=reading(|m| m.pacing.wake_delay_p95_ms)
                     values=wake_series
-                    color="var(--color-status-warning)"
                 />
                 <PacingRow
-                    label="Frame Age"
-                    detail=age_label
+                    label="Age when sent"
+                    detail=reading(|m| m.pacing.frame_age_ms)
                     values=frame_age_series
-                    color="var(--color-cyan)"
                 />
                 <PacingRow
-                    label="Frame Time p95"
-                    detail=frame_p95_label
+                    label="Slowest 5%"
+                    detail=reading(|m| m.frame_time.p95_ms)
                     values=frame_p95_series
-                    color="var(--color-coral)"
                 />
             </div>
-        </div>
+        </PanelCard>
     }
 }
 
+/// One timing in the columns the frame times panel uses, so the two line up
+/// side by side.
 #[component]
 fn PacingRow(
     label: &'static str,
     #[prop(into)] detail: Signal<String>,
     #[prop(into)] values: Signal<Vec<f64>>,
-    color: &'static str,
 ) -> impl IntoView {
     view! {
-        <div class="space-y-1.5">
-            <div class="flex items-baseline justify-between gap-2">
-                <span class=label_class(LabelSize::Small, LabelTone::Default)>{label}</span>
-                <span class="text-[11px] font-mono tabular-nums" style=format!("color: {color}")>
-                    {move || detail.get()}
-                </span>
+        <div class=READING_ROW>
+            <span class="truncate text-fg-secondary">{label}</span>
+            <div class="h-6 min-w-0">
+                <Sparkline values=values stroke="var(--color-accent)" />
             </div>
-            <div class="h-10">
-                <Sparkline values=values stroke=color />
-            </div>
+            <span class="text-right tabular-nums text-fg-primary">{move || detail.get()}</span>
         </div>
     }
 }
@@ -228,46 +121,41 @@ pub(super) fn LatestFramePanel(
                     m.timeline.frame_done_ms,
                 ))
             })
-            .unwrap_or_else(|| "waiting for frame metadata".into())
+            .unwrap_or_else(|| "Waiting for the first frame".into())
         })
     });
 
     view! {
-        <div class="rounded-md bg-surface-overlay/25 px-4 py-3">
-            <div class="flex items-center justify-between gap-3 mb-1">
-                <div class="flex items-center gap-2">
-                    <Icon icon=LuCode width="13px" height="13px" style="color: var(--color-fg-tertiary)" />
-                    <span class=label_class(LabelSize::Small, LabelTone::Default)>"Latest Frame"</span>
-                </div>
-            </div>
-            <div class="text-[11px] font-mono text-fg-secondary/90 break-all">
-                {move || line.get()}
-            </div>
-        </div>
+        <PanelCard title="Latest frame">
+            <p class="break-all font-mono text-caption text-fg-secondary">{move || line.get()}</p>
+        </PanelCard>
     }
 }
 
+/// The daemon had to skip updates to this window because it could not take
+/// them in time. The lights are not affected, and the banner says so.
 #[component]
 pub(super) fn BackpressureBanner(notice: BackpressureNotice) -> impl IntoView {
-    let suggestion = notice
-        .suggested_fps
-        .map(|fps| format!("{fps} fps"))
-        .unwrap_or_else(|| "adjust subscription config".to_owned());
-    let text = format!(
-        "{} dropped on {}. {} → {}",
+    let detail = format!(
+        "{} updates skipped on {}. Suggested: {}{}",
         notice.dropped_frames,
         notice.topic,
         notice.recommendation.replace('_', " "),
-        suggestion,
+        notice
+            .suggested_fps
+            .map(|fps| format!(", {fps} fps"))
+            .unwrap_or_default(),
     );
 
     view! {
-        <div class="rounded-xl border border-status-warning/25 bg-status-warning/[0.06] px-4 py-3 text-[12px] text-status-warning flex items-center gap-3">
-            <Icon icon=LuTriangleAlert width="16px" height="16px" style="color: var(--color-status-warning); flex-shrink: 0" />
-            <div>
-                <span class="font-mono uppercase tracking-[0.14em] mr-2">"Backpressure"</span>
-                {text}
-            </div>
+        <div
+            class="flex items-center gap-3 rounded-xl border border-edge-subtle bg-surface-overlay/40 px-4 py-3 text-xs text-fg-secondary"
+            title=detail
+        >
+            <span class="flex shrink-0 text-status-warning">
+                <Icon icon=LuTriangleAlert width="16px" height="16px" />
+            </span>
+            "This window is not keeping up, so its preview skips frames. Your lights are not affected."
         </div>
     }
 }

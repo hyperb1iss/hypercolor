@@ -11,11 +11,11 @@ A zone's layers belong to the scene it is showing, so switching scenes swaps the
 
 ## Open the panel
 
-Click the now-playing chip at the left of the Stage header. The panel names the zone, and lists its layers with the **Top** one first.
+Click the now-playing chip at the left of the Stage header, which reads **Layers**. The panel opens beside the canvas, or under it in a narrower window. It names the zone, and lists its layers with the **Top** one first.
 
 {{< img path="img/ui/studio-layers.webp" alt="The Layers panel docked beside the Stage, with one layer's blend mode, opacity, and effect controls" />}}
 
-Each layer has its icon and name, what kind of layer it is, what it applies to, its blend mode and **Opacity**, and then the controls of the effect or media it plays.
+Each layer has its icon and name, what kind of layer it is, what it applies to, its blend mode and **Opacity**, and then the controls of the effect or media it plays. A long stack folds each layer to one line; click a line to open that layer.
 
 ## Adding a layer
 
@@ -27,7 +27,7 @@ To put an effect on a zone in place of what it is playing, pick it from the Effe
 
 ### Media layers
 
-The **Media** tab lists the files in your Media library. Upload there first.
+The **Media** tab lists the files in your Media library. Upload them on the **Media** page first. From there you can also skip Studio: pick a file, then **Show on lights** adds it as the top layer of the zone you choose.
 
 {{< img path="img/ui/ui-media.webp" alt="The Media page: a grid of uploaded pictures, filters by type, and the details of the selected file" />}}
 
@@ -104,7 +104,7 @@ A layer that is playing carries no mark. Otherwise you see one of these, and poi
 | **Missing** | Its media file is gone from the library. |
 | **Failed** | It hit an error. |
 
-A **Missing** or **Failed** layer also puts a **Degraded** banner on the Stage and a warning triangle on the zone's tab.
+A **Missing** or **Failed** layer also puts a red banner on the Stage and a warning triangle on the zone's tab.
 
 ## A screen's layers
 
@@ -112,7 +112,7 @@ The LCD on a cooler or keyboard is an output with a box on the canvas, among the
 
 {{< img path="img/ui/ui-displays.webp" alt="Studio with a pump screen selected on the canvas and the settings of its face open in the panel underneath" />}}
 
-Select the screen, on the canvas or by its card, and click **Face settings** in the Stage header. If the screen shows nothing, the button reads **+ Face** and lets you pick one. The **Face** tab lists clocks, gauges, and other faces first, with your effects after them.
+Select the screen, on the canvas or by its card, and click **Face settings** in the Stage header. If the screen shows nothing, the button reads **+ Face** and lets you pick one. The face's name on the device's card opens the same settings. The **Face** tab lists clocks, gauges, and other faces first, with your effects after them.
 
 The panel then shows two lists:
 

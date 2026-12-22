@@ -43,7 +43,7 @@ On the Main tab, open the keyboard's **⋯** menu and choose **Move to**, then *
 
 ## 4. Give it a look
 
-Click the now-playing chip at the left of the Stage header. It reads **No layers**. In the panel, click **Add layer** and pick an effect, such as Borealis. It plays under the keyboard's box and on the keyboard itself.
+Click the now-playing chip at the left of the Stage header. It reads **Layers**, then **No layers** for a new zone. In the panel that opens, click **Add layer** and pick an effect, such as Borealis. It plays under the keyboard's box and on the keyboard itself.
 
 You can tune it right there. See [Effects and controls](@/studio/effects-and-controls.md).
 

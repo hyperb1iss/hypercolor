@@ -259,9 +259,10 @@ pub(crate) fn LayoutWorkspace() -> impl IntoView {
                 view! {
                     <div class="flex-1 flex items-center justify-center">
                         <div class="text-center space-y-3 animate-enter-fade">
-                            <Icon icon=LuLayoutTemplate width="48px" height="48px"
-                                  style="color: rgba(255, 106, 193, 0.25); filter: drop-shadow(0 0 12px rgba(255, 106, 193, 0.15))" />
-                            <div class="text-fg-tertiary/50 text-sm">"Choose a zone tab to edit its canvas"</div>
+                            <span class="flex justify-center text-fg-tertiary">
+                                <Icon icon=LuLayoutTemplate width="32px" height="32px" />
+                            </span>
+                            <div class="text-fg-tertiary text-sm">"Choose a zone tab to edit its canvas"</div>
                         </div>
                     </div>
                 }

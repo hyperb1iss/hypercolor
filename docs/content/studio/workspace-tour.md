@@ -28,7 +28,7 @@ The **+** after the tabs makes a new zone. When there are more tabs than fit, th
 
 The pane answers what is in this zone, and what could be.
 
-- **Search devices** filters the whole pane by device, channel, or component name. Counts then read like `3 of 19`.
+- **Search devices** filters the whole pane by device, brand, channel, or component name, or by the face a screen shows. The matching boxes light up on the canvas, and counts read like `3 of 19`. Press **Enter** to select what it found in the open zone.
 - **The open zone** comes first, with a card for each of its devices. Devices that are placed here but not connected gather under **Offline**.
 - **Other zones** lists the rest of your zones as rows. Click one to unfold its devices without leaving the tab you are on.
 - **Unassigned** holds hardware that is in no zone. Its header has a menu for what that hardware shows: **Off**, **Hold last colors**, or **Follow** one of your zones.
@@ -43,11 +43,11 @@ The Stage is the open zone's canvas, with the zone's layers playing under a box 
 
 The Stage header carries, from the left:
 
-- The **now-playing chip**, which names the zone's top layer and opens the composition panel. When the zone shows a different scene from the one the picker names, the chip names that scene too.
+- The **now-playing chip**, which opens the composition panel. It reads **Layers**, how many the zone has, and the name of the top one. When the zone shows a different scene from the one the picker names, the chip names that scene too.
 - **Undo** and **Redo**.
 - **Fit**, which scales and centers the zone's outputs to fill the canvas.
 
-A red **Degraded** banner across the Stage means a layer failed to render or its media file is missing. Open the panel to see which one.
+A red banner across the Stage says when a layer failed to render or its media file is missing. Open the panel to see which one.
 
 ### When a screen is selected
 
@@ -91,6 +91,7 @@ On macOS, use **Cmd** where this table says **Ctrl**.
 | `Ctrl+Shift+Z` or `Ctrl+Y` | Redo |
 | `[` and `]` | Previous and next zone tab |
 | `/` | Jump to **Search devices** |
+| `Enter`, in the search | Select the matching outputs in the open zone |
 | `Escape` | Clear the search, cancel a drag, leave **Focus**, step out of a selection, or close the panel |
 | Arrow keys, `Home`, `End` | Move between zone tabs, with a tab focused |
 | `F2` | Rename the zone, with its tab focused |
@@ -104,7 +105,9 @@ Shortcuts stay out of the way while you type in a text field.
 
 ## Narrow windows
 
-On a narrow window the device pane tucks away behind a **Devices** button under the header. It slides in from the left; pick a tab or tap outside it to put it away.
+On a tablet, or in a window with too little room beside the canvas, the device pane moves underneath it. Open the layers and they share that row, so the canvas, the devices, and the layers stay on screen together.
+
+The bar under the canvas gets shorter too. When it can't hold everything, the position, size, and rotation of what you selected wait behind **Arrange**.
 
 ## Studio on a phone
 
@@ -117,4 +120,4 @@ On a phone, Studio opens on a summary with a card for each zone:
 - **Screens** it places, each with its face. Tap one to edit its layers and mounting.
 - **Also playing**, for layers that apply to only some of the zone's outputs. Tap the target beside one to choose other outputs.
 
-Screens that no zone has placed are listed under **Unassigned**. The scene picker is in the header as usual, and **Open the editor** takes you to the full workspace, where **Zone summary** brings you back.
+Screens that no zone has placed are listed under **Unassigned**. The scene picker is in the header as usual, and **Open the editor** takes you to the full workspace, where **Zone summary** brings you back. In the workspace, the device pane slides in from the left when you tap **Devices** under the header. Pick a tab or tap outside the pane to put it away.

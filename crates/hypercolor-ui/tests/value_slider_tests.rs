@@ -41,6 +41,19 @@ fn a_value_comes_to_rest_inside_the_range_and_on_a_step() {
 }
 
 #[test]
+fn a_track_fills_from_the_start_of_its_range() {
+    assert!(close(COUNT.fraction(10.0), 0.0));
+    assert!(close(COUNT.fraction(65.0), 0.5));
+    assert!(close(COUNT.fraction(500.0), 1.0));
+    let still = ValueRange {
+        min: 2.0,
+        max: 2.0,
+        step: 1.0,
+    };
+    assert!(close(still.fraction(2.0), 0.0));
+}
+
+#[test]
 fn a_range_with_no_step_only_clamps() {
     let free = ValueRange {
         min: 0.0,

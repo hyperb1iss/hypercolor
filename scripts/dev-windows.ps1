@@ -239,7 +239,7 @@ function Test-HypercolorSmbusBroker {
     if (-not $pawnIoHome) {
         Write-Host ""
         Write-Warning "PawnIO is not installed. CPU temperature and motherboard RGB discovery will not work."
-        Write-Warning "Fix: install hardware support from Settings > Device Discovery."
+        Write-Warning "Fix: install hardware support from Settings > Finding devices."
         Write-Host ""
         return
     }

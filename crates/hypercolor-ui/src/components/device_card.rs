@@ -1,16 +1,54 @@
-//! Device card — hardware showcase card with driver identity, metadata, and zone topology.
+//! Device card: what a device is, how it is doing, and the one thing to do
+//! about it. Numbers a person does not act on live in the detail view.
 
+pub mod identity;
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use hypercolor_leptos_ext::prelude::sleep;
+use hypercolor_types::api::devices::SegmentTopologySummary;
+use hypercolor_types::device::DeviceClassHint;
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
-use crate::api::DeviceSummary;
-use crate::components::device_metrics_strip::DeviceMetricsStrip;
-use crate::components::software_conflict_banner::SoftwareConflictHint;
+use self::identity::{
+    DeviceEntry, DeviceGroup, Remedy, Screen, can_identify, device_screen, kind_summary,
+};
+use crate::api::{self, DeviceSummary};
+use crate::app::WsContext;
+use crate::components::display_preview_surface::DisplayPreviewSurface;
+use crate::display_preview_state::display_preview_frame;
+use crate::display_rotation::mounted_preview;
 use crate::icons::*;
-use crate::label_utils::humanize_identifier_label;
 use crate::style_utils::device_accent_colors;
+use crate::toasts;
 use crate::vendors::{self, VendorBrand, VendorMark, VendorMarkSize};
-use hypercolor_types::device::DeviceClassHint;
+
+// ── Buttons ─────────────────────────────────────────────────────────────────
+
+/// A standard action on the device surfaces.
+pub(crate) const ACTION_BUTTON: &str = "glow-ring btn-press inline-flex min-h-8 shrink-0 cursor-pointer items-center \
+     justify-center gap-1.5 rounded-lg border border-edge-subtle bg-surface-overlay px-3 py-1.5 \
+     text-xs font-medium text-fg-primary hover:border-accent-muted hover:bg-surface-hover/60 \
+     disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:min-h-11";
+
+/// The action a view is asking for. One per view.
+pub(crate) const ACCENT_BUTTON: &str = "glow-ring btn-press inline-flex min-h-8 shrink-0 cursor-pointer items-center \
+     justify-center gap-1.5 rounded-lg border border-accent-muted bg-accent-subtle px-3 py-1.5 \
+     text-xs font-medium text-accent hover:bg-accent-muted/20 \
+     disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:min-h-11";
+
+/// An action that throws something away.
+pub(crate) const DANGER_BUTTON: &str = "glow-ring btn-press inline-flex min-h-8 shrink-0 cursor-pointer items-center \
+     justify-center gap-1.5 rounded-lg border border-edge-subtle bg-surface-overlay px-3 py-1.5 \
+     text-xs font-medium text-status-error hover:border-status-error/40 hover:bg-status-error/10 \
+     disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:min-h-11";
+
+/// A quiet square button holding one icon.
+pub(crate) const ICON_BUTTON: &str = "glow-ring btn-press inline-flex h-8 w-8 shrink-0 cursor-pointer items-center \
+     justify-center rounded-lg text-fg-tertiary hover:bg-surface-hover/60 hover:text-fg-primary \
+     disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:h-11 pointer-coarse:w-11";
 
 // ── Driver presentation ─────────────────────────────────────────────────────
 
@@ -105,6 +143,20 @@ pub fn brand_vendor(brand: &DeviceBrand) -> Option<VendorBrand> {
     brand.vendor
 }
 
+/// The brand as a person says it: "Lian Li", "Philips Hue".
+#[must_use]
+pub fn brand_name(device: &DeviceSummary) -> Option<String> {
+    let presented = device.presentation.label.trim();
+    if !presented.is_empty() {
+        return Some(presented.to_owned());
+    }
+    let brand = classify_brand(device);
+    brand
+        .vendor
+        .map(|vendor| vendor.display_name.to_owned())
+        .or(brand.label)
+}
+
 pub fn driver_identifier_label(identifier: &str) -> Option<String> {
     let label = identifier
         .split(['-', '_', ' '])
@@ -116,19 +168,8 @@ pub fn driver_identifier_label(identifier: &str) -> Option<String> {
     (!label.is_empty()).then_some(label)
 }
 
-/// Status → accent RGB for indicator dot.
-fn status_dot_rgb(status: &str) -> &'static str {
-    match status.to_lowercase().as_str() {
-        "active" => "80, 250, 123",
-        "connected" => "130, 170, 255",
-        "known" => "139, 133, 160",
-        "disabled" => "255, 99, 99",
-        _ => "139, 133, 160",
-    }
-}
-
 /// Device-type classification for visual identity.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceClass {
     Keyboard,
     Mouse,
@@ -138,10 +179,12 @@ pub enum DeviceClass {
     SmartLight,
     Audio,
     Display,
+    Memory,
+    Motherboard,
     Other,
 }
 
-/// Classify a device by driver metadata, then generic name/transport heuristics.
+/// Classify a device by driver metadata, then by what it reports and its name.
 pub fn classify_device(device: &DeviceSummary) -> DeviceClass {
     if let Some(class) = device
         .presentation
@@ -152,12 +195,17 @@ pub fn classify_device(device: &DeviceSummary) -> DeviceClass {
     }
 
     let name = device.name.to_lowercase();
+    // "Lightpad" is not a light and "dynamic" has no microphone.
+    let has_word = |options: &[&str]| {
+        name.split(|c: char| !c.is_alphanumeric())
+            .any(|word| options.contains(&word))
+    };
 
     if device.connection.transport == "network" {
         return DeviceClass::NetworkController;
     }
 
-    if name.contains("keyboard") {
+    if name.contains("keyboard") || reports_keys(device) {
         return DeviceClass::Keyboard;
     }
     if name.contains("mouse") {
@@ -166,13 +214,19 @@ pub fn classify_device(device: &DeviceSummary) -> DeviceClass {
     if name.contains("hub") || name.contains("bridge") {
         return DeviceClass::Hub;
     }
-    if name.contains("mic") || name.contains("headset") || name.contains("audio") {
+    if name.contains("dram") || name.contains("memory") {
+        return DeviceClass::Memory;
+    }
+    if name.contains("motherboard") || name.contains("mainboard") {
+        return DeviceClass::Motherboard;
+    }
+    if has_word(&["mic", "audio"]) || name.contains("microphone") || name.contains("headset") {
         return DeviceClass::Audio;
     }
     if name.contains("lcd") || name.contains("display") || name.contains("screen") {
         return DeviceClass::Display;
     }
-    if name.contains("light") || name.contains("lamp") || name.contains("panel") {
+    if has_word(&["light", "lights", "lamp", "panel", "panels"]) {
         return DeviceClass::SmartLight;
     }
     if name.contains("controller") || name.contains("node") || name.contains("strip") {
@@ -180,6 +234,24 @@ pub fn classify_device(device: &DeviceSummary) -> DeviceClass {
     }
 
     DeviceClass::Other
+}
+
+/// Whether a device's LEDs are laid out as a keyboard's: one part named for
+/// its keys, or most of them in a grid as wide as a row of keys. A power
+/// cable's lights make the same grid on a controller that runs far more.
+fn reports_keys(device: &DeviceSummary) -> bool {
+    device.segments.iter().any(|segment| {
+        let named = segment.name.eq_ignore_ascii_case("keyboard")
+            || segment.name.eq_ignore_ascii_case("keys");
+        let is_key_grid = matches!(
+            segment.topology_hint,
+            Some(SegmentTopologySummary::Matrix {
+                rows: 5..=8,
+                cols: 14..=26
+            })
+        );
+        named || (is_key_grid && segment.led_count.saturating_mul(2) > device.total_leds)
+    })
 }
 
 fn device_class_from_hint(hint: DeviceClassHint) -> Option<DeviceClass> {
@@ -206,6 +278,7 @@ pub fn device_class_icon(class: &DeviceClass) -> icondata_core::Icon {
         DeviceClass::SmartLight => LuLightbulb,
         DeviceClass::Audio => LuMic,
         DeviceClass::Display => LuMonitor,
+        DeviceClass::Memory | DeviceClass::Motherboard => LuCpu,
         DeviceClass::Other => LuCircleDot,
     }
 }
@@ -217,38 +290,13 @@ pub fn device_class_label(class: &DeviceClass) -> &'static str {
         DeviceClass::Mouse => "Mouse",
         DeviceClass::Hub => "Hub",
         DeviceClass::Controller => "Controller",
-        DeviceClass::NetworkController => "Network Controller",
-        DeviceClass::SmartLight => "Smart Light",
+        DeviceClass::NetworkController => "Network controller",
+        DeviceClass::SmartLight => "Smart light",
         DeviceClass::Audio => "Audio",
-        DeviceClass::Display => "Display",
+        DeviceClass::Display => "Screen",
+        DeviceClass::Memory => "Memory",
+        DeviceClass::Motherboard => "Motherboard",
         DeviceClass::Other => "Device",
-    }
-}
-
-/// Card-friendly connection label — transport name only, never the full
-/// `connection.label` (which is often a USB device path or hex serial that
-/// wraps badly and adds no value at card scale). The detail view still
-/// surfaces the full label.
-fn connection_type(device: &DeviceSummary) -> String {
-    match device.connection.transport.trim() {
-        "network" => "Network".to_owned(),
-        "usb" => "USB".to_owned(),
-        "smbus" => "SMBus".to_owned(),
-        "bridge" => "Bridge".to_owned(),
-        "midi" => "MIDI".to_owned(),
-        "serial" => "Serial".to_owned(),
-        "virtual" => "Virtual".to_owned(),
-        "" => "Device".to_owned(),
-        transport => humanize_identifier_label(transport),
-    }
-}
-
-/// Connection type → icon.
-fn connection_icon(device: &DeviceSummary) -> icondata_core::Icon {
-    match device.connection.transport.trim() {
-        "network" => LuGlobe,
-        "bridge" => LuNetwork,
-        _ => LuCable,
     }
 }
 
@@ -308,357 +356,363 @@ pub fn TopologyShape(kind: TopologyShapeKind, size: u32) -> impl IntoView {
     }
 }
 
-/// Status label for display.
-fn status_label(status: &str) -> &'static str {
-    match status.to_lowercase().as_str() {
-        "active" => "Active",
-        "connected" => "Connected",
-        "known" => "Known",
-        "disabled" => "Disabled",
-        "reconnecting" => "Reconnecting",
-        _ => "Unknown",
+/// An on/off control. Its visible label sits beside it; `label` names it for
+/// anyone who cannot see that.
+#[component]
+pub fn Switch(
+    #[prop(into)] label: String,
+    #[prop(into)] checked: Signal<bool>,
+    #[prop(into, optional)] disabled: Signal<bool>,
+    on_change: Callback<bool>,
+) -> impl IntoView {
+    view! {
+        <button
+            type="button"
+            role="switch"
+            aria-label=label
+            aria-checked=move || checked.get().to_string()
+            disabled=move || disabled.get()
+            class="glow-ring touch-hit relative h-6 w-11 shrink-0 cursor-pointer rounded-full border transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-60"
+            class=("border-accent", move || checked.get())
+            class=("bg-accent", move || checked.get())
+            class=("border-edge-default", move || !checked.get())
+            class=("bg-surface-hover", move || !checked.get())
+            on:click=move |_| on_change.run(!checked.get_untracked())
+        >
+            <span
+                class="absolute left-0.5 top-1/2 h-4.5 w-4.5 -translate-y-1/2 rounded-full transition-transform duration-150"
+                class=("translate-x-5", move || checked.get())
+                class=("bg-white", move || checked.get())
+                class=("bg-fg-tertiary", move || !checked.get())
+            />
+        </button>
     }
 }
 
-/// Hardware showcase device card with driver identity and metric-forward layout.
+// ── Identify ────────────────────────────────────────────────────────────────
+
+/// How long the daemon flashes a device it is asked to identify.
+const FLASH: Duration = Duration::from_secs(3);
+
+/// Flashing a device's lights so it can be found. One record for the page,
+/// so the card and the detail agree on which device is flashing.
+#[derive(Clone, Copy)]
+pub struct Identify {
+    flashing: RwSignal<HashSet<String>>,
+}
+
+impl Default for Identify {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Identify {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            flashing: RwSignal::new(HashSet::new()),
+        }
+    }
+
+    fn is_flashing(self, id: &str) -> bool {
+        self.flashing.with(|ids| ids.contains(id))
+    }
+
+    fn run(self, id: String) {
+        if self.flashing.with_untracked(|ids| ids.contains(&id)) {
+            return;
+        }
+        self.flashing.update(|ids| {
+            ids.insert(id.clone());
+        });
+        leptos::task::spawn_local(async move {
+            match api::identify_device(&id).await {
+                Ok(()) => sleep(FLASH).await,
+                Err(error) => {
+                    toasts::toast_error(&format!("Could not flash this device: {error}"));
+                }
+            }
+            let _ = self.flashing.try_update(|ids| ids.remove(&id));
+        });
+    }
+}
+
+/// Flash the device's lights. `with_label` writes the word beside the icon.
 #[component]
-pub fn DeviceCard(
-    device: DeviceSummary,
-    #[prop(into)] is_selected: Signal<bool>,
-    #[prop(into)] on_select: Callback<String>,
-    #[prop(into)] on_pair: Callback<String>,
-    #[prop(default = 0)] index: usize,
-    /// The scene zone this device's outputs are assigned to, if any
-    /// (plan 55 Wave B3). Shown as a chip; absent means unassigned.
-    #[prop(into, optional)]
-    zone_name: MaybeProp<String>,
-    /// Names the running software that may be holding this device, if any.
-    #[prop(into, optional)]
-    conflict_hint: MaybeProp<String>,
+pub fn IdentifyButton(
+    identify: Identify,
+    device_id: String,
+    #[prop(into)] title: Signal<String>,
+    #[prop(optional)] with_label: bool,
 ) -> impl IntoView {
-    let device_id = device.id.clone();
-    let device_id_for_pair = device.id.clone();
-
-    // Driver identity → duotone accents + compact backend chip
-    let brand = classify_brand(&device);
-    let (primary, secondary) = brand_colors(&brand);
-    let vendor_label = brand_label(&brand);
-    let vendor_label_for_chip = vendor_label.clone();
-    let vendor_label_for_separator = vendor_label.clone();
-    let vendor = brand_vendor(&brand);
-
-    let primary_sel = primary.clone();
-    let status_rgb = status_dot_rgb(&device.status).to_string();
-    let device_class = classify_device(&device);
-    let icon = device_class_icon(&device_class);
-    let type_label = device_class_label(&device_class);
-    let bridge_device = device.clone();
-    let device_name = device.name.clone();
-    let zone_count = device.segments.len();
-    let total_leds = device.total_leds;
-    let conn_type = connection_type(&device);
-    let conn_icon = connection_icon(&device);
-    let firmware = device.firmware_version.clone();
-    let brightness = device.brightness;
-    let status = status_label(&device.status);
-    let is_active = device.status.to_lowercase() == "active";
-    let is_disabled = device.status.to_lowercase() == "disabled";
-    let shows_metrics = matches!(
-        device.status.to_lowercase().as_str(),
-        "active" | "connected" | "reconnecting"
-    );
-    let metrics_device_id = device.id.clone();
-
-    // Pairing badge info
-    let auth_badge = crate::components::device_pairing_modal::auth_badge_info(&device.auth);
-
-    // Zone topology previews — cycle the SilkCircuit palette so each zone
-    // reads as its own thing instead of a wall of grey chips.
-    let zone_palette = [
-        "128, 255, 234",
-        "255, 106, 193",
-        "80, 250, 123",
-        "241, 250, 140",
-        "225, 53, 255",
-        "110, 180, 255",
-    ];
-    let zone_previews: Vec<(TopologyShapeKind, usize, &'static str)> = device
-        .segments
-        .iter()
-        .take(5)
-        .enumerate()
-        .map(|(i, z)| {
-            (
-                topology_shape_kind(&z.topology),
-                z.led_count as usize,
-                zone_palette[i % zone_palette.len()],
-            )
-        })
-        .collect();
-    let remaining_zones = zone_count.saturating_sub(5);
-
-    // Hero background — duotone gradient tied to driver identity, richer than a wash
-    let hero_bg = format!(
-        "background: \
-         radial-gradient(ellipse at 18% 0%, rgba({primary}, 0.28) 0%, transparent 55%), \
-         radial-gradient(ellipse at 95% 10%, rgba({secondary}, 0.20) 0%, transparent 60%), \
-         linear-gradient(180deg, rgba({primary}, 0.08) 0%, transparent 62%)"
-    );
-    // Inner glow surface that breathes on active, stays calm otherwise
-    let ambient_glow =
-        format!("box-shadow: inset 0 0 32px rgba({primary}, 0.06), 0 0 18px rgba({primary}, 0.05)");
-    let dot_style =
-        format!("background: rgb({status_rgb}); box-shadow: 0 0 10px rgba({status_rgb}, 0.7)");
-    // Icon gets the driver primary so the glyph feels owned by the module
-    let icon_bg = format!(
-        "background: linear-gradient(140deg, rgba({primary}, 0.18), rgba({secondary}, 0.10)); \
-         border: 1px solid rgba({primary}, 0.28); color: rgba({primary}, 0.95); \
-         box-shadow: 0 0 10px rgba({primary}, 0.15), inset 0 0 8px rgba({primary}, 0.08)"
-    );
-    // Glowing LED count — this is the hero stat on each card
-    let led_count_style = format!(
-        "color: rgb({primary}); \
-         text-shadow: 0 0 14px rgba({primary}, 0.45), 0 0 2px rgba({primary}, 0.9)"
-    );
-    let brightness_bar_style = format!(
-        "width: {brightness}%; \
-         background: linear-gradient(90deg, rgba({primary}, 0.9), rgba({secondary}, 0.7)); \
-         box-shadow: 0 0 8px rgba({primary}, 0.45)"
-    );
-
-    let stagger = (index.min(12) + 1).to_string();
-
+    let id = StoredValue::new(device_id);
+    let flashing = Memo::new(move |_| id.with_value(|id| identify.is_flashing(id)));
     view! {
         <button
-            class=move || {
-                let base = "relative rounded-xl border text-left w-full group overflow-hidden \
-                            card-hover animate-enter-up cursor-pointer";
-                let state = if is_selected.get() {
-                    "bg-surface-overlay"
-                } else if is_disabled {
-                    "border-edge-subtle/50 bg-surface-overlay/40 opacity-60 hover:opacity-80"
-                } else {
-                    "border-edge-subtle bg-surface-overlay/70 hover:border-edge-default"
-                };
-                format!("{base} {state} stagger-{}", stagger)
-            }
-            style:--glow-rgb=primary.clone()
-            // Selected ring uses the driver accent, not a universal purple — keeps
-            // the highlight from fighting the card's hero gradient.
-            style=move || {
-                if is_selected.get() {
-                    format!("border-color: rgba({primary}, 0.55)", primary = primary_sel.clone())
-                } else {
-                    String::new()
-                }
-            }
-            on:click=move |_| on_select.run(device_id.clone())
+            type="button"
+            class=if with_label { ACTION_BUTTON } else { ICON_BUTTON }
+            class=("text-accent!", move || flashing.get())
+            aria-label=move || format!("Identify {}", title.get())
+            title="Flash its lights so you can find it"
+            on:click=move |_| identify.run(id.get_value())
         >
-            // Hero duotone gradient (driver-coded)
-            <div class="absolute inset-0 pointer-events-none rounded-xl" style=hero_bg />
-
-            // Subtle grid-texture cross-hatch for depth
-            <div class="absolute inset-0 pointer-events-none rounded-xl opacity-40"
-                 style="background-image: repeating-linear-gradient(135deg, rgba(255,255,255,0.015) 0px, rgba(255,255,255,0.015) 1px, transparent 1px, transparent 6px)" />
-
-            // Ambient inner glow — always on, breathes when active
-            <div
-                class=move || {
-                    if is_active {
-                        "absolute inset-0 rounded-xl pointer-events-none animate-breathe"
-                    } else {
-                        "absolute inset-0 rounded-xl pointer-events-none"
-                    }
-                }
-                style=ambient_glow
-            />
-
-            // Selected ring (breathing halo)
-            {
-                let glow_rgb = primary.clone();
-                move || is_selected.get().then(|| {
-                    let r = glow_rgb.clone();
-                    view! {
-                        <div
-                            class="absolute inset-0 rounded-xl pointer-events-none animate-breathe"
-                            style=format!(
-                                "box-shadow: inset 0 0 28px rgba({r}, 0.14), 0 0 26px rgba({r}, 0.18)"
-                            )
-                        />
-                    }
-                })
-            }
-
-            <div class="relative flex flex-col h-full p-3.5 gap-2.5">
-                // ── Row 1: Brand mark + device name + driver/type + status dot ──
-                <div class="flex items-start gap-2.5">
-                    {match vendor {
-                        Some(v) => view! {
-                            <VendorMark vendor=v size=VendorMarkSize::Md />
-                        }.into_any(),
-                        None => view! {
-                            <div class="w-10 h-10 rounded-lg flex items-center justify-center shrink-0" style=icon_bg>
-                                <Icon icon=icon width="20px" height="20px" />
-                            </div>
-                        }.into_any(),
-                    }}
-                    <div class="flex-1 min-w-0">
-                        <div class="flex items-center gap-2">
-                            <h3 class="text-[14px] font-semibold text-fg-primary truncate leading-tight flex-1">
-                                {device_name}
-                            </h3>
-                            <div
-                                class={if is_active {
-                                    "w-2 h-2 rounded-full shrink-0 dot-alive"
-                                } else {
-                                    "w-2 h-2 rounded-full shrink-0"
-                                }}
-                                style=dot_style
-                                title=status
-                            />
-                        </div>
-                        <crate::components::bridge_status::BridgeStatus device=bridge_device />
-                        // Driver · type · connection — single meta line
-                        <div class="flex items-center gap-1.5 mt-1">
-                            {move || {
-                                zone_name
-                                    .get()
-                                    .map(|name| {
-                                        view! {
-                                            <span
-                                                class="shrink-0 rounded bg-surface-overlay/60 px-1.5 py-[1px] text-[9px] font-medium text-fg-tertiary/80"
-                                                title="Assigned zone"
-                                            >
-                                                {name}
-                                            </span>
-                                        }
-                                    })
-                            }}
-                            {vendor_label_for_chip.map(|label| view! {
-                                <span class="text-[10px] font-semibold uppercase tracking-[0.06em] truncate"
-                                      style=format!("color: rgba({primary}, 0.92)", primary = primary.clone())>
-                                    {label}
-                                </span>
-                            })}
-                            {vendor_label_for_separator.map(|_| view! {
-                                <span class="text-[8px] text-fg-tertiary/25">{"\u{b7}"}</span>
-                            })}
-                            <span class="flex items-center gap-1 text-[10px]" style=format!("color: rgba({primary}, 0.60)", primary = primary.clone())>
-                                // Show the device-class glyph inline only when the chip is the
-                                // brand mark (otherwise it would duplicate the chip icon).
-                                {vendor.map(|_| view! {
-                                    <Icon icon=icon width="11px" height="11px" />
-                                })}
-                                {type_label}
-                            </span>
-                            <span class="text-[8px] text-fg-tertiary/25">{"\u{b7}"}</span>
-                            <span class="flex items-center gap-0.5 text-[10px] text-fg-tertiary/45">
-                                <Icon icon=conn_icon width="9px" height="9px" />
-                                {conn_type}
-                            </span>
-                        </div>
-                    </div>
-                </div>
-
-                // ── Competing software hint ───────────────────────────────
-                {move || conflict_hint.get().map(|text| view! {
-                    <SoftwareConflictHint text=text />
-                })}
-
-                // ── Pairing badge ─────────────────────────────────────────
-                {auth_badge.map(|(label, badge_rgb)| {
-                    let pair_id = device_id_for_pair.clone();
-                    view! {
-                        <button
-                            class="self-start flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium transition-all btn-press"
-                            style=format!(
-                                "background: rgba({badge_rgb}, 0.10); color: rgb({badge_rgb}); border: 1px solid rgba({badge_rgb}, 0.22)"
-                            )
-                            on:click=move |ev: web_sys::MouseEvent| {
-                                ev.stop_propagation();
-                                on_pair.run(pair_id.clone());
-                            }
-                        >
-                            <Icon icon=LuKeyRound width="10px" height="10px" />
-                            {label}
-                        </button>
-                    }
-                })}
-
-                // ── Row 2: Zone topology pills (colored, subtle) ──────────
-                {if zone_count > 0 {
-                    Some(view! {
-                        <div class="flex items-center gap-1 flex-wrap">
-                            {zone_previews.into_iter().map(|(shape, led_count, zrgb)| {
-                                view! {
-                                    <div class="flex items-center gap-1 px-1.5 py-[2px] rounded"
-                                         style=format!(
-                                             "background: rgba({zrgb}, 0.06); \
-                                              border: 1px solid rgba({zrgb}, 0.15)"
-                                         )
-                                         title=format!("{led_count} LEDs")>
-                                        <div class="w-3 h-3 shrink-0" style=format!("color: rgba({zrgb}, 0.85)")>
-                                            <TopologyShape kind=shape size=12 />
-                                        </div>
-                                        <span class="text-[9px] font-mono tabular-nums"
-                                              style=format!("color: rgba({zrgb}, 0.75)")>{led_count}</span>
-                                    </div>
-                                }
-                            }).collect_view()}
-                            {(remaining_zones > 0).then(|| view! {
-                                <span class="text-[9px] font-mono text-fg-tertiary/50 px-1">
-                                    "+" {remaining_zones}
-                                </span>
-                            })}
-                        </div>
-                    }.into_any())
-                } else {
-                    Some(view! {
-                        <div class="flex items-center gap-1.5 px-2 py-1.5 rounded-lg"
-                             style=format!("background: rgba({primary}, 0.05); border: 1px solid rgba({primary}, 0.15)", primary = primary.clone())>
-                            <Icon icon=LuInfo width="10px" height="10px" style=format!("color: rgba({primary}, 0.6); flex-shrink: 0", primary = primary.clone()) />
-                            <span class="text-[9px] leading-tight" style=format!("color: rgba({primary}, 0.7)", primary = primary.clone())>
-                                "No addressable zones reported"
-                            </span>
-                        </div>
-                    }.into_any())
-                }}
-
-                // ── Row 3: Hero LED count + brightness meter ──────────────
-                <div class="flex items-end justify-between gap-2 mt-auto pt-1">
-                    <div class="flex items-baseline gap-1">
-                        <span class="text-[22px] font-bold tabular-nums leading-none tracking-tight"
-                              style=led_count_style>
-                            {total_leds}
-                        </span>
-                        <span class="text-[10px] font-mono uppercase tracking-widest"
-                              style=format!("color: rgba({primary}, 0.45)", primary = primary.clone())>
-                            "LEDs"
-                        </span>
-                        {firmware.map(|fw| view! {
-                            <span class="text-[8px] font-mono text-fg-tertiary/30 ml-1">"v" {fw}</span>
-                        })}
-                    </div>
-                    <div class="flex items-center gap-1.5">
-                        <Icon icon=LuSun width="10px" height="10px" style=format!("color: rgba({primary}, 0.4)", primary = primary.clone()) />
-                        <div class="w-14 h-[3px] rounded-full bg-surface-overlay/40 overflow-hidden">
-                            <div
-                                class="h-full rounded-full transition-all duration-200"
-                                style=brightness_bar_style
-                            />
-                        </div>
-                        <span class="text-[9px] font-mono tabular-nums"
-                              style=format!("color: rgba({primary}, 0.60)", primary = primary.clone())>
-                            {brightness} "%"
-                        </span>
-                    </div>
-                </div>
-
-                // ── Row 4: Live per-device metrics strip (connected only) ─
-                {shows_metrics.then(|| view! {
-                    <DeviceMetricsStrip device_id=metrics_device_id.clone() />
-                })}
-            </div>
+            <span class="inline-flex" class=("animate-pulse", move || flashing.get())>
+                <Icon icon=LuZap width="14px" height="14px" />
+            </span>
+            {with_label.then_some(move || if flashing.get() { "Flashing" } else { "Identify" })}
         </button>
     }
+}
+
+// ── Pieces ──────────────────────────────────────────────────────────────────
+
+/// The brand's mark, or the icon of what the device is when the brand has
+/// none. `quiet` drains it, for a device that is not lit.
+#[component]
+pub fn DeviceMark(device: DeviceSummary, #[prop(optional)] quiet: bool) -> impl IntoView {
+    let mark = match brand_vendor(&classify_brand(&device)) {
+        Some(vendor) => view! { <VendorMark vendor=vendor size=VendorMarkSize::Md /> }.into_any(),
+        None => {
+            let icon = device_class_icon(&classify_device(&device));
+            view! {
+                <div class="flex h-[40px] w-[40px] shrink-0 items-center justify-center rounded-lg border border-edge-subtle bg-surface-sunken/60 text-fg-secondary">
+                    <Icon icon=icon width="18px" height="18px" />
+                </div>
+            }
+            .into_any()
+        }
+    };
+    view! {
+        <span class="inline-flex shrink-0" class=("grayscale", quiet)>
+            {mark}
+        </span>
+    }
+}
+
+/// What a device's screen is showing, as its viewer sees it.
+///
+/// The host page follows the preview streams (see
+/// [`crate::display_preview_state::use_display_previews`]); this only draws
+/// the frames that arrive.
+#[component]
+pub fn DeviceScreenView(
+    device: DeviceSummary,
+    screen: Screen,
+    #[prop(into)] title: String,
+    /// Classes sizing the box the picture fills.
+    #[prop(into)]
+    class: String,
+    /// Too small for words, so an empty screen shows none.
+    #[prop(optional)]
+    quiet: bool,
+) -> impl IntoView {
+    let Some(ws) = use_context::<WsContext>() else {
+        return ().into_any();
+    };
+    let frame = display_preview_frame(ws, Signal::stored(Some(device.id.clone())));
+    let generation = ws
+        .last_scene_event
+        .with_untracked(|hint| hint.as_ref().map_or(0, |hint| hint.structural_generation));
+    let shape = if screen.circular {
+        "rounded-full"
+    } else {
+        "rounded-md"
+    };
+    view! {
+        <div class=format!("overflow-hidden border border-edge-subtle bg-black {shape} {class}")>
+            <DisplayPreviewSurface
+                frame=frame
+                fallback_route=api::display_preview_route(&device.id, Some(generation))
+                aspect_ratio=format!("{} / {}", screen.width.max(1), screen.height.max(1))
+                mounted=mounted_preview(
+                    screen.width,
+                    screen.height,
+                    device.display_rotation.unwrap_or_default(),
+                )
+                aria_label=format!("What {title} is showing")
+                container_class="h-full w-full"
+                quiet=quiet
+            />
+        </div>
+    }
+    .into_any()
+}
+
+// ── Card ────────────────────────────────────────────────────────────────────
+
+/// Element id of the button that opens a device, for returning focus to it.
+#[must_use]
+pub fn card_dom_id(device_id: &str) -> String {
+    format!("device-card-{device_id}")
+}
+
+/// One device on the page.
+///
+/// The card is a plain container with a button stretched under its text, so
+/// the whole card opens the device while its own action stays a separate
+/// button with its own name.
+#[component]
+pub fn DeviceCard(
+    #[prop(into)] entry: Signal<Option<DeviceEntry>>,
+    device_id: String,
+    #[prop(into)] is_selected: Signal<bool>,
+    on_select: Callback<String>,
+    on_remedy: Callback<(String, Remedy)>,
+    identify: Identify,
+    /// What is wrong right now, beyond what the device itself reports:
+    /// other software holding it, or updates that do not arrive.
+    #[prop(into)]
+    trouble: Signal<Option<String>>,
+    /// Name the zone on every card, for a scene with more than one.
+    #[prop(into)]
+    show_zone: Signal<bool>,
+) -> impl IntoView {
+    let id = StoredValue::new(device_id);
+    let title = Memo::new(move |_| {
+        entry.with(|entry| {
+            entry
+                .as_ref()
+                .map_or_else(String::new, |entry| entry.title.title.clone())
+        })
+    });
+
+    view! {
+        <div
+            class="group relative flex h-full items-center gap-3 rounded-lg border px-3 py-2.5 transition-colors duration-150"
+            class=("border-accent-muted", move || is_selected.get())
+            class=("bg-accent-subtle", move || is_selected.get())
+            class=("border-edge-subtle", move || !is_selected.get())
+            class=("bg-surface-overlay", move || !is_selected.get())
+            class=("hover:border-edge-default", move || !is_selected.get())
+            class=("hover:bg-surface-sunken", move || !is_selected.get())
+        >
+            <button
+                type="button"
+                id=card_dom_id(&id.get_value())
+                class="glow-ring absolute inset-0 cursor-pointer rounded-lg"
+                aria-label=move || title.get()
+                aria-pressed=move || is_selected.get().to_string()
+                on:click=move |_| on_select.run(id.get_value())
+            />
+            {move || entry.get().map(|entry| {
+                let lit = matches!(entry.standing.group, DeviceGroup::Connected | DeviceGroup::Attention);
+                let kind = kind_summary(&entry.device);
+                let subtitle = match &entry.title.product {
+                    Some(product) => product.clone(),
+                    None => kind,
+                };
+                let action = card_action(&entry, title.into(), identify, on_remedy);
+                view! {
+                    <div class="pointer-events-none">
+                        <DeviceMark device=entry.device.clone() quiet=!lit />
+                    </div>
+                    <div class="pointer-events-none min-w-0 flex-1">
+                        <h3 class="text-sm font-medium leading-tight text-fg-primary [overflow-wrap:anywhere]">
+                            {entry.title.title.clone()}
+                        </h3>
+                        <div class="mt-1 text-xs leading-tight text-fg-secondary">
+                            {subtitle}
+                        </div>
+                        <CardState entry=entry trouble=trouble show_zone=show_zone />
+                    </div>
+                    {action}
+                }
+            })}
+        </div>
+    }
+}
+
+/// The card's last line: what needs doing, else where the device plays.
+#[component]
+fn CardState(
+    entry: DeviceEntry,
+    #[prop(into)] trouble: Signal<Option<String>>,
+    #[prop(into)] show_zone: Signal<bool>,
+) -> impl IntoView {
+    let group = entry.standing.group;
+    let label = entry.standing.label.clone();
+    let zones = entry.zone_phrase();
+    let unplaced = entry.is_unplaced();
+    move || {
+        let (warns, text) = match (group, trouble.get(), &zones) {
+            (DeviceGroup::Attention, _, _) => (true, label.clone()),
+            (DeviceGroup::Connected, Some(trouble), _) => (true, trouble),
+            (DeviceGroup::Connected, None, _) if unplaced => (false, "Not in a zone".to_owned()),
+            (DeviceGroup::Connected, None, Some(zones)) if show_zone.get() => {
+                (false, zones.clone())
+            }
+            // The group's heading already says it.
+            _ => return None,
+        };
+        Some(view! {
+            <div
+                class="mt-1 flex items-start gap-1 text-caption leading-tight"
+                class=("text-status-warning", warns)
+                class=("text-fg-tertiary", !warns)
+            >
+                {warns.then(|| view! {
+                    <span class="mt-px inline-flex shrink-0">
+                        <Icon icon=LuTriangleAlert width="11px" height="11px" />
+                    </span>
+                })}
+                <span class="min-w-0">{text}</span>
+            </div>
+        })
+    }
+}
+
+/// The one thing to do from the card: fix it, find it, or see its picture.
+fn card_action(
+    entry: &DeviceEntry,
+    title: Signal<String>,
+    identify: Identify,
+    on_remedy: Callback<(String, Remedy)>,
+) -> Option<AnyView> {
+    let id = entry.device.id.clone();
+    if let Some(remedy) = entry.standing.remedy {
+        let class = if remedy == Remedy::TurnOn {
+            ACTION_BUTTON
+        } else {
+            ACCENT_BUTTON
+        };
+        return Some(
+            view! {
+                <button
+                    type="button"
+                    class=format!("relative {class}")
+                    aria-label=move || format!("{} {}", remedy.label(), title.get())
+                    on:click=move |_| on_remedy.run((id.clone(), remedy))
+                >
+                    {remedy.label()}
+                </button>
+            }
+            .into_any(),
+        );
+    }
+    if can_identify(&entry.device) {
+        return Some(
+            view! {
+                <div class="relative shrink-0">
+                    <IdentifyButton identify=identify device_id=id title=title />
+                </div>
+            }
+            .into_any(),
+        );
+    }
+    let screen = device_screen(&entry.device)?;
+    (entry.standing.group == DeviceGroup::Connected).then(|| {
+        view! {
+            <div class="pointer-events-none shrink-0">
+                <DeviceScreenView
+                    device=entry.device.clone()
+                    screen=screen
+                    title=entry.title.title.clone()
+                    class=if screen.circular { "h-11 w-11" } else { "h-9 w-16" }
+                    quiet=true
+                />
+            </div>
+        }
+        .into_any()
+    })
 }

@@ -1,19 +1,16 @@
-//! When a box on the canvas shows its name.
+//! What the boxes on the canvas are called, and where the name sits.
 //!
-//! A dense rig turns into a wall of text when every box names itself, so a
-//! box names itself at rest only when its name fits inside it and nothing
-//! painted above covers the name. Otherwise the name waits for hover or
-//! selection, and a box too small to hold it names itself in a callout
-//! beside the box instead.
+//! The canvas is a picture of the light first, so names stay out of it. A
+//! layout most of whose boxes can hold their names shows them; a dense one,
+//! where the few that fit would label some lights and not others, shows
+//! none. Whatever the pointer, the device pane, a layer, or the selection
+//! is on is named by a single caption beside it.
 //!
-//! A callout reads level whatever way its box is turned: it sits over the
-//! box's bounds on screen, under them when the canvas clips above, and
-//! slides sideways to stay inside the canvas. Only the one box something
-//! points at pins its callout. When the device pane points at several
-//! boxes at once and some cannot hold their names, a single caption over
-//! all of them names the group.
+//! The caption reads level whatever way the boxes are turned: it sits over
+//! their bounds on screen, under them when the canvas clips above, and
+//! slides sideways to stay inside the canvas.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 /// Estimated advance of one character of a box name, in pixels.
 const NAME_CHAR_WIDTH: f32 = 6.4;
@@ -25,16 +22,16 @@ const DETAIL_HEIGHT: f32 = 15.0;
 const LABEL_INSET: f32 = 4.0;
 /// A name wraps onto at most this many lines.
 const MAX_NAME_LINES: f32 = 2.0;
-/// Estimated advance of one character of a callout, in pixels.
-const CALLOUT_CHAR_WIDTH: f32 = 5.4;
-/// A callout's side padding, both sides together, in pixels.
-const CALLOUT_PADDING: f32 = 16.0;
-/// A callout's height, in pixels.
-const CALLOUT_HEIGHT: f32 = 18.0;
-/// Gap between the bounds a callout names and the callout, in pixels.
-const CALLOUT_GAP: f32 = 5.0;
-/// Margin a callout keeps from the canvas edge, in pixels.
-const CALLOUT_MARGIN: f32 = 4.0;
+/// Estimated advance of one character of a caption, in pixels.
+const CAPTION_CHAR_WIDTH: f32 = 5.7;
+/// A caption's side padding, both sides together, in pixels.
+const CAPTION_PADDING: f32 = 18.0;
+/// A caption's height, in pixels.
+const CAPTION_HEIGHT: f32 = 21.0;
+/// Gap between the bounds a caption names and the caption, in pixels.
+const CAPTION_GAP: f32 = 5.0;
+/// Margin a caption keeps from the canvas edge, in pixels.
+const CAPTION_MARGIN: f32 = 4.0;
 
 /// One drawn box, in viewport pixels.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,70 +47,43 @@ pub struct LabelBox {
     pub z: usize,
 }
 
-/// How much room a box offers its name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LabelRoom {
-    /// The name fits, and nothing painted above covers it.
-    Clear,
-    /// The name fits, but a box painted above overlaps it.
-    Covered,
-    /// The box cannot hold its name.
-    TooSmall,
-}
-
-/// Whether a label shows, shows only while the pointer rests on its box,
-/// or stays hidden.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Visibility {
-    Shown,
-    OnHover,
-    Hidden,
-}
-
-/// Where a box's name shows: inside the box, or in the callout beside it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LabelMode {
-    pub inside: Visibility,
-    pub callout: Visibility,
-}
-
-/// Where a level callout of `chars` characters sits for bounds centered
-/// at `center` that reach `reach` each way, on a `viewport` of that many
-/// pixels: the offset from `center` to the callout's own center.
+/// The center of a caption of `chars` characters for bounds centered at
+/// `center` that reach `reach` each way, on a `viewport` of that many
+/// pixels.
 ///
-/// The callout sits centered above the bounds. When the canvas clips it
+/// The caption sits centered above the bounds. When the canvas clips it
 /// there, it sits below; when neither side has room, it stays inside the
 /// canvas edge nearest to above. Sideways it slides only as far as it
 /// must to keep its whole width on the canvas.
 #[must_use]
-pub fn callout_offset(
+pub fn caption_center(
     center: (f32, f32),
     reach: (f32, f32),
     chars: usize,
     viewport: (f32, f32),
 ) -> (f32, f32) {
     #[allow(clippy::cast_precision_loss, reason = "names are short")]
-    let half_width = (chars as f32 * CALLOUT_CHAR_WIDTH + CALLOUT_PADDING) * 0.5;
-    let half_height = CALLOUT_HEIGHT * 0.5;
-    let rise = reach.1 + CALLOUT_GAP + half_height;
-    let top = CALLOUT_MARGIN + half_height;
-    let bottom = viewport.1 - CALLOUT_MARGIN - half_height;
+    let half_width = (chars as f32 * CAPTION_CHAR_WIDTH + CAPTION_PADDING) * 0.5;
+    let half_height = CAPTION_HEIGHT * 0.5;
+    let rise = reach.1 + CAPTION_GAP + half_height;
+    let top = CAPTION_MARGIN + half_height;
+    let bottom = viewport.1 - CAPTION_MARGIN - half_height;
     let above = center.1 - rise;
     let below = center.1 + rise;
     let y = if above >= top || below > bottom {
-        // `max` last: a canvas shorter than a callout keeps the top edge.
+        // `max` last: a canvas shorter than a caption keeps the top edge.
         above.min(bottom).max(top)
     } else {
         below
     };
-    let left = CALLOUT_MARGIN + half_width;
-    let right = viewport.0 - CALLOUT_MARGIN - half_width;
+    let left = CAPTION_MARGIN + half_width;
+    let right = viewport.0 - CAPTION_MARGIN - half_width;
     let x = if left <= right {
         center.0.clamp(left, right)
     } else {
         viewport.0 * 0.5
     };
-    (x - center.0, y - center.1)
+    (x, y)
 }
 
 /// The bounds that hold every one of `boxes`, each given as a center and
@@ -142,14 +112,55 @@ pub fn union_bounds(
         })
 }
 
-/// The caption over a group of `outputs` boxes the device pane points at:
-/// the device's name when one device owns them all, then how many.
+/// The caption over a group of `outputs` boxes: the device's name when one
+/// device owns them all, then how many.
 #[must_use]
 pub fn group_caption(device: Option<&str>, outputs: usize) -> String {
     match device {
         Some(device) => format!("{device} · {outputs} outputs"),
         None => format!("{outputs} outputs"),
     }
+}
+
+/// The caption over one box: the device it belongs to, its own name, and
+/// its detail line. A name that already leads with the device's, or is the
+/// device's, is not said twice.
+#[must_use]
+pub fn output_caption(device: Option<&str>, name: &str, detail: &str) -> String {
+    format!("{} · {detail}", pile_label(device, name))
+}
+
+/// "3 devices, 12 outputs": what a zone's canvas holds.
+#[must_use]
+pub fn canvas_summary(devices: usize, outputs: usize) -> String {
+    let count = |count: usize, noun: &str| {
+        if count == 1 {
+            format!("1 {noun}")
+        } else {
+            format!("{count} {noun}s")
+        }
+    };
+    if devices == outputs {
+        return count(devices, "device");
+    }
+    format!("{}, {}", count(devices, "device"), count(outputs, "output"))
+}
+
+/// An output's entry in the list of a pile: its device and its own name,
+/// each said once.
+#[must_use]
+pub fn pile_label(device: Option<&str>, name: &str) -> String {
+    match named_device(device, name) {
+        Some(device) => format!("{device} · {name}"),
+        None => name.to_owned(),
+    }
+}
+
+/// The device's name, unless `name` already leads with it.
+fn named_device<'a>(device: Option<&'a str>, name: &str) -> Option<&'a str> {
+    device
+        .map(str::trim)
+        .filter(|device| !device.is_empty() && !name.starts_with(device))
 }
 
 /// The line under a box's name: a display's resolution, since its pixels
@@ -205,74 +216,35 @@ fn overlaps(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
     a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
 }
 
-/// How much room each box offers its name. A box's label is covered when
-/// any box painted above it overlaps the label's area.
+/// The boxes that can show their names: the name fits inside, and no box
+/// painted above it overlaps the name.
 #[must_use]
-pub fn label_rooms(boxes: &[LabelBox]) -> HashMap<String, LabelRoom> {
+pub fn clear_labels(boxes: &[LabelBox]) -> HashSet<String> {
     boxes
         .iter()
-        .map(|candidate| {
-            let room = match label_extent(candidate.name_chars, candidate.size.0, candidate.size.1)
-            {
-                None => LabelRoom::TooSmall,
-                Some(extent) => {
-                    let label = rotated_bounds(candidate.center, extent, candidate.rotation);
-                    let covered = boxes.iter().any(|other| {
-                        other.z > candidate.z
-                            && overlaps(
-                                label,
-                                rotated_bounds(other.center, other.size, other.rotation),
-                            )
-                    });
-                    if covered {
-                        LabelRoom::Covered
-                    } else {
-                        LabelRoom::Clear
-                    }
-                }
+        .filter(|candidate| {
+            let Some(extent) =
+                label_extent(candidate.name_chars, candidate.size.0, candidate.size.1)
+            else {
+                return false;
             };
-            (candidate.id.clone(), room)
+            let label = rotated_bounds(candidate.center, extent, candidate.rotation);
+            !boxes.iter().any(|other| {
+                other.z > candidate.z
+                    && overlaps(
+                        label,
+                        rotated_bounds(other.center, other.size, other.rotation),
+                    )
+            })
         })
+        .map(|named| named.id.clone())
         .collect()
 }
 
-/// Where a box shows its name. `emphasized` means the box is selected or
-/// something points at it; `pinned` means it should name itself even when
-/// too small to hold the name (it is the one box pointed at, or the box
-/// the selection is about).
+/// Whether a layout of `boxes` boxes names itself at rest, when `clear` of
+/// them can show their names: at least half do. Below that, the names that
+/// happen to fit say less than they cover.
 #[must_use]
-pub fn label_mode(room: LabelRoom, emphasized: bool, pinned: bool) -> LabelMode {
-    match room {
-        LabelRoom::Clear => LabelMode {
-            inside: Visibility::Shown,
-            callout: Visibility::Hidden,
-        },
-        LabelRoom::Covered => LabelMode {
-            inside: if emphasized {
-                Visibility::Shown
-            } else {
-                Visibility::OnHover
-            },
-            callout: Visibility::Hidden,
-        },
-        LabelRoom::TooSmall => LabelMode {
-            inside: Visibility::Hidden,
-            callout: if pinned {
-                Visibility::Shown
-            } else {
-                Visibility::OnHover
-            },
-        },
-    }
-}
-
-/// Tailwind classes that realize a [`Visibility`] on an element inside a
-/// `group` box.
-#[must_use]
-pub fn visibility_class(visibility: Visibility) -> &'static str {
-    match visibility {
-        Visibility::Shown => "opacity-100",
-        Visibility::OnHover => "opacity-0 group-hover:opacity-100",
-        Visibility::Hidden => "opacity-0",
-    }
+pub fn names_at_rest(clear: usize, boxes: usize) -> bool {
+    clear > 0 && clear * 2 >= boxes
 }

@@ -143,7 +143,7 @@ Surfaces say how high something sits. In dark mode, higher and more active surfa
 
 ### Text
 
-Text is never pure white or pure black. Tertiary is for placeholders, disabled controls, and labels that repeat something said elsewhere. It is too faint on `--surface-active`, so use secondary on pressed and selected rows.
+Text is never pure white or pure black. Tertiary is for placeholders, disabled controls, and labels that repeat something said elsewhere. In the docs it is too faint on `--surface-active`, so use secondary on pressed and selected rows.
 
 | Token | Dark | Light |
 |-------|------|-------|
@@ -151,6 +151,8 @@ Text is never pure white or pure black. Tertiary is for placeholders, disabled c
 | `--text-secondary` | `oklch(0.68 0.03 280)` | `oklch(0.42 0.03 280)` |
 | `--text-tertiary` | `oklch(0.52 0.04 280)` | `oklch(0.58 0.02 280)` |
 | `--text-inverse` | `oklch(0.110 0.020 280)` | `oklch(0.985 0.005 280)` |
+
+These are the docs' values. The app makes two of them stronger, so that tertiary text stays readable on every surface: `--text-secondary` is `oklch(0.75 0.025 280)` in dark and `oklch(0.38 0.03 280)` in light, and `--text-tertiary` is `oklch(0.66 0.035 280)` and `oklch(0.445 0.025 280)`.
 
 ### Borders
 

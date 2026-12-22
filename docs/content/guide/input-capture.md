@@ -10,7 +10,7 @@ Some effects respond to you: a ripple that spreads from each key you press, a gl
 
 Input capture is off until you turn it on. Before that, Hypercolor doesn't open your keyboard or mouse at all.
 
-Apply an effect that reacts to input, such as **Keystrike** or **Overdrive**, and a banner above the preview offers **Enable input access**. You can also use **Settings**, **Input Access**, where **Keyboard** and **Mouse** are separate switches. Turn the mouse off and Hypercolor never reads your pointer, while key effects keep working.
+Apply an effect that reacts to input, such as **Keystrike** or **Overdrive**, and a banner above the preview offers **Enable input access**. You can also turn on **Keyboard and mouse input** under **Settings → Keyboard and mouse**. **Advanced** there has separate **Keyboard** and **Mouse** switches. Turn the mouse off and Hypercolor never reads your pointer, while key effects keep working.
 
 Turning a switch on allows capture. It doesn't start it. [When capture runs](#when-capture-runs) says what opens your keyboard and mouse, and how to see whether they are open now.
 
@@ -36,7 +36,7 @@ Where a touch lands follows your layout, so place the device in [Studio](@/studi
 
 ## Screen capture
 
-**Ambilight** and **Screen Cast** mirror your display onto your lights. A [screen layer](@/studio/layers.md) can do it too. The switch is **Settings**, **Screen Capture**.
+**Ambilight** and **Screen Cast** mirror your display onto your lights. A [screen layer](@/studio/layers.md) can do it too. The switch is **Settings → Screen capture**.
 
 | System | Default | How you choose what to share |
 |---|---|---|
@@ -61,8 +61,8 @@ So changing one effect stops capture only if nothing else is asking. To see whet
 | Section | Not running | Running |
 |---|---|---|
 | **Audio** | "Idle" | "Signal detected" or "Quiet" |
-| **Input Access** | "Ready" | "Capturing input for the active effect" |
-| **Screen Capture** | "Ready" | "Capturing your screen" |
+| **Keyboard and mouse** | "Ready" | "Capturing input for the active effect" |
+| **Screen capture** | "Ready" | "Capturing your screen" |
 
 **To be sure it stops, turn the switch off** in the same section: **Audio capture**, **Keyboard and mouse input**, or **Screen capture**. That takes effect immediately, and nothing can start capture again until you turn it back on.
 
@@ -102,7 +102,7 @@ Remote Desktop sessions work normally.
 
 ## macOS
 
-The keyboard needs **Input Monitoring** permission, and the mouse doesn't. Hypercolor never asks on its own. Under **Settings**, **Input Access**, turn on **Keyboard and mouse input** and press **Authorize**. Then allow Hypercolor in **System Settings > Privacy & Security > Input Monitoring**. Screen capture works the same way with **Screen Recording**.
+The keyboard needs **Input Monitoring** permission, and the mouse doesn't. Hypercolor never asks on its own. Under **Settings → Keyboard and mouse**, turn on **Keyboard and mouse input** and press **Allow**. Then allow Hypercolor in **System Settings > Privacy & Security > Input Monitoring**, which **Open Input Monitoring** takes you to. Screen capture works the same way with **Screen Recording**.
 
 Without the app, you can start the same requests from a terminal. They need [protected access](@/guide/configuration.md#protected-settings) to the daemon:
 
@@ -116,7 +116,7 @@ When the screen locks or a password field takes over the keyboard, Hypercolor re
 
 ## Input from a browser preview
 
-You can also play with an interactive effect by clicking and typing on its preview in the web UI. By default, what you do in a preview stays in that preview, and your lights follow the keyboard and mouse of the machine Hypercolor runs on. Change that with **Effects on your devices** and **Interactive previews** under **Input Access**, or in the config file:
+You can also play with an interactive effect by clicking and typing on its preview in the web UI. By default, what you do in a preview stays in that preview, and your lights follow the keyboard and mouse of the machine Hypercolor runs on. Change that with **Your lights react to** and **Previews react to**, under **Advanced** in **Settings → Keyboard and mouse**, or in the config file:
 
 ```toml
 [input]

@@ -30,7 +30,8 @@ mDNS announcement (`_nanoleafapi._tcp.local.`) and also contacts every address i
 
 1. Hold the **power button** on the controller for **5 to 7 seconds**, until its lights flash.
    It is now in pairing mode, which ends by itself after a short while, so go straight on.
-2. Pair. In the web UI, click the device's **Pair required** badge, then **Pair Device**. Or run:
+2. Pair. On the Devices page of the web UI, click the controller's **Pair** button, then
+   **Pair Device**. Or run:
 
    ```bash
    hypercolor devices pair "<device name or ID>"
@@ -70,7 +71,7 @@ it from its zone, assign it again, then use **Hardware layout**.
 ### After you add or remove panels
 
 Hypercolor reads the arrangement when it connects. Open the device on the Devices page and run
-**Refresh Topology** under **Driver Controls**, or:
+**Refresh Topology** under **Device options**, or:
 
 ```bash
 hypercolor devices action <device-id> refresh_topology --yes

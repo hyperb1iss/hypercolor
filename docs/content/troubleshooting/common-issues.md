@@ -20,7 +20,7 @@ Look at the first row, `render loop`:
 |---|---|---|
 | `paused by output power: a manual pause` | Someone, or something such as Home Assistant, paused all output. A pause outlives restarts on purpose. | Press the play button (**Resume all output**) in the sidebar, or run `hypercolor effects resume`. |
 | `paused by output power: the last effect was stopped` | The effect was stopped and nothing replaced it. | Apply an effect. |
-| `paused while the session sleeps` | Your session is locked or suspended, and Hypercolor is set to go dark then. | Unlock it. To change that, open **Settings > Session & Power**. |
+| `paused while the session sleeps` | Your session is locked or suspended, and Hypercolor is set to go dark then. | Unlock it. To change that, open **Settings > Startup, sleep, and lock**. |
 | `parked=no_output_consumers` | No connected device wants frames. | Your devices are the problem: see [Devices not found](@/troubleshooting/devices-not-found.md). |
 | `state=running`, and nothing after the tier | Hypercolor is drawing. | Check for unassigned devices, then the brightness, below. |
 
@@ -201,10 +201,10 @@ You went back to 0.10, and it stops with `failed to load scenes from`. Release 0
 
 ## Windows: motherboard and RAM lighting stays dark
 
-USB and network lights work, but the motherboard and memory do not. Open **Settings > Connectivity > Device Discovery** and look at the **Windows SMBus Support** card. Memory and many motherboards need a driver called PawnIO and a small background service, and the installer can finish without them. Boards with a USB lighting controller, such as NZXT's, need neither: see [Devices not found](@/troubleshooting/devices-not-found.md#motherboard-graphics-card-and-memory).
+USB and network lights work, but the motherboard and memory do not. In the desktop app, open **Settings > Finding devices** and look at **Motherboard and memory lighting**. Memory and many motherboards need a driver called PawnIO and a small background service, and the installer can finish without them. Boards with a USB lighting controller, such as NZXT's, need neither: see [Devices not found](@/troubleshooting/devices-not-found.md#motherboard-graphics-card-and-memory).
 
-- **The button says Install support.** Press it, and restart Windows if it asks you to.
-- **The button says Ready.** The support is in place, so the cause is elsewhere. Close other lighting software, then check [SMBus and I2C](@/hardware/smbus-i2c.md) for the hardware Hypercolor can drive.
+- **The button says Install.** Press it, and restart Windows if it asks you to.
+- **The button says Installed.** The support is in place, so the cause is elsewhere. Close other lighting software, then check [SMBus and I2C](@/hardware/smbus-i2c.md) for the hardware Hypercolor can drive.
 - **There is no card.** Hypercolor recognized a motherboard whose lighting it cannot drive over this path.
 
 ## Windows: key-reactive effects do nothing

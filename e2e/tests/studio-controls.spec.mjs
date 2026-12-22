@@ -147,3 +147,30 @@ test("Studio advanced layer edits keep the disclosure open and preserve scrollin
   expect(fixture.reads.slice(beforeReads).filter((path) => path === `/api/v1/effects/${EFFECT}`)).toEqual([]);
   expect(fixture.unexpectedWrites).toEqual([]);
 });
+
+test("Studio folding a layer sends the edit still waiting and keeps its open sections", async ({ page }) => {
+  const fixture = await openControls(page, { layersBelow: 3 });
+  const fold = fixture.inspector.locator("[data-layer-fold]", { hasText: "Fixture layer" });
+  const row = fixture.inspector.locator(`[data-layer-row="${fixture.scene.zones[1].layers[0].id}"]`);
+  await row.locator("details > summary").click();
+  await expect(row.locator("details")).toHaveAttribute("open", "");
+
+  // The edit and the fold land in one task, well inside the debounce.
+  const lower = await fixture.control("lower").elementHandle();
+  await fold.evaluate((button, slider) => {
+    slider.value = "0.6";
+    slider.dispatchEvent(new Event("input", { bubbles: true }));
+    slider.dispatchEvent(new Event("change", { bubbles: true }));
+    button.click();
+  }, lower);
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  await expect.poll(() => fixture.writes.length).toBe(1);
+  expect(fixture.writes[0].body.values.lower.value).toBeCloseTo(0.6, 6);
+
+  await fold.click();
+  await expect(fixture.control("lower")).toHaveValue("0.6");
+  await expect(row.locator("details")).toHaveAttribute("open", "");
+  await settle(page);
+  expect(fixture.writes.length).toBe(1);
+  expect(fixture.unexpectedWrites).toEqual([]);
+});

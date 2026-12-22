@@ -29,7 +29,7 @@ pub fn EmptyState(
     view! {
         <div class="flex flex-col items-center justify-center py-20 text-center animate-enter-up">
             <div
-                class="relative flex h-14 w-14 items-center justify-center rounded-xl border border-edge-subtle bg-surface-overlay/70 text-fg-tertiary/80"
+                class="relative flex h-14 w-14 items-center justify-center rounded-xl border border-edge-subtle bg-surface-overlay/70 text-fg-tertiary"
                 style="box-shadow: 0 0 26px rgba(var(--glow-rgb, 225, 53, 255), 0.10)"
             >
                 <div

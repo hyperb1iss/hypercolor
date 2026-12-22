@@ -37,7 +37,7 @@ There are three ways to change a setting:
 - **From a terminal**, with `hypercolor config set <key> <value>`, where the key is the section and name joined by a dot, such as `daemon.target_fps`.
 - **By editing the file.** The daemon reads the file only when it starts, so restart it afterwards.
 
-{{< img path="img/ui/ui-settings.webp" alt="The Settings page with its General, Behavior, Connectivity, and System tabs, and the audio and screen capture settings" />}}
+{{< img path="img/ui/ui-settings.webp" alt="The Settings page, showing the audio and screen capture settings" />}}
 
 When a change takes effect depends on the key:
 
@@ -229,7 +229,7 @@ beat_sensitivity = 1.2        # Higher means fewer, stronger beats
 
 `"default"` listens to what the computer is playing and never to a microphone. `hypercolor audio devices` lists the device IDs. [Audio setup](@/guide/audio-setup.md) covers each platform and how to tune the reaction.
 
-**`beat_sensitivity`** appears as **Beat Threshold** in Settings, which describes it better: it is how strong a hit has to be to count. Below `1.0`, a held bass note can count as several beats a second, and effects that follow the beat start to strobe.
+**`beat_sensitivity`** appears as **Beat threshold** in Settings, which describes it better: it is how strong a hit has to be to count. Below `1.0`, a held bass note can count as several beats a second, and effects that follow the beat start to strobe.
 
 ---
 
@@ -263,7 +263,7 @@ target_led_peak_nits   = 406.0            # Up to 10000, and above the reference
 **`source`** depends on the system:
 
 - **Linux:** always `"auto"`. Your desktop's screen picker makes the choice, and Hypercolor saves the answer in a `restore_token` key it manages itself.
-- **Windows:** `"auto"` for the main display, or `monitor:<id>` for a particular one. Choose it under **Settings**, **Screen Capture**, which fills in the right ID.
+- **Windows:** `"auto"` for the main display, or `monitor:<id>` for a particular one. Choose it with **Monitor** under **Settings → Screen capture**, which fills in the right ID.
 - **macOS:** `"auto"`, `"primary_display"`, or `display:<uuid>`. A window or app you pick is saved as `"session_scoped"` and has to be picked again after a restart. If a saved display is missing, Hypercolor waits for a new choice instead of capturing another one.
 
 **`letterbox`** helps with films that have black bars. Leave it off for normal desktop use, where dark windows can be mistaken for bars.

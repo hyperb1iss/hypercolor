@@ -1,3 +1,6 @@
+//! Settings a driver offers for one device, built from the control surface
+//! the daemon describes. Renders nothing for a device whose driver has none.
+
 use std::collections::BTreeMap;
 
 use hypercolor_leptos_ext::events::Change;
@@ -9,7 +12,6 @@ use hypercolor_types::controls::{
     ControlValueMap, ControlValueType,
 };
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 use crate::control_surface_view::{
     action_is_hidden, actionable_control_surfaces, control_value_summary,
@@ -18,9 +20,18 @@ use crate::control_surface_view::{
 
 use crate::api;
 use crate::app::WsContext;
-use crate::components::device_card::driver_identifier_label;
-use crate::icons::*;
+use crate::components::device_card::{
+    ACTION_BUTTON, DANGER_BUTTON, Switch, driver_identifier_label,
+};
+use crate::components::device_detail::SectionTitle;
+use crate::components::silk_select::SilkSelect;
 use crate::toasts;
+
+type SurfacesResource = LocalResource<api::ApiResult<Vec<ControlSurfaceDocument>>>;
+
+/// A one-line field for a number, an address, or a short text.
+const TEXT_FIELD: &str = "w-full min-w-0 rounded-md border border-edge-subtle bg-surface-overlay px-2 py-1.5 text-xs \
+     text-fg-primary placeholder-fg-tertiary outline-none focus:border-accent-muted pointer-coarse:min-h-11";
 
 #[component]
 pub fn DeviceDriverControls(#[prop(into)] device_id: Signal<String>) -> impl IntoView {
@@ -30,6 +41,13 @@ pub fn DeviceDriverControls(#[prop(into)] device_id: Signal<String>) -> impl Int
         async move { api::fetch_device_control_surfaces(&id, false).await }
     });
     let surface_overrides = RwSignal::new(BTreeMap::<String, ControlSurfaceDocument>::new());
+
+    // Revisions start over with the daemon, so what an earlier connection
+    // delivered can't be compared with what this one lists.
+    Effect::new(move |_| {
+        ws_ctx.connection_generation.track();
+        surface_overrides.update(BTreeMap::clear);
+    });
 
     Effect::new(move |_| {
         let Some(event) = ws_ctx.last_control_surface_event.get() else {
@@ -73,52 +91,42 @@ pub fn DeviceDriverControls(#[prop(into)] device_id: Signal<String>) -> impl Int
                 } else {
                     let show_surface_titles = surfaces.len() > 1;
                     view! {
-                        <div class="rounded-xl bg-surface-raised border border-edge-subtle/60 overflow-hidden">
-                            <div class="px-4 py-3 border-b border-edge-subtle/60 flex items-center justify-between">
-                                <div class="flex items-center gap-2 min-w-0">
-                                    <Icon icon=LuSlidersHorizontal width="13px" height="13px" style="color: rgba(128, 255, 234, 0.72)" />
-                                    <h3 class="text-[11px] font-medium text-fg-secondary truncate">"Driver Controls"</h3>
-                                </div>
-                                <button
-                                    class="w-6 h-6 rounded-md flex items-center justify-center text-fg-tertiary/55 hover:text-fg-secondary hover:bg-surface-hover/40 transition-colors"
-                                    title="Refresh"
-                                    on:click=move |_| {
-                                        surface_overrides.update(BTreeMap::clear);
-                                        surfaces_resource.refetch();
-                                    }
-                                >
-                                    <Icon icon=LuRefreshCw width="12px" height="12px" />
-                                </button>
-                            </div>
-                            <div class="divide-y divide-edge-subtle/35">
-                                {surfaces.into_iter().map(|surface| {
-                                    render_surface(surface, show_surface_titles, surfaces_resource)
-                                }).collect_view()}
-                            </div>
-                        </div>
+                        <section class="space-y-4 px-4 py-4">
+                            <SectionTitle text="Device options" />
+                            {surfaces.into_iter().map(|surface| {
+                                render_surface(surface, show_surface_titles, surfaces_resource)
+                            }).collect_view()}
+                        </section>
                     }.into_any()
                 }
             }
             Some(Err(error)) => view! {
-                <div class="rounded-xl bg-surface-raised border border-edge-subtle/60 overflow-hidden">
-                    <div class="px-4 py-3 flex items-center gap-2 text-[10px] text-fg-tertiary/60">
-                        <Icon icon=LuTriangleAlert width="12px" height="12px" />
-                        <span>{error.to_string()}</span>
-                    </div>
-                </div>
+                <section class="space-y-2 px-4 py-4">
+                    <SectionTitle text="Device options" />
+                    <p class="text-xs text-status-error [overflow-wrap:anywhere]">
+                        {format!("Could not load the options: {error}")}
+                    </p>
+                    <button type="button" class=ACTION_BUTTON on:click=move |_| surfaces_resource.refetch()>
+                        "Try again"
+                    </button>
+                </section>
             }.into_any(),
             None => ().into_any(),
         }}
     }
 }
 
+/// The listed surfaces with every newer copy an event brought in.
 fn merge_control_surface_overrides(
     mut surfaces: Vec<ControlSurfaceDocument>,
     overrides: BTreeMap<String, ControlSurfaceDocument>,
     device_id: &str,
 ) -> Vec<ControlSurfaceDocument> {
     for surface in &mut surfaces {
-        if let Some(fresh) = overrides.get(&surface.surface_id) {
+        if let Some(fresh) = overrides
+            .get(&surface.surface_id)
+            .filter(|fresh| fresh.revision > surface.revision)
+        {
             *surface = fresh.clone();
         }
     }
@@ -142,31 +150,20 @@ fn driver_surface_event_matches_device(surface_id: &str, device_id: &str) -> boo
 fn render_surface(
     surface: ControlSurfaceDocument,
     show_title: bool,
-    surfaces_resource: LocalResource<api::ApiResult<Vec<ControlSurfaceDocument>>>,
+    surfaces_resource: SurfacesResource,
 ) -> impl IntoView {
     let title = surface_title(&surface);
     let groups = grouped_surface_items(&surface);
 
     view! {
-        <section>
+        <div class="space-y-3">
             {show_title.then(|| view! {
-                <div class="px-4 py-2 border-b border-edge-subtle/35">
-                    <div class="flex items-center justify-between gap-2">
-                        <div class="text-[10px] font-mono font-semibold tracking-[0.14em] uppercase text-fg-tertiary/70 truncate">
-                            {title}
-                        </div>
-                        <div class="text-[9px] font-mono text-fg-tertiary/35 tabular-nums">
-                            {"rev "}{surface.revision}
-                        </div>
-                    </div>
-                </div>
+                <p class="text-xs font-medium text-fg-primary">{title}</p>
             })}
-            <div class="divide-y divide-edge-subtle/30">
-                {groups.into_iter().map(|section| {
-                    render_section(surface.clone(), section, surfaces_resource)
-                }).collect_view()}
-            </div>
-        </section>
+            {groups.into_iter().map(|section| {
+                render_section(surface.clone(), section, surfaces_resource)
+            }).collect_view()}
+        </div>
     }
 }
 
@@ -270,21 +267,17 @@ fn section_from_group(group: ControlGroupDescriptor) -> ControlSurfaceSection {
 fn render_section(
     surface: ControlSurfaceDocument,
     section: ControlSurfaceSection,
-    surfaces_resource: LocalResource<api::ApiResult<Vec<ControlSurfaceDocument>>>,
+    surfaces_resource: SurfacesResource,
 ) -> impl IntoView {
     let label = section.label.clone();
     let items = section.items.clone();
 
     view! {
-        <section>
+        <div>
             {label.map(|label| view! {
-                <div class="px-4 pt-3 pb-1.5 bg-surface-sunken/10">
-                    <div class="text-[9px] font-semibold uppercase tracking-[0.12em] text-fg-tertiary/65">
-                        {label}
-                    </div>
-                </div>
+                <p class="pb-1 text-caption font-medium text-fg-tertiary">{label}</p>
             })}
-            <div class="divide-y divide-edge-subtle/25">
+            <div class="divide-y divide-edge-subtle/60">
                 {items.into_iter().map(|item| match item {
                     ControlSurfaceItem::Field(field) => {
                         render_field(surface.clone(), field, surfaces_resource).into_any()
@@ -294,14 +287,38 @@ fn render_section(
                     }
                 }).collect_view()}
             </div>
-        </section>
+        </div>
+    }
+}
+
+/// One option: what it is on the left, its control on the right, or below
+/// when the two do not fit side by side.
+fn option_row(
+    label: String,
+    description: Option<String>,
+    note: Option<String>,
+    control: AnyView,
+) -> impl IntoView {
+    view! {
+        <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 py-2">
+            <div class="min-w-32 flex-1">
+                <p class="text-sm leading-snug text-fg-primary">{label}</p>
+                {description.map(|text| view! {
+                    <p class="text-xs leading-relaxed text-fg-tertiary">{text}</p>
+                })}
+                {note.map(|text| view! {
+                    <p class="text-xs leading-relaxed text-fg-secondary">{text}</p>
+                })}
+            </div>
+            <div class="flex min-w-0 max-w-full justify-end">{control}</div>
+        </div>
     }
 }
 
 fn render_field(
     surface: ControlSurfaceDocument,
     field: ControlFieldDescriptor,
-    surfaces_resource: LocalResource<api::ApiResult<Vec<ControlSurfaceDocument>>>,
+    surfaces_resource: SurfacesResource,
 ) -> impl IntoView {
     let field_id = field.id.clone();
     let current_value = surface.values.get(&field_id).cloned();
@@ -323,20 +340,7 @@ fn render_field(
         surfaces_resource,
     );
 
-    view! {
-        <div class="px-4 py-2.5 grid grid-cols-[minmax(0,1fr)_minmax(8rem,12rem)] gap-3 items-center">
-            <div class="min-w-0">
-                <div class="text-[11px] text-fg-secondary font-medium truncate">{field_label}</div>
-                {description.map(|text| view! {
-                    <div class="text-[9px] text-fg-tertiary/45 leading-snug mt-0.5">{text}</div>
-                })}
-                {availability_reason.map(|text| view! {
-                    <div class="text-[9px] text-yellow-200/65 leading-snug mt-0.5">{text}</div>
-                })}
-            </div>
-            <div class="min-w-0 flex justify-end">{value_view}</div>
-        </div>
-    }
+    option_row(field_label, description, availability_reason, value_view)
 }
 
 fn render_field_editor(
@@ -344,7 +348,7 @@ fn render_field_editor(
     field: ControlFieldDescriptor,
     current_value: Option<ControlValue>,
     editable: bool,
-    surfaces_resource: LocalResource<api::ApiResult<Vec<ControlSurfaceDocument>>>,
+    surfaces_resource: SurfacesResource,
 ) -> AnyView {
     if !editable {
         return render_read_only_value(current_value.as_ref()).into_any();
@@ -354,6 +358,7 @@ fn render_field_editor(
         ControlValueType::Bool => render_bool_editor(
             surface_id,
             field.id.clone(),
+            field.label.clone(),
             matches!(current_value, Some(ControlValue::Bool(true))),
             surfaces_resource,
         )
@@ -362,6 +367,7 @@ fn render_field_editor(
             kind: NumberEditorKind::Integer,
             surface_id,
             field_id: field.id.clone(),
+            label: field.label.clone(),
             value: number_text(current_value.as_ref()),
             min: min.map(|value| value.to_string()),
             max: max.map(|value| value.to_string()),
@@ -373,6 +379,7 @@ fn render_field_editor(
             kind: NumberEditorKind::Float,
             surface_id,
             field_id: field.id.clone(),
+            label: field.label.clone(),
             value: number_text(current_value.as_ref()),
             min: min.map(|value| value.to_string()),
             max: max.map(|value| value.to_string()),
@@ -385,6 +392,7 @@ fn render_field_editor(
                 kind: NumberEditorKind::DurationMs,
                 surface_id,
                 field_id: field.id.clone(),
+                label: field.label.clone(),
                 value: number_text(current_value.as_ref()),
                 min: min.map(|value| value.to_string()),
                 max: max.map(|value| value.to_string()),
@@ -396,6 +404,7 @@ fn render_field_editor(
         ControlValueType::Enum { options } => render_enum_editor(
             surface_id,
             field.id.clone(),
+            field.label.clone(),
             enum_text(current_value.as_ref()),
             options
                 .iter()
@@ -413,6 +422,7 @@ fn render_field_editor(
             text_editor_kind(&field.value_type),
             surface_id,
             field.id.clone(),
+            field.label.clone(),
             value_text(current_value.as_ref()),
             surfaces_resource,
         )
@@ -427,35 +437,34 @@ fn render_field_editor(
 fn render_read_only_value(current_value: Option<&ControlValue>) -> impl IntoView {
     let summary = value_text(current_value);
     view! {
-        <div class="max-w-full rounded-md border border-edge-subtle/45 bg-surface-sunken/70 px-2 py-1 text-right">
-            <div class="truncate text-[10px] font-mono text-fg-tertiary/70">
-                {if summary.is_empty() { "Unavailable".to_string() } else { summary }}
-            </div>
-        </div>
+        <span class="text-right text-xs text-fg-secondary [overflow-wrap:anywhere]">
+            {if summary.is_empty() { "Not available".to_owned() } else { summary }}
+        </span>
     }
 }
 
 fn render_bool_editor(
     surface_id: String,
     field_id: String,
+    label: String,
     checked: bool,
-    surfaces_resource: LocalResource<api::ApiResult<Vec<ControlSurfaceDocument>>>,
+    surfaces_resource: SurfacesResource,
 ) -> impl IntoView {
+    // Shown as asked at once; the refetch after the write settles it.
+    let shown = RwSignal::new(checked);
     view! {
-        <input
-            type="checkbox"
-            class="w-4 h-4 rounded border-edge-subtle accent-cyan-300"
-            prop:checked=checked
-            on:change=move |ev| {
-                if let Some(next) = Change::from_event(ev).checked() {
-                    apply_change(
-                        surface_id.clone(),
-                        field_id.clone(),
-                        ControlValue::Bool(next),
-                        surfaces_resource,
-                    );
-                }
-            }
+        <Switch
+            label=label
+            checked=shown
+            on_change=Callback::new(move |next: bool| {
+                shown.set(next);
+                apply_change(
+                    surface_id.clone(),
+                    field_id.clone(),
+                    ControlValue::Bool(next),
+                    surfaces_resource,
+                );
+            })
         />
     }
 }
@@ -464,11 +473,12 @@ struct NumberEditorProps {
     kind: NumberEditorKind,
     surface_id: String,
     field_id: String,
+    label: String,
     value: String,
     min: Option<String>,
     max: Option<String>,
     step: String,
-    surfaces_resource: LocalResource<api::ApiResult<Vec<ControlSurfaceDocument>>>,
+    surfaces_resource: SurfacesResource,
 }
 
 #[derive(Clone, Copy)]
@@ -483,18 +493,20 @@ fn render_number_editor(props: NumberEditorProps) -> impl IntoView {
         kind,
         surface_id,
         field_id,
+        label,
         value,
         min,
         max,
         step,
         surfaces_resource,
     } = props;
+    let is_duration = matches!(kind, NumberEditorKind::DurationMs);
 
-    view! {
+    let input = view! {
         <input
             type="number"
-            class="w-full max-w-36 bg-surface-sunken border border-edge-subtle rounded-md px-2 py-1 text-[10px] font-mono text-fg-secondary
-                   focus:outline-none focus:border-accent-muted"
+            class=format!("max-w-28 text-right tabular-nums {TEXT_FIELD}")
+            aria-label=label
             prop:value=value
             min=min
             max=max
@@ -518,37 +530,44 @@ fn render_number_editor(props: NumberEditorProps) -> impl IntoView {
                 );
             }
         />
+    };
+    if is_duration {
+        view! {
+            <span class="flex items-center gap-1.5 text-xs text-fg-tertiary">{input}"ms"</span>
+        }
+        .into_any()
+    } else {
+        input.into_any()
     }
 }
 
 fn render_enum_editor(
     surface_id: String,
     field_id: String,
+    label: String,
     value: String,
     options: Vec<(String, String)>,
-    surfaces_resource: LocalResource<api::ApiResult<Vec<ControlSurfaceDocument>>>,
+    surfaces_resource: SurfacesResource,
 ) -> impl IntoView {
+    let shown = RwSignal::new(value);
     view! {
-        <select
-            class="w-full max-w-40 bg-surface-sunken border border-edge-subtle rounded-md px-2 py-1 text-[10px] text-fg-secondary
-                   focus:outline-none focus:border-accent-muted"
-            prop:value=value
-            on:change=move |ev| {
-                let Some(raw) = Change::from_event(ev).value_string() else {
-                    return;
-                };
+        <SilkSelect
+            value=shown
+            options=Signal::stored(options)
+            on_change=Callback::new(move |next: String| {
+                shown.set(next.clone());
                 apply_change(
                     surface_id.clone(),
                     field_id.clone(),
-                    ControlValue::Enum(raw),
+                    ControlValue::Enum(next),
                     surfaces_resource,
                 );
-            }
-        >
-            {options.into_iter().map(|(value, label)| view! {
-                <option value=value>{label}</option>
-            }).collect_view()}
-        </select>
+            })
+            placeholder="Choose"
+            class="min-w-36 rounded-lg border border-edge-subtle bg-surface-overlay px-3 py-1.5 text-xs text-fg-primary"
+            fit_options=true
+            aria_label=label
+        />
     }
 }
 
@@ -556,17 +575,18 @@ fn render_text_editor(
     kind: TextEditorKind,
     surface_id: String,
     field_id: String,
+    label: String,
     value: String,
-    surfaces_resource: LocalResource<api::ApiResult<Vec<ControlSurfaceDocument>>>,
+    surfaces_resource: SurfacesResource,
 ) -> impl IntoView {
     let is_secret = matches!(kind, TextEditorKind::Secret);
     view! {
         <input
             type=if is_secret { "password" } else { "text" }
-            class="w-full max-w-44 bg-surface-sunken border border-edge-subtle rounded-md px-2 py-1 text-[10px] font-mono text-fg-secondary
-                   focus:outline-none focus:border-accent-muted"
+            class=format!("max-w-44 {TEXT_FIELD}")
+            aria-label=label
             prop:value=if is_secret { String::new() } else { value }
-            placeholder=if is_secret { "Configured" } else { "" }
+            placeholder=if is_secret { "Saved" } else { "" }
             on:change=move |ev| {
                 let Some(raw) = Change::from_event(ev).value_string() else {
                     return;
@@ -592,7 +612,7 @@ fn render_text_editor(
 fn render_action(
     surface: ControlSurfaceDocument,
     action: ControlActionDescriptor,
-    surfaces_resource: LocalResource<api::ApiResult<Vec<ControlSurfaceDocument>>>,
+    surfaces_resource: SurfacesResource,
 ) -> impl IntoView {
     let action_id = action.id.clone();
     let state = surface
@@ -601,107 +621,89 @@ fn render_action(
         .map(|availability| availability.state)
         .unwrap_or(ControlAvailabilityState::Available);
     let enabled = state == ControlAvailabilityState::Available && action.input_fields.is_empty();
-    let confirmation_level = action
+    let destructive = action
         .confirmation
         .as_ref()
-        .map(|confirmation| confirmation.level);
+        .is_some_and(|confirmation| confirmation.level == ActionConfirmationLevel::Destructive);
     let confirmation_message = action
         .confirmation
         .as_ref()
         .map(|confirmation| confirmation.message.clone());
     let (confirmation_armed, set_confirmation_armed) = signal(false);
     let surface_id = surface.surface_id.clone();
-    let action_label = action.label.clone();
-    let description = action.description.clone();
-
-    view! {
-        <div class="px-4 py-2.5 grid grid-cols-[minmax(0,1fr)_auto] gap-3 items-center">
-            <div class="min-w-0">
-                <div class="text-[11px] text-fg-secondary font-medium truncate">{action_label}</div>
-                {description.map(|text| view! {
-                    <div class="text-[9px] text-fg-tertiary/45 leading-snug mt-0.5">{text}</div>
-                })}
-            </div>
-            <button
-                class=move || action_button_class(enabled, confirmation_level, confirmation_armed.get())
-                disabled=!enabled
-                on:click=move |_| {
-                    if let Some(message) = confirmation_message.clone()
-                        && !confirmation_armed.get_untracked()
-                    {
-                        set_confirmation_armed.set(true);
-                        toasts::toast_info(&message);
-                        return;
-                    }
-                    let surface_id = surface_id.clone();
-                    let action_id = action_id.clone();
-                    leptos::task::spawn_local(async move {
-                        match api::invoke_control_action(&surface_id, &action_id, ControlValueMap::new()).await {
-                            Ok(_) => {
-                                set_confirmation_armed.set(false);
-                                toasts::toast_success("Action sent");
-                                surfaces_resource.refetch();
-                            }
-                            Err(error) => {
-                                set_confirmation_armed.set(false);
-                                toasts::toast_error(&format!("Action failed: {error}"));
-                            }
-                        }
-                    });
+    let note = surface
+        .action_availability
+        .get(&action.id)
+        .and_then(|availability| availability.reason.clone());
+    let label = action.label.clone();
+    let button = view! {
+        <button
+            type="button"
+            class=move || if destructive || confirmation_armed.get() { DANGER_BUTTON } else { ACTION_BUTTON }
+            aria-label=move || if confirmation_armed.get() {
+                format!("Confirm: {label}")
+            } else {
+                label.clone()
+            }
+            disabled=!enabled
+            on:click=move |_| {
+                if let Some(message) = confirmation_message.clone()
+                    && !confirmation_armed.get_untracked()
+                {
+                    set_confirmation_armed.set(true);
+                    toasts::toast_info(&message);
+                    return;
                 }
-            >
-                <Icon icon=if confirmation_level == Some(ActionConfirmationLevel::Destructive) { LuTriangleAlert } else { LuPlay } width="10px" height="10px" />
-                {move || if confirmation_armed.get() { "Confirm" } else { "Run" }}
-            </button>
-        </div>
-    }
-}
-
-fn action_button_class(
-    enabled: bool,
-    confirmation_level: Option<ActionConfirmationLevel>,
-    armed: bool,
-) -> &'static str {
-    if !enabled {
-        return "px-2 py-1 rounded-md text-[10px] font-medium transition-all flex items-center gap-1 bg-surface-hover/35 text-fg-tertiary/45 disabled:pointer-events-none";
-    }
-
-    match (confirmation_level, armed) {
-        (Some(ActionConfirmationLevel::Destructive), true) => {
-            "px-2 py-1 rounded-md text-[10px] font-medium transition-all btn-press flex items-center gap-1 bg-red-500/15 text-red-300 hover:text-red-200"
-        }
-        (Some(_), true) | (Some(ActionConfirmationLevel::Destructive), false) => {
-            "px-2 py-1 rounded-md text-[10px] font-medium transition-all btn-press flex items-center gap-1 bg-yellow-500/10 text-yellow-200 hover:text-yellow-100"
-        }
-        _ => {
-            "px-2 py-1 rounded-md text-[10px] font-medium transition-all btn-press flex items-center gap-1 bg-surface-hover/45 text-fg-secondary hover:text-accent"
-        }
-    }
+                let surface_id = surface_id.clone();
+                let action_id = action_id.clone();
+                leptos::task::spawn_local(async move {
+                    let result = api::invoke_control_action(
+                        &surface_id,
+                        &action_id,
+                        ControlValueMap::new(),
+                    )
+                    .await;
+                    let _ = set_confirmation_armed.try_set(false);
+                    match result {
+                        Ok(_) => {
+                            toasts::toast_success("Sent to the device");
+                            surfaces_resource.refetch();
+                        }
+                        Err(error) => {
+                            toasts::toast_error(&format!("Could not do that: {error}"));
+                        }
+                    }
+                });
+            }
+        >
+            {move || if confirmation_armed.get() { "Confirm" } else { "Run" }}
+        </button>
+    };
+    option_row(
+        action.label.clone(),
+        action.description.clone(),
+        note,
+        button.into_any(),
+    )
 }
 
 fn apply_change(
     surface_id: String,
     field_id: String,
     value: ControlValue,
-    surfaces_resource: LocalResource<api::ApiResult<Vec<ControlSurfaceDocument>>>,
+    surfaces_resource: SurfacesResource,
 ) {
     leptos::task::spawn_local(async move {
         if let Err(error) = value.validate() {
-            toasts::toast_error(&format!("Driver control failed: {error}"));
+            toasts::toast_error(&format!("Could not change that option: {error}"));
             surfaces_resource.refetch();
             return;
         }
         let values = BTreeMap::from([(field_id, value)]);
-        match api::patch_control_values(&surface_id, values).await {
-            Ok(_) => {
-                toasts::toast_success("Driver control updated");
-                surfaces_resource.refetch();
-            }
-            Err(error) => {
-                toasts::toast_error(&format!("Driver control failed: {error}"));
-                surfaces_resource.refetch();
-            }
+        if let Err(error) = api::patch_control_values(&surface_id, values).await {
+            toasts::toast_error(&format!("Could not change that option: {error}"));
         }
+        surfaces_resource.refetch();
     });
 }
 
@@ -710,15 +712,15 @@ fn parse_number_value(kind: NumberEditorKind, raw: &str) -> Result<ControlValue,
         NumberEditorKind::Integer => raw
             .parse::<i64>()
             .map(ControlValue::Int)
-            .map_err(|_| "Expected an integer value".to_string()),
+            .map_err(|_| "Enter a whole number".to_string()),
         NumberEditorKind::Float => raw
             .parse::<f64>()
             .map(ControlValue::Float)
-            .map_err(|_| "Expected a number".to_string()),
+            .map_err(|_| "Enter a number".to_string()),
         NumberEditorKind::DurationMs => raw
             .parse::<u64>()
             .map(|value| ControlValue::Duration(std::time::Duration::from_millis(value)))
-            .map_err(|_| "Expected a duration in milliseconds".to_string()),
+            .map_err(|_| "Enter a time in milliseconds".to_string()),
     }
 }
 

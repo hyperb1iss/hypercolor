@@ -1,8 +1,8 @@
 //! Contract tests for the leptos-free media-kind vocabulary.
 
 use hypercolor_ui::components::media_kind::{
-    format_bytes, format_duration, format_timecode, kind_accent, kind_from_mime,
-    kind_has_thumbnail, kind_label,
+    KINDS, file_count_label, format_bytes, format_timecode, kind_accent, kind_filter_label,
+    kind_from_mime, kind_has_thumbnail, kind_label, media_summary,
 };
 
 #[test]
@@ -72,13 +72,6 @@ fn format_bytes_scales_units() {
 }
 
 #[test]
-fn format_duration_switches_to_minutes_past_a_minute() {
-    assert_eq!(format_duration(4_200_000), "4.2s");
-    assert_eq!(format_duration(63_000_000), "1m 03s");
-    assert_eq!(format_duration(0), "0.0s");
-}
-
-#[test]
 fn format_timecode_formats_minutes_and_seconds() {
     assert_eq!(format_timecode(0.0), "0:00");
     assert_eq!(format_timecode(9.0), "0:09");
@@ -93,4 +86,33 @@ fn format_timecode_guards_unloaded_media_duration() {
     assert_eq!(format_timecode(f64::NAN), "0:00");
     assert_eq!(format_timecode(f64::INFINITY), "0:00");
     assert_eq!(format_timecode(-3.0), "0:00");
+}
+
+#[test]
+fn every_kind_has_its_own_filter_label() {
+    let labels: std::collections::BTreeSet<_> =
+        KINDS.iter().map(|kind| kind_filter_label(kind)).collect();
+    assert_eq!(labels.len(), KINDS.len());
+}
+
+#[test]
+fn file_count_says_what_a_filter_hides_and_counts_one_file_as_one() {
+    assert_eq!(file_count_label(12, 12), "12 files");
+    assert_eq!(file_count_label(3, 12), "3 of 12 files");
+    assert_eq!(file_count_label(1, 1), "1 file");
+    assert_eq!(file_count_label(0, 1), "0 of 1 file");
+}
+
+#[test]
+fn a_summary_leaves_out_what_is_not_known() {
+    assert_eq!(
+        media_summary("video", Some(12.4), Some((1920, 1080))),
+        "Video \u{00b7} 0:12 \u{00b7} 1920\u{00d7}1080"
+    );
+    assert_eq!(
+        media_summary("image", None, Some((512, 512))),
+        "Image \u{00b7} 512\u{00d7}512"
+    );
+    assert_eq!(media_summary("video", None, None), "Video");
+    assert_eq!(media_summary("video", Some(f64::NAN), None), "Video");
 }

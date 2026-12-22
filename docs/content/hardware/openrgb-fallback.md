@@ -49,8 +49,8 @@ hypercolor devices unclaimed
    hypercolor devices discover --target openrgb
    ```
 
-4. Find the new device in `hypercolor devices list` or on the **Devices** page, where it
-   has an **OpenRGB bridge** badge. Flash it to be sure it is the right one:
+4. Find the new device in `hypercolor devices list` or on the **Devices** page, where its
+   details say **through OpenRGB**. Flash it to be sure it is the right one:
 
    ```bash
    hypercolor devices identify "Example Keyboard"
@@ -133,9 +133,9 @@ If the desktop app is running, it owns the OpenRGB process and stops it when you
 app. Otherwise OpenRGB keeps running in the background until you run `stop`. Hypercolor does
 not restart OpenRGB if it exits, or start it at login, so run `start` again after a reboot.
 
-You can also check the setup under **Settings → Device Discovery → OpenRGB fallback**, which
-shows what is missing and has the **Ownership** setting. It cannot start the server; use the
-command for that.
+You can also check the setup under **Settings → Finding devices**. Turn on **OpenRGB** there
+to see what is missing, and use **Devices for OpenRGB** to choose what it may light. It cannot
+start the server; use the command for that.
 
 ### Run OpenRGB yourself
 
@@ -206,7 +206,7 @@ sending a device colors:
 ### Hand a device to the bridge
 
 To let OpenRGB drive something Hypercolor also supports, turn it off in Hypercolor first.
-Open the device on the **Devices** page and choose **Disable**, or turn off its whole driver:
+Open the device on the **Devices** page and turn off **Light this device**, or turn off its whole driver:
 
 ```bash
 hypercolor config set drivers.corsair.enabled false
@@ -337,11 +337,11 @@ device's fingerprint under **Bridge route**.
 
 ### Ownership modes
 
-| Mode | Settings label | Which OpenRGB devices Hypercolor uses |
+| Mode | **Devices for OpenRGB** in Settings | Which OpenRGB devices Hypercolor uses |
 |---|---|---|
-| `disabled` | Off | None |
-| `open_rgb_owned` | Bridge devices | Everything Hypercolor does not already drive |
-| `detector_partitioned` | Partitioned | Only the classes in `allowed_detector_classes` |
+| `disabled` | None yet | None |
+| `open_rgb_owned` | Everything it finds | Everything Hypercolor does not already drive |
+| `detector_partitioned` | Types in the settings file | Only the classes in `allowed_detector_classes` |
 
 `open_rgb_owned` is right for almost everyone. The third mode is for an OpenRGB you run
 yourself without Hypercolor's configuration folder. It, and

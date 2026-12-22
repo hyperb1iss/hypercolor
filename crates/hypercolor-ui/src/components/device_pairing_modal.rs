@@ -1,7 +1,7 @@
-//! Device pairing modal — generic flow driven entirely by the backend descriptor.
+//! Dialogs that pair a device and that undo a pairing.
 //!
-//! Renders physical-action flows (Hue/Nanoleaf) and credential-form flows (future WLED)
-//! from the same component, with no backend-specific branches.
+//! The daemon describes the steps and any fields it needs, so one dialog
+//! covers a button press on a bridge and a password form alike.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -11,404 +11,299 @@ use hypercolor_leptos_ext::prelude::sleep;
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
-use crate::api::{
-    self, DeviceAuthState, DeviceAuthSummary, DeviceSummary, PairDeviceStatus, PairingFlowKind,
-};
+use crate::api::{self, DeviceSummary, PairDeviceStatus, PairingFlowKind};
 use crate::app::DevicesContext;
-use crate::components::device_card::{brand_colors, classify_brand};
+use crate::components::device_card::{ACCENT_BUTTON, ACTION_BUTTON, DANGER_BUTTON, ICON_BUTTON};
 use crate::components::modal::Modal;
 use crate::icons::*;
 use crate::toasts;
 
-// ── Modal state machine ────────────────────────────────────────────────────
+/// How long the good news stays up before the dialog closes.
+const SUCCESS_PAUSE: Duration = Duration::from_millis(900);
 
 #[derive(Clone, PartialEq, Eq)]
 enum PairingStage {
-    /// Showing instructions, waiting for user to click the action button.
+    /// Showing the steps.
     Ready,
-    /// Request in flight.
+    /// Waiting for the device to answer.
     Submitting,
-    /// Backend says user must perform a physical action first.
-    ActionRequired(String),
-    /// Pairing succeeded.
-    Success(String),
-    /// Pairing failed.
-    Error(String),
+    /// The device wants something done by hand first, or refused.
+    Waiting(String),
+    Failed(String),
+    Paired(String),
 }
 
-// ── Component ──────────────────────────────────────────────────────────────
+/// Title, device name, and close button of a dialog.
+#[component]
+fn DialogHeading(
+    #[prop(into)] title: String,
+    #[prop(into)] device_name: String,
+    on_close: Callback<()>,
+) -> impl IntoView {
+    view! {
+        <div class="mb-4 flex items-start gap-3">
+            <div class="min-w-0 flex-1">
+                <h2 class="text-base font-semibold leading-snug text-fg-primary">{title}</h2>
+                <p class="text-xs text-fg-secondary [overflow-wrap:anywhere]">{device_name}</p>
+            </div>
+            <button
+                type="button"
+                class=format!("-mr-2 -mt-1.5 {ICON_BUTTON}")
+                aria-label="Close"
+                on:click=move |_| on_close.run(())
+            >
+                <Icon icon=LuX width="16px" height="16px" />
+            </button>
+        </div>
+    }
+}
+
+/// The answer to a pairing attempt.
+#[component]
+fn PairingAnswer(#[prop(into)] stage: Signal<PairingStage>) -> impl IntoView {
+    move || {
+        let (frame, tone, icon, message) = match stage.get() {
+            PairingStage::Ready | PairingStage::Submitting => return None,
+            PairingStage::Waiting(message) => (
+                "border-status-warning/30 bg-status-warning/8",
+                "text-status-warning",
+                LuInfo,
+                message,
+            ),
+            PairingStage::Failed(message) => (
+                "border-status-error/30 bg-status-error/8",
+                "text-status-error",
+                LuTriangleAlert,
+                message,
+            ),
+            PairingStage::Paired(message) => (
+                "border-status-success/30 bg-status-success/8",
+                "text-status-success",
+                LuCircleCheck,
+                message,
+            ),
+        };
+        Some(view! {
+            <div class=format!("mb-4 flex items-start gap-2 rounded-lg border px-3 py-2 {frame}")>
+                <span class=format!("mt-0.5 inline-flex shrink-0 {tone}")>
+                    <Icon icon=icon width="14px" height="14px" />
+                </span>
+                <p class="min-w-0 text-xs leading-relaxed text-fg-primary [overflow-wrap:anywhere]">{message}</p>
+            </div>
+        })
+    }
+}
 
 #[component]
 pub fn DevicePairingModal(
     device: DeviceSummary,
     #[prop(into)] on_close: Callback<()>,
-    /// Fires with the device ID on successful pairing. The parent should
-    /// only dismiss the modal if the ID matches the currently-shown device,
-    /// to avoid a stale async response dismissing a modal opened for a
-    /// different device.
+    /// Fires with the device ID once paired, after the good news has been
+    /// up for a moment. The dialog may be showing another device by then.
     #[prop(into)]
     on_paired: Callback<String>,
 ) -> impl IntoView {
-    let ctx = expect_context::<DevicesContext>();
-    let device_id = device.id.clone();
+    let devices = expect_context::<DevicesContext>().devices_resource;
     let device_name = device.name.clone();
-    let brand = classify_brand(&device);
-    let (rgb, _) = brand_colors(&brand);
+    let device_id = StoredValue::new(device.id.clone());
+    let stage = RwSignal::new(PairingStage::Ready);
+    let answers = RwSignal::new(HashMap::<String, String>::new());
 
-    let auth = device.auth.clone();
-    let descriptor = auth.as_ref().and_then(|a| a.descriptor.clone());
-
-    let (stage, set_stage) = signal(PairingStage::Ready);
-    let (form_values, set_form_values) = signal(HashMap::<String, String>::new());
-
-    // Determine if this is a credentials-form flow
-    let has_fields = descriptor
+    let Some(flow) = device
+        .auth
         .as_ref()
-        .map(|d| d.kind == PairingFlowKind::CredentialsForm && !d.fields.is_empty())
-        .unwrap_or(false);
-
-    let submit_pair = {
-        let device_id = device_id.clone();
-        let rgb = rgb.clone();
-        move || {
-            let device_id = device_id.clone();
-            let _rgb = rgb.clone();
-            let values = form_values.get_untracked();
-            set_stage.set(PairingStage::Submitting);
-
-            let devices_resource = ctx.devices_resource;
-            leptos::task::spawn_local(async move {
-                let req = api::PairDeviceRequest {
-                    values,
-                    activate_after_pair: true,
-                };
-                match api::pair_device(&device_id, &req).await {
-                    Ok(resp) => match resp.status {
-                        PairDeviceStatus::Paired | PairDeviceStatus::AlreadyPaired => {
-                            let msg = resp.message.clone();
-                            set_stage.set(PairingStage::Success(msg.clone()));
-                            devices_resource.refetch();
-                            toasts::toast_success(&msg);
-                            sleep(Duration::from_millis(800)).await;
-                            on_paired.run(device_id);
-                        }
-                        PairDeviceStatus::ActionRequired => {
-                            set_stage.set(PairingStage::ActionRequired(resp.message));
-                        }
-                        PairDeviceStatus::InvalidInput => {
-                            set_stage.set(PairingStage::Error(resp.message));
-                        }
-                    },
-                    Err(error) => {
-                        set_stage.set(PairingStage::Error(error.to_string()));
-                        toasts::toast_error(&error.to_string());
-                    }
-                }
-            });
-        }
-    };
-
-    let update_field = move |key: String, value: String| {
-        set_form_values.update(|m| {
-            m.insert(key, value);
-        });
-    };
-
-    // If there's no descriptor, show a generic "pairing not available" state
-    let Some(desc) = descriptor else {
+        .and_then(|auth| auth.descriptor.clone())
+    else {
         return view! {
-            <ModalBackdrop on_close=on_close label="Device pairing">
-                <div class="text-center py-8">
-                    <Icon icon=LuTriangleAlert width="32px" height="32px" style="color: rgba(255, 183, 77, 0.6)" />
-                    <p class="text-sm text-fg-secondary mt-3">"Pairing is not available for this device."</p>
-                    <button
-                        class="mt-4 px-4 py-1.5 rounded-lg text-xs font-medium text-fg-tertiary bg-surface-overlay/40 border border-edge-subtle hover:bg-surface-hover/60 transition-colors"
-                        on:click=move |_| on_close.run(())
-                    >
-                        "Close"
-                    </button>
-                </div>
+            <ModalBackdrop on_close=on_close label="Pair this device">
+                <DialogHeading title="Cannot pair this device here" device_name=device_name.clone() on_close=on_close />
+                <p class="text-sm leading-relaxed text-fg-secondary">
+                    "Hypercolor does not know how to pair it. Check for an update, or pair it from its maker's app."
+                </p>
             </ModalBackdrop>
         }
         .into_any();
     };
 
-    let title = desc.title.clone();
-    let instructions = desc.instructions.clone();
-    let action_label = desc.action_label.clone();
-    let fields = desc.fields.clone();
+    let fields = if flow.kind == PairingFlowKind::CredentialsForm {
+        flow.fields.clone()
+    } else {
+        Vec::new()
+    };
+    let required = fields
+        .iter()
+        .filter(|field| !field.optional)
+        .map(|field| field.key.clone())
+        .collect::<Vec<_>>();
+    let complete = Memo::new(move |_| {
+        answers.with(|answers| {
+            required.iter().all(|key| {
+                answers
+                    .get(key)
+                    .is_some_and(|value| !value.trim().is_empty())
+            })
+        })
+    });
+    let done = Memo::new(move |_| stage.with(|stage| matches!(stage, PairingStage::Paired(_))));
+    let busy = Memo::new(move |_| stage.with(|stage| *stage == PairingStage::Submitting));
+
+    let pair = move || {
+        if busy.get_untracked() || done.get_untracked() || !complete.get_untracked() {
+            return;
+        }
+        stage.set(PairingStage::Submitting);
+        let request = api::PairDeviceRequest {
+            values: answers.get_untracked(),
+            activate_after_pair: true,
+        };
+        let id = device_id.get_value();
+        // Every signal below may be gone: the dialog can close while the
+        // device is still thinking.
+        leptos::task::spawn_local(async move {
+            let next = match api::pair_device(&id, &request).await {
+                Ok(answer) => match answer.status {
+                    PairDeviceStatus::Paired | PairDeviceStatus::AlreadyPaired => {
+                        PairingStage::Paired(answer.message)
+                    }
+                    PairDeviceStatus::ActionRequired => PairingStage::Waiting(answer.message),
+                    PairDeviceStatus::InvalidInput => PairingStage::Failed(answer.message),
+                },
+                Err(error) => PairingStage::Failed(error.to_string()),
+            };
+            let paired = matches!(next, PairingStage::Paired(_));
+            let _ = stage.try_set(next);
+            if paired {
+                devices.refetch();
+                sleep(SUCCESS_PAUSE).await;
+                let _ = on_paired.try_run(id);
+            }
+        });
+    };
+
+    let title = flow.title.clone();
+    let steps = flow.instructions.clone();
+    let action = StoredValue::new(flow.action_label.clone());
 
     view! {
-        <ModalBackdrop on_close=on_close label="Device pairing">
-            // Header
-            <div class="flex items-center gap-3 mb-4">
-                <div
-                    class="w-10 h-10 rounded-xl flex items-center justify-center"
-                    style=format!("background: rgba({rgb}, 0.1); border: 1px solid rgba({rgb}, 0.15)")
-                >
-                    <Icon icon=LuKeyRound width="20px" height="20px" style=format!("color: rgba({rgb}, 0.7)") />
-                </div>
-                <div class="flex-1 min-w-0">
-                    <h2 class="text-sm font-medium text-fg-primary">{title.clone()}</h2>
-                    <p class="text-[11px] text-fg-tertiary truncate">{device_name.clone()}</p>
-                </div>
-                <button
-                    class="w-7 h-7 rounded-lg flex items-center justify-center text-fg-tertiary hover:text-fg-secondary hover:bg-surface-hover/40 transition-colors"
-                    aria-label="Close"
-                    on:click=move |_| on_close.run(())
-                >
-                    <Icon icon=LuX width="16px" height="16px" />
-                </button>
-            </div>
-
-            // Instructions
-            <div class="space-y-2 mb-4">
-                {instructions.clone().into_iter().enumerate().map(|(i, instruction)| {
-                    let rgb = rgb.clone();
-                    view! {
-                        <div class="flex items-start gap-2.5">
-                            <span
-                                class="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-mono font-medium shrink-0 mt-0.5"
-                                style=format!("background: rgba({rgb}, 0.1); color: rgba({rgb}, 0.7)")
-                            >
-                                {i + 1}
+        <ModalBackdrop on_close=on_close label="Pair this device">
+            <DialogHeading title=title.clone() device_name=device_name.clone() on_close=on_close />
+            <form on:submit=move |ev| {
+                ev.prevent_default();
+                pair();
+            }>
+                <ol class="mb-4 space-y-2">
+                    {steps.clone().into_iter().enumerate().map(|(index, step)| view! {
+                        <li class="flex items-start gap-2.5">
+                            <span class="mt-px inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-surface-overlay text-caption font-medium tabular-nums text-fg-secondary">
+                                {index + 1}
                             </span>
-                            <p class="text-xs text-fg-secondary leading-relaxed">{instruction}</p>
-                        </div>
-                    }
-                }).collect_view()}
-            </div>
+                            <span class="min-w-0 text-sm leading-relaxed text-fg-primary">{step}</span>
+                        </li>
+                    }).collect_view()}
+                </ol>
 
-            // Credential form fields (CredentialsForm kind only)
-            {has_fields.then(|| {
-                let fields = fields.clone();
-                view! {
-                    <div class="space-y-2 mb-4">
-                        {fields.into_iter().map(|field| {
+                {(!fields.is_empty()).then(|| view! {
+                    <div class="mb-4 space-y-3">
+                        {fields.clone().into_iter().map(|field| {
                             let key = field.key.clone();
-                            let key_for_handler = key.clone();
-                            let input_type = if field.secret { "password" } else { "text" };
-                            let placeholder = field.placeholder.clone().unwrap_or_default();
-                            let label = field.label.clone();
-                            let optional = field.optional;
-
                             view! {
-                                <div>
-                                    <label class="text-[10px] font-medium text-fg-tertiary uppercase tracking-wider mb-1 flex items-center gap-1">
-                                        {if field.secret {
-                                            view! { <Icon icon=LuLock width="9px" height="9px" /> }.into_any()
-                                        } else {
-                                            view! { <span /> }.into_any()
-                                        }}
-                                        {label}
-                                        {optional.then(|| view! {
-                                            <span class="text-fg-tertiary/30 normal-case">"(optional)"</span>
-                                        })}
-                                    </label>
+                                <label class="block space-y-1">
+                                    <span class="text-xs text-fg-secondary">
+                                        {field.label.clone()}
+                                        {field.optional.then_some(" (optional)")}
+                                    </span>
                                     <input
-                                        type=input_type
-                                        placeholder=placeholder
-                                        class="w-full bg-surface-overlay/60 border border-edge-subtle rounded-lg px-3 py-1.5 text-sm text-fg-primary
-                                               placeholder-fg-tertiary/30 focus:outline-none focus:border-accent-muted transition-colors"
+                                        type=if field.secret { "password" } else { "text" }
+                                        autocomplete="off"
+                                        placeholder=field.placeholder.clone().unwrap_or_default()
+                                        class="w-full rounded-lg border border-edge-subtle bg-surface-overlay px-3 py-2 text-sm text-fg-primary placeholder-fg-tertiary outline-none focus:border-accent-muted pointer-coarse:min-h-11"
                                         on:input=move |ev| {
-                                            let event = Input::from_event(ev);
-                                            if let Some(value) = event.value_string() {
-                                                update_field(key_for_handler.clone(), value);
+                                            if let Some(value) = Input::from_event(ev).value_string() {
+                                                answers.update(|answers| {
+                                                    answers.insert(key.clone(), value);
+                                                });
                                             }
                                         }
                                     />
-                                </div>
+                                </label>
                             }
                         }).collect_view()}
                     </div>
-                }
-            })}
+                })}
 
-            // Status message area
-            {move || {
-                let current_stage = stage.get();
-                match current_stage {
-                    PairingStage::ActionRequired(msg) => Some(view! {
-                        <div class="mb-3 px-3 py-2 rounded-lg border"
-                             style="background: rgba(255, 183, 77, 0.06); border-color: rgba(255, 183, 77, 0.15)">
-                            <div class="flex items-center gap-2">
-                                <Icon icon=LuTriangleAlert width="14px" height="14px" style="color: rgba(255, 183, 77, 0.7)" />
-                                <p class="text-xs" style="color: rgba(255, 183, 77, 0.8)">{msg}</p>
-                            </div>
-                        </div>
-                    }.into_any()),
-                    PairingStage::Success(msg) => Some(view! {
-                        <div class="mb-3 px-3 py-2 rounded-lg border"
-                             style="background: rgba(80, 250, 123, 0.06); border-color: rgba(80, 250, 123, 0.15)">
-                            <div class="flex items-center gap-2">
-                                <Icon icon=LuCircleCheck width="14px" height="14px" style="color: rgba(80, 250, 123, 0.8)" />
-                                <p class="text-xs" style="color: rgba(80, 250, 123, 0.8)">{msg}</p>
-                            </div>
-                        </div>
-                    }.into_any()),
-                    PairingStage::Error(msg) => Some(view! {
-                        <div class="mb-3 px-3 py-2 rounded-lg border"
-                             style="background: rgba(255, 99, 99, 0.06); border-color: rgba(255, 99, 99, 0.15)">
-                            <div class="flex items-center gap-2">
-                                <Icon icon=LuTriangleAlert width="14px" height="14px" style="color: rgba(255, 99, 99, 0.7)" />
-                                <p class="text-xs" style="color: rgba(255, 99, 99, 0.8)">{msg}</p>
-                            </div>
-                        </div>
-                    }.into_any()),
-                    _ => None,
-                }
-            }}
+                <div role="status"><PairingAnswer stage=stage /></div>
 
-            // Actions
-            <div class="flex items-center gap-2">
-                {
-                    let action_label = action_label.clone();
-                    let rgb = rgb.clone();
-                    let submit = submit_pair.clone();
-                    move || {
-                        let current_stage = stage.get();
-                        let is_submitting = current_stage == PairingStage::Submitting;
-                        let is_success = matches!(current_stage, PairingStage::Success(_));
-                        let label = if is_submitting {
-                            "Pairing...".to_string()
-                        } else if is_success {
-                            "Paired!".to_string()
-                        } else {
-                            action_label.clone()
-                        };
-                        let r = rgb.clone();
-                        let submit = submit.clone();
-
-                        view! {
-                            <button
-                                class="flex-1 flex items-center justify-center gap-2 px-4 py-2 rounded-lg text-xs font-medium transition-all btn-press"
-                                style=move || {
-                                    if is_success {
-                                        "background: rgba(80, 250, 123, 0.15); color: rgb(80, 250, 123); border: 1px solid rgba(80, 250, 123, 0.2)".to_string()
-                                    } else {
-                                        format!("background: rgba({r}, 0.12); color: rgb({r}); border: 1px solid rgba({r}, 0.2)")
-                                    }
-                                }
-                                disabled=move || is_submitting || is_success
-                                on:click=move |_| submit()
-                            >
-                                {if is_submitting {
-                                    view! { <span class="animate-spin"><Icon icon=LuLoader width="14px" height="14px" /></span> }.into_any()
-                                } else if is_success {
-                                    view! { <Icon icon=LuCircleCheck width="14px" height="14px" /> }.into_any()
-                                } else {
-                                    view! { <Icon icon=LuZap width="14px" height="14px" /> }.into_any()
-                                }}
-                                {label}
-                            </button>
-                        }
-                    }
-                }
-                <button
-                    class="px-4 py-2 rounded-lg text-xs font-medium text-fg-tertiary bg-surface-overlay/40
-                           border border-edge-subtle hover:bg-surface-hover/60 transition-colors"
-                    on:click=move |_| on_close.run(())
-                >
-                    "Cancel"
-                </button>
-            </div>
+                <div class="flex items-center justify-end gap-2">
+                    <button type="button" class=ACTION_BUTTON on:click=move |_| on_close.run(())>
+                        {move || if done.get() { "Close" } else { "Cancel" }}
+                    </button>
+                    <Show when=move || !done.get()>
+                        <button
+                            type="submit"
+                            class=ACCENT_BUTTON
+                            disabled=move || busy.get() || !complete.get()
+                        >
+                            {move || if busy.get() {
+                                "Waiting for the device".to_owned()
+                            } else {
+                                action.get_value()
+                            }}
+                        </button>
+                    </Show>
+                </div>
+            </form>
         </ModalBackdrop>
     }
     .into_any()
 }
 
-// ── Forget confirmation dialog ─────────────────────────────────────────────
-
 #[component]
 pub fn ForgetCredentialsModal(
     device: DeviceSummary,
     #[prop(into)] on_close: Callback<()>,
-    /// Fires with the device ID after credentials are successfully removed.
-    /// The parent should only dismiss the modal if the ID matches the
-    /// currently-shown device, to guard against stale async responses.
+    /// Fires with the device ID once forgotten. The dialog may be showing
+    /// another device by then.
     #[prop(into)]
     on_forgot: Callback<String>,
 ) -> impl IntoView {
-    let ctx = expect_context::<DevicesContext>();
-    let device_id = device.id.clone();
+    let devices = expect_context::<DevicesContext>().devices_resource;
+    let device_id = StoredValue::new(device.id.clone());
     let device_name = device.name.clone();
-    let (submitting, set_submitting) = signal(false);
-
-    let do_forget = Callback::new({
-        let device_id = device_id.clone();
-        move |()| {
-            let device_id = device_id.clone();
-            set_submitting.set(true);
-            let devices_resource = ctx.devices_resource;
-            leptos::task::spawn_local(async move {
-                match api::unpair_device(&device_id).await {
-                    Ok(resp) => {
-                        toasts::toast_success(&resp.message);
-                        devices_resource.refetch();
-                        on_forgot.run(device_id);
-                    }
-                    Err(error) => {
-                        toasts::toast_error(&error.to_string());
-                        set_submitting.set(false);
-                    }
+    let busy = RwSignal::new(false);
+    let forget = move |_| {
+        busy.set(true);
+        let id = device_id.get_value();
+        leptos::task::spawn_local(async move {
+            match api::unpair_device(&id).await {
+                Ok(answer) => {
+                    toasts::toast_success(&answer.message);
+                    devices.refetch();
+                    let _ = on_forgot.try_run(id);
                 }
-            });
-        }
-    });
+                Err(error) => {
+                    toasts::toast_error(&format!("Could not forget the pairing: {error}"));
+                    let _ = busy.try_set(false);
+                }
+            }
+        });
+    };
 
     view! {
-        <ModalBackdrop on_close=on_close label="Forget credentials">
-            <div class="text-center">
-                <div class="w-12 h-12 rounded-xl flex items-center justify-center mx-auto mb-3"
-                     style="background: rgba(255, 99, 99, 0.08); border: 1px solid rgba(255, 99, 99, 0.12)">
-                    <Icon icon=LuTrash2 width="22px" height="22px" style="color: rgba(255, 99, 99, 0.6)" />
-                </div>
-                <h2 class="text-sm font-medium text-fg-primary mb-1">"Forget credentials?"</h2>
-                <p class="text-xs text-fg-tertiary mb-4">
-                    "This will remove stored credentials for "
-                    <span class="text-fg-secondary font-medium">{device_name.clone()}</span>
-                    ". You'll need to pair the device again."
-                </p>
-                <div class="flex items-center gap-2 justify-center">
-                    <button
-                        class="flex-1 px-4 py-2 rounded-lg text-xs font-medium transition-all btn-press
-                               border"
-                        style="background: rgba(255, 99, 99, 0.1); color: rgb(255, 99, 99); border-color: rgba(255, 99, 99, 0.2)"
-                        disabled=move || submitting.get()
-                        on:click=move |_| do_forget.run(())
-                    >
-                        {move || if submitting.get() { "Removing..." } else { "Forget credentials" }}
-                    </button>
-                    <button
-                        class="px-4 py-2 rounded-lg text-xs font-medium text-fg-tertiary bg-surface-overlay/40
-                               border border-edge-subtle hover:bg-surface-hover/60 transition-colors"
-                        on:click=move |_| on_close.run(())
-                    >
-                        "Cancel"
-                    </button>
-                </div>
+        <ModalBackdrop on_close=on_close label="Forget pairing">
+            <DialogHeading title="Forget this pairing?" device_name=device_name.clone() on_close=on_close />
+            <p class="mb-5 text-sm leading-relaxed text-fg-secondary">
+                "Hypercolor stops lighting this device until you pair it again. Your scenes keep its place."
+            </p>
+            <div class="flex items-center justify-end gap-2">
+                <button type="button" class=ACTION_BUTTON on:click=move |_| on_close.run(())>
+                    "Cancel"
+                </button>
+                <button type="button" class=DANGER_BUTTON disabled=move || busy.get() on:click=forget>
+                    "Forget pairing"
+                </button>
             </div>
         </ModalBackdrop>
     }
-}
-
-// ── Auth state badge for device cards ──────────────────────────────────────
-
-/// Returns badge text, color RGB, and whether to show based on auth state.
-pub fn auth_badge_info(auth: &Option<DeviceAuthSummary>) -> Option<(&'static str, &'static str)> {
-    let summary = auth.as_ref()?;
-    match summary.state {
-        DeviceAuthState::Required => Some(("Pair required", "255, 183, 77")),
-        DeviceAuthState::Error => Some(("Repair auth", "255, 99, 99")),
-        _ => None,
-    }
-}
-
-/// Whether the device needs pairing before it can be controlled.
-pub fn needs_pairing(auth: &Option<DeviceAuthSummary>) -> bool {
-    auth.as_ref()
-        .map(|a| a.state == DeviceAuthState::Required || a.state == DeviceAuthState::Error)
-        .unwrap_or(false)
 }
 
 // ── Shared modal backdrop ──────────────────────────────────────────────────
@@ -424,12 +319,9 @@ pub(crate) fn ModalBackdrop(
             on_close=on_close
             label=label
             container_class="fixed inset-0 z-50 grid place-items-center p-4 animate-enter-fade"
-            backdrop_class="absolute inset-0 bg-black/60 backdrop-blur-sm"
+            backdrop_class="absolute inset-0 bg-black/60"
         >
-            // Modal panel — explicit width avoids flex/grid sizing quirks
-            <div class="relative rounded-xl border border-edge-subtle bg-surface-raised
-                        animate-enter-scale p-5"
-                 style="width: min(28rem, calc(100vw - 2rem)); box-shadow: 0 0 60px rgba(0,0,0,0.3), 0 0 30px rgba(225, 53, 255, 0.05)">
+            <div class="relative max-h-[calc(100dvh-2rem)] w-[min(28rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border border-edge-default bg-surface-raised p-5 animate-enter-scale">
                 {children()}
             </div>
         </Modal>

@@ -1,21 +1,25 @@
 //! First-run welcome overlay.
 //!
-//! Renders a single centered card on first launch with a short
-//! orientation message, an inline "Start at sign in" preference, and a
-//! "Let's go" CTA. Dismissing applies the autostart choice (when native
-//! bridge is available) and persists a marker so the overlay doesn't
-//! reappear.
+//! One card on first launch: what Hypercolor found, what to do first, and
+//! whether to start at sign in. Leaving it applies the autostart choice
+//! (when the native bridge is available) and persists a marker so the
+//! overlay doesn't come back.
 
 use leptos::prelude::*;
 use leptos_icons::Icon;
 use leptos_router::NavigateOptions;
 use leptos_router::hooks::use_navigate;
 
+use crate::app::DevicesContext;
 use crate::components::modal::Modal;
+use crate::components::settings_controls::{SETTINGS_BUTTON, Switch};
 use crate::icons::*;
 use crate::tauri_bridge::{self, PawnIoSupportStatus, smbus_support_ready};
 
 pub const WELCOME_MARK_SRC: &str = "/assets/brand/mark-color.png";
+
+/// Where both hardware offers are taken up. The page opens at the section.
+const DISCOVERY_SETTINGS: &str = "/settings?focus=discovery";
 
 #[component]
 pub fn WelcomeOverlay() -> impl IntoView {
@@ -32,9 +36,8 @@ pub fn WelcomeOverlay() -> impl IntoView {
     });
     let (dismissed, set_dismissed) = signal(false);
     let (dismissing, set_dismissing) = signal(false);
-    // Default to enabled — most users who installed an RGB orchestration
-    // app want it running with the session. Users who don't can flip the
-    // toggle in two clicks or change it later in Settings → Session.
+    // On by default: lights that go dark after every restart are the
+    // surprise. The switch is right there, and in Settings afterwards.
     let (autostart_enabled, set_autostart_enabled) = signal(true);
     let navigate = use_navigate();
     let unclaimed = crate::api::daemon_resource(move || {
@@ -76,139 +79,129 @@ pub fn WelcomeOverlay() -> impl IntoView {
         _ => false,
     });
 
-    // Callbacks (rather than raw closures) so the outer view closure
-    // can be Fn — Callback is internally Arc-clonable, so moving it
-    // into `on:click` doesn't consume the surrounding closure.
-    let dismiss = Callback::new(move |()| {
+    // Each way out saves the same choices first; they differ only in where
+    // they lead.
+    let leave = Callback::new(move |to: Option<&'static str>| {
+        let navigate = navigate.clone();
         spawn_dismiss_task(
             dismissing,
             set_dismissing,
             set_dismissed,
             autostart_enabled.get_untracked(),
-            None,
+            to.map(|to| {
+                Box::new(move || navigate(to, NavigateOptions::default())) as Box<dyn FnOnce()>
+            }),
         );
     });
-    let navigate_for_settings = navigate;
-    let dismiss_to_settings = Callback::new(move |()| {
-        let navigate_clone = navigate_for_settings.clone();
-        spawn_dismiss_task(
-            dismissing,
-            set_dismissing,
-            set_dismissed,
-            autostart_enabled.get_untracked(),
-            // SettingsPage reads ?focus=<section-id> on mount and
-            // scrolls there, so the CTA lands on Device Discovery
-            // (where the install panel actually lives) instead of the
-            // default Audio section.
-            Some(Box::new(move || {
-                navigate_clone("/settings?focus=discovery", NavigateOptions::default());
-            })),
-        );
+    // Hardware a native driver could light is a switch away, not a bridge.
+    let may_need_bridge = Signal::derive(move || {
+        unclaimed.get().is_some_and(|result| {
+            result.is_ok_and(|devices| devices.iter().any(|device| device.claimable_by.is_none()))
+        })
     });
 
     view! {
         <Show when=move || show.get()>
-            // Escape dismisses (same path as "Let's go") unless a dismissal
-            // is already in flight; the backdrop stays inert so the
-            // first-run choice is always an explicit click or key.
+            // Escape leaves like "Look around first" unless that is already
+            // under way; the backdrop stays inert so the first-run choice is
+            // always an explicit click or key.
             <Modal
-                on_close=dismiss
+                on_close=Callback::new(move |()| leave.run(None))
                 label="Welcome to Hypercolor"
                 dismissible=Signal::derive(move || !dismissing.get())
                 close_on_backdrop=false
-                container_class="fixed inset-0 z-[200] flex items-center justify-center px-4"
-                backdrop_class="absolute inset-0 bg-black/75 backdrop-blur-sm"
+                container_class="fixed inset-0 z-[200] flex items-center justify-center p-4"
+                backdrop_class="absolute inset-0 bg-black/75"
             >
-                <div
-                    class="relative w-full max-w-md rounded-xl border border-edge-subtle bg-surface-overlay p-6 modal-glow animate-enter-fade"
-                    style="box-shadow: 0 0 60px rgba(225, 53, 255, 0.18), 0 0 24px rgba(128, 255, 234, 0.08)"
-                >
-                    <div class="flex items-center gap-3">
-                        <div
-                            class="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg"
-                            style="background: radial-gradient(circle at 45% 30%, rgba(225, 53, 255, 0.18), rgba(128, 255, 234, 0.05) 58%, rgba(10, 6, 18, 0.0)); box-shadow: 0 0 22px rgba(225, 53, 255, 0.16)"
-                        >
+                <div class="relative flex max-h-full w-full max-w-md flex-col overflow-hidden rounded-xl border border-edge-default bg-surface-overlay animate-enter-fade">
+                    <div class="min-h-0 space-y-5 overflow-y-auto p-6 max-md:p-5">
+                        <div class="flex items-center gap-3.5">
                             <img
                                 src=crate::route_ui::asset_href(WELCOME_MARK_SRC)
                                 alt=""
-                                class="h-10 w-10 object-contain"
+                                class="h-11 w-11 shrink-0 object-contain"
+                            />
+                            <div class="min-w-0">
+                                <h2 class="text-lg font-semibold text-fg-primary">
+                                    "Welcome to Hypercolor"
+                                </h2>
+                                <FoundDevices />
+                            </div>
+                        </div>
+
+                        <ul class="space-y-3.5">
+                            <WelcomePoint
+                                icon=LuZap
+                                label="Pick an effect"
+                                description="Choose a look and your lights play it right away."
+                            />
+                            <WelcomePoint
+                                icon=LuLayoutTemplate
+                                label="Match your desk"
+                                description="Place your devices in Studio so colors move across them the way they really sit."
+                            />
+                            <WelcomePoint
+                                icon=LuAudioLines
+                                label="Make it react"
+                                description="Effects can follow your music, your screen, or your typing. Turn each one on in Settings."
+                            />
+                        </ul>
+
+                        <Show when=move || may_need_bridge.get()>
+                            <WelcomeOffer
+                                title="Is something still dark?"
+                                detail="Some of what's plugged in isn't supported by Hypercolor on its own. If it has lights, OpenRGB is a free app that may reach them, and the two work together."
+                                action="Set up OpenRGB"
+                                disabled=dismissing
+                                on_pick=Callback::new(move |()| leave.run(Some(DISCOVERY_SETTINGS)))
+                            />
+                        </Show>
+                        <Show when=move || should_offer_hardware.get()>
+                            <WelcomeOffer
+                                title="Light up your motherboard and memory"
+                                detail="Windows needs one more component before Hypercolor can reach them."
+                                action="Set it up"
+                                disabled=dismissing
+                                on_pick=Callback::new(move |()| leave.run(Some(DISCOVERY_SETTINGS)))
+                            />
+                        </Show>
+
+                        <div class="flex items-start justify-between gap-4 border-t border-edge-subtle pt-4">
+                            <div class="min-w-0">
+                                <div class="text-sm font-medium text-fg-primary">"Start at sign in"</div>
+                                <p class="mt-0.5 text-xs leading-relaxed text-fg-secondary">
+                                    "Your lights come on with your computer. You can change this in Settings."
+                                </p>
+                            </div>
+                            <Switch
+                                label="Start at sign in"
+                                checked=autostart_enabled
+                                disabled=dismissing
+                                on_toggle=Callback::new(move |()| {
+                                    set_autostart_enabled.update(|on| *on = !*on);
+                                })
                             />
                         </div>
-                        <div class="min-w-0">
-                            <div class="text-base font-semibold text-fg-primary">
-                                "Welcome to Hypercolor"
-                            </div>
-                            <div class="text-xs font-mono uppercase tracking-wide text-accent-cyan/70">
-                                "RGB orchestration is ready"
-                            </div>
-                        </div>
-                    </div>
-                    <div class="mt-2 text-sm text-fg-tertiary/80 leading-relaxed">
-                        "Orchestrate every RGB device in your setup from one place. \
-                         Network lights, motherboard zones, and ambient capture \
-                         live in a single canvas."
                     </div>
 
-                    <div class="mt-5 space-y-2.5">
-                        <WelcomePoint
-                            label="Devices"
-                            description="Add network lights from the Devices page. mDNS picks most up automatically."
-                        />
-                        <WelcomePoint
-                            label="Effects"
-                            description="Pick a built-in look from Effects or wire one to an audio or capture source."
-                        />
-                        <WelcomePoint
-                            label="Hardware support"
-                            description="On Windows, Settings → Device Discovery can install motherboard SMBus access."
-                        />
-                    </div>
-
-                    <Show when=move || unclaimed.get().is_some_and(|result| result.is_ok_and(|devices| !devices.is_empty()))>
-                        <div class="mt-4 rounded-lg border border-edge-subtle bg-surface-overlay p-3">
-                            <p class="text-sm text-fg-primary">"Some hardware needs another driver"</p>
-                            <p class="mt-1 text-xs text-fg-secondary">"OpenRGB can fill gaps in native support. Check coverage before installing it."</p>
-                            <button type="button" class="mt-2 text-sm text-accent-purple disabled:opacity-50" disabled=move || dismissing.get() on:click=move |_| dismiss_to_settings.run(())>"Explore OpenRGB setup"</button>
-                        </div>
-                    </Show>
-
-                    <AutostartRow
-                        enabled=Signal::derive(move || autostart_enabled.get())
-                        on_toggle=Callback::new(move |()| {
-                            set_autostart_enabled.update(|on| *on = !*on);
-                        })
-                    />
-
-                    <Show when=move || should_offer_hardware.get()>
+                    <div class="flex shrink-0 flex-wrap-reverse gap-2 border-t border-edge-subtle px-6 py-4 max-md:px-5">
                         <button
                             type="button"
-                            class="mt-5 w-full rounded-lg px-3 py-2.5 text-sm font-medium transition-all disabled:cursor-not-allowed flex items-center justify-center gap-2"
-                            style=move || if dismissing.get() {
-                                "color: rgba(139, 133, 160, 0.55); background: rgba(139, 133, 160, 0.08); border: 1px solid rgba(139, 133, 160, 0.12)"
-                            } else {
-                                "color: rgba(128, 255, 234, 0.95); background: rgba(128, 255, 234, 0.06); border: 1px solid rgba(128, 255, 234, 0.25)"
-                            }
+                            class="flex-1 whitespace-nowrap rounded-lg px-4 py-2.5 text-sm font-medium text-fg-secondary transition-colors hover:bg-surface-hover hover:text-fg-primary glow-ring disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:min-h-[44px]"
                             disabled=move || dismissing.get()
-                            on:click=move |_| dismiss_to_settings.run(())
+                            on:click=move |_| leave.run(None)
                         >
-                            <Icon icon=LuShieldCheck width="13px" height="13px" />
-                            "Set up RGB hardware support"
+                            "Look around first"
                         </button>
-                    </Show>
-
-                    <button
-                        type="button"
-                        class="mt-3 w-full rounded-lg px-3 py-2.5 text-sm font-medium transition-all disabled:cursor-not-allowed"
-                        style=move || if dismissing.get() {
-                            "color: rgba(139, 133, 160, 0.55); background: rgba(139, 133, 160, 0.08); border: 1px solid rgba(139, 133, 160, 0.12)"
-                        } else {
-                            "color: rgb(10, 12, 18); background: rgb(225, 53, 255); border: 1px solid rgba(225, 53, 255, 0.5); box-shadow: 0 0 12px rgba(225, 53, 255, 0.25)"
-                        }
-                        disabled=move || dismissing.get()
-                        on:click=move |_| dismiss.run(())
-                    >
-                        {move || if dismissing.get() { "Saving..." } else { "Let's go" }}
-                    </button>
+                        <button
+                            type="button"
+                            class="flex-1 whitespace-nowrap rounded-lg border border-accent-muted bg-accent-subtle px-4 py-2.5 text-sm font-semibold text-accent transition-colors hover:bg-accent-muted glow-ring disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:min-h-[44px]"
+                            disabled=move || dismissing.get()
+                            on:click=move |_| leave.run(Some("/effects"))
+                        >
+                            {move || if dismissing.get() { "Saving\u{2026}" } else { "Pick an effect" }}
+                        </button>
+                    </div>
                 </div>
             </Modal>
         </Show>
@@ -248,6 +241,80 @@ fn spawn_dismiss_task(
             after();
         }
     });
+}
+
+/// What the first scan turned up, which is the first thing a new owner wants
+/// to know.
+#[must_use]
+pub fn found_devices_line(names: &[String]) -> String {
+    match names {
+        [] => "No devices found yet. Plug one in, or turn on a network light.".to_owned(),
+        [only] => format!("Found your {only}."),
+        [first, rest @ ..] => {
+            let devices = if rest.len() == 1 { "device" } else { "devices" };
+            format!("Found your {first} and {} more {devices}.", rest.len())
+        }
+    }
+}
+
+#[component]
+fn FoundDevices() -> impl IntoView {
+    let devices = expect_context::<DevicesContext>().devices_resource;
+    view! {
+        <p class="mt-0.5 text-sm leading-snug text-fg-secondary" role="status">
+            {move || match devices.get() {
+                Some(Ok(devices)) => found_devices_line(
+                    &devices.into_iter().map(|device| device.name).collect::<Vec<_>>(),
+                ),
+                Some(Err(_)) => "All your lights in one place.".to_owned(),
+                None => "Looking for your devices\u{2026}".to_owned(),
+            }}
+        </p>
+    }
+}
+
+#[component]
+fn WelcomePoint(
+    icon: icondata_core::Icon,
+    label: &'static str,
+    description: &'static str,
+) -> impl IntoView {
+    view! {
+        <li class="flex items-start gap-3">
+            <span class="mt-0.5 shrink-0 text-accent">
+                <Icon icon=icon width="16px" height="16px" />
+            </span>
+            <div class="min-w-0">
+                <div class="text-sm font-medium text-fg-primary">{label}</div>
+                <p class="mt-0.5 text-xs leading-relaxed text-fg-secondary">{description}</p>
+            </div>
+        </li>
+    }
+}
+
+/// Something this machine's hardware needs before it lights up.
+#[component]
+fn WelcomeOffer(
+    title: &'static str,
+    detail: &'static str,
+    action: &'static str,
+    disabled: ReadSignal<bool>,
+    on_pick: Callback<()>,
+) -> impl IntoView {
+    view! {
+        <div class="rounded-lg border border-edge-default p-3.5">
+            <div class="text-sm font-medium text-fg-primary">{title}</div>
+            <p class="mt-0.5 text-xs leading-relaxed text-fg-secondary">{detail}</p>
+            <button
+                type="button"
+                class=format!("mt-2.5 {SETTINGS_BUTTON}")
+                disabled=move || disabled.get()
+                on:click=move |_| on_pick.run(())
+            >
+                {action}
+            </button>
+        </div>
+    }
 }
 
 /// Whether the wizard should surface the "set up RGB hardware" offer
@@ -296,6 +363,26 @@ mod tests {
                 version: None,
             }),
         }
+    }
+
+    #[test]
+    fn the_first_line_names_what_was_found() {
+        let names = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|name| (*name).to_owned()).collect()
+        };
+        assert_eq!(
+            found_devices_line(&names(&["Huntsman V2"])),
+            "Found your Huntsman V2."
+        );
+        assert_eq!(
+            found_devices_line(&names(&["Huntsman V2", "Desk Strip"])),
+            "Found your Huntsman V2 and 1 more device."
+        );
+        assert_eq!(
+            found_devices_line(&names(&["Huntsman V2", "Desk Strip", "Fan Hub"])),
+            "Found your Huntsman V2 and 2 more devices."
+        );
+        assert!(found_devices_line(&[]).starts_with("No devices found yet."));
     }
 
     #[test]
@@ -350,58 +437,5 @@ mod tests {
             include_str!("../../index.html").contains(r#"rel="copy-dir" href="assets""#),
             "Trunk should copy UI assets into dist for bundled app builds"
         );
-    }
-}
-
-#[component]
-fn AutostartRow(#[prop(into)] enabled: Signal<bool>, on_toggle: Callback<()>) -> impl IntoView {
-    view! {
-        <div
-            class="mt-5 flex items-center justify-between gap-3 rounded-lg px-3 py-2.5"
-            style="background: rgba(139, 133, 160, 0.05); border: 1px solid rgba(139, 133, 160, 0.08)"
-        >
-            <div class="min-w-0">
-                <div class="text-sm text-fg-primary font-medium">"Start at sign in"</div>
-                <div class="text-xs text-fg-tertiary/70 mt-0.5">
-                    "Launch Hypercolor in the tray when you log in. Toggle later in Settings."
-                </div>
-            </div>
-            <button
-                role="switch"
-                aria-checked=move || enabled.get().to_string()
-                class="relative w-11 h-6 rounded-full transition-all duration-200 shrink-0 cursor-pointer"
-                style=move || if enabled.get() {
-                    "background: rgba(225, 53, 255, 0.5); box-shadow: 0 0 10px rgba(225, 53, 255, 0.25)"
-                } else {
-                    "background: rgba(139, 133, 160, 0.2)"
-                }
-                on:click=move |_| on_toggle.run(())
-            >
-                <span
-                    class="absolute left-0.5 top-0.5 w-5 h-5 rounded-full shadow-sm transition-transform duration-200"
-                    style=move || if enabled.get() {
-                        "transform: translateX(22px); background: rgb(225, 53, 255)"
-                    } else {
-                        "transform: translateX(0); background: rgba(200, 200, 210, 0.6)"
-                    }
-                />
-            </button>
-        </div>
-    }
-}
-
-#[component]
-fn WelcomePoint(label: &'static str, description: &'static str) -> impl IntoView {
-    view! {
-        <div class="flex items-start gap-2.5">
-            <span
-                class="mt-1.5 inline-block w-1.5 h-1.5 rounded-full shrink-0"
-                style="background: rgba(128, 255, 234, 0.75); box-shadow: 0 0 6px rgba(128, 255, 234, 0.4)"
-            />
-            <div class="min-w-0">
-                <div class="text-sm text-fg-primary font-medium">{label}</div>
-                <div class="text-xs text-fg-tertiary/70 leading-snug">{description}</div>
-            </div>
-        </div>
     }
 }

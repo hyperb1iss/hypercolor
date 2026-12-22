@@ -67,7 +67,7 @@ use crate::ws::messages::layer_health_key;
 use crate::zones::shown::{EditTerms, SceneEdit, zone_scene};
 use crate::zones::surface::zone_display_name;
 
-use mount::{MountedRow, RowKey, RowSlot, inherit_mounts};
+use mount::{MountedRow, RowKey, RowSlot, arrived_row, inherit_mounts, rows_fold};
 use picker::AddLayerPicker;
 pub use picker::NewLayerDraft;
 use row::LayerRow;
@@ -530,6 +530,16 @@ pub fn LayerPanel(
         };
         inherit_mounts(held.map_or(&[], Vec::as_slice), &slots)
     });
+    // A long list folds its rows, all but the one just added to it.
+    let folds = Memo::new(move |_| mounted.with(|rows| rows_fold(rows.len())));
+    let arrived = Memo::new(move |held: Option<&(Vec<MountedRow>, Option<RowKey>)>| {
+        let rows = mounted.get();
+        let arrived = held.and_then(|(previous, _)| arrived_row(previous, &rows));
+        (rows, arrived)
+    });
+    // Rows read this only as they mount, so without a reader of its own it
+    // would still hold a row that has since been removed.
+    Effect::new(move |_| arrived.track());
     let row_keys = Memo::new(move |_| {
         mounted.with(|rows| rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>())
     });
@@ -817,7 +827,7 @@ pub fn LayerPanel(
                         <div class="mt-1.5 flex justify-center">
                             <button
                                 type="button"
-                                class="group inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-fg-tertiary transition-colors hover:bg-surface-hover/40 hover:text-fg-secondary"
+                                class="group inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-1 text-caption text-fg-tertiary transition-colors hover:bg-surface-hover/40 hover:text-fg-secondary"
                                 aria-haspopup="dialog"
                                 aria-label=move || {
                                     if add_target_departed.get() {
@@ -902,7 +912,7 @@ pub fn LayerPanel(
                                             <Icon icon=LuMonitor width="13px" height="13px" />
                                         </span>
                                         <span class="min-w-0 flex-1 truncate text-xs font-medium text-fg-primary">{title}</span>
-                                        <span class="min-w-0 max-w-[45%] shrink truncate text-[10px] text-fg-tertiary">{face.screens}</span>
+                                        <span class="min-w-0 max-w-[45%] shrink truncate text-caption text-fg-tertiary">{face.screens}</span>
                                         <span class="flex shrink-0 text-fg-tertiary transition-colors group-hover:text-fg-secondary">
                                             <Icon icon=LuChevronRight width="12px" height="12px" />
                                         </span>
@@ -942,13 +952,15 @@ pub fn LayerPanel(
 
             <div class="space-y-2">
                 <Show when=move || !on_screens.get() && canvas_layers.with(|layers| layers.len() > 1)>
-                    <div class="text-[10px] font-mono uppercase tracking-wide text-fg-tertiary/65">"Top"</div>
+                    <div class="text-caption text-fg-tertiary">"Top"</div>
                 </Show>
                 <For
                     each=move || row_keys.get()
                     key=|key| key.clone()
                     children=move |key: RowKey| {
                         let RowKey { scene_id, zone_id, mount: (mounted_as, _), on_screen } = key.clone();
+                        let just_added = arrived
+                            .with_untracked(|(_, arrived)| arrived.as_ref() == Some(&key));
                         let row_zone = StoredValue::new(zone_id.clone());
                         let stack = Signal::derive(move || row_zone.with_value(|zone| stack_of(zone)));
                         // The layer the row shows now: the one it mounted
@@ -986,8 +998,9 @@ pub fn LayerPanel(
                                 })
                             })
                         });
-                        // A row's two disclosures, each remembered by its slot:
-                        // transform and color, and a screen row's blend.
+                        // A row's disclosures, each remembered by its slot:
+                        // transform and color, a screen row's blend, and
+                        // the row itself in a list that folds.
                         let slot = (scene_id.clone(), zone_id.clone());
                         let disclosure = move |which: u8| {
                             let key = (slot.0.clone(), slot.1.clone(), stack_index.get_untracked(), which);
@@ -1001,6 +1014,10 @@ pub fn LayerPanel(
                         };
                         let (expanded, on_disclosure) = disclosure(0);
                         let (blend_open, on_blend_disclosure) = disclosure(1);
+                        let (row_open, on_row_disclosure) = disclosure(2);
+                        if just_added {
+                            on_row_disclosure.run(true);
+                        }
                         // This row among the screens' rows, while screens
                         // are what is shown.
                         // Found by the id the list names, which is the
@@ -1117,13 +1134,16 @@ pub fn LayerPanel(
                                 remove_title=Some(remove_title)
                                 blend_open=blend_open
                                 on_blend_disclosure=Some(on_blend_disclosure)
+                                folds=folds
+                                open=row_open || just_added
+                                on_open=Some(on_row_disclosure)
                             />
                         }
                         .into_any()
                     }
                 />
                 <Show when=move || !on_screens.get() && canvas_layers.with(|layers| layers.len() > 1)>
-                    <div class="text-[10px] font-mono uppercase tracking-wide text-fg-tertiary/65">"Bottom"</div>
+                    <div class="text-caption text-fg-tertiary">"Bottom"</div>
                 </Show>
             </div>
 
@@ -1156,7 +1176,7 @@ pub fn LayerPanel(
                             .unwrap_or_default();
                         if behind.is_empty() {
                             return view! {
-                                <p class="px-1 text-[11px] text-fg-tertiary">
+                                <p class="px-1 text-caption text-fg-tertiary">
                                     "Nothing. The screen is dark where its layers let it through."
                                 </p>
                             }
@@ -1196,7 +1216,7 @@ pub fn LayerPanel(
                                             <Icon icon=icon width="13px" height="13px" />
                                         </span>
                                         <span class="min-w-0 flex-1 truncate text-xs font-medium text-fg-secondary">{title}</span>
-                                        <span class="shrink-0 text-[10px] text-fg-tertiary">{reach}</span>
+                                        <span class="shrink-0 text-caption text-fg-tertiary">{reach}</span>
                                     </button>
                                 }
                             })

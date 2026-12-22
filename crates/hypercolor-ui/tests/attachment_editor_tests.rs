@@ -1,7 +1,7 @@
 use hypercolor_types::attachment::{ComponentCategory, ComponentOrigin, ComponentSlot};
 use hypercolor_ui::api::{ComponentBindingSummary, TemplateSummary};
 use hypercolor_ui::components::attachment_editor::{
-    DraftRow, expand_bindings_to_drafts, summarize_channel,
+    DraftRow, expand_bindings_to_drafts, persisted_targets, readdress_rows, summarize_channel,
 };
 
 fn slot() -> ComponentSlot {
@@ -170,4 +170,81 @@ fn summarize_slot_rows_flags_overflow_when_rows_exceed_slot_capacity() {
     assert_eq!(summary.total_leds, 63);
     assert_eq!(summary.overflow_leds, 15);
     assert!(!summary.is_valid());
+}
+
+/// Saving a channel moves its components to the end of the device's list,
+/// so the components of every other channel change places too.
+#[test]
+fn rows_follow_their_components_when_another_channel_is_saved() {
+    let templates = [template("fan", "Fan", ComponentCategory::Fan, 16)];
+    let fan = |slot: &str, offset: u32| binding(slot, "fan", "Fan", 1, offset, None);
+    let before = [
+        fan("channel-1", 0),
+        fan("channel-2", 0),
+        fan("channel-2", 16),
+    ];
+    let mut saved = expand_bindings_to_drafts("channel-2", &before, &templates);
+    let mut drafts = saved.clone();
+    // One row taken off and one added, neither saved yet.
+    drafts.remove(0);
+    drafts.push(DraftRow::new_strip(8));
+
+    let after = [
+        fan("channel-2", 0),
+        fan("channel-2", 16),
+        fan("channel-1", 0),
+    ];
+    readdress_rows(
+        &mut saved,
+        &mut drafts,
+        &persisted_targets("channel-2", &after),
+    );
+    let places = |rows: &[DraftRow]| {
+        rows.iter()
+            .map(|row| row.persisted_target.map(|target| target.binding_index))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(places(&saved), [Some(0), Some(1)]);
+    assert_eq!(places(&drafts), [Some(1), None]);
+}
+
+/// Edits made while a save was on its way are still edits after it.
+#[test]
+fn a_save_marks_only_what_it_sent_as_saved() {
+    let sent = vec![DraftRow::new_strip(8)];
+    let mut drafts = sent.clone();
+    drafts[0].name = "Shelf".to_owned();
+
+    let stored = [binding("channel-1", "custom", "Custom", 1, 0, None)];
+    let mut saved = sent;
+    readdress_rows(
+        &mut saved,
+        &mut drafts,
+        &persisted_targets("channel-1", &stored),
+    );
+    assert_ne!(saved, drafts);
+    assert_eq!(saved[0].persisted_target, drafts[0].persisted_target);
+    drafts[0].name.clear();
+    assert_eq!(saved, drafts);
+}
+
+#[test]
+fn rows_that_no_longer_match_what_is_saved_point_nowhere() {
+    let stored = [
+        binding("channel-1", "fan", "Fan", 1, 0, None),
+        binding("channel-1", "fan", "Fan", 1, 16, None),
+    ];
+    let mut saved = expand_bindings_to_drafts("channel-1", &stored, &[]);
+    let mut drafts = saved.clone();
+    readdress_rows(
+        &mut saved,
+        &mut drafts,
+        &persisted_targets("channel-1", &stored[..1]),
+    );
+    assert!(
+        saved
+            .iter()
+            .chain(&drafts)
+            .all(|row| row.persisted_target.is_none())
+    );
 }

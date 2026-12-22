@@ -8,7 +8,7 @@ body:
       value: |
         Tell us which product you have and what you want Hypercolor to control.
         Put the product's brand and model in the issue title.
-        A device appearing in Unclaimed hardware does not mean it has controllable lighting.
+        A device appearing under Other USB devices does not mean it has controllable lighting.
         If it has no lighting or display, you do not need to request support for it.
         You can submit a request without technical captures or knowing its protocol.
 

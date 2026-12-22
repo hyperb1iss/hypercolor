@@ -1,20 +1,25 @@
-//! Dashboard chart panels — pipeline, distribution, throughput, favorites, resize hint.
+//! Dashboard chart panels — frame steps, frame times, traffic, favorites.
 
+use hypercolor_types::effect::EffectCategory;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos_icons::Icon;
+use leptos_router::components::A;
 
 use crate::api::EffectSummary;
-use crate::app::EffectsContext;
+use crate::app::{CatalogState, EffectsContext};
 use crate::color;
 use crate::components::perf_charts::{DistributionBar, Sparkline, StackSegment, StackedBar};
-use crate::components::section_label::{LabelSize, LabelTone, label_class};
 use crate::components::zone_now_playing::{ApplyTarget, Assignments, effect_assignments};
 use crate::icons::*;
 use crate::media::{MediaUse, use_media_source};
 use crate::style_utils::category_style;
 use crate::thumbnails::{Thumbnail, ThumbnailStore};
+use crate::viewport::is_phone_layout;
 use crate::ws::PerformanceMetrics;
+
+use super::fps_display::frame_share_ms;
+use super::panel_card::PanelCard;
 
 // ── Pipeline breakdown ───────────────────────────────────────────────
 
@@ -47,37 +52,37 @@ pub(super) fn PipelinePanel(
                     color: "#80ffea",
                 },
                 StackSegment {
-                    label: "Deferred sample",
+                    label: "Late readback",
                     value: deferred_sample,
                     color: "#ffb86c",
                 },
                 StackSegment {
-                    label: "Producer",
+                    label: "Effects",
                     value: diff(t.producer_done_ms, t.input_done_ms),
                     color: "#e135ff",
                 },
                 StackSegment {
-                    label: "Compose",
+                    label: "Blend",
                     value: diff(t.composition_done_ms, t.producer_done_ms),
                     color: "#ff6ac1",
                 },
                 StackSegment {
-                    label: "Preview advance",
+                    label: "Preview",
                     value: preview_advance,
                     color: "#82aaff",
                 },
                 StackSegment {
-                    label: "Sample",
+                    label: "Map to LEDs",
                     value: sample_span - deferred_sample - preview_advance,
                     color: "#ff99ff",
                 },
                 StackSegment {
-                    label: "Output",
+                    label: "Send",
                     value: diff(t.output_done_ms, t.sampling_done_ms),
                     color: "#f1fa8c",
                 },
                 StackSegment {
-                    label: "Post",
+                    label: "Preview finish",
                     value: postprocess,
                     color: "#82aaff",
                 },
@@ -87,7 +92,7 @@ pub(super) fn PipelinePanel(
                     color: "#50fa7b",
                 },
                 StackSegment {
-                    label: "Overhead",
+                    label: "Other",
                     value: diff(t.frame_done_ms, t.publish_done_ms),
                     color: "#808090",
                 },
@@ -100,41 +105,16 @@ pub(super) fn PipelinePanel(
                 .map(|m| {
                     let t = &m.timeline;
                     let total = (t.frame_done_ms - t.scene_snapshot_done_ms).max(0.0);
-                    format!(
-                        "Σ {total:.2} ms · budget {:.1} ms",
-                        if m.fps.target > 0 {
-                            1000.0 / f64::from(m.fps.target)
-                        } else {
-                            33.33
-                        }
-                    )
+                    format!("{total:.1} of {:.1} ms", frame_share_ms(m.fps.target))
                 })
-                .unwrap_or_else(|| "collecting".into())
+                .unwrap_or_default()
         })
     });
 
     view! {
-        <div
-            class="rounded-lg bg-surface-overlay/40 border border-transparent"
-            style="border-top: 2px solid rgba(225, 53, 255, 0.25)"
-        >
-            <div class="px-4 py-2.5 flex items-center justify-between">
-                <div class="flex items-center gap-2">
-                    <Icon icon=LuLayers width="14px" height="14px" style="color: var(--color-accent)" />
-                    <h2 class="text-[13px] font-medium text-fg-secondary">"Pipeline Breakdown"</h2>
-                </div>
-                <div class="text-[10px] font-mono text-fg-tertiary/70">
-                    {move || total_label.get()}
-                </div>
-            </div>
-            <div class="p-4">
-                <StackedBar
-                    segments=segments
-                    total_override=None
-                    height=34
-                />
-            </div>
-        </div>
+        <PanelCard title="Frame steps" note=total_label>
+            <StackedBar segments=segments total_override=None height=28 />
+        </PanelCard>
     }
 }
 
@@ -150,29 +130,18 @@ pub(super) fn DistributionPanel(
     let max = Memo::new(move |_| metrics.with(|m| m.as_ref().map_or(0.0, |m| m.frame_time.max_ms)));
     let budget = Memo::new(move |_| {
         metrics.with(|m| {
-            m.as_ref().map_or(33.33, |m| {
-                if m.fps.target > 0 {
-                    1000.0 / f64::from(m.fps.target)
-                } else {
-                    33.33
-                }
-            })
+            m.as_ref()
+                .map_or_else(|| frame_share_ms(0), |m| frame_share_ms(m.fps.target))
         })
     });
 
     view! {
-        <div class="pt-1">
-            <div class="flex items-center justify-between mb-3">
-                <div class="flex items-center gap-2">
-                    <Icon icon=LuGauge width="14px" height="14px" style="color: var(--color-coral)" />
-                    <h2 class="text-[13px] font-medium text-fg-secondary">"Frame Time Distribution"</h2>
-                </div>
-                <div class="text-[10px] font-mono text-fg-tertiary/70">
-                    {move || format!("budget {:.1} ms", budget.get())}
-                </div>
-            </div>
+        <PanelCard
+            title="Frame times"
+            note=Signal::derive(move || format!("Up to {:.1} ms on target", budget.get()))
+        >
             <DistributionBar avg=avg p95=p95 p99=p99 max=max budget=budget />
-        </div>
+        </PanelCard>
     }
 }
 
@@ -187,56 +156,24 @@ pub(super) fn ThroughputPanel(
         metrics.with(|m| {
             m.as_ref()
                 .map(|m| format_bytes_per_sec(m.websocket.bytes_sent_per_sec))
-                .unwrap_or_else(|| "—".into())
-        })
-    });
-    let ws_clients = Memo::new(move |_| {
-        metrics.with(|m| {
-            m.as_ref()
-                .map(|m| {
-                    format!(
-                        "{} client{}",
-                        m.websocket.client_count,
-                        if m.websocket.client_count == 1 {
-                            ""
-                        } else {
-                            "s"
-                        }
-                    )
-                })
-                .unwrap_or_else(|| "metrics channel".into())
+                .unwrap_or_else(|| "\u{2013}".into())
         })
     });
 
     view! {
-        <div
-            class="rounded-lg bg-surface-overlay/40 border border-transparent"
-            style="border-top: 2px solid rgba(241, 250, 140, 0.20)"
-        >
-            <div class="px-4 py-2.5 flex items-center justify-between">
-                <div class="flex items-center gap-2">
-                    <Icon icon=LuWifi width="14px" height="14px" style="color: var(--color-status-warning)" />
-                    <h2 class="text-[13px] font-medium text-fg-secondary">"WebSocket Throughput"</h2>
-                </div>
-                <div class="text-[10px] font-mono text-fg-tertiary/70">
-                    {move || ws_clients.get()}
-                </div>
-            </div>
-            <div class="p-4 grid grid-cols-1 md:grid-cols-[auto_1fr] gap-4 items-center">
-                <div class="flex flex-col">
-                    <span class=label_class(LabelSize::Micro, LabelTone::Default)>"Bytes / sec"</span>
-                    <span class="text-[22px] font-semibold tabular-nums text-status-warning mt-0.5">
+        <PanelCard title="Network traffic">
+            <div class="grid items-center gap-4 @md:grid-cols-[auto_1fr]">
+                <div class="flex flex-col gap-1">
+                    <span class="text-caption text-fg-secondary">"Sent to connected apps"</span>
+                    <span class="text-xl font-semibold leading-none tabular-nums text-fg-primary">
                         {move || ws_bytes.get()}
                     </span>
                 </div>
                 <div class="h-14">
-                    <Sparkline
-                        values=ws_bytes_series
-                        stroke="var(--color-status-warning)"
-                    />
+                    <Sparkline values=ws_bytes_series stroke="var(--color-accent)" />
                 </div>
             </div>
-        </div>
+        </PanelCard>
     }
 }
 
@@ -252,16 +189,22 @@ fn format_bytes_per_sec(bytes_per_sec: f64) -> String {
 
 // ── Favorites (cinematic) ────────────────────────────────────────────
 //
-// Each favorite renders as a 72px horizontal cinema tile — live thumbnail
+// Each favorite renders as a wide cinema tile — live thumbnail
 // backdrop (or category-tinted radial fallback), palette-tinted title, a
-// glowing accent stripe keyed to the extracted palette primary, and an
-// zone assignment label when the effect is currently
-// live. Mirrors the cinematic language of `EffectCard` but adapted to the
-// vertical sidebar budget on the dashboard.
+// glowing accent stripe keyed to the extracted palette primary, and a zone
+// assignment label when the effect is currently live. The tiles fill as
+// many columns as the panel is wide enough for.
 
+/// Favorites, scrolling inside the height its host gives it.
+///
+/// `fill` says the host fixed that height: a few favorites then grow into
+/// it rather than leaving the lower half of the panel empty.
 #[component]
-pub(super) fn FavoritesPanel() -> impl IntoView {
+pub(super) fn FavoritesPanel(#[prop(into)] fill: Signal<bool>) -> impl IntoView {
     let fx = expect_context::<EffectsContext>();
+    // The preview's zone tabs pick the target wherever both panes are in
+    // view. A phone scrolls them out of it.
+    let phone = is_phone_layout();
 
     let assignments = effect_assignments();
     let favorites_count = Memo::new(move |_| fx.favorite_ids.get().len());
@@ -283,42 +226,47 @@ pub(super) fn FavoritesPanel() -> impl IntoView {
                     <span class="flex text-accent">
                         <Icon icon=LuHeart width="14px" height="14px" />
                     </span>
-                    <h2 class="text-[13px] font-medium text-fg-secondary">"Favorites"</h2>
+                    <h2 class="text-[13px] font-medium text-fg-primary">"Favorites"</h2>
                 </div>
-                <div class="text-[10px] font-mono text-fg-tertiary/70 tabular-nums">
+                <div class="text-caption text-fg-tertiary tabular-nums">
                     {move || favorites_count.get().to_string()}
                 </div>
             </div>
 
-            <div class="px-3 pb-2 shrink-0">
-                <ApplyTarget />
+            <div class="px-4 pb-2.5 shrink-0">
+                <ApplyTarget pick=phone />
             </div>
-            // Scrollable list
-            <div class="ambient-scroll flex-1 overflow-y-auto min-h-0 px-2 pb-2 pt-0.5" style:--ambient-hue=crate::ambient::hue_style()>
-                {move || {
-                    let effects = favorite_effects.get();
-                    if effects.is_empty() {
-                        view! { <FavoritesEmpty /> }.into_any()
-                    } else {
-                        view! {
-                            <div class="flex flex-col gap-1.5">
-                                {effects.into_iter().enumerate().map(|(i, effect)| {
-                                    view! { <FavoriteCinemaCard effect=effect index=i assignments=assignments /> }
-                                }).collect_view()}
-                            </div>
-                        }.into_any()
-                    }
-                }}
-            </div>
+            {move || {
+                let effects = favorite_effects.get();
+                if effects.is_empty() {
+                    // Nothing to say about favorites before the library is in.
+                    let loaded = fx.catalog_state.get() == CatalogState::Ready;
+                    return loaded.then(|| view! { <FavoritesEmpty /> }).into_any();
+                }
+                view! {
+                    <div
+                        class="ambient-scroll grid min-h-0 flex-1 gap-1.5 overflow-y-auto px-3 pb-3 pt-0.5 \
+                               grid-cols-[repeat(auto-fill,minmax(min(100%,150px),1fr))]"
+                        class=("auto-rows-[72px]", move || !fill.get())
+                        class=("auto-rows-[minmax(72px,150px)]", move || fill.get())
+                        style:--ambient-hue=crate::ambient::hue_style()
+                    >
+                        {effects.into_iter().enumerate().map(|(i, effect)| {
+                            view! { <FavoriteCinemaCard effect=effect index=i assignments=assignments /> }
+                        }).collect_view()}
+                    </div>
+                }
+                .into_any()
+            }}
         </div>
     }
 }
 
-/// Atmospheric empty state — pulsing dashed ring and inviting copy.
+/// Empty state: what Favorites is for, and the way to the first one.
 #[component]
 fn FavoritesEmpty() -> impl IntoView {
     view! {
-        <div class="flex flex-col items-center justify-center h-full py-10 text-center px-4 gap-3 animate-enter-fade">
+        <div class="flex flex-col flex-1 items-center justify-center py-10 text-center px-4 gap-3 animate-enter-fade">
             <div class="relative w-16 h-16 flex items-center justify-center">
                 <div
                     class="absolute inset-0 rounded-full border border-dashed border-accent/40 animate-breathe"
@@ -330,11 +278,19 @@ fn FavoritesEmpty() -> impl IntoView {
                 </span>
             </div>
             <div class="space-y-1">
-                <p class="text-[12px] font-medium text-fg-secondary">"Nothing pinned yet"</p>
-                <p class="text-[10px] text-fg-tertiary leading-relaxed">
-                    "Tap the heart on any effect to save it here."
+                <p class="text-xs font-medium text-fg-primary">"No favorites yet"</p>
+                <p class="text-caption text-fg-secondary leading-relaxed">
+                    "Tap the heart on any effect to keep it here."
                 </p>
             </div>
+            <A
+                href=crate::route_ui::route_href("/effects")
+                attr:class="inline-flex min-h-8 items-center rounded-lg border border-accent-muted px-3 \
+                            text-xs font-medium text-accent transition-colors hover:bg-accent/10 \
+                            pointer-coarse:min-h-[44px]"
+            >
+                "Browse effects"
+            </A>
         </div>
     }
 }
@@ -414,15 +370,15 @@ fn FavoriteCinemaCard(
 
     view! {
         <div
-            class=format!("animate-enter-up stagger-{stagger}")
+            class=format!("h-full animate-enter-up stagger-{stagger}")
             style:--glow-rgb=move || accent_rgb.get()
         >
             <div
                 class=move || {
                     let base = "relative w-full rounded-xl overflow-hidden card-hover border \
-                                h-[72px] group";
+                                h-full group";
                     if is_active.get() {
-                        format!("{base} border-transparent animate-breathe")
+                        format!("{base} border-accent/50")
                     } else {
                         format!("{base} border-edge-subtle/40")
                     }
@@ -528,7 +484,7 @@ fn FavoriteCinemaCard(
 
                 // ── Main click target.
                 <button
-                    class="absolute inset-0 flex items-center gap-2.5 pl-4 pr-10 text-left btn-press"
+                    class="absolute inset-0 flex items-center gap-2.5 pl-4 pr-8 text-left btn-press pointer-coarse:pr-9"
                     on:click={
                         let apply_id = apply_id.clone();
                         move |_| fx.apply_effect(apply_id.clone())
@@ -559,14 +515,14 @@ fn FavoriteCinemaCard(
                         {move || {
                             if let Some(text) = label() {
                                 view! {
-                                    <span class="text-[11px] leading-tight line-clamp-2 text-white">
+                                    <span class="text-caption leading-tight line-clamp-2 text-white">
                                         {text}
                                     </span>
                                 }.into_any()
                             } else {
                                 let cat = category_for_meta;
                                 view! {
-                                    <div class="flex items-center gap-1.5">
+                                    <div class="flex min-w-0 items-center gap-1.5">
                                         <div
                                             class="w-1 h-1 rounded-full shrink-0"
                                             style=move || {
@@ -578,7 +534,7 @@ fn FavoriteCinemaCard(
                                             }
                                         />
                                         <span
-                                            class="text-[8px] font-mono uppercase tracking-[0.16em] leading-none capitalize"
+                                            class="min-w-0 truncate text-micro font-mono uppercase tracking-[0.16em] leading-none"
                                             style=move || format!(
                                                 "color: rgba({}, 0.88); \
                                                  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9)",
@@ -601,10 +557,10 @@ fn FavoriteCinemaCard(
                             {name}
                         </div>
 
-                        // Optional audio-reactive chip.
-                        {audio_reactive.then(|| view! {
+                        // Says an effect hears music where its category doesn't.
+                        {(audio_reactive && category != EffectCategory::Audio).then(|| view! {
                             <span
-                                class="inline-flex items-center gap-1 w-fit text-[8.5px] font-mono \
+                                class="inline-flex items-center gap-1 w-fit text-micro font-mono \
                                        px-1.5 py-[1px] rounded-full"
                                 style="background: rgba(255, 106, 193, 0.16); \
                                        color: rgb(255, 180, 218); \
@@ -619,10 +575,11 @@ fn FavoriteCinemaCard(
                     </div>
                 </button>
 
-                // ── Floating remove button, revealed on hover.
+                // ── Floating remove button, revealed on hover and focus.
                 <button
-                    class="touch-reveal touch-hit absolute top-2 right-2 z-10 p-1 rounded-full \
-                           opacity-0 group-hover:opacity-100 \
+                    class="touch-reveal touch-hit absolute top-1.5 right-1.5 z-10 flex h-6 w-6 \
+                           items-center justify-center rounded-full \
+                           opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 \
                            transition-all duration-200 hover:scale-110 active:scale-95"
                     style="background: rgba(0, 0, 0, 0.55); \
                            backdrop-filter: blur(4px); \

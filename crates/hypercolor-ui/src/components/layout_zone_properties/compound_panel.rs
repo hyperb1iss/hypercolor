@@ -5,6 +5,7 @@ use hypercolor_leptos_ext::events::{Change, Input};
 use leptos::prelude::*;
 use leptos_icons::Icon;
 
+use crate::app::{DeviceNames, DevicesContext};
 use crate::components::layout_builder::LayoutWriteHandle;
 use crate::components::layout_builder::gesture::merge_gesture;
 use crate::compound_selection::CompoundDepth;
@@ -14,13 +15,15 @@ use crate::pages::studio::layer_target::OutputLayerButton;
 use crate::pages::studio::move_menu::OutputMoveButton;
 use hypercolor_types::spatial::{Output, SpatialLayout};
 
+use super::stack_picker::StackPicker;
 use super::{
-    FIELD_AFFIX, FIELD_BOX, FIELD_INPUT, GROUP, GROUP_LABEL, ICON_BUTTON, compound_op_button,
-    zone_pixel_input,
+    ArrangeToggle, FIELD_AFFIX, FIELD_BOX, FIELD_INPUT, GROUP, GROUP_LABEL, ICON_BUTTON,
+    compound_op_button, zone_pixel_input,
 };
 
 /// A cluster of one-shot operations, led by the word that names it.
-const OPS: &str = "flex shrink-0 items-center gap-0.5";
+const OPS: &str = "flex shrink-0 items-center gap-0.5 @max-xl:hidden \
+     @max-xl:group-data-[arranging=true]/bar:flex";
 
 #[component]
 pub(super) fn CompoundZoneProperties(
@@ -34,6 +37,7 @@ pub(super) fn CompoundZoneProperties(
     set_compound_rot_offset: WriteSignal<f32>,
     compound_scale_factor: ReadSignal<f32>,
     set_compound_scale_factor: WriteSignal<f32>,
+    arranging: RwSignal<bool>,
 ) -> impl IntoView {
     let count = ids.len();
     let move_ids: Vec<String> = ids.iter().cloned().collect();
@@ -63,16 +67,32 @@ pub(super) fn CompoundZoneProperties(
         })
     });
     let title = selection_count_words(count, screens);
-    // How deep the selection reaches into a device's parts, which a
-    // selection of screens alone has none of.
-    let depth_label = (screens < count).then(|| {
-        let depth = compound_depth.get_untracked();
-        match depth {
-            CompoundDepth::Root => "Device".to_string(),
-            CompoundDepth::Device { .. } => "Slot".to_string(),
-            CompoundDepth::Slot { ref slot_id, .. } => slot_id.clone(),
-        }
+    // The device the whole selection belongs to, and how to reach one of
+    // its outputs from here.
+    let owner_id = layout.with_untracked(|layout| {
+        let mut picked = layout
+            .as_ref()?
+            .zones
+            .iter()
+            .filter(|output| ids.contains(&output.id));
+        let first = picked.next()?;
+        picked
+            .all(|output| output.device_id == first.device_id)
+            .then(|| first.device_id.clone())
     });
+    let devices_resource = expect_context::<DevicesContext>().devices_resource;
+    let names = expect_context::<DeviceNames>();
+    // Follows a rename made elsewhere while the selection stands.
+    let owner = Memo::new(move |_| {
+        let devices = devices_resource
+            .get()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        names.find(owner_id.as_deref()?, &devices)
+    });
+    let hint = (owner.with_untracked(Option::is_some)
+        && compound_depth.get_untracked() == CompoundDepth::Root)
+        .then_some("Double-click one to pick it alone");
 
     let ids_pos_x = ids.clone();
     let ids_pos_y = ids.clone();
@@ -99,13 +119,18 @@ pub(super) fn CompoundZoneProperties(
 
     view! {
         <div class="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-2">
-            <div class="flex min-w-0 grow basis-28 items-baseline gap-2">
+            <div class="flex min-w-0 grow basis-56 items-center gap-2">
+                {move || owner.get().map(|name| view! {
+                    <span class="min-w-0 max-w-56 truncate text-sm font-medium text-fg-primary" title=name.clone()>{name.clone()}</span>
+                })}
                 <span class="shrink-0 text-sm font-medium tabular-nums text-fg-primary" data-selection-title="">
                     {title}
                 </span>
-                {depth_label.map(|label| view! {
-                    <span class="min-w-0 truncate text-xs text-fg-tertiary">{label}</span>
+                <StackPicker />
+                {hint.map(|words| view! {
+                    <span class="hidden min-w-0 truncate text-xs text-fg-tertiary @6xl:inline pointer-coarse:hidden">{words}</span>
                 })}
+                <ArrangeToggle arranging=arranging />
             </div>
 
                 <div
@@ -215,7 +240,7 @@ pub(super) fn CompoundZoneProperties(
                         min="-180"
                         max="180"
                         step="1"
-                        class="w-20 min-w-0"
+                        class="w-16 min-w-0 @4xl:w-20"
                         aria-label="Rotation"
                         title="Rotation"
                         prop:value=format!("{rot_offset:.0}")
@@ -302,7 +327,7 @@ pub(super) fn CompoundZoneProperties(
                         min="0.2"
                         max="3.0"
                         step="0.05"
-                        class="w-20 min-w-0"
+                        class="w-16 min-w-0 @4xl:w-20"
                         aria-label="Scale"
                         title="Scale"
                         prop:value=format!("{scale_factor:.2}")

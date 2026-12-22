@@ -5,9 +5,17 @@
 //! the pointer wins, and an Alt-press walks down through the rest of the
 //! stack beneath it. Small devices under long strips stay reachable
 //! without anyone managing z-order.
+//!
+//! What is already selected comes first, though: a press that lands inside
+//! it takes hold of it, so an output found by name in the device pane can
+//! be dragged straight off a pile of others. Only a press let go without
+//! moving reads as a click on the smallest box.
 
-use hypercolor_types::spatial::{NormalizedPosition, Output};
+use std::collections::HashSet;
 
+use hypercolor_types::spatial::{NormalizedPosition, Output, SpatialLayout};
+
+use crate::compound_selection::{CompoundDepth, device_compound_ids, slot_compound_ids};
 use crate::layout_geometry::DrawnBox;
 
 /// One drawn box, in canvas pixel proportions (x spans the canvas aspect,
@@ -120,4 +128,69 @@ pub fn pick_hit<K: PartialEq>(
         });
     let next = at.map_or(0, |index| (index + 1) % groups.len());
     groups.get(next).map(|(_, id)| (*id).clone())
+}
+
+/// The selected box a press on `stack` takes hold of: the one pressed last
+/// when it is under the pointer, else the smallest selected one. `None`
+/// when nothing selected lies there.
+#[must_use]
+pub fn held_hit(
+    stack: &[String],
+    selected: &HashSet<String>,
+    primary: Option<&str>,
+) -> Option<String> {
+    let mut held = stack.iter().filter(|id| selected.contains(*id));
+    let smallest = held.clone().next()?;
+    Some(
+        held.find(|id| primary == Some(id.as_str()))
+            .unwrap_or(smallest)
+            .clone(),
+    )
+}
+
+/// How deep into its device a selection made off the canvas reaches, so
+/// the next click on the canvas picks at the same level: one output found
+/// in the device pane does not widen to its whole device when its box is
+/// clicked.
+#[must_use]
+pub fn selection_depth(layout: &SpatialLayout, selected: &HashSet<String>) -> CompoundDepth {
+    let mut outputs = layout
+        .zones
+        .iter()
+        .filter(|output| selected.contains(&output.id));
+    let Some(first) = outputs.next() else {
+        return CompoundDepth::Root;
+    };
+    let device_id = &first.device_id;
+    let slot_id = first.attachment.as_ref().map(|part| &part.slot_id);
+    let mut one_slot = slot_id.is_some();
+    for output in outputs {
+        if output.device_id != *device_id {
+            return CompoundDepth::Root;
+        }
+        one_slot &= output.attachment.as_ref().map(|part| &part.slot_id) == slot_id;
+    }
+    let picked = |ids: &HashSet<String>| ids.iter().all(|id| selected.contains(id));
+    if picked(&device_compound_ids(layout, device_id)) {
+        return CompoundDepth::Root;
+    }
+    match slot_id {
+        Some(slot_id) if one_slot && !picked(&slot_compound_ids(layout, device_id, slot_id)) => {
+            CompoundDepth::Slot {
+                device_id: device_id.clone(),
+                slot_id: slot_id.clone(),
+            }
+        }
+        _ => CompoundDepth::Device {
+            device_id: device_id.clone(),
+        },
+    }
+}
+
+/// Whether a selected box wears resize handles. A device selected whole
+/// would put four on every one of its boxes, so among siblings only the
+/// box pressed last has them.
+#[must_use]
+pub fn wears_handles(primary: bool, selected_siblings: usize) -> bool {
+    primary || selected_siblings == 0
 }

@@ -1,4 +1,4 @@
-//! Slider renderer — numeric controls (`ControlType::Slider`).
+//! Slider renderer for numeric controls (`ControlType::Slider`).
 
 use leptos::prelude::*;
 use serde_json::json;
@@ -6,19 +6,14 @@ use serde_json::json;
 use hypercolor_types::control::ControlValue;
 use hypercolor_types::effect::ControlDefinition;
 
+use super::LABEL;
 use crate::components::value_slider::{ValueFormat, ValueRange, ValueSlider};
 
-/// The label beside an effect's slider.
-const LABEL: &str = "min-w-[80px] max-w-[120px] shrink-0 select-none truncate text-xs font-medium text-fg-secondary";
-
-#[allow(clippy::too_many_arguments)]
 pub(super) fn render_slider(
     def: &ControlDefinition,
     name: String,
     control_id: String,
     tooltip: Option<String>,
-    icon: icondata::Icon,
-    icon_style: String,
     accent_rgb: String,
     value: Signal<ControlValue>,
     on_change: Callback<(String, serde_json::Value)>,
@@ -42,10 +37,10 @@ pub(super) fn render_slider(
             format=ValueFormat::for_step(step)
             default=def.default_value.as_effect_f32()
             on_input=Some(on_input)
-            icon=Some((icon, icon_style))
             accent_rgb=Some(accent_rgb)
             tooltip=tooltip
             label_class=LABEL
+            stacked=true
         />
     }
 }

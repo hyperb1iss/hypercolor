@@ -1,13 +1,15 @@
-//! Auto-generated control panel — renders widgets from ControlDefinition metadata.
-//! Each control resolves its initial value from live `control_values` (if present),
-//! falling back to the definition's `default_value`.
+//! Auto-generated control panel: widgets from `ControlDefinition` metadata.
+//!
+//! Each control shows its live value, or the definition's default until
+//! there is one. [`arrange`] decides order and grouping from the definitions
+//! alone, and the groups flow into as many columns as the panel has room
+//! for.
 
 use leptos::ev;
 use leptos::prelude::*;
-use leptos_icons::Icon;
 use leptos_use_event_listener::{UseEventListenerOptions, use_event_listener_with_options};
 use serde_json::json;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashMap;
 
 use hypercolor_leptos_ext::events::{document as browser_document, target_closest, window};
 use hypercolor_leptos_ext::prelude::{
@@ -21,8 +23,9 @@ use hypercolor_types::viewport::ViewportRect;
 use crate::app::WsContext;
 use crate::components::color_wheel::color_wheel_drag_active;
 use crate::components::locked_edits::while_mounted;
-use crate::icons::*;
+use crate::components::section_label::{LabelSize, LabelTone, label_class};
 
+pub mod arrange;
 mod boolean;
 pub mod capture_group;
 mod color;
@@ -32,6 +35,7 @@ mod sensor;
 mod text;
 mod viewport_picker;
 
+use arrange::{Group, Row, WideControl, arrange};
 use viewport_picker::{UrlInputBinding, ViewportPicker};
 
 // ── Palette / section colors ─────────────────────────────────────────
@@ -57,58 +61,43 @@ pub(super) const QUICK_COLOR_SWATCHES: [&str; 10] = [
     "#ff8c42", "#0a0910",
 ];
 
-/// Map a control's semantic kind to a Lucide icon.
-fn control_icon(kind: &ControlKind, control_type: &ControlType) -> icondata::Icon {
-    match kind {
-        ControlKind::Color | ControlKind::Hue => LuPalette,
-        ControlKind::Boolean => LuToggleLeft,
-        ControlKind::Combobox => LuList,
-        ControlKind::Sensor => LuCpu,
-        ControlKind::Rect => LuSquare,
-        ControlKind::Area | ControlKind::Number => match control_type {
-            ControlType::Slider => LuGauge,
-            _ => LuSettings2,
-        },
-        ControlKind::Text => {
-            if matches!(control_type, ControlType::Asset) {
-                LuFolder
-            } else {
-                LuType
-            }
-        }
-        ControlKind::Other(_) => match control_type {
-            ControlType::Slider => LuGauge,
-            ControlType::Toggle => LuToggleLeft,
-            ControlType::ColorPicker => LuPalette,
-            ControlType::Dropdown => LuList,
-            ControlType::TextInput => LuType,
-            ControlType::Asset => LuFolder,
-            ControlType::GradientEditor => LuPalette,
-            ControlType::Rect => LuSquare,
-        },
-    }
+/// How a panel's controls flow into columns as it gets wider.
+pub(super) const COLUMNS: &str = "columns-1 gap-x-6 @min-[372px]:columns-2 @min-[700px]:columns-3";
+
+/// The label of a control, wherever it sits.
+pub(super) const LABEL: &str = "min-w-0 truncate text-xs text-fg-secondary";
+
+/// A field inside a control: a text box or the closed part of a dropdown.
+pub(super) const FIELD: &str =
+    "border border-edge-subtle bg-surface-sunken px-2.5 py-1.5 text-xs text-fg-primary";
+
+/// A label with a field beside it. In a column too narrow for both, the
+/// field takes a line of its own. Rows of one column agree on where the
+/// field starts.
+pub(super) const FIELD_ROW: &str = "flex flex-wrap items-center gap-x-2 gap-y-1 py-1";
+pub(super) const FIELD_ROW_LABEL: &str = "flex-[2_1_38%]";
+pub(super) const FIELD_ROW_FIELD: &str = "min-w-0 flex-[3_1_124px]";
+
+/// Shared by every widget of one panel.
+#[derive(Clone, Copy)]
+struct Panel {
+    values: Signal<HashMap<String, ControlValue>>,
+    on_change: Callback<(String, serde_json::Value)>,
+    /// The color picker that is open, by control id.
+    open_picker: RwSignal<Option<String>>,
 }
 
-fn paired_rect_url_controls(
-    items: &[(ControlDefinition, String)],
-) -> HashMap<String, ControlDefinition> {
-    let url_control = items.iter().find_map(|(definition, _)| {
-        (matches!(definition.control_type, ControlType::TextInput)
-            && definition.control_id().eq_ignore_ascii_case("url"))
-        .then(|| definition.clone())
-    });
-    let Some(url_control) = url_control else {
-        return HashMap::new();
-    };
-
-    items
-        .iter()
-        .filter(|(definition, _)| {
-            matches!(definition.control_type, ControlType::Rect)
-                && definition.preview_source == Some(PreviewSource::WebViewport)
+impl Panel {
+    /// A control's live value.
+    fn value(self, control: &ControlDefinition) -> Signal<ControlValue> {
+        let id = control.control_id().to_owned();
+        let default = control.default_value.clone();
+        Signal::derive(move || {
+            self.values
+                .with(|values| values.get(&id).cloned())
+                .unwrap_or_else(|| default.clone())
         })
-        .map(|(definition, _)| (definition.control_id().to_owned(), url_control.clone()))
-        .collect()
+    }
 }
 
 /// Auto-generated control panel for the active effect.
@@ -119,129 +108,111 @@ pub fn ControlPanel(
     #[prop(into)] accent_rgb: Signal<String>,
     #[prop(into)] on_change: Callback<(String, serde_json::Value)>,
 ) -> impl IntoView {
-    let on_change = while_mounted(on_change);
-    // Lifted state: which color picker is currently expanded (survives inner re-renders)
-    let (expanded_picker_id, set_expanded_picker_id) = signal(Option::<String>::None);
+    let panel = Panel {
+        values: control_values,
+        on_change: while_mounted(on_change),
+        open_picker: RwSignal::new(None),
+    };
 
-    // Group by definition structure only — NOT by control_values.
-    // This prevents the entire widget tree from being torn down on every value change.
-    let grouped = Memo::new(move |_| {
-        let defs = controls.get();
-        let fallback = accent_rgb.get();
-        let mut groups: BTreeMap<String, Vec<ControlDefinition>> = BTreeMap::new();
-        for def in defs {
-            let group = def.group.clone().unwrap_or_else(|| "General".to_string());
-            groups.entry(group).or_default().push(def);
-        }
-        // Every group carries the host effect's accent — one identity per
-        // panel, not a rainbow per section (Luminary §4 accent discipline).
-        groups
-            .into_iter()
-            .map(|(group, defs)| {
-                let rgb = fallback.clone();
-                let items: Vec<(ControlDefinition, String)> =
-                    defs.into_iter().map(|d| (d, rgb.clone())).collect();
-                (group, rgb, items)
-            })
-            .collect::<Vec<_>>()
-    });
+    // Built from the definitions only, NOT from `control_values`: a value
+    // change must never tear the widgets down under the pointer editing
+    // them. The accent changes only with the effect.
+    let arranged = Memo::new(move |_| (arrange(controls.get()), accent_rgb.get()));
 
     view! {
-        <div class="space-y-1">
-            <Show when=move || expanded_picker_id.get().is_some()>
-                <ColorPickerDismissHandlers
-                    expanded_picker_id=expanded_picker_id
-                    set_expanded_picker_id=set_expanded_picker_id
-                />
+        <div class="@container" data-control-panel="">
+            <Show when=move || panel.open_picker.with(Option::is_some)>
+                <ColorPickerDismissHandlers open_picker=panel.open_picker />
             </Show>
             {move || {
-                let groups = grouped.get();
-                if groups.is_empty() {
-                    view! {
-                        <div class="text-center py-6">
-                            <div class="text-fg-tertiary/40 text-xs">"No controls available"</div>
-                        </div>
-                    }.into_any()
-                } else {
-                    let total_groups = groups.len();
-                    groups.into_iter().map(|(group, section_rgb, items)| {
-                        let paired_url_controls = paired_rect_url_controls(&items);
-                        let hidden_control_ids: HashSet<String> = paired_url_controls
-                            .values()
-                            .map(|definition| definition.control_id().to_owned())
-                            .collect();
-                        let visible_items = items
-                            .into_iter()
-                            .filter(|(def, _)| {
-                                !hidden_control_ids.contains(def.control_id())
-                            })
-                            .collect::<Vec<_>>();
-                        let show_header = total_groups > 1 && group != "General";
-                        view! {
-                            <div class="animate-enter-up">
-                                {show_header.then({
-                                    let line_style = format!(
-                                        "background: linear-gradient(to right, transparent, rgba({}, 0.3), transparent)",
-                                        section_rgb
-                                    );
-                                    let label_style = format!("color: rgba({}, 0.78)", section_rgb);
-                                    move || view! {
-                                        <div class="flex items-center gap-2.5 mt-3 mb-1.5 px-1">
-                                            <div class="h-px flex-1" style=line_style.clone() />
-                                            <h4 class="text-[9px] font-mono uppercase tracking-[0.15em] shrink-0"
-                                                style=label_style>
-                                                {group.clone()}
-                                            </h4>
-                                            <div class="h-px flex-1" style=line_style />
-                                        </div>
-                                    }
-                                })}
-                                {visible_items.into_iter().enumerate().map(|(i, (def, rgb))| {
-                                    let control_id = def.control_id().to_owned();
-                                    let default_value = def.default_value.clone();
-                                    let paired_url_definition = paired_url_controls
-                                        .get(control_id.as_str())
-                                        .cloned();
-                                    let value = Signal::derive({
-                                        let control_id = control_id.clone();
-                                        move || {
-                                            control_values
-                                                .with(|values| values.get(&control_id).cloned())
-                                                .unwrap_or_else(|| default_value.clone())
-                                        }
-                                    });
-                                    let delay = format!("animation-delay: {}ms", i * 30);
-                                    view! {
-                                        <div class="animate-enter-up" style=delay>
-                                            <ControlWidget
-                                                def=def
-                                                value=value
-                                                control_values=control_values
-                                                paired_url_definition=paired_url_definition
-                                                accent_rgb=rgb
-                                                on_change=on_change
-                                                expanded_picker_id=expanded_picker_id
-                                                set_expanded_picker_id=set_expanded_picker_id
-                                            />
-                                        </div>
-                                    }
-                                }).collect_view()}
-                            </div>
-                        }
-                    }).collect_view().into_any()
+                let (arrangement, accent) = arranged.get();
+                let named = arrangement.groups.len() > 1;
+                if arrangement.groups.is_empty() && arrangement.wide.is_empty() {
+                    return view! {
+                        <p class="py-4 text-center text-xs text-fg-tertiary">
+                            "Nothing to adjust on this one."
+                        </p>
+                    }
+                        .into_any();
                 }
+                let wide = arrangement
+                    .wide
+                    .into_iter()
+                    .map(|control| render_region(panel, control, accent.clone()))
+                    .collect_view();
+                let groups = arrangement
+                    .groups
+                    .into_iter()
+                    .map(|group| render_section(panel, group, named, &accent))
+                    .collect_view();
+                view! {
+                    {wide}
+                    <div class=COLUMNS>{groups}</div>
+                }
+                    .into_any()
             }}
         </div>
     }
 }
 
+fn render_section(panel: Panel, group: Group, named: bool, accent: &str) -> impl IntoView {
+    let whole = group.stays_whole();
+    let heading = group.name.filter(|_| named);
+    let label = heading.clone();
+    let rows = group
+        .rows
+        .into_iter()
+        .map(|row| {
+            let row = match row {
+                Row::Colors(colors) => render_colors(panel, colors).into_any(),
+                Row::Control(control) => render_control(panel, &control, accent),
+            };
+            view! { <div class="break-inside-avoid">{row}</div> }
+        })
+        .collect_view();
+    view! {
+        <div
+            class="pb-2"
+            class=("break-inside-avoid", whole)
+            role=label.is_some().then_some("group")
+            aria-label=label
+        >
+            {heading.map(|heading| view! {
+                <h4 class=format!(
+                    "break-after-avoid pb-0.5 pt-1 {}",
+                    label_class(LabelSize::Micro, LabelTone::Default),
+                )>{heading}</h4>
+            })}
+            {rows}
+        </div>
+    }
+}
+
+fn render_colors(panel: Panel, colors: Vec<ControlDefinition>) -> impl IntoView {
+    view! {
+        <div class="flex flex-wrap gap-1.5 py-1.5">
+            {colors
+                .into_iter()
+                .map(|control| {
+                    let value = panel.value(&control);
+                    color::render_color_picker(
+                        control.name,
+                        control.id,
+                        control.tooltip,
+                        value,
+                        panel.on_change,
+                        panel.open_picker,
+                    )
+                })
+                .collect_view()}
+        </div>
+    }
+}
+
 #[component]
-fn ColorPickerDismissHandlers(
-    expanded_picker_id: ReadSignal<Option<String>>,
-    set_expanded_picker_id: WriteSignal<Option<String>>,
-) -> impl IntoView {
-    install_click_outside_handler(expanded_picker_id, set_expanded_picker_id);
-    install_scroll_close_handler_for_picker(expanded_picker_id, set_expanded_picker_id);
+fn ColorPickerDismissHandlers(open_picker: RwSignal<Option<String>>) -> impl IntoView {
+    install_click_outside_handler(open_picker);
+    install_scroll_close_handler_for_picker(open_picker);
 }
 
 #[component]
@@ -254,216 +225,148 @@ pub fn ControlDropdownDismissHandlers(
     install_scroll_close_handler(class_name, is_open, set_open);
 }
 
-/// A single control widget, dispatched by ControlType.
-#[component]
-fn ControlWidget(
-    def: ControlDefinition,
-    #[prop(into)] value: Signal<ControlValue>,
-    #[prop(into)] control_values: Signal<HashMap<String, ControlValue>>,
-    paired_url_definition: Option<ControlDefinition>,
-    accent_rgb: String,
-    on_change: Callback<(String, serde_json::Value)>,
-    expanded_picker_id: ReadSignal<Option<String>>,
-    set_expanded_picker_id: WriteSignal<Option<String>>,
-) -> impl IntoView {
-    let name = def.name.clone();
-    let control_id = def.control_id().to_owned();
-    let tooltip = def.tooltip.clone();
-    let icon = control_icon(&def.kind, &def.control_type);
-    let icon_style = format!(
-        "color: rgba({}, 0.6); overflow: visible; flex-shrink: 0",
-        accent_rgb
-    );
-    let ws = use_context::<WsContext>();
+/// One control that takes a row, by its type.
+fn render_control(panel: Panel, control: &ControlDefinition, accent: &str) -> AnyView {
+    let name = control.name.clone();
+    let id = control.control_id().to_owned();
+    let tooltip = control.tooltip.clone();
+    let value = panel.value(control);
+    let on_change = panel.on_change;
 
-    match def.control_type {
+    match control.control_type {
         ControlType::Slider => number::render_slider(
-            &def,
+            control,
             name,
-            control_id,
+            id,
             tooltip,
-            icon,
-            icon_style,
-            accent_rgb,
+            accent.to_owned(),
             value,
             on_change,
         )
         .into_any(),
-        ControlType::Toggle => boolean::render_toggle(
-            name,
-            control_id,
-            tooltip,
-            icon,
-            icon_style,
-            accent_rgb,
-            value,
-            on_change,
-        )
-        .into_any(),
-        ControlType::ColorPicker => color::render_color_picker(
-            name,
-            control_id,
-            tooltip,
-            value,
-            on_change,
-            expanded_picker_id,
-            set_expanded_picker_id,
-        )
-        .into_any(),
-        ControlType::Dropdown => enum_select::render_dropdown(
-            &def,
-            name,
-            control_id,
-            tooltip,
-            icon,
-            icon_style,
-            value,
-            on_change,
-        )
-        .into_any(),
+        ControlType::Toggle => {
+            boolean::render_toggle(name, id, tooltip, value, on_change).into_any()
+        }
+        ControlType::Dropdown => {
+            enum_select::render_dropdown(control, name, id, tooltip, value, on_change).into_any()
+        }
         ControlType::TextInput | ControlType::Asset => {
-            if matches!(def.kind, ControlKind::Sensor) {
-                sensor::render_sensor_dropdown(
-                    name,
-                    control_id,
-                    tooltip,
-                    icon,
-                    icon_style,
-                    value,
-                    on_change,
-                )
-                .into_any()
+            if matches!(control.kind, ControlKind::Sensor) {
+                sensor::render_sensor_dropdown(name, id, tooltip, value, on_change).into_any()
             } else {
-                text::render_text_input(
-                    name,
-                    control_id,
-                    tooltip,
-                    icon,
-                    icon_style,
-                    value,
-                    on_change,
-                )
-                .into_any()
+                text::render_text_input(name, id, tooltip, value, on_change).into_any()
             }
         }
+        // No effect declares one yet, and there is no editor for it.
         ControlType::GradientEditor => view! {
-            <div class="flex items-center gap-2.5 rounded-lg px-3 py-2 opacity-40">
-                <Icon icon=icon width="15px" height="15px" style=icon_style.clone() />
-                <label class="text-xs text-fg-secondary font-medium shrink-0 min-w-[80px] max-w-[120px] truncate">{name.clone()}</label>
-                <div class="flex-1 h-5 rounded-lg bg-gradient-to-r from-accent via-cyan to-coral opacity-30" />
+            <div class="flex items-center justify-between gap-2 py-1.5 text-xs text-fg-tertiary">
+                <span class="truncate">{name}</span>
+                <span class="shrink-0">"Set by the effect"</span>
             </div>
         }
         .into_any(),
-        ControlType::Rect => {
-            let rect_value = Signal::derive(move || match value.get() {
-                ControlValue::Rect(rect) => {
-                    ViewportRect::new(rect.x, rect.y, rect.width, rect.height)
-                }
-                _ => ViewportRect::full(),
-            });
-            let preview_source = def.preview_source;
-            let preview_frame = Signal::derive(move || {
-                ws.and_then(|ctx| match preview_source {
-                    Some(PreviewSource::ScreenCapture) => ctx.screen_canvas_frame.get(),
-                    Some(PreviewSource::WebViewport) => ctx.web_viewport_canvas_frame.get(),
-                    Some(PreviewSource::EffectCanvas) => ctx.canvas_frame.get(),
-                    None => None,
-                })
-            });
-            let preview_consumer_count = ws.and_then(|ctx| match preview_source {
-                Some(PreviewSource::ScreenCapture) => Some(ctx.set_screen_preview_consumers),
-                Some(PreviewSource::WebViewport) => Some(ctx.set_web_viewport_preview_consumers),
-                Some(PreviewSource::EffectCanvas) => Some(ctx.set_preview_consumers),
-                None => None,
-            });
-            let url_input = paired_url_definition.map(|url_definition| {
-                let url_control_id = url_definition.control_id().to_owned();
-                let placeholder = match &url_definition.default_value {
-                    ControlValue::Text(text) | ControlValue::Enum(text) => text.clone(),
-                    _ => String::new(),
-                };
-                let value = Signal::derive({
-                    let url_control_id = url_control_id.clone();
-                    let placeholder = placeholder.clone();
-                    move || {
-                        control_values.with(|values| {
-                            values
-                                .get(&url_control_id)
-                                .and_then(|value| match value {
-                                    ControlValue::Text(text) | ControlValue::Enum(text) => {
-                                        Some(text.clone())
-                                    }
-                                    _ => None,
-                                })
-                                .unwrap_or_else(|| placeholder.clone())
-                        })
-                    }
-                });
-                UrlInputBinding {
-                    label: url_definition.name,
-                    value,
-                    placeholder,
-                    on_commit: Callback::new({
-                        let url_control_id = url_control_id.clone();
-                        move |next: String| {
-                            on_change.run((url_control_id.clone(), json!(next)));
-                        }
-                    }),
-                }
-            });
+        // `arrange` hands these to `render_colors` and `render_region`.
+        ControlType::ColorPicker | ControlType::Rect => ().into_any(),
+    }
+}
 
-            view! {
-                <ViewportPicker
-                    control_id=control_id
-                    label=name
-                    value=rect_value
-                    on_change=on_change
-                    preview_source=preview_frame
-                    preview_consumer_count=preview_consumer_count
-                    main_canvas=matches!(preview_source, Some(PreviewSource::EffectCanvas))
-                    accent_rgb=accent_rgb
-                    aspect_lock=def.aspect_lock
-                    url_input=url_input
-                />
-            }
-            .into_any()
+/// A region picked on a live picture.
+fn render_region(panel: Panel, control: WideControl, accent_rgb: String) -> impl IntoView {
+    let WideControl { region, url } = control;
+    let ws = use_context::<WsContext>();
+    let value = panel.value(&region);
+    let rect_value = Signal::derive(move || match value.get() {
+        ControlValue::Rect(rect) => ViewportRect::new(rect.x, rect.y, rect.width, rect.height),
+        _ => ViewportRect::full(),
+    });
+    let preview_source = region.preview_source;
+    let preview_frame = Signal::derive(move || {
+        ws.and_then(|ctx| match preview_source {
+            Some(PreviewSource::ScreenCapture) => ctx.screen_canvas_frame.get(),
+            Some(PreviewSource::WebViewport) => ctx.web_viewport_canvas_frame.get(),
+            Some(PreviewSource::EffectCanvas) => ctx.canvas_frame.get(),
+            None => None,
+        })
+    });
+    let preview_consumer_count = ws.and_then(|ctx| match preview_source {
+        Some(PreviewSource::ScreenCapture) => Some(ctx.set_screen_preview_consumers),
+        Some(PreviewSource::WebViewport) => Some(ctx.set_web_viewport_preview_consumers),
+        Some(PreviewSource::EffectCanvas) => Some(ctx.set_preview_consumers),
+        None => None,
+    });
+    let url_input = url.map(|url| {
+        let text = |value: &ControlValue| match value {
+            ControlValue::Text(text) | ControlValue::Enum(text) => text.clone(),
+            _ => String::new(),
+        };
+        let placeholder = text(&url.default_value);
+        let value = panel.value(&url);
+        let id = url.control_id().to_owned();
+        UrlInputBinding {
+            label: url.name,
+            value: Signal::derive(move || value.with(text)),
+            placeholder,
+            on_commit: Callback::new(move |next: String| {
+                panel.on_change.run((id.clone(), json!(next)));
+            }),
         }
+    });
+
+    view! {
+        <ViewportPicker
+            control_id=region.id
+            label=region.name
+            value=rect_value
+            on_change=panel.on_change
+            preview_source=preview_frame
+            preview_consumer_count=preview_consumer_count
+            main_canvas=matches!(preview_source, Some(PreviewSource::EffectCanvas))
+            accent_rgb=accent_rgb
+            aspect_lock=region.aspect_lock
+            url_input=url_input
+        />
     }
 }
 
 /// Install a window-level pointerdown listener that closes the color picker
-/// when a press lands outside `.color-picker-popover` or `.swatch-glow`.
+/// when a press lands outside its popover and the button that opened it, or
+/// Escape is pressed.
 ///
 /// Outside-press dismissal listens for `pointerdown`, never `mousedown`:
 /// drag surfaces cancel `pointerdown`, which suppresses the compatibility
 /// `mousedown`, and a touch only produces one after the finger lifts.
-fn install_click_outside_handler(
-    expanded_picker_id: ReadSignal<Option<String>>,
-    set_expanded: WriteSignal<Option<String>>,
-) {
+fn install_click_outside_handler(open_picker: RwSignal<Option<String>>) {
     let Some(win) = window() else {
         return;
     };
 
     let _ = use_event_listener_with_options(
-        win,
+        win.clone(),
         ev::pointerdown,
         move |ev: leptos::ev::PointerEvent| {
-            if expanded_picker_id.get_untracked().is_none() {
-                return;
-            }
             // A second finger landing outside must not unmount the wheel
             // under a drag the first finger is still making.
             if color_wheel_drag_active() {
                 return;
             }
             let inside = ev.target().is_some_and(|target| {
-                target_closest(Some(target.clone()), ".color-picker-popover")
-                    || target_closest(Some(target), ".swatch-glow")
+                target_closest(Some(target), ".color-picker-popover, [data-color-trigger]")
             });
 
             if !inside {
-                set_expanded.set(None);
+                open_picker.set(None);
+            }
+        },
+        UseEventListenerOptions::default().capture(true),
+    );
+    let _ = use_event_listener_with_options(
+        win,
+        ev::keydown,
+        move |ev: leptos::ev::KeyboardEvent| {
+            if ev.key() == "Escape" {
+                ev.prevent_default();
+                ev.stop_propagation();
+                open_picker.set(None);
             }
         },
         UseEventListenerOptions::default().capture(true),
@@ -539,46 +442,88 @@ pub(super) fn install_scroll_close_handler(
     );
 }
 
-/// Compute fixed-position style for the color picker popover, anchored above the
-/// swatch trigger button. Falls back to centered if the trigger ref isn't mounted yet.
-pub(super) fn color_picker_panel_style(trigger: Option<web_sys::HtmlButtonElement>) -> String {
-    let Some(el) = trigger else {
-        return String::new();
-    };
-    let rect = el.get_bounding_client_rect();
-    let viewport_width = browser_viewport_width(1024.0);
-    let viewport_height = browser_viewport_height(768.0);
-
-    let popover_width = 252.0;
-    let margin = 8.0;
-
-    // Center horizontally on the swatch, clamped to viewport
-    let ideal_left = rect.left() + rect.width() / 2.0 - popover_width / 2.0;
-    let left = ideal_left.clamp(
-        margin,
-        (viewport_width - popover_width - margin).max(margin),
-    );
-
-    // Prefer opening above the trigger; fall back to below if not enough room
-    let space_above = rect.top() - margin;
-    let space_below = viewport_height - rect.bottom() - margin;
-    let open_above = space_above >= 280.0 || space_above > space_below;
-
-    if open_above {
-        let bottom = viewport_height - rect.top() + margin;
-        format!("left: {left}px; bottom: {bottom}px; width: {popover_width}px")
-    } else {
-        let top = rect.bottom() + margin;
-        format!("left: {left}px; top: {top}px; width: {popover_width}px")
-    }
+/// A box on screen, in viewport pixels.
+#[derive(Clone, Copy)]
+struct Edges {
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
 }
 
-/// Close the color picker popover on any ancestor scroll (same rationale as
-/// `install_scroll_close_handler` but targets the expanded-picker signal).
-pub(super) fn install_scroll_close_handler_for_picker(
-    expanded_picker_id: ReadSignal<Option<String>>,
-    set_expanded: WriteSignal<Option<String>>,
-) {
+const PICKER_WIDTH: f64 = 252.0;
+/// The picker's height, near enough to tell whether it fits.
+const PICKER_HEIGHT: f64 = 332.0;
+const PICKER_MARGIN: f64 = 8.0;
+
+/// Where the color picker opens for the chip at `chip`, as a style.
+///
+/// Under the chip where it fits. Otherwise beside the panel, whose left edge
+/// is `panel_left`: the picture the color belongs to usually sits above the
+/// controls, and a picker over it would hide the change being made. Above
+/// the chip is what a narrow screen has left.
+fn color_picker_style(chip: Edges, panel_left: f64, (width, height): (f64, f64)) -> String {
+    let within = |start: f64, size: f64, room: f64| {
+        start.clamp(
+            PICKER_MARGIN,
+            (room - size - PICKER_MARGIN).max(PICKER_MARGIN),
+        )
+    };
+    let centered = within(
+        f64::midpoint(chip.left, chip.right) - PICKER_WIDTH / 2.0,
+        PICKER_WIDTH,
+        width,
+    );
+    let beside = panel_left - PICKER_MARGIN - PICKER_WIDTH;
+    let place = if height - chip.bottom >= PICKER_HEIGHT + 2.0 * PICKER_MARGIN {
+        format!("left: {centered}px; top: {}px", chip.bottom + PICKER_MARGIN)
+    } else if beside >= PICKER_MARGIN {
+        let top = within(
+            f64::midpoint(chip.top, chip.bottom) - PICKER_HEIGHT / 2.0,
+            PICKER_HEIGHT,
+            height,
+        );
+        format!("left: {beside}px; top: {top}px")
+    } else if chip.top >= height - chip.bottom {
+        format!(
+            "left: {centered}px; bottom: {}px",
+            height - chip.top + PICKER_MARGIN
+        )
+    } else {
+        format!("left: {centered}px; top: {}px", chip.bottom + PICKER_MARGIN)
+    };
+    format!("{place}; width: {PICKER_WIDTH}px")
+}
+
+/// [`color_picker_style`] for a mounted chip.
+pub(super) fn color_picker_panel_style(chip: Option<web_sys::HtmlButtonElement>) -> String {
+    let Some(chip) = chip else {
+        return String::new();
+    };
+    let rect = chip.get_bounding_client_rect();
+    let panel_left = chip
+        .closest("[data-control-panel]")
+        .ok()
+        .flatten()
+        .map_or(0.0, |panel| panel.get_bounding_client_rect().left());
+    color_picker_style(
+        Edges {
+            left: rect.left(),
+            top: rect.top(),
+            right: rect.right(),
+            bottom: rect.bottom(),
+        },
+        panel_left,
+        (
+            browser_viewport_width(1024.0),
+            browser_viewport_height(768.0),
+        ),
+    )
+}
+
+/// Close the color picker popover on any ancestor scroll, for the reason
+/// `install_scroll_close_handler` gives.
+fn install_scroll_close_handler_for_picker(open_picker: RwSignal<Option<String>>) {
     let Some(win) = window() else {
         return;
     };
@@ -587,10 +532,9 @@ pub(super) fn install_scroll_close_handler_for_picker(
         win,
         ev::scroll,
         move |_: web_sys::Event| {
-            if expanded_picker_id.get_untracked().is_none() || color_wheel_drag_active() {
-                return;
+            if !color_wheel_drag_active() {
+                open_picker.set(None);
             }
-            set_expanded.set(None);
         },
         UseEventListenerOptions::default()
             .capture(true)
@@ -637,7 +581,7 @@ pub fn dropdown_panel_style(trigger: Option<web_sys::HtmlButtonElement>) -> Stri
 
 // ── Shared hex / color helpers ───────────────────────────────────────
 
-pub(super) fn control_value_to_hex(value: &ControlValue) -> String {
+pub(in crate::components) fn control_value_to_hex(value: &ControlValue) -> String {
     match value {
         ControlValue::ColorLinear(color) => {
             Rgb::new(to_byte(color.r), to_byte(color.g), to_byte(color.b)).to_hex()
@@ -681,4 +625,38 @@ pub(super) fn hex_to_opaque_rgba(hex: &str) -> Option<[f32; 4]> {
 )]
 fn to_byte(channel: f32) -> u8 {
     (linear_to_srgb(channel.clamp(0.0, 1.0)) * 255.0).round() as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Edges, color_picker_style};
+
+    const DESK: (f64, f64) = (1440.0, 900.0);
+
+    fn chip(left: f64, top: f64) -> Edges {
+        Edges {
+            left,
+            top,
+            right: left + 100.0,
+            bottom: top + 30.0,
+        }
+    }
+
+    #[test]
+    fn the_color_picker_opens_under_its_chip_where_it_fits() {
+        let style = color_picker_style(chip(1000.0, 200.0), 920.0, DESK);
+        assert_eq!(style, "left: 924px; top: 238px; width: 252px");
+    }
+
+    #[test]
+    fn the_color_picker_keeps_off_the_picture_above_the_controls() {
+        let style = color_picker_style(chip(1000.0, 700.0), 920.0, DESK);
+        assert!(style.starts_with("left: 660px; top:"), "{style}");
+    }
+
+    #[test]
+    fn a_narrow_screen_opens_the_color_picker_above_a_low_chip() {
+        let style = color_picker_style(chip(30.0, 640.0), 30.0, (390.0, 844.0));
+        assert_eq!(style, "left: 8px; bottom: 212px; width: 252px");
+    }
 }

@@ -1,5 +1,5 @@
-//! Shared capture pipeline controls — surfaced beside the control panel
-//! of screen-reactive effects.
+//! Shared capture pipeline controls, surfaced beside the control panel of
+//! screen-reactive effects.
 //!
 //! These write the daemon's `capture.*` config (live-applied), not effect
 //! controls: one screen pipeline feeds every screen-reactive effect and
@@ -8,75 +8,61 @@
 //! effect's rack.
 
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
-use hypercolor_leptos_ext::events::Change;
 use hypercolor_types::config::HypercolorConfig;
 
+use super::{COLUMNS, LABEL};
 use crate::api;
+use crate::components::section_label::{LabelSize, LabelTone, label_class};
+use crate::components::value_slider::{ValueFormat, ValueRange, ValueSlider};
 use crate::config_state::{ConfigContext, apply_config_key};
-use crate::icons::*;
 
 struct CaptureKnob {
     key: &'static str,
     label: &'static str,
     tooltip: &'static str,
-    icon: icondata_core::Icon,
-    min: f64,
-    max: f64,
-    step: f64,
-    decimals: usize,
-    read: fn(&HypercolorConfig) -> f64,
+    min: f32,
+    max: f32,
+    read: fn(&HypercolorConfig) -> f32,
 }
 
-fn capture_knobs() -> Vec<CaptureKnob> {
-    vec![
-        CaptureKnob {
-            key: "capture.saturation",
-            label: "Saturation",
-            tooltip: "Chroma boost on screen zone colors",
-            icon: LuPalette,
-            min: 0.0,
-            max: 2.5,
-            step: 0.05,
-            decimals: 2,
-            read: |cfg| f64::from(cfg.capture.saturation),
-        },
-        CaptureKnob {
-            key: "capture.brightness",
-            label: "Brightness",
-            tooltip: "Brightness multiplier on screen zone colors",
-            icon: LuSun,
-            min: 0.0,
-            max: 2.0,
-            step: 0.05,
-            decimals: 2,
-            read: |cfg| f64::from(cfg.capture.brightness),
-        },
-        CaptureKnob {
-            key: "capture.gamma",
-            label: "Gamma",
-            tooltip: "Midtone shaping: above 1.0 deepens darks",
-            icon: LuActivity,
-            min: 0.4,
-            max: 2.5,
-            step: 0.05,
-            decimals: 2,
-            read: |cfg| f64::from(cfg.capture.gamma),
-        },
-        CaptureKnob {
-            key: "capture.smoothing",
-            label: "Smoothing",
-            tooltip: "Temporal response: low is cinematic, high is twitchy",
-            icon: LuTimer,
-            min: 0.05,
-            max: 1.0,
-            step: 0.05,
-            decimals: 2,
-            read: |cfg| f64::from(cfg.capture.smoothing),
-        },
-    ]
-}
+/// Every knob moves by this much, and is written to two places.
+const STEP: f32 = 0.05;
+
+const CAPTURE_KNOBS: [CaptureKnob; 4] = [
+    CaptureKnob {
+        key: "capture.saturation",
+        label: "Saturation",
+        tooltip: "How vivid the colors taken from the screen are",
+        min: 0.0,
+        max: 2.5,
+        read: |cfg| cfg.capture.saturation,
+    },
+    CaptureKnob {
+        key: "capture.brightness",
+        label: "Brightness",
+        tooltip: "How bright the colors taken from the screen are",
+        min: 0.0,
+        max: 2.0,
+        read: |cfg| cfg.capture.brightness,
+    },
+    CaptureKnob {
+        key: "capture.gamma",
+        label: "Gamma",
+        tooltip: "Above 1 deepens dark scenes, below 1 lifts them",
+        min: 0.4,
+        max: 2.5,
+        read: |cfg| cfg.capture.gamma,
+    },
+    CaptureKnob {
+        key: "capture.smoothing",
+        label: "Smoothing",
+        tooltip: "Low follows the screen gently, high follows every change",
+        min: 0.05,
+        max: 1.0,
+        read: |cfg| cfg.capture.smoothing,
+    },
+];
 
 /// Shared capture tuning rack, rendered only for screen-reactive effects.
 #[component]
@@ -87,18 +73,18 @@ pub fn CaptureSharedControls(
     let config_ctx = expect_context::<ConfigContext>();
     let locked = crate::config_state::capture_settings_locked();
 
-    let on_change = move |key: String, value: f64| {
-        let json_value = serde_json::json!(value);
+    let write = move |key: &'static str, value: f32| {
+        let json_value = serde_json::json!((f64::from(value) * 100.0).round() / 100.0);
         config_ctx.set_config.update(|cfg| {
             if let Some(cfg) = cfg {
-                apply_config_key(cfg, &key, &json_value);
+                apply_config_key(cfg, key, &json_value);
             }
         });
         leptos::task::spawn_local(async move {
-            if let Err(e) = api::set_config_value(&key, &json_value).await {
+            if let Err(e) = api::set_config_value(key, &json_value).await {
                 leptos::logging::warn!("Capture config set failed: {e}");
                 crate::config_state::report_config_write_failure(
-                    &key,
+                    key,
                     crate::config_state::ConfigWrite::Change,
                     &e,
                 );
@@ -109,91 +95,56 @@ pub fn CaptureSharedControls(
 
     view! {
         <Show when=move || visible.get()>
-            <div class="animate-enter-up">
-                {move || {
-                    let rgb = accent_rgb.get();
-                    let line_style = format!(
-                        "background: linear-gradient(to right, transparent, rgba({rgb}, 0.3), transparent)"
-                    );
-                    let label_style = format!("color: rgba({rgb}, 0.78)");
-                    view! {
-                        <div class="flex items-center gap-2.5 mt-3 mb-1.5 px-1">
-                            <div class="h-px flex-1" style=line_style.clone() />
-                            <h4
-                                class="text-[9px] font-mono uppercase tracking-[0.15em] shrink-0"
-                                style=label_style
-                                title="Changes this installation's capture source; affects every screen-reactive effect"
-                            >
-                                "Capture \u{00b7} Shared"
-                            </h4>
-                            <div class="h-px flex-1" style=line_style />
-                        </div>
-                    }
-                }}
-                <Show when=move || locked.get()>
-                    <p class="px-3 pb-1 text-[11px] text-fg-tertiary" role="note">
-                        "Locked in this browser. Change capture tuning from the Hypercolor app."
-                    </p>
-                </Show>
-                {capture_knobs()
-                    .into_iter()
-                    .map(|knob| {
-                        let config = config_ctx.config;
-                        let value = Signal::derive(move || {
-                            config
-                                .with(|cfg| cfg.as_ref().map(knob.read))
-                                .unwrap_or(1.0)
-                        });
-                        let fmt_value = move || format!("{:.*}", knob.decimals, value.get());
-                        view! {
-                            <div
-                                class="flex items-center gap-2.5 rounded-lg px-3 py-2 hover:bg-surface-hover/20 transition-colors duration-200 group"
-                                class:opacity-60=move || locked.get()
-                                inert=move || locked.get()
-                                title=knob.tooltip
-                                style=move || format!("--glow-rgb: {}", accent_rgb.get())
-                            >
-                                <Icon
-                                    icon=knob.icon
-                                    width="15px"
-                                    height="15px"
-                                    style=Signal::derive(move || format!(
-                                        "color: rgba({}, 0.55)",
-                                        accent_rgb.get()
-                                    ))
-                                />
-                                <label class="text-xs text-fg-secondary font-medium shrink-0 min-w-[80px] max-w-[120px] truncate">
-                                    {knob.label}
-                                </label>
-                                <input
-                                    type="range"
-                                    class="flex-1 min-w-0 cursor-pointer slider-silk"
-                                    min=knob.min
-                                    max=knob.max
-                                    step=knob.step
-                                    prop:value=move || value.get()
-                                    on:change=move |ev| {
-                                        let event = Change::from_event(ev);
-                                        if let Some(v) = event.value::<f64>() {
-                                            on_change(knob.key.to_owned(), v);
-                                        }
-                                    }
-                                />
-                                <span
-                                    class="text-[10px] font-mono tabular-nums w-[36px] text-right shrink-0 px-1.5 py-0.5 rounded"
-                                    style=move || {
-                                        let rgb = accent_rgb.get();
-                                        format!(
-                                            "color: rgba({rgb}, 0.9); background: rgba({rgb}, 0.08)"
-                                        )
-                                    }
-                                >
-                                    {fmt_value}
-                                </span>
-                            </div>
-                        }
-                    })
-                    .collect_view()}
+            <div
+                class="@container mt-1 border-t border-edge-subtle pt-2"
+                role="group"
+                aria-label="Screen capture"
+            >
+                <div class="flex flex-wrap items-baseline justify-between gap-x-3 pb-0.5">
+                    <h4 class=label_class(LabelSize::Micro, LabelTone::Default)>"Screen capture"</h4>
+                    <span class="text-caption text-fg-tertiary">
+                        {move || if locked.get() {
+                            "Locked in this browser. Change these in the Hypercolor app."
+                        } else {
+                            "Shared by every effect that follows your screen"
+                        }}
+                    </span>
+                </div>
+                <div class=COLUMNS class:opacity-60=move || locked.get() inert=move || locked.get()>
+                    {move || {
+                        let accent = accent_rgb.get();
+                        let shipped = HypercolorConfig::default();
+                        CAPTURE_KNOBS
+                            .iter()
+                            .map(|knob| {
+                                let config = config_ctx.config;
+                                let default = (knob.read)(&shipped);
+                                view! {
+                                    <div class="break-inside-avoid">
+                                        <ValueSlider
+                                            label=knob.label
+                                            value=Signal::derive(move || {
+                                                config.with(|cfg| cfg.as_ref().map_or(default, knob.read))
+                                            })
+                                            range=ValueRange {
+                                                min: knob.min,
+                                                max: knob.max,
+                                                step: STEP,
+                                            }
+                                            format=ValueFormat::plain(2)
+                                            default=Some(default)
+                                            on_commit=Some(Callback::new(move |value| write(knob.key, value)))
+                                            accent_rgb=Some(accent.clone())
+                                            tooltip=Some(knob.tooltip.to_owned())
+                                            label_class=LABEL
+                                            stacked=true
+                                        />
+                                    </div>
+                                }
+                            })
+                            .collect_view()
+                    }}
+                </div>
             </div>
         </Show>
     }

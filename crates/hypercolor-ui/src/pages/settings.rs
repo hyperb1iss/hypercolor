@@ -1,6 +1,7 @@
-//! Settings page — config management with horizontal tab nav and live editing.
+//! Settings page: every setting on one scrolling page, with a jump list, a
+//! search, and live editing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use leptos::prelude::*;
 use leptos_icons::Icon;
@@ -11,9 +12,14 @@ use leptos_use_intersection_observer::{
 use wasm_bindgen::JsCast;
 
 use crate::api;
+use crate::components::empty_state::EmptyState;
 use crate::components::page_header::{HeaderToolbar, HeaderTrailing, PageAccent, PageHeader};
-use crate::components::settings_controls::SectionHeader;
+use crate::components::page_search_bar::PageSearchBar;
+use crate::components::settings_controls::{
+    CaptureLockNotice, SETTINGS_BUTTON, SettingBlock, SettingsSearch, SettingsSection,
+};
 use crate::components::settings_sections::*;
+use crate::components::silk_select::SilkSelect;
 use crate::config_state::{
     ConfigApplyTracker, ConfigContext, ConfigWrite, apply_config_key, config_key_value,
     config_setting_label, report_config_write_failure,
@@ -25,31 +31,76 @@ use crate::settings_audio_devices::{
 };
 use hypercolor_leptos_ext::events::{document as browser_document, scroll_into_view_start};
 
-/// Section IDs for nav and scroll spy, in visual order. Sections cluster
-/// into the four tab groups (General, Behavior, Connectivity, System).
-const SECTION_IDS: &[&str] = &[
-    "audio",
-    "capture",
-    "input",
-    "session",
-    "network",
-    "discovery",
-    "rendering",
-    "developer",
-    "backups",
-    "about",
+/// One stop in the jump list.
+#[derive(Clone, Copy)]
+struct SectionEntry {
+    /// The section's element is `section-{id}`, and `?focus={id}` opens it.
+    id: &'static str,
+    label: &'static str,
+    icon: icondata_core::Icon,
+}
+
+/// Every built-in section, in page order.
+const SECTIONS: &[SectionEntry] = &[
+    SectionEntry {
+        id: "appearance",
+        label: "Appearance",
+        icon: LuPalette,
+    },
+    SectionEntry {
+        id: "audio",
+        label: "Audio",
+        icon: LuAudioLines,
+    },
+    SectionEntry {
+        id: "capture",
+        label: "Screen capture",
+        icon: LuMonitor,
+    },
+    SectionEntry {
+        id: "input",
+        label: "Keyboard and mouse",
+        icon: LuKeyboard,
+    },
+    SectionEntry {
+        id: "session",
+        label: "Startup, sleep, and lock",
+        icon: LuPower,
+    },
+    SectionEntry {
+        id: "discovery",
+        label: "Finding devices",
+        icon: LuRadar,
+    },
+    SectionEntry {
+        id: "network",
+        label: "Network",
+        icon: LuGlobe,
+    },
+    SectionEntry {
+        id: "rendering",
+        label: "Performance",
+        icon: LuGauge,
+    },
+    SectionEntry {
+        id: "backups",
+        label: "Backup files",
+        icon: LuSave,
+    },
+    SectionEntry {
+        id: "developer",
+        label: "Developer",
+        icon: LuCode,
+    },
+    SectionEntry {
+        id: "about",
+        label: "About",
+        icon: LuInfo,
+    },
 ];
 
-fn settings_section_targets(extension_ids: &[&'static str]) -> Vec<web_sys::Element> {
-    let Some(doc) = browser_document() else {
-        return Vec::new();
-    };
-
-    SECTION_IDS
-        .iter()
-        .chain(extension_ids)
-        .filter_map(|id| doc.get_element_by_id(&format!("section-{id}")))
-        .collect()
+fn section_element(id: &str) -> Option<web_sys::Element> {
+    browser_document()?.get_element_by_id(&format!("section-{id}"))
 }
 
 type Edit = (String, Option<serde_json::Value>);
@@ -90,45 +141,77 @@ pub fn SettingsPage() -> impl IntoView {
     let drivers_resource = api::daemon_resource(api::fetch_drivers);
     let config = config_ctx.config;
     let set_config = config_ctx.set_config;
-    let (active_section, set_active_section) = signal("audio".to_string());
     // Extension-contributed sections (empty in the standalone OSS app).
     let extension_sections = use_context::<SettingsExtensionSections>().unwrap_or_default();
-    let extension_ids: Vec<&'static str> = extension_sections
-        .0
-        .iter()
-        .map(|section| section.id)
-        .collect();
+    let entries = StoredValue::new(
+        SECTIONS
+            .iter()
+            .copied()
+            .chain(extension_sections.0.iter().map(|section| SectionEntry {
+                id: section.id,
+                label: section.label,
+                icon: section.icon,
+            }))
+            .collect::<Vec<_>>(),
+    );
+    let (active_section, set_active_section) = signal(SECTIONS[0].id);
+    let (search, set_search) = signal(String::new());
+    provide_context(SettingsSearch(search.into()));
+    let searching = Memo::new(move |_| search.with(|search| !search.trim().is_empty()));
 
     // Only transitions once: false -> true. Memo deduplicates, so downstream
     // closures reading this won't re-run on every config update.
     let config_loaded = Memo::new(move |_| config.get().is_some());
 
-    let section_targets = {
-        let extension_ids = extension_ids.clone();
-        Signal::derive(move || {
-            if config_loaded.get() {
-                settings_section_targets(&extension_ids)
-            } else {
-                Vec::new()
-            }
+    // The jump list follows the page: whichever section crosses the band
+    // near the top is the current one. A jump names its own section and
+    // holds it until the user scrolls, because the last few sections are
+    // too close to the end of the page to ever reach that band.
+    let jumped = StoredValue::new(false);
+    let passing = StoredValue::new(BTreeSet::<usize>::new());
+    let section_targets = Signal::derive(move || {
+        if !config_loaded.get() {
+            return Vec::new();
+        }
+        entries.with_value(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| section_element(entry.id))
+                .collect::<Vec<_>>()
         })
-    };
+    });
     let _scroll_spy = use_intersection_observer_with_options(
         section_targets,
-        move |entries, _| {
-            for entry in entries {
-                if entry.is_intersecting() {
-                    let id = entry.target().id();
-                    if let Some(section) = id.strip_prefix("section-") {
-                        set_active_section.set(section.to_string());
+        move |observed, _| {
+            entries.with_value(|entries| {
+                passing.update_value(|passing| {
+                    for change in observed {
+                        let id = change.target().id();
+                        let Some(index) = id
+                            .strip_prefix("section-")
+                            .and_then(|id| entries.iter().position(|entry| entry.id == id))
+                        else {
+                            continue;
+                        };
+                        if change.is_intersecting() {
+                            passing.insert(index);
+                        } else {
+                            passing.remove(&index);
+                        }
                     }
+                });
+                if !jumped.get_value()
+                    && let Some(first) = passing.with_value(|passing| passing.first().copied())
+                {
+                    set_active_section.set(entries[first].id);
                 }
-            }
+            });
         },
         UseIntersectionObserverOptions::default()
-            .root_margin("-100px 0px -60% 0px")
-            .thresholds(vec![0.2]),
+            .root_margin("-120px 0px -75% 0px")
+            .thresholds(vec![0.0]),
     );
+    let release_jump = move || jumped.set_value(false);
 
     // Audio device options for dropdown
     let audio_device_dropdown = Memo::new(move |_| {
@@ -280,14 +363,17 @@ pub fn SettingsPage() -> impl IntoView {
         move |_| notice.with(Writes::status)
     });
 
-    // Scroll to section on tab click
-    let scroll_to = move |id: &str| {
-        set_active_section.set(id.to_string());
-        if let Some(doc) = browser_document()
-            && let Some(el) = doc.get_element_by_id(&format!("section-{id}"))
-        {
-            scroll_into_view_start(&el);
-        }
+    // A search hides sections, so a jump ends it first and scrolls once the
+    // page has its full length back.
+    let jump_to = move |id: &'static str| {
+        set_search.set(String::new());
+        jumped.set_value(true);
+        set_active_section.set(id);
+        request_animation_frame(move || {
+            if let Some(section) = section_element(id) {
+                scroll_into_view_start(&section);
+            }
+        });
     };
 
     // A cold deep link can arrive before the config. Wait for the
@@ -297,16 +383,19 @@ pub fn SettingsPage() -> impl IntoView {
     let sections = NodeRef::<leptos::html::Div>::new();
     Effect::new(move |_| {
         let Some(id) = focus.get() else { return };
-        if !SECTION_IDS.contains(&id.as_str()) && !extension_ids.contains(&id.as_str()) {
+        let Some(id) = entries.with_value(|entries| {
+            entries
+                .iter()
+                .find(|entry| entry.id == id)
+                .map(|entry| entry.id)
+        }) else {
             return;
-        }
+        };
         let Some(container) = sections.get() else {
             return;
         };
-        if let Some(el) = browser_document()
-            .and_then(|doc| doc.get_element_by_id(&format!("section-{id}")))
-            .filter(|el| container.contains(Some(el)))
-        {
+        if let Some(el) = section_element(id).filter(|el| container.contains(Some(el))) {
+            jumped.set_value(true);
             set_active_section.set(id);
             if let Some(target) = el.dyn_ref::<web_sys::HtmlElement>() {
                 target.set_tab_index(-1);
@@ -318,91 +407,28 @@ pub fn SettingsPage() -> impl IntoView {
         }
     });
 
-    // Tab data
-    struct TabEntry {
-        /// Scroll target — the first section of the group.
-        id: &'static str,
-        label: &'static str,
-        icon: icondata_core::Icon,
-        separator_before: bool,
-        /// Section IDs this tab lights up for as the scroll spy passes them.
-        members: Vec<&'static str>,
-    }
-
-    // On a phone only a few tabs fit, so the strip follows the scroll spy:
-    // the active tab slides to the middle as its section scrolls by.
-    let tab_strip_ref = NodeRef::<leptos::html::Div>::new();
-    let phone = crate::viewport::is_phone_layout();
-    Effect::new(move |_| {
-        active_section.track();
-        if !phone.get() {
-            return;
-        }
-        request_animation_frame(move || {
-            let Some(strip) = tab_strip_ref.try_get_untracked().flatten() else {
-                return;
-            };
-            let Ok(Some(tab)) = strip.query_selector("[aria-current=true]") else {
-                return;
-            };
-            let Ok(tab) = tab.dyn_into::<web_sys::HtmlElement>() else {
-                return;
-            };
-            let target = f64::from(tab.offset_left())
-                - (f64::from(strip.client_width()) - f64::from(tab.offset_width())) / 2.0;
-            let options = web_sys::ScrollToOptions::new();
-            options.set_left(target.max(0.0));
-            options.set_behavior(web_sys::ScrollBehavior::Smooth);
-            strip.scroll_to_with_scroll_to_options(&options);
+    let jump_options = Signal::stored(entries.with_value(|entries| {
+        entries
+            .iter()
+            .map(|entry| (entry.id.to_owned(), entry.label.to_owned()))
+            .collect::<Vec<_>>()
+    }));
+    let jump_by_name = Callback::new(move |picked: String| {
+        let id = entries.with_value(|entries| {
+            entries
+                .iter()
+                .find(|entry| entry.id == picked)
+                .map(|entry| entry.id)
         });
+        if let Some(id) = id {
+            jump_to(id);
+        }
     });
 
-    let mut tabs = vec![
-        TabEntry {
-            id: "audio",
-            label: "General",
-            icon: LuSlidersHorizontal,
-            separator_before: false,
-            members: vec!["audio", "capture", "input"],
-        },
-        TabEntry {
-            id: "session",
-            label: "Behavior",
-            icon: LuPower,
-            separator_before: false,
-            members: vec!["session"],
-        },
-        TabEntry {
-            id: "network",
-            label: "Connectivity",
-            icon: LuGlobe,
-            separator_before: false,
-            members: vec!["network", "discovery"],
-        },
-        TabEntry {
-            id: "rendering",
-            label: "System",
-            icon: LuGauge,
-            separator_before: false,
-            members: vec!["rendering", "developer", "backups", "about"],
-        },
-    ];
-    tabs.extend(
-        extension_sections
-            .0
-            .iter()
-            .enumerate()
-            .map(|(index, section)| TabEntry {
-                id: section.id,
-                label: section.label,
-                icon: section.icon,
-                members: vec![section.id],
-                separator_before: index == 0,
-            }),
-    );
-
     view! {
-        <div class="flex flex-col h-full">
+        // The page lays out from the width it has: with room for a rail the
+        // sections list beside the cards, otherwise a menu stands in for it.
+        <div class="@container/settings flex h-full flex-col">
             <PageHeader
                 icon=LuSettings2
                 title="Settings"
@@ -426,95 +452,93 @@ pub fn SettingsPage() -> impl IntoView {
                     </div>
                 </HeaderTrailing>
                 <HeaderToolbar slot>
-                    <div
-                        node_ref=tab_strip_ref
-                        class="flex items-center gap-0.5 w-full h-full overflow-x-auto scrollbar-none max-md:edge-fade-x"
-                    >
-                        {tabs.into_iter().map(|tab| {
-                            let id = tab.id;
-                            let members = tab.members.clone();
-                            let is_active = Memo::new(move |_| {
-                                let current = active_section.get();
-                                members.iter().any(|member| *member == current)
-                            });
-
-                            let separator = if tab.separator_before {
-                                Some(view! {
-                                    <div
-                                        class="w-px h-4 mx-1.5 shrink-0"
-                                        style="background: rgba(139, 133, 160, 0.15)"
-                                    />
-                                })
-                            } else {
-                                None
-                            };
-
-                            view! {
-                                {separator}
-                                // `accent-yellow` feeds the page accent into
-                                // `--glow-rgb` for the active icon/underline,
-                                // and the active text rides `text-fg-primary`
-                                // so the light theme stays legible.
-                                <button
-                                    class="accent-yellow flex items-center gap-1.5 px-3 h-full text-[13px] shrink-0 relative transition-colors duration-200 cursor-pointer"
-                                    aria-current=move || is_active.get().then_some("true")
-                                    class=("text-fg-primary", is_active)
-                                    class=("text-fg-secondary", move || !is_active.get())
-                                    on:click=move |_| scroll_to(id)
-                                >
-                                    <span
-                                        class="w-4 h-4 flex items-center justify-center shrink-0"
-                                        class=("text-status-warning", is_active)
-                                    >
-                                        <Icon icon=tab.icon width="14px" height="14px" />
-                                    </span>
-                                    <span class="whitespace-nowrap">{tab.label}</span>
-                                    // Active underline — page-accent glow
-                                    <div
-                                        class="absolute bottom-0 left-2 right-2 h-[2px] rounded-full transition-all duration-300"
-                                        style=move || if is_active.get() {
-                                            "background: rgb(var(--glow-rgb)); box-shadow: 0 0 10px rgba(var(--glow-rgb), 0.4); opacity: 1"
-                                        } else {
-                                            "opacity: 0"
-                                        }
-                                    />
-                                </button>
-                            }
-                        }).collect_view()}
+                    <div class="flex min-w-0 flex-1 @min-[820px]/settings:max-w-md">
+                        <PageSearchBar
+                            placeholder="Find a setting"
+                            value=search
+                            set_value=set_search
+                        />
+                    </div>
+                    <div class="w-[44%] max-w-60 shrink-0 @min-[820px]/settings:hidden">
+                        <SilkSelect
+                            value=Signal::derive(move || active_section.get().to_owned())
+                            options=jump_options
+                            on_change=jump_by_name
+                            fit_options=true
+                            aria_label="Jump to a section"
+                            class="border border-edge-subtle bg-surface-overlay px-3 py-1.5 text-sm text-fg-primary"
+                        />
                     </div>
                 </HeaderToolbar>
             </PageHeader>
 
-            // Scrollable content
-            <div class="ambient-scroll page-scroll flex-1 overflow-y-auto scroll-pt-4" style:--ambient-hue=crate::ambient::hue_style()>
-                // Loading skeleton
-                {move || {
-                    if !config_loaded.get() {
-                        Some(view! {
-                            <div class="px-6 pb-6 max-w-3xl mx-auto space-y-4">
-                                {(0..5).map(|i| view! {
-                                    <div
-                                        class="rounded-lg border border-edge-subtle/20 bg-surface-overlay/5 h-36 animate-pulse"
-                                        style=format!("animation-delay: {}ms", i * 80)
-                                    />
-                                }).collect_view()}
-                            </div>
-                        })
-                    } else {
-                        None
-                    }
-                }}
+            <div
+                class="ambient-scroll page-scroll flex-1 overflow-y-auto scroll-pt-4"
+                style:--ambient-hue=crate::ambient::hue_style()
+                on:wheel=move |_| release_jump()
+                on:touchmove=move |_| release_jump()
+                on:pointerdown=move |_| release_jump()
+                on:keydown=move |_| release_jump()
+            >
+                <Show when=move || !config_loaded.get()>
+                    {move || match config_ctx.load_error.get() {
+                        Some(error) => view! {
+                            <EmptyState
+                                icon=LuTriangleAlert
+                                title="Couldn't load your settings"
+                                hint=error
+                            >
+                                <button
+                                    type="button"
+                                    class=SETTINGS_BUTTON
+                                    on:click=move |_| config_ctx.refresh.run(())
+                                >
+                                    "Try again"
+                                </button>
+                            </EmptyState>
+                        }
+                        .into_any(),
+                        None => view! { <SettingsSkeleton /> }.into_any(),
+                    }}
+                </Show>
 
-                // Settings content — rendered once when config loads, never destroyed.
-                // Fine-grained Signal::derive inside each section handles reactive updates
-                // without causing DOM rebuild (no flicker on control changes).
+                // Rendered once when the config loads and never rebuilt: each
+                // section derives its own signals, so an edit repaints only the
+                // control it touched.
                 {move || {
                     config_loaded.get().then(|| view! {
-                        <div node_ref=sections class="px-6 max-md:px-3 pb-6 pt-4 max-w-4xl mx-auto space-y-3">
+                        <div class="flex gap-8 px-6 pb-10 pt-4 max-md:px-4">
+                            <SectionRail
+                                entries=entries.get_value()
+                                active=active_section
+                                on_jump=Callback::new(jump_to)
+                            />
                             <div
-                                class="settings-card"
-                                style="animation: enter-fade 0.4s ease-out 0.05s both"
+                                node_ref=sections
+                                class="min-w-0 max-w-[760px] flex-1 space-y-3 animate-enter-fade"
+                                data-searching=move || searching.get().then_some("")
                             >
+                                <Show when=move || searching.get()>
+                                    <div class="settings-no-match">
+                                        <EmptyState
+                                            icon=LuSearchX
+                                            title="No settings match"
+                                            hint="Try another word, like brightness, sleep, or network."
+                                        >
+                                            <button
+                                                type="button"
+                                                class=SETTINGS_BUTTON
+                                                on:click=move |_| set_search.set(String::new())
+                                            >
+                                                "Show all settings"
+                                            </button>
+                                        </EmptyState>
+                                    </div>
+                                </Show>
+                                <Show when=move || !searching.get()>
+                                    <CaptureLockNotice />
+                                </Show>
+                                <AppearanceSection />
                                 <AudioSection
                                     config=config
                                     on_change=on_change
@@ -530,90 +554,102 @@ pub fn SettingsPage() -> impl IntoView {
                                         audio_device_dropdown.with(|state| state.disabled)
                                     })
                                 />
-                            </div>
-                            // Card order mirrors the four tab groups:
-                            // General (audio, capture, input), Behavior
-                            // (session), Connectivity (network, discovery),
-                            // System (rendering, developer, about).
-                            <div
-                                class="settings-card"
-                                style="animation: enter-fade 0.4s ease-out 0.1s both"
-                            >
                                 <CaptureSection config=config on_change=on_change on_reset=on_reset />
-                            </div>
-                            <div
-                                class="settings-card"
-                                style="animation: enter-fade 0.4s ease-out 0.125s both"
-                            >
                                 <InputSection config=config on_change=on_change on_reset=on_reset />
-                            </div>
-                            <div
-                                class="settings-card"
-                                style="animation: enter-fade 0.4s ease-out 0.15s both"
-                            >
                                 <SessionSection config=config on_change=on_change on_reset=on_reset />
-                            </div>
-                            <div
-                                class="settings-card"
-                                style="animation: enter-fade 0.4s ease-out 0.2s both"
-                            >
-                                <NetworkSection config=config on_change=on_change on_reset=on_reset />
-                            </div>
-                            <div
-                                class="settings-card"
-                                style="animation: enter-fade 0.4s ease-out 0.25s both"
-                            >
                                 <DiscoverySection
                                     config=config
                                     driver_modules=driver_modules
                                     on_change=on_change
                                     on_reset=on_reset
                                 />
-                            </div>
-                            <div
-                                class="settings-card"
-                                style="animation: enter-fade 0.4s ease-out 0.3s both"
-                            >
+                                <NetworkSection config=config on_change=on_change on_reset=on_reset />
                                 <RenderingSection config=config on_change=on_change on_reset=on_reset />
-                            </div>
-                            <div
-                                class="settings-card"
-                                style="animation: enter-fade 0.4s ease-out 0.325s both"
-                            >
-                                <DeveloperSection config=config on_change=on_change on_reset=on_reset />
-                            </div>
-                            <div
-                                class="settings-card"
-                                style="animation: enter-fade 0.4s ease-out 0.35s both"
-                            >
                                 <BackupsSection />
-                            </div>
-                            <div class="settings-card">
+                                <DeveloperSection config=config on_change=on_change on_reset=on_reset />
                                 <AboutSection />
+                                // The page supplies the card, anchor, and header so
+                                // these read exactly like core sections; the
+                                // extension supplies only the rows.
+                                {extension_sections.0.iter().map(|section| {
+                                    let (id, title, icon) = (section.id, section.label, section.icon);
+                                    let content = std::sync::Arc::clone(&section.view);
+                                    view! {
+                                        <SettingsSection id=id title=title icon=icon>
+                                            <SettingBlock keywords=id>{content()}</SettingBlock>
+                                        </SettingsSection>
+                                    }
+                                }).collect_view()}
                             </div>
-                            // Extension sections — the page supplies the card,
-                            // anchor, and header so they read exactly like core
-                            // sections; the extension supplies only the rows.
-                            {extension_sections.0.iter().enumerate().map(|(index, section)| {
-                                let delay = 0.4 + 0.05 * (index as f64);
-                                view! {
-                                    <div
-                                        class="settings-card"
-                                        style=format!("animation: enter-fade 0.4s ease-out {delay}s both")
-                                    >
-                                        <section
-                                            id=format!("section-{}", section.id)
-                                            class="pt-5 pb-3 space-y-0"
-                                        >
-                                            <SectionHeader title=section.label icon=section.icon />
-                                            {(section.view)()}
-                                        </section>
-                                    </div>
-                                }
-                            }).collect_view()}
                         </div>
                     })
                 }}
+            </div>
+        </div>
+    }
+}
+
+/// The sections beside the cards, for windows with room for them.
+#[component]
+fn SectionRail(
+    entries: Vec<SectionEntry>,
+    active: ReadSignal<&'static str>,
+    on_jump: Callback<&'static str>,
+) -> impl IntoView {
+    view! {
+        <nav
+            aria-label="Settings sections"
+            class="sticky top-4 hidden w-48 shrink-0 self-start @min-[820px]/settings:block"
+        >
+            <ul class="space-y-0.5">
+                {entries.into_iter().map(|SectionEntry { id, label, icon }| {
+                    let current = Memo::new(move |_| active.get() == id);
+                    view! {
+                        <li>
+                            <button
+                                type="button"
+                                aria-current=move || current.get().then_some("true")
+                                class="flex min-h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-xs transition-colors duration-150 glow-ring pointer-coarse:min-h-[44px]"
+                                class=("bg-accent-muted", current)
+                                class=("text-fg-primary", current)
+                                class=("text-fg-secondary", move || !current.get())
+                                class=("hover:bg-surface-hover", move || !current.get())
+                                on:click=move |_| on_jump.run(id)
+                            >
+                                <span
+                                    class="shrink-0"
+                                    class=("text-accent", current)
+                                    class=("text-fg-tertiary", move || !current.get())
+                                >
+                                    <Icon icon=icon width="14px" height="14px" />
+                                </span>
+                                <span class="min-w-0">{label}</span>
+                            </button>
+                        </li>
+                    }
+                }).collect_view()}
+            </ul>
+        </nav>
+    }
+}
+
+#[component]
+fn SettingsSkeleton() -> impl IntoView {
+    view! {
+        <div
+            class="flex gap-8 px-6 pt-4 max-md:px-4"
+            role="status"
+            aria-label="Loading your settings"
+        >
+            <div class="hidden w-48 shrink-0 space-y-1 @min-[820px]/settings:block">
+                {(0..8).map(|_| view! {
+                    <div class="h-8 rounded-lg bg-surface-raised motion-safe:animate-pulse" />
+                }).collect_view()}
+            </div>
+            <div class="max-w-[760px] flex-1 space-y-3">
+                {(0..4).map(|_| view! {
+                    <div class="h-40 rounded-xl border border-edge-subtle bg-surface-overlay motion-safe:animate-pulse" />
+                }).collect_view()}
             </div>
         </div>
     }

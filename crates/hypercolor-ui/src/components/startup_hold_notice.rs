@@ -47,7 +47,7 @@ pub fn StartupHoldNotice() -> impl IntoView {
                         >
                             <div class="relative w-full max-w-md rounded-xl border border-edge-subtle bg-surface-overlay p-6 modal-glow animate-enter-fade">
                                 <div class="text-base font-semibold text-fg-primary">{title}</div>
-                                <div class="mt-2 text-sm text-fg-tertiary/80 leading-relaxed">
+                                <div class="mt-2 text-sm text-fg-tertiary leading-relaxed">
                                     {body}
                                 </div>
                             </div>

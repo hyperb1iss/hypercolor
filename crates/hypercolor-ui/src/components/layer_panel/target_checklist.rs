@@ -137,7 +137,7 @@ pub fn TargetChecklist(
                 <span class="min-w-0 flex-1 truncate" class=("text-fg-primary", whole)>
                     "Whole zone"
                 </span>
-                <span class="shrink-0 text-[10px] text-fg-tertiary">"Every output"</span>
+                <span class="shrink-0 text-caption text-fg-tertiary">"Every output"</span>
             </button>
             <div class="mt-1 h-px bg-edge-subtle/60" role="separator" />
             </div>
@@ -175,7 +175,7 @@ pub fn TargetChecklist(
                                 {group.device_name.clone()}
                             </span>
                             {(!single).then(|| view! {
-                                <span class="shrink-0 text-[10px] tabular-nums text-fg-tertiary">
+                                <span class="shrink-0 text-caption tabular-nums text-fg-tertiary">
                                     {format!("{count} outputs")}
                                 </span>
                             })}
@@ -223,7 +223,7 @@ pub fn TargetChecklist(
             // until told otherwise, since they light it again on return.
             <Show when=has_missing>
                 <div class="my-1 h-px bg-edge-subtle/60" role="separator" />
-                <div class="flex items-center gap-2 px-2.5 py-1.5 text-[11px] text-status-warning">
+                <div class="flex items-center gap-2 px-2.5 py-1.5 text-caption text-status-warning">
                     <span class="flex shrink-0">
                         <Icon icon=LuTriangleAlert width="12px" height="12px" />
                     </span>
@@ -235,7 +235,7 @@ pub fn TargetChecklist(
                     </span>
                     <button
                         type="button"
-                        class="shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium text-fg-secondary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary"
+                        class="shrink-0 rounded px-1.5 py-0.5 text-caption font-medium text-fg-secondary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary"
                         title="Stop keeping this layer for outputs that have left"
                         data-target-item=""
                         on:click=move |_| {

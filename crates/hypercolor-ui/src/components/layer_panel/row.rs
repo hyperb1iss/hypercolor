@@ -15,6 +15,9 @@
 //! or a warning once they have all left the zone. Each opens the target
 //! editor. Hovering the identity lights the layer's outputs on the host's
 //! canvas, and the card answers the canvas pointer the same way.
+//!
+//! In a long list a card folds to that identity and how it blends; its
+//! name opens it.
 
 use std::collections::{HashMap, HashSet};
 
@@ -74,13 +77,13 @@ struct RowTarget {
     detail: String,
 }
 
-/// The dark pill a layer's target shows in.
 /// A disclosure's chevron, which turns down while its `details` is open.
 const DISCLOSURE_CHEVRON: &str =
     "flex shrink-0 transition-transform duration-150 group-open/disclosure:rotate-90";
 
-const TARGET_CHIP: &str = "group/target inline-flex min-w-0 max-w-[13rem] items-center gap-1 rounded-full border \
-     border-edge-subtle bg-surface-overlay py-0.5 pl-1.5 pr-1 text-[10px] font-medium \
+/// The dark pill a layer's target shows in.
+const TARGET_CHIP: &str = "group/target inline-flex min-w-0 max-w-[13rem] min-h-6 items-center gap-1 rounded-full border \
+     border-edge-subtle bg-surface-overlay pl-1.5 pr-1 text-caption font-medium \
      text-fg-secondary transition-colors hover:border-accent-muted hover:text-fg-primary";
 
 /// Icon, accent RGB triplet, and kind word for a layer source — the
@@ -140,6 +143,18 @@ pub fn unshaped(mut layer: SceneLayer) -> SceneLayer {
     layer
 }
 
+/// Whether a press on a section's summary is about to open the section.
+///
+/// Read from the press because `toggle` comes after it: a layer folded right
+/// away takes the section off the page first, and it would come back closed.
+fn press_opens(press: &web_sys::MouseEvent) -> bool {
+    event_target::<web_sys::Element>(press)
+        .closest("details")
+        .ok()
+        .flatten()
+        .is_some_and(|section| !section.has_attribute("open"))
+}
+
 /// One layer in the stack: identity, ordering controls, blend/opacity,
 /// the source's own controls, and a transform/color disclosure.
 #[component]
@@ -184,7 +199,27 @@ pub fn LayerRow(
     #[prop(optional)]
     blend_open: bool,
     #[prop(optional_no_strip)] on_blend_disclosure: Option<Callback<bool>>,
+    /// Whether the list is long enough for its rows to fold.
+    #[prop(optional, into)]
+    folds: Signal<bool>,
+    /// Whether the row starts open in a list that folds, and where it
+    /// reports being opened or folded.
+    #[prop(optional)]
+    open: bool,
+    #[prop(optional_no_strip)] on_open: Option<Callback<bool>>,
 ) -> impl IntoView {
+    let unfolded = RwSignal::new(open);
+    // Folding the row takes its disclosures away; they come back as left.
+    let blend_shown = StoredValue::new(blend_open);
+    let shape_shown = StoredValue::new(expanded);
+    let shows_body = Memo::new(move |_| !folds.get() || unfolded.get());
+    let toggle_row = move || {
+        let open = !unfolded.get_untracked();
+        unfolded.set(open);
+        if let Some(report) = on_open {
+            report.run(open);
+        }
+    };
     let initial = layer.get_untracked();
     let on_layers_mutated = writes.mutated;
     // Why the layer can't be changed, when it can't. What only reads it
@@ -402,6 +437,25 @@ pub fn LayerRow(
         }
     };
 
+    // How it blends, in a few words.
+    let blend_summary = move || {
+        let mode = blend_mode.get();
+        let name = if meets_backdrop.get() {
+            face_blend_option(mode).label.to_owned()
+        } else {
+            blend_options()
+                .into_iter()
+                .find(|(value, _)| value == blend_value(mode))
+                .map(|(_, label)| label)
+                .unwrap_or_default()
+        };
+        if mode.blends_with_base() || !meets_backdrop.get() {
+            format!("{name} \u{b7} {:.0}%", amount.get() * 100.0)
+        } else {
+            name
+        }
+    };
+
     // How the layer blends: its mode, its amount, and for the bottom of a
     // screen's stack the one-tap looks.
     let blend_controls = move || {
@@ -444,7 +498,7 @@ pub fn LayerRow(
                         label_class="font-medium"
                     />
                     <Show when=move || meets_backdrop.get()>
-                        <p class="px-1 text-[10px] leading-relaxed text-fg-tertiary">
+                        <p class="px-1 text-caption leading-relaxed text-fg-tertiary">
                             {move || face_blend_option(blend_mode.get()).blurb}
                         </p>
                     </Show>
@@ -481,7 +535,7 @@ pub fn LayerRow(
                                 view! {
                                     <button
                                         type="button"
-                                        class="rounded-md border px-2 py-1 text-[10px] font-medium transition-colors btn-press"
+                                        class="rounded-md border px-2 py-1 text-caption font-medium transition-colors btn-press"
                                         class=("border-accent-muted", is_active)
                                         class=("bg-accent/10", is_active)
                                         class=("text-fg-primary", is_active)
@@ -510,7 +564,7 @@ pub fn LayerRow(
 
     view! {
         <article
-            class="overflow-hidden rounded-xl border border-edge-subtle/70 bg-surface-sunken/50 transition-[border-color,opacity] duration-150 hover:border-edge-subtle"
+            class="overflow-hidden rounded-lg border border-edge-subtle/70 bg-surface-sunken/50 transition-[border-color,opacity] duration-150 hover:border-edge-subtle"
             class=("opacity-50", move || recedes.get())
             class=("hover:opacity-100", move || recedes.get())
             style:border-color=move || {
@@ -545,13 +599,38 @@ pub fn LayerRow(
                                 title="Does not apply to the selected output"
                             />
                         </Show>
-                        <span class="min-w-0 truncate text-sm font-semibold text-fg-primary">
-                            {move || title.get()}
-                        </span>
+                        {move || if folds.get() {
+                            view! {
+                                <button
+                                    type="button"
+                                    class="-my-1 flex min-h-7 min-w-0 items-center gap-1 rounded-md text-left text-sm font-semibold text-fg-primary transition-colors hover:text-accent pointer-coarse:min-h-11"
+                                    aria-expanded=move || unfolded.get().to_string()
+                                    title=move || if unfolded.get() { "Fold this layer" } else { "Open this layer's settings" }
+                                    data-layer-fold=""
+                                    on:click=move |_| toggle_row()
+                                >
+                                    <span class="min-w-0 truncate">{move || title.get()}</span>
+                                    <span
+                                        class="flex shrink-0 text-fg-tertiary transition-transform duration-150"
+                                        class=("rotate-90", move || unfolded.get())
+                                    >
+                                        <Icon icon=LuChevronRight width="13px" height="13px" />
+                                    </span>
+                                </button>
+                            }
+                            .into_any()
+                        } else {
+                            view! {
+                                <span class="min-w-0 truncate text-sm font-semibold text-fg-primary">
+                                    {move || title.get()}
+                                </span>
+                            }
+                            .into_any()
+                        }}
                         {move || health_pill(health.get())}
                     </div>
                     <div class="col-span-2 col-start-2 row-start-2 flex min-w-0 items-center gap-1.5">
-                        <span class="shrink-0 text-[10px] font-mono uppercase tracking-[0.12em] text-fg-tertiary/65">
+                        <span class="shrink-0 text-caption text-fg-tertiary">
                             {kind_word}
                         </span>
                         {move || {
@@ -561,7 +640,7 @@ pub fn LayerRow(
                                     TargetWords::WholeZone => None,
                                     TargetWords::Outputs { label, .. } => Some(view! {
                                         <span
-                                            class="inline-flex min-w-0 max-w-[13rem] items-center gap-1 rounded-full border border-edge-subtle bg-surface-overlay px-1.5 py-0.5 text-[10px] font-medium text-fg-secondary"
+                                            class="inline-flex min-w-0 max-w-[13rem] items-center gap-1 rounded-full border border-edge-subtle bg-surface-overlay px-1.5 py-0.5 text-caption font-medium text-fg-secondary"
                                             title=format!("Applies to {detail}")
                                             data-layer-target="fixed"
                                         >
@@ -574,7 +653,7 @@ pub fn LayerRow(
                                     .into_any()),
                                     TargetWords::Dormant => Some(view! {
                                         <span
-                                            class="inline-flex min-w-0 items-center gap-1 rounded-full border border-status-warning/30 bg-status-warning/10 px-1.5 py-0.5 text-[10px] font-medium text-status-warning"
+                                            class="inline-flex min-w-0 items-center gap-1 rounded-full border border-status-warning/30 bg-status-warning/10 px-1.5 py-0.5 text-caption font-medium text-status-warning"
                                             title="Its outputs have left this zone, so it draws nothing."
                                             data-layer-target="dormant"
                                         >
@@ -591,7 +670,7 @@ pub fn LayerRow(
                                 TargetWords::WholeZone => view! {
                                     <button
                                         type="button"
-                                        class="min-w-0 truncate rounded px-1 text-[10px] text-fg-tertiary transition-colors hover:bg-surface-hover/40 hover:text-fg-secondary"
+                                        class="min-h-6 min-w-0 truncate rounded px-1 text-caption text-fg-tertiary transition-colors hover:bg-surface-hover/40 hover:text-fg-secondary"
                                         aria-haspopup="dialog"
                                         aria-label=move || format!("{} applies to the whole zone", title.get())
                                         title="Choose what this layer applies to"
@@ -643,7 +722,7 @@ pub fn LayerRow(
                                     view! {
                                         <button
                                             type="button"
-                                            class="inline-flex min-w-0 items-center gap-1 rounded-full border border-status-warning/30 bg-status-warning/10 px-1.5 py-0.5 text-[10px] font-medium text-status-warning transition-colors hover:border-status-warning/60"
+                                            class="inline-flex min-h-6 min-w-0 items-center gap-1 rounded-full border border-status-warning/30 bg-status-warning/10 px-1.5 text-caption font-medium text-status-warning transition-colors hover:border-status-warning/60"
                                             aria-haspopup="dialog"
                                             aria-label=move || format!("{} applies to outputs that are not in this zone", title.get())
                                             title="Its outputs have left this zone, so it draws nothing. Choose other outputs, or remove it."
@@ -657,7 +736,7 @@ pub fn LayerRow(
                                         </button>
                                         <button
                                             type="button"
-                                            class="shrink-0 rounded px-1 text-[10px] font-medium text-fg-tertiary transition-colors hover:bg-status-error/10 hover:text-status-error"
+                                            class="min-h-6 shrink-0 rounded px-1 text-caption font-medium text-fg-tertiary transition-colors hover:bg-status-error/10 hover:text-status-error"
                                             aria-label=move || format!("Remove {}", title.get())
                                             on:click=move |_| delete_layer(
                                                 zone_id.clone(),
@@ -674,6 +753,11 @@ pub fn LayerRow(
                                 }
                             })
                         }}
+                        <Show when=move || !shows_body.get()>
+                            <span class="ml-auto shrink-0 pr-1 text-caption tabular-nums text-fg-tertiary">
+                                {blend_summary}
+                            </span>
+                        </Show>
                     </div>
                 <div class="col-start-3 row-start-1 flex shrink-0 items-center gap-1">
                     {on_copy.map(|on_copy| view! {
@@ -758,6 +842,9 @@ pub fn LayerRow(
                 </div>
             </div>
 
+            {move || shows_body.get().then(|| {
+            let zone_id = reset_zone.get_value();
+            view! {
             <div class="space-y-3 border-t border-edge-subtle/45 px-3 py-3">
                 // A layer on a screen leads with what it is: a face's own
                 // settings come before how it blends.
@@ -771,18 +858,19 @@ pub fn LayerRow(
                     view! {
                         <details
                             class="group/disclosure rounded-lg border border-edge-subtle/55 bg-surface-overlay/25"
-                            open=blend_open
+                            open=blend_shown.get_value()
                             data-blend-disclosure=""
-                            on:toggle=move |event| {
-                                let element: web_sys::Element = event_target(&event);
-                                if element.is_connected()
-                                    && let Some(report) = on_blend_disclosure
-                                {
-                                    report.run(element.has_attribute("open"));
-                                }
-                            }
                         >
-                            <summary class="flex cursor-pointer items-center gap-1.5 px-3 py-2 text-[11px] font-semibold text-fg-secondary">
+                            <summary
+                                class="flex cursor-pointer items-center gap-1.5 px-3 py-2 text-caption font-semibold text-fg-secondary"
+                                on:click=move |event| {
+                                    let open = press_opens(&event);
+                                    blend_shown.set_value(open);
+                                    if let Some(report) = on_blend_disclosure {
+                                        report.run(open);
+                                    }
+                                }
+                            >
                                 <span class=DISCLOSURE_CHEVRON>
                                     <Icon icon=LuChevronRight width="12px" height="12px" />
                                 </span>
@@ -790,23 +878,7 @@ pub fn LayerRow(
                                     {move || if meets_backdrop.get() { "Blend with what is behind" } else { "Blend" }}
                                 </span>
                                 <span class="ml-auto min-w-0 truncate pl-2 font-normal text-fg-tertiary">
-                                    {move || {
-                                        let mode = blend_mode.get();
-                                        let name = if meets_backdrop.get() {
-                                            face_blend_option(mode).label.to_owned()
-                                        } else {
-                                            blend_options()
-                                                .into_iter()
-                                                .find(|(value, _)| value == blend_value(mode))
-                                                .map(|(_, label)| label)
-                                                .unwrap_or_default()
-                                        };
-                                        if mode.blends_with_base() || !meets_backdrop.get() {
-                                            format!("{name} \u{b7} {:.0}%", amount.get() * 100.0)
-                                        } else {
-                                            name
-                                        }
-                                    }}
+                                    {blend_summary}
                                 </span>
                             </summary>
                             <div class="border-t border-edge-subtle/45 px-3 py-3">
@@ -826,22 +898,21 @@ pub fn LayerRow(
                     .into_any()
                 }}
                 </div>
-                {(!on_screen).then(source_controls)}
+                {(!on_screen).then(&source_controls)}
 
                 // ── Transform & color disclosure ──────────────────────
                 <details
                     class="group/disclosure rounded-lg border border-edge-subtle/55 bg-surface-overlay/25"
-                    open=expanded
-                    on:toggle=move |event| {
-                        let element: web_sys::Element = event_target(&event);
-                        // Removal can dispatch a final toggle; it must not
-                        // overwrite the preference adopted by the new row.
-                        if element.is_connected() {
-                            on_disclosure.run(element.has_attribute("open"));
-                        }
-                    }
+                    open=shape_shown.get_value()
                 >
-                    <summary class="flex cursor-pointer items-center gap-1.5 px-3 py-2 text-[11px] font-semibold text-fg-secondary">
+                    <summary
+                        class="flex cursor-pointer items-center gap-1.5 px-3 py-2 text-caption font-semibold text-fg-secondary"
+                        on:click=move |event| {
+                            let open = press_opens(&event);
+                            shape_shown.set_value(open);
+                            on_disclosure.run(open);
+                        }
+                    >
                         <span class=DISCLOSURE_CHEVRON>
                             <Icon icon=LuChevronRight width="12px" height="12px" />
                         </span>
@@ -851,7 +922,7 @@ pub fn LayerRow(
                             // space so the first edit doesn't shift the sliders.
                             <button
                                 type="button"
-                                class="ml-auto -my-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-fg-tertiary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary btn-press disabled:cursor-not-allowed disabled:opacity-40"
+                                class="ml-auto -my-0.5 rounded px-1.5 py-0.5 text-caption font-medium text-fg-tertiary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary btn-press disabled:cursor-not-allowed disabled:opacity-40"
                                 disabled=locked
                                 title=move || refusal.get().unwrap_or_else(|| {
                                     "Reset fit, brightness, saturation, tint and scale".to_owned()
@@ -895,7 +966,7 @@ pub fn LayerRow(
                                         }
                                     })
                                     placeholder="Fit"
-                                    class="border border-edge-subtle bg-surface-sunken/55 px-2.5 py-1.5 text-[11px] text-fg-primary"
+                                    class="border border-edge-subtle bg-surface-sunken/55 px-2.5 py-1.5 text-caption text-fg-primary"
                                     label_class="font-mono"
                                 />
                                 <div class="space-y-0.5">
@@ -1010,6 +1081,7 @@ pub fn LayerRow(
                     </div>
                 </details>
             </div>
+            }})}
         </article>
     }
 }
@@ -1069,7 +1141,7 @@ fn health_pill(health: Option<LayerHealth>) -> impl IntoView {
         Some(view! {
             <span
                 class=format!(
-                    "shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold \
+                    "shrink-0 rounded-full border px-1.5 py-0.5 text-micro font-semibold \
                      uppercase tracking-wide {classes}",
                 )
                 title=tooltip

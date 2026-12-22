@@ -53,8 +53,8 @@ controllers. No port mappings are needed. Port 9420 must be free on the host;
 stop an existing native Hypercolor service before starting the container.
 
 WLED normally appears through mDNS discovery. If your network blocks mDNS,
-open **Settings → Connectivity → Device Discovery**, find WLED, and add the
-controller to **Known IPs**.
+add the controller's address to `known_ips` under `[drivers.wled]` in the
+[configuration file](@/guide/configuration.md).
 Allow HTTP traffic to the controller and UDP port 4048 for DDP streaming
 (UDP 5568 if you select E1.31). Enable WLED's realtime receiver, then follow
 the [WLED guide](@/hardware/wled.md) and

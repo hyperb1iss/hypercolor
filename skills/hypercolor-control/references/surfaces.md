@@ -49,8 +49,8 @@ expected.
 
 ### Turning it on
 
-MCP is off until the owner enables it, in the web UI (Settings, Connectivity, then Advanced
-under Network) or with the first command here. The change takes effect at the next start. Run
+MCP is off until the owner enables it, in the web UI (Settings, Network, Advanced, then
+**AI assistants**) or with the first command here. The change takes effect at the next start. Run
 both on the machine whose lights you mean, because `service` always acts on the local one:
 
 ```bash

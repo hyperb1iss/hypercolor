@@ -5,7 +5,6 @@ fn warning_tone_rides_status_warning_tokens() {
     let container = StatusBannerTone::Warning.container_class();
     assert!(container.contains("border-status-warning"));
     assert!(container.contains("bg-status-warning"));
-    assert!(container.contains("accent-yellow"));
     assert!(
         StatusBannerTone::Warning
             .icon_class()
@@ -23,7 +22,6 @@ fn error_tone_rides_status_error_tokens() {
     let container = StatusBannerTone::Error.container_class();
     assert!(container.contains("border-status-error"));
     assert!(container.contains("bg-status-error"));
-    assert!(container.contains("accent-red"));
     assert!(
         StatusBannerTone::Error
             .icon_class()

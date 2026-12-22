@@ -24,7 +24,7 @@ Find the device in the [compatibility matrix](@/hardware/compatibility.md):
 hypercolor devices unclaimed
 ```
 
-This lists USB devices that no enabled driver recognizes. The **Devices** page shows the same list under **Unclaimed hardware**. Look at **Claimable By**:
+This lists USB devices that no enabled driver recognizes. The **Devices** page shows the same list under **Other USB devices**. In the terminal, look at **Claimable By**:
 
 - **It names a driver.** Hypercolor has a driver, but it is turned off. If the matrix lists your device as **Blocked**, leave it off and [try OpenRGB](#3-try-openrgb), because the driver cannot light it yet. Otherwise turn it on, using the driver name shown, then scan:
 
@@ -47,7 +47,7 @@ The [quick setup](@/hardware/openrgb-fallback.md#quick-setup) takes a few comman
 
 Do this even if OpenRGB works. A Hypercolor driver responds faster and does not need a second program.
 
-Choose **Request device support** beside the device under **Unclaimed hardware**. It opens the form with the USB IDs, your system, and your Hypercolor version filled in. You can also open the [device support form](https://github.com/hyperb1iss/hypercolor/issues/new?template=device-support.yml) yourself, for example for a network device.
+On the **Devices** page, choose **Ask for support** beside the device under **Other USB devices**. It opens the form with the USB IDs, your system, and your Hypercolor version filled in. You can also open the [device support form](https://github.com/hyperb1iss/hypercolor/issues/new?template=device-support.yml) yourself, for example for a network device.
 
 You do not need to know anything about USB or protocols. These details help most:
 

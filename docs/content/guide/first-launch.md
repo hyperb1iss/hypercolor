@@ -14,14 +14,16 @@ Closing the window leaves both running, so your lights stay on. Click the tray i
 
 ### The welcome card
 
-On a fresh install, a **Welcome to Hypercolor** card appears over the dashboard. It points you to where devices, effects, and hardware support live, and it has one setting: **Start at sign in**. That starts on, because most people want their lights to come up with their computer. When Hypercolor starts this way, it goes straight to the tray without opening a window.
+On a fresh install, a **Welcome to Hypercolor** card appears over the dashboard. It names the devices it has found so far and what to do first: pick an effect, place your devices in [Studio](@/studio/_index.md) the way they sit on your desk, and turn on whatever your effects should react to.
 
-Depending on your machine, the card may also offer one of these. Either one closes the card and opens the **Device Discovery** settings:
+It has one setting, **Start at sign in**. That starts on, because most people want their lights to come up with their computer. When Hypercolor starts this way, it goes straight to the tray without opening a window.
 
-- **Explore OpenRGB setup** appears when you have USB devices that may have lighting and that no Hypercolor driver handles. [OpenRGB can fill that gap](@/hardware/openrgb-fallback.md).
-- **Set up RGB hardware support** appears on Windows when your motherboard comes from a brand that often has built-in lighting and Hypercolor can't reach it yet. Motherboard and memory lighting needs a small system driver called PawnIO, and Windows asks for administrator approval to install it. [Motherboard and memory lighting](@/hardware/smbus-i2c.md) explains what gets installed and which boards work. Quit other lighting software before you install it, since two programs driving the same hardware cause glitches.
+Depending on your machine, the card may also make one of these offers. Either one closes the card and opens **Settings → Finding devices**:
 
-Press **Let's go** or Escape to save your choice and close the card. It won't come back on its own. To see it again, use **Show welcome again** under **Settings**, **System**, then restart the app. You can change **Start at Sign In** later under **Settings**, **Behavior**.
+- **Is something still dark?** appears when something you have plugged in has no Hypercolor driver. If it has lights, [OpenRGB may be able to reach them](@/hardware/openrgb-fallback.md). Click **Set up OpenRGB**.
+- **Light up your motherboard and memory** appears on Windows when your motherboard comes from a brand that often has built-in lighting and Hypercolor can't reach it yet. This lighting needs a small system driver called PawnIO, and Windows asks for administrator approval to install it. Click **Set it up**, then **Install** beside **Motherboard and memory lighting**. [Motherboard and memory lighting](@/hardware/smbus-i2c.md) explains what gets installed and which boards work. Quit other lighting software before you install it, since two programs driving the same hardware cause glitches.
+
+**Pick an effect** closes the card and opens the Effects page. **Look around first**, or Escape, just closes it. Each of them saves your choice, and the card won't come back on its own. To see it again, click **Show again** beside **Welcome screen** under **Settings → Developer**, then restart the app. You can change **Start at sign in** later under **Settings → Startup, sleep, and lock**.
 
 The card is part of the desktop app, so you won't see it when you open the web UI in a browser.
 

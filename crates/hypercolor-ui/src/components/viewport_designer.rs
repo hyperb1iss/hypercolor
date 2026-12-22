@@ -222,7 +222,7 @@ pub fn ViewportDesignerModal(
                         <div class="text-accent-primary shrink-0">
                             <Icon icon=icondata::LuLayoutTemplate width="20" height="20" />
                         </div>
-                        <span class="text-[11px] font-mono uppercase tracking-[0.14em] text-fg-tertiary">
+                        <span class="text-caption font-mono uppercase tracking-[0.14em] text-fg-tertiary">
                             "Viewport Designer"
                         </span>
                         <span class="truncate text-sm text-fg-primary font-medium">
@@ -233,7 +233,7 @@ pub fn ViewportDesignerModal(
                         {move || is_dirty.get().then(|| view! {
                             <span
                                 class="rounded-full border border-accent-muted/40 bg-accent-muted/10 px-2 py-0.5
-                                       text-[10px] font-mono uppercase tracking-[0.12em] text-accent-primary"
+                                       text-caption font-mono uppercase tracking-[0.12em] text-accent-primary"
                                 title="Unsaved changes"
                             >
                                 "● Unsaved"
@@ -350,13 +350,13 @@ fn WebViewportPaneStub(
     view! {
         <div class="flex flex-col gap-4">
             <div class="flex items-center gap-3">
-                <label class="shrink-0 text-[10px] font-mono uppercase tracking-[0.14em] text-fg-tertiary">
+                <label class="shrink-0 text-caption font-mono uppercase tracking-[0.14em] text-fg-tertiary">
                     "URL"
                 </label>
                 <input
                     class="flex-1 rounded-xl border border-edge-subtle bg-surface-sunken px-3 py-2 text-xs
                            text-fg-primary transition-all duration-150
-                           placeholder-fg-tertiary/40 focus:border-accent-muted focus:outline-none"
+                           placeholder-fg-tertiary focus:border-accent-muted focus:outline-none"
                     type="text"
                     prop:value=move || url.get()
                     on:change=move |ev| {
@@ -376,23 +376,23 @@ fn WebViewportPaneStub(
                 <span class="text-sm text-fg-secondary">
                     "Manual viewport controls are active."
                 </span>
-                <span class="text-[11px] text-fg-tertiary/80">
+                <span class="text-caption text-fg-tertiary">
                     "Use the numeric inputs below to position the crop."
                 </span>
             </div>
 
             <div class="grid grid-cols-[140px_1fr] items-center gap-3">
-                <label class="text-[10px] font-mono uppercase tracking-[0.14em] text-fg-tertiary">
+                <label class="text-caption font-mono uppercase tracking-[0.14em] text-fg-tertiary">
                     "Viewport"
                 </label>
                 <NumericGrid value=viewport on_change=Callback::new(update_viewport) />
 
-                <label class="text-[10px] font-mono uppercase tracking-[0.14em] text-fg-tertiary">
+                <label class="text-caption font-mono uppercase tracking-[0.14em] text-fg-tertiary">
                     "Fit mode"
                 </label>
                 <FitModeRadio value=fit_mode on_change=Callback::new(update_fit) />
 
-                <label class="text-[10px] font-mono uppercase tracking-[0.14em] text-fg-tertiary">
+                <label class="text-caption font-mono uppercase tracking-[0.14em] text-fg-tertiary">
                     {move || format!("Scroll Y · {}px", scroll_y.get())}
                 </label>
                 <input
@@ -492,7 +492,7 @@ fn NumericField(
 ) -> impl IntoView {
     view! {
         <label class="flex flex-col gap-1">
-            <span class="text-[9px] font-mono uppercase tracking-[0.12em] text-fg-tertiary">
+            <span class="text-micro font-mono uppercase tracking-[0.12em] text-fg-tertiary">
                 {label}
             </span>
             <input
@@ -533,7 +533,7 @@ fn FitModeRadio(
                     <button
                         class=move || {
                             let active = current.get() == mode;
-                            let base = "rounded-lg border px-3 py-1 text-[11px] font-medium uppercase \
+                            let base = "rounded-lg border px-3 py-1 text-caption font-medium uppercase \
                                         tracking-[0.12em] transition-all duration-150";
                             if active {
                                 format!("{base} border-accent-muted/60 bg-accent-muted/15 text-accent-primary")

@@ -6,7 +6,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-use crate::components::settings_controls::SectionHeader;
+use crate::components::settings_controls::*;
 use crate::{api, app::WsContext, config_state::ConfigContext, icons::*};
 
 #[component]
@@ -162,28 +162,28 @@ pub fn BackupsSection() -> impl IntoView {
     };
 
     view! {
-        <section id="section-backups">
-            <SectionHeader title="Backup files" icon=LuSave />
-            <p class="text-sm text-fg-secondary mb-4">"Save your scenes, layouts, favorites, and lighting settings in one file. Installed effects and media stay on this installation."</p>
+        <SettingsSection id="backups" title="Backup files" icon=LuSave>
+            <SettingBlock keywords="backup restore export import download save" class="pb-2">
+            <p class="mb-4 text-xs leading-relaxed text-fg-secondary">"Keep your scenes, layouts, favorites, and lighting settings in one file. Effects and media files aren't included."</p>
             <div class="flex flex-wrap gap-3">
                 <Show when=move || can_download.get()>
-                    <button class="px-3 py-2 rounded-lg text-sm border border-[var(--border-default)] text-fg-primary bg-[var(--surface-raised)] hover:bg-[var(--surface-hover)] disabled:opacity-50 disabled:cursor-not-allowed" disabled=move || busy.get() on:click=export.clone()>"Download backup"</button>
+                    <button class=SETTINGS_BUTTON disabled=move || busy.get() on:click=export.clone()>"Download backup"</button>
                 </Show>
                 {(!remote).then(|| view! {
-                    <button class="px-3 py-2 rounded-lg text-sm border border-[var(--border-default)] text-fg-primary bg-[var(--surface-raised)] hover:bg-[var(--surface-hover)] disabled:opacity-50 disabled:cursor-not-allowed" disabled=move || busy.get() on:click=move |_| { if let Some(input) = file_input.get() { input.click(); } }>"Import backup"</button>
+                    <button class=SETTINGS_BUTTON disabled=move || busy.get() on:click=move |_| { if let Some(input) = file_input.get() { input.click(); } }>"Import backup"</button>
                     <input node_ref=file_input type="file" class="hidden" accept=".hypercolor-backup,.tar,application/x-tar" on:change=upload />
                 })}
             </div>
             {remote.then(|| view! {
                 <Show when=move || !can_download.get()>
-                    <p class="mt-3 text-sm text-fg-secondary">"Manage backup files on the installation itself."</p>
+                    <p class="mt-3 text-sm text-fg-secondary">"Open Hypercolor on the computer it runs on to manage backup files."</p>
                 </Show>
             })}
             {move || preview.get().map(|candidate| view! {
-                <div class="mt-5 border border-[var(--border-default)] rounded-lg p-4 space-y-3" role="region" aria-label="Backup preview">
+                <div class="mt-5 rounded-lg border border-edge-default p-4 space-y-3" role="region" aria-label="Backup preview">
                     <h3 class="text-sm font-semibold text-fg-primary">{candidate.name}</h3>
                     <p class="text-sm text-fg-secondary">{format!("{} scenes, {} layouts, {} favorites",candidate.scenes,candidate.layouts,candidate.favorites)}</p>
-                    <p class="text-xs text-fg-tertiary">"Matching saved items will be updated. Other saved items stay in place. Effect and media files are not restored, including files in older backups."</p>
+                    <p class="text-xs text-fg-secondary">"Matching saved items will be updated. Other saved items stay in place. Effect and media files are not restored, including files in older backups."</p>
                     {(!candidate.unresolved_devices.is_empty()).then(|| view! {
                         <p class="text-sm text-fg-secondary">{format!("Waiting for hardware: {}", candidate.unresolved_devices.join(", "))}</p>
                     })}
@@ -191,14 +191,15 @@ pub fn BackupsSection() -> impl IntoView {
                         <p class="text-sm text-fg-secondary">{message}</p>
                     })}
                     <div class="flex gap-3">
-                        <button class="px-3 py-2 rounded-lg text-sm font-medium border border-[var(--accent)] text-[var(--accent)] disabled:opacity-50 disabled:cursor-not-allowed" disabled=move || busy.get() on:click=apply.clone()>"Restore backup"</button>
-                        <button class="px-3 py-2 rounded-lg text-sm text-fg-secondary hover:text-fg-primary disabled:opacity-50" disabled=move || busy.get() on:click=move |_| preview.set(None)>"Cancel"</button>
+                        <button class=SETTINGS_BUTTON_ACCENT disabled=move || busy.get() on:click=apply.clone()>"Restore backup"</button>
+                        <button class=SETTINGS_BUTTON disabled=move || busy.get() on:click=move |_| preview.set(None)>"Cancel"</button>
                     </div>
                 </div>
             })}
             <div role="status" aria-live="polite" class="mt-3 text-sm text-fg-secondary">{move || status.get()}</div>
-            {move || error.get().map(|message| view! { <p role="alert" class="mt-3 text-sm text-[var(--status-error)]">{message}</p> })}
-        </section>
+            {move || error.get().map(|message| view! { <p role="alert" class="mt-3 text-sm text-status-error">{message}</p> })}
+            </SettingBlock>
+        </SettingsSection>
     }
 }
 

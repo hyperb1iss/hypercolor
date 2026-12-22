@@ -239,9 +239,10 @@ fn pages_with_their_own_preview_carry_a_zone_picker() {
 }
 
 #[test]
-fn phone_effects_browse_leaves_the_live_canvas_to_the_player() {
-    // A phone mounts the effects cabinet only in Controls, so Browse
-    // shows no preview of its own and the strip shows the live canvas.
+fn one_column_effects_browse_leaves_the_live_canvas_to_the_player() {
+    // With one column, on a phone or in a narrow window, only Controls
+    // mounts the effects cabinet, so Browse shows no preview of its own and
+    // the player shows the live canvas.
     for path in ["/effects", "/effects/pulse-temp"] {
         for view in [None, Some(""), Some("grid")] {
             assert!(!page_has_own_preview(path, view, true), "{path} {view:?}");
@@ -261,7 +262,7 @@ fn phone_effects_browse_leaves_the_live_canvas_to_the_player() {
 }
 
 #[test]
-fn each_phone_effects_address_picks_its_player_thumbnail() {
+fn each_one_column_effects_address_picks_its_player_thumbnail() {
     // The addresses the view switch and the player sheet navigate to.
     for (view, expected) in [
         (PhoneView::Browse, NowPlayingCanvasMode::Preview),
@@ -277,8 +278,8 @@ fn each_phone_effects_address_picks_its_player_thumbnail() {
 }
 
 #[test]
-fn desktop_effects_keeps_its_own_preview_in_every_view() {
-    // Wider layouts show the grid and the cabinet side by side and ignore
+fn two_column_effects_keeps_its_own_preview_in_every_view() {
+    // Two columns show the grid and the cabinet side by side and ignore
     // the view, so the sidebar keeps its palette swatch.
     for path in ["/effects", "/effects/pulse-temp"] {
         for view in [None, Some("controls"), Some("grid")] {

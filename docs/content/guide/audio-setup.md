@@ -104,7 +104,7 @@ A change made in Settings or with `hypercolor config set` applies right away. If
 
 ## Troubleshooting
 
-**The effect misses kicks, or flashes between them.** To catch more kicks, lower `beat_sensitivity` (**Beat Threshold** in Settings) to about `1.0`. If it pulses on held bass notes, raise it to about `1.5`. Going much higher mostly costs you kicks, because hats and other bright hits still get through.
+**The effect misses kicks, or flashes between them.** To catch more kicks, lower `beat_sensitivity` (**Beat threshold** in Settings) to about `1.0`. If it pulses on held bass notes, raise it to about `1.5`. Going much higher mostly costs you kicks, because hats and other bright hits still get through.
 
 **The lights flicker when nothing is playing.** Raise `noise_gate` to `0.05` or `0.08`.
 

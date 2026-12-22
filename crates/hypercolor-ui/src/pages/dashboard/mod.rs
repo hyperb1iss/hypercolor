@@ -1,10 +1,12 @@
-//! Dashboard page — live preview, favorites, and a rich performance theatre.
+//! Dashboard page — what is on, a way to change it, and whether the rig is
+//! okay.
 //!
-//! Layout: a hero row at the top (preview on the left, favorites on the right,
-//! with a draggable divider between them) followed by a full-width stats stack
-//! below — hero gauges, pipeline visualisations, frame timeline, sparklines,
-//! and pacing/memory/throughput panels. Every chart is pure inline SVG driven
-//! by reactive Leptos signals fed from the WebSocket metrics stream.
+//! Layout: a hero row at the top (the live preview with Favorites beside it
+//! at the same height, or below it in a narrow page; see [`hero`]) followed
+//! by a grid of panels the user arranges ([`layout`]). A fresh dashboard
+//! shows one of them, zones and devices; the performance panels are opt-in.
+//! Their charts are pure inline SVG driven by reactive Leptos signals fed
+//! from the WebSocket metrics stream.
 
 use std::collections::VecDeque;
 
@@ -30,7 +32,6 @@ use crate::components::preview_box::{
 use crate::components::preview_cabinet::PreviewCabinet;
 use crate::components::resize_handle::ResizeHandle;
 use crate::components::scene_picker::ScenePicker;
-use crate::components::section_label::{LabelSize, LabelTone, label_class};
 use crate::icons::*;
 use crate::preview_telemetry::PreviewTelemetryContext;
 use crate::ws::PerformanceMetrics;
@@ -39,10 +40,13 @@ mod charts;
 pub mod fps_display;
 mod gauges;
 pub mod header;
-mod layout;
+pub mod hero;
+pub mod layout;
+mod panel_card;
 mod panel_frame;
 pub mod phase_timeline;
 mod renderer;
+pub mod rig;
 mod timeline;
 
 use charts::{DistributionPanel, FavoritesPanel, PipelinePanel, ThroughputPanel};
@@ -53,29 +57,18 @@ use layout::{DashboardLayout, PanelId};
 use panel_frame::PanelFrame;
 use phase_timeline::phase_frame_from_timeline;
 use renderer::RendererHardwarePanel;
+use rig::RigPanel;
 use timeline::{BackpressureBanner, FrameTimelinePanel, LatestFramePanel, PacingPanel};
 
 // ── Layout tunables ──────────────────────────────────────────────────
 
 const HISTORY_SIZE: usize = 60;
-const MIN_PREVIEW_WIDTH: f64 = 360.0;
-const ABSOLUTE_MAX_PREVIEW_WIDTH: f64 = 2400.0;
-const FAVORITES_AND_HANDLE_WIDTH: f64 = 340.0;
-// Default preview cabinet width and the tallest the hero row gets. The
-// cabinet hugs its picture inside these bounds: a tall source narrows it,
-// a wide source shortens the row, so the picture keeps the source's aspect
-// with no bars at any splitter position.
-const DEFAULT_PREVIEW_WIDTH: f64 = 720.0;
-const HERO_ROW_HEIGHT_PX: f64 = 496.0;
 // The cabinet's left and right borders, and its top accent border plus
 // bottom border; the preset strip's measured height adds to the latter.
 const CABINET_BORDER_X_PX: f64 = 2.0;
 const CABINET_BORDER_Y_PX: f64 = 3.0;
 // Preset strip height until the cabinet measures it.
 const PRESET_STRIP_ESTIMATE_PX: f64 = 46.0;
-// Bumping the storage key resets the saved width once after this change
-// so reviewers see the new aspect-correct default; previous saves from
-// the old squished layout would otherwise pin the preview at 460px.
 const PREVIEW_WIDTH_STORAGE_KEY: &str = "hc-dashboard-preview-width-v2";
 const DASHBOARD_PREVIEW_FPS_CAP: u32 = 60;
 
@@ -133,21 +126,15 @@ pub fn DashboardPage() -> impl IntoView {
     let fullscreenchange_listener: StoredValue<Option<EventHandle>, LocalStorage> =
         StoredValue::new_local(None);
 
-    // Measure the row itself so a sidebar resize cannot squeeze Favorites
-    // out of view. Keep the stored width intact while the panes stack.
+    // The row is measured itself, so a sidebar resize cannot squeeze
+    // Favorites out of view, and the page area bounds its height.
+    let page = NodeRef::<html::Div>::new();
+    let page_height = leptos_use_element_size::use_element_size(page).height;
     let row = NodeRef::<html::Div>::new();
     let available = leptos_use_element_size::use_element_size(row).width;
-    let stacked =
-        Memo::new(move |_| available.get() < MIN_PREVIEW_WIDTH + FAVORITES_AND_HANDLE_WIDTH);
-    let max_width = move || {
-        (available.get() - FAVORITES_AND_HANDLE_WIDTH)
-            .clamp(MIN_PREVIEW_WIDTH, ABSOLUTE_MAX_PREVIEW_WIDTH)
-    };
-    let (preview_width, set_preview_width) = signal(
-        read_stored_width()
-            .unwrap_or(DEFAULT_PREVIEW_WIDTH)
-            .clamp(MIN_PREVIEW_WIDTH, ABSOLUTE_MAX_PREVIEW_WIDTH),
-    );
+    let stacked = Memo::new(move |_| hero::stacked(available.get()));
+    // The width someone chose with the splitter, kept while the panes stack.
+    let chosen_width = RwSignal::new(read_stored_width());
     let drag_start_width = StoredValue::new(0.0_f64);
 
     // The picture's shape: the frame's, or the render canvas's before the
@@ -164,21 +151,21 @@ pub fn DashboardPage() -> impl IntoView {
         width: CABINET_BORDER_X_PX,
         height: strip_height.get() + CABINET_BORDER_Y_PX,
     });
-    let hero = Memo::new(move |_| {
+    let cabinet = Memo::new(move |_| {
         hug_cabinet(
             preview_source.get(),
             if stacked.get() {
                 available.get().max(1.0)
             } else {
-                preview_width.get().min(max_width())
+                hero::preview_width(chosen_width.get(), available.get())
             },
             if stacked.get() {
                 f64::INFINITY
             } else {
-                HERO_ROW_HEIGHT_PX
+                hero::max_height(page_height.get())
             },
             cabinet_chrome.get(),
-            MIN_PREVIEW_WIDTH,
+            hero::MIN_PREVIEW_WIDTH,
         )
     });
 
@@ -190,17 +177,21 @@ pub fn DashboardPage() -> impl IntoView {
     let preview_wrapper_ref = NodeRef::<html::Div>::new();
 
     let on_drag_start = Callback::new(move |()| {
-        drag_start_width.set_value(hero.get_untracked().0);
+        drag_start_width.set_value(cabinet.get_untracked().0);
         set_resizing_body(true);
     });
     let on_drag = Callback::new(move |delta_x: f64| {
-        let base = drag_start_width.get_value();
-        let new_w = (base + delta_x).clamp(MIN_PREVIEW_WIDTH, max_width());
-        set_preview_width.set(new_w);
+        let dragged = drag_start_width.get_value() + delta_x;
+        chosen_width.set(Some(hero::preview_width(
+            Some(dragged),
+            available.get_untracked(),
+        )));
     });
     let on_drag_end = Callback::new(move |()| {
         set_resizing_body(false);
-        persist_width(preview_width.get_untracked());
+        if let Some(width) = chosen_width.get_untracked() {
+            crate::storage::set(PREVIEW_WIDTH_STORAGE_KEY, &width.to_string());
+        }
     });
 
     // Match the effects page cadence, but only request enough preview
@@ -216,7 +207,7 @@ pub fn DashboardPage() -> impl IntoView {
                 browser_viewport_height(1080.0),
             )
         } else {
-            hero.get().0 - CABINET_BORDER_X_PX
+            cabinet.get().0 - CABINET_BORDER_X_PX
         };
         ws.set_preview_width_cap
             .set(crate::components::preview_box::preview_request_width(
@@ -403,6 +394,8 @@ pub fn DashboardPage() -> impl IntoView {
     let on_layout_reset = Callback::new(move |()| {
         dash_layout.set(DashboardLayout::default_layout());
         dash_layout.with_untracked(|l| l.save());
+        chosen_width.set(None);
+        crate::storage::remove(PREVIEW_WIDTH_STORAGE_KEY);
         set_layout_menu_open.set(false);
     });
 
@@ -418,22 +411,29 @@ pub fn DashboardPage() -> impl IntoView {
             >
                 <HeaderTrailing slot>
                     <ScenePicker />
-                    // Layout gear: opens the panel visibility and reset menu.
-                    // An accent dot badges the icon when a panel is hidden.
-                    <div class="layout-menu-anchor relative shrink-0">
+                    // Opens the panel visibility and reset menu.
+                    <div
+                        class="layout-menu-anchor relative shrink-0"
+                        on:keydown=move |ev: ev::KeyboardEvent| {
+                            if ev.key() == "Escape" && layout_menu_open.get_untracked() {
+                                ev.stop_propagation();
+                                set_layout_menu_open.set(false);
+                            }
+                        }
+                    >
                         <button
                             type="button"
-                            class="relative p-1.5 rounded-lg text-fg-tertiary hover:text-fg-primary \
-                                   hover:bg-surface-hover/40 transition-all \
-                                   max-md:flex max-md:h-[44px] max-md:w-[44px] max-md:items-center max-md:justify-center"
+                            class="flex h-8 w-8 items-center justify-center rounded-lg transition-colors \
+                                   hover:bg-surface-hover/40 hover:text-fg-primary \
+                                   max-md:h-[44px] max-md:w-[44px]"
                             class=("text-accent", move || layout_menu_open.get())
+                            class=("text-fg-tertiary", move || !layout_menu_open.get())
                             title="Dashboard layout"
+                            aria-label="Dashboard layout"
+                            aria-expanded=move || layout_menu_open.get().to_string()
                             on:click=move |_| set_layout_menu_open.update(|v| *v = !*v)
                         >
-                            <Icon icon=LuLayoutDashboard width="15px" height="15px" />
-                            {move || dash_layout.read().has_hidden().then(|| view! {
-                                <span class="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-accent" />
-                            })}
+                            <Icon icon=LuLayoutDashboard width="16px" height="16px" />
                         </button>
                         <Show when=move || layout_menu_open.get()>
                             <LayoutMenu
@@ -450,7 +450,11 @@ pub fn DashboardPage() -> impl IntoView {
                 </HeaderToolbar>
             </PageHeader>
 
-            <div class="ambient-scroll page-scroll flex-1 min-h-0 overflow-y-auto" style:--ambient-hue=crate::ambient::hue_style()>
+            <div
+                node_ref=page
+                class="ambient-scroll page-scroll flex-1 min-h-0 overflow-y-auto"
+                style:--ambient-hue=crate::ambient::hue_style()
+            >
                 <div class="p-4 pt-3 md:p-6 md:pt-4 flex flex-col gap-4 min-h-full">
                     <div
                         node_ref=row
@@ -463,7 +467,7 @@ pub fn DashboardPage() -> impl IntoView {
                             class="dashboard-hero-preview shrink-0"
                             class:fullscreen-preview=move || fullscreen.get()
                             style=move || {
-                                let (width, height) = hero.get();
+                                let (width, height) = cabinet.get();
                                 format!("width: {width}px; height: {height}px")
                             }
                         >
@@ -484,16 +488,26 @@ pub fn DashboardPage() -> impl IntoView {
                             />
                         </div>
 
-                        <div class="min-w-0 min-h-0 flex flex-col" class:h-72=stacked class:flex-1=move || !stacked.get()>
-                            <FavoritesPanel />
+                        // Beside the preview, Favorites takes the preview's
+                        // height and scrolls inside, so the row ends level.
+                        // Below it, the list is as tall as its tiles, up to
+                        // a cap that keeps the panels under it in reach.
+                        <div class="relative min-w-0" class:flex-1=move || !stacked.get()>
+                            <div
+                                class="flex flex-col"
+                                class=("absolute", move || !stacked.get())
+                                class=("inset-0", move || !stacked.get())
+                                class=("max-h-[26rem]", move || stacked.get())
+                            >
+                                <FavoritesPanel fill=Signal::derive(move || !stacked.get()) />
+                            </div>
                         </div>
                     </div>
 
-                    // ── Stats grid: layout-driven, drag-to-reorder, per-panel
-                    // width and visibility. Panels below `xl` always
-                    // collapse to full width; above `xl` each panel honors
-                    // its stored `PanelWidth`. ──
-                    <section class="min-w-0">
+                    // ── Panel grid: layout-driven, drag-to-reorder, per-panel
+                    // width and visibility. In a narrow grid every panel is
+                    // full width; a wider one honors each `PanelWidth`. ──
+                    <section class="@container min-w-0">
                         <div class="grid grid-cols-6 gap-4 min-w-0">
                             {move || {
                                 let panels: Vec<_> = dash_layout
@@ -508,6 +522,7 @@ pub fn DashboardPage() -> impl IntoView {
                                     .into_iter()
                                     .map(|(idx, config)| {
                                         let panel_view = match config.id {
+                                            PanelId::Rig => view! { <RigPanel /> }.into_any(),
                                             PanelId::HeroGauges => view! {
                                                 <HeroGauges
                                                     metrics=ws.metrics
@@ -597,10 +612,6 @@ fn read_stored_width() -> Option<f64> {
     crate::storage::get_parsed(PREVIEW_WIDTH_STORAGE_KEY)
 }
 
-fn persist_width(width: f64) {
-    crate::storage::set(PREVIEW_WIDTH_STORAGE_KEY, &width.to_string());
-}
-
 fn set_resizing_body(active: bool) {
     let Some(body) = browser_document().and_then(|d| d.body()) else {
         return;
@@ -626,26 +637,20 @@ fn LayoutMenu(
 ) -> impl IntoView {
     view! {
         <div
-            class="absolute right-0 top-full mt-2 w-64 rounded-xl glass-dense border \
-                   border-edge-default dropdown-glow animate-enter-down z-50 overflow-hidden"
-            style="background: linear-gradient(180deg, \
-                   rgba(18, 14, 28, 0.95) 0%, \
-                   rgba(10, 8, 20, 0.96) 100%)"
+            // As tall as the page under the header leaves it, which on a phone
+            // ends at the player strip and the tab bar. The list scrolls, so
+            // Reset stays in reach.
+            class="absolute right-0 top-full z-50 mt-2 flex max-h-[calc(100dvh-5rem)] w-72 flex-col \
+                   overflow-hidden rounded-xl border border-edge-default bg-surface-raised \
+                   dropdown-glow animate-enter-down \
+                   max-md:max-h-[calc(100dvh-13rem-env(safe-area-inset-bottom))]"
+            role="group"
+            aria-label="Dashboard panels"
             on:pointerdown=|ev: ev::PointerEvent| ev.stop_propagation()
         >
-            <div class="px-3 pt-3 pb-2 flex items-center gap-2">
-                <Icon
-                    icon=LuLayoutDashboard
-                    width="12px"
-                    height="12px"
-                    style="color: var(--color-accent)"
-                />
-                <span class="text-[10px] font-mono uppercase tracking-[0.16em] font-semibold text-accent">
-                    "Dashboard panels"
-                </span>
-            </div>
+            <p class="shrink-0 px-4 pb-1.5 pt-3 text-xs font-medium text-fg-primary">"Panels on the dashboard"</p>
 
-            <div class="px-2 pb-2 flex flex-col gap-0.5">
+            <div class="flex min-h-0 flex-col gap-0.5 overflow-y-auto px-2 pb-2">
                 {move || {
                     layout
                         .read()
@@ -658,8 +663,8 @@ fn LayoutMenu(
                                 <button
                                     type="button"
                                     aria-pressed=visible.to_string()
-                                    class="flex items-center gap-2.5 px-2 py-1.5 rounded-md text-left \
-                                           text-[11px] transition-colors hover:bg-surface-hover/40"
+                                    class="flex min-h-8 shrink-0 items-center gap-2.5 rounded-md px-2 text-left text-xs \
+                                           transition-colors hover:bg-surface-hover/40 pointer-coarse:min-h-[44px]"
                                     on:click=move |_| {
                                         if visible {
                                             on_hide.run(id);
@@ -669,33 +674,25 @@ fn LayoutMenu(
                                     }
                                 >
                                     <span
-                                        class="shrink-0 inline-flex items-center justify-center w-4 h-4 rounded \
-                                               transition-all"
-                                        class=("text-accent", move || visible)
-                                        class=("text-fg-tertiary/40", move || !visible)
-                                        style=if visible {
-                                            "background: rgba(225, 53, 255, 0.12); \
-                                             border: 1px solid rgba(225, 53, 255, 0.35)"
-                                        } else {
-                                            "background: rgba(255, 255, 255, 0.02); \
-                                             border: 1px solid rgba(255, 255, 255, 0.08)"
-                                        }
+                                        class="flex w-4 shrink-0 justify-center"
+                                        class=("text-accent", visible)
+                                        class=("text-fg-tertiary", !visible)
                                     >
-                                        {if visible {
-                                            view! { <Icon icon=LuEye width="9px" height="9px" /> }.into_any()
-                                        } else {
-                                            view! { <Icon icon=LuEyeOff width="9px" height="9px" /> }.into_any()
-                                        }}
+                                        <Icon
+                                            icon=if visible { LuEye } else { LuEyeOff }
+                                            width="14px"
+                                            height="14px"
+                                        />
                                     </span>
                                     <span
-                                        class="flex-1 min-w-0 truncate"
-                                        class=("text-fg-primary", move || visible)
-                                        class=("text-fg-tertiary", move || !visible)
+                                        class="min-w-0 flex-1 truncate"
+                                        class=("text-fg-primary", visible)
+                                        class=("text-fg-secondary", !visible)
                                     >
                                         {id.label()}
                                     </span>
-                                    <span class=label_class(LabelSize::Micro, LabelTone::Subtle)>
-                                        {config.width.label()}
+                                    <span class="shrink-0 text-caption text-fg-tertiary">
+                                        {visible.then(|| config.width.label())}
                                     </span>
                                 </button>
                             }
@@ -704,16 +701,14 @@ fn LayoutMenu(
                 }}
             </div>
 
-            <div class="h-px bg-edge-subtle/40" />
-
             <button
                 type="button"
-                class="w-full px-3 py-2.5 flex items-center gap-2 text-[11px] text-fg-tertiary \
-                       hover:text-accent hover:bg-accent/5 transition-colors"
+                class="flex w-full shrink-0 items-center gap-2.5 border-t border-edge-subtle px-4 py-2.5 text-xs \
+                       text-fg-secondary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary"
                 on:click=move |_| on_reset.run(())
             >
-                <Icon icon=LuRotateCcw width="11px" height="11px" />
-                <span>"Reset to default layout"</span>
+                <Icon icon=LuRotateCcw width="14px" height="14px" />
+                "Reset to default layout"
             </button>
         </div>
     }

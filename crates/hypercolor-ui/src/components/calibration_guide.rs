@@ -1,4 +1,6 @@
-//! Calibration guide — effect-specific setup workflow help for layout tuning.
+//! Help on the Effects page for using the calibration effect to line the
+//! layout up with the real devices: what to run, in what order, and what to
+//! look for.
 
 use std::collections::HashMap;
 
@@ -8,87 +10,72 @@ use leptos_icons::Icon;
 
 use crate::api;
 use crate::app::EffectsContext;
+use crate::components::device_card::ACTION_BUTTON;
 use crate::icons::*;
 use crate::toasts;
 
+/// One pass of the calibration effect.
 #[derive(Clone, Copy)]
-struct WorkflowStep {
+struct Step {
+    /// The bundled preset that runs it.
     preset: &'static str,
     title: &'static str,
-    summary: &'static str,
-    icon: icondata::Icon,
+    look_for: &'static str,
 }
 
-#[derive(Clone, Copy)]
-struct DiagnosisTip {
-    title: &'static str,
-    body: &'static str,
-    icon: icondata::Icon,
-}
-
-const WORKFLOW_STEPS: [WorkflowStep; 6] = [
-    WorkflowStep {
+const STEPS: [Step; 6] = [
+    Step {
         preset: "Horizontal Sweep",
-        title: "Place Left / Right",
-        summary: "Run a slow horizontal pass first to find each device on the canvas and catch reversed strip order.",
-        icon: LuMonitor,
+        title: "Left and right",
+        look_for: "Each device should light as the bar passes its spot. A strip that fills backward is reversed.",
     },
-    WorkflowStep {
+    Step {
         preset: "Vertical Sweep",
-        title: "Place Top / Bottom",
-        summary: "Confirm stacked or vertical devices sit where you expect before touching rotation.",
-        icon: LuMonitor,
+        title: "Top and bottom",
+        look_for: "Upper devices should light before lower ones.",
     },
-    WorkflowStep {
+    Step {
         preset: "Corner Compass",
-        title: "Fix Rotation",
-        summary: "Cycle the corners to spot zones that are rotated or mirrored against the rest of the layout.",
-        icon: LuRotateCcw,
+        title: "Rotation",
+        look_for: "Each corner should light where you expect it. A wrong corner means a rotated or mirrored device.",
     },
-    WorkflowStep {
+    Step {
         preset: "Quadrant Clock",
-        title: "Confirm Orientation",
-        summary: "Use the quadrant order to verify the whole layout reads clockwise the way your eye expects.",
-        icon: LuGrid2x2,
+        title: "The whole layout",
+        look_for: "The four quarters should light clockwise.",
     },
-    WorkflowStep {
+    Step {
         preset: "Diagonal Crosshair",
-        title: "Fine Tune Position",
-        summary: "Walk an intersection diagonally through the rig to tighten placement and find footprints that are offset.",
-        icon: LuRadar,
+        title: "Exact position",
+        look_for: "Follow where the bars cross. Nudge any device the crossing misses.",
     },
-    WorkflowStep {
+    Step {
         preset: "Expanding Rings",
-        title: "Check Footprint",
-        summary: "Use rings last to validate centering, scaling, and whether any zone is clipped or oversized.",
-        icon: LuCircleDot,
+        title: "Size",
+        look_for: "Rings should start in the middle and reach every edge. A cut ring means a device is too small.",
     },
 ];
 
-const DIAGNOSIS_TIPS: [DiagnosisTip; 4] = [
-    DiagnosisTip {
-        title: "Sweep runs the wrong way",
-        body: "The zone is likely mirrored, its strip order is reversed, or it needs a 180° rotation.",
-        icon: LuUndo2,
-    },
-    DiagnosisTip {
-        title: "Corner colors land in the wrong corners",
-        body: "Rotation is off. If the order also flips, you are probably mirrored, not just rotated.",
-        icon: LuRotateCcw,
-    },
-    DiagnosisTip {
-        title: "Crosshair misses part of a device",
-        body: "The zone position or size is wrong. Move it first, then resize only if the footprint still feels clipped.",
-        icon: LuRadar,
-    },
-    DiagnosisTip {
-        title: "Rings look off-center or chopped",
-        body: "The zone anchor is displaced or the footprint is too small for the physical device bounds.",
-        icon: LuCircle,
-    },
+/// What someone sees, and what is wrong when they do.
+const FIXES: [(&str, &str); 4] = [
+    (
+        "The sweep runs backward on one device",
+        "Mirror it in the layout, or turn it by 180\u{b0}.",
+    ),
+    (
+        "Colors land in the wrong corners",
+        "Rotate the device. If their order is flipped too, mirror it.",
+    ),
+    (
+        "The crossing misses part of a device",
+        "Move the device first. Resize it only if part still stays dark.",
+    ),
+    (
+        "Rings are off center or cut off",
+        "Center the device on its real spot, then make it larger.",
+    ),
 ];
 
-/// Calibration-specific guide panel shown on the effects page.
 #[component]
 pub fn CalibrationGuide(
     #[prop(into)] effect_id: Signal<Option<String>>,
@@ -122,100 +109,45 @@ pub fn CalibrationGuide(
             .map(|preset| (preset.name.clone(), preset))
             .collect::<HashMap<_, _>>()
     });
-
-    let current_pattern = Memo::new(move |_| {
-        control_label(&control_values.get(), "pattern").unwrap_or_else(|| "Sweep".to_owned())
+    // The step on screen now, whatever its speed and size were changed to.
+    let running = Memo::new(move |_| {
+        control_values.with(|values| {
+            preset_map.with(|presets| {
+                STEPS.iter().position(|step| {
+                    presets.get(step.preset).is_some_and(|preset| {
+                        ["pattern", "direction"].iter().all(|key| {
+                            let now = control_label(values, key);
+                            now.is_some() && now == control_label(&preset.controls, key)
+                        })
+                    })
+                })
+            })
+        })
     });
-    let current_direction = Memo::new(move |_| {
-        control_label(&control_values.get(), "direction")
-            .unwrap_or_else(|| "Left to Right".to_owned())
-    });
-    let grid_enabled = Memo::new(move |_| control_bool(&control_values.get(), "show_grid"));
-    let current_speed =
-        Memo::new(move |_| control_number(&control_values.get(), "speed").unwrap_or(18.0));
-    let current_size =
-        Memo::new(move |_| control_number(&control_values.get(), "size").unwrap_or(22.0));
-
-    let current_focus = Memo::new(move |_| {
-        calibration_focus(
-            current_pattern.get().as_str(),
-            current_direction.get().as_str(),
-            grid_enabled.get(),
-            current_speed.get(),
-            current_size.get(),
-        )
-    });
-
-    let next_recommended =
-        Memo::new(move |_| next_step_for_pattern(current_pattern.get().as_str()));
 
     view! {
-        <div
-            class="rounded-xl border border-edge-subtle bg-surface-raised/80 p-3 edge-glow animate-enter-up"
-            style:border-top=move || format!("2px solid rgba({}, 0.24)", accent_rgb.get())
+        <section
+            class="@container rounded-xl border border-edge-subtle bg-surface-raised/80 p-3"
+            style:border-top=move || format!("2px solid rgba({}, 0.2)", accent_rgb.get())
+            aria-label="Calibration guide"
         >
-            <div class="flex items-start gap-2.5 mb-3">
-                <div class="w-8 h-8 rounded-lg bg-cyan/10 text-cyan flex items-center justify-center shrink-0">
-                    <Icon icon=LuRadar width="15px" height="15px" />
-                </div>
-                <div class="min-w-0">
-                    <div class="text-[11px] font-semibold uppercase tracking-[0.16em] text-fg-secondary">
-                        "Calibration Guide"
-                    </div>
-                    <p class="text-[12px] leading-relaxed text-fg-tertiary mt-1">
-                        "Use the presets below in order so placement, rotation, and footprint problems become obvious before you start fine tuning."
-                    </p>
-                </div>
-            </div>
-
-            <div class="rounded-lg border border-cyan/15 bg-black/20 px-3 py-2.5 mb-3">
-                <div class="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-[0.14em] text-cyan/80 mb-1.5">
-                    <Icon icon=LuCircleDot width="11px" height="11px" />
-                    "Current Pass"
-                </div>
-                <div class="flex flex-wrap gap-1.5 mb-2">
-                    <GuideChip label=current_pattern />
-                    <GuideChip label=current_direction />
-                    <GuideChip label=Signal::derive(move || {
-                        if grid_enabled.get() {
-                            "Grid On".to_string()
-                        } else {
-                            "Grid Off".to_string()
-                        }
-                    }) />
-                </div>
-                <p class="text-[12px] leading-relaxed text-fg-secondary">
-                    {move || current_focus.get()}
-                </p>
-                <p class="text-[11px] leading-relaxed text-fg-tertiary mt-2">
-                    {move || format!("Next recommended pass: {}", next_recommended.get())}
-                </p>
-            </div>
-
-            <div class="mb-3">
-                <div class="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-[0.14em] text-fg-tertiary/75 mb-2">
-                    <Icon icon=LuZap width="11px" height="11px" />
-                    "Recommended Sequence"
-                </div>
-                <div class="space-y-2">
-                    {WORKFLOW_STEPS.into_iter().enumerate().map(|(index, step)| {
-                        let template = Signal::derive({
-                            let name = step.preset.to_owned();
-                            move || preset_map.get().get(&name).cloned()
-                        });
-                        let description = Signal::derive(move || {
-                            template
-                                .get()
-                                .and_then(|preset| preset.description)
-                                .unwrap_or_else(|| step.summary.to_owned())
-                        });
-                        let on_apply = move |_| {
+            <h3 class="text-sm font-semibold text-fg-primary">"Line up your layout"</h3>
+            <p class="mb-2 mt-0.5 text-xs leading-relaxed text-fg-secondary">
+                "Run these in order and watch your devices. Fix what looks off in Studio before the next one."
+            </p>
+            <ol class="divide-y divide-edge-subtle/60">
+                {STEPS.into_iter().enumerate().map(|(index, step)| {
+                    let template = Signal::derive(move || {
+                        preset_map.with(|presets| presets.get(step.preset).cloned())
+                    });
+                    let is_running = Memo::new(move |_| running.get() == Some(index));
+                    let on_apply = move |_| {
                             let Some(template) = template.get_untracked() else {
-                                toasts::toast_error("Calibration preset is unavailable");
+                                toasts::toast_error("This step is not available");
                                 return;
                             };
                             let Some(active_effect_id) = effect_id.get_untracked() else {
-                                toasts::toast_error("Calibration effect is unavailable");
+                                toasts::toast_error("Start the calibration effect first");
                                 return;
                             };
                             let target_zone = zones_ctx.focused_zone_id_untracked();
@@ -225,11 +157,10 @@ pub fn CalibrationGuide(
                                     target_zone.as_deref(),
                                 )
                             else {
-                                toasts::toast_error("Calibration effect is no longer active");
+                                toasts::toast_error("Start the calibration effect first");
                                 return;
                             };
                             let preset_id = template.id;
-                            let preset_name = template.name;
                             leptos::task::spawn_local(async move {
                                 match api::apply_effect_preset(
                                     &active_effect_id,
@@ -242,83 +173,63 @@ pub fn CalibrationGuide(
                                     Ok(target) => {
                                         fx.adopt_replacement_target(&observed_target, target);
                                         fx.refresh_active_effect();
-                                        toasts::toast_success(&format!("Loaded {preset_name}"));
+
                                     }
                                     Err(error) => {
                                         toasts::toast_error(&format!(
-                                            "Failed to load calibration preset: {error}"
+                                            "Could not run this step: {error}"
                                         ));
                                     }
                                 }
                             });
                         };
-                        view! {
-                            <div class="rounded-lg border border-edge-subtle/70 bg-black/15 px-3 py-2.5">
-                                <div class="flex items-start gap-2.5">
-                                    <div class="w-6 h-6 rounded-md bg-white/5 border border-white/6 flex items-center justify-center shrink-0 mt-0.5">
-                                        <span class="text-[10px] font-mono text-fg-tertiary/75">{index + 1}</span>
-                                    </div>
-                                    <div class="min-w-0 flex-1">
-                                        <div class="flex items-center gap-2 mb-1">
-                                            <span class="text-fg-secondary/80">
-                                                <Icon icon=step.icon width="12px" height="12px" />
-                                            </span>
-                                            <div class="text-[12px] font-semibold text-fg-secondary">{step.title}</div>
-                                        </div>
-                                        <p class="text-[11px] leading-relaxed text-fg-tertiary mb-2">
-                                            {move || description.get()}
-                                        </p>
-                                        <div class="flex items-center justify-between gap-2">
-                                            <div class="text-[10px] font-mono uppercase tracking-[0.12em] text-fg-tertiary/60 truncate">
-                                                {step.preset}
-                                            </div>
-                                            <button
-                                                class="shrink-0 inline-flex items-center gap-1.5 rounded-md border border-cyan/20 bg-cyan/8 px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-cyan transition-colors hover:bg-cyan/14"
-                                                on:click=on_apply
-                                            >
-                                                <Icon icon=LuPlay width="10px" height="10px" />
-                                                "Load"
-                                            </button>
-                                        </div>
-                                    </div>
-                                </div>
+                    view! {
+                        <li
+                            class="flex items-start gap-2.5 py-2"
+                            aria-current=move || is_running.get().then_some("step")
+                        >
+                            <span
+                                class="mt-px inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-caption font-medium tabular-nums"
+                                class=("bg-accent-subtle", move || is_running.get())
+                                class=("text-accent", move || is_running.get())
+                                class=("bg-surface-overlay", move || !is_running.get())
+                                class=("text-fg-secondary", move || !is_running.get())
+                            >
+                                {index + 1}
+                            </span>
+                            <div class="min-w-0 flex-1">
+                                <p class="text-xs font-medium leading-5 text-fg-primary">{step.title}</p>
+                                <p class="text-xs leading-relaxed text-fg-secondary">{step.look_for}</p>
                             </div>
-                        }
+                            <button
+                                type="button"
+                                class=ACTION_BUTTON
+                                aria-label=format!("Run {}", step.title)
+                                on:click=on_apply
+                            >
+                                {move || if is_running.get() { "Running" } else { "Run" }}
+                            </button>
+                        </li>
+                    }
+                }).collect_view()}
+            </ol>
+            <details class="group border-t border-edge-subtle/60 pt-1">
+                <summary class="glow-ring flex min-h-8 cursor-pointer list-none items-center gap-1.5 rounded text-xs text-fg-secondary hover:text-fg-primary pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
+                    <span class="inline-flex text-fg-tertiary transition-transform duration-150 group-open:rotate-90">
+                        <Icon icon=LuChevronRight width="13px" height="13px" />
+                    </span>
+                    "Something looks wrong"
+                </summary>
+                <dl class="space-y-2 pb-1 pl-5 pt-1 text-xs leading-relaxed">
+                    {FIXES.into_iter().map(|(problem, fix)| view! {
+                        <div>
+                            <dt class="font-medium text-fg-primary">{problem}</dt>
+                            <dd class="text-fg-secondary">{fix}</dd>
+                        </div>
                     }).collect_view()}
-                </div>
-            </div>
-
-            <div>
-                <div class="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-[0.14em] text-fg-tertiary/75 mb-2">
-                    <Icon icon=LuLightbulb width="11px" height="11px" />
-                    "Diagnosis Cheatsheet"
-                </div>
-                <div class="space-y-2">
-                    {DIAGNOSIS_TIPS.into_iter().map(|tip| {
-                        view! {
-                            <div class="flex items-start gap-2 rounded-lg bg-black/10 px-2.5 py-2">
-                                <span class="text-status-warning/80 mt-0.5 shrink-0">
-                                    <Icon icon=tip.icon width="12px" height="12px" />
-                                </span>
-                                <div class="min-w-0">
-                                    <div class="text-[11px] font-semibold text-fg-secondary">{tip.title}</div>
-                                    <div class="text-[11px] leading-relaxed text-fg-tertiary mt-0.5">{tip.body}</div>
-                                </div>
-                            </div>
-                        }
-                    }).collect_view()}
-                </div>
-            </div>
-        </div>
-    }
-}
-
-#[component]
-fn GuideChip(#[prop(into)] label: Signal<String>) -> impl IntoView {
-    view! {
-        <span class="inline-flex items-center rounded-full border border-white/8 bg-white/5 px-2 py-1 text-[10px] font-mono uppercase tracking-[0.12em] text-fg-tertiary/85">
-            {move || label.get()}
-        </span>
+                </dl>
+            </details>
+        </section>
     }
 }
 
@@ -327,99 +238,4 @@ fn control_label(values: &HashMap<String, ControlValue>, key: &str) -> Option<St
         ControlValue::Enum(label) | ControlValue::Text(label) => Some(label.clone()),
         _ => None,
     })
-}
-
-fn control_bool(values: &HashMap<String, ControlValue>, key: &str) -> bool {
-    values
-        .get(key)
-        .is_some_and(|value| matches!(value, ControlValue::Bool(true)))
-}
-
-fn control_number(values: &HashMap<String, ControlValue>, key: &str) -> Option<f32> {
-    values.get(key).and_then(ControlValue::as_effect_f32)
-}
-
-fn speed_feel(speed: f32) -> &'static str {
-    match speed {
-        speed if speed <= 12.0 => "very slow and deliberate",
-        speed if speed <= 24.0 => "slow enough for placement work",
-        speed if speed <= 45.0 => "medium-speed",
-        _ => "fast",
-    }
-}
-
-fn size_feel(size: f32) -> &'static str {
-    match size {
-        size if size <= 14.0 => "narrow marker",
-        size if size <= 30.0 => "balanced marker",
-        size if size <= 50.0 => "wide marker",
-        _ => "very broad marker",
-    }
-}
-
-fn calibration_focus(
-    pattern: &str,
-    direction: &str,
-    grid_enabled: bool,
-    speed: f32,
-    size: f32,
-) -> String {
-    let pattern_help = match normalize_label(pattern).as_str() {
-        "opposing_sweeps" => {
-            "This pass is best for spotting mirrored mistakes and center alignment drift."
-        }
-        "crosshair" => {
-            "This pass is best for precise X/Y placement because the intersection pinpoints where the layout thinks the hotspot lives."
-        }
-        "quadrant_cycle" => {
-            "This pass is best for global orientation checks because each quadrant should read in the expected order."
-        }
-        "corner_cycle" => {
-            "This pass is best for rotation and mirroring because the corner beacons should land exactly where your eyes expect."
-        }
-        "rings" => {
-            "This pass is best for coverage and centering because rings make clipped or offset footprints obvious."
-        }
-        _ => "This pass is best for rough device placement and confirming overall sweep direction.",
-    };
-
-    format!(
-        "{pattern} moving {direction} is {} with a {}. {pattern_help} {}",
-        speed_feel(speed),
-        size_feel(size),
-        if grid_enabled {
-            "Grid overlay is on, so you can also judge spacing against the canvas divisions."
-        } else {
-            "Turn on the grid overlay when you want a stronger read on spacing and centerlines."
-        }
-    )
-}
-
-fn next_step_for_pattern(pattern: &str) -> &'static str {
-    match normalize_label(pattern).as_str() {
-        "sweep" => "Vertical Sweep or Corner Compass",
-        "opposing_sweeps" => "Corner Compass",
-        "crosshair" => "Expanding Rings",
-        "quadrant_cycle" => "Diagonal Crosshair",
-        "corner_cycle" => "Quadrant Clock",
-        "rings" => "Save the layout once centering feels right",
-        _ => "Horizontal Sweep",
-    }
-}
-
-fn normalize_label(value: &str) -> String {
-    let mut normalized = String::new();
-    let mut last_was_separator = false;
-
-    for ch in value.chars() {
-        if ch.is_ascii_alphanumeric() {
-            normalized.push(ch.to_ascii_lowercase());
-            last_was_separator = false;
-        } else if !last_was_separator {
-            normalized.push('_');
-            last_was_separator = true;
-        }
-    }
-
-    normalized.trim_matches('_').to_owned()
 }

@@ -131,18 +131,18 @@ pub fn UnclaimedHardware() -> impl IntoView {
     let devices_resource = expect_context::<crate::app::DevicesContext>().devices_resource;
 
     view! {
-        <section class="mt-6 space-y-3" aria-label="Unclaimed hardware">
+        <section class="mt-6 space-y-3" aria-label="Other USB devices">
             {move || match inventory.get() {
                 Some(Ok(devices)) if !devices.is_empty() => view! {
-                    <h2 class="text-base font-semibold text-fg-primary">"Unclaimed hardware"</h2>
-                    <p class="text-sm text-fg-secondary">"USB detection does not confirm controllable lighting or a display. To request support, tell us the product's brand and model, what you want to control, and how you control it today."</p>
+                    <h2 class="text-base font-semibold text-fg-primary">"Other USB devices"</h2>
+                    <p class="text-sm text-fg-secondary">"Hypercolor doesn't control these, and some have no lights at all. If one does, ask for support and say how you control it today."</p>
                     <div class="space-y-2">
                         {devices.into_iter().map(|device| view! {
                             <UnclaimedRow device=device status=status devices=devices_resource />
                         }).collect_view()}
                     </div>
                 }.into_any(),
-                Some(Err(error)) => view! { <p class="text-sm text-status-warning">{format!("Hardware inventory unavailable: {error}")}</p> }.into_any(),
+                Some(Err(error)) => view! { <p class="text-sm text-status-warning">{format!("Couldn't list your other USB devices: {error}")}</p> }.into_any(),
                 _ => ().into_any(),
             }}
         </section>
@@ -203,15 +203,14 @@ fn UnclaimedRow(
     view! {
         <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-edge-subtle bg-surface-overlay p-3">
             <div class="min-w-0">
-                <h3 class="text-sm font-medium text-fg-primary">{title}</h3>
-                <p class="text-xs font-mono text-fg-tertiary">{ids}</p>
-                {device.claimable_by.map(|driver| view! { <p class="mt-1 text-xs text-fg-secondary">{format!("Native support available: enable the {driver} driver in Settings.")}</p> })}
+                <h3 class="text-sm font-medium text-fg-primary" title=ids>{title}</h3>
+                {device.claimable_by.map(|driver| view! { <p class="mt-1 text-xs text-fg-secondary">{format!("Hypercolor can control this. Turn on {driver} in Settings, under Finding devices.")}</p> })}
             </div>
             <Show when=move || available.get()>
-                <span class="text-xs text-fg-secondary">"Available via OpenRGB"</span>
+                <span class="text-xs text-fg-secondary">"Works through OpenRGB"</span>
             </Show>
-            <a class="rounded-md border border-edge-subtle px-3 py-2 text-xs text-accent-purple hover:bg-surface-hover focus-visible:outline"
-                href=move || support_url.get() on:click=open_support target="_blank" rel="noopener noreferrer">"Request device support"</a>
+            <a class="rounded-md border border-edge-subtle px-3 py-2 text-xs font-medium text-accent transition-colors hover:bg-surface-hover glow-ring pointer-coarse:py-3.5"
+                href=move || support_url.get() on:click=open_support target="_blank" rel="noopener noreferrer">"Ask for support"</a>
         </div>
     }
 }

@@ -53,6 +53,21 @@ pub fn kind_label(kind: &str) -> &'static str {
     }
 }
 
+/// Plural label for a media kind, for the library's filter.
+#[must_use]
+pub fn kind_filter_label(kind: &str) -> &'static str {
+    match kind {
+        "image" => "Images",
+        "gif" => "GIFs",
+        "video" => "Videos",
+        "lottie" => "Lottie",
+        _ => "Other",
+    }
+}
+
+/// Every kind, in the order the library's filter lists them.
+pub const KINDS: [&str; 5] = ["image", "gif", "video", "lottie", "other"];
+
 /// Lucide icon for a media kind.
 #[must_use]
 pub fn kind_icon(kind: &str) -> icondata_core::Icon {
@@ -89,19 +104,6 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
-/// Human-readable clip duration from a microsecond count (`4.2s`, `1m 03s`).
-#[must_use]
-pub fn format_duration(micros: u64) -> String {
-    let seconds = micros as f64 / 1_000_000.0;
-    if seconds >= 60.0 {
-        let minutes = (seconds / 60.0).floor();
-        let remainder = seconds - minutes * 60.0;
-        format!("{minutes:.0}m {remainder:02.0}s")
-    } else {
-        format!("{seconds:.1}s")
-    }
-}
-
 /// `M:SS` timecode from a seconds value; guards the `NaN`/`Infinity` that a
 /// not-yet-loaded media element reports for `duration`.
 #[must_use]
@@ -111,4 +113,34 @@ pub fn format_timecode(secs: f64) -> String {
     }
     let total = secs.floor() as u64;
     format!("{}:{:02}", total / 60, total % 60)
+}
+
+/// How many files the library shows: `12 files`, or `3 of 12 files` while a
+/// search or filter hides some.
+#[must_use]
+pub fn file_count_label(shown: u64, total: u64) -> String {
+    let files = if total == 1 { "file" } else { "files" };
+    if shown == total {
+        format!("{total} {files}")
+    } else {
+        format!("{shown} of {total} {files}")
+    }
+}
+
+/// What a file is, in one line: its kind, how long it runs, how large it is.
+/// Whatever isn't known is left out.
+#[must_use]
+pub fn media_summary(
+    kind: &str,
+    duration_secs: Option<f64>,
+    dimensions: Option<(u32, u32)>,
+) -> String {
+    let mut parts = vec![kind_label(kind).to_owned()];
+    if let Some(secs) = duration_secs.filter(|secs| secs.is_finite() && *secs > 0.0) {
+        parts.push(format_timecode(secs));
+    }
+    if let Some((width, height)) = dimensions {
+        parts.push(format!("{width}\u{00d7}{height}"));
+    }
+    parts.join(" \u{00b7} ")
 }

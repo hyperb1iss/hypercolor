@@ -26,16 +26,18 @@ The preview and your lights follow as you drag.
 
 A fan or strip controller cannot tell what hangs on each channel, so you tell it once, before you place anything. Each box then has the right shape and number of lights.
 
-1. Open **Devices** and click the controller. Its channels are listed on the right.
+1. Open **Devices** and click the controller. Its channels are listed in its details, beside the other devices.
 2. If you don't know which channel is which, identify one and watch which part flashes.
 3. Add what is plugged in, in the order it is wired. **Component** searches the parts Hypercolor knows, such as a particular fan. **Strip** takes a number of lights, and **Matrix** takes columns and rows.
-4. Click **Save** on that channel.
+4. Click **Save channel**. **Undo changes** puts the channel back as it was.
 
 {{< img path="img/ui/ui-device-detail.webp" alt="The Devices page with a fan controller open: each channel lists the fans plugged into it, with buttons to add a strip, a matrix, or a component" />}}
 
-A channel can only drive so many lights. If you add more than it can, the total turns red and **Save** stays off until you remove some.
+A channel can only drive so many lights. If you add more than it can, the total says so and **Save channel** stays off until you remove a part or lower a count.
 
 ## The bar under the canvas
+
+With nothing selected, the bar counts the zone's devices and outputs. If you have hidden any boxes, it says how many, and **Show all** brings them back.
 
 Select one output and the bar shows its name and its exact placement:
 
@@ -48,16 +50,17 @@ Select one output and the bar shows its name and its exact placement:
 
 After those come buttons to add a [layer for this output alone](@/studio/layers.md#choosing-what-a-layer-applies-to), move it to another zone, identify it (its lights flash), reset its placement, and remove it from the zone. A screen also has its **Mounting**, for a panel installed sideways or upside down, and a **Preview** link.
 
-Type a number and press **Enter**, or leave the field, to apply it.
+Type a number and press **Enter**, or leave the field, to apply it. In a narrow bar, click **Arrange** to see the placement controls.
 
 ## Selecting
 
-- **Click** a box to select it. On a crowded canvas a click takes the smallest box under the pointer, and `Alt`-click reaches the ones beneath.
+- **Click** a box to select its device. On a crowded canvas a click takes the smallest box under the pointer.
+- **Reach the ones beneath** with `Alt`-click, which steps down through the pile. Or open the list in the bar, which reads **3 stacked** or however many there are: pointing at a name lights its box, and choosing one selects that light alone.
 - **`Shift`-click** adds a box to the selection, or takes it out.
-- **Double-click** a device with several parts to select its parts one by one. **Escape** steps back out.
+- **Double-click** a device with several parts to select its parts one by one. **Escape** steps back out, and so does the button in the corner of the canvas, which names the device you are in.
 - **Click empty canvas** to select nothing.
 
-A box shows its name when the name fits, and otherwise when you point at it. If the canvas is still too busy, hide a device with the eye on its card.
+Boxes show their names when most of them have room to. On a crowded canvas they stay plain, and a caption names what you point at or select. Pointing at a box dims the rest, and selecting one opens its card in the device pane. If the canvas is still too busy, hide a device with the eye on its card.
 
 With several outputs selected, the bar moves, rotates, and scales them as a group, and offers:
 

@@ -180,8 +180,14 @@ are white.
 | `--surface-active` | `void-6` | `cloud-5` | Pressed, selected |
 
 **Text:** `--text-primary` (near-white in dark, near-black in light, never pure
-either way), `--text-secondary` (muted labels), `--text-tertiary` (placeholders,
-disabled), `--text-inverse`.
+either way), `--text-secondary` (supporting copy), `--text-tertiary` (metadata,
+placeholders), `--text-inverse`. All three clear 4.5:1 on every surface token in
+both themes. Never fade one with an alpha suffix (`text-fg-tertiary/50`): the
+tertiary step is already the quietest readable text, and any alpha drops it
+below AA. A decorative separator takes `text-edge-strong`; a disabled control
+fades as a whole with `opacity`. The text tokens follow the theme, so text on a
+surface that is black in both themes (a live preview, a video, their overlays)
+takes `text-white/70` or lighter instead.
 
 **Borders:** `--border-subtle`, `--border-default`, `--border-strong`,
 `--border-focus`. Dark-mode borders are white at 10%, 16%, and 22% opacity;
@@ -209,10 +215,11 @@ are covered in §9.
 
 Theme is a `data-theme` attribute on `<html>` (`dark` is the default and the
 unattributed fallback). The preference persists to `localStorage` under
-`hc-theme` and is restored by an inline script in `index.html` **before first
-paint**, so there is no flash. There is no runtime theme context and no toggle
-control: nothing in the Rust UI writes `hc-theme` or sets `data-theme`, so
-today light mode is reached only by setting that localStorage key by hand.
+`hc-theme` (`dark`, `light`, or `system`) and is restored by an inline script in
+`index.html` **before first paint**, so there is no flash. Settings → Appearance
+changes it live: `src/theme.rs` writes the key, sets `data-theme`, and follows
+the operating system while the choice is Match system. The choice belongs to
+the browser, not the daemon, so each device keeps its own.
 
 Dark is the primary, fully-featured mode. Light is a real, supported complement
 for daytime use, not an afterthought, but it is derived from the same system
@@ -346,8 +353,12 @@ text runs `letter-spacing: -0.01em` with `line-height: 1.5`; headings tighten to
 | Heading | 16px | 600 | -0.015em | Subsections, panel headers |
 | Body | 14px | 400 | -0.01em | Primary content |
 | Label | 12px | 500 | 0 | Control labels, nav items |
-| Caption | 11px | 500 | 0.01em | Metadata, badges, timestamps |
-| Micro | 10px | 500 | 0.02em | Tiny labels, status text |
+| Caption | 11px | 500 | 0.01em | Metadata, badges, timestamps (`text-caption`) |
+| Micro | 10px | 500 | 0.02em | Axis ticks, uppercase micro labels (`text-micro`) |
+
+Micro is the floor. Nothing in the UI renders smaller, and no component writes
+an arbitrary `text-[Npx]` below Label: `text-caption` and `text-micro` are the
+two steps, declared in `primitives.css`.
 
 Mono scale: 14px/500 for hex values in pickers, 12px/400 for status values and
 the FPS counter, 10px/400 for slider values and RGB channels. Mono runs with
@@ -368,6 +379,11 @@ in a stack without one of those behind it silently falls back. Because
 Satoshi is variable, every weight the type scale asks for (including 600)
 renders as a true instance rather than a synthesized one.
 
+Text renders with `text-rendering: geometricPrecision`. Chromium on Linux
+otherwise snaps glyph advances to whole pixels on a 1x display, which closes up
+the word spaces in small Satoshi. Form controls reset the property, so the base
+styles hand it back to them.
+
 **Sora** is the display face, and it has exactly one job: `.page-title` in
 `input.css`, at 21px, weight 500, +0.02em tracking, with an accent-forward
 gradient clipped to the glyphs (a bright tint of the page's accent leading into
@@ -376,11 +392,6 @@ a light-mode re-mix toward ink). `PageHeader` picks the accent through the
 `.page-title-*` variants. Do not reach for Sora elsewhere. `--font-display`
 still resolves to Satoshi; Sora is applied directly by the `.page-title` rule
 rather than through a token.
-
-> **Known remnant.** `crates/hypercolor-ui/src/vendors.rs` returns a stack
-> beginning with `'Orbitron'` for `VendorFont::Display`. Orbitron has not
-> loaded since the logo modes were removed, so those vendor marks render in
-> Satoshi. The stack is a code bug to clean up, not a face to reintroduce.
 
 ---
 
@@ -405,8 +416,8 @@ treatment: a faint border-tinted ring plus a 1px inner highlight.
 `.edge-glow-accent` adds a colored bloom driven by `--glow-rgb` (§4.2).
 An empty `.preview-glow` decoration surrounds the live canvas with an
 ambient-reactive halo (§9).
-`.modal-glow`, `.dropdown-glow`, and `.swatch-glow` are the floating-element
-variants. These glows read as *energy*, not depth.
+`.modal-glow` and `.dropdown-glow` are the floating-element variants. These
+glows read as *energy*, not depth.
 
 ### 6.3 Where Shadows Are Allowed
 
@@ -487,8 +498,9 @@ Reusable interaction classes, all tuned to feel like physical light:
 - `.btn-press`: brightens on hover, presses down to `scale(0.92)`.
 - `.chip-interactive`: scales up with a glow halo.
 - `.nav-item-hover`: inner glow, no translation.
-- `.player-btn`, `.toggle-track` with `.toggle-thumb`, and `.toolbar-action`:
-  scale plus glow.
+- `.player-btn`: scale plus glow.
+- `.toolbar-action`: a surface wash and brighter text, with no glow and no
+  growth, so a row of them stays quiet.
 
 Every `:hover` rule sits inside `@media (hover: hover)`. Without it, a tap leaves
 the control stuck in its hover look.
@@ -610,26 +622,41 @@ There is no lift and no translation. Press squishes to `scale(0.97)`.
 
 The active effect card does not animate. It holds a brighter `--accent` border
 at 50%, an inset accent ring, and a short `--accent` bar centered on the top
-edge. Continuous `breathe` belongs to device cards and dashboard charts, not to
-effect cards.
+edge. Favorite tiles hold the same border. `breathe` fades what it runs on, so it
+belongs to decoration such as an empty panel's halo, never to a card with text.
 
 ### 12.2 Sidebar
 
-Surface `--surface-raised`. Brand mark on top, nav items (icon plus label), a
-spacer, the "Now Playing" block with transport controls, and a collapse toggle.
-Now Playing takes its tint from a palette sampled off the running effect, bound
-as `--np-primary`, `--np-secondary`, and `--np-tertiary` on the block itself.
-Active nav item: a 3px left bar in `--accent` carrying its own
-accent glow, and the label lifts to `--text-primary`. There is no background
-wash on the active item. Inactive items sit at `--text-tertiary` and take a
-`--surface-hover` wash plus a 24px inner glow on hover, with no translation.
+Surface `--surface-raised`. Brand mark on top, a Search button that opens the
+command palette, nav items (icon plus label), a spacer, the "Now Playing" block,
+and a collapse toggle. Now Playing takes its tint from a palette sampled off the
+running effect, bound as `--np-primary` and `--np-secondary` on the block itself.
+Active nav item: a 3px left bar in `--accent` carrying its own accent glow, and
+the label lifts to `--text-primary`. There is no background wash on the active
+item. Inactive items sit at `--text-tertiary` and take a `--surface-hover` wash
+plus a 24px inner glow on hover, with no translation.
+
+The sidebar is a 224px column or a 56px icon rail. A window narrower than 1120px
+starts on the rail and a wider one on the full column; a choice made in either
+band is remembered for that band only. The rail has no room for extension footer
+widgets, so it links to the `mobile_only` pages those widgets lead to.
+
+The player carries a level for the whole rig and, with several zones, one for the
+selected zone. Each says what it moves: the zone's name beside its own, and "All
+zones" beside the rig's. Previous, next, and random sit with the live picture,
+where their result shows: on the page's own preview, or beside the player's
+thumbnail on a page without one. The rail keeps the pause button, plus those three
+on a page without a preview.
+
+In light mode the logo sits on `--gradient-brand-stage`, because the wordmark is
+drawn for dark.
 
 ### 12.3 Controls
 
 - **Slider.** The base `input[type="range"]` is a 5px `--border-subtle` track
   with a 14px `--accent` thumb and a `--glow-accent` bloom that brightens and
-  scales 1.15x on hover. `.slider-silk` is the refined variant: a 4px
-  translucent white track with a 14px white thumb whose glow reads
+  scales 1.15x on hover. `.slider-silk` is the refined variant: a 4px track
+  filled up to a 14px white thumb whose glow reads
   `--glow-rgb`, scaling 1.2x on hover and 0.95x on press. `.color-channel`
   overrides the base with a 10px transparent track and a white thumb.
 - **Value slider.** `ValueSlider` (`src/components/value_slider.rs`) is the one
@@ -642,8 +669,10 @@ wash on the active item. Inactive items sit at `--text-tertiary` and take a
   Values that come to rest are written once, after a short settle, so a held
   key costs one write. Build a new numeric control on it, not a bare range
   input.
-- **Toggle.** The track glows when on (`.toggle-track-on`); the thumb springs
-  across with a halo.
+- **Toggle.** The track fills with the accent when on and the thumb slides
+  across. Neither glows. `Switch` in `src/components/device_card.rs` fills the
+  track and keeps a white thumb; the one in `settings_controls.rs` fills it at
+  half strength and puts the full accent on the thumb.
 - **Color picker.** A glowing swatch button expands into a floating
   `.color-picker-popover`.
 - **Select.** `SilkSelect` (`src/components/silk_select.rs`) is the canonical
@@ -689,14 +718,11 @@ a now-playing strip docks above it. Dialogs become a `BottomSheet`
 
 ## 13. Accessibility
 
-- **Contrast.** `--text-primary` and `--text-secondary` meet WCAG 2.1 AA for body
-  text (4.5:1) on every solid surface in both themes. `--text-tertiary` clears only
-  the 3:1 large-text bar, on `--surface-base`, `-raised`, `-overlay`, `-sunken`, and
-  `-hover`. On `--surface-active` it falls to about 2.6:1 in both themes, and an
-  `--accent-muted` wash over `-hover` lands below 3:1 too, so pressed, selected, and
-  tinted rows use `--text-secondary`. Keep tertiary for placeholders, disabled
-  controls, and labels that repeat something said elsewhere. Never put the only copy
-  of a fact in it.
+- **Contrast.** `--text-primary`, `--text-secondary`, and `--text-tertiary` meet
+  WCAG 2.1 AA for body text (4.5:1) on every solid surface in both themes (§3.2).
+  Tertiary has little to spare on `--surface-active`: an `--accent-muted` wash over
+  it takes tertiary to about 4:1, so text on a tinted active row uses
+  `--text-secondary`.
 - **Focus.** The glow ring (§12.4) is visible on every surface level, in both
   themes.
 - **Reduced motion.** `prefers-reduced-motion` suppresses animation, ambient

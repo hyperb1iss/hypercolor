@@ -62,7 +62,7 @@ impl PartialEq for DraftRow {
 impl Eq for DraftRow {}
 
 impl DraftRow {
-    pub(crate) fn new_strip(led_count: u32) -> Self {
+    pub fn new_strip(led_count: u32) -> Self {
         Self {
             row_id: next_row_id(),
             kind: ComponentDraft::Strip { led_count },
@@ -101,14 +101,6 @@ impl DraftRow {
         }
     }
 
-    /// Whether this row needs a template to be created before saving.
-    pub(crate) fn needs_template_creation(&self) -> bool {
-        matches!(
-            self.kind,
-            ComponentDraft::Strip { .. } | ComponentDraft::Matrix { .. }
-        )
-    }
-
     /// Whether this row is complete (has enough info to save).
     pub(crate) fn is_complete(&self, templates: &[TemplateSummary]) -> bool {
         match &self.kind {
@@ -137,8 +129,41 @@ impl ChannelDraftSummary {
     }
 }
 
-/// Expand saved bindings into draft rows.
+/// Where each component on a channel is saved, in the order
+/// [`expand_bindings_to_drafts`] lists them.
 #[must_use]
+pub fn persisted_targets(
+    slot_id: &str,
+    bindings: &[ComponentBindingSummary],
+) -> Vec<PersistedAttachmentTarget> {
+    expand_bindings_to_drafts(slot_id, bindings, &[])
+        .into_iter()
+        .filter_map(|row| row.persisted_target)
+        .collect()
+}
+
+/// Point a channel's rows at where the device now holds them: `saved` in
+/// order, and each row of `drafts` that is one of them. Saving any channel
+/// moves the components of the others. Rows that no longer line up with
+/// what is saved point nowhere, rather than at somebody else's lights.
+pub fn readdress_rows(
+    saved: &mut [DraftRow],
+    drafts: &mut [DraftRow],
+    targets: &[PersistedAttachmentTarget],
+) {
+    let known = saved.len() == targets.len();
+    for (index, row) in saved.iter_mut().enumerate() {
+        row.persisted_target = targets.get(index).copied().filter(|_| known);
+    }
+    for draft in drafts {
+        draft.persisted_target = saved
+            .iter()
+            .find(|row| row.row_id == draft.row_id)
+            .and_then(|row| row.persisted_target);
+    }
+}
+
+/// Expand saved bindings into draft rows.
 pub fn expand_bindings_to_drafts(
     slot_id: &str,
     bindings: &[ComponentBindingSummary],

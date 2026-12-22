@@ -74,7 +74,7 @@ pub(super) fn OfflineDeviceCard(row: ZoneDeviceRow, select: String, placed: bool
     });
     let has_actions = Memo::new(move |_| placed || registry_available.get());
     let item = "btn-press flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left \
-                text-[11px] transition-colors hover:bg-surface-hover/40 disabled:opacity-40";
+                text-caption transition-colors hover:bg-surface-hover/40 disabled:opacity-40";
 
     view! {
         <div class="overflow-hidden rounded-lg border border-dashed border-edge-subtle/45 opacity-70">
@@ -90,16 +90,16 @@ pub(super) fn OfflineDeviceCard(row: ZoneDeviceRow, select: String, placed: bool
                     }
                 >
                     <Icon icon=LuCpu width="12px" height="12px" />
-                    <span class="min-w-0 flex-1 truncate text-[11px]">{label}</span>
-                    <span class="shrink-0 rounded bg-surface-sunken/70 px-1 text-[9px] font-medium">
+                    <span class="min-w-0 flex-1 truncate text-caption">{label}</span>
+                    <span class="shrink-0 rounded bg-surface-sunken/70 px-1 text-micro font-medium">
                         {registry_status}
                     </span>
-                    <span class="shrink-0 font-mono text-[9px]">{format!("{} LEDs", row.led_count)}</span>
+                    <span class="shrink-0 text-micro tabular-nums">{format!("{} LEDs", row.led_count)}</span>
                 </div>
                 <Show when=move || has_actions.get()>
                     <button
                         type="button"
-                        class="btn-press mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-fg-tertiary/70 transition-colors hover:text-fg-secondary"
+                        class="btn-press mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-fg-tertiary transition-colors hover:text-fg-primary pointer-coarse:h-11 pointer-coarse:w-9"
                         title="Offline device options"
                         aria-label="Offline device options"
                         aria-expanded=move || menu_open.get().to_string()
@@ -159,7 +159,7 @@ pub(super) fn OfflineDeviceCard(row: ZoneDeviceRow, select: String, placed: bool
             <ModalBackdrop on_close=close label="Forget saved controller">
                 <h2 class="mb-2 text-sm font-medium text-fg-primary">"Forget saved controller?"</h2>
                 <p class="mb-2 text-xs text-fg-secondary">{label}</p>
-                <p class="mb-3 break-all font-mono text-[10px] text-fg-tertiary">{move || device_id.get_value()}</p>
+                <p class="mb-3 break-all font-mono text-caption text-fg-tertiary">{move || device_id.get_value()}</p>
                 <p class="mb-4 text-xs text-fg-tertiary">
                     "Remove this controller's attachments and outputs from all layouts and scenes. Temporary disconnection alone keeps these placements."
                 </p>

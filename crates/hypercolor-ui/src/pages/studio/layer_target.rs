@@ -26,6 +26,7 @@ use leptos_icons::Icon;
 use wasm_bindgen::JsCast;
 
 use crate::api::{self, DeviceSummary};
+use crate::app::DeviceNames;
 use crate::components::bottom_sheet::BottomSheet;
 use crate::components::layer_panel::scope::{
     Target, TargetOutput, draft_words, is_new_selection, is_screen_member, offers_targets,
@@ -102,6 +103,7 @@ pub(crate) struct LayerTargets {
 pub(crate) fn target_outputs_for(
     zone: &ZoneResource,
     devices: &[DeviceSummary],
+    names: Option<DeviceNames>,
     screens: &[PlacedScreen],
 ) -> Vec<TargetOutput> {
     let placed = api::zone_outputs(zone);
@@ -112,10 +114,10 @@ pub(crate) fn target_outputs_for(
             .find(|screen| screen.zone_id == zone_id && screen.output_id == member.id.0)
     };
     let mut outputs = zone_target_outputs(zone, |member| {
-        let device_name = devices
-            .iter()
-            .find(|device| device.layout_device_id == member.device_id)
-            .map_or_else(|| member.name.clone(), |device| device.name.clone());
+        let title = names
+            .and_then(|names| names.get(&member.device_id))
+            .or_else(|| layout_utils::effective_device_name(&member.device_id, devices));
+        let device_name = title.clone().unwrap_or_else(|| member.name.clone());
         if is_screen_member(member) {
             let name =
                 screen_of(member).map_or_else(|| member.name.clone(), |screen| screen.name.clone());
@@ -125,7 +127,7 @@ pub(crate) fn target_outputs_for(
             .iter()
             .find(|output| output.id == member.id.0)
             .and_then(|output| layout_utils::rail_output_name(output, devices))
-            .map_or_else(|| member.name.clone(), |rail| rail.name);
+            .map_or_else(|| member.name.clone(), |rail| rail.titled(title).name);
         (name, device_name)
     });
     for output in outputs.iter_mut().filter(|output| output.screen) {
@@ -147,6 +149,7 @@ impl LayerTargets {
     ) -> Self {
         let caps = expect_context::<crate::app::CapabilitiesContext>();
         let devices = expect_context::<crate::app::DevicesContext>().devices_resource;
+        let names = use_context::<DeviceNames>();
         let enabled = Memo::new(move |_| caps.has(api::LAYER_SCOPE_CAPABILITY));
         let open_zone = move || {
             let zone_id = selected_surface_id.get()?;
@@ -166,7 +169,7 @@ impl LayerTargets {
             let devices = devices.get().and_then(Result::ok).unwrap_or_default();
             screens
                 .placed
-                .with(|placed| target_outputs_for(&zone, &devices, placed))
+                .with(|placed| target_outputs_for(&zone, &devices, names, placed))
         });
         let chosen = RwSignal::new(None::<(String, Target)>);
         let add_target = Memo::new(move |_| {
@@ -585,7 +588,7 @@ pub(super) fn TargetEditorHost() -> impl IntoView {
             <div class="flex items-center justify-between gap-2 border-t border-edge-subtle/60 px-2 py-2">
                 <button
                     type="button"
-                    class="inline-flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-[11px] font-medium text-fg-secondary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary pointer-coarse:min-h-11"
+                    class="inline-flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-caption font-medium text-fg-secondary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary pointer-coarse:min-h-11"
                     title="Click boxes on the canvas to choose outputs"
                     on:click=move |_| targets.begin_pick()
                 >
@@ -594,7 +597,7 @@ pub(super) fn TargetEditorHost() -> impl IntoView {
                 </button>
                 <button
                     type="button"
-                    class="btn-press shrink-0 rounded-md border border-accent-muted bg-accent/10 px-3 py-1.5 text-[11px] font-semibold text-accent transition-colors hover:bg-accent/15 disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:min-h-11"
+                    class="btn-press shrink-0 rounded-md border border-accent-muted bg-accent/10 px-3 py-1.5 text-caption font-semibold text-accent transition-colors hover:bg-accent/15 disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:min-h-11"
                     disabled=move || !complete.get()
                     title=move || (!complete.get()).then_some("Choose an output, or the whole zone")
                     on:click=move |_| targets.close_editor(studio, true)
@@ -676,7 +679,7 @@ pub(super) fn TargetEditorHost() -> impl IntoView {
                                     }
                                 }
                             >
-                                <div class="px-3 pb-1 pt-2.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-fg-tertiary">
+                                <div class="px-3 pb-1 pt-2.5 text-caption font-semibold uppercase tracking-[0.14em] text-fg-tertiary">
                                     <span class="block truncate">{move || heading.get()}</span>
                                 </div>
                                 // The whole zone stays in view above the
@@ -788,7 +791,7 @@ pub(super) fn PickBanner() -> impl IntoView {
                     <div class="truncate text-[12px] font-medium text-fg-primary">
                         {move || heading.get()}
                     </div>
-                    <div class="truncate text-[11px] text-fg-tertiary">
+                    <div class="truncate text-caption text-fg-tertiary">
                         {move || match picked.get() {
                             Some(words) => words,
                             None => "Click a box to add it, and again to take it out".to_owned(),
@@ -797,14 +800,14 @@ pub(super) fn PickBanner() -> impl IntoView {
                 </div>
                 <button
                     type="button"
-                    class="btn-press shrink-0 rounded-md border border-edge-subtle px-2.5 py-1 text-[11px] font-medium text-fg-secondary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary pointer-coarse:min-h-11"
+                    class="btn-press shrink-0 rounded-md border border-edge-subtle px-2.5 py-1 text-caption font-medium text-fg-secondary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary pointer-coarse:min-h-11"
                     on:click=move |_| targets.end_pick(studio, false)
                 >
                     "Cancel"
                 </button>
                 <button
                     type="button"
-                    class="btn-press shrink-0 rounded-md border border-accent-muted bg-accent/10 px-3 py-1 text-[11px] font-semibold text-accent transition-colors hover:bg-accent/15 disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:min-h-11"
+                    class="btn-press shrink-0 rounded-md border border-accent-muted bg-accent/10 px-3 py-1 text-caption font-semibold text-accent transition-colors hover:bg-accent/15 disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:min-h-11"
                     disabled=move || picked.with(Option::is_none)
                     on:click=move |_| targets.end_pick(studio, true)
                 >
@@ -836,7 +839,7 @@ pub(super) fn ShowingStrip() -> impl IntoView {
                 class="flex shrink-0 items-center justify-between gap-3 border-b border-edge-subtle/60 bg-surface-sunken/40 py-1.5 pl-4 pr-3"
                 data-studio-showing=""
             >
-                <div class="flex min-w-0 items-baseline gap-1.5 text-[11px]">
+                <div class="flex min-w-0 items-baseline gap-1.5 text-caption">
                     <span class="shrink-0 text-fg-tertiary">"Showing"</span>
                     <span class="min-w-0 truncate font-medium text-fg-primary">
                         {move || showing.get().unwrap_or_default()}
@@ -844,7 +847,7 @@ pub(super) fn ShowingStrip() -> impl IntoView {
                 </div>
                 <button
                     type="button"
-                    class="btn-press shrink-0 rounded-md border border-edge-subtle px-2 py-0.5 text-[11px] font-medium text-fg-secondary transition-colors hover:border-accent-muted hover:text-fg-primary"
+                    class="btn-press min-h-6 shrink-0 rounded-md border border-edge-subtle px-2 text-caption font-medium text-fg-secondary transition-colors hover:border-accent-muted hover:text-fg-primary"
                     title="Bring every layer of this zone back to the front"
                     aria-label="Show every layer"
                     on:click=move |_| targets.emphasis_off.set(true)
@@ -881,7 +884,7 @@ pub(crate) fn OutputLayerButton(output_ids: Vec<String>) -> impl IntoView {
         }
         layers_refusal(studio.active_scene, &studio.selected_surface_id.get()?)
     });
-    const BUTTON: &str = "btn-press mr-1 flex h-7 shrink-0 items-center gap-1 rounded-md border border-edge-subtle px-2 text-[11px] font-medium text-fg-secondary transition-colors hover:border-accent-muted hover:bg-surface-overlay hover:text-fg-primary disabled:cursor-not-allowed disabled:opacity-50";
+    const BUTTON: &str = "btn-press mr-1 flex h-7 shrink-0 items-center gap-1 rounded-md border border-edge-subtle px-2 text-caption font-medium text-fg-secondary transition-colors hover:border-accent-muted hover:bg-surface-overlay hover:text-fg-primary disabled:cursor-not-allowed disabled:opacity-50";
     view! {
         <Show when=move || on_screens.get()>
             <button
@@ -966,7 +969,7 @@ pub(crate) fn pickable_in(
         return Vec::new();
     };
     // Names play no part in what can be picked.
-    let targets = target_outputs_for(zone, &[], screens);
+    let targets = target_outputs_for(zone, &[], None, screens);
     if !offers_targets(&targets) {
         return Vec::new();
     }

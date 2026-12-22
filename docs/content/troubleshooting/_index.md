@@ -77,7 +77,7 @@ When a check fails without an obvious cause, the log usually names it.
 - **macOS LaunchAgent:** the same command
 - **Desktop app, any platform:** tray menu, **Open Logs Folder**. The daemon writes `daemon-supervised.log` there, beside the app's own log.
 
-The daemon logs at `info` by default. For more detail, open **Settings > Developer**, set **Log Level** to **Debug**, restart the daemon, and reproduce the problem. Set it back to **Info** afterwards.
+The daemon logs at `info` by default. For more detail, open **Settings > Developer**, set **Log detail** to **Detailed**, restart the daemon, and reproduce the problem. Set it back to **Normal** afterwards.
 
 ## Report a bug
 

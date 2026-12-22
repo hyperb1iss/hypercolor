@@ -78,9 +78,8 @@ pub fn Sparkline(
         area.push_str(&format!(" L{PAD_X},{H} Z"));
 
         let baseline_y = baseline.map(project_y);
-        let last_point = vs.last().copied().map(|v| (project_x(n - 1), project_y(v)));
 
-        Some((line, area, baseline_y, last_point, lo, hi))
+        Some((line, area, baseline_y))
     });
 
     view! {
@@ -92,7 +91,7 @@ pub fn Sparkline(
             aria-label={(!aria_label.is_empty()).then_some(aria_label)}
             aria-hidden={aria_label.is_empty().then_some("true")}
         >
-            {move || geometry.get().map(|(line, area, baseline_y, last_point, _lo, _hi)| {
+            {move || geometry.get().map(|(line, area, baseline_y)| {
                 view! {
                     {fill.then(|| view! {
                         <path d=area.clone() fill=stroke fill-opacity="0.14" />
@@ -113,138 +112,15 @@ pub fn Sparkline(
                         d=line
                         fill="none"
                         stroke=stroke
-                        stroke-width="1.6"
+                        stroke-width="1.5"
+                        // The chart stretches to its box; the line must not.
+                        vector-effect="non-scaling-stroke"
                         stroke-linecap="round"
                         stroke-linejoin="round"
                     />
-                    {last_point.map(|(x, y)| view! {
-                        <circle cx=format!("{x:.1}") cy=format!("{y:.1}") r="2.2" fill=stroke />
-                        <circle cx=format!("{x:.1}") cy=format!("{y:.1}") r="4.5" fill=stroke fill-opacity="0.2" />
-                    })}
                 }
             })}
         </svg>
-    }
-}
-
-// ── Radial gauge ─────────────────────────────────────────────────────
-
-/// Ring-shaped gauge with a center-aligned value label.
-/// `value / max` determines the fill sweep; `color` is CSS.
-#[component]
-pub fn RadialGauge(
-    #[prop(into)] value: Signal<f64>,
-    #[prop(into)] max: Signal<f64>,
-    /// Primary label inside the ring (e.g. "42.3").
-    #[prop(into)]
-    primary: Signal<String>,
-    /// Secondary label below primary (e.g. "fps" or "/ 60").
-    #[prop(into)]
-    secondary: Signal<String>,
-    #[prop(default = "var(--color-cyan)")] color: &'static str,
-    /// Optional small caption above the gauge (upper-case track label).
-    #[prop(default = "")]
-    caption: &'static str,
-    /// Accessible label for screen readers. Falls back to caption if empty.
-    #[prop(default = "")]
-    aria_label: &'static str,
-) -> impl IntoView {
-    const SIZE: f64 = 120.0;
-    const STROKE: f64 = 9.0;
-    const RADIUS: f64 = (SIZE - STROKE) / 2.0;
-    let circumference = 2.0 * std::f64::consts::PI * RADIUS;
-
-    let pct = Memo::new(move |_| {
-        let m = max.get();
-        if m <= 0.0 {
-            0.0
-        } else {
-            (value.get() / m).clamp(0.0, 1.05)
-        }
-    });
-    let dash_offset = Memo::new(move |_| {
-        let p = pct.get().min(1.0);
-        circumference * (1.0 - p)
-    });
-
-    view! {
-        // `contain: paint` (the previous value) clips painting to the
-        // wrapper's tight bounding box, which is just a hair larger than
-        // the SIZE×SIZE ring and snips the drop-shadow into a visible
-        // square halo. `contain: layout` keeps the perf isolation while
-        // letting the glow spill freely.
-        <div class="flex flex-col items-center gap-1" style="contain: layout">
-            {(!caption.is_empty()).then(|| view! {
-                <div class="text-[9px] font-mono uppercase tracking-[0.16em] text-fg-tertiary">
-                    {caption}
-                </div>
-            })}
-            // Important width/height beat the inline desktop sizing below
-            // md; the viewBox keeps ring geometry scaling with the box.
-            <div class="relative max-md:w-[84px]! max-md:h-[84px]!" style=format!("width: {SIZE}px; height: {SIZE}px; overflow: visible")>
-                <svg
-                    width=SIZE
-                    height=SIZE
-                    viewBox=format!("0 0 {SIZE} {SIZE}")
-                    class="block -rotate-90 max-md:w-[84px] max-md:h-[84px]"
-                    style="overflow: visible"
-                    role="img"
-                    aria-label=if aria_label.is_empty() {
-                        if caption.is_empty() { "Gauge" } else { caption }
-                    } else {
-                        aria_label
-                    }
-                >
-                    // Track
-                    <circle
-                        cx=SIZE / 2.0
-                        cy=SIZE / 2.0
-                        r=RADIUS
-                        fill="none"
-                        stroke="var(--color-edge-subtle)"
-                        stroke-width=STROKE
-                        stroke-opacity="0.45"
-                    />
-                    // Soft glow behind the fill
-                    <circle
-                        cx=SIZE / 2.0
-                        cy=SIZE / 2.0
-                        r=RADIUS
-                        fill="none"
-                        stroke=color
-                        stroke-width=STROKE + 4.0
-                        stroke-opacity="0.08"
-                        stroke-linecap="round"
-                        stroke-dasharray=format!("{circumference:.2}")
-                        stroke-dashoffset=move || format!("{:.2}", dash_offset.get())
-                    />
-                    // Active arc
-                    <circle
-                        cx=SIZE / 2.0
-                        cy=SIZE / 2.0
-                        r=RADIUS
-                        fill="none"
-                        stroke=color
-                        stroke-width=STROKE
-                        stroke-linecap="round"
-                        stroke-dasharray=format!("{circumference:.2}")
-                        stroke-dashoffset=move || format!("{:.2}", dash_offset.get())
-                        style="filter: drop-shadow(0 0 6px currentColor)"
-                    />
-                </svg>
-                <div class="absolute inset-0 flex flex-col items-center justify-center pointer-events-none overflow-hidden px-2">
-                    <div
-                        class="min-w-[4.5ch] text-center text-[22px] font-semibold tabular-nums leading-none"
-                        style=format!("color: {color}")
-                    >
-                        {move || primary.get()}
-                    </div>
-                    <div class="mt-1 text-[9px] font-mono text-fg-tertiary uppercase tracking-[0.08em] whitespace-nowrap max-w-full overflow-hidden text-ellipsis">
-                        {move || secondary.get()}
-                    </div>
-                </div>
-            </div>
-        </div>
     }
 }
 
@@ -305,9 +181,7 @@ pub fn StackedBar(
                                 slots.get(index).map_or_else(String::new, |(seg, start, width)| {
                                     let color = seg.color;
                                     format!(
-                                        "left: {start:.3}%; width: {width:.3}%; \
-                                         background: linear-gradient(180deg, {color}cc, {color}66); \
-                                         box-shadow: inset 0 -1px 0 rgba(0,0,0,0.25), 0 0 8px {color}22"
+                                        "left: {start:.3}%; width: {width:.3}%; background: {color}"
                                     )
                                 })
                             })
@@ -334,7 +208,7 @@ pub fn StackedBar(
                     }
                 />
             </div>
-            <div class="grid grid-cols-4 lg:grid-cols-8 gap-1.5">
+            <div class="grid grid-cols-[repeat(auto-fill,minmax(7.5rem,1fr))] gap-x-2 gap-y-2">
                 <For
                     each=move || 0..slot_count.get()
                     key=|index| *index
@@ -357,15 +231,15 @@ pub fn StackedBar(
                                     class="w-2 h-2 rounded-sm shrink-0"
                                     style=move || {
                                         slot_meta.get().map_or_else(String::new, |(_, color)| {
-                                            format!("background: {color}; box-shadow: 0 0 6px {color}55")
+                                            format!("background: {color}")
                                         })
                                     }
                                 />
                                 <div class="min-w-0 flex-1">
-                                    <div class="text-[9px] font-mono uppercase tracking-[0.1em] text-fg-tertiary truncate">
+                                    <div class="text-caption text-fg-tertiary truncate">
                                         {move || slot_meta.get().map(|(label, _)| label)}
                                     </div>
-                                    <div class="text-[10px] tabular-nums text-fg-secondary">
+                                    <div class="text-caption tabular-nums text-fg-secondary">
                                         {move || format!("{:.2} ms", slot_value.get())}
                                     </div>
                                 </div>
@@ -418,20 +292,20 @@ impl PhaseFrame {
 }
 
 // Ordering here defines bottom→top stacking in the waterfall columns and
-// is aligned with the Pipeline Breakdown panel's legend colors. The two
+// is aligned with the frame steps panel's legend colors. The two
 // carved-out stages take the hues left free by their neighbours: amber
 // between cyan input and purple producer, info blue between the coral and
 // pink of compose and sample.
-const PHASE_COLORS: [&str; 9] = [
-    "#80ffea", // input           — cyan
-    "#ffb86c", // deferred sample — amber
-    "#e135ff", // producer        — electric purple
-    "#ff6ac1", // compose         — coral
-    "#82aaff", // preview advance — info blue
-    "#ff99ff", // sample          — pink
-    "#f1fa8c", // output          — yellow
-    "#50fa7b", // publish         — green
-    "#8b85a0", // overhead        — muted lavender
+const PHASES: [(&str, &str); 9] = [
+    ("Input", "#80ffea"),         // cyan
+    ("Late readback", "#ffb86c"), // amber
+    ("Effects", "#e135ff"),       // electric purple
+    ("Blend", "#ff6ac1"),         // coral
+    ("Preview", "#82aaff"),       // info blue
+    ("Map to LEDs", "#ff99ff"),   // pink
+    ("Send", "#f1fa8c"),          // yellow
+    ("Publish", "#50fa7b"),       // green
+    ("Other", "#8b85a0"),         // muted lavender
 ];
 
 /// Shared per-tick geometry for the waterfall: vertical scale, budget
@@ -470,7 +344,7 @@ fn waterfall_scale(max_total: f32, budget: f32) -> WaterfallScale {
 }
 
 /// Pre-formatted style strings for one waterfall column — the column
-/// container plus its nine phase segments (bottom→top, [`PHASE_COLORS`]
+/// container plus its nine phase segments (bottom→top, [`PHASES`]
 /// order). Zero-duration phases keep an empty style string: a zero-height
 /// absolutely-positioned div paints nothing, exactly like the segment not
 /// being rendered at all.
@@ -489,14 +363,8 @@ fn waterfall_column_styles(
 ) -> WaterfallColumnStyles {
     let total = frame.total().max(1e-6);
     let col_h_pct = (frame.total() / scale * 100.0).clamp(0.0, 100.0);
-    let is_latest = index + 1 == count;
     // Older frames fade subtly so the eye tracks newest data
     let age_opacity = 0.45 + 0.55 * (index as f32 / count.max(1) as f32);
-    let glow = if is_latest {
-        "filter: drop-shadow(0 0 6px rgba(128, 255, 234, 0.55));"
-    } else {
-        ""
-    };
 
     let segs: [f32; 9] = [
         frame.input,
@@ -519,31 +387,20 @@ fn waterfall_column_styles(
         let seg_h_pct = (v / total * 100.0).clamp(0.0, 100.0);
         let bottom_pct = cursor;
         cursor += seg_h_pct;
-        let color = PHASE_COLORS[phase_idx];
-        segments[phase_idx] = format!(
-            "bottom: {bottom_pct:.2}%; \
-             height: {seg_h_pct:.2}%; \
-             background: linear-gradient(180deg, {color}ee, {color}cc); \
-             box-shadow: inset 0 -1px 0 rgba(0,0,0,0.25)"
-        );
+        let (_, color) = PHASES[phase_idx];
+        segments[phase_idx] =
+            format!("bottom: {bottom_pct:.2}%; height: {seg_h_pct:.2}%; background: {color}");
     }
 
-    let mut title = format!("frame {index}: {:.2} ms total", frame.total());
-    if frame.deferred_sample > 0.0 {
-        title.push_str(&format!(
-            " · deferred sample {:.2} ms",
-            frame.deferred_sample
-        ));
-    }
-    if frame.preview_advance > 0.0 {
-        title.push_str(&format!(
-            " · preview advance {:.2} ms",
-            frame.preview_advance
-        ));
+    let mut title = format!("{:.1} ms", frame.total());
+    for ((label, _), value) in PHASES.iter().zip(segs) {
+        if value > 0.0 {
+            title.push_str(&format!(", {} {value:.1}", label.to_lowercase()));
+        }
     }
 
     WaterfallColumnStyles {
-        container: format!("height: {col_h_pct:.2}%; opacity: {age_opacity:.2}; {glow}"),
+        container: format!("height: {col_h_pct:.2}%; opacity: {age_opacity:.2};"),
         title,
         segments,
     }
@@ -619,7 +476,7 @@ pub fn PhaseWaterfall(
                                     style=move || column.with(|c| c.container.clone())
                                     title=move || column.with(|c| c.title.clone())
                                 >
-                                    {(0..PHASE_COLORS.len()).map(|phase_idx| view! {
+                                    {(0..PHASES.len()).map(|phase_idx| view! {
                                         <div
                                             class="absolute inset-x-0"
                                             style=move || column.with(|c| c.segments[phase_idx].clone())
@@ -632,47 +489,20 @@ pub fn PhaseWaterfall(
                 </div>
 
                 // Scale label (top-left) + budget annotation (top-right)
-                <div class="absolute top-1 left-2 right-2 flex items-center justify-between pointer-events-none text-[9px] font-mono tabular-nums">
-                    <span class="text-fg-tertiary/50">
-                        {move || scale_info.with(|s| format!("{:.2} ms", s.scale))}
-                    </span>
-                    <span class="text-status-warning/60">
-                        {move || scale_info.with(|s| if s.budget_in_range {
-                            format!("budget {:.1}ms", s.budget)
-                        } else {
-                            format!("budget {:.1}ms · headroom", s.budget)
-                        })}
-                    </span>
+                <div class="absolute top-1 left-2 right-2 flex items-center justify-between pointer-events-none text-micro tabular-nums text-fg-tertiary">
+                    <span>{move || scale_info.with(|s| format!("{:.1} ms", s.scale))}</span>
+                    <span>{move || scale_info.with(|s| format!("Up to {:.1} ms on target", s.budget))}</span>
                 </div>
             </div>
 
             // Phase legend row — dots + labels (fully static)
-            <div class="flex items-center flex-wrap gap-x-3 gap-y-1 text-[9px] font-mono uppercase tracking-[0.08em] text-fg-tertiary">
-                {[
-                    "input",
-                    "deferred sample",
-                    "producer",
-                    "compose",
-                    "preview advance",
-                    "sample",
-                    "output",
-                    "publish",
-                    "overhead",
-                ]
-                    .iter()
-                    .enumerate()
-                    .map(|(i, label)| {
-                        let color = PHASE_COLORS[i];
-                        view! {
-                            <div class="flex items-center gap-1">
-                                <span
-                                    class="w-1.5 h-1.5 rounded-sm"
-                                    style=format!("background: {color}; box-shadow: 0 0 4px {color}")
-                                />
-                                <span>{*label}</span>
-                            </div>
-                        }
-                    }).collect_view()}
+            <div class="flex items-center flex-wrap gap-x-3 gap-y-1 text-caption text-fg-tertiary">
+                {PHASES.map(|(label, color)| view! {
+                    <div class="flex items-center gap-1.5">
+                        <span class="h-2 w-2 rounded-sm" style=format!("background: {color}") />
+                        <span>{label}</span>
+                    </div>
+                }).collect_view()}
             </div>
         </div>
     }
@@ -685,67 +515,54 @@ pub fn PhaseWaterfall(
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct DistributionScale {
     scale: f64,
-    budget: f64,
     budget_in_range: bool,
     budget_pct: f64,
 }
 
-/// One percentile marker row — static skeleton with reactive fill / budget
-/// tick / value text, so per-tick updates only re-patch style strings.
+/// The columns of a named reading: its label, a bar or line, and its value.
+/// In the narrowest panels the label and value give the bar their spare room.
+pub const READING_ROW: &str = "grid grid-cols-[5.5rem_minmax(0,1fr)_3rem] items-center gap-2 text-caption \
+     @[22rem]:grid-cols-[8.5rem_1fr_4rem] @[22rem]:gap-3";
+
+/// One percentile row — a label, a bar with the target marked on it, and the
+/// value. The skeleton is static, so per-tick updates only re-patch strings.
 #[component]
 fn DistributionMarker(
     label: &'static str,
     #[prop(into)] value: Signal<f64>,
-    color: &'static str,
     scale_info: Memo<DistributionScale>,
 ) -> impl IntoView {
-    let fill_style = Memo::new(move |_| {
-        let p = scale_info.with(|s| (value.get() / s.scale * 100.0).clamp(0.0, 100.0));
-        format!(
-            "transform: scaleX({:.4}); \
-             background: linear-gradient(90deg, {color}44, {color}ff); \
-             box-shadow: 0 0 8px {color}66",
-            p / 100.0
-        )
+    let fill = Memo::new(move |_| {
+        let share = scale_info.with(|s| (value.get() / s.scale).clamp(0.0, 1.0));
+        format!("scaleX({share:.4})")
     });
 
     view! {
-        <div class="relative h-5">
-            <div class="absolute inset-y-[7px] inset-x-0 rounded-full bg-surface-overlay/60 border border-edge-subtle/60" />
-            <div
-                class="absolute inset-y-[7px] left-0 w-full origin-left rounded-full transition-transform duration-300 will-change-transform"
-                style=move || fill_style.get()
-            />
-            <Show when=move || scale_info.with(|s| s.budget_in_range)>
+        <div class=READING_ROW>
+            <span class="truncate text-fg-secondary">{label}</span>
+            <div class="relative h-1.5 rounded-full bg-surface-active">
                 <div
-                    class="absolute inset-y-0 w-px"
-                    style=move || {
-                        let budget_pct = scale_info.with(|s| s.budget_pct);
-                        format!(
-                            "left: {budget_pct:.2}%; \
-                             background: repeating-linear-gradient(to bottom, var(--color-status-warning) 0 2px, transparent 2px 5px); \
-                             opacity: 0.8"
-                        )
-                    }
+                    class="absolute inset-0 origin-left rounded-full bg-accent transition-transform duration-300 will-change-transform"
+                    style:transform=move || fill.get()
                 />
-            </Show>
-            <div class="absolute inset-y-0 left-2 flex items-center text-[9px] font-mono uppercase tracking-[0.1em] text-fg-tertiary">
-                {label}
+                <Show when=move || scale_info.with(|s| s.budget_in_range)>
+                    <div
+                        class="absolute -inset-y-1 w-0.5 bg-status-warning"
+                        style:left=move || format!("{:.2}%", scale_info.with(|s| s.budget_pct))
+                    />
+                </Show>
             </div>
-            <div
-                class="absolute inset-y-0 right-2 flex items-center text-[10px] font-mono tabular-nums"
-                style=format!("color: {color}")
-            >
-                {move || format!("{:.2} ms", value.get())}
-            </div>
+            <span class="text-right tabular-nums text-fg-primary">
+                {move || format!("{:.1} ms", value.get())}
+            </span>
         </div>
     }
 }
 
-/// Horizontal percentile bars for avg / p95 / p99 / max. Auto-scales to
-/// the largest percentile so sub-millisecond data remains readable. The
-/// budget line is only drawn when it falls inside the zoomed range —
-/// otherwise it's shown as an off-chart annotation at the top.
+/// Horizontal bars for the average, 95th and 99th percentile, and longest
+/// frame. Auto-scales to the longest, so sub-millisecond data remains
+/// readable. The budget line is only drawn when it falls inside the zoomed
+/// range.
 ///
 /// The four marker rows are a fixed DOM skeleton; each metrics tick only
 /// updates the fill transform, budget tick position, and value text.
@@ -778,166 +595,51 @@ pub fn DistributionBar(
         let budget_pct = (bg / scale * 100.0).clamp(0.0, 100.0);
         DistributionScale {
             scale,
-            budget: bg,
             budget_in_range,
             budget_pct,
         }
     });
 
     view! {
-        <div class="space-y-2">
-            <DistributionMarker label="avg" value=avg color="var(--color-status-success)" scale_info=scale_info />
-            <DistributionMarker label="p95" value=p95 color="var(--color-cyan)" scale_info=scale_info />
-            <DistributionMarker label="p99" value=p99 color="var(--color-accent)" scale_info=scale_info />
-            <DistributionMarker label="max" value=max color="var(--color-coral)" scale_info=scale_info />
-            <div class="flex items-center justify-between text-[9px] font-mono tabular-nums px-0.5 pt-0.5">
-                <span class="text-fg-tertiary/60">"0 ms"</span>
-                <span class=move || {
-                    scale_info.with(|s| if s.budget_in_range {
-                        "text-fg-tertiary/60"
-                    } else {
-                        "text-status-warning/70"
-                    })
-                }>
-                    {move || scale_info.with(|s| if s.budget_in_range {
-                        format!("{:.2} ms", s.scale)
-                    } else {
-                        format!("scale {:.2}ms · budget {:.1}ms (headroom)", s.scale, s.budget)
-                    })}
-                </span>
-            </div>
-        </div>
-    }
-}
-
-// ── Progress ring (compact) ──────────────────────────────────────────
-
-/// Compact progress ring — smaller version of RadialGauge without labels.
-/// Used for memory usage, cache hit rate, etc.
-#[component]
-pub fn ProgressRing(
-    #[prop(into)] value: Signal<f64>,
-    #[prop(into)] max: Signal<f64>,
-    #[prop(into)] label: Signal<String>,
-    #[prop(into)] detail: Signal<String>,
-    #[prop(default = "var(--color-accent)")] color: &'static str,
-    /// Accessible label for screen readers. Falls back to "Progress ring" if empty.
-    #[prop(default = "")]
-    aria_label: &'static str,
-) -> impl IntoView {
-    const SIZE: f64 = 72.0;
-    const STROKE: f64 = 6.0;
-    const RADIUS: f64 = (SIZE - STROKE) / 2.0;
-    let circumference = 2.0 * std::f64::consts::PI * RADIUS;
-
-    let pct = Memo::new(move |_| {
-        let m = max.get();
-        if m <= 0.0 {
-            0.0
-        } else {
-            (value.get() / m).clamp(0.0, 1.0)
-        }
-    });
-    let dash_offset = Memo::new(move |_| circumference * (1.0 - pct.get()));
-
-    view! {
-        <div class="flex items-center gap-3">
-            <div class="relative shrink-0" style=format!("width: {SIZE}px; height: {SIZE}px; overflow: visible")>
-                <svg
-                    width=SIZE
-                    height=SIZE
-                    viewBox=format!("0 0 {SIZE} {SIZE}")
-                    class="block -rotate-90"
-                    style="overflow: visible"
-                    role="img"
-                    aria-label=if aria_label.is_empty() { "Progress ring" } else { aria_label }
-                >
-                    <circle
-                        cx=SIZE / 2.0
-                        cy=SIZE / 2.0
-                        r=RADIUS
-                        fill="none"
-                        stroke="var(--color-edge-subtle)"
-                        stroke-width=STROKE
-                        stroke-opacity="0.5"
-                    />
-                    <circle
-                        cx=SIZE / 2.0
-                        cy=SIZE / 2.0
-                        r=RADIUS
-                        fill="none"
-                        stroke=color
-                        stroke-width=STROKE
-                        stroke-linecap="round"
-                        stroke-dasharray=format!("{circumference:.2}")
-                        stroke-dashoffset=move || format!("{:.2}", dash_offset.get())
-                        style="filter: drop-shadow(0 0 4px currentColor)"
-                    />
-                </svg>
-                <div class="absolute inset-0 flex items-center justify-center">
-                    <span
-                        class="text-[11px] font-mono tabular-nums"
-                        style=format!("color: {color}")
-                    >
-                        {move || format!("{:.0}%", pct.get() * 100.0)}
-                    </span>
-                </div>
-            </div>
-            <div class="flex-1 min-w-0">
-                <div class="text-[10px] font-mono uppercase tracking-[0.12em] text-fg-tertiary truncate">
-                    {move || label.get()}
-                </div>
-                <div class="text-[12px] tabular-nums text-fg-secondary truncate">
-                    {move || detail.get()}
-                </div>
-            </div>
+        <div class="space-y-3">
+            <DistributionMarker label="Average" value=avg scale_info=scale_info />
+            <DistributionMarker label="Slowest 5%" value=p95 scale_info=scale_info />
+            <DistributionMarker label="Slowest 1%" value=p99 scale_info=scale_info />
+            <DistributionMarker label="Longest" value=max scale_info=scale_info />
         </div>
     }
 }
 
 // ── Hit-rate progress bar ────────────────────────────────────────────
 
-/// Horizontal mini bar for cache/reuse hit rates. Shows percentage + count.
+/// Horizontal mini bar for cache/reuse hit rates, with its percentage.
 #[component]
 pub fn HitRateBar(
-    #[prop(into)] label: Signal<String>,
+    label: &'static str,
     #[prop(into)] value: Signal<u32>,
     #[prop(into)] total: Signal<u32>,
-    #[prop(default = "var(--color-status-success)")] color: &'static str,
 ) -> impl IntoView {
-    let pct = Memo::new(move |_| {
-        let t = f64::from(total.get());
-        if t <= 0.0 {
+    let share = Memo::new(move |_| {
+        let total = f64::from(total.get());
+        if total <= 0.0 {
             0.0
         } else {
-            (f64::from(value.get()) / t * 100.0).clamp(0.0, 100.0)
+            (f64::from(value.get()) / total).clamp(0.0, 1.0)
         }
     });
 
     view! {
-        <div class="space-y-1">
-            <div class="flex items-baseline justify-between gap-2">
-                <span class="text-[10px] font-mono uppercase tracking-[0.1em] text-fg-tertiary truncate">
-                    {move || label.get()}
-                </span>
-                <span
-                    class="text-[10px] font-mono tabular-nums shrink-0"
-                    style=format!("color: {color}")
-                >
-                    {move || format!("{:.0}%  ({}/{})", pct.get(), value.get(), total.get())}
-                </span>
-            </div>
-            <div class="relative h-1.5 rounded-full bg-surface-overlay/60 border border-edge-subtle/40 overflow-hidden">
+        <div class=READING_ROW>
+            <span class="truncate text-fg-secondary">{label}</span>
+            <div class="relative h-1.5 overflow-hidden rounded-full bg-surface-active">
                 <div
-                    class="absolute inset-y-0 left-0 w-full origin-left rounded-full transition-transform duration-500 will-change-transform"
-                    style=move || format!(
-                        "transform: scaleX({:.4}); \
-                         background: linear-gradient(90deg, {color}66, {color}ff); \
-                         box-shadow: 0 0 6px {color}77",
-                        pct.get() / 100.0
-                    )
+                    class="absolute inset-0 origin-left rounded-full bg-accent transition-transform duration-500 will-change-transform"
+                    style:transform=move || format!("scaleX({:.4})", share.get())
                 />
             </div>
+            <span class="text-right tabular-nums text-fg-primary">
+                {move || format!("{:.0}%", share.get() * 100.0)}
+            </span>
         </div>
     }
 }

@@ -1,6 +1,8 @@
-//! Which half of the Effects page a phone shows, and how it lives in the URL.
+//! Which half of the Effects page a narrow layout shows, and how it lives in
+//! the URL.
 //!
-//! Phones split the page into Browse (the grid) and Controls (the live
+//! A phone, and any window that leaves the page too little room for two
+//! columns, splits the page into Browse (the grid) and Controls (the live
 //! preview and controls). The view is part of the address: Controls is
 //! `?view=controls` and Browse is the bare page. Every switch writes the URL
 //! and the page reads its view back from it, so a link to Controls always
@@ -14,7 +16,7 @@ pub const VIEW_PARAM: &str = "view";
 /// The element id of the tab panel both view tabs control.
 pub const PANEL_ID: &str = "effects-view-panel";
 
-/// One half of the phone Effects page.
+/// One half of the Effects page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PhoneView {
     /// The effect grid.

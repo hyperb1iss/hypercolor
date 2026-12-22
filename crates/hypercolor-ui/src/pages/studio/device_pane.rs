@@ -16,30 +16,37 @@ use leptos_icons::Icon;
 use wasm_bindgen::JsCast;
 
 use hypercolor_types::scene::ZoneRole;
+use hypercolor_types::spatial::Output;
 
 use crate::api::{self, DeviceSummary};
-use crate::app::{CapabilitiesContext, DevicesContext};
+use crate::app::{CapabilitiesContext, DeviceNames, DevicesContext, EffectsContext};
 use crate::channel_names;
+use crate::components::bottom_sheet::prefers_reduced_motion;
+use crate::components::device_card::{brand_label, classify_brand};
 use crate::components::page_search_bar::PAGE_SEARCH_INPUT_ID;
 use crate::components::section_label::{LabelSize, LabelTone, label_class};
 use crate::components::silk_select::SilkSelect;
 use crate::components::zone_tabs::ZoneDot;
 use crate::icons::*;
+use crate::layout_utils;
 use crate::pointer_gesture::listener_element;
 use crate::toasts;
 use crate::zones::shown::{SceneEdit, primary_scene, refusal};
 
 use super::StudioContext;
 use super::device_assignment::{DeviceMeta, ZoneDeviceRow, saved_only_device_rows};
-use super::device_card::{CardMode, Elsewhere, StudioDeviceCard, fetch_attachments_if_needed};
+use super::device_card::{
+    CardMode, Elsewhere, StudioDeviceCard, device_card_dom_id, fetch_attachments_if_needed,
+};
 use super::drag::{DragController, FocusReturn};
 use super::drag_model::DropTarget;
 use super::move_menu::{MoveMenuAnchor, is_menu_key};
 use super::moves::zone_device_payload;
 use super::offline_device_card::OfflineDeviceCard;
 use super::pane_model::{
-    PaneInputs, PaneModel, ZoneSection, build_pane, normalize_search, parse_unassigned_policy,
-    section_count, shows_unassigned, unassigned_policy_options, unassigned_policy_value,
+    PaneInputs, PaneModel, ZoneSection, build_pane, found_outputs, normalize_search,
+    output_lists_fold, parse_unassigned_policy, section_count, selection_home, shows_unassigned,
+    unassigned_policy_options, unassigned_policy_value,
 };
 use super::surface::{Surface, surfaces_from_zones};
 
@@ -86,11 +93,66 @@ pub fn reveal_pane_zone(studio: StudioContext, zone_id: &str) {
     });
 }
 
+/// How long a card's output list takes to open, in milliseconds; a row in
+/// it has its place only then.
+const LIST_OPENS_MS: u64 = 220;
+
+/// Where the pane's cards sit: one column beside the canvas, two when the
+/// pane runs the width of the page beneath it.
+const CARD_GRID: &str = "grid grid-cols-1 items-start gap-1.5 @min-[480px]:grid-cols-2";
+
+/// Height of the pane's sticky zone header, which covers whatever scrolls
+/// under it.
+const PANE_HEADER: f64 = 36.0;
+
+/// Scroll the pane just far enough to show `element` whole, below the
+/// sticky header. An element already in view does not move.
+fn reveal_in_pane(element: &web_sys::Element) {
+    let Some(pane) = element.closest("[data-pane-scroll]").ok().flatten() else {
+        return;
+    };
+    let (view, item) = (
+        pane.get_bounding_client_rect(),
+        element.get_bounding_client_rect(),
+    );
+    let above = item.top() - (view.top() + PANE_HEADER);
+    let below = item.bottom() - (view.bottom() - 8.0);
+    let travel = if above < 0.0 {
+        above
+    } else if below > 0.0 {
+        // Taller than the pane: its top is what to show.
+        below.min(above)
+    } else {
+        return;
+    };
+    let options = web_sys::ScrollToOptions::new();
+    options.set_top(f64::from(pane.scroll_top()) + travel);
+    options.set_behavior(if prefers_reduced_motion() {
+        web_sys::ScrollBehavior::Instant
+    } else {
+        web_sys::ScrollBehavior::Smooth
+    });
+    pane.scroll_to_with_scroll_to_options(&options);
+}
+
+/// The pane row of one output, if its card lists it and shows it: a row the
+/// search has hidden has no place to scroll to.
+fn output_row(output_id: &str) -> Option<web_sys::Element> {
+    let rows = document()
+        .query_selector_all("[data-pane-scroll] [data-output-id]")
+        .ok()?;
+    (0..rows.length())
+        .filter_map(|index| rows.item(index)?.dyn_into::<web_sys::Element>().ok())
+        .find(|row| row.get_attribute("data-output-id").as_deref() == Some(output_id))
+        .filter(|row| row.get_bounding_client_rect().height() > 0.0)
+}
+
 #[component]
 pub fn DevicePane() -> impl IntoView {
     let studio = expect_context::<StudioContext>();
     let drag = expect_context::<DragController>();
     let devices = expect_context::<DevicesContext>();
+    let device_names = expect_context::<DeviceNames>();
     let search = RwSignal::new(String::new());
     let query = Memo::new(move |_| normalize_search(&search.get()));
     provide_context(super::offline_device_card::SavedControllersRefresh(
@@ -114,16 +176,42 @@ pub fn DevicePane() -> impl IntoView {
         })
     });
 
-    // Every name a device answers to in search beyond its own: its
-    // channels (as the hardware and the user name them), the components
-    // bound to them, and "screen" for a device that has one.
+    let effects = use_context::<EffectsContext>();
+    // The face each placed screen shows, by its device's layout id.
+    let shown_faces = Memo::new(move |_| {
+        let effect_name = |effect_id: &str| {
+            effects?.effects_index.with(|index| {
+                index
+                    .iter()
+                    .find(|entry| entry.effect.id == effect_id)
+                    .map(|entry| entry.effect.name.clone())
+            })
+        };
+        studio.screens.placed.with(|placed| {
+            placed
+                .iter()
+                .filter_map(|screen| {
+                    let face = studio.screens.card_face_name(studio, screen, effect_name)?;
+                    Some((screen.layout_id.clone(), face))
+                })
+                .collect::<HashMap<_, _>>()
+        })
+    });
+
+    // Every name a device answers to in search beyond its own: who made
+    // it, its channels (as the hardware and the user name them), the
+    // components bound to them, and for a device with a screen, "screen"
+    // and the face on it.
     let search_terms = Memo::new(move |_| {
         let attachments = studio.attachment_cache.get();
+        let faces = shown_faces.get();
         registry
             .get()
             .into_iter()
             .map(|device| {
-                let mut terms = Vec::new();
+                let mut terms = vec![device_names.of(&device)];
+                terms.extend(brand_label(&classify_brand(&device)));
+                terms.extend(faces.get(&device.layout_device_id).cloned());
                 for channel in &device.segments {
                     if matches!(
                         channel.topology_hint,
@@ -132,11 +220,7 @@ pub fn DevicePane() -> impl IntoView {
                         terms.push("Screen".to_owned());
                     }
                     terms.push(channel.name.clone());
-                    terms.push(channel_names::effective_channel_name(
-                        &device.id,
-                        &channel.id,
-                        &channel.name,
-                    ));
+                    terms.push(channel_names::effective_channel_name(&device, channel));
                 }
                 for binding in attachments.get(&device.id).into_iter().flatten() {
                     terms.push(binding.template_name.clone());
@@ -205,18 +289,107 @@ pub fn DevicePane() -> impl IntoView {
         })
     });
 
+    // What the search finds in the open zone, for the canvas to light: the
+    // outputs it names, or all of a device it names no output of.
+    let found = Memo::new(move |_| {
+        let query = query.get();
+        if query.is_empty() {
+            return HashSet::new();
+        }
+        let hits: HashSet<String> = pane.with(|pane| {
+            pane.active
+                .iter()
+                .flat_map(|section| &section.devices)
+                .map(|entry| entry.row.device_id.clone())
+                .collect()
+        });
+        let outputs = studio.active_scene.with(|scene| {
+            let active = studio.selected_surface_id.get();
+            scene
+                .iter()
+                .flat_map(|scene| &scene.zones)
+                .find(|zone| Some(zone.id.to_string()) == active)
+                .map(api::zone_outputs)
+                .unwrap_or_default()
+        });
+        registry.with(|devices| {
+            studio.attachment_cache.with(|attachments| {
+                devices
+                    .iter()
+                    .filter(|device| hits.contains(&device.layout_device_id))
+                    .flat_map(|device| {
+                        let own: Vec<_> = outputs
+                            .iter()
+                            .filter(|output| output.device_id == device.layout_device_id)
+                            .collect();
+                        let bindings = attachments
+                            .get(&device.id)
+                            .map(Vec::as_slice)
+                            .unwrap_or_default();
+                        let names: Vec<Vec<String>> = own
+                            .iter()
+                            .map(|output| output_names(output, devices, bindings, &query))
+                            .collect();
+                        let flags =
+                            found_outputs(&query, &names).unwrap_or_else(|| vec![true; own.len()]);
+                        own.into_iter()
+                            .zip(flags)
+                            .filter(|(_, found)| *found)
+                            .map(|(output, _)| output.id.clone())
+                            .collect::<Vec<_>>()
+                    })
+                    .collect()
+            })
+        })
+    });
+    Effect::new(move |_| studio.found_output_ids.set(found.get()));
+    on_cleanup(move || {
+        studio.found_output_ids.try_set(HashSet::new());
+    });
+
+    // A light picked on the canvas brings its card into view, or its own
+    // row once the list it sits in has opened. One picked here is in view
+    // already, and nothing moves.
+    Effect::new(move |_| {
+        let selected = studio.selected_output_ids.get();
+        let home = studio.active_scene.with_untracked(|scene| {
+            let active = studio.selected_surface_id.get_untracked()?;
+            let zone = scene
+                .as_ref()?
+                .zones
+                .iter()
+                .find(|zone| zone.id.to_string() == active)?;
+            let (device_id, output_id) = selection_home(&api::zone_outputs(zone), &selected)?;
+            Some((device_card_dom_id(&active, &device_id), output_id))
+        });
+        let Some((card_id, output_id)) = home else {
+            return;
+        };
+        set_timeout(
+            move || {
+                let element = output_id
+                    .and_then(|id| output_row(&id))
+                    .or_else(|| document().get_element_by_id(&card_id));
+                if let Some(element) = element {
+                    reveal_in_pane(&element);
+                }
+            },
+            std::time::Duration::from_millis(LIST_OPENS_MS),
+        );
+    });
+
     view! {
         // Touch drags start here, so the pane listens for touchmove from
         // a touch's first move; see `DragController::on_touch_move`.
         <div
-            class="flex h-full flex-col border-r border-edge-subtle/70 bg-surface-raised/40"
+            class="flex h-full flex-col border-edge-subtle/70 bg-surface-raised/40 md:border-r"
             on:touchmove=move |ev| drag.on_touch_move(&ev)
         >
-            <PaneSearch search=search />
-            <div class="studio-zone-content scrollbar-none flex-1 overflow-y-auto px-3 pb-3" data-pane-scroll="">
-                <ActiveZoneSection pane=pane lights=lights registry=registry />
+            <PaneSearch search=search found=found />
+            <div class="studio-zone-content scrollbar-none @container flex-1 overflow-y-auto px-3 pb-3" data-pane-scroll="">
+                <ActiveZoneSection pane=pane lights=lights registry=registry query=query />
                 <OtherZones pane=pane lights=lights registry=registry />
-                <UnassignedSection pane=pane lights=lights registry=registry />
+                <UnassignedSection pane=pane lights=lights registry=registry query=query />
             </div>
         </div>
     }
@@ -233,6 +406,38 @@ fn summary_for(registry: &[DeviceSummary], row: &ZoneDeviceRow) -> Option<Device
         .cloned()
 }
 
+/// Every name a search of the pane for `query` knows an output by.
+fn output_names(
+    output: &Output,
+    devices: &[DeviceSummary],
+    bindings: &[api::ComponentBindingSummary],
+    query: &str,
+) -> Vec<String> {
+    let mut names = layout_utils::searched_output_names(output, devices, query);
+    names.extend(output.zone_name.clone());
+    let slot = output
+        .attachment
+        .as_ref()
+        .map(|part| part.slot_id.as_str())
+        .or(output.zone_name.as_deref());
+    names.extend(
+        slot.and_then(|slot| layout_utils::effective_slot_name(&output.device_id, slot, devices)),
+    );
+    // The driver and the layout can each spell a channel their own way, so
+    // a component is found by whichever one it is saved under.
+    let segment = slot
+        .and_then(|slot| layout_utils::device_segment(&output.device_id, slot, devices))
+        .map(|(_, segment)| segment.name.as_str());
+    let spellings = [slot, output.zone_name.as_deref(), segment];
+    for binding in bindings.iter().filter(|binding| {
+        layout_utils::attachment_binding_matches_slot_alias(&binding.slot_id, spellings)
+    }) {
+        names.push(binding.template_name.clone());
+        names.extend(binding.name.clone());
+    }
+    names
+}
+
 /// Section 1: the active zone. Its header names the zone and counts its
 /// devices, sticks while the pane scrolls, and never collapses.
 #[component]
@@ -240,6 +445,7 @@ fn ActiveZoneSection(
     pane: Memo<PaneModel>,
     lights: Memo<Vec<Surface>>,
     registry: Memo<Vec<DeviceSummary>>,
+    query: Memo<String>,
 ) -> impl IntoView {
     let drag = expect_context::<DragController>();
     let section = Memo::new(move |_| pane.with(|pane| pane.active.clone()));
@@ -279,7 +485,7 @@ fn ActiveZoneSection(
                                 }
                             })
                     }}
-                    <span class="font-mono text-[10px] tabular-nums text-fg-tertiary/70">
+                    <span class="font-mono text-caption tabular-nums text-fg-tertiary">
                         {move || {
                             section
                                 .get()
@@ -307,11 +513,19 @@ fn ActiveZoneSection(
                                 "No devices yet. Move some here from another zone, or add them from Unassigned."
                             };
                             view! {
-                                <div class="rounded-lg border border-dashed border-edge-subtle/45 px-3 py-4 text-center text-[11px] text-fg-tertiary/60">
+                                <div class="rounded-lg border border-dashed border-edge-subtle/45 px-3 py-4 text-center text-caption text-fg-tertiary">
                                     {note}
                                 </div>
                             }
                         });
+                    let listed = section
+                        .devices
+                        .iter()
+                        .filter_map(|entry| summary_for(&devices, &entry.row))
+                        .map(|device| device.segments.len())
+                        .filter(|channels| layout_utils::card_lists_channels(*channels))
+                        .sum();
+                    let folds = output_lists_fold(listed);
                     let cards = section
                         .devices
                         .iter()
@@ -333,7 +547,8 @@ fn ActiveZoneSection(
                                     device=summary_for(&devices, &entry.row)
                                     select=zone_id.clone()
                                     elsewhere=elsewhere
-                                    searching=searching.get()
+                                    query=query.get()
+                                    folds=folds
                                 />
                             }
                         })
@@ -361,7 +576,7 @@ fn ActiveZoneSection(
                                             LabelSize::Micro,
                                             LabelTone::Default,
                                         )>"Offline"</span>
-                                        <span class="font-mono text-[9px] tabular-nums text-fg-tertiary/60">
+                                        <span class="font-mono text-micro tabular-nums text-fg-tertiary">
                                             {count}
                                         </span>
                                     </div>
@@ -369,7 +584,7 @@ fn ActiveZoneSection(
                                 </div>
                             }
                         });
-                    view! { {empty_note} {cards} {offline} }.into_any()
+                    view! { {empty_note} <div class=CARD_GRID>{cards}</div> {offline} }.into_any()
                 }}
             </div>
         </section>
@@ -493,7 +708,7 @@ fn OtherZoneRow(
                 <span class="min-w-0 flex-1 truncate text-[12px] font-medium text-fg-secondary">
                     {name}
                 </span>
-                <span class="shrink-0 font-mono text-[10px] tabular-nums text-fg-tertiary/70">
+                <span class="shrink-0 font-mono text-caption tabular-nums text-fg-tertiary">
                     {count}
                 </span>
             </button>
@@ -510,7 +725,7 @@ fn OtherZoneRow(
                 >
                     {if rows.is_empty() {
                         view! {
-                            <div class="px-2 py-1 text-[10px] text-fg-tertiary/55">"No devices"</div>
+                            <div class="px-2 py-1 text-caption text-fg-tertiary">"No devices"</div>
                         }
                             .into_any()
                     } else {
@@ -565,6 +780,8 @@ fn CompactDeviceRow(
         row.name.clone()
     };
     let label_title = label.clone();
+    let device_names = expect_context::<DeviceNames>();
+    let shown_id = row.device_id.clone();
     let dom_id = compact_row_dom_id(&zone_id, &row.device_id);
     let payload = {
         let (zone_id, device_id, label) = (zone_id.clone(), row.device_id.clone(), label.clone());
@@ -615,10 +832,15 @@ fn CompactDeviceRow(
                 class="h-3.5 w-0.5 shrink-0 rounded-full bg-fg-tertiary/40"
                 style=move || accent.get().unwrap_or_default()
             />
-            <span class="min-w-0 flex-1 truncate text-[11px] text-fg-secondary" title=label_title>
-                {label}
+            <span class="min-w-0 flex-1 truncate text-caption text-fg-secondary" title=label_title>
+                {move || {
+                    device_names
+                        .get(&shown_id)
+                        .filter(|_| !offline)
+                        .unwrap_or_else(|| label.clone())
+                }}
             </span>
-            <span class="shrink-0 font-mono text-[9px] tabular-nums text-fg-tertiary/60">
+            <span class="shrink-0 font-mono text-micro tabular-nums text-fg-tertiary">
                 {(row.led_count > 0).then_some(row.led_count)}
             </span>
         </div>
@@ -632,6 +854,7 @@ fn UnassignedSection(
     pane: Memo<PaneModel>,
     lights: Memo<Vec<Surface>>,
     registry: Memo<Vec<DeviceSummary>>,
+    query: Memo<String>,
 ) -> impl IntoView {
     let studio = expect_context::<StudioContext>();
     let drag = expect_context::<DragController>();
@@ -655,7 +878,7 @@ fn UnassignedSection(
             >
                 <div class="flex items-center gap-1.5 px-1">
                     <span class=label_class(LabelSize::Small, LabelTone::Default)>"Unassigned"</span>
-                    <span class="font-mono text-[10px] tabular-nums text-fg-tertiary/70">
+                    <span class="font-mono text-caption tabular-nums text-fg-tertiary">
                         {move || {
                             section
                                 .with(|section| {
@@ -670,13 +893,14 @@ fn UnassignedSection(
                     let rows = section.with(|section| section.rows.clone());
                     if rows.is_empty() {
                         return view! {
-                            <div class="px-1 text-[10px] text-fg-tertiary/55">"Nothing unassigned"</div>
+                            <div class="px-1 text-caption text-fg-tertiary">"Nothing unassigned"</div>
                         }
                             .into_any();
                     }
                     let target = studio.selected_surface_id.get().unwrap_or_default();
                     let devices = registry.get();
-                    rows.into_iter()
+                    let cards = rows
+                        .into_iter()
                         .map(|row| {
                             match summary_for(&devices, &row) {
                                 Some(device) => view! {
@@ -685,7 +909,9 @@ fn UnassignedSection(
                                         device=Some(device)
                                         select=target.clone()
                                         mode=CardMode::Unassigned
-                                        searching=searching.get()
+                                        query=query.get()
+                                        // Its channels matter once it is placed.
+                                        folds=true
                                     />
                                 }
                                     .into_any(),
@@ -695,8 +921,8 @@ fn UnassignedSection(
                                     .into_any(),
                             }
                         })
-                        .collect_view()
-                        .into_any()
+                        .collect_view();
+                    view! { <div class=CARD_GRID>{cards}</div> }.into_any()
                 }}
             </section>
         </Show>
@@ -775,13 +1001,13 @@ fn UnassignedPolicy(lights: Memo<Vec<Surface>>) -> impl IntoView {
                             })
                             aria_label="Outputs in no zone"
                             fit_options=true
-                            class="rounded-md border border-edge-subtle/60 bg-surface-overlay/40 px-2 py-1 text-[11px] text-fg-secondary"
+                            class="rounded-md border border-edge-subtle/60 bg-surface-overlay/40 px-2 py-1 text-caption text-fg-secondary"
                         />
                     }
                         .into_any()
                 } else {
                     view! {
-                        <span class="block truncate text-right text-[11px] text-fg-tertiary">
+                        <span class="block truncate text-right text-caption text-fg-tertiary">
                             {move || label.get()}
                         </span>
                     }
@@ -794,9 +1020,11 @@ fn UnassignedPolicy(lights: Memo<Vec<Surface>>) -> impl IntoView {
 
 /// The pane's search field. It owns the page search id, so the shell's
 /// `/` shortcut lands here; focusing it on a narrow viewport opens the
-/// drawer it lives in. Escape clears a term, then leaves the field.
+/// drawer it lives in. Enter selects what the search found in the open
+/// zone, ready to drag or to take a layer. Escape clears a term, then
+/// leaves the field.
 #[component]
-fn PaneSearch(search: RwSignal<String>) -> impl IntoView {
+fn PaneSearch(search: RwSignal<String>, found: Memo<HashSet<String>>) -> impl IntoView {
     let studio = expect_context::<StudioContext>();
     let placeholder = "Search devices";
     view! {
@@ -809,21 +1037,26 @@ fn PaneSearch(search: RwSignal<String>) -> impl IntoView {
                 type="text"
                 placeholder=placeholder
                 aria-label=placeholder
-                class="w-full rounded-lg border border-edge-subtle bg-surface-overlay/60 py-1.5 pl-8 pr-8 text-[12px] text-fg-primary placeholder-fg-tertiary transition-[border-color,box-shadow] duration-300 focus:border-accent-muted focus:outline-none search-glow glow-ring"
+                class="w-full rounded-lg border border-edge-subtle bg-surface-overlay/60 py-1.5 pl-8 pr-14 text-xs text-fg-primary placeholder-fg-tertiary transition-[border-color,box-shadow] duration-300 focus:border-accent-muted focus:outline-none search-glow glow-ring"
                 prop:value=move || search.get()
                 on:input=move |ev| search.set(event_target_value(&ev))
                 on:focus=move |_| {
-                    // Below Tailwind's `lg` breakpoint the pane is a drawer.
+                    // Below Tailwind's `md` breakpoint the pane is a drawer.
                     let narrow = window()
                         .inner_width()
                         .ok()
                         .and_then(|width| width.as_f64())
-                        .is_some_and(|width| width < 1024.0);
+                        .is_some_and(|width| width < 768.0);
                     if narrow {
                         studio.pane_drawer.set(true);
                     }
                 }
                 on:keydown=move |ev: web_sys::KeyboardEvent| {
+                    if ev.key() == "Enter" && found.with_untracked(|found| !found.is_empty()) {
+                        ev.prevent_default();
+                        studio.selected_output_ids.set(found.get_untracked());
+                        return;
+                    }
                     if ev.key() != "Escape" {
                         return;
                     }
@@ -840,8 +1073,8 @@ fn PaneSearch(search: RwSignal<String>) -> impl IntoView {
                     }
                 }
             />
-            <kbd class="pointer-events-none absolute right-5 top-1/2 mt-0.5 -translate-y-1/2 rounded border border-edge-subtle bg-surface-overlay/30 px-1.5 py-0.5 font-mono text-[9px] text-fg-tertiary">
-                "/"
+            <kbd class="pointer-events-none absolute right-5 top-1/2 mt-0.5 -translate-y-1/2 rounded border border-edge-subtle bg-surface-overlay/30 px-1.5 py-0.5 font-mono text-micro text-fg-tertiary">
+                {move || if found.with(HashSet::is_empty) { "/" } else { "Enter" }}
             </kbd>
         </div>
     }

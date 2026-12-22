@@ -135,9 +135,13 @@ pub struct StudioContext {
     /// must outlive the DOM that renders it; one shared slot also means
     /// opening a menu closes the previous one.
     pub rail_disclosure: RwSignal<Option<String>>,
-    /// Device cards whose folded output list is open, by the list's
-    /// element id. Kept here for the same reason as `rail_disclosure`.
-    pub open_output_lists: RwSignal<HashSet<String>>,
+    /// Device cards whose output list was opened or shut, by the list's
+    /// element id; a list nobody touched follows its zone's default. Kept
+    /// here for the same reason as `rail_disclosure`.
+    pub output_lists: RwSignal<HashMap<String, bool>>,
+    /// Outputs of the open zone the pane's search finds. The canvas lights
+    /// them for as long as the search runs.
+    pub found_output_ids: RwSignal<HashSet<String>>,
     /// An in-flight zone rename: `(zone id, draft text)`. Lives here so a
     /// tab strip rebuild mid-typing does not eat the field or the text.
     pub zone_rename_draft: RwSignal<Option<(String, String)>>,
@@ -360,7 +364,10 @@ fn StudioWorkspace() -> impl IntoView {
     Effect::new(move |_| {
         storage::set(PANE_WIDTH_KEY, &pane_width.get().to_string());
     });
-    let pane_drag_start = StoredValue::new(0.0_f64);
+    // Where a drag of the divider began: the width it was drawn at, and the
+    // one chosen before it.
+    let pane_drag_start = StoredValue::new((0.0_f64, 0.0_f64));
+    let pane_ref = NodeRef::<leptos::html::Div>::new();
 
     // Narrow viewports collapse the pane into a slide-over drawer (§13).
     let pane_drawer = RwSignal::new(false);
@@ -452,7 +459,8 @@ fn StudioWorkspace() -> impl IntoView {
         }
     });
     let rail_disclosure = RwSignal::new(None::<String>);
-    let open_output_lists = RwSignal::new(HashSet::<String>::new());
+    let output_lists = RwSignal::new(HashMap::<String, bool>::new());
+    let found_output_ids = RwSignal::new(HashSet::<String>::new());
     let zone_rename_draft = RwSignal::new(None::<(String, String)>);
     let pointer_output_id = RwSignal::new(None::<String>);
 
@@ -550,7 +558,8 @@ fn StudioWorkspace() -> impl IntoView {
         attachment_cache,
         render_canvas_size,
         rail_disclosure,
-        open_output_lists,
+        output_lists,
+        found_output_ids,
         zone_rename_draft,
         pane_expanded,
         pane_auto_expanded,
@@ -630,12 +639,12 @@ fn StudioWorkspace() -> impl IntoView {
                     <ZoneStrip />
                 </HeaderToolbar>
             </PageHeader>
-            // Narrow-viewport drawer toggle; the pane sits beside the Stage
-            // on `lg` and up, so this strip is hidden there.
-            <div class="flex shrink-0 items-center justify-between gap-2 border-b border-edge-subtle/70 bg-surface-raised/40 px-3 py-2 lg:hidden">
+            // Phones open the pane as a drawer from here. From `md` up it
+            // sits beside the Stage, so this strip is hidden there.
+            <div class="flex shrink-0 items-center justify-between gap-2 border-b border-edge-subtle/70 bg-surface-raised/40 px-3 py-2 md:hidden">
                 <button
                     type="button"
-                    class="inline-flex items-center gap-1.5 rounded-lg border border-edge-subtle/70 bg-surface-overlay/40 px-2.5 py-1.5 text-[11px] font-medium text-fg-secondary btn-press max-md:min-h-11 max-md:px-3.5 max-md:text-xs"
+                    class="inline-flex items-center gap-1.5 rounded-lg border border-edge-subtle/70 bg-surface-overlay/40 px-2.5 py-1.5 text-caption font-medium text-fg-secondary btn-press max-md:min-h-11 max-md:px-3.5 max-md:text-xs"
                     on:click=move |_| pane_drawer.set(true)
                 >
                     <Icon icon=LuLightbulb width="13px" height="13px" />
@@ -653,7 +662,13 @@ fn StudioWorkspace() -> impl IntoView {
             </div>
 
             <div
-                class="relative flex min-h-0 flex-1 overflow-hidden"
+                // Named so the layout can ask how much room navigation leaves
+                // the workspace: with too little for the pane beside the
+                // canvas, `input.css` puts the pane beneath it. Its height
+                // counts too, and comes from the page, never its content.
+                class="studio-room relative flex min-h-0 flex-1 overflow-hidden"
+                style:--stage-h=move || format!("{}%", stage_height.get())
+                data-layers=move || composition_open.get().to_string()
                 role="tabpanel"
                 id=ZONE_PANEL_ID
                 aria-labelledby=panel_label
@@ -665,35 +680,46 @@ fn StudioWorkspace() -> impl IntoView {
                     // deliberately covers the bar instead of stacking above
                     // it. Keep bracket class syntax out of comments; the
                     // Tailwind scanner reads them and emits dead rules.
-                    class="studio-device-drawer w-80 shrink-0 overflow-hidden lg:w-[var(--pane-w)] max-lg:fixed max-lg:inset-y-0 max-lg:left-0 max-lg:z-[45] max-lg:max-w-[85vw] max-lg:bg-surface-base max-lg:border-r max-lg:border-edge-subtle/70 max-md:pb-[env(safe-area-inset-bottom)]"
-                    class=("max-lg:-translate-x-full", move || !pane_drawer.get())
+                    class="studio-device-drawer w-80 shrink-0 overflow-hidden md:w-[min(var(--pane-w),38%)] max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-[45] max-md:max-w-[85vw] max-md:bg-surface-base max-md:border-r max-md:border-edge-subtle/70 max-md:pb-[env(safe-area-inset-bottom)]"
+                    class=("max-md:-translate-x-full", move || !pane_drawer.get())
                     style:--pane-w=move || format!("{}px", pane_width.get())
+                    node_ref=pane_ref
                 >
                     <DevicePane />
                 </div>
-                <div class="hidden lg:contents">
+                <div class="studio-pane-handle hidden md:contents">
                     <ResizeHandle
                         on_drag_start=Callback::new(move |()| {
-                            pane_drag_start.set_value(pane_width.get_untracked());
+                            // From where the divider is: a narrow workspace
+                            // draws the pane under its chosen width.
+                            let drawn = pane_ref
+                                .get_untracked()
+                                .map(|pane| pane.get_bounding_client_rect().width());
+                            let chosen = pane_width.get_untracked();
+                            pane_drag_start.set_value((drawn.unwrap_or(chosen), chosen));
                         })
                         on_drag=Callback::new(move |delta: f64| {
-                            let next = (pane_drag_start.get_value() + delta)
-                                .clamp(PANE_WIDTH_RANGE.0, PANE_WIDTH_RANGE.1);
-                            pane_width.set(next);
+                            let (drawn, chosen) = pane_drag_start.get_value();
+                            // Back where it began, which is also how a
+                            // cancelled drag ends: nothing was chosen.
+                            pane_width.set(if delta == 0.0 {
+                                chosen
+                            } else {
+                                (drawn + delta).clamp(PANE_WIDTH_RANGE.0, PANE_WIDTH_RANGE.1)
+                            });
                         })
                         on_drag_end=Callback::new(|()| {})
                     />
                 </div>
                 // Query the space left after navigation and the resizable device pane.
-                // The side rail needs 420px, the canvas 480px plus its two 8px gutters.
+                // The panel needs 380px beside the canvas, and the canvas 480px.
                 <div
                     class="@container relative min-w-0 flex-1 overflow-clip"
-                    style:--stage-h=move || format!("{}%", stage_height.get())
                 >
                     <div
-                        class="relative h-full"
-                        class=("@min-[916px]:mr-[420px]", move || composition_open.get())
-                        class=("@max-[916px]:h-[var(--stage-h)]", move || composition_open.get())
+                        class="studio-stage relative h-full"
+                        class=("@min-[860px]:mr-[380px]", move || composition_open.get())
+                        class=("@max-[860px]:h-[var(--stage-h)]", move || composition_open.get())
                     >
                         <ZoneLayoutProvider
                             selected_zone_id=selected_surface_id
@@ -722,7 +748,7 @@ fn StudioWorkspace() -> impl IntoView {
                         // (45): while the drawer is open a tap anywhere
                         // outside it, nav bar included, closes it instead of
                         // navigating away.
-                        class="fixed inset-0 z-[42] bg-black/55 lg:hidden"
+                        class="fixed inset-0 z-[42] bg-black/55 md:hidden"
                         on:click=move |_| pane_drawer.set(false)
                     />
                 </Show>

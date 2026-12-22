@@ -1,3 +1,5 @@
+//! Adds an effect from a file: pick it, see what it is, install it.
+
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -10,6 +12,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::api;
 use crate::app::EffectsContext;
+use crate::components::modal::Modal;
 use crate::icons::*;
 use crate::toasts;
 
@@ -25,13 +28,14 @@ struct InstallPreview {
     warnings: Vec<String>,
 }
 
+/// The button that picks an effect file, and the dialog that shows what is
+/// in it before anything is installed.
 #[component]
 pub fn InstallEffectPanel() -> impl IntoView {
     let fx = expect_context::<EffectsContext>();
     let navigate = use_navigate();
     let input_ref = NodeRef::<html::Input>::new();
     let (panel_open, set_panel_open) = signal(false);
-    let (is_parsing, set_is_parsing) = signal(false);
     let (is_uploading, set_is_uploading) = signal(false);
     let (pending_file, set_pending_file) = signal(None::<web_sys::File>);
     let (preview, set_preview) = signal(None::<InstallPreview>);
@@ -46,11 +50,8 @@ pub fn InstallEffectPanel() -> impl IntoView {
 
     let close_panel = Callback::new(move |_| {
         set_panel_open.set(false);
-        set_is_parsing.set(false);
         set_is_uploading.set(false);
     });
-
-    let choose_another = open_picker;
 
     let on_change = move |ev: web_sys::Event| {
         let event = Change::from_event(ev);
@@ -59,7 +60,6 @@ pub fn InstallEffectPanel() -> impl IntoView {
         };
 
         set_panel_open.set(true);
-        set_is_parsing.set(true);
         set_preview.set(None);
         set_pending_file.set(None);
 
@@ -72,12 +72,10 @@ pub fn InstallEffectPanel() -> impl IntoView {
                 }
                 Err(error) => {
                     log::warn!("failed to read selected effect file: {error}");
-                    toasts::toast_error("Couldn't read the selected effect file.");
+                    toasts::toast_error("Couldn't read that file.");
                     set_panel_open.set(false);
                 }
             }
-
-            set_is_parsing.set(false);
         });
     };
 
@@ -99,10 +97,7 @@ pub fn InstallEffectPanel() -> impl IntoView {
                 match api::upload_effect(file).await {
                     Ok(installed) => {
                         fx.refresh_effects.run(());
-                        toasts::toast_success(&format!(
-                            "Installed {} with {} controls.",
-                            installed.name, installed.controls
-                        ));
+                        toasts::toast_success(&format!("{} is ready to use", installed.name));
                         set_panel_open.set(false);
                         set_preview.set(None);
                         set_pending_file.set(None);
@@ -112,7 +107,7 @@ pub fn InstallEffectPanel() -> impl IntoView {
                         navigate("/effects", Default::default());
                     }
                     Err(error) => {
-                        toasts::toast_error(&format!("Couldn't install effect: {error}"));
+                        toasts::toast_error(&format!("Couldn't install the effect: {error}"));
                     }
                 }
 
@@ -121,8 +116,17 @@ pub fn InstallEffectPanel() -> impl IntoView {
         })
     };
 
+    let installable = Memo::new(move |_| {
+        !is_uploading.get()
+            && preview.with(|preview| {
+                preview
+                    .as_ref()
+                    .is_some_and(|preview| preview.errors.is_empty())
+            })
+    });
+
     view! {
-        <div class="relative shrink-0">
+        <div class="shrink-0">
             <input
                 type="file"
                 accept=".html,text/html"
@@ -133,162 +137,156 @@ pub fn InstallEffectPanel() -> impl IntoView {
 
             <button
                 type="button"
-                class="inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-medium transition-all duration-200
-                       text-fg-primary bg-surface-overlay/70 border-edge-subtle hover:border-accent-muted
-                       hover:bg-surface-overlay glow-ring
-                       max-md:h-[44px] max-md:w-[44px] max-md:justify-center max-md:px-0"
+                class="inline-flex h-9 items-center gap-2 rounded-lg border border-edge-subtle bg-surface-overlay px-3 \
+                       text-xs font-medium text-fg-secondary transition-colors hover:border-edge-default \
+                       hover:text-fg-primary glow-ring max-md:h-[44px] max-md:w-[44px] max-md:justify-center max-md:px-0"
+                title="Add an effect from a file"
                 aria-label="Install effect"
                 on:click=move |_| open_picker.run(())
             >
-                <Icon icon=LuFolder width="14px" height="14px" />
-                <span class="max-md:hidden">{move || if is_uploading.get() { "Installing..." } else if is_parsing.get() { "Parsing..." } else { "Install Effect" }}</span>
+                <Icon icon=LuDownload width="14px" height="14px" />
+                <span class="max-md:hidden">"Install effect"</span>
             </button>
 
-            {move || panel_open.get().then(|| view! {
-                <div class="fixed inset-0 z-20" on:click=move |_| close_panel.run(()) />
-                <div
-                    class="absolute right-0 top-full z-30 mt-2 w-[380px] max-w-[calc(100vw-2rem)]
-                           rounded-xl border border-edge-subtle bg-surface-overlay/97 dropdown-glow
-                           backdrop-blur-xl"
+            <Show when=move || panel_open.get()>
+                <Modal
+                    on_close=close_panel
+                    label="Install effect"
+                    dismissible=Signal::derive(move || !is_uploading.get())
+                    container_class="fixed inset-0 z-50 flex items-center justify-center p-4 outline-none"
+                    backdrop_class="absolute inset-0 bg-black/60"
                 >
-                    <div class="flex items-center justify-between gap-3 border-b border-edge-subtle/70 px-4 py-3">
-                        <div>
-                            <div class="text-sm font-semibold text-fg-primary">"Install Custom Effect"</div>
-                            <div class="text-[11px] text-fg-tertiary">"Preview the artifact metadata before adding it to Hypercolor."</div>
+                    <div class="relative flex max-h-full w-full max-w-[420px] flex-col overflow-hidden rounded-xl \
+                                border border-edge-subtle bg-surface-overlay animate-enter-fade">
+                        <div class="flex items-center justify-between gap-3 border-b border-edge-subtle py-3 pl-4 pr-3">
+                            <h2 class="text-sm font-semibold text-fg-primary">"Install effect"</h2>
+                            <button
+                                type="button"
+                                class="flex size-7 items-center justify-center rounded-lg text-fg-tertiary \
+                                       transition-colors hover:bg-surface-hover hover:text-fg-primary \
+                                       disabled:opacity-50 pointer-coarse:size-[44px]"
+                                aria-label="Close"
+                                disabled=move || is_uploading.get()
+                                on:click=move |_| close_panel.run(())
+                            >
+                                <Icon icon=LuX width="15px" height="15px" />
+                            </button>
                         </div>
-                        <button
-                            type="button"
-                            class="rounded-lg border border-edge-subtle p-1.5 text-fg-tertiary transition-colors hover:text-fg-primary"
-                            on:click=move |_| close_panel.run(())
-                        >
-                            <Icon icon=LuX width="14px" height="14px" />
-                        </button>
-                    </div>
 
-                    <div class="space-y-4 px-4 py-4">
-                        {move || if is_parsing.get() {
-                            view! {
-                                <div class="flex items-center gap-3 rounded-xl border border-edge-subtle bg-surface-sunken/40 px-4 py-4 text-sm text-fg-secondary">
-                                    <span class="inline-flex animate-spin">
-                                        <Icon icon=LuLoader width="16px" height="16px" />
-                                    </span>
-                                    <span>"Reading metadata from the selected effect…"</span>
-                                </div>
-                            }.into_any()
-                        } else if let Some(preview) = preview.get() {
-                            let has_errors = !preview.errors.is_empty();
-                            let preview_for_title = preview.clone();
-                            let preview_for_desc = preview.clone();
-                            let preview_for_meta = preview.clone();
-                            let preview_for_errors = preview.clone();
-                            let preview_for_warnings = preview.clone();
-                            view! {
-                                <div class="space-y-4">
-                                    <div class="rounded-xl border border-edge-subtle bg-surface-sunken/45 px-4 py-4">
-                                        <div class="flex items-start justify-between gap-3">
-                                            <div class="min-w-0">
-                                                <div class="text-sm font-semibold text-fg-primary">{preview_for_title.title}</div>
-                                                <div class="mt-1 truncate text-[11px] text-fg-tertiary">{preview_for_title.file_name}</div>
-                                            </div>
-                                            <div
-                                                class="inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[10px] font-medium"
-                                                class=("bg-status-error/12", has_errors)
-                                                class=("text-status-error", has_errors)
-                                                class=("border-status-error/25", has_errors)
-                                                class=("bg-status-success/12", !has_errors)
-                                                class=("text-status-success", !has_errors)
-                                                class=("border-status-success/25", !has_errors)
-                                            >
-                                                <Icon icon=if has_errors { LuTriangleAlert } else { LuCircleCheck } width="12px" height="12px" />
-                                                {if has_errors { "Needs fixes" } else { "Ready" }}
-                                            </div>
-                                        </div>
-
-                                        <div class="mt-3 text-xs leading-relaxed text-fg-secondary">
-                                            {preview_for_desc.description.unwrap_or_else(|| "No description metadata found.".to_owned())}
-                                        </div>
-
-                                        <div class="mt-4 grid grid-cols-3 gap-2 text-[11px]">
-                                            <div class="rounded-xl border border-edge-subtle/70 bg-surface-base/40 px-3 py-2">
-                                                <div class="text-fg-tertiary">"Author"</div>
-                                                <div class="mt-1 truncate text-fg-primary">{preview_for_meta.author.unwrap_or_else(|| "Unknown".to_owned())}</div>
-                                            </div>
-                                            <div class="rounded-xl border border-edge-subtle/70 bg-surface-base/40 px-3 py-2">
-                                                <div class="text-fg-tertiary">"Controls"</div>
-                                                <div class="mt-1 text-fg-primary">{preview_for_meta.controls}</div>
-                                            </div>
-                                            <div class="rounded-xl border border-edge-subtle/70 bg-surface-base/40 px-3 py-2">
-                                                <div class="text-fg-tertiary">"Presets"</div>
-                                                <div class="mt-1 text-fg-primary">{preview_for_meta.presets}</div>
-                                            </div>
-                                        </div>
+                        <div class="min-h-0 flex-1 overflow-y-auto p-4">
+                            {move || match preview.get() {
+                                Some(preview) => view! { <InstallSummary preview=preview /> }.into_any(),
+                                None => view! {
+                                    <div class="flex items-center gap-2.5 text-xs text-fg-secondary">
+                                        <span class="flex animate-spin">
+                                            <Icon icon=LuLoader width="15px" height="15px" />
+                                        </span>
+                                        "Reading the file..."
                                     </div>
+                                }
+                                    .into_any(),
+                            }}
+                        </div>
 
-                                    {(!preview_for_errors.errors.is_empty()).then(|| view! {
-                                        <div class="rounded-xl border border-status-error/30 bg-status-error/8 px-4 py-3">
-                                            <div class="mb-2 flex items-center gap-2 text-xs font-medium text-status-error">
-                                                <Icon icon=LuTriangleAlert width="14px" height="14px" />
-                                                "Validation errors"
-                                            </div>
-                                            <ul class="space-y-1 text-[11px] text-fg-secondary">
-                                                {preview_for_errors.errors.into_iter().map(|error| view! {
-                                                    <li>{error}</li>
-                                                }).collect_view()}
-                                            </ul>
-                                        </div>
-                                    })}
-
-                                    {(!preview_for_warnings.warnings.is_empty()).then(|| view! {
-                                        <div class="rounded-xl border border-accent-muted/25 bg-accent-muted/6 px-4 py-3">
-                                            <div class="mb-2 flex items-center gap-2 text-xs font-medium text-fg-primary">
-                                                <Icon icon=LuInfo width="14px" height="14px" />
-                                                "Metadata notes"
-                                            </div>
-                                            <ul class="space-y-1 text-[11px] text-fg-secondary">
-                                                {preview_for_warnings.warnings.into_iter().map(|warning| view! {
-                                                    <li>{warning}</li>
-                                                }).collect_view()}
-                                            </ul>
-                                        </div>
-                                    })}
-                                </div>
-                            }.into_any()
-                        } else {
-                            view! {
-                                <div class="rounded-xl border border-dashed border-edge-subtle px-4 py-5 text-center text-xs text-fg-tertiary">
-                                    "Choose a built HTML effect to preview its metadata."
-                                </div>
-                            }.into_any()
-                        }}
+                        <div class="flex items-center justify-between gap-3 border-t border-edge-subtle px-4 py-3">
+                            <button
+                                type="button"
+                                class="h-8 rounded-lg border border-edge-subtle px-3 text-xs font-medium text-fg-secondary \
+                                       transition-colors hover:border-edge-default hover:text-fg-primary \
+                                       disabled:opacity-50 pointer-coarse:h-[44px]"
+                                disabled=move || is_uploading.get()
+                                on:click=move |_| open_picker.run(())
+                            >
+                                "Choose another file"
+                            </button>
+                            <button
+                                type="button"
+                                class="inline-flex h-8 items-center gap-2 rounded-lg border px-4 text-xs font-medium \
+                                       transition-colors disabled:cursor-not-allowed pointer-coarse:h-[44px]"
+                                class=("border-accent", installable)
+                                class=("bg-accent", installable)
+                                class=("text-white", installable)
+                                class=("hover:bg-accent-hover", installable)
+                                class=("border-edge-subtle", move || !installable.get())
+                                class=("bg-surface-sunken", move || !installable.get())
+                                class=("text-fg-tertiary", move || !installable.get())
+                                disabled=move || !installable.get()
+                                on:click=move |_| install_effect.run(())
+                            >
+                                {move || if is_uploading.get() { "Installing..." } else { "Install" }}
+                            </button>
+                        </div>
                     </div>
+                </Modal>
+            </Show>
+        </div>
+    }
+}
 
-                    <div class="flex items-center justify-between gap-3 border-t border-edge-subtle/70 px-4 py-3">
-                        <button
-                            type="button"
-                            class="rounded-xl border border-edge-subtle px-3 py-2 text-xs text-fg-secondary transition-colors hover:text-fg-primary"
-                            on:click=move |_| choose_another.run(())
-                        >
-                            "Choose Another"
-                        </button>
-                        <button
-                            type="button"
-                            class="inline-flex items-center gap-2 rounded-xl px-3 py-2 text-xs font-medium transition-all duration-200"
-                            class=("bg-accent/85", move || preview.get().is_some_and(|preview| preview.errors.is_empty()) && !is_uploading.get())
-                            class=("text-white", move || preview.get().is_some_and(|preview| preview.errors.is_empty()) && !is_uploading.get())
-                            class=("hover:bg-accent", move || preview.get().is_some_and(|preview| preview.errors.is_empty()) && !is_uploading.get())
-                            class=("cursor-not-allowed", move || preview.get().is_none_or(|preview| !preview.errors.is_empty()) || is_uploading.get())
-                            class=("bg-surface-sunken", move || preview.get().is_none_or(|preview| !preview.errors.is_empty()) || is_uploading.get())
-                            class=("text-fg-tertiary", move || preview.get().is_none_or(|preview| !preview.errors.is_empty()) || is_uploading.get())
-                            disabled=move || preview.get().is_none_or(|preview| !preview.errors.is_empty()) || is_uploading.get()
-                            on:click=move |_| install_effect.run(())
-                        >
-                            <span class=("inline-flex", true) class=("animate-spin", move || is_uploading.get())>
-                                <Icon icon=if is_uploading.get() { LuLoader } else { LuCheck } width="14px" height="14px" />
-                            </span>
-                            <span>{move || if is_uploading.get() { "Uploading…" } else { "Install in Hypercolor" }}</span>
-                        </button>
-                    </div>
+/// What the chosen file holds, and whether it can be installed.
+#[component]
+fn InstallSummary(preview: InstallPreview) -> impl IntoView {
+    let InstallPreview {
+        author,
+        controls,
+        description,
+        errors,
+        file_name,
+        presets,
+        title,
+        warnings,
+    } = preview;
+    let count = |count: usize, one: &str| match count {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        _ => Some(format!("{count} {one}s")),
+    };
+    let contents = [
+        author.map(|author| format!("by {author}")),
+        count(controls, "control"),
+        count(presets, "preset"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let subtitle = if contents.is_empty() {
+        file_name.clone()
+    } else {
+        contents
+    };
+
+    view! {
+        <div class="space-y-3 text-xs leading-relaxed">
+            <div>
+                <div class="text-sm font-semibold text-fg-primary">{title}</div>
+                <div class="truncate text-caption text-fg-tertiary" title=file_name>
+                    {subtitle}
                 </div>
+            </div>
+
+            {description.map(|description| view! { <p class="text-fg-secondary">{description}</p> })}
+
+            {(!errors.is_empty()).then(|| view! {
+                <div class="rounded-lg border border-status-error/40 px-3 py-2.5">
+                    <div class="flex items-center gap-2 font-medium text-status-error">
+                        <Icon icon=LuTriangleAlert width="14px" height="14px" />
+                        "This file can't be installed yet"
+                    </div>
+                    <p class="mt-1 text-fg-secondary">"The effect's author needs to fix these:"</p>
+                    <ul class="mt-1 list-disc space-y-0.5 pl-4 text-fg-secondary">
+                        {errors.into_iter().map(|error| view! { <li>{error}</li> }).collect_view()}
+                    </ul>
+                </div>
+            })}
+
+            {(!warnings.is_empty()).then(|| view! {
+                <details class="text-caption text-fg-tertiary">
+                    <summary class="cursor-pointer py-1 hover:text-fg-secondary">"Notes for the effect's author"</summary>
+                    <ul class="list-disc space-y-0.5 pl-4">
+                        {warnings.into_iter().map(|warning| view! { <li>{warning}</li> }).collect_view()}
+                    </ul>
+                </details>
             })}
         </div>
     }

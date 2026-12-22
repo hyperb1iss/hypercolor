@@ -9,9 +9,9 @@ use hypercolor_types::spatial::{LedTopology, NormalizedPosition, StripDirection}
 use hypercolor_ui::api::ZoneResource;
 use hypercolor_ui::pages::studio::device_assignment::{DeviceMeta, ZoneDeviceRow};
 use hypercolor_ui::pages::studio::pane_model::{
-    ElsewhereHint, PaneInputs, PaneModel, auto_expansion_ends, build_pane, elsewhere_label,
-    normalize_search, parse_unassigned_policy, row_matches, section_count, shows_unassigned,
-    unassigned_policy_options, unassigned_policy_value,
+    ElsewhereHint, PaneInputs, PaneModel, ZoneSection, auto_expansion_ends, build_pane,
+    elsewhere_label, normalize_search, parse_unassigned_policy, row_matches, section_count,
+    shows_unassigned, unassigned_policy_options, unassigned_policy_value,
 };
 
 /// A zone holding `(device id, segment, LEDs)` members, each placed.
@@ -300,6 +300,45 @@ fn row_matching_normalizes_and_treats_empty_as_everything() {
     assert!(row_matches(&row, "keyb", &terms));
     assert!(!row_matches(&row, "mouse", &terms));
     assert_eq!(section_count(2, 19, false), "19");
+}
+
+/// "Desk corner" is on the canvas and nowhere else: neither the device nor
+/// its channel is called that.
+#[test]
+fn a_saved_output_name_finds_its_device_in_the_zone_that_holds_it() {
+    let mut rig = rig();
+    rig.push.members[0].name = "Desk corner".to_owned();
+    let hits = |active: &ZoneResource| {
+        let model = pane(&rig, active, "desk CORNER", &HashMap::new());
+        let active = model.active.expect("an LED zone");
+        let ids = |section: &ZoneSection| -> Vec<String> {
+            section
+                .devices
+                .iter()
+                .map(|device| device.row.device_id.clone())
+                .collect()
+        };
+        let others: Vec<_> = model
+            .others
+            .iter()
+            .map(|section| (section.zone_id.clone(), ids(section)))
+            .collect();
+        (ids(&active), others, model.unassigned.rows.len())
+    };
+    assert_eq!(hits(&rig.push), (vec!["push2:1".to_owned()], Vec::new(), 0));
+    // The same device has lights in Main, none of them called that.
+    let push = (rig.push.id.to_string(), vec!["push2:1".to_owned()]);
+    assert_eq!(hits(&rig.main), (Vec::new(), vec![push], 0));
+}
+
+#[test]
+fn a_saved_output_name_finds_a_device_that_is_offline() {
+    let mut rig = rig();
+    rig.main.members[2].name = "Behind the desk".to_owned();
+    let model = pane(&rig, &rig.main, "behind", &HashMap::new());
+    let active = model.active.expect("Main is an LED zone");
+    assert!(active.devices.is_empty());
+    assert_eq!(active.offline[0].row.device_id, "prismrgb:old");
 }
 
 #[test]

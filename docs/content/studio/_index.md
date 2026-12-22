@@ -18,7 +18,7 @@ These words describe everything in Studio.
 - **Rig**: all the hardware Hypercolor drives.
 - **Zone**: a part of your rig, with its own devices and its own canvas. A new rig has one, called **Main**. Zones stay the same whichever scene is on.
 - **Scene**: what your zones show. For each zone it covers, a scene holds the layers, the brightness, and whether the zone is on. Switching scenes leaves your devices where they are, unless a scene [brings back a named layout](@/studio/layouts.md#your-rig-s-layout).
-- **Layer**: one thing a zone is playing, such as an effect, a video, or your captured screen. Layers stack and blend.
+- **Layer**: one thing a zone is playing, such as an effect, a video, or your captured screen. Layers stack and blend. You edit them in a panel that opens beside the canvas.
 - **Layout**: where each of a zone's outputs sits on its canvas. An effect paints the canvas, and each light takes the color under it.
 - **Output**: one addressable run of lights on a device, or one screen. An output is in one zone at a time, so a controller with several channels can be split across zones.
 - **Face**: what a device's screen shows, such as a clock or a gauge. A screen is an output like any other, with a box on its zone's canvas, and its face is a layer that plays on that screen alone.

@@ -13,8 +13,8 @@ use crate::components::zone_tabs::ZoneDot;
 use crate::icons::*;
 
 pub(super) const FORM_TITLE: &str =
-    "text-[10px] font-semibold uppercase tracking-[0.14em] text-fg-tertiary";
-pub(super) const FORM_NOTE: &str = "text-[11px] leading-snug text-fg-tertiary max-md:text-xs";
+    "text-caption font-semibold uppercase tracking-[0.14em] text-fg-tertiary";
+pub(super) const FORM_NOTE: &str = "text-caption leading-snug text-fg-tertiary max-md:text-xs";
 pub(super) const QUIET_BUTTON: &str = "rounded-lg px-2.5 py-1.5 text-xs text-fg-secondary \
      transition-colors hover:bg-surface-hover hover:text-fg-primary btn-press max-md:min-h-11 \
      max-md:px-3.5";
@@ -23,7 +23,7 @@ pub(super) const SUBMIT_BUTTON: &str = "rounded-lg border border-accent-muted/40
      disabled:cursor-not-allowed disabled:opacity-50 max-md:min-h-11 max-md:px-3.5";
 /// A row's own small button beside its name.
 const OFFER_BUTTON: &str = "flex shrink-0 items-center rounded-md px-1.5 \
-     py-1 text-[11px] text-fg-tertiary transition-colors hover:bg-surface-hover/50 \
+     py-1 text-caption text-fg-tertiary transition-colors hover:bg-surface-hover/50 \
      hover:text-fg-primary disabled:cursor-not-allowed disabled:opacity-50 max-md:min-h-11 \
      max-md:px-2 max-md:text-xs";
 
@@ -49,7 +49,7 @@ pub fn ZoneDots(row: SceneRow) -> impl IntoView {
     let words = row.dots_words()?;
     let more = row.dots.len().saturating_sub(MAX_DOTS);
     Some(view! {
-        <span class="flex shrink-0 items-center gap-1 text-[11px]" title=words data-scene-zones="">
+        <span class="flex shrink-0 items-center gap-1 text-caption" title=words data-scene-zones="">
             {row
                 .dots
                 .iter()
@@ -57,7 +57,7 @@ pub fn ZoneDots(row: SceneRow) -> impl IntoView {
                 .map(|zone| view! { <ZoneDot color=Signal::stored(zone.color.clone()) /> })
                 .collect_view()}
             {(more > 0).then(|| view! {
-                <span class="text-[10px] tabular-nums text-fg-tertiary" aria-hidden="true">
+                <span class="text-caption tabular-nums text-fg-tertiary" aria-hidden="true">
                     {format!("+{more}")}
                 </span>
             })}

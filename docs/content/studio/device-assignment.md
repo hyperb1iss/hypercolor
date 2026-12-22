@@ -55,9 +55,9 @@ When you move an output, a layer that applied only to that output [moves with it
 
 ## The device card
 
-Each card names the device and shows how many lights it has and how it is connected. A screen's card shows its resolution and the face it is showing, or **No face**.
+Each card names the device and shows how many lights it has and how it is connected. A screen's card shows its resolution and the face it is showing, or **Choose a face**. Click that line to pick a face or change its settings.
 
-A device with several channels lists them underneath, each with its light count and what is plugged into it. A long list folds away behind a line you can click.
+A device with several channels lists them underneath, each with its light count and what is plugged into it. A long list folds away behind a line that counts the outputs; click it to see them.
 
 Click a card or a channel to select its boxes on the canvas. Point at a box on the canvas, and its card lights up.
 

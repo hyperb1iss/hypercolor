@@ -10,6 +10,8 @@ use crate::icons::*;
 use crate::storage;
 use crate::ws::PerformanceMetrics;
 
+use super::panel_card::PanelCard;
+
 /// `localStorage` key holding whether the deep-diagnostics grid is expanded.
 const DIAGNOSTICS_OPEN_KEY: &str = "hc-dash-renderer-diagnostics-open";
 
@@ -42,14 +44,13 @@ impl DiagnosticTone {
         }
     }
 
-    /// Accent for a live vitals tile. Neutral reads as cyan "live data"
-    /// rather than muted text, so a calm tile still looks instrumented.
-    const fn data_color(self) -> &'static str {
+    /// A vitals tile's value and bar. Only a reading that wants attention
+    /// takes a color of its own.
+    const fn tile_colors(self) -> (&'static str, &'static str) {
         match self {
-            Self::Good => "var(--color-status-success)",
-            Self::Warn => "var(--color-status-warning)",
-            Self::Bad => "var(--color-status-error)",
-            Self::Neutral => "var(--color-cyan)",
+            Self::Good | Self::Neutral => ("var(--color-fg-primary)", "var(--color-accent)"),
+            Self::Warn => ("var(--color-status-warning)", "var(--color-status-warning)"),
+            Self::Bad => ("var(--color-status-error)", "var(--color-status-error)"),
         }
     }
 }
@@ -123,40 +124,15 @@ pub(super) fn RendererHardwarePanel(
     };
 
     view! {
-        <div class="overflow-hidden rounded-lg border border-edge-subtle/70 bg-surface-overlay/40">
-            <div class="flex flex-col gap-3 border-b border-edge-subtle/55 px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
-                <div class="flex min-w-0 items-center gap-2">
-                    <Icon icon=LuCpu width="14px" height="14px" style="color: var(--color-cyan)" />
-                    <h2 class="min-w-0 break-words text-[13px] font-medium text-fg-secondary">
-                        "Renderer & Hardware"
-                    </h2>
-                    <span class="min-w-0 break-words text-[9px] font-mono uppercase tracking-[0.08em] text-fg-tertiary/55 sm:tracking-[0.12em]">
-                        "live diagnostics"
-                    </span>
-                </div>
-                <div class="flex flex-wrap items-center gap-2">
-                    <HealthPill
-                        label="Compositor"
-                        badge=compositor_badge
-                    />
-                    <HealthPill
-                        label="Servo Import"
-                        badge=import_badge
-                    />
-                    <HealthPill
-                        label="Readback"
-                        badge=readback_badge
-                    />
-                </div>
-            </div>
-
+        <PanelCard title="Renderer and hardware">
+            <div class="overflow-hidden rounded-lg border border-edge-subtle">
             // ── Vitals strip — host hardware vs hypercolor, always visible ──
             // Split into two labeled clusters so a system-wide reading (host
             // RAM, GPU VRAM) can never be misread as hypercolor's own usage.
-            <div class="flex flex-col divide-y divide-edge-subtle/55 lg:flex-row lg:divide-x lg:divide-y-0">
-                <div class="min-w-0 lg:flex-[4]">
-                    <VitalGroupLabel label="System" hint="everything running" />
-                    <div class="grid grid-cols-2 gap-px bg-edge-subtle/40 sm:grid-cols-4">
+            <div class="flex flex-col divide-y divide-edge-subtle/55 @3xl:flex-row @3xl:divide-x @3xl:divide-y-0">
+                <div class="min-w-0 @3xl:flex-[4]">
+                    <VitalGroupLabel label="System" hint="everything on this computer" />
+                    <div class="grid grid-cols-2 gap-px bg-edge-subtle/40 @lg:grid-cols-4">
                         <VitalTile
                             label="CPU"
                             value=Memo::new(move |_| {
@@ -165,8 +141,8 @@ pub(super) fn RendererHardwarePanel(
                             sub=Memo::new(move |_| {
                                 sensors.with(|s| s.as_ref().map_or_else(|| "temp n/a".to_owned(), |s| fmt_temp_compact(s.cpu_temp_celsius)))
                             })
-                            accent=Memo::new(move |_| {
-                                temp_tone(sensors.with(|s| s.as_ref().and_then(|s| s.cpu_temp_celsius))).data_color()
+                            tone=Memo::new(move |_| {
+                                temp_tone(sensors.with(|s| s.as_ref().and_then(|s| s.cpu_temp_celsius)))
                             })
                             fill=Memo::new(move |_| {
                                 sensors.with(|s| s.as_ref().map_or(0.0, |s| f64::from(s.cpu_load_percent) / 100.0))
@@ -180,8 +156,8 @@ pub(super) fn RendererHardwarePanel(
                             sub=Memo::new(move |_| {
                                 sensors.with(|s| s.as_ref().map_or_else(|| "temp n/a".to_owned(), |s| fmt_temp_compact(s.gpu_temp_celsius)))
                             })
-                            accent=Memo::new(move |_| {
-                                temp_tone(sensors.with(|s| s.as_ref().and_then(|s| s.gpu_temp_celsius))).data_color()
+                            tone=Memo::new(move |_| {
+                                temp_tone(sensors.with(|s| s.as_ref().and_then(|s| s.gpu_temp_celsius)))
                             })
                             fill=Memo::new(move |_| {
                                 sensors.with(|s| s.as_ref().and_then(|s| s.gpu_load_percent).map_or(0.0, |v| f64::from(v) / 100.0))
@@ -193,7 +169,7 @@ pub(super) fn RendererHardwarePanel(
                                 sensors.with(|s| s.as_ref().and_then(|s| s.gpu_vram_used_mb).map_or_else(|| "—".to_owned(), |mb| fmt_mem_gb(f64::from(mb))))
                             })
                             sub=Signal::derive(|| "graphics card".to_owned())
-                            accent=Signal::derive(|| "var(--color-cyan)")
+                            tone=Signal::derive(|| DiagnosticTone::Neutral)
                             fill=Memo::new(move |_| {
                                 sensors.with(|s| s.as_ref().and_then(|s| s.gpu_vram_used_mb).map_or(0.0, |mb| f64::from(mb) / 8192.0))
                             })
@@ -209,8 +185,8 @@ pub(super) fn RendererHardwarePanel(
                                     |s| format!("{:.1}/{:.1} GB", s.ram_used_mb / 1024.0, s.ram_total_mb / 1024.0),
                                 ))
                             })
-                            accent=Memo::new(move |_| {
-                                sensors.with(|s| s.as_ref().map_or(DiagnosticTone::Neutral, |s| ram_tone(s.ram_used_percent))).data_color()
+                            tone=Memo::new(move |_| {
+                                sensors.with(|s| s.as_ref().map_or(DiagnosticTone::Neutral, |s| ram_tone(s.ram_used_percent)))
                             })
                             fill=Memo::new(move |_| {
                                 sensors.with(|s| s.as_ref().map_or(0.0, |s| f64::from(s.ram_used_percent) / 100.0))
@@ -218,11 +194,11 @@ pub(super) fn RendererHardwarePanel(
                         />
                     </div>
                 </div>
-                <div class="min-w-0 lg:flex-[3]">
+                <div class="min-w-0 @3xl:flex-[3]">
                     <VitalGroupLabel label="Hypercolor" hint="this app" />
-                    <div class="grid grid-cols-2 gap-px bg-edge-subtle/40 sm:grid-cols-3">
+                    <div class="grid grid-cols-2 gap-px bg-edge-subtle/40 @lg:grid-cols-3">
                         <VitalTile
-                            label="Render path"
+                            label="Effects drawn by"
                             value=Memo::new(move |_| {
                                 metrics.with(|m| m.as_ref().map_or_else(
                                     || "—".to_owned(),
@@ -234,19 +210,18 @@ pub(super) fn RendererHardwarePanel(
                             })
                             sub=Memo::new(move |_| {
                                 metrics.with(|m| m.as_ref().map_or_else(
-                                    || "waiting".to_owned(),
-                                    |m| format!(
-                                        "{} gpu · {} cpu",
+                                    || "No reading yet".to_owned(),
+                                    |m| gpu_share_label(
                                         m.effect_health.servo_render_gpu_frames_total,
                                         m.effect_health.servo_render_cpu_frames_total,
                                     ),
                                 ))
                             })
-                            accent=Memo::new(move |_| {
+                            tone=Memo::new(move |_| {
                                 metrics.with(|m| m.as_ref().map_or(DiagnosticTone::Neutral, |m| render_path_tone(
                                     m.effect_health.servo_render_gpu_frames_total,
                                     m.effect_health.servo_render_cpu_frames_total,
-                                ))).data_color()
+                                )))
                             })
                             fill=Memo::new(move |_| {
                                 metrics.with(|m| m.as_ref().map_or(0.0, |m| {
@@ -263,7 +238,7 @@ pub(super) fn RendererHardwarePanel(
                                 metrics.with(|m| m.as_ref().map_or_else(|| "—".to_owned(), |m| fmt_mem_gb(m.memory.daemon_rss_mb)))
                             })
                             sub=Signal::derive(|| "in use".to_owned())
-                            accent=Signal::derive(|| "var(--color-cyan)")
+                            tone=Signal::derive(|| DiagnosticTone::Neutral)
                             fill=Memo::new(move |_| {
                                 metrics.with(|m| m.as_ref().map_or(0.0, |m| m.memory.daemon_rss_mb / 1024.0))
                             })
@@ -272,22 +247,30 @@ pub(super) fn RendererHardwarePanel(
                             label="Output"
                             value=Memo::new(move |_| {
                                 metrics.with(|m| m.as_ref().map_or_else(
-                                    || "—".to_owned(),
-                                    |m| format!("{} err", output_error_count(m)),
+                                    || "\u{2013}".to_owned(),
+                                    |m| format!("{} LEDs", m.devices.total_leds),
                                 ))
                             })
                             sub=Memo::new(move |_| {
                                 metrics.with(|m| m.as_ref().map_or_else(
-                                    || "devices".to_owned(),
-                                    |m| format!("{} dev · {} led", m.devices.connected, m.devices.total_leds),
+                                    || "No reading yet".to_owned(),
+                                    |m| failed_sends_label(
+                                        m.devices.output_errors,
+                                        m.display_output.write_failures_total,
+                                    ),
                                 ))
                             })
-                            accent=Memo::new(move |_| {
-                                metrics.with(|m| m.as_ref().map_or(DiagnosticTone::Neutral, |m| error_count_tone(output_error_count(m)))).data_color()
+                            // Failures since the start are history. Only one
+                            // in the latest frame says something is wrong now.
+                            tone=Memo::new(move |_| {
+                                metrics.with(|m| m.as_ref().map_or(DiagnosticTone::Neutral, |m| {
+                                    flag_tone(m.devices.output_errors > 0)
+                                }))
                             })
-                            // A clean output reads as a full, calm bar; pressure shrinks it.
                             fill=Memo::new(move |_| {
-                                metrics.with(|m| m.as_ref().map_or(0.0, |m| if output_error_count(m) == 0 { 1.0 } else { 0.15 }))
+                                metrics.with(|m| m.as_ref().map_or(0.0, |m| {
+                                    if m.devices.total_leds > 0 { 1.0 } else { 0.0 }
+                                }))
                             })
                         />
                     </div>
@@ -299,6 +282,7 @@ pub(super) fn RendererHardwarePanel(
                 <button
                     type="button"
                     class="flex w-full min-w-0 items-center gap-2 px-4 py-2.5 text-left transition-colors hover:bg-surface-overlay/40"
+                    aria-expanded=move || diagnostics_open.get().to_string()
                     on:click=toggle_diagnostics
                 >
                     <span
@@ -307,17 +291,16 @@ pub(super) fn RendererHardwarePanel(
                     >
                         <Icon icon=LuChevronRight width="13px" height="13px" style="color: var(--color-fg-tertiary)" />
                     </span>
-                    <span class=label_class(LabelSize::Small, LabelTone::Default)>"Diagnostics"</span>
-                    <span class="min-w-0 flex-1 truncate text-[10px] font-mono lowercase tracking-[0.04em] text-fg-tertiary/45">
-                        "compositor · gpu import · composition · output"
-                    </span>
-                    <span class="shrink-0 text-[9px] font-mono uppercase tracking-[0.12em] text-fg-tertiary/55">
-                        {move || if diagnostics_open.get() { "hide" } else { "show" }}
-                    </span>
+                    <span class="text-xs text-fg-secondary">"Details for a bug report"</span>
                 </button>
 
                 <Show when=move || diagnostics_open.get() fallback=|| ()>
-                    <div class="grid grid-cols-1 divide-y divide-edge-subtle/45 border-t border-edge-subtle/45 lg:grid-cols-4 lg:divide-x lg:divide-y-0">
+                    <div class="flex flex-wrap items-center gap-2 border-t border-edge-subtle/45 px-4 py-3">
+                        <HealthPill label="Compositor" badge=compositor_badge />
+                        <HealthPill label="Servo import" badge=import_badge />
+                        <HealthPill label="Readback" badge=readback_badge />
+                    </div>
+                    <div class="grid grid-cols-1 divide-y divide-edge-subtle/45 border-t border-edge-subtle/45 @3xl:grid-cols-4 @3xl:divide-x @3xl:divide-y-0">
                         <DiagnosticSection title="Compositor" icon=LuGauge>
                             <DetailRow label="Requested" value=Memo::new(move |_| {
                                 status_text(status, |s| mode_label(&s.compositor_acceleration.requested_mode))
@@ -698,7 +681,8 @@ pub(super) fn RendererHardwarePanel(
                     </div>
                 </Show>
             </div>
-        </div>
+            </div>
+        </PanelCard>
     }
 }
 
@@ -707,69 +691,61 @@ fn HealthPill(label: &'static str, #[prop(into)] badge: Signal<DiagnosticBadge>)
     view! {
         <div class=move || {
             format!(
-                "inline-flex max-w-full flex-wrap items-center gap-1 rounded-full border px-2 py-1 text-[10px] font-mono uppercase tracking-[0.08em] sm:tracking-[0.12em] {}",
+                "inline-flex max-w-full flex-wrap items-center gap-1 rounded-full border px-2 py-1 text-caption font-mono uppercase tracking-[0.08em] {}",
                 badge.get().tone.chip_classes(),
             )
         }>
-            <span class="min-w-0 break-words text-fg-tertiary/75">{label}</span>
+            <span class="min-w-0 break-words text-fg-tertiary">{label}</span>
             <span class="min-w-0 break-words font-semibold">{move || badge.get().label}</span>
         </div>
     }
 }
 
 /// Small two-part header that frames a vitals cluster — a strong label
-/// plus a faint scope hint ("everything running" vs "this app") so the system
+/// plus a faint scope hint ("everything on this computer" vs "this app") so the system
 /// readings can't be mistaken for hypercolor's own footprint.
 #[component]
 fn VitalGroupLabel(label: &'static str, hint: &'static str) -> impl IntoView {
     view! {
         <div class="flex items-baseline gap-1.5 px-3 pb-1 pt-2.5">
             <span class=label_class(LabelSize::Micro, LabelTone::Strong)>{label}</span>
-            <span class="truncate text-[9px] font-mono lowercase tracking-[0.04em] text-fg-tertiary/45">
+            <span class="truncate pr-0.5 text-caption text-fg-tertiary">
                 {hint}
             </span>
         </div>
     }
 }
 
-/// A single hardware vital — small caps label, a large accent-tinted
-/// value, a secondary detail line, and a slim utilization bar. The accent
-/// carries health (cool/normal cyan, hot yellow/red); the bar's length
-/// carries magnitude.
+/// A single hardware vital — its label, the value, a secondary detail line,
+/// and a slim utilization bar. The tone colors a reading that wants
+/// attention; the bar's length carries magnitude.
 #[component]
 fn VitalTile(
     label: &'static str,
     #[prop(into)] value: Signal<String>,
     #[prop(into)] sub: Signal<String>,
-    #[prop(into)] accent: Signal<&'static str>,
+    #[prop(into)] tone: Signal<DiagnosticTone>,
     /// Bar fill in `0.0..=1.0`.
     #[prop(into)]
     fill: Signal<f64>,
 ) -> impl IntoView {
     view! {
         <div class="flex min-w-0 flex-col gap-1.5 bg-surface-overlay/55 px-3 py-2.5">
-            <span class="truncate text-[9px] font-mono uppercase tracking-[0.14em] text-fg-tertiary/70">
-                {label}
-            </span>
+            <span class="truncate text-caption text-fg-secondary">{label}</span>
             <span
                 class="truncate text-[17px] font-semibold leading-none tabular-nums"
-                style=move || format!("color: {}", accent.get())
+                style:color=move || tone.get().tile_colors().0
             >
                 {move || value.get()}
             </span>
-            <span class="truncate text-[10px] font-mono tabular-nums text-fg-tertiary/65">
+            <span class="truncate text-caption tabular-nums text-fg-tertiary">
                 {move || sub.get()}
             </span>
             <div class="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-surface-sunken/70">
                 <div
                     class="h-full w-full origin-left rounded-full transition-transform duration-500 will-change-transform"
-                    style=move || {
-                        let accent = accent.get();
-                        format!(
-                            "transform: scaleX({:.4}); background: {accent}; box-shadow: 0 0 6px {accent}",
-                            fill.get().clamp(0.0, 1.0),
-                        )
-                    }
+                    style:background=move || tone.get().tile_colors().1
+                    style:transform=move || format!("scaleX({:.4})", fill.get().clamp(0.0, 1.0))
                 />
             </div>
         </div>
@@ -810,12 +786,12 @@ fn DetailRow(
     let value_color =
         move || tone.map_or("var(--color-fg-secondary)", |tone| tone.get().value_color());
     view! {
-        <div class="grid min-w-0 grid-cols-1 items-start gap-0.5 sm:grid-cols-[minmax(0,0.92fr)_minmax(0,1.28fr)] sm:gap-3">
-            <span class="min-w-0 break-words text-[10px] font-mono uppercase tracking-normal text-fg-tertiary/65 sm:tracking-[0.11em]">
+        <div class="grid min-w-0 grid-cols-1 items-start gap-0.5 @md:grid-cols-[minmax(0,0.92fr)_minmax(0,1.28fr)] @md:gap-3">
+            <span class="min-w-0 break-words text-caption font-mono uppercase tracking-normal text-fg-tertiary">
                 {label}
             </span>
             <span
-                class="min-w-0 break-words text-left text-[11px] font-mono tabular-nums leading-snug sm:text-right"
+                class="min-w-0 break-words text-left text-caption font-mono tabular-nums leading-snug @md:text-right"
                 style=move || format!("color: {}", value_color())
             >
                 {move || value.get()}
@@ -1085,16 +1061,46 @@ fn render_path_tone(gpu_frames: u64, cpu_frames: u64) -> DiagnosticTone {
 /// Short uppercase label for the dominant Servo render path.
 fn render_path_label(gpu_frames: u64, cpu_frames: u64) -> &'static str {
     match (gpu_frames, cpu_frames) {
-        (0, 0) => "IDLE",
+        (0, 0) => "Idle",
         (_, 0) => "GPU",
         (0, _) => "CPU",
-        _ => "MIXED",
+        _ => "Both",
+    }
+}
+
+/// How much of the drawing the GPU does, in words.
+fn gpu_share_label(gpu_frames: u64, cpu_frames: u64) -> String {
+    match (gpu_frames, cpu_frames) {
+        (0, 0) => "No frames yet".to_owned(),
+        (_, 0) | (0, _) => "Every frame".to_owned(),
+        _ => {
+            let share = gpu_frames as f64 / (gpu_frames as f64 + cpu_frames as f64);
+            format!("{:.0}% on the GPU", share * 100.0)
+        }
+    }
+}
+
+/// What went wrong with sending: failures in the latest frame while there
+/// are any, else the running total. The two count different things, so they
+/// never add up to one number.
+fn failed_sends_label(in_latest_frame: u32, since_start: u64) -> String {
+    match (in_latest_frame, since_start) {
+        (0, 0) => "No failed sends".to_owned(),
+        (0, total) => format!("{total} failed since start"),
+        (now, _) => format!("{now} failing now"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failures_in_the_latest_frame_are_not_added_to_the_total() {
+        assert_eq!(failed_sends_label(0, 0), "No failed sends");
+        assert_eq!(failed_sends_label(0, 1), "1 failed since start");
+        assert_eq!(failed_sends_label(2, 40), "2 failing now");
+    }
 
     fn assert_badge(badge: DiagnosticBadge, expected_label: &str, expected_tone: DiagnosticTone) {
         assert_eq!(badge.label, expected_label);
@@ -1203,10 +1209,17 @@ mod tests {
 
     #[test]
     fn render_path_label_names_the_dominant_path() {
-        assert_eq!(render_path_label(0, 0), "IDLE");
+        assert_eq!(render_path_label(0, 0), "Idle");
         assert_eq!(render_path_label(120, 0), "GPU");
         assert_eq!(render_path_label(0, 5), "CPU");
-        assert_eq!(render_path_label(120, 5), "MIXED");
+        assert_eq!(render_path_label(120, 5), "Both");
+    }
+
+    #[test]
+    fn output_and_drawing_read_as_words() {
+        assert_eq!(gpu_share_label(0, 0), "No frames yet");
+        assert_eq!(gpu_share_label(44_445_226, 0), "Every frame");
+        assert_eq!(gpu_share_label(75, 25), "75% on the GPU");
     }
 
     #[test]

@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use leptos_icons::Icon;
 use wasm_bindgen::JsCast;
 
-use crate::app::DevicesContext;
+use crate::app::{DeviceNames, DevicesContext};
 use crate::async_helpers::spawn_identify;
 use crate::icons::*;
 use crate::layout_geometry::{self, SizeAxis};
@@ -14,8 +14,12 @@ use crate::pages::studio::layer_target::OutputLayerButton;
 use crate::pages::studio::move_menu::OutputMoveButton;
 
 mod compound_panel;
+mod resting_bar;
+mod stack_picker;
 
 use compound_panel::CompoundZoneProperties;
+use resting_bar::RestingBar;
+use stack_picker::StackPicker;
 
 /// Zone properties editor (bottom panel of layout builder).
 #[component]
@@ -49,6 +53,9 @@ pub fn LayoutZoneProperties() -> impl IntoView {
     // ── Group transform state (accumulated deltas, reset on selection change) ──
     let (compound_rot_offset, set_compound_rot_offset) = signal(0.0f32);
     let (compound_scale_factor, set_compound_scale_factor) = signal(1.0f32);
+    // Whether a narrow bar shows its placement controls. Kept across
+    // selections: whoever is arranging picks one light after another.
+    let arranging = RwSignal::new(false);
     // Track the previous selection set to detect changes
     let (prev_selection, set_prev_selection) = signal(std::collections::HashSet::<String>::new());
 
@@ -142,7 +149,8 @@ pub fn LayoutZoneProperties() -> impl IntoView {
 
     view! {
         <div
-            class="@container flex min-h-12 items-center px-4 py-2 max-md:px-3"
+            class="group/bar @container flex min-h-12 items-center px-4 py-2 max-md:px-3"
+            data-arranging=move || arranging.get().to_string()
             on:pointerdown=move |ev: web_sys::PointerEvent| {
                 let is_range = ev
                     .target()
@@ -177,16 +185,12 @@ pub fn LayoutZoneProperties() -> impl IntoView {
                             set_compound_rot_offset=set_compound_rot_offset
                             compound_scale_factor=compound_scale_factor
                             set_compound_scale_factor=set_compound_scale_factor
+                            arranging=arranging
                         />
                     }.into_any();
                 }
                 let Some(zone) = zone_snapshot.get() else {
-                    return view! {
-                        <div class="flex min-w-0 items-center gap-2 text-fg-tertiary">
-                            <Icon icon=LuMousePointerClick width="14px" height="14px" />
-                            <span class="truncate text-xs">"Select an output on the canvas to place it"</span>
-                        </div>
-                    }.into_any();
+                    return view! { <RestingBar /> }.into_any();
                 };
 
                 let ctx = expect_context::<DevicesContext>();
@@ -201,14 +205,38 @@ pub fn LayoutZoneProperties() -> impl IntoView {
 
                 let zone_id = zone.id.clone();
                 // The rail's short name fits the bar; the stored one, with
-                // its device in front, is a hover away.
-                let rail_name = crate::layout_utils::rail_output_name(&zone, &devices);
-                let zone_title = zone_display.label.clone();
-                let detail_lead = rail_name
-                    .as_ref()
-                    .and_then(|rail| rail.card.clone())
-                    .or_else(|| zone.zone_name.clone());
-                let zone_name = rail_name.map_or_else(|| zone_title.clone(), |rail| rail.name);
+                // its device in front, is a hover away. Both follow a rename
+                // made elsewhere without rebuilding the fields beside them.
+                let names = expect_context::<DeviceNames>();
+                let identity = Memo::new({
+                    let zone = zone.clone();
+                    move |_| {
+                        let devices = ctx
+                            .devices_resource
+                            .get()
+                            .and_then(Result::ok)
+                            .unwrap_or_default();
+                        let title = crate::layout_utils::effective_zone_display(
+                            &zone,
+                            &devices,
+                            &attachment_profiles,
+                        )
+                        .label;
+                        let rail = crate::layout_utils::rail_output_name(&zone, &devices)
+                            .map(|rail| rail.titled(names.get(&zone.device_id)));
+                        let lead = rail
+                            .as_ref()
+                            .and_then(|rail| rail.card.clone())
+                            .or_else(|| zone.zone_name.clone());
+                        let detail = meta_line(
+                            lead.as_deref(),
+                            topology_name(&zone.topology),
+                            zone.topology.led_count(),
+                        );
+                        let name = rail.map_or_else(|| title.clone(), |rail| rail.name);
+                        (name, title, detail)
+                    }
+                });
                 let (cw, ch) = canvas_dims.get_untracked();
                 let transform_anchor = layout.with_untracked(|current| {
                     current.as_ref().and_then(|layout| {
@@ -221,11 +249,6 @@ pub fn LayoutZoneProperties() -> impl IntoView {
                 let size_h_px = zone.size.y * ch;
                 let rotation_deg = zone.rotation.to_degrees();
                 let scale = zone.scale;
-                let meta_line = meta_line(
-                    detail_lead.as_deref(),
-                    topology_name(&zone.topology),
-                    zone.topology.led_count(),
-                );
                 let identify_target = zone_display.identify_target.clone();
                 let reset_device_name =
                     crate::layout_utils::effective_device_name(&zone.device_id, &devices)
@@ -255,16 +278,15 @@ pub fn LayoutZoneProperties() -> impl IntoView {
                         // The name has the identity block to itself until
                         // the bar is wide enough for the detail line too;
                         // sharing a narrow block cut both to a few letters.
-                        // On a phone the block gives up its width so the
-                        // name shares the first row with position: a row
-                        // less of bar is a row more of canvas.
-                        <div class="flex min-w-0 grow basis-32 items-baseline gap-2 @max-md:basis-16">
-                            <span class="min-w-0 max-w-56 truncate text-sm font-medium text-fg-primary" title=zone_title>
-                                {zone_name}
+                        <div class="flex min-w-0 grow basis-56 items-center gap-2">
+                            <span class="min-w-0 max-w-56 truncate text-sm font-medium text-fg-primary" title=move || identity.with(|(_, title, _)| title.clone())>
+                                {move || identity.with(|(name, _, _)| name.clone())}
                             </span>
+                            <StackPicker />
                             <span class="hidden min-w-0 truncate text-xs tabular-nums text-fg-tertiary @6xl:inline">
-                                {meta_line}
+                                {move || identity.with(|(_, _, detail)| detail.clone())}
                             </span>
+                            <ArrangeToggle arranging=arranging />
                         </div>
 
                             // Position
@@ -585,15 +607,36 @@ pub fn LayoutZoneProperties() -> impl IntoView {
     }
 }
 
-/// A cluster of related controls in the bar; clusters wrap as units.
-pub(super) const GROUP: &str = "flex shrink-0 items-center gap-1.5";
+/// Shows and hides the placement controls in a bar too narrow to hold them
+/// beside what is selected: each row of bar covers a row of canvas, and
+/// picking a light is the more common errand.
+#[component]
+fn ArrangeToggle(arranging: RwSignal<bool>) -> impl IntoView {
+    view! {
+        <button
+            type="button"
+            class="btn-press ml-auto hidden h-7 shrink-0 items-center gap-1 rounded-md border border-edge-subtle px-2 text-caption font-medium text-fg-secondary transition-colors hover:border-accent-muted hover:text-fg-primary aria-expanded:border-accent-muted aria-expanded:bg-accent/10 @max-xl:flex pointer-coarse:h-11"
+            title="Position, size, rotation, and alignment"
+            aria-expanded=move || arranging.get().to_string()
+            on:click=move |_| arranging.update(|open| *open = !*open)
+        >
+            <Icon icon=LuSlidersHorizontal width="12px" height="12px" />
+            "Arrange"
+        </button>
+    }
+}
+
+/// A cluster of placement controls in the bar. Clusters wrap as units, and
+/// a narrow bar holds them back until it is asked to arrange.
+pub(super) const GROUP: &str = "flex shrink-0 items-center gap-1.5 @max-xl:hidden \
+     @max-xl:group-data-[arranging=true]/bar:flex";
 /// The word in front of a cluster that needs one.
-pub(super) const GROUP_LABEL: &str = "shrink-0 select-none text-[11px] text-fg-tertiary";
+pub(super) const GROUP_LABEL: &str = "shrink-0 select-none text-caption text-fg-tertiary";
 /// The box around a number: its letter, the value, and its unit.
 pub(super) const FIELD_BOX: &str = "flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-edge-subtle \
      bg-surface-sunken px-2 transition-colors focus-within:border-accent-muted";
 /// The letter or unit beside a number, inside its box.
-pub(super) const FIELD_AFFIX: &str = "shrink-0 select-none font-mono text-[11px] text-fg-tertiary";
+pub(super) const FIELD_AFFIX: &str = "shrink-0 select-none font-mono text-caption text-fg-tertiary";
 /// The number itself. The box draws the focus ring.
 pub(super) const FIELD_INPUT: &str = "prop-number min-w-0 bg-transparent font-mono text-xs tabular-nums text-fg-primary focus:outline-none";
 /// A square icon button at the bar's control height.

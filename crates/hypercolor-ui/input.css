@@ -32,9 +32,46 @@
     opacity: 1;
 }
 
+/* A name on the live picture, which can be any color, white included. The
+   shadow widens the backing without taking room from the name. */
+.canvas-name {
+    border-radius: 2px;
+    background: rgb(0 0 0 / 0.6);
+    box-shadow: 0 0 0 3px rgb(0 0 0 / 0.6);
+}
+
 .studio-composition-panel,
 .studio-device-drawer {
     transition: translate 240ms var(--ease-silk);
+}
+
+/* Phones hold the pane in a fixed drawer, which older engines would pin to
+   a size container instead of the window. */
+@media (width >= 48rem) {
+    .studio-room { container: studio / size; }
+}
+
+/* With too little room for the device pane beside the canvas, the pane runs
+   beneath it. An open layer panel shares that row, so the canvas, the
+   devices, and the layers stay on screen together. So it does in a workspace
+   taller than it is wide, where a pane beside the canvas would leave a small
+   picture in a tall empty column. A short window keeps them side by side. */
+@media (width >= 48rem) and (height >= 44rem) {
+    @container studio (width < 740px) or ((width < 1000px) and (aspect-ratio < 1)) {
+        .studio-stage { height: var(--stage-h); }
+        .studio-pane-handle { display: none; }
+        .studio-device-drawer {
+            position: absolute;
+            bottom: 0;
+            left: 0;
+            z-index: 1;
+            width: 100%;
+            height: calc(100% - var(--stage-h));
+            border-top: 1px solid var(--color-edge-subtle);
+        }
+        [data-layers="true"] > .studio-device-drawer { width: 44%; }
+        .studio-composition-panel { width: 56%; }
+    }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -137,9 +174,16 @@
 html {
     font-size: 112.5%;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
-    text-rendering: optimizeLegibility;
+    /* Subpixel glyph positioning. Without it Chromium on Linux snaps every
+       advance to a whole pixel at 1x, and small Satoshi loses its spaces. */
+    text-rendering: geometricPrecision;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+}
+
+/* The browser resets text-rendering on form controls, so they opt back in. */
+button, input, select, textarea {
+    text-rendering: inherit;
 }
 
 body {
@@ -418,74 +462,6 @@ input[type="color"]::-webkit-color-swatch {
     border-top: 1px solid rgba(255, 255, 255, 0.02);
 }
 
-/* Preset-specific dropdown items — each row is painted with its own color,
-   sourced from the preset's control values (or a stable hash fallback) via
-   the `--item-rgb` custom property set inline on the element. */
-
-.preset-option {
-    --item-rgb: 225, 53, 255;
-    position: relative;
-    background: linear-gradient(90deg,
-        rgba(var(--item-rgb), 0.05) 0%,
-        transparent 78%);
-    transition: background 0.22s var(--ease-silk),
-                padding-left 0.22s var(--ease-spring),
-                color 0.18s var(--ease-silk);
-}
-.preset-option::before {
-    content: "";
-    position: absolute;
-    left: 6px;
-    top: 8px;
-    bottom: 8px;
-    width: 3px;
-    border-radius: 999px;
-    background: rgb(var(--item-rgb));
-    box-shadow: 0 0 8px rgba(var(--item-rgb), 0.55);
-    opacity: 0.72;
-    transition: opacity 0.22s var(--ease-silk),
-                width 0.22s var(--ease-spring),
-                box-shadow 0.22s var(--ease-silk);
-}
-@media (hover: hover) {
-    .preset-option:hover {
-        background: linear-gradient(90deg,
-            rgba(var(--item-rgb), 0.16) 0%,
-            rgba(var(--item-rgb), 0.02) 80%);
-        padding-left: 20px;
-        color: var(--text-primary);
-    }
-}
-@media (hover: hover) {
-    .preset-option:hover::before {
-        opacity: 1;
-        width: 4px;
-        box-shadow: 0 0 12px rgba(var(--item-rgb), 0.85),
-                    0 0 2px rgba(var(--item-rgb), 1);
-    }
-}
-.preset-option:active {
-    background: linear-gradient(90deg,
-        rgba(var(--item-rgb), 0.22) 0%,
-        rgba(var(--item-rgb), 0.04) 75%);
-}
-.preset-option-active {
-    color: var(--text-primary);
-    background: linear-gradient(90deg,
-        rgba(var(--item-rgb), 0.22) 0%,
-        rgba(var(--item-rgb), 0.04) 85%);
-    padding-left: 18px;
-}
-.preset-option-active::before {
-    opacity: 1;
-    width: 4px;
-    box-shadow: 0 0 14px rgba(var(--item-rgb), 0.95),
-                0 0 2px rgba(var(--item-rgb), 1);
-}
-.preset-option + .preset-option {
-    border-top: 1px solid rgba(255, 255, 255, 0.02);
-}
-
 /* ── Dropdown Scrollbars ───────────────────────────────────────────────── */
 
 .scrollbar-dropdown {
@@ -521,41 +497,37 @@ input[type="color"]::-webkit-color-swatch {
 .toolbar-action {
     transition: transform 0.2s var(--ease-spring),
                 color 0.2s var(--ease-silk),
+                border-color 0.2s var(--ease-silk),
                 background-color 0.2s var(--ease-silk),
-                box-shadow 0.25s var(--ease-silk),
                 opacity 0.2s ease;
 }
-@media (hover: hover) {
-    .toolbar-action:hover:not(:disabled) {
-        transform: scale(1.12);
-        box-shadow: 0 0 12px currentColor;
-    }
-}
 .toolbar-action:active:not(:disabled) {
-    transform: scale(0.88);
+    transform: scale(0.95);
     transition-duration: 0.08s;
 }
 .toolbar-action:disabled {
-    opacity: 0.15;
+    opacity: 0.65;
     cursor: not-allowed;
     transform: none;
 }
 
 /* ── Range Slider ──────────────────────────────────────────────────────── */
 
+/* The track is drawn on the input itself: filled up to `--fill` (the
+   thumb's place, set by the slider) and mixed from the text color beyond
+   it, so both parts show on either theme. */
 input[type="range"].slider-silk {
     -webkit-appearance: none;
     appearance: none;
     height: 4px;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.06);
+    background: linear-gradient(to right,
+        color-mix(in srgb, var(--accent) 72%, transparent) var(--fill, 0%),
+        color-mix(in srgb, var(--text-tertiary) 30%, transparent) var(--fill, 0%));
     outline: none;
-    transition: background 0.2s ease;
 }
-@media (hover: hover) {
-    input[type="range"].slider-silk:hover {
-        background: rgba(255, 255, 255, 0.1);
-    }
+input[type="range"].slider-silk::-webkit-slider-runnable-track {
+    background: transparent;
 }
 input[type="range"].slider-silk::-webkit-slider-thumb {
     -webkit-appearance: none;
@@ -604,8 +576,7 @@ input[type="range"].slider-silk::-moz-range-thumb {
 }
 input[type="range"].slider-silk::-moz-range-track {
     height: 4px;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.06);
+    background: transparent;
 }
 
 /* ── Entrance Animations ─────────────────────────────────────────────────── */
@@ -940,22 +911,12 @@ input[type="range"].slider-silk::-moz-range-track {
 }
 .player-btn:active { transform: scale(0.9); transition-duration: 0.08s; }
 
-/* Toggle: track glows when on, thumb gets halo */
+/* Toggle: the track changes color and the thumb slides */
 .toggle-track {
-    transition: background-color 0.3s var(--ease-silk),
-                box-shadow 0.3s var(--ease-silk);
-}
-.toggle-track-on {
-    box-shadow: 0 0 14px rgba(var(--glow-rgb, 225, 53, 255), 0.25),
-                inset 0 0 8px rgba(var(--glow-rgb, 225, 53, 255), 0.10);
+    transition: background-color 0.3s var(--ease-silk);
 }
 .toggle-thumb {
-    transition: transform 0.3s var(--ease-spring),
-                background-color 0.2s ease,
-                box-shadow 0.25s ease;
-}
-.toggle-thumb-on {
-    box-shadow: 0 0 8px rgba(255, 255, 255, 0.4);
+    transition: transform 0.3s var(--ease-spring);
 }
 
 /* Search input: animated border glow on focus */
@@ -991,7 +952,18 @@ input[type="range"].slider-silk::-moz-range-track {
 }
 
 .setting-row + .setting-row {
-    border-top: 1px solid oklch(1 0 0 / 0.04);
+    border-top: 1px solid var(--border-subtle);
+}
+
+/* A settings search. Rows and blocks mark themselves when they match; here
+   everything else steps aside: other rows, notes between them, and any card
+   with nothing left in it. */
+[data-searching] .settings-card:not(:has([data-match])),
+[data-searching]
+    :is(.settings-card, .setting-group)
+    > :not(.setting-title, [data-match], :has([data-match])),
+[data-searching]:has([data-match]) .settings-no-match {
+    display: none;
 }
 
 /* ── Ambient Glow Utilities ─────────────────────────────────────────────── */
@@ -1037,6 +1009,16 @@ input[type="range"].slider-silk::-moz-range-track {
     .page-title {
         font-size: 17px;
     }
+}
+
+/* The page's icon wears the accent its title starts from. */
+.page-icon {
+    color: rgb(var(--glow-rgb));
+    filter: drop-shadow(0 0 10px rgba(var(--glow-rgb), 0.55));
+}
+[data-theme="light"] .page-icon {
+    color: color-mix(in oklch, rgb(var(--glow-rgb)) 55%, black);
+    filter: none;
 }
 
 .page-title-purple {
@@ -1243,24 +1225,6 @@ input[type="range"].slider-silk::-moz-range-track {
     box-shadow: 0 0 32px rgba(0, 0, 0, 0.3),
                 0 0 2px rgba(225, 53, 255, 0.08),
                 inset 0 1px 0 rgba(255, 255, 255, 0.04);
-}
-
-/* Color swatch glow — emanates the swatch color */
-.swatch-glow {
-    box-shadow: 0 0 20px var(--swatch-color, rgba(225, 53, 255, 0.3)),
-                inset 0 1px 0 rgba(255, 255, 255, 0.06);
-    transition: box-shadow 0.2s ease, transform 0.15s var(--ease-spring);
-}
-@media (hover: hover) {
-    .swatch-glow:hover {
-        box-shadow: 0 0 28px var(--swatch-color, rgba(225, 53, 255, 0.4)),
-                    inset 0 1px 0 rgba(255, 255, 255, 0.1);
-        transform: scale(1.05);
-    }
-}
-.swatch-glow:active {
-    transform: scale(0.95);
-    transition-duration: 0.08s;
 }
 
 /* Color picker popover — floating wheel container */
@@ -1499,6 +1463,10 @@ body.resizing * {
     position: relative;
 }
 .logo-container:active { transform: scale(0.97); }
+/* The wordmark is drawn for dark. In light mode the logo keeps its stage. */
+[data-theme="light"] .logo-container {
+    background: var(--gradient-brand-stage);
+}
 
 /* Per-mode ambient background glow — sits behind the text */
 .logo-bg {
@@ -1632,8 +1600,7 @@ html {
     }
 
     /* Menu rows in every dropdown (SilkSelect, control menus, presets). */
-    .dropdown-option,
-    .preset-option {
+    .dropdown-option {
         min-height: 44px;
     }
 }
@@ -1642,7 +1609,7 @@ html {
    same visible track. Padding grows the box, and the background is
    clipped to the content box so a track drawn on the input itself stays
    its own thickness. The clip must win over an inline `background`
-   shorthand (the settings and sidebar brightness sliders set their track
+   shorthand (the settings brightness sliders set their track
    color inline) and over `.slider-silk`'s shorthand, both of which reset
    the clip to the border box and paint the whole 44px box; only
    !important beats an inline style. Padding also eats rounded ends, since
@@ -1713,7 +1680,6 @@ html {
     .player-btn,
     .toggle-track,
     .toggle-thumb,
-    .swatch-glow,
     .sheet-panel,
     .sheet-backdrop,
     /* Ambient hue crossfade snaps instead of drifting (§8.5). */

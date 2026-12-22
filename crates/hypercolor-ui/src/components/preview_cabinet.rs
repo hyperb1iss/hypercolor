@@ -3,7 +3,7 @@
 //!
 //! Layout: a rounded cabinet containing the canvas on top (scrim, top
 //! accent wash, bottom info overlay with title / author / description /
-//! category dot / source+audio badges) and a preset row at the bottom
+//! category dot / audio badge) and a preset row at the bottom
 //! separated only by a thin accent-tinted divider. Category accent is
 //! palette-aware — it prefers the active effect's thumbnail palette
 //! primary so overlay text harmonises with the rendered frame.
@@ -37,12 +37,20 @@ use leptos_use_element_size::{UseElementSizeOptions, use_element_size_with_optio
 use crate::app::{EffectsContext, WsContext};
 use crate::color;
 use crate::components::canvas_preview::CanvasPreview;
+use crate::components::now_playing::use_now_playing;
 use crate::components::preset_panel::PresetToolbar;
 use crate::components::preview_box::PreviewFit;
+use crate::components::sidebar::StepButtons;
 use crate::components::zone_tabs::CompactZoneTabs;
 use crate::icons::*;
 use crate::style_utils::category_accent_rgb;
 use crate::thumbnails::ThumbnailStore;
+
+/// A button on the picture. The picture is dark under both themes, so the
+/// colors are fixed rather than the theme's.
+const PICTURE_BUTTON_CLASS: &str = "relative touch-hit flex h-7 w-7 items-center justify-center \
+     rounded-lg border border-white/15 bg-black/45 text-white/80 backdrop-blur-sm \
+     transition-colors duration-200 hover:border-white/30 hover:bg-black/65 hover:text-white";
 
 /// Unified cinematic preview widget with integrated preset strip.
 #[component]
@@ -77,6 +85,7 @@ pub fn PreviewCabinet(
     let fx = expect_context::<EffectsContext>();
     let zones_ctx = expect_context::<crate::zones::ZonesContext>();
     let thumb_store = use_context::<ThumbnailStore>();
+    let has_active = use_now_playing().has_active;
     let strip_ref = NodeRef::<leptos::html::Div>::new();
     if let Some(strip_height) = strip_height {
         let measured = use_element_size_with_options(
@@ -282,41 +291,43 @@ pub fn PreviewCabinet(
                     fit=if fill_height { PreviewFit::Contain } else { PreviewFit::FillWidth }
                 />
 
-                // Maximize / exit-fullscreen button — floats above the scrim
-                // so the overlay info row's `pointer-events-none` wrapper
-                // doesn't swallow clicks. Only rendered when the host page
-                // actually wires up `on_toggle_fullscreen`; on pages that
-                // don't care (effects sidebar), the control disappears.
-                {on_toggle_fullscreen.map(|cb| view! {
-                    <button
-                        type="button"
-                        class="touch-hit absolute top-3 right-3 z-20 p-1.5 rounded-lg \
-                               bg-black/45 backdrop-blur-sm border border-edge-subtle/60 \
-                               text-fg-secondary hover:text-fg-primary \
-                               hover:bg-black/65 hover:border-edge-default \
-                               transition-colors duration-200"
-                        title=move || if is_fullscreen.get().unwrap_or(false) {
-                            "Exit fullscreen (Esc)"
-                        } else {
-                            "Fullscreen preview"
-                        }
-                        aria-label=move || if is_fullscreen.get().unwrap_or(false) {
-                            "Exit fullscreen"
-                        } else {
-                            "Fullscreen preview"
-                        }
-                        on:click=move |ev: ev::MouseEvent| {
-                            ev.stop_propagation();
-                            cb.run(());
-                        }
-                    >
-                        {move || if is_fullscreen.get().unwrap_or(false) {
-                            view! { <Icon icon=LuMinimize width="13px" height="13px" /> }.into_any()
-                        } else {
-                            view! { <Icon icon=LuMaximize width="13px" height="13px" /> }.into_any()
-                        }}
-                    </button>
-                })}
+                // Picture controls — above the scrim, so the info overlay's
+                // `pointer-events-none` wrapper doesn't swallow clicks. The
+                // sidebar leaves stepping through effects to a page with a
+                // cabinet; a phone's now-playing strip keeps it.
+                <div class="absolute right-3 top-3 z-20 flex items-center gap-1.5">
+                    {move || has_active.get().then(|| view! {
+                        <div class="flex items-center gap-1.5 max-md:hidden">
+                            <StepButtons class=PICTURE_BUTTON_CLASS />
+                        </div>
+                    })}
+                    {on_toggle_fullscreen.map(|cb| view! {
+                        <button
+                            type="button"
+                            class=PICTURE_BUTTON_CLASS
+                            title=move || if is_fullscreen.get().unwrap_or(false) {
+                                "Exit fullscreen (Esc)"
+                            } else {
+                                "Fullscreen preview"
+                            }
+                            aria-label=move || if is_fullscreen.get().unwrap_or(false) {
+                                "Exit fullscreen"
+                            } else {
+                                "Fullscreen preview"
+                            }
+                            on:click=move |ev: ev::MouseEvent| {
+                                ev.stop_propagation();
+                                cb.run(());
+                            }
+                        >
+                            {move || if is_fullscreen.get().unwrap_or(false) {
+                                view! { <Icon icon=LuMinimize width="14px" height="14px" /> }.into_any()
+                            } else {
+                                view! { <Icon icon=LuMaximize width="14px" height="14px" /> }.into_any()
+                            }}
+                        </button>
+                    })}
+                </div>
 
                 // Ignition curtain — absolute overlay that fades out over the
                 // canvas on each effect swap. Uses opacity animation only so
@@ -348,7 +359,7 @@ pub fn PreviewCabinet(
                     )
                 />
 
-                // Info overlay — title + author, description, category + source/audio badges.
+                // Info overlay — title + author, description, category + audio badge.
                 // A multi-zone scene swaps the singular metadata for the zone
                 // tabs, which pick the one zone on screen, and a caption
                 // naming what that zone shows.
@@ -385,16 +396,10 @@ pub fn PreviewCabinet(
                             let category = meta.as_ref().map(|m| m.category.as_str().to_owned()).unwrap_or_default();
                             let author = meta.as_ref().map(|m| m.author.clone()).unwrap_or_default();
                             let audio_reactive = meta.as_ref().is_some_and(|m| m.audio_reactive);
-                            let source = meta.as_ref().map(|m| m.source);
                             let is_calibration = meta.as_ref().is_some_and(|m| {
                                 m.name.eq_ignore_ascii_case("Calibration")
                                     || m.tags.iter().any(|tag| tag.eq_ignore_ascii_case("calibration"))
                             });
-                            let is_html = source == Some(hypercolor_types::api::effects::EffectSourceKind::Html);
-                            let show_source = source.is_some_and(|source| {
-                                source != hypercolor_types::api::effects::EffectSourceKind::Native
-                            });
-
                             view! {
                                 <div
                                     class="flex items-baseline justify-between gap-3 mb-1"
@@ -409,7 +414,7 @@ pub fn PreviewCabinet(
                                     </h3>
                                     {(!author.is_empty()).then(|| view! {
                                         <span
-                                            class="text-[10px] font-mono uppercase tracking-wider shrink-0 truncate \
+                                            class="text-caption font-mono uppercase tracking-wider shrink-0 truncate \
                                                    max-w-[140px] drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]"
                                             style:color=move || format!("rgba({}, 0.65)", meta_tint.get())
                                         >
@@ -420,7 +425,7 @@ pub fn PreviewCabinet(
 
                                 {(!description.is_empty()).then(|| view! {
                                     <p
-                                        class="text-[11px] line-clamp-2 leading-relaxed mb-2 \
+                                        class="text-caption line-clamp-2 leading-relaxed mb-2 \
                                                drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]"
                                         class:animate-effect-swap-2=move || igniting.get()
                                         style:color=move || format!("rgba({}, 0.88)", body_tint.get())
@@ -440,7 +445,7 @@ pub fn PreviewCabinet(
                                             style:box-shadow=move || format!("0 0 6px rgba({}, 0.75)", accent_rgb.get())
                                         />
                                         <span
-                                            class="text-[10px] font-mono uppercase tracking-wider capitalize truncate \
+                                            class="text-caption font-mono uppercase tracking-wider capitalize truncate \
                                                    drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]"
                                             style:color=move || format!("rgb({})", meta_tint.get())
                                         >
@@ -450,24 +455,12 @@ pub fn PreviewCabinet(
                                     <div class="flex items-center gap-1.5 shrink-0">
                                         {is_calibration.then(|| view! {
                                             <span
-                                                class="inline-flex items-center gap-1 text-[9px] font-mono px-1.5 py-0.5 rounded-full bg-cyan/14 text-cyan backdrop-blur-sm"
+                                                class="inline-flex items-center gap-1 text-micro font-mono px-1.5 py-0.5 rounded-full bg-cyan/14 text-cyan backdrop-blur-sm"
                                                 title="Layout setup and calibration tool"
                                             >
                                                 <Icon icon=LuRadar width="11px" height="11px" />
                                                 <span>"Setup"</span>
                                             </span>
-                                        })}
-                                        {show_source.then(|| {
-                                            let icon = if is_html { LuGlobe } else { LuCode };
-                                            view! {
-                                                <span
-                                                    class="inline-flex items-center text-[9px] font-mono px-1.5 py-0.5 \
-                                                           rounded-full bg-white/5 backdrop-blur-sm"
-                                                    style:color=move || format!("rgba({}, 0.85)", meta_tint.get())
-                                                >
-                                                    <Icon icon=icon width="11px" height="11px" />
-                                                </span>
-                                            }
                                         })}
                                         {audio_reactive.then(|| view! {
                                             <span
@@ -488,19 +481,13 @@ pub fn PreviewCabinet(
 
             // ── Bottom: preset strip — part of the cabinet, not its own box ─
             //
-            // Note: this strip deliberately has NO `overflow-hidden` so the
-            // preset dropdown can float down past the cabinet bottom and
-            // layer over whatever sits below. `rounded-b-xl` clips the
-            // gradient background to match the cabinet's bottom silhouette
-            // without clipping descendant elements.
-            //
             // The cabinet is black in both themes, so the strip takes the
             // dark theme's tokens. Tailwind's color aliases resolve at the
             // document root, so everything inside reads the semantic
             // variables directly to pick up this scope.
             <div
                 node_ref=strip_ref
-                class="shrink-0 relative z-50 rounded-b-xl"
+                class="shrink-0 rounded-b-xl"
                 data-theme="dark"
                 style=move || {
                     let rgb = accent_rgb.get();
@@ -529,7 +516,7 @@ pub fn PreviewCabinet(
                             <Icon icon=LuZap width="12px" height="12px" />
                         </span>
                         <span
-                            class="text-[9px] font-mono uppercase tracking-[0.18em] font-semibold"
+                            class="text-micro font-mono uppercase tracking-[0.18em] font-semibold"
                             style=move || format!("color: rgb({})", label_tint.get())
                         >
                             "Preset"
@@ -563,8 +550,8 @@ pub fn PreviewCabinet(
                             }.into_any()
                         } else {
                             view! {
-                                <div class="flex items-center h-[30px] text-[10px] font-mono uppercase tracking-[0.14em] text-[var(--text-tertiary)]/60">
-                                    "Pick an effect to load presets"
+                                <div class="flex h-[30px] items-center text-caption text-[var(--text-secondary)]">
+                                    "Choose an effect to see its presets."
                                 </div>
                             }.into_any()
                         }}

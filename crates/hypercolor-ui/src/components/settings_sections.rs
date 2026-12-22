@@ -5,7 +5,6 @@ use std::net::IpAddr;
 use hypercolor_types::config::{HypercolorConfig, NetworkAccessMode, NetworkClientScope};
 use hypercolor_types::session::{OffOutputBehavior, SleepBehavior};
 use leptos::prelude::*;
-use leptos_icons::Icon;
 
 use crate::api::{
     DaemonRunMode, InputStatus, ServiceIdentity, ServiceManager, SystemStatus,
@@ -18,10 +17,14 @@ use crate::render_presets::{
     CANVAS_PRESETS, MAX_CUSTOM_CANVAS_HEIGHT, MAX_CUSTOM_CANVAS_WIDTH, canvas_preset_key,
 };
 
+/// The size the daemon draws effects at out of the box.
+const DEFAULT_CANVAS_PRESET: &str = "640x480";
+
 /// One lifecycle snapshot serves all three capture sections.
 pub(crate) type SettingsStatus = LocalResource<crate::api::ApiResult<SystemStatus>>;
 
 mod about;
+mod appearance;
 mod audio;
 mod backups;
 mod developer;
@@ -33,6 +36,7 @@ mod session;
 use input::MacosSystemSettingsButton;
 
 pub use about::AboutSection;
+pub use appearance::AppearanceSection;
 pub use audio::AudioSection;
 pub use backups::BackupsSection;
 pub use developer::DeveloperSection;
@@ -48,6 +52,15 @@ where
     T: Default,
 {
     config.with(|cfg| cfg.as_ref().map(selector).unwrap_or_default())
+}
+
+fn stored_options(options: &[(&str, &str)]) -> Signal<Vec<(String, String)>> {
+    Signal::stored(
+        options
+            .iter()
+            .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
+            .collect(),
+    )
 }
 
 fn listen_scope_value(address: &str, remote_access: bool) -> String {
@@ -168,7 +181,15 @@ pub fn CaptureSection(
     let reset_calibration = Callback::new(move |()| {
         on_reset.run("capture.calibration".to_owned());
     });
-    let capture_status = expect_context::<crate::components::settings_sections::SettingsStatus>();
+    let capture_status = expect_context::<SettingsStatus>();
+    let screen_diagnostics = Memo::new(move |_| {
+        capture_status
+            .get()
+            .and_then(Result::ok)
+            .map(|status| input::source_diagnostics_fields(&status.input, "screen"))
+            .unwrap_or_default()
+    });
+    let capture_locked = crate::config_state::protected_write_locked("capture.source");
 
     // Monitor picker data. Empty means the platform's backend owns source
     // selection (the XDG portal on Linux), so the portal button renders
@@ -182,9 +203,9 @@ pub fn CaptureSection(
     });
     let has_monitor_picker = Signal::derive(move || !monitors.get().is_empty());
     let monitor_options = Signal::derive(move || {
-        let mut options = vec![("auto".to_owned(), "Primary monitor".to_owned())];
+        let mut options = vec![("auto".to_owned(), "Main monitor".to_owned())];
         for monitor in monitors.get() {
-            let primary = if monitor.primary { " · primary" } else { "" };
+            let primary = if monitor.primary { " · main" } else { "" };
             options.push((
                 monitor.value.clone(),
                 format!(
@@ -232,12 +253,10 @@ pub fn CaptureSection(
     };
 
     view! {
-        <section id="section-capture" class="pt-5 pb-3 space-y-0">
-            <SectionHeader title="Screen Capture" icon=LuMonitor />
-            <CaptureLockNotice subject="Screen capture settings" />
+        <SettingsSection id="capture" title="Screen capture" icon=LuMonitor>
             <SettingToggle
                 label="Screen capture"
-                description="Let effects like Ambilight and Screen Cast mirror what's on your screen"
+                description="Lets effects like Ambilight and Screen Cast mirror what's on your screen."
                 key="capture.enabled"
                 value=enabled
                 on_change=on_change
@@ -248,27 +267,25 @@ pub fn CaptureSection(
                     .and_then(Result::ok)
                     .is_some_and(|status| macos_screen_needs_authorization(&status.input))
             }>
-                <div class="flex items-center justify-between gap-4 border-b border-edge-subtle/40 py-3">
-                    <div class="min-w-0">
-                        <div class="text-[13px] text-fg-primary">"Screen Recording"</div>
-                        <div class="text-xs text-fg-tertiary">
-                            "Open Screen Recording in System Settings, enable Hypercolor, then return here."
-                        </div>
-                    </div>
-                    <div class="flex shrink-0 items-center gap-2">
+                <SettingRow
+                    label="Screen Recording"
+                    description="Open Screen Recording in System Settings, turn on Hypercolor, then come back here."
+                    policy=RowPolicy::local()
+                >
+                    <div class="flex flex-wrap items-center gap-2">
                         <MacosSystemSettingsButton
                             pane=crate::tauri_bridge::MacosSystemSettingsPane::ScreenRecording
                         />
                         <button
                             type="button"
-                            class="glow-ring inline-flex shrink-0 items-center rounded-md border border-accent-muted bg-accent-subtle px-2.5 py-1.5 text-xs text-accent hover:bg-accent-muted/20 disabled:opacity-50"
+                            class=SETTINGS_BUTTON_ACCENT
                             disabled=move || !enabled.get() || authorizing.get()
                             on:click=authorize_screen
                         >
-                            {move || if authorizing.get() { "Requesting…" } else { "Authorize" }}
+                            {move || if authorizing.get() { "Asking…" } else { "Allow" }}
                         </button>
                     </div>
-                </div>
+                </SettingRow>
             </Show>
             {move || capture_status
                 .get()
@@ -284,19 +301,35 @@ pub fn CaptureSection(
             <Show when=move || has_monitor_picker.get()>
                 <SettingDropdown
                     label="Monitor"
-                    description="Which display to mirror"
+                    description="Which display to mirror."
                     key="capture.source"
                     value=source
                     options=monitor_options
                     on_change=on_change
                 />
             </Show>
+            <Show when=move || !has_monitor_picker.get()>
+                <SettingRow
+                    label="What to mirror"
+                    description="Pick a display, a window, or an app. Hypercolor remembers a display after a restart, but not a window or an app."
+                    policy=RowPolicy::local()
+                    keywords="capture source monitor"
+                >
+                    <button
+                        type="button"
+                        class=SETTINGS_BUTTON
+                        disabled=move || {
+                            !enabled.get() || picking.get() || capture_locked.get()
+                        }
+                        on:click=pick_source
+                    >
+                        {move || if picking.get() { "Opening…" } else { "Choose" }}
+                    </button>
+                </SettingRow>
+            </Show>
             {move || action_error.get().map(|error| view! {
-                <div class="mt-2 rounded-lg border border-status-error/24 bg-status-error/8 px-3 py-2 text-xs text-status-error">
-                    {error}
-                </div>
+                <p class="mt-2 text-xs text-status-error" role="alert">{error}</p>
             })}
-
             {move || {
                 let status = capture_status.get().and_then(Result::ok)?;
                 if !enabled.get() || macos_screen_needs_authorization(&status.input) {
@@ -305,41 +338,15 @@ pub fn CaptureSection(
                 screen_status_line(&status.input)
                     .map(|(tone, text)| input::status_line_view(tone, text))
             }}
-            <Show when=move || !has_monitor_picker.get()>
-                <div class="flex items-center justify-between gap-4 py-3 border-b border-edge-subtle/40">
-                    <div class="min-w-0">
-                        <div class="text-[13px] text-fg-primary">"Capture source"</div>
-                        <div class="text-xs text-fg-tertiary">
-                            "Pick a display, window, or app. Displays persist across restarts; windows and apps stay session scoped"
-                        </div>
-                    </div>
-                    <button
-                        type="button"
-                        class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-edge-subtle bg-surface-overlay px-2.5 py-1.5 text-xs text-fg-primary hover:bg-surface-overlay/80 disabled:opacity-50 pointer-coarse:min-h-[44px]"
-                        disabled=move || !enabled.get() || picking.get()
-                        on:click=pick_source
-                    >
-                        {move || if picking.get() { "Opening picker\u{2026}" } else { "Choose source" }}
-                    </button>
-                </div>
-            </Show>
 
-            // Everything below is tuning most users never need: video-era
-            // features (letterbox crop, scene cuts), sampling resolution
-            // that layouts depend on, and color shaping. Collapsed so the
-            // section reads as two decisions — on, and which monitor.
+            // Everything below is tuning most users never need: color
+            // shaping, movie handling, and the sampling grid layouts depend
+            // on. Collapsed so the section reads as two decisions: on, and
+            // which screen.
             <AdvancedDisclosure>
-                <SettingNumberInput
-                    label="Capture FPS"
-                    description="How often the screen is sampled per second"
-                    key="capture.capture_fps"
-                    value=capture_fps
-                    on_change=on_change
-                    min=1.0 max={u32::MAX as f64} step=1.0
-                />
                 <SettingSlider
                     label="Color response"
-                    description="How quickly LED colors follow the screen \u{2014} lower glides, higher snaps"
+                    description="Lower values glide from color to color. Higher values follow the screen right away."
                     key="capture.smoothing"
                     value=smoothing
                     on_change=on_change
@@ -347,7 +354,7 @@ pub fn CaptureSection(
                 />
                 <SettingSlider
                     label="Saturation"
-                    description="Color intensity of the extracted lighting"
+                    description="How vivid screen colors look on your lights."
                     key="capture.saturation"
                     value=saturation
                     on_change=on_change
@@ -355,7 +362,7 @@ pub fn CaptureSection(
                 />
                 <SettingSlider
                     label="Brightness"
-                    description="Brightness of the extracted lighting"
+                    description="How bright screen colors look on your lights."
                     key="capture.brightness"
                     value=brightness
                     on_change=on_change
@@ -363,71 +370,51 @@ pub fn CaptureSection(
                 />
                 <SettingSlider
                     label="Gamma"
-                    description="Midtone shaping \u{2014} above 1.0 deepens darks"
+                    description="Above 1.00, dark parts of the screen get darker. Below 1.00, they get lighter."
                     key="capture.gamma"
                     value=gamma
                     on_change=on_change
                     min=0.4 max=2.5 step=0.05
                 />
-                <div class="mt-3 border-t border-edge-subtle/40 pt-3">
-                    <div class="text-sm font-medium text-fg-primary">"LED tone mapping"</div>
-                    <div class="mt-0.5 text-xs text-fg-tertiary/70">
-                        "Calibrate HDR white, output headroom, and exposure"
-                    </div>
-                </div>
                 <SettingNumberInput
-                    label="White point x"
-                    description="CIE xy x coordinate. D65 is 0.3127"
-                    key="capture.target_led_white_x"
-                    value=target_led_white_x
+                    label="Screen updates"
+                    description="How often Hypercolor looks at your screen."
+                    key="capture.capture_fps"
+                    value=capture_fps
                     on_change=on_change
-                    min={f64::from(f32::MIN_POSITIVE)} max=0.9999999403953552 step=0.0001
-                    integer=false
+                    min=1.0 max={u32::MAX as f64} step=1.0
+                    unit="per second"
                 />
-                <SettingNumberInput
-                    label="White point y"
-                    description="CIE xy y coordinate. D65 is 0.3290"
-                    key="capture.target_led_white_y"
-                    value=target_led_white_y
+                <SettingToggle
+                    label="Ignore black bars"
+                    description="Skips the bars above and below a movie. Leave it off for games and the desktop, where dark areas can look like bars."
+                    key="capture.letterbox"
+                    value=letterbox
                     on_change=on_change
-                    min={f64::from(f32::MIN_POSITIVE)} max=0.9999999403953552 step=0.0001
-                    integer=false
                 />
-                <SettingNumberInput
-                    label="Reference white"
-                    description="Nominal LED reference white in nits"
-                    key="capture.target_led_reference_white_nits"
-                    value=target_led_reference_white_nits
-                    on_change=on_change
-                    min=1.0 max=5000.0 step=1.0
-                />
-                <SettingNumberInput
-                    label="Peak luminance"
-                    description="Calibrated LED peak in nits. Must exceed reference white"
-                    key="capture.target_led_peak_nits"
-                    value=target_led_peak_nits
-                    on_change=on_change
-                    min=1.0 max=10000.0 step=1.0
-                />
-                <SettingNumberInput
-                    label="Exposure"
-                    description="Tone-mapping exposure in EV stops"
-                    key="capture.exposure_ev"
-                    value=exposure_ev
-                    on_change=on_change
-                    min=-8.0 max=8.0 step=0.1
-                    integer=false
-                />
-                <button
-                    class="glow-ring mt-1 inline-flex items-center gap-1.5 rounded-md border border-edge-subtle px-2.5 py-1.5 text-xs text-fg-tertiary transition-colors hover:border-accent-muted hover:text-accent"
-                    on:click=move |_| reset_calibration.run(())
-                >
-                    <Icon icon=LuUndo2 width="12px" height="12px" />
-                    "Reset calibration"
-                </button>
+                <Show when=move || letterbox.get()>
+                    <SettingSlider
+                        label="Black bar cutoff"
+                        description="How dark the edge of the picture has to be to count as a bar."
+                        key="capture.letterbox_threshold"
+                        value=letterbox_threshold
+                        on_change=on_change
+                        min=0.0 max=0.2 step=0.005
+                        decimals=3
+                    />
+                </Show>
                 <SettingSlider
-                    label="Sampling columns"
-                    description="Ambient color regions across the screen. Layouts reference these zones \u{2014} changing this remaps them"
+                    label="Hard cut threshold"
+                    description="When the picture changes by more than this, colors jump instead of gliding. Higher values jump less often."
+                    key="capture.scene_cut_threshold"
+                    value=scene_cut
+                    on_change=on_change
+                    min=0.0 max=500.0 step=10.0
+                    decimals=0
+                />
+                <SettingSlider
+                    label="Color areas across"
+                    description="How many areas the screen is split into, left to right. Layouts built on these areas shift when this changes."
                     key="capture.grid_cols"
                     value=grid_cols
                     on_change=on_change
@@ -436,8 +423,8 @@ pub fn CaptureSection(
                     integer=true
                 />
                 <SettingSlider
-                    label="Sampling rows"
-                    description="Ambient color regions down the screen. Layouts reference these zones \u{2014} changing this remaps them"
+                    label="Color areas down"
+                    description="How many areas the screen is split into, top to bottom. Layouts built on these areas shift when this changes."
                     key="capture.grid_rows"
                     value=grid_rows
                     on_change=on_change
@@ -445,41 +432,70 @@ pub fn CaptureSection(
                     decimals=0
                     integer=true
                 />
-                <SettingToggle
-                    label="Crop video letterbox"
-                    description="Ignore the black bars around letterboxed video. Leave off for desktop mirroring \u{2014} dark scenes can be mistaken for bars"
-                    key="capture.letterbox"
-                    value=letterbox
-                    on_change=on_change
-                />
-                <SettingSlider
-                    label="Letterbox threshold"
-                    description="How dark a row must be to count as a bar"
-                    key="capture.letterbox_threshold"
-                    value=letterbox_threshold
-                    on_change=on_change
-                    min=0.0 max=0.2 step=0.005
-                    decimals=3
-                />
-                <SettingSlider
-                    label="Scene cut threshold"
-                    description="Hard video cuts above this level snap colors instantly instead of gliding"
-                    key="capture.scene_cut_threshold"
-                    value=scene_cut
-                    on_change=on_change
-                    min=0.0 max=500.0 step=10.0
-                    decimals=0
-                />
-                {move || {
-                    let status = capture_status.get().and_then(Result::ok)?;
-                    input::source_diagnostics_view(input::source_diagnostics_fields(
-                        &status.input,
-                        "screen",
-                    ))
-                }}
+                <AdvancedDisclosure label="Measured color calibration">
+                    <p class="pb-2 text-xs leading-relaxed text-fg-secondary">
+                        "For HDR screens, with numbers from a light meter. The defaults suit everyone else."
+                    </p>
+                    <SettingNumberInput
+                        label="White point x"
+                        description="CIE x coordinate of your lights' white. Daylight (D65) is 0.3127."
+                        key="capture.target_led_white_x"
+                        value=target_led_white_x
+                        on_change=on_change
+                        min={f64::from(f32::MIN_POSITIVE)} max=0.9999999403953552 step=0.0001
+                        integer=false
+                    />
+                    <SettingNumberInput
+                        label="White point y"
+                        description="CIE y coordinate of your lights' white. Daylight (D65) is 0.3290."
+                        key="capture.target_led_white_y"
+                        value=target_led_white_y
+                        on_change=on_change
+                        min={f64::from(f32::MIN_POSITIVE)} max=0.9999999403953552 step=0.0001
+                        integer=false
+                    />
+                    <SettingNumberInput
+                        label="Reference white"
+                        description="How bright ordinary white is on your lights."
+                        key="capture.target_led_reference_white_nits"
+                        value=target_led_reference_white_nits
+                        on_change=on_change
+                        min=1.0 max=5000.0 step=1.0
+                        unit="nits"
+                    />
+                    <SettingNumberInput
+                        label="Peak brightness"
+                        description="The brightest your lights go. Must be higher than reference white."
+                        key="capture.target_led_peak_nits"
+                        value=target_led_peak_nits
+                        on_change=on_change
+                        min=1.0 max=10000.0 step=1.0
+                        unit="nits"
+                    />
+                    <SettingNumberInput
+                        label="Exposure"
+                        description="Brightens or darkens HDR content."
+                        key="capture.exposure_ev"
+                        value=exposure_ev
+                        on_change=on_change
+                        min=-8.0 max=8.0 step=0.1
+                        unit="stops"
+                        integer=false
+                    />
+                    <SectionReset
+                        section_label="calibration"
+                        policy_key="capture.calibration"
+                        on_reset=reset_calibration
+                    />
+                </AdvancedDisclosure>
+                <input::SourceDiagnostics fields=screen_diagnostics />
             </AdvancedDisclosure>
-            <SectionReset section_label="Capture" on_reset=Callback::new(move |()| on_reset.run("capture".to_string())) />
-        </section>
+            <SectionReset
+                section_label="Screen capture"
+                policy_key="capture"
+                on_reset=Callback::new(move |()| on_reset.run("capture".to_string()))
+            />
+        </SettingsSection>
     }
 }
 
@@ -547,7 +563,7 @@ pub(super) fn MacosCaptureOwnerRestartAction(
                     ..
                 })) => {
                     let _ = owner;
-                    let message = "Capture service restarted.".to_owned();
+                    let message = "Hypercolor restarted.".to_owned();
                     crate::toasts::toast_success(&message);
                     set_result_message.set(Some(message));
                 }
@@ -558,20 +574,22 @@ pub(super) fn MacosCaptureOwnerRestartAction(
                     },
                 )) => set_result_message.set(Some(match remedy {
                     crate::tauri_bridge::MacosOwnerRemedy::StopStandaloneOwner { pid } => {
-                        format!("Stop standalone process {pid}, then retry.")
+                        format!(
+                            "Quit the Hypercolor running in a terminal (process {pid}), then try again."
+                        )
                     }
-                    _ => "The active owner requires a local user action.".to_owned(),
+                    _ => "Restart Hypercolor yourself to finish.".to_owned(),
                 })),
                 Ok(Some(crate::tauri_bridge::MacosCaptureOwnerRestartOutcome::Unknown)) => {
                     set_result_message.set(Some(
-                        "A newer Hypercolor app returned an unknown restart result.".to_owned(),
+                        "Couldn't tell whether the restart worked. Refresh to check.".to_owned(),
                     ));
                 }
                 Ok(None) => set_result_message.set(Some(
-                    "Open Hypercolor.app to finish this restart.".to_owned(),
+                    "Open the Hypercolor app to finish this restart.".to_owned(),
                 )),
                 Err(error) => {
-                    set_result_message.set(Some(format!("Capture owner restart failed: {error}")))
+                    set_result_message.set(Some(format!("Couldn't restart: {error}")))
                 }
             }
             set_restarting.set(false);
@@ -580,30 +598,28 @@ pub(super) fn MacosCaptureOwnerRestartAction(
     };
 
     view! {
-        <div class="flex items-center justify-between gap-4 border-b border-edge-subtle/40 py-3">
-            <div class="min-w-0">
-                <div class="text-[13px] text-fg-primary">"Restart capture owner"</div>
-                <div class="text-xs text-fg-tertiary">
-                    "Permission granted. Hypercolor needs a quick restart of its capture service to start using it."
-                </div>
+        <SettingRow
+            label="Restart to finish"
+            description="Permission granted. Hypercolor needs a quick restart to start using it."
+            policy=RowPolicy::local()
+        >
+            <div class="space-y-1.5 @md:max-w-60 @md:text-right">
+                <button
+                    type="button"
+                    class=SETTINGS_BUTTON_ACCENT
+                    disabled=move || !native_available || restarting.get()
+                    on:click=restart
+                >
+                    {move || if restarting.get() { "Restarting…" } else { "Restart" }}
+                </button>
                 <Show when=move || !native_available>
-                    <div class="mt-1 text-xs text-status-warning">
-                        "Open Hypercolor.app to restart it."
-                    </div>
+                    <p class="text-xs text-fg-secondary">"Open the Hypercolor app to restart it."</p>
                 </Show>
                 {move || result_message.get().map(|message| view! {
-                    <div class="mt-1 text-xs text-fg-secondary">{message}</div>
+                    <p class="text-xs text-fg-secondary" role="status">{message}</p>
                 })}
             </div>
-            <button
-                type="button"
-                class="glow-ring inline-flex shrink-0 items-center rounded-md border border-accent-muted bg-accent-subtle px-2.5 py-1.5 text-xs text-accent hover:bg-accent-muted/20 disabled:opacity-50"
-                disabled=move || !native_available || restarting.get()
-                on:click=restart
-            >
-                {move || if restarting.get() { "Restarting…" } else { "Restart" }}
-            </button>
-        </div>
+        </SettingRow>
     }
 }
 
@@ -727,21 +743,21 @@ pub fn NetworkSection(
         Signal::derive(move || read_config(config, |cfg| cfg.network.allowed_clients.join(", ")));
     let open_browser = Signal::derive(move || read_config(config, |cfg| cfg.web.open_browser));
     let mcp_enabled = Signal::derive(move || read_config(config, |cfg| cfg.mcp.enabled));
-    let access_mode_options = Signal::stored(vec![
-        ("local_only".to_string(), "Local".to_string()),
-        ("lan_trusted".to_string(), "LAN".to_string()),
-        ("lan_protected".to_string(), "Protected".to_string()),
-        ("custom".to_string(), "Custom".to_string()),
+    let access_mode_options = stored_options(&[
+        ("local_only", "This computer only"),
+        ("lan_trusted", "Anyone on my network"),
+        ("lan_protected", "My network, with an API key"),
+        ("custom", "Custom"),
     ]);
-    let client_scope_options = Signal::stored(vec![
-        ("local_subnets".to_string(), "Subnet".to_string()),
-        ("private_ranges".to_string(), "Private".to_string()),
-        ("custom".to_string(), "Custom".to_string()),
+    let client_scope_options = stored_options(&[
+        ("local_subnets", "The network I'm on"),
+        ("private_ranges", "Any private network"),
+        ("custom", "Only addresses I list"),
     ]);
-    let scope_options = Signal::stored(vec![
-        ("local".to_string(), "Local".to_string()),
-        ("all".to_string(), "All".to_string()),
-        ("custom".to_string(), "Custom".to_string()),
+    let scope_options = stored_options(&[
+        ("local", "This computer"),
+        ("all", "Every network"),
+        ("custom", "One address"),
     ]);
     let (custom_scope_open, set_custom_scope_open) = signal(false);
     let listen_scope = Signal::derive(move || {
@@ -847,91 +863,88 @@ pub fn NetworkSection(
     });
 
     view! {
-        <section id="section-network" class="pt-5 pb-3 space-y-0">
-            <SectionHeader title="Network" icon=LuGlobe />
-            <SettingSegmented
-                label="Access Mode"
-                description="How the Hypercolor API is exposed"
+        <SettingsSection id="network" title="Network" icon=LuGlobe>
+            <SettingDropdown
+                label="Who can connect"
+                description="Open Hypercolor to your network to use it from your phone or another computer."
                 key="network.access_mode"
                 value=access_mode
                 options=access_mode_options
                 on_change=apply_access_mode
             />
             <Show when=move || matches!(access_mode.get().as_str(), "lan_trusted" | "lan_protected")>
-                <SettingSegmented
-                    label="Client Scope"
-                    description="Which network clients can connect"
+                <SettingDropdown
+                    label="Which networks"
+                    description="Hypercolor turns away devices from anywhere else."
                     key="network.client_scope"
                     value=client_scope
                     options=client_scope_options
                     on_change=on_change
                 />
             </Show>
-            <AdvancedDisclosure>
             <Show when=move || access_mode.get() == "custom">
-            <SettingSegmented
-                label="Listen Scope"
-                description="Who can reach the Hypercolor API"
-                key="daemon.listen_scope"
-                policy_key="daemon.listen_address"
-                value=listen_scope
-                options=scope_options
-                on_change=apply_listen_scope
-            />
+                <SettingDropdown
+                    label="Accept connections from"
+                    description="Pick one address to use a single network card."
+                    key="daemon.listen_scope"
+                    policy_key="daemon.listen_address"
+                    value=listen_scope
+                    options=scope_options
+                    on_change=apply_listen_scope
+                />
             </Show>
             <Show when=move || listen_scope.get() == "custom">
                 <SettingTextInput
-                    label="Interface Address"
-                    description="Specific host or IP to bind"
+                    label="Address to use"
+                    description="The address of the network card Hypercolor should use."
                     key="daemon.listen_address"
                     value=listen_addr
                     on_change=custom_address_change
                     placeholder="192.168.1.42"
                 />
             </Show>
-            <SettingNumberInput
-                label="Port"
-                description="HTTP/WebSocket port"
-                key="daemon.port"
-                value=port
-                on_change=on_change
-                min=1024.0 max=65535.0 step=1.0
-            />
+            <Show when=move || access_mode.get() == "custom" || client_scope.get() == "custom">
+                <SettingTextInput
+                    label="Allowed addresses"
+                    description="Single addresses or ranges, separated by commas."
+                    key="network.allowed_clients"
+                    value=allowed_clients
+                    on_change=allowed_clients_change
+                    placeholder="192.168.1.0/24"
+                />
+            </Show>
             <Show when=move || access_mode.get() == "custom">
-            <SettingToggle
-                label="Allow Without API Key"
-                description="Permit remote clients when no control API key is configured"
-                key="network.allow_unauthenticated_remote_access"
-                value=allow_unauthenticated_remote_access
-                on_change=on_change
-            />
+                <SettingToggle
+                    label="Allow without an API key"
+                    description="Any device that can connect can control your lights."
+                    key="network.allow_unauthenticated_remote_access"
+                    value=allow_unauthenticated_remote_access
+                    on_change=on_change
+                />
             </Show>
-            <Show when=move || {
-                access_mode.get() == "custom" || client_scope.get() == "custom"
-            }>
-            <SettingTextInput
-                label="Allowed Clients"
-                description="Exact IPs or CIDR ranges, comma-separated"
-                key="network.allowed_clients"
-                value=allowed_clients
-                on_change=allowed_clients_change
-                placeholder="192.168.1.0/24"
-            />
-            </Show>
-            <SettingToggle
-                label="Open Browser on Start"
-                description="Automatically open the web UI when Hypercolor starts"
-                key="web.open_browser"
-                value=open_browser
-                on_change=on_change
-            />
-            <SettingToggle
-                label="MCP Server"
-                description="Expose Model Context Protocol server for AI agent integration"
-                key="mcp.enabled"
-                value=mcp_enabled
-                on_change=on_change
-            />
+            <AdvancedDisclosure>
+                <SettingToggle
+                    label="AI assistants"
+                    description="Lets AI assistants that support MCP see and change your lighting."
+                    key="mcp.enabled"
+                    value=mcp_enabled
+                    on_change=on_change
+                />
+                <SettingToggle
+                    label="Open the browser at startup"
+                    description="Opens this page whenever Hypercolor starts."
+                    key="web.open_browser"
+                    value=open_browser
+                    on_change=on_change
+                />
+                <SettingNumberInput
+                    label="Port"
+                    description="The number after the colon in Hypercolor's web address. Change it if another program already uses it."
+                    key="daemon.port"
+                    value=port
+                    on_change=on_change
+                    min=1024.0 max=65535.0 step=1.0
+                />
             </AdvancedDisclosure>
             <SectionReset section_label="Network" on_reset=Callback::new(move |()| {
                 for key in &[
@@ -943,7 +956,7 @@ pub fn NetworkSection(
                     on_reset.run(key.to_string());
                 }
             }) />
-        </section>
+        </SettingsSection>
     }
 }
 
@@ -955,6 +968,7 @@ pub fn RenderingSection(
     on_change: Callback<(String, serde_json::Value)>,
     on_reset: Callback<String>,
 ) -> impl IntoView {
+    let fps_policy = RowPolicy::for_key("daemon.target_fps");
     let target_fps =
         Signal::derive(move || read_config(config, |cfg| cfg.daemon.target_fps.to_string()));
     let canvas_width =
@@ -986,33 +1000,28 @@ pub fn RenderingSection(
         })
     });
 
-    // FpsTier values: Minimal(10), Low(20), Medium(30), High(45), Full(60).
-    let fps_tier_options = vec![
-        ("10".to_string(), "10".to_string()),
-        ("20".to_string(), "20".to_string()),
-        ("30".to_string(), "30".to_string()),
-        ("45".to_string(), "45".to_string()),
-        ("60".to_string(), "60".to_string()),
-    ];
-
     let preset_options: Vec<(String, String)> = CANVAS_PRESETS
         .iter()
-        .map(|(label, _, _)| ((*label).to_string(), (*label).to_string()))
-        .chain(std::iter::once((
-            "custom".to_string(),
-            "Custom…".to_string(),
-        )))
+        .map(|(key, width, height)| {
+            let default = if *key == DEFAULT_CANVAS_PRESET {
+                " (default)"
+            } else {
+                ""
+            };
+            ((*key).to_owned(), format!("{width}\u{d7}{height}{default}"))
+        })
+        .chain(std::iter::once(("custom".to_owned(), "Custom".to_owned())))
         .collect();
 
-    let accel_options = vec![
-        ("cpu".to_string(), "CPU".to_string()),
-        ("auto".to_string(), "Auto (prefer GPU)".to_string()),
-        ("gpu".to_string(), "GPU (require)".to_string()),
-    ];
-    let fallback_options = vec![
-        ("none".to_string(), "Leave as-is".to_string()),
-        ("clear_zones".to_string(), "Clear failed zones".to_string()),
-    ];
+    let accel_options = stored_options(&[
+        ("auto", "Automatic"),
+        ("gpu", "Graphics card only"),
+        ("cpu", "Processor only"),
+    ]);
+    let fallback_options = stored_options(&[
+        ("none", "Leave it in place"),
+        ("clear_zones", "Take it off its zones"),
+    ]);
 
     // Apply a preset by issuing two config writes. "custom" is a UI-only
     // sentinel — don't echo it back to the daemon.
@@ -1033,66 +1042,74 @@ pub fn RenderingSection(
     });
 
     view! {
-        <section id="section-rendering" class="pt-5 pb-3 space-y-0">
-            <SectionHeader title="Rendering" icon=LuGauge />
-            <div class="text-xs text-fg-tertiary/50 -mt-2 mb-4">
-                "Frame rate, canvas resolution, and scene compositor acceleration"
-            </div>
-            <SettingSegmented
-                label="Target FPS"
-                description="Highest render loop frame rate. 60 is the default; the loop steps down on its own when frames run over budget"
-                key="daemon.target_fps"
-                value=target_fps
-                options=Signal::stored(fps_tier_options)
-                on_change=on_change
-                numeric=true
-            />
+        <SettingsSection id="rendering" title="Performance" icon=LuGauge>
+            <SettingRow
+                label="Frame rate"
+                description="Higher is smoother. Hypercolor slows down on its own when your computer can't keep up."
+                policy=fps_policy
+                keywords="daemon.target_fps frames per second"
+            >
+                // The tiers the render loop steps between.
+                <Segmented
+                    label="Frame rate"
+                    value=target_fps
+                    options=vec![("10", "10"), ("20", "20"), ("30", "30"), ("45", "45"), ("60", "60")]
+                    disabled=fps_policy.locked
+                    on_pick=Callback::new(move |fps: &'static str| {
+                        if let Ok(fps) = fps.parse::<u32>() {
+                            on_change.run(("daemon.target_fps".to_owned(), serde_json::json!(fps)));
+                        }
+                    })
+                />
+            </SettingRow>
             <AdvancedDisclosure>
-            <SettingDropdown
-                label="Canvas Resolution"
-                description="Internal render surface size. Higher values improve gradient smoothness on large layouts at the cost of CPU"
-                key="daemon.canvas_preset"
-                policy_key="daemon.canvas_width"
-                value=canvas_preset
-                options=Signal::stored(preset_options)
-                on_change=apply_preset
-            />
-            <Show when=move || canvas_preset.get() == "custom">
-                <SettingNumberInput
-                    label="Canvas Width"
-                    description="Pixels wide"
-                    key="daemon.canvas_width"
-                    value=canvas_width
-                    on_change=on_change
-                    min=1.0 max=MAX_CUSTOM_CANVAS_WIDTH step=1.0
+                <SettingDropdown
+                    label="Effect resolution"
+                    description="The size effects are drawn at before they reach your lights. Bigger is smoother across large setups and takes more work."
+                    key="daemon.canvas_preset"
+                    policy_key="daemon.canvas_width"
+                    value=canvas_preset
+                    options=Signal::stored(preset_options)
+                    on_change=apply_preset
                 />
-                <SettingNumberInput
-                    label="Canvas Height"
-                    description="Pixels tall"
-                    key="daemon.canvas_height"
-                    value=canvas_height
+                <Show when=move || canvas_preset.get() == "custom">
+                    <SettingNumberInput
+                        label="Effect width"
+                        description="How wide effects are drawn."
+                        key="daemon.canvas_width"
+                        value=canvas_width
+                        on_change=on_change
+                        min=1.0 max=MAX_CUSTOM_CANVAS_WIDTH step=1.0
+                        unit="pixels"
+                    />
+                    <SettingNumberInput
+                        label="Effect height"
+                        description="How tall effects are drawn."
+                        key="daemon.canvas_height"
+                        value=canvas_height
+                        on_change=on_change
+                        min=1.0 max=MAX_CUSTOM_CANVAS_HEIGHT step=1.0
+                        unit="pixels"
+                    />
+                </Show>
+                <SettingDropdown
+                    label="Blend layers with"
+                    description="Automatic uses your graphics card when it can."
+                    key="effect_engine.compositor_acceleration_mode"
+                    value=render_acceleration
+                    options=accel_options
                     on_change=on_change
-                    min=1.0 max=MAX_CUSTOM_CANVAS_HEIGHT step=1.0
                 />
-            </Show>
-            <SettingDropdown
-                label="Compositor Acceleration"
-                description="Accelerates scene composition only. Servo HTML rendering still uses CPU readback; GPU requires a compatible compositor path."
-                key="effect_engine.compositor_acceleration_mode"
-                value=render_acceleration
-                options=Signal::stored(accel_options)
-                on_change=on_change
-            />
-            <SettingDropdown
-                label="Effect Error Fallback"
-                description="What Hypercolor should do after an effect render failure. Clear failed zones replaces dark or crashed assignments with empty scene slots."
-                key="effect_engine.effect_error_fallback"
-                value=effect_error_fallback
-                options=Signal::stored(fallback_options)
-                on_change=on_change
-            />
+                <SettingDropdown
+                    label="When an effect crashes"
+                    description="What happens to the zones it was lighting."
+                    key="effect_engine.effect_error_fallback"
+                    value=effect_error_fallback
+                    options=fallback_options
+                    on_change=on_change
+                />
             </AdvancedDisclosure>
-            <SectionReset section_label="Rendering" on_reset=Callback::new(move |()| {
+            <SectionReset section_label="Performance" on_reset=Callback::new(move |()| {
                 for key in &[
                     "daemon.target_fps",
                     "daemon.canvas_width", "daemon.canvas_height",
@@ -1102,6 +1119,6 @@ pub fn RenderingSection(
                     on_reset.run(key.to_string());
                 }
             }) />
-        </section>
+        </SettingsSection>
     }
 }

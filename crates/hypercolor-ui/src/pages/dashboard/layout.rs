@@ -7,8 +7,8 @@
 //! panel to a new position, cycles its width, or hides it from view.
 //!
 //! The layout is forward-compatible: when a newer build adds a panel,
-//! [`DashboardLayout::load`] appends any missing IDs to the saved
-//! layout so the user sees the new panel without having to reset.
+//! [`DashboardLayout::load`] gives it its default place in the saved
+//! layout, so nobody has to reset to find it.
 
 use serde::{Deserialize, Serialize};
 
@@ -16,13 +16,14 @@ use crate::storage;
 
 const STORAGE_KEY: &str = "hc-dashboard-layout";
 
-/// One of the ten dashboard stats panels. Closed set — adding a panel
+/// One of the panels below the hero row. Closed set — adding a panel
 /// means adding a variant here and updating [`PanelId::ALL`] plus the
 /// render match in `mod.rs`. Serialised in snake_case to keep the
 /// localStorage blob human-readable.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum PanelId {
+    Rig,
     HeroGauges,
     Pipeline,
     RendererHardware,
@@ -37,7 +38,8 @@ pub enum PanelId {
 
 impl PanelId {
     /// All panel IDs in their default display order.
-    pub const ALL: [PanelId; 10] = [
+    pub const ALL: [PanelId; 11] = [
+        PanelId::Rig,
         PanelId::HeroGauges,
         PanelId::Pipeline,
         PanelId::RendererHardware,
@@ -53,24 +55,25 @@ impl PanelId {
     /// Short, human-readable label for menus and drag tooltips.
     pub fn label(self) -> &'static str {
         match self {
+            PanelId::Rig => "Zones and devices",
             PanelId::HeroGauges => "Performance",
-            PanelId::Pipeline => "Pipeline Breakdown",
-            PanelId::RendererHardware => "Renderer & Hardware",
-            PanelId::FrameTimeline => "Frame Timeline",
-            PanelId::Distribution => "Frame Distribution",
-            PanelId::Pacing => "Pacing",
-            PanelId::ReuseRates => "Reuse Rates",
-            PanelId::MemoryAndDevices => "Memory & Devices",
-            PanelId::Throughput => "WS Throughput",
-            PanelId::LatestFrame => "Latest Frame",
+            PanelId::Pipeline => "Frame steps",
+            PanelId::RendererHardware => "Renderer and hardware",
+            PanelId::FrameTimeline => "Frame history",
+            PanelId::Distribution => "Frame times",
+            PanelId::Pacing => "Timing",
+            PanelId::ReuseRates => "Reused work",
+            PanelId::MemoryAndDevices => "Memory and output",
+            PanelId::Throughput => "Network traffic",
+            PanelId::LatestFrame => "Latest frame",
         }
     }
 }
 
 /// Column width a panel occupies on the dashboard's 6-column grid.
 /// Full spans all 6 columns (one panel per row), Half spans 3 (two per
-/// row), Third spans 2 (three per row). At narrower viewports the grid
-/// gracefully falls back to full-width on everything.
+/// row), Third spans 2 (three per row). In a narrow grid every panel is
+/// full width.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PanelWidth {
@@ -80,14 +83,13 @@ pub enum PanelWidth {
 }
 
 impl PanelWidth {
-    /// Tailwind class for the panel's col-span on the `xl` breakpoint,
-    /// where we commit to the multi-column layout. Below `xl` every
-    /// panel collapses to full width (handled separately in `mod.rs`).
-    pub fn xl_col_span_class(self) -> &'static str {
+    /// The panel's column span once the grid itself is wide enough for
+    /// more than one panel in a row.
+    pub fn col_span_class(self) -> &'static str {
         match self {
-            PanelWidth::Full => "xl:col-span-6",
-            PanelWidth::Half => "xl:col-span-3",
-            PanelWidth::Third => "xl:col-span-2",
+            PanelWidth::Full => "@3xl:col-span-6",
+            PanelWidth::Half => "@3xl:col-span-3",
+            PanelWidth::Third => "@3xl:col-span-2",
         }
     }
 
@@ -103,9 +105,9 @@ impl PanelWidth {
 
     pub fn label(self) -> &'static str {
         match self {
-            PanelWidth::Full => "full",
-            PanelWidth::Half => "half",
-            PanelWidth::Third => "third",
+            PanelWidth::Full => "Full width",
+            PanelWidth::Half => "Half width",
+            PanelWidth::Third => "Third width",
         }
     }
 }
@@ -133,14 +135,15 @@ pub struct DashboardLayout {
 }
 
 impl DashboardLayout {
-    /// A fresh dashboard shows the preview and Favorites. Telemetry is opt-in.
+    /// A fresh dashboard shows the preview, Favorites, and the rig panel.
+    /// Telemetry is opt-in.
     pub fn default_layout() -> Self {
         Self {
             panels: PanelId::ALL
                 .into_iter()
                 .map(|id| PanelConfig {
                     id,
-                    visible: false,
+                    visible: id == PanelId::Rig,
                     width: match id {
                         PanelId::Distribution
                         | PanelId::Pacing
@@ -154,11 +157,9 @@ impl DashboardLayout {
     }
 
     /// Loads the saved layout from `localStorage`, falling back to the
-    /// default on missing or malformed data. Also reconciles the loaded
-    /// layout against [`PanelId::ALL`]: any panels that were added in
-    /// newer builds get appended (visible, full-width) so upgrades
-    /// don't silently hide new panels, and any unknown panels from
-    /// older builds are dropped.
+    /// default on missing or malformed data. A panel the saved layout does
+    /// not know takes its default place, width, and visibility among the
+    /// saved ones, whose own order and settings stay as they were.
     pub fn load() -> Self {
         let parsed = storage::get(STORAGE_KEY)
             .and_then(|raw| serde_json::from_str::<DashboardLayout>(&raw).ok());
@@ -166,14 +167,9 @@ impl DashboardLayout {
             return Self::default_layout();
         };
 
-        layout.panels.retain(|p| PanelId::ALL.contains(&p.id));
-        for id in PanelId::ALL {
-            if !layout.panels.iter().any(|p| p.id == id) {
-                layout.panels.push(PanelConfig {
-                    id,
-                    visible: true,
-                    width: PanelWidth::Full,
-                });
+        for (index, panel) in Self::default_layout().panels.into_iter().enumerate() {
+            if !layout.panels.iter().any(|saved| saved.id == panel.id) {
+                layout.panels.insert(index.min(layout.panels.len()), panel);
             }
         }
         layout
@@ -214,12 +210,6 @@ impl DashboardLayout {
         if let Some(p) = self.panels.iter_mut().find(|p| p.id == id) {
             p.width = p.width.next();
         }
-    }
-
-    /// Any hidden panels? Drives the "show hidden" indicator in the
-    /// gear menu.
-    pub fn has_hidden(&self) -> bool {
-        self.panels.iter().any(|p| !p.visible)
     }
 }
 

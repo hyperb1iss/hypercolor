@@ -177,7 +177,7 @@ pub fn EffectControlsSection(
             <Show
                 when=move || detail_value.get().is_some()
                 fallback=move || view! {
-                    <div class="rounded-lg border border-edge-subtle/50 bg-surface-sunken/40 px-3 py-4 text-center text-[11px] text-fg-tertiary/55">{loading}</div>
+                    <div class="rounded-lg border border-edge-subtle/50 bg-surface-sunken/40 px-3 py-4 text-center text-caption text-fg-tertiary">{loading}</div>
                 }
             >
                 <LockedEdits terms=terms>
@@ -270,12 +270,12 @@ pub fn MediaPlaybackSection(
                     push(&|playback| playback.loop_mode = mode);
                 })
                 placeholder="Loop"
-                class="border border-edge-subtle bg-surface-sunken/55 px-2.5 py-1.5 text-[11px] text-fg-primary"
+                class="border border-edge-subtle bg-surface-sunken/55 px-2.5 py-1.5 text-caption text-fg-primary"
                 label_class="font-mono"
             />
             <button
                 type="button"
-                class="flex w-full items-center justify-between rounded-lg border border-edge-subtle/60 bg-surface-sunken/40 px-3 py-2 text-[11px] text-fg-secondary chip-interactive"
+                class="flex w-full items-center justify-between rounded-lg border border-edge-subtle/60 bg-surface-sunken/40 px-3 py-2 text-caption text-fg-secondary chip-interactive"
                 on:click=move |_| {
                     push_auto(&|playback| playback.auto_play = !playback.auto_play);
                 }

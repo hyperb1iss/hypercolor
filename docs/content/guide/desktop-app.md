@@ -62,7 +62,7 @@ The **Servers** menu appears when the app finds other Hypercolor daemons on your
 
 ## Start at sign-in
 
-The welcome screen asks about this on first launch. To change it later, open **Settings → Behavior → Session & Power → Start at Sign In**. When Hypercolor starts this way, only the tray icon appears.
+The welcome screen asks about this on first launch. To change it later, open **Settings → Startup, sleep, and lock → Start at sign in**. When Hypercolor starts this way, only the tray icon appears.
 
 On macOS, move the app into **Applications** first. A copy that runs from the disk image cannot register itself.
 
@@ -106,10 +106,10 @@ Look through it before you post it anywhere public. Logs can contain device name
 
 If a device shows up but never lights, record more detail first:
 
-1. Set **Settings → System → Developer → Log Level** to **Debug**.
+1. Set **Settings → Developer → Log detail** to **Detailed**.
 2. Quit Hypercolor and open it again. If the daemon runs as a Linux service, run `hypercolor service restart` instead.
 3. Make the problem happen, then export.
-4. Set the level back to **Info**.
+4. Set it back to **Normal**.
 
 On Linux, add the daemon's log yourself, because the zip does not include the journal:
 

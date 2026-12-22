@@ -80,18 +80,14 @@ impl Capture {
 }
 
 #[component]
-fn LevelBar(
-    label: &'static str,
-    #[prop(into)] value: Signal<f32>,
-    color: &'static str,
-) -> impl IntoView {
+fn LevelBar(label: &'static str, #[prop(into)] value: Signal<f32>) -> impl IntoView {
     view! {
         <div class="flex items-center gap-2 min-w-0">
-            <span class="text-[11px] font-mono text-fg-secondary w-10 shrink-0 uppercase">{label}</span>
+            <span class="w-10 shrink-0 text-caption text-fg-secondary">{label}</span>
             <div role="meter" aria-label=label aria-valuemin="0" aria-valuemax="100"
                 aria-valuenow=move || format!("{:.0}", (value.get() * 100.0).clamp(0.0,100.0))
-                class="flex-1 h-1.5 rounded-full overflow-hidden bg-edge-subtle">
-                <div class=format!("h-full rounded-full motion-safe:transition-[width] duration-100 {color}")
+                class="flex-1 h-1.5 rounded-full overflow-hidden bg-surface-active">
+                <div class="h-full rounded-full bg-accent motion-safe:transition-[width] duration-100"
                     style:width=move || format!("{}%", (value.get() * 100.0).clamp(0.0,100.0)) />
             </div>
         </div>
@@ -131,7 +127,7 @@ fn AudioVuMeter(enabled: Signal<bool>, device: Signal<String>) -> impl IntoView 
     });
     let hint = Memo::new(move |_| capture.get().hint(sample.get().level > 0.01));
     view! {
-        <div class="rounded-lg bg-surface-overlay/40 border border-edge-subtle p-3 my-2 space-y-3">
+        <div class="my-2 space-y-3 rounded-lg border border-edge-subtle bg-surface-raised p-3">
             <div class="flex gap-3 items-center justify-between text-xs text-fg-secondary">
                 <span data-testid="audio-hint">{move || hint.get()}</span>
                 <Show when=move || capture.get() == Capture::Listening>
@@ -146,13 +142,13 @@ fn AudioVuMeter(enabled: Signal<bool>, device: Signal<String>) -> impl IntoView 
                 </Show>
             </div>
             <Show when=move || enabled.get() && device.get() != "none">
-                <div class="grid grid-cols-1 lg:grid-cols-3 gap-x-4 gap-y-2">
-                    <div class="lg:col-span-3">
-                        <LevelBar label="Level" value=Signal::derive(move || sample.get().level) color="bg-status-info" />
+                <div class="grid grid-cols-1 gap-x-4 gap-y-2 @md:grid-cols-3">
+                    <div class="@md:col-span-3">
+                        <LevelBar label="Level" value=Signal::derive(move || sample.get().level) />
                     </div>
-                    <LevelBar label="Bass" value=Signal::derive(move || sample.get().bass) color="bg-accent" />
-                    <LevelBar label="Mid" value=Signal::derive(move || sample.get().mid) color="bg-status-success" />
-                    <LevelBar label="High" value=Signal::derive(move || sample.get().treble) color="bg-status-warning" />
+                    <LevelBar label="Bass" value=Signal::derive(move || sample.get().bass) />
+                    <LevelBar label="Mid" value=Signal::derive(move || sample.get().mid) />
+                    <LevelBar label="High" value=Signal::derive(move || sample.get().treble) />
                 </div>
             </Show>
         </div>
@@ -181,28 +177,28 @@ pub fn AudioSection(
     let beat_sensitivity =
         Signal::derive(move || read_config(config, |cfg| f64::from(cfg.audio.beat_sensitivity)));
 
-    let fft_options = vec![
-        ("256".to_string(), "256".to_string()),
-        ("512".to_string(), "512".to_string()),
-        ("1024".to_string(), "1024 (default)".to_string()),
-        ("2048".to_string(), "2048".to_string()),
-        ("4096".to_string(), "4096".to_string()),
-    ];
+    let detail_options = [
+        ("256", "256 (fastest)"),
+        ("512", "512"),
+        ("1024", "1024 (default)"),
+        ("2048", "2048"),
+        ("4096", "4096 (most detail)"),
+    ]
+    .map(|(size, label)| (size.to_owned(), label.to_owned()))
+    .to_vec();
 
     view! {
-        <section id="section-audio" class="pt-5 pb-3 space-y-0">
-            <SectionHeader title="Audio" icon=LuAudioLines />
-            <CaptureLockNotice subject="The audio capture switch and device" />
+        <SettingsSection id="audio" title="Audio" icon=LuAudioLines>
             <SettingToggle
                 label="Audio capture"
-                description="Listen when an audio effect needs sound."
+                description="Lets effects move to your music. Hypercolor only listens while one of those effects is running."
                 key="audio.enabled"
                 value=enabled
                 on_change=on_change
             />
             <SettingDropdown
                 label="Audio source"
-                description="System Monitor follows the default playback device. To use a microphone, select it explicitly."
+                description="System Monitor is whatever your speakers or headphones are playing. Pick a microphone to react to the sound around you."
                 key="audio.device"
                 value=device
                 options=audio_devices
@@ -212,42 +208,46 @@ pub fn AudioSection(
             />
             <AudioVuMeter enabled=enabled device=device />
             <AdvancedDisclosure>
-                <SettingDropdown
-                    label="FFT Size"
-                    description="Higher values give finer frequency detail and add latency."
-                    key="audio.fft_size"
-                    value=fft_size
-                    options=Signal::stored(fft_options)
-                    on_change=on_change
-                    numeric=true
-                />
                 <SettingSlider
                     label="Smoothing"
-                    description="Temporal smoothing for spectrum analysis"
+                    description="Higher values let the lights flow with the music. Lower values make them snap to it."
                     key="audio.smoothing"
                     value=smoothing
                     on_change=on_change
                     min=0.0 max=1.0 step=0.01
                 />
                 <SettingSlider
-                    label="Noise Gate"
-                    description="Minimum signal threshold to filter background noise"
+                    label="Quiet cutoff"
+                    description="Sound below this level counts as silence, so background hiss doesn't move the lights."
                     key="audio.noise_gate"
                     value=noise_gate
                     on_change=on_change
                     min=0.0 max=0.5 step=0.01
                 />
                 <SettingSlider
-                    label="Beat Threshold"
-                    description="Higher values trigger only on strong hits like kicks"
+                    label="Beat threshold"
+                    description="How hard a hit has to land to count as a beat. Higher values react only to strong kicks."
                     key="audio.beat_sensitivity"
                     value=beat_sensitivity
                     on_change=on_change
                     min=0.0 max=2.0 step=0.05
                 />
+                <SettingDropdown
+                    label="Pitch detail"
+                    description="Higher values tell close notes apart better and react a little later."
+                    key="audio.fft_size"
+                    value=fft_size
+                    options=Signal::stored(detail_options)
+                    on_change=on_change
+                    numeric=true
+                />
             </AdvancedDisclosure>
-            <SectionReset section_label="Audio" on_reset=Callback::new(move |()| on_reset.run("audio".to_string())) />
-        </section>
+            <SectionReset
+                section_label="Audio"
+                policy_key="audio"
+                on_reset=Callback::new(move |()| on_reset.run("audio".to_string()))
+            />
+        </SettingsSection>
     }
 }
 

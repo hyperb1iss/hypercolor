@@ -27,7 +27,7 @@ SmartScreen warns because the installer is not code-signed yet. To be sure the f
 
 The installer puts Hypercolor in Program Files for every user on the PC, adds the firewall rules that let it find lights on your network, and installs Microsoft's WebView2 if it is missing. It also installs the PawnIO driver and a small background service called `HypercolorSmBus`, which control the lighting on ASUS motherboards and memory. Windows may ask you to restart afterwards.
 
-If the motherboard part did not finish, USB and network lights still work. Run it again from **Settings → Connectivity → Device Discovery → Windows SMBus Support** in the desktop app.
+If the motherboard part did not finish, USB and network lights still work. Run it again from **Settings → Finding devices → Motherboard and memory lighting** in the desktop app.
 
 ## macOS
 
@@ -201,11 +201,11 @@ In a terminal, `hypercolor status` tells you the same. Linux installs and the Ho
 
 ## The desktop app and autostart
 
-On Windows and macOS, the desktop app starts the daemon for you and restarts it if it crashes. It asks on first launch whether to start when you sign in, and you can change that later in **Settings → Behavior → Session & Power → Start at Sign In**.
+On Windows and macOS, the desktop app starts the daemon for you and restarts it if it crashes. It asks on first launch whether to start when you sign in, and you can change that later in **Settings → Startup, sleep, and lock → Start at sign in**.
 
 On Linux the daemon normally runs as a user service, and the app connects to it. The menu entry named Hypercolor opens the web UI in your browser. Run `hypercolor-app` if you want the window and tray icon.
 
-The daemon answers only on your own computer unless you change **Settings → Connectivity → Network → Access Mode**. **LAN** opens it to every device on your network, and asks them for an API key only if you have set one. **Protected** always asks for the key, and stays closed to other devices until you set it. [Auth and security](@/api/auth-and-security.md#network-access-policy) has the details.
+The daemon answers only on your own computer unless you change **Settings → Network → Who can connect**. **Anyone on my network** opens it to every device on your network, and asks them for an API key only if you have set one. **My network, with an API key** always asks for the key, and stays closed to other devices until you set it. [Auth and security](@/api/auth-and-security.md#network-access-policy) has the details.
 
 [Desktop app](@/guide/desktop-app.md) covers the tray menu, logs, and diagnostics.
 
@@ -249,7 +249,7 @@ On a Mac, the other `hypercolor service` commands manage only the LaunchAgent. F
 
 ## Upgrade Hypercolor
 
-The daemon checks GitHub once a day for a new release and shows a banner in the web UI when there is one. Nothing installs by itself. To check now, skip a version, or turn the checks off, open **Settings → System → About → Updates**.
+The daemon checks GitHub once a day for a new release and shows a banner in the web UI when there is one. Nothing installs by itself. To check now, skip a version, or turn the checks off, open **Settings → About**.
 
 Upgrade the same way you installed. Your scenes, layouts, and settings stay. If you use the desktop app and come from 0.6 or older, [check one network setting first](#from-0-6-or-older).
 
@@ -276,7 +276,7 @@ If you copied the udev rules by hand, [copy them again](@/hardware/usb-devices.m
 
 ### From 0.6 or older
 
-Before you upgrade the desktop app, open **Settings → Connectivity → Network** and check **Access Mode**. Version 0.6 kept its daemon on your own computer whatever this said. Newer versions do what it says, so with **LAN** selected, every device on your network can control your lights after the upgrade. Choose **Local** unless you want that.
+Before you upgrade the desktop app, open the Network settings and check **Access Mode**. Version 0.6 kept its daemon on your own computer whatever this said. Newer versions do what it says, so with **LAN** selected, every device on your network can control your lights after the upgrade. Choose **Local** unless you want that. After the upgrade, the same setting is **Settings → Network → Who can connect**.
 
 ### From 0.10 to 0.11
 

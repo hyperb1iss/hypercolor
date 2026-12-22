@@ -6,13 +6,13 @@ use hypercolor_windows_pawnio::{
 };
 
 const REMEDY_START: &str = "Start it from an elevated PowerShell with \
-    `Start-Service HypercolorSmBus`, or open Settings > Device Discovery > Windows SMBus \
-    Support in the Hypercolor app and choose Install support.";
+    `Start-Service HypercolorSmBus`, or open Settings > Finding devices > Motherboard and \
+    memory lighting in the Hypercolor app and choose Install.";
 const REMEDY_RESTART: &str = "Restart it from an elevated PowerShell with \
     `Restart-Service HypercolorSmBus`; if it still does not answer, its log says what it is \
     stuck on.";
-const REMEDY_INSTALL: &str = "Open Settings > Device Discovery > Windows SMBus Support in \
-    the Hypercolor app and choose Install support, or rerun the Hypercolor installer.";
+const REMEDY_INSTALL: &str = "Open Settings > Finding devices > Motherboard and memory \
+    lighting in the Hypercolor app and choose Install, or rerun the Hypercolor installer.";
 
 /// Report the `HypercolorSmBus` broker: registered or not, running or
 /// stopped and why, whether it answers, and where its log is.

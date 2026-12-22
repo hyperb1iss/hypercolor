@@ -51,7 +51,7 @@ These writers move it:
 
 - Studio's selection effect writes it whenever a tab is opened, and a second effect opens the tab of a zone picked elsewhere.
 - `CompactZoneTabs` (`components/zone_tabs.rs`) writes it from the preview cabinet on the Dashboard and Effects page. The tabs hide while `multi_zone` is false.
-- `SidebarZoneSelector` and `ApplyTarget` (`components/zone_now_playing.rs`) write it from the sidebar's player and from **Apply to**.
+- `SidebarZoneLevel` and `ApplyTarget` (`components/zone_now_playing.rs`) write it from the sidebar's player and from **Apply to**. `SidebarZoneLevel` offers its zone menu only on pages without zone tabs of their own.
 - The zone list in the phone's player (`components/phone_now_playing.rs`) writes it.
 
 There is no "all zones" target and no second signal to keep in step.
@@ -60,7 +60,7 @@ There is no "all zones" target and no second signal to keep in step.
 
 ### StudioContext: the page-local view
 
-`StudioContext` (`pages/studio/mod.rs`) holds what is specifically Studio's, provided once from `StudioPage` so the tab strip, the pane, and the Stage read one source of truth. The shared active scene is re-exposed here as `active_scene`, held through a failed read (`history::held_document`): a failed read is no news about the scene, so a drag under way and the selection go on as they were. Everything else is page-local:
+`StudioContext` (`pages/studio/mod.rs`) holds what is specifically Studio's, provided once from `StudioPage` so the tab strip, the pane, and the Stage read one source of truth. The shared active scene is re-exposed here as `active_scene`. `provide_scene_contexts()` holds it through a failed read: a failed read is no news about the scene, so a drag under way and the selection go on as they were. Everything else is page-local:
 
 | Field | Type | Purpose |
 | --- | --- | --- |
@@ -79,14 +79,15 @@ There is no "all zones" target and no second signal to keep in step.
 | `render_canvas_size` | `Memo<(u32, u32)>` | The daemon's render canvas extent, read by anything fitting a footprint to the canvas |
 | `rig_layout`, `refresh_rig_layout` | `Signal<Option<SpatialLayout>>`, `Callback<()>` | The active named layout, read once for Studio; arriving outputs are placed from it |
 | `rail_disclosure` | `RwSignal<Option<String>>` | The single open-disclosure slot shared by the device cards' menus |
-| `open_output_lists` | `RwSignal<HashSet<String>>` | Device cards whose folded output list is open |
+| `output_lists` | `RwSignal<HashMap<String, bool>>` | Device cards whose output list was opened or shut by hand; a list nobody touched follows its zone's default |
+| `found_output_ids` | `RwSignal<HashSet<String>>` | Outputs of the open zone the pane's search finds, lit on the canvas while the search runs |
 | `zone_rename_draft` | `RwSignal<Option<(String, String)>>` | An in-flight tab rename as `(zone id, draft text)` |
 | `pane_expanded` | `RwSignal<HashSet<String>>` | Which Other zones rows are expanded |
 | `pane_auto_expanded` | `RwSignal<Option<(String, HashSet<String>)>>` | The rows a new zone opened on its own, closed again when it gains a device or its tab is left |
 | `undo_notice` | `RwSignal<Option<UndoNotice>>` | The Undo bar's offer, after a zone delete or a move that carried layers |
-| `pane_drawer` | `RwSignal<bool>` | Whether the narrow-viewport device drawer is open |
+| `pane_drawer` | `RwSignal<bool>` | Whether the device drawer is open on a phone |
 
-`rail_disclosure`, `open_output_lists`, and `zone_rename_draft` exist because the pane and the tab strip rebuild on every scene event and every search keystroke. Disclosure state and in-flight text have to outlive the DOM that renders them, or a menu snaps shut and a half-typed name vanishes mid-edit. One shared disclosure slot also means opening a menu closes the previous one.
+`rail_disclosure`, `output_lists`, and `zone_rename_draft` exist because the pane and the tab strip rebuild on every scene event and every search keystroke. Disclosure state and in-flight text have to outlive the DOM that renders them, or a menu snaps shut and a half-typed name vanishes mid-edit. One shared disclosure slot also means opening a menu closes the previous one.
 
 Two more details are easy to get wrong. The hidden-output state is keyed `(scene_id, zone_id)` through `hidden_outputs_storage_key` and persisted to `localStorage`. It is purely client UI state and is never mirrored to the daemon's `layout_auto_exclusions`, which is discovery-reconciliation memory and a different concept entirely. And the highlight signals (`selected_output_ids`, `hovered_output_ids`) clear on every real tab switch, so a stale highlight from the previous zone never lingers on the new one.
 
@@ -117,7 +118,7 @@ let next = zones()
 selected_surface_id.set(next);
 ```
 
-`CompositionPanel` (`pages/studio/composition_panel.rs`) hosts the layer editor. It docks beside the Stage when there is room for it and under the Stage otherwise, so the canvas stays in view and editable. A phone gets `phone_summary.rs` instead of the workspace, unless the address asks for `?view=editor`.
+`CompositionPanel` (`pages/studio/composition_panel.rs`) hosts the layer editor. It docks beside the Stage when there is room for it and under the Stage otherwise, so the canvas stays in view and editable. When the device pane runs beneath the canvas too, the panel shares its row (the `studio` container queries in `input.css`). A phone gets `phone_summary.rs` instead of the workspace, unless the address asks for `?view=editor`.
 
 `layers_resource` projects the open zone's stack straight out of the shared document instead of fetching it again.
 
@@ -137,7 +138,7 @@ The rules behind the tab strip, the pane, placement, and moves live in Leptos-fr
 | `pages/studio/history.rs`, `history/zones.rs` | The journal, replay preparation, zone structure steps, and the order waiting operations run in |
 | `components/layout_builder/ledger.rs` | The per-zone layout ledger: confirmed state, local intents, and how each write outcome settles them |
 | `components/layout_builder/gesture.rs` | Which placement fields a finished drag or resize carries into the editor |
-| `components/layout_canvas/{picking,labels}.rs` | Smallest-box hit testing with Alt cycling, and when a box names itself |
+| `components/layout_canvas/{picking,labels}.rs` | Smallest-box hit testing with Alt cycling, when boxes name themselves, and where a caption sits |
 | `zones/surface.rs` | `zone_display_name`, layer labels, the target-zone rule |
 
 ## One history for every Studio write
@@ -271,7 +272,7 @@ A zone brightness drag is separate too. `ZoneBrightness` (`components/zone_now_p
 
 ### Membership and zone writes
 
-Device adds, moves, unassigns, and their undo and redo all go through `POST /scene/members/edit`. An add from Unassigned sends the `assignment` form with `placements` the UI computed from the rig (`placement::assignment_hints`); a move sends explicit `changes` whose `after` states already carry the arrival geometry from `placement.rs`. Zone create posts to `/scene/zones`, and rename, color, power, audio, and reorder `PATCH /scene/zones/{zone}`, reordering through `index` against the scene's full zone order (`tab_model::zone_move_index`). A delete's restore also recreates the zone's layers through the layer routes. While Studio is open it lends `ZonesContext::studio_zone_change` a way into its history, so a zone turned off or dimmed from the sidebar is an undo step there; on other pages the sidebar's change is written with no undo step. The Unassigned policy waits in the same queue but records no undo step.
+Device adds, moves, unassigns, and their undo and redo all go through `POST /scene/members/edit`. An add from Unassigned sends the `assignment` form with `placements` the UI computed from the rig (`placement::assignment_seeds`); a move sends explicit `changes` whose `after` states already carry the arrival geometry from `placement.rs`. Zone create posts to `/scene/zones`, and rename, color, power, audio, and reorder `PATCH /scene/zones/{zone}`, reordering through `index` against the scene's full zone order (`tab_model::zone_move_index`). A delete's restore also recreates the zone's layers through the layer routes. While Studio is open it lends `ZonesContext::studio_zone_change` a way into its history, so a zone turned off or dimmed from the sidebar is an undo step there; on other pages the sidebar's change is written with no undo step. The Unassigned policy waits in the same queue but records no undo step.
 
 A rig's only LED zone is rebuilt from the active named layout on every layout apply, on activating a scene that names a layout, and on a restart. The daemon writes an output that arrives in such a zone, or moves in it, into that layout in the same commit, and takes a screen that leaves the zone out of it, so Studio sends the edit and nothing after it. A light that leaves the zone stays in the layout, which is the rig, and returns at the next rebuild. An undo replays the receipt reversed and follows the same rule, so undoing a light's assignment empties the zone and leaves the light in the layout.
 

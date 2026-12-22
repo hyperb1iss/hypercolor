@@ -7,7 +7,7 @@ export const LAYER = "55555555-5555-4555-8555-555555555555";
 export const replacementId = (revision) => `55555555-5555-4555-8555-${String(revision).padStart(12, "0")}`;
 export const float = (value) => ({ kind: "float", value });
 
-export async function openControls(page, { rejectControls = false, surface = "studio", beforeControlReply } = {}) {
+export async function openControls(page, { rejectControls = false, surface = "studio", beforeControlReply, layersBelow = 0 } = {}) {
   const zone = (id, name, role, layers = []) => ({
     id, name, role, enabled: true, brightness: 1,
     members: [], layout: { placements: [] }, layers,
@@ -29,6 +29,14 @@ export async function openControls(page, { rejectControls = false, surface = "st
       }]),
     ],
   };
+  // The layer the controls belong to stays first, which is where the writes
+  // below look for it.
+  for (let index = 0; index < layersBelow; index += 1) {
+    scene.zones[1].layers.push({
+      id: `66666666-6666-4666-8666-${String(index).padStart(12, "0")}`, name: `Layer ${index + 2}`,
+      opacity: 1, blend: "alpha", source: { type: "color_fill", rgba: [1, 0, 0, 1] },
+    });
+  }
   let socket;
   const reads = [];
   const writes = [];
@@ -110,6 +118,10 @@ export async function openControls(page, { rejectControls = false, surface = "st
   } else {
     await page.getByRole("tab", { name: "Control lights", exact: true }).click();
     inspector = page.locator("body");
+  }
+  if (layersBelow > 0) {
+    // A long list folds its rows, so the one under test is opened first.
+    await inspector.locator("[data-layer-fold]", { hasText: "Fixture layer" }).click();
   }
   const control = (name) => inspector.locator(`div:has(> label:text-is("Fixture ${name}")) > input[type="range"]`);
   await expect(control("lower")).toHaveValue("0.4");

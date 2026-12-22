@@ -10,6 +10,9 @@ use crate::api::ApiError;
 pub struct ConfigContext {
     pub config: ReadSignal<Option<HypercolorConfig>>,
     pub set_config: WriteSignal<Option<HypercolorConfig>>,
+    /// Why the last load failed, until one succeeds. Meaningful while
+    /// `config` is still empty.
+    pub load_error: Signal<Option<String>>,
     pub refresh: Callback<()>,
     pub audio_enabled: Memo<bool>,
 }
@@ -168,25 +171,73 @@ pub fn apply_config_key(config: &mut HypercolorConfig, key: &str, value: &serde_
 
 /// A name for the setting behind `key`, for messages about it.
 ///
-/// The capture switches read badly as raw keys ("audio enabled"), so
-/// they are named; everything else is its key with the section's own
-/// name dropped from a leaf that repeats it.
+/// The name is the row's own label, with its subject added where the label
+/// only makes sense beside its neighbours ("Smoothing" on its own could be
+/// sound or screen). A key no row names reads as its words, with the
+/// section's own name dropped from a leaf that repeats it.
 #[must_use]
 pub fn config_setting_label(key: &str) -> String {
-    match key {
-        "audio" => return "The Audio section".to_owned(),
-        "audio.enabled" => return "Audio capture".to_owned(),
-        "audio.device" => return "Audio device".to_owned(),
-        "capture" => return "The Screen Capture section".to_owned(),
-        "capture.enabled" => return "Screen capture".to_owned(),
-        "capture.calibration" => return "Capture calibration".to_owned(),
-        "input" => return "The Input Access section".to_owned(),
-        "input.enabled" => return "Input capture".to_owned(),
-        "input.keyboard" => return "Keyboard input".to_owned(),
-        "input.mouse" => return "Mouse input".to_owned(),
-        _ => {}
-    }
+    let named = match key {
+        "audio" => "The Audio section",
+        "audio.enabled" => "Audio capture",
+        "audio.device" => "Audio source",
+        "audio.smoothing" => "Audio smoothing",
+        "audio.noise_gate" => "Quiet cutoff",
+        "audio.beat_sensitivity" => "Beat threshold",
+        "audio.fft_size" => "Pitch detail",
+        "capture" => "The Screen capture section",
+        "capture.enabled" => "Screen capture",
+        "capture.source" => "Captured monitor",
+        "capture.calibration" => "Capture calibration",
+        "capture.smoothing" => "Screen color response",
+        "capture.saturation" => "Screen color saturation",
+        "capture.brightness" => "Screen color brightness",
+        "capture.gamma" => "Screen color gamma",
+        "capture.capture_fps" => "Screen updates",
+        "capture.letterbox" => "Ignore black bars",
+        "capture.letterbox_threshold" => "Black bar cutoff",
+        "capture.scene_cut_threshold" => "Hard cut threshold",
+        "capture.grid_cols" => "Color areas across",
+        "capture.grid_rows" => "Color areas down",
+        "input" => "The Keyboard and mouse section",
+        "input.enabled" => "Keyboard and mouse input",
+        "input.keyboard" => "Keyboard input",
+        "input.mouse" => "Mouse input",
+        "input.daemon_route" => "What your lights react to",
+        "input.preview_route" => "What previews react to",
+        "session" => "The Startup, sleep, and lock section",
+        "session.enabled" => "React to sleep and lock",
+        "session.on_screen_lock" => "When the screen locks",
+        "session.screen_lock_brightness" => "Brightness while locked",
+        "session.on_suspend" => "When the computer sleeps",
+        "session.off_output_behavior" => "Lights that are off",
+        "session.off_output_color" => "Color to hold",
+        "network.access_mode" => "Who can connect",
+        "network.client_scope" => "Which networks",
+        "network.allowed_clients" => "Allowed addresses",
+        "network.allow_unauthenticated_remote_access" => "Allow without an API key",
+        "daemon.listen_scope" | "daemon.listen_address" => "Accept connections from",
+        "daemon.port" => "Port",
+        "mcp.enabled" => "AI assistants",
+        "web.open_browser" => "Open the browser at startup",
+        "discovery" => "The Finding devices section",
+        "discovery.mdns_enabled" => "Find network lights",
+        "discovery.scan_interval_secs" => "Look for new devices every",
+        "daemon.target_fps" => "Frame rate",
+        "daemon.canvas_width" => "Effect width",
+        "daemon.canvas_height" => "Effect height",
+        "effect_engine.compositor_acceleration_mode" => "Blend layers with",
+        "effect_engine.effect_error_fallback" => "When an effect crashes",
+        "effect_engine.extra_effect_dirs" => "Extra effect folders",
+        "daemon.log_level" => "Log detail",
+        "drivers.openrgb.enabled" => "OpenRGB",
+        "drivers.openrgb.ownership.mode" => "Devices for OpenRGB",
+        _ => return words_of(key),
+    };
+    named.to_owned()
+}
 
+fn words_of(key: &str) -> String {
     let mut parts = key.split('.');
     let section = parts.next().unwrap_or(key);
     let leaf = parts.next_back().unwrap_or(section);

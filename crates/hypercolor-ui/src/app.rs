@@ -17,6 +17,7 @@ use hypercolor_types::spatial::SpatialLayout;
 
 use crate::api;
 use crate::color::CanvasFrameAnalysis;
+use crate::components::device_card::identity::{device_titles, plain_name, scene_outputs};
 use crate::components::modal::Modal;
 use crate::components::shell::Shell;
 use crate::components::startup_hold_notice::StartupHoldNotice;
@@ -189,10 +190,19 @@ pub struct DaemonStatusContext {
     pub received_at_ms: ReadSignal<f64>,
 }
 
+/// Where the effect catalog stands, so an empty list can say why it is empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatalogState {
+    Loading,
+    Ready,
+    Failed,
+}
+
 /// Shared active-effect state — accessible from sidebar, effects page, etc.
 #[derive(Clone, Copy)]
 pub struct EffectsContext {
     pub effects_index: Memo<Vec<IndexedEffect>>,
+    pub catalog_state: Memo<CatalogState>,
     pub refresh_effects: Callback<()>,
     pub active_effect_id: ReadSignal<Option<String>>,
     pub set_active_effect_id: WriteSignal<Option<String>>,
@@ -243,6 +253,53 @@ pub struct EffectsContext {
 pub struct DevicesContext {
     pub devices_resource: LocalResource<api::ApiResult<Vec<api::DeviceSummary>>>,
     pub layouts_resource: LocalResource<api::ApiResult<Vec<api::LayoutSummary>>>,
+}
+
+/// What the app calls each device: its name without the bus address, and
+/// told apart from its twins.
+#[derive(Clone, Copy)]
+pub struct DeviceNames(Memo<HashMap<String, String>>);
+
+impl DeviceNames {
+    fn new(
+        devices: LocalResource<api::ApiResult<Vec<api::DeviceSummary>>>,
+        scene: Memo<Option<api::SceneDocument>>,
+    ) -> Self {
+        Self(Memo::new(move |_| {
+            let devices = devices.get().and_then(Result::ok).unwrap_or_default();
+            scene.with(|scene| {
+                let mut titles = device_titles(&devices, &scene_outputs(scene.as_ref()));
+                devices
+                    .into_iter()
+                    .filter_map(|device| {
+                        let title = titles.remove(&device.id)?.title;
+                        Some((device.layout_device_id, title))
+                    })
+                    .collect()
+            })
+        }))
+    }
+
+    /// The name for the device a zone holds as `layout_device_id`.
+    #[must_use]
+    pub fn get(self, layout_device_id: &str) -> Option<String> {
+        self.0.with(|names| names.get(layout_device_id).cloned())
+    }
+
+    /// The name for the device a zone holds as `layout_device_id`, or the
+    /// one it reports while the scene has yet to say.
+    #[must_use]
+    pub fn find(self, layout_device_id: &str, devices: &[api::DeviceSummary]) -> Option<String> {
+        self.get(layout_device_id)
+            .or_else(|| crate::layout_utils::effective_device_name(layout_device_id, devices))
+    }
+
+    /// The name for `device`.
+    #[must_use]
+    pub fn of(self, device: &api::DeviceSummary) -> String {
+        self.get(&device.layout_device_id)
+            .unwrap_or_else(|| plain_name(&device.name, &device.connection))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -536,6 +593,7 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
     provide_meta_context();
     provide_context(mount.clone());
     crate::viewport::provide_phone_layout();
+    crate::theme::provide_theme();
     leptoaster::provide_toaster();
     crate::toasts::install_root_context();
     provide_context(NavExtensionItems(extension_nav));
@@ -548,6 +606,7 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
     provide_context(crate::extensions::UiChromeFlags::default());
 
     let (config, set_config) = signal(None::<hypercolor_types::config::HypercolorConfig>);
+    let (config_error, set_config_error) = signal(None::<String>);
     let (api_key_required, set_api_key_required) = signal(false);
     let (preview_presenter, set_preview_presenter) = signal(PreviewPresenterTelemetry::default());
     let (live_canvas_analysis, set_live_canvas_analysis) = signal(None::<CanvasFrameAnalysis>);
@@ -563,6 +622,7 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
     provide_context(ConfigContext {
         config,
         set_config,
+        load_error: config_error.into(),
         refresh: Callback::new(move |()| {
             config_reload.update(|generation| *generation = generation.wrapping_add(1));
         }),
@@ -594,6 +654,7 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
         match result {
             Ok(fresh) => {
                 set_api_key_required.set(false);
+                set_config_error.set(None);
                 if loaded.get_value() == Some(request.0) {
                     // Keep edits made during the fetch and skip our own save echoes.
                     set_config.maybe_update(|cfg| {
@@ -624,6 +685,7 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
                 leptos::logging::warn!(
                     "Config fetch failed (retries on the next socket open): {error}"
                 );
+                set_config_error.set(Some(error.plain_message()));
             }
         }
     });
@@ -786,6 +848,13 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
             .map(|effects| effects.into_iter().map(IndexedEffect::new).collect())
             .unwrap_or_default()
     });
+    let catalog_state = Memo::new(move |_| {
+        effects_resource.with(|result| match result {
+            None => CatalogState::Loading,
+            Some(Ok(_)) => CatalogState::Ready,
+            Some(Err(_)) => CatalogState::Failed,
+        })
+    });
     // Per-zone effect state — what each LED zone is playing, derived
     // from the shared scene (zip preserves surfaces_from_zones' 1:1
     // scene ordering) plus the effects index for display names.
@@ -859,6 +928,7 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
 
     let effects_ctx = EffectsContext {
         effects_index,
+        catalog_state,
         refresh_effects: Callback::new(move |()| effects_resource.refetch()),
         active_effect_id,
         set_active_effect_id,
@@ -953,6 +1023,7 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
         devices_resource,
         layouts_resource,
     });
+    provide_context(DeviceNames::new(devices_resource, zones_ctx.active_scene));
     provide_context(DisplaysContext { displays_resource });
     // Competing RGB software, shared by the Devices page and the SMBus
     // support card. Living here lets a dismissal expire on any page.
@@ -1128,7 +1199,7 @@ fn ApiKeyPrompt(on_unlock: Callback<String>) -> impl IntoView {
         >
             <div class="relative w-full max-w-sm rounded-lg border border-edge-subtle bg-surface-overlay p-5 modal-glow">
                 <div class="text-sm font-semibold text-fg-primary">"Network API Key"</div>
-                <div class="mt-1 text-xs text-fg-tertiary/75">
+                <div class="mt-1 text-xs text-fg-tertiary">
                     "This installation requires a key for network access."
                 </div>
                 <input

@@ -105,7 +105,7 @@ reads it at connect:
   order, LED 1 nearest the controller.
 
 After you remap the lights in the Twinkly app, open the device on the Devices page and run
-**Refresh Layout** under **Driver Controls** to reconnect and read the new layout. The device
+**Refresh Layout** under **Device options** to reconnect and read the new layout. The device
 keeps its place on the canvas; only the LED positions inside it change. From the command line:
 
 ```bash

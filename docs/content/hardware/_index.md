@@ -44,7 +44,7 @@ hypercolor devices discover
 
 A new device waits in **Unassigned** and stays dark until you [add it to a zone](@/studio/device-assignment.md).
 
-{{< img path="img/ui/ui-devices.webp" alt="The Devices page, with a card for each device Hypercolor has found" />}}
+{{< img path="img/ui/ui-devices.webp" alt="The Devices page, listing each device Hypercolor has found" />}}
 
 ## Screens
 

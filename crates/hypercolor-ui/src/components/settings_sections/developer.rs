@@ -7,7 +7,7 @@ use crate::icons::*;
 use crate::tauri_bridge;
 use crate::toasts;
 
-use super::read_config;
+use super::{read_config, stored_options};
 
 // ── Developer ──────────────────────────────────────────────────────────────
 
@@ -32,32 +32,27 @@ pub fn DeveloperSection(
         })
     });
 
-    let log_options = vec![
-        ("trace".to_string(), "Trace".to_string()),
-        ("debug".to_string(), "Debug".to_string()),
-        ("info".to_string(), "Info".to_string()),
-        ("warn".to_string(), "Warn".to_string()),
-        ("error".to_string(), "Error".to_string()),
-    ];
+    let log_options = stored_options(&[
+        ("error", "Errors only"),
+        ("warn", "Errors and warnings"),
+        ("info", "Normal"),
+        ("debug", "Detailed"),
+        ("trace", "Everything"),
+    ]);
 
     view! {
-        <section id="section-developer" class="pt-5 pb-3 space-y-0">
-            <SectionHeader title="Developer" icon=LuCode />
-            <div class="text-xs text-fg-tertiary/50 -mt-2 mb-4">"Advanced options for development and debugging"</div>
-            {cfg!(debug_assertions).then(|| view! {
-                <p class="text-xs text-fg-secondary mb-3">{crate::config_state::DEV_CAPTURE_UNLOCK_HINT}</p>
-            })}
+        <SettingsSection id="developer" title="Developer" icon=LuCode>
             <SettingDropdown
-                label="Log Level"
-                description="Hypercolor logging verbosity"
+                label="Log detail"
+                description="How much Hypercolor writes to its log. Turn it up before reporting a problem."
                 key="daemon.log_level"
                 value=log_level
-                options=Signal::stored(log_options)
+                options=log_options
                 on_change=on_change
             />
             <SettingPathList
-                label="Extra Effect Directories"
-                description="Additional directories to scan for custom effects"
+                label="Extra effect folders"
+                description="More places to look for effects you made or downloaded."
                 key="effect_engine.extra_effect_dirs"
                 paths=extra_dirs
                 on_change=on_change
@@ -71,14 +66,12 @@ pub fn DeveloperSection(
                     on_reset.run(key.to_string());
                 }
             }) />
-        </section>
+        </SettingsSection>
     }
 }
 
-/// Developer-row affordance to re-trigger the first-run welcome
-/// overlay on the next launch. Useful for testing the wizard without
-/// reaching into LOCALAPPDATA manually. Hidden in the browser-only UI
-/// mode since there's no native bridge to clear the marker through.
+/// Shows the first-run welcome again on the next launch. Hidden in a plain
+/// browser, which has no native bridge to clear the marker through.
 #[component]
 fn ShowWelcomeAgainRow() -> impl IntoView {
     let native_available = tauri_bridge::is_tauri_available();
@@ -96,10 +89,12 @@ fn ShowWelcomeAgainRow() -> impl IntoView {
             match result {
                 Ok(()) => {
                     set_done.set(true);
-                    toasts::toast_success("Welcome overlay will show on next launch");
+                    toasts::toast_success("The welcome screen will show at the next launch");
                 }
                 Err(error) => {
-                    toasts::toast_error(&format!("Couldn't reset welcome: {error}"));
+                    toasts::toast_error(&format!(
+                        "Couldn't bring the welcome screen back: {error}"
+                    ));
                 }
             }
         });
@@ -107,45 +102,20 @@ fn ShowWelcomeAgainRow() -> impl IntoView {
 
     view! {
         <Show when=move || native_available>
-            <div class="flex items-start justify-between gap-4 py-3 setting-row">
-                <div class="flex-1 min-w-0">
-                    <div class="flex items-center gap-2">
-                        <span class="text-sm text-fg-primary font-medium">"Show welcome again"</span>
-                        <span
-                            class="text-[9px] font-mono px-1.5 py-0.5 rounded"
-                            style="color: rgba(241, 250, 140, 0.7); background: rgba(241, 250, 140, 0.08)"
-                        >
-                            "app"
-                        </span>
-                    </div>
-                    <div class="text-xs text-fg-tertiary/70 mt-0.5">
-                        {move || if done.get() {
-                            "Reset queued. Restart the app to see the welcome overlay."
-                        } else {
-                            "Re-arm the first-run overlay so it shows on next launch."
-                        }}
-                    </div>
-                </div>
+            <SettingRow
+                label="Welcome screen"
+                description="See it again the next time you open the app."
+                policy=RowPolicy::local()
+            >
                 <button
                     type="button"
-                    class="px-3 py-1.5 rounded-lg text-xs font-medium transition-all shrink-0 disabled:cursor-not-allowed"
-                    style=move || if resetting.get() || done.get() {
-                        "color: rgba(139, 133, 160, 0.55); background: rgba(139, 133, 160, 0.08); border: 1px solid rgba(139, 133, 160, 0.12)"
-                    } else {
-                        "color: rgba(241, 250, 140, 0.85); background: rgba(241, 250, 140, 0.07); border: 1px solid rgba(241, 250, 140, 0.18)"
-                    }
+                    class=SETTINGS_BUTTON
                     disabled=move || resetting.get() || done.get()
                     on:click=trigger
                 >
-                    {move || if done.get() {
-                        "Reset queued"
-                    } else if resetting.get() {
-                        "Resetting"
-                    } else {
-                        "Re-arm"
-                    }}
+                    {move || if done.get() { "Shows at next launch" } else { "Show again" }}
                 </button>
-            </div>
+            </SettingRow>
         </Show>
     }
 }

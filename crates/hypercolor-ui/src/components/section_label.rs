@@ -1,16 +1,15 @@
 //! Unified small-caps label system.
 //!
-//! Replaces ~11 bespoke treatments (`text-[8px]` through `text-xs` with
-//! various trackings, weights, and colors) with three deliberate sizes and
-//! three tones. Every uppercase label in the UI should reach for one of these
-//! size/tone combinations rather than handcrafting its own tracking/opacity.
+//! Three deliberate sizes and two tones. Every uppercase label in the UI
+//! should reach for one of these size/tone combinations rather than
+//! handcrafting its own tracking.
 
 /// Type-scale tier for an uppercase label. Pick based on the density of
 /// surrounding content, not the importance of the label itself (tone picks
 /// that).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LabelSize {
-    /// 9px mono — chart axes, status-pill sublabels, dense datum rows.
+    /// 10px mono: chart axes, status-pill sublabels, dense datum rows.
     Micro,
     /// 11px mono — card metadata, filter-dropdown section titles, panel
     /// sub-titles. The everyday default.
@@ -20,12 +19,10 @@ pub enum LabelSize {
     Section,
 }
 
-/// Opacity/weight variant for an uppercase label.
+/// Color/weight variant for an uppercase label.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LabelTone {
-    /// fg-tertiary/50 — dropdown section titles, deeply subdued chrome.
-    Subtle,
-    /// fg-tertiary/80 — default section headers, metadata field names.
+    /// fg-tertiary: default section headers, metadata field names.
     Default,
     /// fg-secondary (semibold) — sub-panel titles, emphasis within a card.
     Strong,
@@ -37,34 +34,25 @@ pub enum LabelTone {
 #[must_use]
 pub const fn label_class(size: LabelSize, tone: LabelTone) -> &'static str {
     match (size, tone) {
-        // Micro (9px)
-        (LabelSize::Micro, LabelTone::Subtle) => {
-            "text-[9px] font-mono uppercase tracking-[0.14em] text-fg-tertiary/50"
-        }
+        // Micro (10px)
         (LabelSize::Micro, LabelTone::Default) => {
-            "text-[9px] font-mono uppercase tracking-[0.14em] text-fg-tertiary"
+            "text-micro font-mono uppercase tracking-[0.14em] text-fg-tertiary"
         }
         (LabelSize::Micro, LabelTone::Strong) => {
-            "text-[9px] font-mono uppercase tracking-[0.14em] font-semibold text-fg-secondary"
+            "text-micro font-mono uppercase tracking-[0.14em] font-semibold text-fg-secondary"
         }
 
         // Small (11px)
-        (LabelSize::Small, LabelTone::Subtle) => {
-            "text-[11px] font-mono uppercase tracking-[0.12em] text-fg-tertiary/50"
-        }
         (LabelSize::Small, LabelTone::Default) => {
-            "text-[11px] font-mono uppercase tracking-[0.12em] text-fg-tertiary/80"
+            "text-caption font-mono uppercase tracking-[0.12em] text-fg-tertiary"
         }
         (LabelSize::Small, LabelTone::Strong) => {
-            "text-[11px] font-mono uppercase tracking-[0.14em] font-semibold text-fg-secondary"
+            "text-caption font-mono uppercase tracking-[0.14em] font-semibold text-fg-secondary"
         }
 
         // Section (12px)
-        (LabelSize::Section, LabelTone::Subtle) => {
-            "text-xs font-mono uppercase tracking-[0.12em] text-fg-tertiary/60"
-        }
         (LabelSize::Section, LabelTone::Default) => {
-            "text-xs font-mono uppercase tracking-[0.12em] text-fg-tertiary/80"
+            "text-xs font-mono uppercase tracking-[0.12em] text-fg-tertiary"
         }
         (LabelSize::Section, LabelTone::Strong) => {
             "text-xs font-mono uppercase tracking-[0.14em] font-semibold text-fg-secondary"

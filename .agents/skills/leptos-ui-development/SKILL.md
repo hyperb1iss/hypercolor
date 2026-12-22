@@ -118,8 +118,11 @@ These are the ones you reach for most:
 | `PreviewZoneContext` | The zone `canvas_frame` belongs to | `None` means the whole scene canvas |
 | `StudioContext` | Studio's page state, provided by the page | Visible only inside Studio |
 
-There is no theme context and no theme toggle. An inline script in `index.html`
-applies the stored `hc-theme` value before first paint.
+The theme choice (`dark`, `light`, or `system`) lives in `src/theme.rs`, whose
+`ThemeContext` backs Settings → Appearance and follows the operating system while
+the choice is `system`. An inline script in `index.html` applies the stored
+`hc-theme` value before first paint. The choice belongs to the browser, so it
+never goes to the daemon.
 
 ### Zones
 

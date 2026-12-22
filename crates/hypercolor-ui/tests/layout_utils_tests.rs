@@ -234,21 +234,19 @@ fn zone_name_slot_alias_matching_is_symmetric() {
 fn attachment_binding_slot_alias_matches_generated_zone_ids_and_names() {
     assert!(layout_utils::attachment_binding_matches_slot_alias(
         "gpu-strimer",
-        Some("zone_1"),
-        Some("GPU Strimer"),
-        "GPU Strimer",
+        [Some("zone_1"), Some("GPU Strimer")],
     ));
     assert!(layout_utils::attachment_binding_matches_slot_alias(
         "channel-1",
-        Some("channel-1"),
-        Some("Channel 1"),
-        "Radiator",
+        [Some("channel-1"), None],
     ));
     assert!(!layout_utils::attachment_binding_matches_slot_alias(
         "atx-strimer",
-        Some("zone_1"),
-        Some("GPU Strimer"),
-        "GPU Strimer",
+        [Some("zone_1"), Some("GPU Strimer")],
+    ));
+    assert!(!layout_utils::attachment_binding_matches_slot_alias(
+        "channel-1",
+        [None, None],
     ));
 }
 
@@ -485,21 +483,38 @@ fn a_generated_output_name_takes_its_channel_row_from_the_rail() {
 #[test]
 fn a_renamed_channel_reads_the_same_in_the_bar_as_on_the_rail() {
     let devices = panel_device();
-    channel_names::save_channel_name("physical:prism8", "segment_0", "Panel 22959", "Corner");
+    // The Devices page saves it under the channel's slot, not its segment.
+    channel_names::save_channel_name("physical:prism8", "panel-22959", "Panel 22959", "Corner");
 
     let rail = layout_utils::rail_output_name(
         &plain_output("Canvas 449E: Panel 22959", Some("Panel 22959")),
         &devices,
     );
 
+    assert_eq!(rail.map(|rail| rail.name).as_deref(), Some("Corner"));
     assert_eq!(
-        rail.map(|rail| rail.name),
-        Some(channel_names::effective_channel_name(
-            "physical:prism8",
-            "segment_0",
-            "Panel 22959"
-        ))
+        channel_names::effective_channel_name(&devices[0], &devices[0].segments[0]),
+        "Corner"
     );
+}
+
+#[test]
+fn channels_that_share_a_slot_name_keep_their_own() {
+    let device = sample_device_summary(
+        "Hub",
+        vec![
+            sample_zone_summary("segment_0", "Fan", 20),
+            sample_zone_summary("segment_1", "Fan", 20),
+        ],
+    );
+    channel_names::save_channel_name("physical:prism8", "fan", "Fan", "Radiator");
+
+    for channel in &device.segments {
+        assert_eq!(
+            channel_names::effective_channel_name(&device, channel),
+            "Fan"
+        );
+    }
 }
 
 #[test]
@@ -523,6 +538,34 @@ fn a_single_channel_device_is_named_by_its_card() {
     assert!(!layout_utils::card_lists_channels(0));
     assert!(!layout_utils::card_lists_channels(1));
     assert!(layout_utils::card_lists_channels(2));
+}
+
+/// Whether a search for `query` finds an output of the panel device saved
+/// under `name`.
+fn search_finds(query: &str, name: &str) -> bool {
+    let output = plain_output(name, Some("Panel 22959"));
+    layout_utils::searched_output_names(&output, &panel_device(), query)
+        .iter()
+        .any(|name| name.to_lowercase().contains(query))
+}
+
+#[test]
+fn a_search_finds_an_output_by_any_name_it_has() {
+    assert!(search_finds("desk corner", "Desk corner"));
+    // Somebody chose it, though it reads like a generated one.
+    assert!(search_finds("desk corner", "Desk corner: Panel 22959"));
+    assert!(search_finds("panel 22959", "Desk corner: Panel 22959"));
+    // The device was called this when the output was named.
+    assert!(search_finds("449e.local", "Canvas-449E.local: Panel 22959"));
+}
+
+/// Searching a device by name must not single out the outputs whose saved
+/// names happen to repeat it.
+#[test]
+fn a_search_for_the_device_finds_none_of_its_outputs_by_that_name() {
+    assert!(!search_finds("canvas", "Canvas 449E: Panel 22959"));
+    assert!(!search_finds("canvas", "Canvas-449E.local: Panel 22959"));
+    assert!(search_finds("canvas", "Behind the canvas"));
 }
 
 #[test]
@@ -575,4 +618,22 @@ fn a_chosen_output_name_is_not_replaced_by_the_rail() {
         ),
         None
     );
+}
+
+#[test]
+fn a_rail_name_takes_the_title_the_pages_show() {
+    let channel = layout_utils::RailOutputName {
+        name: "Fan 1".to_owned(),
+        card: Some("Hub".to_owned()),
+    };
+    let titled = channel.clone().titled(Some("Hub 2".to_owned()));
+    assert_eq!(titled.name, "Fan 1");
+    assert_eq!(titled.card.as_deref(), Some("Hub 2"));
+    assert_eq!(channel.clone().titled(None), channel);
+
+    let whole = layout_utils::RailOutputName {
+        name: "TL LCD".to_owned(),
+        card: None,
+    };
+    assert_eq!(whole.titled(Some("TL LCD 2".to_owned())).name, "TL LCD 2");
 }
