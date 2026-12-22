@@ -129,9 +129,9 @@ Capture baseline telemetry after frames begin moving. `just cli` prints build
 messages too, so call the binary it built when you save JSON:
 
 ```bash
-target/debug/hypercolor status --json \
+${CARGO_TARGET_DIR:-target}/debug/hypercolor status --json \
   | tee /tmp/hypercolor-linux-acceptance/status-live.json
-target/debug/hypercolor diagnose --system --json \
+${CARGO_TARGET_DIR:-target}/debug/hypercolor diagnose --system --json \
   --report /tmp/hypercolor-linux-acceptance/diagnose-live.json
 curl -fsS -H "Authorization: Bearer $HYPERCOLOR_API_KEY" \
   http://127.0.0.1:9420/api/v1/system \

@@ -35,7 +35,7 @@ The feature builds synthetic frames, and `capture_contract_tests` is skipped wit
 Geometry, stream validation, the mailbox, and status decoding are pure.
 
 On a Mac, two examples look at real frames. Each prints metadata only, and prompting, the
-picker, and writing pixels are separate flags:
+picker, and writing pixels are separate flags. The second one needs macOS 26 or newer:
 
 ```bash
 cargo run -p hypercolor-macos-capture --features capture-fixtures --example dump_macos_frame

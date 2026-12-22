@@ -65,8 +65,8 @@ and the loop for running an effect on real lights.
 
 `just face-dev` builds a face, puts it on a simulated round screen and a simulated
 strip, and does it again on every save. It takes those screens over: a simulated
-display you already have with the same size and shape (480x480 round, or 960x160)
-is used as it is, and each build replaces the face and settings saved on it. If you
+display you already have with the same size and shape (480x480 round, or 960x160),
+or with the name `Face Dev Round` or `Face Dev Strip`, is used as it is, and each build replaces the face and settings saved on it. If you
 want to keep those, run it against a private daemon.
 
 ```bash

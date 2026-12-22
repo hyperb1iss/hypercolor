@@ -12,7 +12,8 @@ still, needs no permission, and draws no border.
 - Two ways out: owned RGBA frames through pooled readback, and shareable GPU surfaces the
   compositor samples without a trip through the CPU
 - `CaptureResourceAdmission`, which charges every texture and buffer against a budget before
-  creating it
+  creating it. The budget is the caller's, through `open_with_resource_admission`; plain `open`
+  has no limit
 - Monitor enumeration and selection
 
 ## What It Must Not Do
