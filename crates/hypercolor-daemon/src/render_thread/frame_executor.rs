@@ -475,11 +475,16 @@ pub(crate) async fn execute_frame(
     let scene_live = scene_snapshot.effect_demand.effect_running
         || scene_snapshot.effect_demand.screen_capture_active
         || scene_snapshot.scene_runtime.active_transition.is_some();
-    if frame_loop.publication_cadence.scene_went_dark(scene_live) || entering_idle {
+    let went_dark = frame_loop.publication_cadence.scene_went_dark(scene_live);
+    if went_dark || entering_idle {
         // The loop can stop publishing once the scene is dark, so a preview
-        // the cadence skipped here, or an older one still being read back,
-        // would keep the last live picture for good.
+        // the cadence skipped here would keep the last live picture for good.
         frame_loop.publication_cadence.make_scene_previews_due();
+    }
+    if went_dark || (entering_idle && !scene_live) {
+        // So would an older one still being read back. While a fade to a dark
+        // scene runs, that one is the fade's own and still to be shown.
+        frame_loop.publication_cadence.retire_scene_previews();
     }
     if frame_loop.publication_cadence.take_scene_previews_retired() {
         render.sparkleflinger.discard_scene_preview();

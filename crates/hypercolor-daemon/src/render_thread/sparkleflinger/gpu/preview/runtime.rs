@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use hypercolor_types::canvas::PublishedSurface;
 
 use super::super::GpuSparkleFlinger;
+use super::super::readback::CachedReadbackKey;
 use super::super::submission::FrameInFlight;
 use super::{PendingPreviewMap, PendingPreviewReadback};
 use crate::render_thread::sparkleflinger::{
@@ -312,18 +313,22 @@ impl GpuSparkleFlinger {
         Ok(Some(surface))
     }
 
+    /// Whether a preview of `composition` at `request`'s size is ready or on
+    /// its way. A readback kept while later compositions ran shows an older
+    /// one.
     pub(in crate::render_thread::sparkleflinger::gpu) fn has_pending_or_ready_preview_for(
         &self,
+        composition: &CachedReadbackKey,
         request: PreviewSurfaceRequest,
     ) -> bool {
         self.ready_preview_surface.as_ref().is_some_and(|surface| {
             surface.width() == request.width && surface.height() == request.height
         }) || self
             .pending_preview_readback()
-            .is_some_and(|pending| pending.matches_request(request))
+            .is_some_and(|pending| pending.shows(composition, request))
             || self
                 .pending_preview_map
                 .as_ref()
-                .is_some_and(|pending| pending.readback.matches_request(request))
+                .is_some_and(|pending| pending.readback.shows(composition, request))
     }
 }

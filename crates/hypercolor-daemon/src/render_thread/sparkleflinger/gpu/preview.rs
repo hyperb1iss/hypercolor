@@ -123,6 +123,16 @@ impl PendingPreviewReadback {
         *lanes
     }
 
+    fn shows(&self, composition: &CachedReadbackKey, request: PreviewSurfaceRequest) -> bool {
+        let Self::PreviewBuffer {
+            request: pending_request,
+            readback_key,
+            ..
+        } = self;
+        *pending_request == request && readback_key.as_ref() == Some(composition)
+    }
+
+    #[cfg(test)]
     pub(super) fn matches_request(&self, request: PreviewSurfaceRequest) -> bool {
         matches!(
             self,

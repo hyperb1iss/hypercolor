@@ -679,6 +679,53 @@ async fn a_scene_that_goes_dark_leaves_no_late_picture_on_its_preview() {
     }
 }
 
+/// A fade to a scene that renders nothing shows on the preview while it
+/// runs, however late its readbacks land, and ends on black.
+#[tokio::test]
+async fn late_previews_show_a_fade_to_a_dark_scene() {
+    for late_frames in 1..=3 {
+        let Some(mut pipeline) = late_preview_pipeline(late_frames).await else {
+            return;
+        };
+        let mut canvas = pipeline.state.preview_runtime.canvas_receiver();
+        drop(canvas.borrow_and_update());
+        first_preview(&mut pipeline, &mut canvas).await;
+
+        let mut dark = pipeline
+            .scenes
+            .values()
+            .next()
+            .expect("the pipeline shows one scene")
+            .clone();
+        dark.id = SceneId::new();
+        dark.transition.duration_ms = 500;
+        for zone in &mut dark.zones {
+            zone.enabled = false;
+        }
+        let dark_id = dark.id;
+        pipeline.scenes.insert(dark_id, dark);
+        pipeline.activate(dark_id).await;
+
+        let mut blues = Vec::new();
+        for _ in 0..48 {
+            let _ = pipeline.frame().await;
+            if canvas.has_changed().expect("the canvas lane stays open") {
+                blues.push(preview_center(&canvas.borrow_and_update())[2]);
+            }
+        }
+        let partway = blues.iter().filter(|blue| (1..255).contains(*blue)).count();
+        assert!(
+            partway >= 4,
+            "a preview read back {late_frames} frames late should show the fade: {blues:?}"
+        );
+        assert!(
+            blues.windows(2).all(|pair| pair[0] >= pair[1]),
+            "the fade never goes back: {blues:?}"
+        );
+        assert_eq!(blues.last(), Some(&0), "the fade ends on black: {blues:?}");
+    }
+}
+
 /// A picture still being read back when output sleeps is not shown after
 /// it: the held color stays until the scene that wakes is composed.
 #[tokio::test]

@@ -1422,10 +1422,8 @@ impl PublicationCadenceState {
 
     /// Make every preview of the scene canvas due on the current frame,
     /// whatever their cadence. A lane nobody watches still publishes
-    /// nothing. A readback still in flight shows an older picture, so its
-    /// lane stops waiting for it.
+    /// nothing.
     pub(crate) fn make_scene_previews_due(&mut self) {
-        self.retire_scene_previews();
         self.last_canvas_preview_publish = None;
         self.last_scene_canvas_publish = None;
         self.last_screen_canvas_preview_publish = None;
@@ -4008,10 +4006,62 @@ mod tests {
         move |_| 1_000_000 / fps
     }
 
+    /// A frame that lands an old picture and composes the next counts once,
+    /// for the picture it composed.
+    #[test]
+    fn a_picture_that_lands_as_the_next_is_composed_counts_once() {
+        use super::{PreviewLaneDemand, ScenePreviewLanes, ScenePreviewReadbacks};
+
+        let mut cadence = PublicationCadenceState::default();
+        let demand = PreviewLaneDemand {
+            total_receivers: 1,
+            tracked_receivers: 1,
+            max_fps: 15,
+        };
+        let canvas = ScenePreviewLanes {
+            canvas: true,
+            screen_canvas: false,
+        };
+        let mut due = Vec::new();
+        let mut counted_twice = Vec::new();
+        for frame in 0..20_u64 {
+            cadence.begin_render_frame(frame * 16_667);
+            let started = cadence.canvas_preview_due(1, 1, 15);
+            if started {
+                due.push(frame);
+            }
+            // Each picture lands on the frame that composes the next one.
+            let landed = frame % 4 == 0 && frame > 0;
+            cadence.settle_scene_previews(
+                ScenePreviewReadbacks {
+                    started: if started {
+                        canvas
+                    } else {
+                        ScenePreviewLanes::default()
+                    },
+                    landed: if landed {
+                        canvas
+                    } else {
+                        ScenePreviewLanes::default()
+                    },
+                    in_flight: canvas,
+                },
+                demand,
+                demand,
+            );
+            assert_eq!(cadence.canvas_preview_publishes(demand), landed);
+            if cadence.canvas_preview_due(1, 1, 15) {
+                counted_twice.push(frame);
+            }
+        }
+        assert_eq!(due, [0, 4, 8, 12, 16]);
+        assert_eq!(counted_twice, [0_u64; 0]);
+    }
+
     /// The frame a sleep publishes reaches every preview of the scene,
     /// the screen canvas included, however recently each published.
     #[test]
-    fn making_scene_previews_due_covers_each_lane_and_retires_readbacks() {
+    fn making_scene_previews_due_covers_each_lane_and_keeps_readbacks() {
         use super::{PreviewLaneDemand, ScenePreviewLanes, ScenePreviewReadbacks};
 
         let mut cadence = PublicationCadenceState::default();
@@ -4041,6 +4091,10 @@ mod tests {
         cadence.make_scene_previews_due();
         assert!(cadence.canvas_preview_publishes(demand));
         assert!(cadence.screen_canvas_preview_publishes(demand));
+        assert_eq!(cadence.scene_previews_in_flight(), both);
+        assert!(!cadence.take_scene_previews_retired());
+
+        cadence.retire_scene_previews();
         assert!(!cadence.scene_previews_in_flight().any());
         assert!(cadence.take_scene_previews_retired());
         assert!(!cadence.take_scene_previews_retired());

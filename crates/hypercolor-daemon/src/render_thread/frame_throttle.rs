@@ -105,8 +105,10 @@ pub(crate) async fn sleep_throttle(
             u64_to_u32(scene_snapshot.elapsed_ms),
         );
         // The sleep renders nothing after this frame, so the scene previews
-        // take it now rather than when their cadence next comes due.
+        // take it now rather than when their cadence next comes due, and an
+        // older one still being read back never replaces it.
         publication_cadence.make_scene_previews_due();
+        publication_cadence.retire_scene_previews();
         // No scene composes here, so this frame carries the screens' black
         // itself. Publishing no lanes would drop them and leave each placed
         // screen on its last picture.
