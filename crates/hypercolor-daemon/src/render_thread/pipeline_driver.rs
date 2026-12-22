@@ -65,7 +65,10 @@ pub(crate) async fn run_pipeline(
                 deadline = FrameDeadline::new(Instant::now());
                 runtime.frame_loop.clock.rebase(deadline.at);
             }
-            (tick, RenderLoopSnapshot::capture(&render_loop, deadline.at))
+            (
+                tick,
+                RenderLoopSnapshot::capture(&render_loop, deadline, Instant::now()),
+            )
         };
 
         if !tick.should_render {

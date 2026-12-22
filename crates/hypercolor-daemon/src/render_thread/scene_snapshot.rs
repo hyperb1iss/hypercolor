@@ -13,6 +13,7 @@ use hypercolor_types::layer::{BindingSource, LayerSource};
 use hypercolor_types::scene::{ColorInterpolation, SceneId, UnassignedBehavior, Zone, ZoneId};
 use hypercolor_types::spatial::{EdgeBehavior, NormalizedPosition, SpatialLayout};
 
+use crate::deadline::FrameDeadline;
 use crate::output_power::{OutputOverride, OutputPowerState};
 
 use super::RenderThreadState;
@@ -147,15 +148,22 @@ pub(crate) struct RenderLoopSnapshot {
 impl RenderLoopSnapshot {
     /// Freeze both clocks under the tick lock. A pause during frame setup
     /// must only affect subsequent ticks.
-    pub(crate) fn capture(render_loop: &RenderLoop, scheduled_start: Instant) -> Self {
-        let elapsed = render_loop.elapsed();
+    pub(crate) fn capture(render_loop: &RenderLoop, deadline: FrameDeadline, now: Instant) -> Self {
+        // Show the latest due picture, but measure the full delay against the original wake.
+        let fps = render_loop.fps_controller().target_fps();
+        let (presentation, _) = deadline.frame_window(fps, now);
         Self {
-            scheduled_start,
+            scheduled_start: deadline.at,
             frame_token: render_loop.frame_number(),
-            elapsed_ms: super::millis_u64(elapsed),
-            presentation_time: render_loop.elapsed_at(scheduled_start),
+            elapsed_ms: super::millis_u64(render_loop.elapsed_at(now)),
+            presentation_time: render_loop.elapsed_at(presentation),
             budget_us: super::micros_u32(render_loop.target_interval()),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn on_time(render_loop: &RenderLoop, now: Instant) -> Self {
+        Self::capture(render_loop, FrameDeadline::new(now), now)
     }
 }
 
@@ -711,6 +719,7 @@ mod tests {
     use hypercolor_types::viewport::ViewportRect;
 
     use super::{default_display_zone_viewport, display_descriptors_for_zones};
+    use crate::deadline::FrameDeadline;
     use crate::display_output::DISPLAY_FACE_DEFAULT_FPS;
     use crate::output_power::OutputPowerState;
     use crate::performance::PerformanceTracker;
@@ -1030,7 +1039,7 @@ mod tests {
             false,
         );
         let expected_loop_snapshot =
-            RenderLoopSnapshot::capture(&*state.render_loop.read().await, Instant::now());
+            RenderLoopSnapshot::on_time(&*state.render_loop.read().await, Instant::now());
 
         let snapshot = build_frame_scene_snapshot(
             &state,
@@ -1057,9 +1066,34 @@ mod tests {
         render_loop.start();
         let deadline = Instant::now();
         let interval = Duration::from_nanos(16_666_666);
-        let first = RenderLoopSnapshot::capture(&render_loop, deadline);
-        let next = RenderLoopSnapshot::capture(&render_loop, deadline + interval);
+        let first = RenderLoopSnapshot::on_time(&render_loop, deadline);
+        let next = RenderLoopSnapshot::on_time(&render_loop, deadline + interval);
         assert_eq!(next.presentation_time, first.presentation_time + interval);
+    }
+
+    #[test]
+    fn a_late_wake_updates_the_picture_without_hiding_the_delay() {
+        let mut render_loop = RenderLoop::new(60);
+        render_loop.start();
+        let start = Instant::now();
+        let initial = FrameDeadline::new(start);
+        let first = initial.next(60, start);
+        for deadline in [initial, first] {
+            for (wake_ns, due_ns) in [
+                (25_000_000, 16_666_667),
+                (49_999_999, 33_333_334),
+                (50_000_000, 50_000_000),
+                (65_000_000, 50_000_000),
+            ] {
+                let now = start + Duration::from_nanos(wake_ns);
+                let timing = RenderLoopSnapshot::capture(&render_loop, deadline, now);
+                assert_eq!(timing.scheduled_start, deadline.at);
+                assert_eq!(
+                    timing.presentation_time,
+                    render_loop.elapsed_at(start + Duration::from_nanos(due_ns))
+                );
+            }
+        }
     }
 
     #[tokio::test]
@@ -1069,7 +1103,7 @@ mod tests {
             let mut render_loop = state.render_loop.write().await;
             render_loop.start();
             assert!(render_loop.tick());
-            RenderLoopSnapshot::capture(&render_loop, Instant::now())
+            RenderLoopSnapshot::on_time(&render_loop, Instant::now())
         };
         state.render_loop.write().await.pause();
         state.render_loop.write().await.resume();
@@ -1092,7 +1126,7 @@ mod tests {
         let mut render_scene_state =
             RenderSceneState::new(SpatialEngine::new(sample_layout()), true);
 
-        let timing = RenderLoopSnapshot::capture(&*state.render_loop.read().await, Instant::now());
+        let timing = RenderLoopSnapshot::on_time(&*state.render_loop.read().await, Instant::now());
         let snapshot = build_frame_scene_snapshot(
             &state,
             &mut scene_snapshot_cache,

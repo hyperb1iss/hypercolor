@@ -175,7 +175,7 @@ impl SteppedPipeline {
         let timing = {
             let mut render_loop = self.state.render_loop.write().await;
             let _ = render_loop.tick();
-            RenderLoopSnapshot::capture(&render_loop, Instant::now())
+            RenderLoopSnapshot::on_time(&render_loop, Instant::now())
         };
         let _ = execute_frame(&self.state, &mut self.runtime, timing, skip_decision).await;
         tokio::time::sleep(FRAME_PACING).await;
@@ -483,7 +483,7 @@ async fn preview_cadence_follows_the_deadlines_of_back_to_back_frames() {
         let timing = {
             let mut render_loop = pipeline.state.render_loop.write().await;
             assert!(render_loop.tick());
-            RenderLoopSnapshot::capture(&render_loop, deadline)
+            RenderLoopSnapshot::on_time(&render_loop, deadline)
         };
         drop(full.borrow_and_update());
         drop(half.borrow_and_update());
