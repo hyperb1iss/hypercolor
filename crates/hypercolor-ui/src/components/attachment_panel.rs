@@ -9,6 +9,7 @@ pub mod channels;
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use futures_util::lock::Mutex;
 use hypercolor_types::attachment::ComponentSuggestedZone;
@@ -17,6 +18,7 @@ use leptos::prelude::*;
 use self::channel_row::ChannelRow;
 use self::channels::{device_channels, layout_channel_names, shown_first};
 use crate::api;
+use crate::api::client::answered_within;
 use crate::app::{DevicesContext, WsContext};
 use crate::channel_names;
 use crate::components::device_card::{ACTION_BUTTON, DANGER_BUTTON};
@@ -28,6 +30,12 @@ use crate::toasts;
 /// changed, and written back. Both are written whole, so two at once would
 /// each put back what the other had just replaced.
 static WIRING_WRITES: LazyLock<Mutex<()>> = LazyLock::new(Mutex::default);
+
+/// How long the device or the layout may take to answer while
+/// [`WIRING_WRITES`] is held, so one stalled request cannot hold up every
+/// save after it. Each turn reads both afresh, so the next one builds on a
+/// write that landed without its answer.
+const WIRING_DEADLINE: Duration = Duration::from_secs(20);
 
 fn binding_fits_slot(
     binding: &api::ComponentBindingSummary,
@@ -239,7 +247,7 @@ fn StrandedComponents(
         busy.set(true);
         leptos::task::spawn_local(async move {
             let _turn = WIRING_WRITES.lock().await;
-            let result = async {
+            let write = async {
                 let current = api::fetch_device_attachments(&device.id).await?;
                 let bindings = current
                     .bindings
@@ -258,9 +266,8 @@ fn StrandedComponents(
                     },
                 )
                 .await
-            }
-            .await;
-            match result {
+            };
+            match answered_within(write, WIRING_DEADLINE).await {
                 Ok(updated) => {
                     let _ = on_done.try_run(());
                     sync_wiring_to_layout(device, updated.suggested_zones, layouts).await;
@@ -292,7 +299,7 @@ async fn sync_wiring_to_layout(
     suggested_zones: Vec<ComponentSuggestedZone>,
     layouts_resource: LocalResource<api::ApiResult<Vec<api::LayoutSummary>>>,
 ) {
-    let result: api::ApiResult<()> = async {
+    let write = async {
         let mut layout = api::fetch_active_layout().await?;
         let layout_id = layout.id.clone();
         let mut seeded = layout_geometry::seeded_attachment_layout(
@@ -327,10 +334,9 @@ async fn sync_wiring_to_layout(
         api::update_layout(&layout_id, &req).await?;
         api::apply_layout(&layout_id).await?;
         Ok(())
-    }
-    .await;
+    };
 
-    match result {
+    match answered_within(write, WIRING_DEADLINE).await {
         Ok(()) => layouts_resource.refetch(),
         Err(error) => toasts::toast_error(&format!(
             "Saved on the device, but the layout did not change: {error}"
@@ -351,7 +357,7 @@ fn sync_channel_name_to_active_layout(
 
     leptos::task::spawn_local(async move {
         let _turn = WIRING_WRITES.lock().await;
-        let result: api::ApiResult<bool> = async {
+        let write = async {
             let mut layout = api::fetch_active_layout().await?;
             let layout_id = layout.id.clone();
             let changed = crate::layout_utils::sync_channel_display_name_in_layout(
@@ -375,10 +381,9 @@ fn sync_channel_name_to_active_layout(
             api::update_layout(&layout_id, &req).await?;
             api::apply_layout(&layout_id).await?;
             Ok(true)
-        }
-        .await;
+        };
 
-        if let Err(error) = result {
+        if let Err(error) = answered_within(write, WIRING_DEADLINE).await {
             toasts::toast_error(&format!(
                 "Renamed, but the layout kept the old name: {error}"
             ));

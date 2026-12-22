@@ -10,7 +10,11 @@ use leptos::prelude::*;
 use leptos_icons::Icon;
 
 use super::channels::{Channel, component_name};
-use super::{WIRING_WRITES, rebind, sync_channel_name_to_active_layout, sync_wiring_to_layout};
+use super::{
+    WIRING_DEADLINE, WIRING_WRITES, rebind, sync_channel_name_to_active_layout,
+    sync_wiring_to_layout,
+};
+use crate::api::client::answered_within;
 use crate::api::{self, ApiResult};
 use crate::async_helpers::spawn_identify;
 use crate::channel_names;
@@ -404,7 +408,8 @@ fn ComponentList(
         saving.set(true);
         leptos::task::spawn_local(async move {
             let _turn = WIRING_WRITES.lock().await;
-            let result = save_channel(&device.id, &slot_id, &rows, &templates).await;
+            let write = save_channel(&device.id, &slot_id, &rows, &templates);
+            let result = answered_within(write, WIRING_DEADLINE).await;
             let _ = saving.try_set(false);
             match result {
                 Ok(updated) => {

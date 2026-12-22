@@ -772,6 +772,22 @@ pub async fn within<T>(
     }
 }
 
+/// `work`, which may be several requests in a row, or an error saying no
+/// answer came once `deadline` passes. A write given up on may still land.
+pub async fn answered_within<T>(
+    work: impl Future<Output = ApiResult<T>>,
+    deadline: Duration,
+) -> ApiResult<T> {
+    within(work, sleep(deadline))
+        .await
+        .unwrap_or_else(|Expired| {
+            Err(ApiError::Network(format!(
+                "no answer within {} s",
+                deadline.as_secs()
+            )))
+        })
+}
+
 /// Wait `delay` without blocking the page.
 #[cfg(target_arch = "wasm32")]
 pub async fn sleep(delay: Duration) {
@@ -842,17 +858,10 @@ where
         headers,
         body,
     };
-    let Some(deadline) = deadline else {
-        return dispatch(request).await;
-    };
-    within(dispatch(request), sleep(deadline))
-        .await
-        .unwrap_or_else(|Expired| {
-            Err(ApiError::Network(format!(
-                "no answer within {} s",
-                deadline.as_secs()
-            )))
-        })
+    match deadline {
+        Some(deadline) => answered_within(dispatch(request), deadline).await,
+        None => dispatch(request).await,
+    }
 }
 
 /// Unwrap the canonical [`ApiResponse`] from a successful response.
