@@ -403,6 +403,32 @@ fn due_routes_publish_only_the_requested_planes_and_reuse_staging() -> anyhow::R
         let lease = hub.lease(branch.descriptor())?;
         assert_eq!(lease.read().expect("new frame").native_sequence().get(), 4);
     }
+    // A late frame can push the fanout deadline past the next worker tick.
+    // Only the 2 Hz surface follows that tick. Both 1 Hz consumers wait.
+    fanout.note_capture_tick(crate::input::screen::CaptureCadence::new(2)?);
+    assert_eq!(
+        gpu.publish(
+            &fixture.device,
+            &fixture.queue,
+            &texture,
+            true,
+            fanout,
+            &hub,
+            5,
+            Instant::now(),
+        )?,
+        32
+    );
+    for branch in builder.current().branches() {
+        let lease = hub.lease(branch.descriptor())?;
+        let sequence = lease.read().expect("published frame").native_sequence();
+        let expected = if branch.requested_hz().get() == 2 {
+            5
+        } else {
+            4
+        };
+        assert_eq!(sequence.get(), expected);
+    }
     Ok(())
 }
 

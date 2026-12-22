@@ -3700,6 +3700,7 @@ impl WaylandAnalysisState {
             .fanout
             .as_mut()
             .ok_or_else(|| anyhow!("Wayland exact CPU fanout is not bound"))?;
+        fanout.note_capture_tick(self.cadence);
         #[cfg(feature = "screen-gpu-import")]
         if let CaptureStorage::Gpu(surface) = frame.storage() {
             return gpu::Reduction::publish(
