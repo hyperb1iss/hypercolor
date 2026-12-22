@@ -1,80 +1,74 @@
 # hypercolor-hal
 
-*Hardware abstraction layer for USB/HID/SMBus native device drivers.*
+*Hardware abstraction layer for USB, HID, SMBus, serial, and MIDI device drivers.*
 
-This crate separates pure protocol encoding from transport I/O. It defines
-the `Protocol` trait for wire-format encode/decode, provides a static
-`ProtocolDatabase` keyed by USB VID/PID, and ships nine protocol driver
-families. Transport adapters wrap nusb/hidapi/hidraw/serial/MIDI/SMBus so
-protocol code never touches I/O directly.
+This crate keeps wire-format encoding apart from I/O. A `Protocol` turns colors
+into commands and interprets replies. A `Transport` moves bytes. A
+`DeviceDescriptor` says which USB ID a protocol drives and how to open it, and
+`ProtocolDatabase` holds every descriptor.
 
-By workspace rule, `hypercolor-hal` must never depend on `hypercolor-core`.
-It sits below `core` in the dependency graph and is consumed by both `core`
-and `hypercolor-driver-builtin`. On Windows it conditionally pulls in
-`hypercolor-windows-pawnio` as its SMBus transport backend (the Linux
-equivalent uses the kernel's `/dev/i2c-*` device tree via `i2cdev`).
+Sessions live elsewhere: `hypercolor-core` owns the USB and SMBus backends that
+open transports, run commands, retry, and reconnect. `hypercolor-hal` must never
+depend on it. Network devices have their own driver crates built on
+`hypercolor-driver-api`.
 
 ## Workspace position
 
-**Depends on:** `hypercolor-color`, `hypercolor-types`;
-`hypercolor-windows-pawnio` (Windows only, via `[target.cfg]` — not a feature
-flag).
+**Depends on:** `hypercolor-color`, `hypercolor-types`, and
+`hypercolor-worker-retention`. On Windows it adds `hypercolor-windows-pawnio` for
+SMBus; Linux uses the kernel's `/dev/i2c-*` nodes.
 
-**Depended on by:** `hypercolor-core`, `hypercolor-driver-builtin`.
+**Depended on by:** `hypercolor-core` and `hypercolor-driver-builtin`.
 
-## Key types and traits
+## Modules
 
-**Protocol abstraction**
-
-- `Protocol`, `ProtocolCommand`, `ProtocolResponse`, `ResponseStatus`,
-  `ProtocolError`, and `hypercolor_types::device::SegmentInfo`. Implement
-  `Protocol` to add a new driver family.
-- `ProtocolDatabase` — static device registry; maps `(vid, pid)` pairs to
-  `DeviceDescriptor` records.
-- `DeviceDescriptor`, `ProtocolBinding`, `ProtocolFactory`, `TransportType`
-  — metadata used to register and instantiate protocol drivers.
-
-**Transport layer**
-
-- `Transport`, `TransportError` — unified transport trait.
-- Implementations in `transport/`: `hid`, `hidraw`, `hidapi`, `bulk`,
-  `control`, `serial`, `midi`, `smbus`, `vendor`.
-
-**Configuration and attachment**
-
-- `ProtocolRuntimeConfig`, `runtime_config_for_attachment_profile` —
-  per-device runtime configuration derived from attachment profiles.
-- `effective_attachment_slots`, `normalize_attachment_profile_slots` —
-  attachment profile slot utilities.
-
-**SMBus enumeration**
-
-- `SmBusProbe`, `SmBusProbeError`, `build_smbus_protocol`,
-  `probe_smbus_devices_in_root`, `ASUS_AURA_SMBUS_PROTOCOL_ID` —
-  SMBus enumeration helpers. On Windows, these route through
-  `hypercolor-windows-pawnio`; on Linux, through `i2cdev`.
+| Module | What it holds |
+|---|---|
+| `protocol` | `Protocol`, `ProtocolCommand`, `CommandBuffer`, `FrameBatch`, `ResponsePlan`, `ResponseStatus`, `ProtocolError` |
+| `registry` | `DeviceDescriptor`, `ProtocolBinding`, `TransportType`, `SerialQuirk`, and `UsbTransportBinding` for drivers that bring their own opener |
+| `database` | `ProtocolDatabase`: lookup by VID and PID, narrowed by product string, `bcdDevice`, and enabled drivers |
+| `transport` | `Transport`, `TransportError`, the platform-free `TransportIntent`, and one submodule per transport |
+| `display` | LCD framing shared by drivers: chunked and prefixed frames, packed 16-bit conversion, resend timing |
+| `drivers` | One submodule per device family |
+| `smbus_registry` | SMBus probing and protocol construction |
+| `attachment_profile`, `protocol_config` | Slots and runtime settings for fans, strips, and cables attached to a controller |
 
 ## Driver families
 
-| Family | Variants covered |
+Families are named for the silicon or OEM that defines the protocol, so a
+rebranded product can appear under another name.
+
+| Family | Covers |
 |---|---|
-| `razer` | Keyboard, mouse, mousepad, laptop, peripheral; CRC-validated USB protocol |
-| `asus` | USB Aura, SMBus Aura; motherboard RGB header enumeration |
-| `corsair` | Lighting Node, iCUE LINK, LCD display, Bragi (NXP + legacy) |
-| `lianli` | ENE and TL controller variants; legacy and common helpers |
-| `dygma` | Defy/Raise firmware protocol |
-| `nollie` | Gen1/Gen2 USB, NOS2, Stream65, serial variant |
-| `prismrgb` | PrismRGB LED controller |
-| `qmk` | QMK firmware RGB protocol |
-| `push2` | Ableton Push 2: separate LED palette and JPEG display lanes |
+| `asus` | Aura over USB (motherboards, addressable headers, terminals) and over SMBus (DRAM, motherboard, GPU) |
+| `corsair` | Lighting Node, iCUE LINK, LCD panels, and Bragi and NXP/CUE peripherals |
+| `dygma` | Defy keyboards over serial; off by default because stock firmware has no live lighting path |
+| `lianli` | ENE hubs, the TL hub, early hubs, the wireless controller, and wired and wireless LCDs |
+| `nollie` | Nollie multi-channel controllers over HID and serial |
+| `nzxt` | RGB and fan controllers, motherboards, and Kraken coolers |
+| `prismrgb` | Prism S and Prism Mini controllers |
+| `push2` | Ableton Push 2: pads and buttons over MIDI, and the display over USB bulk |
+| `qmk` | Keyboards running QMK with the RGB HID protocol |
+| `razer` | Keyboards, mice, mousepads, laptops, headsets, microphones, and ARGB controllers |
+| `thermalright` | HID cooler LCDs |
+| `wooting` | Analog keyboards and the UwU keypad |
 
-## Feature flags
+Registered does not mean tested on hardware. `DeviceDescriptor::stability` and
+the `verification` field in `data/drivers/vendors/` say which devices someone has
+run.
 
-None. The Windows/Linux transport split is handled by
-`[target.'cfg(...)'.dependencies]`, not by feature flags.
+## Features
+
+None. Platform differences are target-specific dependencies.
+
+## Adding a driver
+
+Start with
+[Adding a HAL driver](../../docs/content/contributing/adding-a-driver.md). Run
+the tests with `just test-crate hypercolor-hal` and the encoding benchmarks with
+`just bench-hal`.
 
 ---
 
-Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor) — open-source
-RGB lighting orchestration for Linux, Windows, and macOS. Licensed under
-Apache-2.0.
+Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor): open-source RGB
+lighting orchestration for Linux, Windows, and macOS. Licensed under Apache-2.0.

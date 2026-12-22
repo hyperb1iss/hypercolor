@@ -88,7 +88,7 @@ pub struct LogsArgs {
     #[arg(long, short = 'n', default_value = "50")]
     pub lines: Option<u32>,
 
-    /// Show logs since a given time (e.g., "1h", "2024-01-01", "today").
+    /// Show logs since a given time (e.g., "1 hour ago", "2024-01-01", "today"). Linux only.
     #[arg(long)]
     pub since: Option<String>,
 }

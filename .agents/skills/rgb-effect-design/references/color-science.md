@@ -1,271 +1,106 @@
-# LED Color Science Reference
+# Color on LEDs
 
-Detailed LED color science covering saturation, hue quality, gamma correction, blowout prevention, and gradient transitions. Consult SKILL.md for quick rules.
+What this engine does to a color, and how to choose colors that survive it. The
+public version for effect authors is `docs/content/effects/color-science.md`. The
+engine and driver view is `docs/color-science-led-guide.md`.
 
----
+## The path of a color
 
-## Additive Color Physics
-
-RGB LEDs contain three dies. Colors are created through additive mixing — more channels active = brighter and less saturated. Mixing all three at full power produces white.
-
-**Channel luminance weights (sRGB/WCAG):**
-
-- Red: 21.3%
-- Green: 71.5%
-- Blue: 7.2%
-
-Green appears ~6x brighter than blue at the same PWM. This asymmetry is the root cause of most LED color problems.
-
-**Power draw:** Pure primary = ~20mA. Two-channel (yellow) = ~40mA. White = ~60mA. On a 60-LED strip, full white draws 3.6A. Plan for 1/3 of calculated maximum in practice.
-
----
-
-## Saturation Deep Dive
-
-| Range (HSV/HSL) | Result on LEDs                                                          | Use Case                                       |
-| --------------- | ----------------------------------------------------------------------- | ---------------------------------------------- |
-| 90-100%         | Maximum vividness. Can look harsh in dark rooms at high brightness.     | Accents, single-color washes, reactive effects |
-| 70-90%          | Rich without being aggressive. The sweet spot for multi-color palettes. | Gradients, ambient effects                     |
-| 40-70%          | Noticeably softer. Reads as "washed out" on RGB-only hardware.          | Pastels (better with RGBW)                     |
-| 10-40%          | Dim white/gray with slight color tint on RGB LEDs.                      | Subtle mood lighting only                      |
-
-**Community empirical data (210 effects):** 58.5% of HSL calls at S=100%, 31.2% at S=0%, only 5.9% between. Binary saturation is the learned best practice.
-
----
-
-## Brightness and Blowout
-
-### HSL Lightness Map
-
-| L Value | Result                          |
-| ------- | ------------------------------- |
-| 40-50%  | Peak vividness                  |
-| 50-60%  | Still vivid, slightly lighter   |
-| 60-70%  | Washing out — color diluted     |
-| 75%+    | Pastel territory — mostly white |
-| 90%+    | Effectively white               |
-
-### HSV Value Map
-
-| V Value       | Result                                      |
-| ------------- | ------------------------------------------- |
-| 100% (S=100%) | Maximum vividness                           |
-| 80%           | Rich and deep — often best for ambient      |
-| 60%           | Moody, dark but saturated                   |
-| 40%           | Dim but colored — useful for breathing lows |
-
-### How to Keep Colors Vivid
-
-1. Reduce brightness via HSV V (preserves saturation) rather than increasing HSL L (destroys it)
-2. Never run all three channels above 200/255 unless white is intended
-3. For vivid colors, at least one channel should be at or near 0
-4. Keep `min(R,G,B) / max(R,G,B)` below 0.3
-
----
-
-## Hue Quality by Region
-
-```
-  0- 30  RED -> ORANGE      Warm, intense, low eye strain
- 30- 60  ORANGE -> YELLOW   Tricky zone. Yellow is problematic.
- 60-120  YELLOW -> GREEN    120 pure green is excellent
-120-180  GREEN -> CYAN      Beautiful gradient region
-180-240  CYAN -> BLUE       Cool and striking
-240-300  BLUE -> MAGENTA    Deep and dramatic
-300-360  MAGENTA -> RED     Vivid and electric
+```text
+effect canvas (sRGB u8)
+  -> layers blended in linear light, encoded back to sRGB
+  -> sampled at each LED position, filtered in linear light, back to sRGB u8 (ZoneColors)
+  -> per-output brightness, multiplied into the sRGB bytes
+  -> decoded to linear, dim saturated colors lifted by at most 22 percent
+  -> multiplied by zone, device, and master brightness, in linear light
+  -> encoded for the device: linear bytes by default, sRGB bytes when the device
+     has its own gamma curve
 ```
 
-**Safest vivid range: 180-330** — blue-anchored, uses channels that produce deep, saturated output.
+The last three steps are `prepare_led` and `prepare_output_for_led_ranges` in
+`crates/hypercolor-core/src/device/manager/output_color.rs`. Nothing before them
+restyles color. There is no saturation boost in the sampler, so a palette that is
+muddy on the canvas stays muddy.
 
-**Most challenging: 30-90** — relies on R+G mixing, produces greenish, bright, or washed colors.
+What follows for an author:
 
-### Recommended Warm Colors (Tuned)
+- **Never gamma-correct in an effect.** The engine applies the sRGB curve
+  (IEC 61966-2-1) once. A second pass crushes midtones.
+- **Canvas midtones become small numbers.** At full brightness, a device that takes
+  linear bytes gets gray 192 as 135, 128 as 57, 64 as 14, 32 as 4, and 6 or less
+  as 0. Dimming happens before rounding, so a low master brightness swallows more of
+  the bottom. Devices declared `DeviceColorSpace::Srgb` (Nanoleaf, ROLI Blocks) get
+  the value encoded back to sRGB, so dark grays reach them as small numbers, not 0.
+- **A capture or preview is taken before this stage.** It shows shape and hue. It
+  overstates how visible dark detail is.
+- **Shader math is up to you.** A fragment shader's output is read as sRGB. If you
+  light a scene in linear space, encode before writing `fragColor`.
 
-| Name         | RGB          | HSV            | Notes                      |
-| ------------ | ------------ | -------------- | -------------------------- |
-| Warm Red     | 255, 30, 0   | 7, 100%, 100%  | Deep warm red              |
-| Orange       | 255, 100, 0  | 24, 100%, 100% | Classic vivid              |
-| Amber        | 255, 140, 0  | 33, 100%, 100% | Eye-friendly               |
-| Gold         | 255, 190, 0  | 45, 100%, 100% | Richer than yellow         |
-| Tuned Yellow | 255, 200, 10 | 47, 96%, 100%  | Much better than 255,255,0 |
+If a color is wrong on hardware and right in the capture, the effect is not the
+place to fix it. Check the device's `DeviceColorSpace`
+(`crates/hypercolor-types/src/device.rs`) and channel order.
 
----
+## Choosing colors
 
-## The Yellow/Brown Problem
+**Whiteness.** `min(r,g,b) / max(r,g,b)`, on canvas values. Zero is as vivid as
+the hardware allows. Keep it under 0.3 where a color should read as a color. At
+0.5 a pastel is easily mistaken for tinted white. `limitWhiteness(color, 0.3)` is
+injected into any shader that calls it.
 
-**Yellow (255, 255, 0):**
+**Saturation.** 85 to 100 percent, or 0 for deliberate white.
 
-- Double power draw (~40mA)
-- No true yellow wavelength — brain interprets separate R+G as yellow
-- Often reads as greenish-white on hardware
-- Fix: Shift to amber/gold (255, 140-190, 0). Never use equal R and G.
+**HSL lightness.** 40 to 55 percent for vivid colors. Above 60 you are adding
+white. To darken, lower value instead of raising or lowering saturation.
 
-**Brown:**
+**Hues.**
 
-- Perceptually "dark orange" but LEDs cannot make dark colors in isolation
-- RGB(128, 64, 0) looks like dim orange, not brown
-- Only works when surrounding LEDs are significantly brighter (relative context)
+| Hue | Behavior |
+|---|---|
+| Red, green, blue, cyan, magenta | Reliable |
+| Purple 270, azure 210, rose 330, spring green 150 | Reliable |
+| Orange, amber 25 to 40 | Good with green held down: `rgb(255, 140, 0)` |
+| Yellow 50 to 65 | Leans green and very bright. Use gold, `rgb(255, 190, 0)` |
+| Yellow-green 70 to 100 | Usually reads as a sickly green |
+| Brown, gray, black as a color | Do not exist. They are dim orange, dim white, and off |
 
----
+Cyan through magenta (180 to 330) is the safe range.
 
-## LED vs Screen Perception
+**Luminance is uneven.** Weights are 0.2126, 0.7152, 0.0722, so green carries
+about ten times the luminance of blue at the same level. A constant-value rainbow
+pulses in brightness as it moves. Generate equal-weight colors in OKLCH by holding
+lightness and chroma.
 
-| Property   | Screen                             | Physical LED                             |
-| ---------- | ---------------------------------- | ---------------------------------------- |
-| Viewing    | Reflected/filtered through glass   | Direct point-source emission             |
-| Context    | Surrounded by other lit pixels     | Often dark environment                   |
-| Gamma      | Display applies 2.2 curve          | No built-in correction; PWM is linear    |
-| Diffusion  | Sub-pixel blending behind diffuser | Point sources separated by physical gaps |
-| Saturation | Medium saturation looks fine       | Medium saturation looks washed out       |
+## Interpolating
 
-**Critical:** Colors designed on a monitor will not look the same on LEDs. Always test on hardware.
+| Job | Use |
+|---|---|
+| Palette or gradient | Oklab. The palette registry already does this |
+| Rainbow | HSV with a stepped hue |
+| Fade to black | Lower value, or alpha over black |
+| Two saturated stops in a small area | Hard steps between exact stops. A blend passes through gray, and gray on an LED is dim white. See `sdk/src/effects/_shared/tones.ts` |
 
----
+The SDK helpers do not share one unit. Mixing them up clips colors or turns them
+black:
 
-## Gradient Transitions
+| Helper | Gives you |
+|---|---|
+| `hexToRgb`, `hsvToRgb`, `hslToRgb` | sRGB bytes, 0 to 255 |
+| `rgbToLinear` | Linear light, 0 to 1. It takes bytes and does the division itself |
+| `linearToOklab`, `oklabToLinear` | Oklab from linear 0 to 1, and back |
+| `linearToRgba` | sRGB bytes again, alpha included. CSS `rgba()` wants alpha from 0 to 1 |
+| `hslToRgbUnit`, `getHarmonicColor` | An sRGB `[r, g, b]`, 0 to 1. Multiply by 255 for CSS |
+| `getMoodColor` | A plain mix of the two colors you pass, in whatever unit they had |
 
-### The RGB Interpolation Trap
+All but the audio ones are in `sdk/packages/core/src/color/index.ts`. Those are in
+`audio/helpers.ts`.
 
-- Red (255,0,0) -> Blue (0,0,255) in RGB: passes through dim purple. Brightness dip at midpoint.
-- Yellow (255,255,0) -> Blue (0,0,255) in RGB: passes through literal gray.
+## Composition
 
-### Quality Ranking for LED Gradients
-
-1. **Oklab** — Best. Smooth, no muddy midpoints, consistent brightness.
-2. **OKLCH** — Same quality but allows hue-angle control. Watch for "long way around" hue circle.
-3. **HSV hue rotation** — Good for rainbow sweeps. Brightness varies across hues.
-4. **CIE LAB/LCH** — Good but hue shift issues in blue region (270-330).
-5. **HSL** — Lightness peaks at yellow causing brightness shifts.
-6. **RGB linear** — Only for transitions between very similar colors (< 30 hue difference).
-
-### Smooth Transition Pipeline
-
-```
-1. Convert start/end colors to Oklab
-2. Linearly interpolate L, a, b components
-3. Convert result to linear RGB
-4. Encode with the output transfer curve  <- the engine's job in Hypercolor
-5. Send to LED hardware
-```
-
-Step 4 belongs to whoever owns the output stage. Inside a Hypercolor effect
-that is the daemon, not you: write sRGB pixels to the canvas and stop. Step 4
-is yours only when you are driving LED PWM directly. See Gamma Correction
-below.
-
-Performance: Optimized Oklab interpolation (LMS shortcut) adds only 1.3-1.4x overhead vs RGB — negligible at LED refresh rates.
-
----
-
-## Gamma Correction
-
-### Why It Matters, and Who Applies It
-
-LEDs respond linearly to PWM. Human eyes perceive brightness non-linearly (~power curve). Without a transfer curve somewhere in the chain:
-
-- Fades jump to bright immediately, then crawl
-- Dark values are indistinguishable
-- Midtones appear washed out
-
-**Getting the transfer right is the single highest-impact quality improvement in an LED pipeline, and applying it twice is one of the fastest ways to ruin one.** Exactly one stage owns it. In Hypercolor that stage is the daemon's output path, so the rest of this section describes a curve your effect must not apply itself. It is here because you will meet it when reading other engines, porting effects, or driving PWM directly.
-
-### The Math
-
-```
-corrected = 255 * (input / 255) ^ gamma
-```
-
-| Gamma | Use Case                                 |
-| ----- | ---------------------------------------- |
-| 1.8   | Mild correction, dim rooms               |
-| 2.2   | Standard — good general-purpose          |
-| 2.8   | Aggressive, high-brightness environments |
-
-### Key LUT Values (Gamma 2.2)
-
-Rounded to nearest:
-
-| Input | Output | Perception          |
-| ----- | ------ | ------------------- |
-| 0     | 0      | Off                 |
-| 32    | 3      | Barely visible      |
-| 64    | 12     | Very dim            |
-| 128   | 56     | Perceptual midpoint |
-| 192   | 137    | Moderately bright   |
-| 255   | 255    | Full brightness     |
-
-**Perceptual 50% = PWM 56/255, about 22%, not 50%.**
-
-### Per-Channel Tuning
-
-Different LED dies have different brightness curves:
-
-- Red: gamma ~2.0-2.2
-- Green: gamma ~2.2-2.4 (perceived brighter, may need more correction)
-- Blue: gamma ~2.2-2.6 (perceived dimmer)
-
-Single gamma of 2.2 for all channels is a solid default.
-
-### Pipeline Position
-
-Gamma correction is the **last step** in whatever stage owns it: after all color math, blending, and interpolation. All internal operations happen in linear space, and gamma is output encoding only.
-
-**Who owns it in Hypercolor:** the engine, not your effect. Effect canvases are sRGB-encoded already, and the daemon's output stage decodes them with the sRGB piecewise curve (IEC 61966-2-1, the `srgb_to_linear` / `linear_to_srgb` pair in `hypercolor-color`) before writing linear-light PWM bytes. The 2.2 power law above is the classic approximation and is close above the toe, but it is not the curve the engine runs. Apply your own gamma pass inside a Hypercolor effect and you double-encode.
-
----
-
-## Color Scheme Design
-
-### Palette Size Rules
-
-| Colors | Aesthetic                    | Best For                  |
-| ------ | ---------------------------- | ------------------------- |
-| 1      | Elegant, professional        | Ambient, workstation      |
-| 2      | High impact, clear hierarchy | Most effects (80/20 rule) |
-| 3      | Vibrant but cohesive         | Maximum for "tasteful"    |
-| 4-5    | Needs careful balance        | Structured gradients only |
-| 6+     | Festive/party                | Rainbow effects           |
-
-### Quick Palette Picks
-
-**Complementary (high drama):**
-
-- Blue (240) + Orange (25)
-- Cyan (180) + Red (0)
-- Purple (270) + Gold (45)
-
-**Analogous (harmony):**
-
-- Blue (240) + Purple (270) + Magenta (300)
-- Cyan (180) + Green (120) + Spring Green (150)
-- Red (0) + Orange (25) + Amber (35)
-
-### Professional Design Principles (from stage lighting)
-
-1. Start monochromatic, add contrast only when needed
-2. Complementary pairs: 80/20 split — one dominates
-3. Analogous colors (30-60 hue apart) for calm cohesion
-4. Slow transitions (1-3s) beat fast ones — below 200ms reads as flicker
-5. Sinusoidal easing for organic motion
-6. Darkness is a design element — off LEDs provide contrast
-7. Match wave wavelength to hardware density (10-20+ LEDs minimum)
-
-### Community Palettes (15 recurring)
-
-The most popular palettes lean into 180-330 (cyan through magenta):
-
-- **Outrun:** Magenta, cyan, purple
-- **Vaporwave:** Pink, cyan, purple, peach
-- **Space:** Deep blue, purple, teal
-- **Cyberpunk:** Magenta, yellow-green, cyan
-- **Neon:** Hot pink, electric blue, lime
-- **Ocean:** Navy, teal, cyan, white
-- **Sunset:** Red, orange, gold, purple
-- **Arctic:** Ice blue, white, pale cyan
-- **Volcano:** Red, orange, black
-- **Forest:** Green, emerald, brown, gold
-- **Beach:** Teal, sand, coral
-- **Retro:** Red, orange, yellow, blue
-- **Rainbow:** Full hue rotation
-- **Mondrian:** Red, blue, yellow, black/white
-- **Pastel:** Soft pink, lavender, mint
+- One dominant color plus one accent reads as designed. Three related hues still
+  hold together.
+- Keep part of the frame dark. It is what makes the lit part look bright, and it
+  leaves room for layers above and below.
+- Effects are layers. A person may blend yours over another with Add, Screen, or
+  Multiply, so leave black where you have nothing to say.
+- White uses about three times the power of a single primary. Avoid it as a
+  background.

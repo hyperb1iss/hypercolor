@@ -1,105 +1,137 @@
 +++
 title = "Scenes & snapshots"
-description = "Save, activate, and automate lighting for the whole rig or a single zone with scenes, snapshot mode, and start_scene boot restore."
+description = "Save a look, put it on across the rig or in one zone, stack several scenes, take them off again, and drive scenes from Home Assistant, cron, or REST."
 weight = 60
 +++
 
-Scenes are Hypercolor's reusable lighting. Your zones, and the devices in them,
-belong to the rig and stay the same whatever is on. A scene says what to show in
-them: a layer stack, effect controls, brightness, and power for each zone it
-covers, plus display faces, an optional named layout, and an optional activation
-brightness.
+A **scene** is a saved look. A **zone** is a part of your rig: some of your lights, with their own canvas. Zones belong to the rig, so they stay the same whichever scene is on. A scene says what to show in the zones it covers: the layers and their controls, the zone's brightness, and whether the zone is on.
 
-A scene may cover the whole rig or a single zone. Activating it changes the
-zones it covers in one operation and leaves every other zone as it is, so a
-"Movie Night" that covers only the Theater zone never touches your desk. When
-you deactivate it, each of its zones goes back to the scene beneath.
+This page covers saving, stacking, and automating scenes, mostly from the command line. For the same jobs in the web UI, see [Scenes in Studio](@/studio/scenes.md). To divide your rig into zones, see [Zones](@/studio/zones.md).
 
-The scene's mutation mode decides whether what you change is saved into it:
+## How scenes and zones fit together
 
-- `live` scenes take effect, control, and display-face changes while active.
-- `snapshot` scenes keep what they captured. Layer and control edits in a zone
-  one owns are refused. Power and brightness still turn, and are forgotten the
-  next time the scene is activated. A new effect or color always lands: the
-  scene lets go of that zone, and the effect goes into the scene beneath it.
+A new rig has one zone, **Main**, which holds the lights you add to it. A scene then covers the whole rig, and switching scenes changes everything.
 
-## Turn audio reactions off for one zone
+Once you have more zones, a scene can cover all of them or only some:
 
-In Studio, open **Zone options** on the zone tab and turn off **React to audio**. The lights stay on. Audio effects in that zone receive silence, including layers scoped to one screen. Other zones keep their own settings. Undo restores the previous choice.
+- **Putting a scene on changes the zones it covers.** Every other zone keeps what it was showing. A "Movie Night" that covers only the Theater zone never touches your desk.
+- **Several scenes can be on at once.** "Movie Night" can be on in Theater while "Deep Work" is on at the desk.
+- **Where two scenes cover the same zone, one is on top.** That is the one you put on last. The other is still on underneath.
+- **Taking a scene off uncovers what is beneath it.** Each of its zones goes back to the next scene that covers it.
+- **The Default scene is under everything.** It covers every zone and is always on, so a zone with no saved scene shows whatever you left in Default.
 
-The choice stays with the zone when you switch scenes. New zones and setups saved before 0.11 use the rig's audio. To change the setting through the API, send `{"audio":"none"}` or `{"audio":"rig"}` to `PATCH /api/v1/scene/zones/{zone}`.
+Here is a rig with two zones as scenes come and go:
 
-## Create or capture a scene
+| You do this | Desk shows | Theater shows |
+|---|---|---|
+| Nothing yet | Default | Default |
+| Activate "Deep Work" (covers both) | Deep Work | Deep Work |
+| Activate "Movie Night" (covers Theater) | Deep Work | Movie Night |
+| Deactivate "Movie Night" | Deep Work | Deep Work |
+| Activate `default` | Default | Default |
 
-Create a live scene when you want an editable workspace:
+{% <callout type="info"> %}
+Scenes also have a priority. Every scene you create gets the same one, so the most recent wins. A scene given a higher priority through the REST API stays on top of the others, and activating Default does not take it off.
+{% </callout> %}
+
+## Save a scene
+
+### Capture what you see
+
+When the lights look right, save them:
+
+```bash
+hypercolor scenes snapshot "Ambient Work" --description "Low, cool desk lighting"
+```
+
+A snapshot saves every zone's layers, controls, brightness, and power. If it includes the Main zone, it also saves the faces on your screens and which layout was active. The rig's global brightness is not part of it.
+
+To save one zone's look and nothing else, name the zone. Repeat `--zone` for more:
+
+```bash
+hypercolor scenes snapshot "Movie Night" --zone Theater
+```
+
+### Start from an empty scene
 
 ```bash
 hypercolor scenes create "Gaming Night" --description "Desk and displays"
+hypercolor scenes create "Desk Focus" --zone Desk
 ```
 
-The new scene covers every zone and shows nothing in them yet. Activate it and
-build it up through Studio, the REST API, or the normal effect commands. To
-cover only some zones, pick **Some zones** in the web UI's
-[scene picker](@/studio/scenes.md#create-a-scene), or name them in `zones` when
-you create the scene over [REST](@/api/rest.md) or with the MCP `create_scene`
-tool.
+A new scene shows nothing until you fill it. Activate it, then choose effects in Studio, in the terminal UI, or with `hypercolor effects activate`. What you change is saved as you go.
 
-Two more flags shape what you get. `--mutation-mode <live|snapshot>` sets the
-mode described above, defaulting to `live`, so `--mutation-mode snapshot`
-creates a scene that rejects runtime rewrites from the moment it exists.
-`--enabled <true|false>` decides whether the scene starts enabled, defaulting to
-`true`.
+### Live and snapshot scenes
 
-Capture the current runtime state when you already have the rig tuned:
+A scene's mode decides whether your changes are saved into it:
+
+- A **live** scene is editable. While it is on, the effects, controls, brightness, and faces you change in its zones become part of it. `scenes create` makes live scenes.
+- A **snapshot** scene is locked and keeps what you captured. `scenes snapshot` makes these, and so does `scenes create --mutation-mode snapshot`.
+
+In a zone that shows a snapshot scene, layer and control edits are refused. Power and brightness still work, and the next activation forgets them. Choosing a new effect always works: the locked scene comes off that zone, unchanged, and the effect plays in the scene beneath.
+
+## Put scenes on and take them off
 
 ```bash
-hypercolor scenes snapshot "Ambient Work" \
-  --description "Low, cool desk lighting"
+hypercolor scenes list                        # every saved scene
+hypercolor scenes info "Ambient Work"         # one scene's details
+hypercolor scenes activate "Ambient Work"     # put it on in every zone it covers
+hypercolor scenes active                      # the scene on top
+hypercolor scenes deactivate                  # take the top scene off
+hypercolor scenes deactivate "Ambient Work"   # take this one off, on top or not
+hypercolor scenes activate default            # back to Default everywhere
 ```
 
-A snapshot saves what the rig shows as a new snapshot-mode scene: every zone's
-layers, controls, brightness, and power, the display faces, and the current
-named layout reference. Global output brightness is not captured. Brightness
-remains global state, although a scene may explicitly carry
-`activation_brightness` for use when it is activated.
+You can use a scene's name or its ID. Upper and lower case don't matter, but the name has to be complete. If two scenes share a name, use the ID.
 
-`POST /api/v1/scenes/snapshot` also takes `zones`, to save one zone's look and
-nothing else:
-
-```json
-{ "name": "Movie Night", "zones": ["Theater"] }
-```
-
-## List, inspect, and activate scenes
+New scenes fade in over one second. Use `--transition` to choose the length in milliseconds, with `0` for an instant switch:
 
 ```bash
-hypercolor scenes list
-hypercolor scenes info "Ambient Work"
-hypercolor scenes activate "Ambient Work"
-hypercolor scenes active
-hypercolor scenes deactivate
-hypercolor scenes deactivate "Ambient Work"
+hypercolor scenes activate "Evening" --transition 5000
 ```
 
-Names are fuzzy matched when activating or inspecting a scene. Deactivate takes
-the active scene off and shows the one beneath it. Name a scene to take that one
-off, whether or not it is in front. To take every saved scene off at once, run
-`hypercolor scenes activate default`.
+### One zone at a time
 
-Add `--zone` to `activate` or `deactivate` to do it in one zone. The other zones
-stay as they are, so a scene that covers the whole rig can be in front in the
-Theater and behind another scene at the desk.
+Add `--zone` to put a scene on, or take it off, in some of its zones:
 
-In the web UI, the [scene picker](@/studio/scenes.md#the-scene-picker) shows
-where each scene is on. **This zone only** puts one on in a single zone, and
-**Take off** takes it off the zones you choose.
+```bash
+hypercolor scenes activate "Deep Work" --zone Desk
+hypercolor scenes deactivate --zone Theater
+hypercolor scenes activate default --zone Desk
+```
 
-Scene activation commits the scene switch first. A scene that covers the primary
-zone then applies its optional named layout and activation brightness. One that
-does not leaves both alone, because they are about the whole rig, and so does
-putting a scene on in only some of its zones. The REST response reports the
-layout and brightness outcomes separately, so a missing layout or output error
-is visible without pretending the committed scene switch rolled back.
+- The first command puts "Deep Work" on at the desk, even though it covers the whole rig. A scene can only go on in zones it covers.
+- The second takes off whichever scene Theater is showing. Name a scene as well to take off that one.
+- The third returns only the desk to Default.
+
+Zone names work like scene names: complete, in any case. `hypercolor zones list` prints yours.
+
+In the web UI, the scene picker shows where each scene is on. **This zone only** puts a scene on in the zone you have selected, and **Take off** asks which zones to take it off.
+
+{{< img path="img/ui/ui-scenes.webp" alt="The scene picker open in the web UI, listing Default and the saved scenes with a check on what is on" />}}
+
+### Scenes with a layout or a brightness
+
+A scene can carry a named layout, and through the REST API a global brightness, to apply when it goes on. Both affect the whole rig, so they apply only when you activate all of the scene and it is on top in the Main zone. If the layout has since been deleted, the scene still goes on, and the REST response says what happened to the layout and the brightness separately.
+
+## Change one zone without a scene
+
+Zones have their own power, brightness, and audio, so not every change needs a new scene:
+
+```bash
+hypercolor zones off Theater
+hypercolor zones on Theater
+hypercolor zones set Desk --brightness 40
+hypercolor effects activate borealis --zone Desk
+```
+
+Switching a zone off keeps its effect ready for when you switch it back on. Power and brightness belong to the scene the zone is showing, so they change when you switch scenes.
+
+### Turn audio reactions off for one zone
+
+In Studio, open **Zone options** on the zone's tab and turn off **React to audio**. The lights stay on, and audio effects in that zone hear silence. This choice belongs to the zone, so it stays the same when you switch scenes.
+
+Through the API, send `{"audio":"none"}` or `{"audio":"rig"}` to `PATCH /api/v1/scene/zones/{zone}`.
 
 ## Delete a scene
 
@@ -107,90 +139,82 @@ is visible without pretending the committed scene switch rolled back.
 hypercolor scenes delete "Ambient Work" --yes
 ```
 
-The confirmation guard keeps fuzzy matching from deleting an unintended scene.
+Without `--yes`, the command only reminds you to add it. If the scene is on, its zones go back to what is beneath. Your zones and devices are not touched.
 
-## Boot restore with `start_scene`
+## Choose what comes on at startup
 
-The daemon's `start_scene` setting controls which scene loads on startup:
+`start_scene` in the [configuration file](@/guide/configuration.md) decides what the daemon shows when it starts:
 
 ```toml
 [daemon]
 start_scene = "last"
 ```
 
-- `"last"` restores the scene active at shutdown.
-- `"default"` starts in the auto-managed Default scene.
-- Any other non-empty value selects a saved scene by name or id.
-- An empty string starts without selecting a saved scene.
+| Value | What happens |
+|---|---|
+| `"last"` | Everything that was on at shutdown comes back, in every zone. This is the default. |
+| `"default"` | The rig starts in the Default scene. |
+| A scene's name or ID | That scene is activated. |
 
-The CLI's global `--profile` flag is unrelated. It selects a daemon connection
-profile from `cli.toml`, so scripts can switch between local and remote
-Hypercolor instances. Lighting state is stored only as scenes.
+## Switch scenes automatically
 
-## External automation
+Hypercolor has no timer or rules of its own for switching scenes. Another program decides when, and tells Hypercolor which scene to put on.
 
-Hypercolor does not include a scheduler or trigger engine. An external system
-owns time, solar, presence, or webhook conditions and activates a scene when
-they match:
+**Home Assistant.** The [Hypercolor integration](https://github.com/hyperb1iss/hypercolor-hass) makes each saved scene a scene entity, so any automation can turn one on at sunset, when you arrive, or when a film starts.
 
-```bash
-hypercolor scenes activate "Evening"
+**cron.** Run the CLI at a fixed time. Cron has a short `PATH`, so use the full path that `command -v hypercolor` prints:
+
+```text
+30 19 * * *  /usr/bin/hypercolor scenes activate "Evening"
+0  23 * * *  /usr/bin/hypercolor scenes activate "Night" --transition 10000
 ```
 
-The same action is available through `POST /api/v1/scenes/{id}/activate` and the
-MCP `activate_scene` tool. The MCP `setup_automation` prompt helps prepare a
-reusable scene and explains this external activation boundary.
+A systemd timer does the same job by running that command from a oneshot service.
+
+**Scripts and other tools.** Call the REST API:
+
+```bash
+curl -X POST http://localhost:9420/api/v1/scenes/Evening/activate
+
+curl -X POST http://localhost:9420/api/v1/scenes/Evening/activate \
+  -H 'Content-Type: application/json' \
+  -d '{"zones": ["Desk"], "transition_ms": 3000}'
+```
+
+An AI assistant can do it too, with the MCP `activate_scene` tool. See [Agent workflows](@/agents/workflows.md).
+
+If a script should keep working after you rename a zone or a scene, give it the ID instead of the name.
 
 ## REST routes
 
-The scene collection exposes these operations:
+Saved scenes live under `/scenes`. What is on now, across every scene, is `/scene`.
 
 ```text
-GET    /api/v1/scenes
-POST   /api/v1/scenes
-POST   /api/v1/scenes/snapshot
-GET    /api/v1/scenes/{id}
-PUT    /api/v1/scenes/{id}
-DELETE /api/v1/scenes/{id}
-POST   /api/v1/scenes/{id}/activate
+GET    /api/v1/scenes                    list saved scenes, with the zones each covers and is on in
+POST   /api/v1/scenes                    create a scene
+POST   /api/v1/scenes/snapshot           save what the zones show
+GET    /api/v1/scenes/{id}               read one scene
+PUT    /api/v1/scenes/{id}               replace one scene
+DELETE /api/v1/scenes/{id}               delete a scene
+POST   /api/v1/scenes/{id}/activate      put a scene on
+GET    /api/v1/scene                     read what is on now
+POST   /api/v1/scene/deactivate          take a scene off
 ```
 
-`PUT` replaces a complete stored scene document. Fine-grained edits target the
-live tree under `/api/v1/scene`.
+Create, snapshot, activate, and deactivate all accept `zones`, a list of zone names or IDs. To change what a zone is (its name, color, devices, or canvas), use the zone routes under `/api/v1/scene/zones`. The [REST reference](@/api/rest.md) has every field.
 
 ## Upgrading from 0.10 or earlier
 
-Scenes used to carry their own copies of your zones, and the copies could
-differ. On the first start after the upgrade, Hypercolor gives the rig one set
-of zones and fits every scene to it. What was on stays on, with the same
-lights, effects, and brightness.
+Scenes used to carry their own copies of your zones. The first start after the upgrade gives the rig one set of zones and fits every scene to it. What was on stays on, with the same lights, effects, and brightness.
 
-The zones come from the scene that was on. If that scene kept every light in one
-zone and another scene divides them, the divided zones are used instead, so you
-don't lose them. A zone of another scene that matches none of these is dropped
-from that scene, and the daemon log names it.
+The zones come from the scene that was on. If that scene kept every light in one zone and another scene divides them, the divided zones are used instead. A zone of another scene that matches none of these is dropped from that scene, and the daemon log names it.
 
-The files from before the upgrade are kept beside the new ones:
+Release 0.10 can't start with the new files. Hypercolor keeps a copy of the old ones, and [Go back to 0.10](@/guide/installation.md#go-back-to-0-10) has the steps to put them back.
 
-| File | Copy |
-| --- | --- |
-| `scenes.json` in the data directory | `scenes.json.pre-durable-zones.bak` |
-| `runtime-state.json` in the state directory | `runtime-state.json.pre-durable-zones.bak` |
-
-Release 0.10 cannot read the new files and refuses to start with them. To go
-back to it, stop the daemon and put **both** copies back under their original
-names. Scene and zone changes made since the upgrade are not in them.
-
-## Legacy profile import
-
-On the first startup after upgrading, Hypercolor imports legacy
-`profiles.json` entries into scenes. The import preserves effect controls,
-display faces, layout references, descriptions, and saved brightness behavior.
-The source file is retired only after the converted scenes are durably written.
+If you still have a `profiles.json` from an older release, the first start turns its profiles into scenes.
 
 ## See also
 
-- [Configuration](@/guide/configuration.md) for the full `[daemon]` reference
-- [CLI reference](@/api/cli.md) for every `scenes` flag
-- [REST API](@/api/rest.md) for complete scene documents and revision handling
-- [Agent workflows](@/agents/workflows.md) for MCP and CLI automation patterns
+- [Scenes in Studio](@/studio/scenes.md) and [Zones](@/studio/zones.md) for the web UI
+- [CLI reference](@/api/cli.md) for every `scenes` and `zones` flag
+- [Configuration](@/guide/configuration.md) for the rest of the `[daemon]` settings

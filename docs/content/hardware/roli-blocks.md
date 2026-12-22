@@ -1,64 +1,41 @@
 +++
 title = "ROLI Blocks"
-description = "Lightpad grids and LUMI key lighting through the blocksd bridge."
+description = "Light ROLI Lightpads and LUMI Keys, and let effects react to your touch, through the blocksd helper on Linux and macOS."
 weight = 65
 +++
 
-Hypercolor sends colors to a local [blocksd](https://github.com/hyperb1iss/blocksd)
-daemon over a Unix socket. The daemon owns MIDI, device keepalive, LittleFoot
-program upload, and frame delivery. Hypercolor supplies effects and spatial mapping.
+Hypercolor lights ROLI Lightpads and LUMI Keys on Linux and macOS. It does this through [blocksd](https://github.com/hyperb1iss/blocksd), a separate free helper that keeps the Blocks awake and passes colors to them.
 
-| Device | Required discovery fields | Hypercolor surface |
-| --- | --- | --- |
-| Lightpad / Lightpad M | `grid_width = 15`, `grid_height = 15` | 225-color matrix |
-| LUMI Keys | `key_count = 24`, zero grid dimensions | 24-color strip in key-index order |
+| Device | What Hypercolor sees |
+|---|---|
+| Lightpad, Lightpad M | A 15×15 grid of lights called **Grid** |
+| LUMI Keys, firmware 1.3.0 or newer | A row of 24 key lights called **Keys** |
 
-Other Blocks and unsupported dimensions are excluded from lighting discovery.
-LUMI requires a blocksd build with the `key_frame` API and supported device
-firmware (1.3.0 or newer). Older daemons that omit `key_count` still work for
-Lightpad grids; Hypercolor does not invent a keyboard surface for them.
+Hypercolor does not light other Blocks.
 
 ## Connect
 
-Start blocksd before Hypercolor. ROLI discovery is enabled by default. A custom
-socket can be selected in the Hypercolor configuration:
+1. [Install blocksd](https://github.com/hyperb1iss/blocksd#-install) and start it. `blocksd status` should list your Blocks.
+2. On macOS, tell Hypercolor where to find it, then restart Hypercolor:
 
-```toml
-[discovery]
-blocks_scan = true
-blocks_socket_path = "/run/user/1000/blocksd/blocksd.sock"
-```
+   ```bash
+   hypercolor config set discovery.blocks_socket_path "/tmp/blocksd-$(id -u)/blocksd.sock"
+   ```
 
-Use the socket path reported by your daemon. Hypercolor's default is
-`$XDG_RUNTIME_DIR/blocksd/blocksd.sock`, falling back to
-`/tmp/blocksd/blocksd.sock`. An explicit path also supports a daemon installed
-with a different platform-specific runtime directory.
+3. Your Blocks appear on the **Devices** page. [Add them to a zone](@/studio/device-assignment.md) to light them.
 
-Once discovered, assign the Grid or Keys segment to a scene zone like other
-lighting devices. LUMI uses a linear key layout; its topology does not model the
-different physical heights of black and white keys.
+You can start blocksd and Hypercolor in either order, and plug Blocks in at any time.
 
-## Frame delivery
+LUMI Keys are laid out as a straight row, so the canvas does not show the black keys higher than the white ones.
 
-Lightpad uses the existing 685-byte binary packet. LUMI uses JSON `key_frame`
-with 72 base64-encoded RGB888 bytes. The keyboard reply must carry the matching
-UID and a boolean acceptance result. Invalid replies invalidate the connection.
+## React to touch
 
-An accepted write means blocksd queued the colors. Startup and heap recovery
-may delay display while blocksd checks renderer execution. Neither an API ACK
-nor Hypercolor's requested cadence establishes the hardware's displayed frame rate.
+Touches on a Lightpad and presses of its button reach effects that listen for them. Try **Touch Ripple**, which glows under your finger and sends a ripple across the rest of your lights. Pressing harder makes it brighter.
 
-## Native effect check
+## Troubleshooting
 
-The repository includes a 15-second check that runs Hypercolor's native Rainbow
-renderer through the bridge. Run it while blocksd is active and no other
-Hypercolor process is writing to the same ROLI devices:
+**No Blocks appear.** Run `blocksd status`. If it lists your Blocks, Hypercolor is looking in the wrong place. By default it uses `$XDG_RUNTIME_DIR/blocksd/blocksd.sock`, or `/tmp/blocksd/blocksd.sock` when that variable is not set. Set `discovery.blocks_socket_path` to the path blocksd uses and restart Hypercolor. Also check that `discovery.blocks_scan` is `true`, which is the default.
 
-```sh
-./scripts/cargo-cache-build.sh cargo run -p hypercolor-core --example blocks_rainbow
-```
+**The Lightpad works but LUMI Keys do not appear.** Update blocksd first. Older versions do not offer key lighting.
 
-Pass a custom socket path after `--` if needed. The example touches only
-supported ROLI lighting surfaces and leaves blocksd running when it exits.
-The example verifies the native effect and bridge path; it does not exercise
-the full scene compositor or certify musical MIDI/MPE behavior.
+**The Blocks show their own animation for a moment.** blocksd loads a small program onto each Block before the first colors appear.

@@ -4,7 +4,7 @@ A rig spec is one person's build: which controller slot drives what, where each 
 sits on the case, and the wiring facts (chain order, LED direction) that only the
 hardware can tell you. It references a case spec by id and is the file you edit during
 the dial-in loop. `references/rigs/o11d-evo-rgb-reversed-example.json` is a complete
-worked example (three controllers, four LCDs, two AIO rings, DRAM, strips, strimers).
+worked example with hubs, LCD fans, an AIO pump, DRAM, strips, and strimers.
 
 ## Top level
 
@@ -14,7 +14,7 @@ worked example (three controllers, four LCDs, two AIO rings, DRAM, strips, strim
   "name": "My Case Layout",             // layout AND scene name (idempotency key)
   "case": "lian-li-o11d-evo-rgb",        // must match the case spec id
   "view": "reversed",                    // or "standard"
-  "canvas": { "width": 640, "height": 630 },   // match the case aspect
+  "canvas": { "width": 640, "height": 630 },   // the case's aspect; shapes the preview only
   "description": "...",
   "effect_id": "<effect uuid>",          // optional: first scene layer, Color Wave by default
   "custom_templates": [ ... ],           // optional: simple strips the catalog lacks
@@ -169,8 +169,9 @@ When the user reports what they see, translate it before touching the file:
 A 180° rotation reverses both axes of a matrix. If the user says "still wrong" after a
 π rotation, the real fix was a single axis; revert and use `mirror` or `mirror_y`.
 
-## Generator regression checks
+## Checking a change to the generator
 
-From the repository root, run `uv run python -m unittest discover -s skills/rig-setup/tests -v`.
-The tests check generated geometry and SVG placement; they do not establish physical
-fan identity or confirm the pending Corsair mount rotation.
+If you edit `scripts/gen_layout.py`, run its tests from the skill folder:
+`python3 -m unittest discover -s tests`. They check generated geometry, preview placement,
+and the requests `apply` sends. They cannot tell you which physical fan is which; only
+the lit hardware can.

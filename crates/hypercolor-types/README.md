@@ -1,6 +1,6 @@
 # hypercolor-types
 
-*Shared data vocabulary for the entire Hypercolor workspace.*
+*Shared data vocabulary for the Hypercolor workspace.*
 
 Every domain structure that crosses a crate boundary lives here. The crate
 is intentionally narrow: serializable vocabulary plus the validation and
@@ -11,45 +11,48 @@ application services.
 ## Workspace position
 
 **Depends on:** `hypercolor-color`, `chrono`, `serde`, `serde_json`,
-`thiserror`, `uuid`, and `strum`. The optional `schema` feature also enables
+`serde_ignored`, `strum`, `thiserror`, and `uuid`. The optional `schema` feature also enables
 `utoipa` and schema support in `hypercolor-color`.
 
-**Depended on by:** most workspace crates — `hypercolor-core`,
-`hypercolor-hal`, `hypercolor-driver-api`, all network driver crates,
-`hypercolor-daemon`, `hypercolor-tui`, `hypercolor-ui`,
-`hypercolor-cli`, and others. A few crates sit below or beside this
-vocabulary and deliberately do not depend on it: `hypercolor-windows-capture`,
-`hypercolor-windows-pawnio`, and the three `*-gpu-interop` crates, which speak
-`hypercolor-gpu-frame` or nothing at all.
+**Depended on by:** nearly every workspace crate. The ones that deliberately do
+not are leaves that speak their own protocol or nothing at all, such as
+`hypercolor-openrgb-sdk`, `hypercolor-pixel-protocols`,
+`hypercolor-windows-capture`, `hypercolor-windows-pawnio`, and the
+`*-gpu-interop` crates, which speak `hypercolor-gpu-frame`.
 
 ## Key types
 
-| Module | Notable types |
+| Module | What it holds |
 |---|---|
-| `device` | `DeviceId` (UUIDv7), `DeviceInfo`, `DeviceCapabilities`, `DeviceFamily`, `DeviceState` |
+| `api` | The single definition of every REST request and response, one submodule per domain, plus `envelope` (`ApiResponse`, `ListResponse`, `PageInfo`, `ApiErrorBody`) |
+| `scene` | `Scene`, `Zone`, and its two halves: `ZoneRecord` (what the rig owns) and `ZoneLook` (what a scene shows) |
+| `layer` | `SceneLayer`, `LayerSource`, `LayerScope`, `BlendMode` |
+| `event` | `HypercolorEvent`, `FrameData`, `ZoneColors`, `SpectrumData`: event bus payloads |
+| `device` | `DeviceId`, `DeviceInfo`, `DeviceCapabilities`, `DeviceFamily`, `DeviceState`, and driver descriptors |
+| `device_input` | Touches, keys, and buttons that lit hardware reports back |
 | `spatial` | `SpatialLayout`, `Output`, `OutputComponent`, `LedTopology`, `NormalizedPosition`, `ZoneShape` |
-| `canvas` | `Canvas`, `PublishedSurface` — the 640×480 (configurable) RGBA pixel buffer |
-| `audio` | `AudioData`, `AudioPipelineConfig` — per-frame spectrum/beat snapshot |
-| `effect` | `EffectMetadata`, `ControlValue`, `EffectId` |
-| `layer` | `SceneLayer`, `SceneLayerId`, `LayerSource`, `BlendMode` |
-| `scene` | `Scene`, `Zone`, `ZoneId`, `ZoneRole`, `DisplayFaceTarget` |
-| `event` | `HypercolorEvent`, `FrameData`, `ZoneColors`, `SpectrumData` — event bus payloads |
-| `sensor` | `SystemSnapshot` — CPU/GPU/memory telemetry |
-| `config` | `DaemonConfig` — top-level TOML configuration |
-| `server` | `ApiMeta`, `ControlUpdate` — REST envelope and patch types |
-| `session` | `SessionEvent`, `SessionConfig`, `SleepAction`, `WakeAction` — the neutral session and power vocabulary every platform monitor decodes into |
-| `viewport` | `ViewportConfig`, `ScreenRegion` |
-| `library` | `FavoriteEntry` |
-| `attachment` | `ComponentTemplate`, `ComponentSlot`, `ComponentBinding`, `DeviceComponentProfile` |
-| `controls` | `ControlSurface`, `ControlSurfaceInput` |
-| `api` | 17 domain modules (`assets` through `system`) plus `envelope` (`ApiResponse`, `ListResponse`, `PageInfo`, `ApiErrorBody`) — the single definition of every REST request and response contract |
-| `pairing` | `DeviceAuthState`, `PairingDescriptor`, `PairDeviceRequest`, `PairDeviceOutcome`, `ClearPairingOutcome` |
-| `portable` | `PortableDeviceKey`, `PortableIdentityClaim`, `AttachmentEvidence` — identity that survives cable moves and IP churn |
-| `host_input` | `HostInputCapabilities`, `HostInputDevice`, `HostKeySignal`, `HostPointerSnapshot` |
+| `canvas` | `Canvas`, `PublishedSurface`: the RGBA pixel buffer, 640×480 by default |
+| `effect` | `EffectMetadata`, `EffectId`, and effect control definitions |
+| `control`, `controls` | `control` is the value algebra; `controls` is the document a driver or device publishes (`ControlSurfaceDocument`) |
+| `audio`, `media`, `net`, `sensor`, `lighting` | What effects and faces read: spectrum and beats, now playing, throughput, `SystemSnapshot`, and engine state |
+| `config`, `config_registry` | `HypercolorConfig` with one submodule per section, and the registry of config keys |
+| `session`, `scheduling`, `service` | The neutral vocabulary platform monitors and launchers decode into |
+| `host_input`, `key_layout` | Host keyboard and pointer signals, and where each key sits on an LED matrix |
 | `display` | `DisplayDescriptor`, `DisplayShape`, `DisplayClass`, `DisplayPixelFormat` |
+| `attachment` | `ComponentTemplate`, `ComponentSlot`, `ComponentBinding`, `DeviceComponentProfile` |
+| `library`, `asset` | Favorites, presets, playlists, and user media |
+| `pairing` | `DeviceAuthState`, `PairingDescriptor`, `PairDeviceRequest`, `PairDeviceOutcome`, `ClearPairingOutcome` |
+| `identity`, `portable`, `portable_setup` | Typed ids, device identity that survives cable moves and IP changes, and the backup document |
+| `viewport` | `ViewportRect`, `PixelRect`, `FitMode` |
 
-All modules are flat re-exports; import via the module path that matches
-the domain you are working in.
+`src/lib.rs` lists the modules. Import from the module that matches the domain you
+are working in.
+
+## Changing a Type
+
+These types are wire formats. From 1.0, REST and config changes are additive only
+(`docs/content/api/stability.md`), and `tests/fixtures/` holds frozen documents from
+earlier releases that must keep loading.
 
 ## Feature flags
 
@@ -58,6 +61,6 @@ the shared runtime vocabulary without pulling in `utoipa`.
 
 ---
 
-Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor) — open-source
+Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor), open-source
 RGB lighting orchestration for Linux, Windows, and macOS. Licensed under
 Apache-2.0.

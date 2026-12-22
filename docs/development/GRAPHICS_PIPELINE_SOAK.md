@@ -54,11 +54,12 @@ A passing soak shows:
 
 ## Report Fields
 
-The JSON report and terminal summary call out these pressure lanes:
+The terminal summary prints these lanes:
 
+- `delivery` and `daemon RSS`: median frame rate against the ceiling, and memory at
+  the start, end, and peak.
 - `copy pressure`: producer, publication, and total full-frame copies.
-- `surface pressure`: preview, forced scene-canvas, LED readback, and pool
-  saturation counters.
+- `surface pressure`: preview and forced scene-canvas surface frames.
 - `servo qos`: render queue wait, pending render age, queue depth, and
   superseded render deltas.
 - `servo lifecycle`: renderer load wait/failures and destroy wait.
@@ -66,8 +67,9 @@ The JSON report and terminal summary call out these pressure lanes:
   failures.
 - `display finalizer`: finalization attempts, successes, misses, retained-frame
   latches, and surface reallocations.
-- `display_output`: write failures, retry attempts, last failure age, and
-  display-lane LED-priority wait.
+
+The JSON report adds display write failures and retries, surface pool saturation,
+the display lane's LED-priority wait, and every check with its limit.
 
 Investigate any nonzero steady-state growth before calling a soak clean. Some
 startup-time movement is expected during warmup; the acceptance window starts

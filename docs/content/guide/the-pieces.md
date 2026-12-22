@@ -1,135 +1,83 @@
 +++
 title = "The pieces"
-description = "Mental model: daemon, app, tray, TUI, CLI, and web UI. What each is, when to use it, and how they all connect on :9420."
+description = "How the daemon, desktop app, web UI, terminal interface, and command line fit together, and which one to open for what."
 weight = 40
 +++
 
-Every interface in Hypercolor talks to one thing: the daemon, which runs on port 9420. Understanding that one sentence removes most of the confusion about which tool to open.
+Hypercolor is one engine with several ways to control it. The engine is a background program called the **daemon**, and everything else talks to it. That is why a change you make in one place shows up everywhere else, and why you can close any window without your lights going out.
 
-## The daemon is the engine
+{% <mermaid> %}
+graph LR
+    APP[Desktop app and tray] --> D
+    WEB[Web UI in a browser] --> D
+    TUI[Terminal interface] --> D
+    CLI[Command line] --> D
+    AGENT[Scripts, Home Assistant,<br>AI assistants] --> D
+    D[Daemon<br>port 9420] --> HW[Your lights and screens]
+{% </mermaid> %}
 
-`hypercolor-daemon` is the heart of the system. It runs the render loop, communicates with your hardware, serves the REST API, streams WebSocket events, and optionally exposes the MCP server for agent integration. Everything else (the app, TUI, CLI, and web UI) is a client.
+## What to open
 
-The daemon binds to `127.0.0.1:9420` by default. A clean install exposes the web UI from that same port because `web.enabled` is true by default; no separate process is needed for the browser interface. The only time you see `:9430` is when developing the web UI itself (`just ui-dev`), where Trunk runs a hot-reload dev server that proxies API calls back to `:9420`.
+| You want to | Use |
+|---|---|
+| Set up your rig, browse effects, place devices | The desktop app, or [localhost:9420](http://localhost:9420) in a browser |
+| Change the effect or brightness quickly | The tray menu |
+| Control your lights over SSH, or without leaving the terminal | `hypercolor tui` |
+| Script something, or put it on a timer | `hypercolor <command>` |
+| Let an AI assistant see and control your lights | The [MCP server](@/agents/mcp-setup.md) |
+| Connect a smart home or your own program | The [REST and WebSocket API](@/api/_index.md) |
 
-The daemon enforces a single-instance lock. If you try to start a second one, it exits immediately with "hypercolor-daemon is already running; exiting".
+If you aren't sure, open the desktop app. It starts the daemon, sits in your tray, and has the whole web UI in its window.
 
-You can run the daemon directly:
+## The daemon
 
-```bash
-hypercolor-daemon
-hypercolor-daemon --listen-all        # bind all interfaces (LAN access)
-hypercolor-daemon --listen 192.168.1.42
-hypercolor-daemon --log-level debug
-```
+`hypercolor-daemon` finds your devices, draws the effects, and sends color to your hardware. It also serves the web UI and the API, all on port 9420. By default only programs on the same machine can reach it. [Configuration](@/guide/configuration.md#network) shows how to open it to your phone or another computer.
 
-For service management on Linux, `systemctl --user` is the right tool (it is a user service, not a system service). On macOS it is a LaunchAgent. The `hypercolor service` CLI command wraps both.
+You rarely start it by hand. The desktop app does it on Windows and macOS. On Linux it usually runs as a service in your user account, and the app connects to that one. Only one daemon runs at a time.
 
-## The desktop app is the recommended front door
-
-`hypercolor-app` is a [Tauri](https://tauri.app/) shell that owns the native window, the system tray icon, daemon supervision, autostart registration, and single-instance forwarding. When you install Hypercolor on Linux, Windows, or macOS via a desktop package, this is what you get.
-
-The app supervises the daemon: it spawns and watches `hypercolor-daemon` as a child process, restarting it if it exits unexpectedly (up to five rapid restarts within five minutes before the watchdog circuit-breaker trips). On Linux it also probes for a running systemd user service and connects to that instead of spawning a child. The app hands its daemon only a port, so the `[network]` settings decide whether that daemon listens on the LAN, just as they do for a service-managed one. The exception is a `HYPERCOLOR_URL` that names a host other than `127.0.0.1`, `::1`, or `localhost`: the app then binds its daemon to exactly that address so it can reach it. If you upgraded with **LAN** already selected, read the [upgrade note](@/guide/installation.md#the-desktop-app-and-autostart) first: that setting now takes effect. You do not need to start the daemon separately when you use the app.
-
-The window hosts the web UI at `http://127.0.0.1:9420` (or whatever `HYPERCOLOR_URL` points to). It is a Tauri webview loading the same page any browser would show at that address. New links open in your system browser rather than inside the app window.
-
-{{< img path="img/ui/dashboard.webp" alt="The Hypercolor dashboard" />}}
-
-The app's tray icon reflects daemon state: active, paused, or disconnected. The tray menu gives you quick access to effects, scenes, pause/resume, brightness presets, and server switching without opening the full window.
-
-App flags (forwarded to the running instance via the single-instance plugin):
+If Homebrew runs your daemon, manage it with `brew services`. On any other Linux install, use these commands:
 
 ```bash
-hypercolor-app --minimized   # start without showing the window (autostart path)
-hypercolor-app --show        # bring the window to front
-hypercolor-app --quit        # send a quit signal to the running instance
+hypercolor service status     # is it running?
+hypercolor service restart
+hypercolor service enable     # start it at every login
+hypercolor service logs --follow
 ```
 
-Autostart is registered via the Tauri autostart plugin with `--minimized`; on macOS this creates a LaunchAgent, on Windows a registry entry.
+## The desktop app
 
-## The web UI lives inside the daemon
+`hypercolor-app` puts the web UI in a window of its own and adds a tray icon. The tray menu switches effects and scenes, changes brightness, and pauses your lights without opening the window. Closing the window leaves everything running, and **Quit** in the tray menu stops it. [Desktop app](@/guide/desktop-app.md) goes through the menu.
 
-The Leptos web UI is served directly by the daemon at `:9420`. There is no separate web server. Once the daemon (or app) is running, opening `http://localhost:9420` in any browser gives you the full Studio interface: the effect library, layout editor, scene manager, audio visualizer, and settings.
+## The web UI
 
-{{< img path="img/ui/dashboard.webp" alt="Hypercolor dashboard in the web browser" />}}
+The web UI is where you do most of the visual work: browsing effects, adjusting their controls, arranging devices in [Studio](@/studio/_index.md), and changing settings. The daemon serves it, so there is nothing more to install. It is the same in the app window and in a browser, with one difference: a few settings about your microphone, screen, keyboard, and mouse [can't be changed from an ordinary browser tab](@/guide/configuration.md#protected-settings).
 
-The web UI uses a binary WebSocket connection to `:9420/api/v1/ws` for real-time canvas previews, spectrum data, and event delivery. If the WebSocket channel fails to connect, the preview panel will appear dark while the API remains functional.
+## The terminal interface
 
-## The TUI is the terminal dashboard
+`hypercolor tui` opens a full-screen dashboard in your terminal, with a live preview, the effect list, and controls. It works over SSH, so it suits a machine with no screen of its own. [The TUI](@/guide/tui.md) has the keys.
 
-The Ratatui terminal UI gives you a live instrument panel without leaving the shell: effects, device status, canvas preview, and a spectrum visualizer, all rendered in your terminal.
+## The command line
 
-{{< img path="img/tui/tui-dashboard.png" alt="TUI dashboard view" />}}
-
-Launch it through the CLI:
-
-```bash
-hypercolor tui
-```
-
-The TUI connects to the daemon over the same WebSocket endpoint. It redirects its own trace logs to `hypercolor-tui.log` in the system temp directory (`/tmp` on Linux, `$TMPDIR` on macOS) so they do not corrupt the alternate screen.
-
-The TUI is feature-gated at compile time (`--features tui`). Official builds include it.
-
-For the full TUI reference, see [Using the TUI](@/guide/tui.md).
-
-## The CLI is your scripting interface
-
-`hypercolor` talks to the daemon over HTTP REST. Every command is a network call; there is no in-process logic beyond formatting the output. This makes it composable in scripts, cron jobs, and shell pipelines.
+`hypercolor` runs one command and exits, which makes it a good fit for scripts and timers:
 
 ```bash
 hypercolor status
-hypercolor effects list
-hypercolor effects activate borealis --speed 80
+hypercolor effects activate borealis
 hypercolor brightness set 75
-hypercolor scenes list
-hypercolor devices list
-hypercolor scenes activate "night mode"
+hypercolor scenes activate "Evening"
 ```
 
-Global flags let you point the CLI at any daemon on the network:
+It can control a daemon on another machine as well, if that daemon [accepts connections](@/guide/configuration.md#network). Save the machine as a profile, then name the profile in any command:
 
 ```bash
-hypercolor --host 192.168.1.5 --port 9420 status
-HYPERCOLOR_HOST=server HYPERCOLOR_PORT=9420 hypercolor effects list
+hypercolor config profile add studio --host 192.168.1.42 --api-key <key-of-that-machine>
+hypercolor --profile studio status
 ```
 
-The three top-level commands that look similar but do different things:
+These commands have similar names and different jobs:
 
-- `hypercolor server` shows the identity and health of the connected daemon instance.
-- `hypercolor servers` discovers other Hypercolor daemons on the local network.
-- `hypercolor service` manages the lifecycle of the local daemon process (`start`, `stop`, `restart`, `logs --follow`).
+- `hypercolor server` shows the version and health of the daemon you're connected to.
+- `hypercolor servers` finds other Hypercolor daemons on your network.
+- `hypercolor service` starts, stops, and restarts the background service on this machine. It is mainly for Linux. On Windows and macOS the desktop app runs the daemon, or `brew services` does.
 
-For the full CLI reference, see [CLI reference](@/api/cli.md).
-
-## The desktop app owns the tray
-
-`hypercolor-app` provides the system tray on every desktop platform. Its tray menu communicates with the daemon over REST and WebSocket at `localhost:9420`, and lets you switch effects, adjust brightness, pause or resume output, and open the web UI. Start the app minimized when you want tray presence without opening its window.
-
-## How they connect
-
-Every client uses the same address:
-
-```
-http://127.0.0.1:9420     REST API and static web UI
-ws://127.0.0.1:9420/api/v1/ws   WebSocket (events, frames, spectrum)
-```
-
-The daemon also optionally exposes an MCP server at `/mcp` for AI agent integration, but this is disabled by default (`[mcp] enabled = false` in `hypercolor.toml`). See the [MCP server](@/api/mcp.md) reference to enable it.
-
-{% <callout type="info"> %}
-The only port a normal install uses is **9420**. Port 9430 is the Leptos hot-reload dev server (`just ui-dev`) and is only relevant if you are developing the web UI. Do not point users at :9430 in a packaged install.
-{% </callout> %}
-
-## Choosing what to open
-
-| I want to... | Use |
-|---|---|
-| Full GUI with mouse and visual editor | Desktop app or browser at `:9420` |
-| Quick effect or brightness change | Tray menu |
-| Terminal dashboard with live preview | `hypercolor tui` |
-| Script, cron, or shell pipeline | `hypercolor <command>` |
-| Run headless (no window) | Daemon only, or desktop app started minimized for tray access |
-| AI agent integration | Enable MCP in config, then connect your agent |
-
-In most cases, the desktop app is the right answer. It starts the daemon for you, shows up in your tray, and opens the full web UI when you click the window: everything from one install.
+The [CLI reference](@/api/cli.md) lists every command.

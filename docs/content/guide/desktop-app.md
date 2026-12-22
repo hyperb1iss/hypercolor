@@ -1,209 +1,151 @@
 +++
 title = "Desktop app"
-description = "The Tauri shell: window, tray menu, pause/resume, brightness submenu, autostart, export diagnostics, logs and effects folders."
+description = "The Hypercolor window and tray icon: what each menu item does, starting at sign-in, logs, and exporting diagnostics."
 weight = 150
 template = "page.html"
 +++
 
-The Hypercolor desktop app (`hypercolor-app`) is the native shell that wraps the daemon, the tray icon, and the web UI into one installable package. On Windows and macOS it is the primary way most users run Hypercolor. On Linux it is an optional convenience on top of the daemon-only or TUI workflows.
+The desktop app, `hypercolor-app`, puts Hypercolor in a window and in your system tray. On Windows and macOS it also runs the daemon for you, and restarts it if it crashes. On Linux the daemon usually runs as a [user service](@/guide/installation.md#linux-systemd-user-service) and the app connects to that one.
 
-The app does three things the raw daemon cannot: it supervises the daemon process (auto-restarts on crash), registers the system tray icon, and presents the web UI in a native window. Everything it controls is ultimately talking to the daemon on `:9420`; the shell itself has no rendering logic.
-
-{{< img path="img/ui/dashboard.webp" alt="The Hypercolor dashboard" />}}
+{{< img path="img/ui/dashboard.webp" alt="The Hypercolor window on the Dashboard page, with a live preview of the Neon City effect, a list of favorite effects, and dials for frame rate and frame time" />}}
 
 ---
 
-## The main window
+## The window
 
-The window hosts the Hypercolor web UI inside a Tauri webview. The default size is 1200×800 (minimum 800×500). Links that point to `http://` or `https://` URLs open in your system browser rather than a new webview.
+The window shows the same web UI you get at `http://localhost:9420`. Links to other sites open in your browser.
 
-Closing the window does not quit the app: it hides the window and keeps the daemon running. To bring the window back, click the tray icon (see below) or use **Show Window** in the tray menu.
+Closing the window hides it. Hypercolor keeps running in the tray, and your lights stay on. To quit for real, choose **Quit** in the tray menu.
 
-### Window visibility shortcut
-
-On all platforms, left-clicking the tray icon toggles the main window. On macOS, left-clicking opens the tray menu instead (standard macOS behavior); use the **Show Window** menu item there.
-
-### Navigating to Settings
-
-Clicking **Settings** in the tray menu shows the window and navigates directly to `/settings`. You can also reach the settings page from inside the web UI.
+Click the tray icon to show or hide the window. On macOS a click opens the menu instead, so use **Show Window** there.
 
 ---
 
 ## Tray icon ⚡
 
-The tray icon is the primary control surface when the window is hidden. It refreshes each time the daemon sends a state update: active effect, active scene, and connection status are all reflected in real time.
+The icon changes when output is running, paused, or disconnected, and when something went wrong. Hover over it to see the current effect and scene, for example `Hypercolor - Borealis [Movie Night]`. A scene marked `snap` is a locked snapshot.
 
-### Tooltip
+### Tray menu
 
-Hovering over the tray icon shows a tooltip with the current effect and, when a scene is active, the scene name in brackets:
+| Item | What it does |
+|---|---|
+| **Restart Hypercolor** | Starts the daemon again. Shown only after it has failed several times in a row |
+| `▶ <effect>` and `Scene: <name>` | Show what is running now |
+| **Effects** | Applies the effect you pick |
+| **Scenes** | Switches to the saved scene you pick |
+| **Servers** | Switches the app to another Hypercolor on your network. See [Other servers](#other-servers) |
+| **Brightness** | Sets the brightness of the whole rig |
+| **Zones** | Turns single zones on or off and sets their brightness. See [Zones](#zones) |
+| **Pause** or **Resume** | Turns your lights off without losing the effect, and brings them back |
+| **Stop Effect** | Clears the current effect |
+| **Show Window** | Brings the window to the front |
+| **Open Web UI** | Opens the web UI in your browser |
+| **Open Logs Folder** | See [Logs](#logs) |
+| **Open User Effects Folder** | See [Your own effects](#your-own-effects) |
+| **Export Diagnostics** | See [Export diagnostics](#export-diagnostics) |
+| **Settings** | Opens the window on the Settings page |
+| **Quit** | Closes the app, and stops the daemon if the app started it |
 
-- Connected, effect active, no scene: `Hypercolor - Borealis`
-- Connected, effect active, scene active: `Hypercolor - Borealis [Movie Night]`
-- Connected, scene snapshot locked: `Hypercolor - Borealis [Movie Night snap]`
-- Connected, no effect: `Hypercolor - No effect`
-- Disconnected: `Hypercolor - Disconnected`
-- Supervisor stopped retrying: `Hypercolor - Supervisor stopped trying to restart the daemon`
+Items that do not apply right now are left out. When the app cannot reach the daemon, the menu says `Hypercolor isn't responding` and keeps only **Servers** and the items from **Show Window** down.
 
-### Tray menu: connected state
+On Linux, **Quit** leaves a daemon that runs as a service alone. Stop that one with `hypercolor service stop`.
 
-When the daemon is reachable the menu contains the following items, in order:
+### Zones
 
-| Item | Type | What it does |
-|---|---|---|
-| `Hypercolor` (header) | Disabled label | App name header |
-| Current effect name | Disabled label | Shows `▶ <effect name>` or `No effect active` |
-| `Scene: <name>` | Disabled label | Shown only when a scene is active; appends ` [snap]` when the scene snapshot is locked |
-| **Effects** | Submenu | One item per available effect; clicking applies it |
-| **Scenes** | Submenu | One item per saved scene; clicking activates it |
-| **Servers** | Submenu | Shown only when more than one daemon server is configured; see [Multi-server](#multi-server) |
-| **Brightness (`N%`)** | Submenu | Whole-rig brightness. Five presets: 0%, 25%, 50%, 75%, 100% |
-| **Zones** | Submenu | Shown only when the scene has two or more LED zones; see [Zones submenu](#zones-submenu) |
-| **Stop Effect** | Item | Shown only when an effect is active |
-| (separator) | — | — |
-| **Show Window** | Item | Raises and focuses the main window |
-| **Open Web UI** | Item | Opens the daemon web UI in your default browser |
-| **Open Logs Folder** | Item | Opens the app log directory |
-| **Open User Effects Folder** | Item | Opens `<data>/effects/user/` for adding custom HTML effects |
-| **Export Diagnostics** | Item | Bundles logs and system info into a zip on your Desktop |
-| **Settings** | Item | Shows the window and navigates to `/settings` |
-| (separator) | — | — |
-| **Quit** | Item | Exits the app and stops the daemon |
+The **Zones** menu appears when your rig has two or more LED zones. Click a zone's name to turn it on or off; a check mark means it is on. Below the names, each zone has its own brightness menu, which dims that zone on top of the whole-rig brightness. Zones that drive screens are not listed.
 
-### Tray menu: disconnected state
+### Other servers
 
-When the daemon is not reachable the header changes to `Hypercolor (Disconnected)` and a disabled `Daemon not reachable` label replaces the effect/scene labels. The Effects, Scenes, Brightness, and Stop Effect items are removed. The Servers submenu still appears if more than one server is configured, and the app entries (Show Window through Quit) remain available.
+The **Servers** menu appears when the app finds other Hypercolor daemons on your network. Pick one to control it from this app, or **Default Server** to come back. `(Key required)` after a name means that daemon wants an API key the app does not have. Choose **Refresh Servers** to search again.
 
 ---
 
-## Brightness submenu
+## Start at sign-in
 
-The **Brightness** submenu exposes five presets: **0%, 25%, 50%, 75%, 100%**. The submenu label shows the current value, for example `Brightness (75%)`. The active preset has a filled-circle indicator (`●`). Choosing a preset sends a brightness command to the daemon immediately; the submenu label updates on the next state refresh.
+The welcome screen asks about this on first launch. To change it later, open **Settings → Behavior → Session & Power → Start at Sign In**. When Hypercolor starts this way, only the tray icon appears.
 
-## Zones submenu
+On macOS, move the app into **Applications** first. A copy that runs from the disk image cannot register itself.
 
-When the live scene has two or more LED zones, a **Zones** submenu follows **Brightness**. Its first items are one check item per LED zone, named after the zone: checked means the zone is on, and clicking turns it off or back on. Screens' display zones are never listed.
+If you want to look at the entry, or remove it by hand:
 
-Below them, each zone has its own brightness submenu, for example `Theater Brightness (60%)`, with the same five presets and `●` marker as the whole-rig **Brightness** submenu. A zone's brightness dims only that zone, on top of the whole-rig brightness.
+| System | Where it is |
+|---|---|
+| Windows | A value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
+| macOS | `~/Library/LaunchAgents/Hypercolor.plist` |
+| Linux | A `.desktop` file in `~/.config/autostart/` |
 
-The submenu follows the daemon: adding, removing, or renaming a zone, turning one on or off, or changing its brightness anywhere (the web UI, the TUI, Home Assistant) rebuilds it, and a scene with one LED zone shows no **Zones** submenu at all.
-
----
-
-## Multi-server
-
-When more than one Hypercolor daemon is configured, the tray shows a **Servers** submenu. Each entry shows the server's instance name, host address, and (if authentication is required and no API key is stored) a `(Key required)` suffix. The active server has a `●` prefix. The submenu also contains a **Refresh Servers** item to force a rediscovery.
-
-Server configuration lives in your CLI config file. See [Configuration](@/guide/configuration.md) for details.
+This setting starts the app. On Linux, the daemon's own service starts separately, so your lights come on at login even without the app.
 
 ---
 
-## Export Diagnostics
+## Logs
 
-**Export Diagnostics** collects support information into a single timestamped zip and saves it to your Desktop (falling back to your home directory if the Desktop is not writable). The bundle includes:
+**Open Logs Folder** opens the folder where the app writes its log. The log of a daemon the app started is there too.
 
-- The 10 most recently modified log files from the app log directory
-- A `system-info.txt` with app version, default daemon URL, daemon executable name, OS, architecture, and motherboard info
-- On Windows: a `platform-probe.txt` with the output of `diagnose-windows.ps1`. It checks PawnIO and SMBus support, then asks the running daemon for the device list, the full `hypercolor diagnose` report with per-device output stats, any competing RGB software it found (see [Conflicting software](@/hardware/conflicting-software.md)), and the USB devices no driver claims. It finishes with the Windows driver that owns each USB device and interface (`HidUsb`, `WINUSB`, `usbccgp`), with device serials left out.
+| System | Folder |
+|---|---|
+| Windows | `%LOCALAPPDATA%\hypercolor\logs` |
+| macOS | `~/Library/Application Support/hypercolor/logs` |
+| Linux | `~/.local/share/hypercolor/logs` |
 
-After the export completes the app opens the Desktop folder so the zip is easy to find.
-
-The daemon logs at info level by default. When you're reporting a device that shows up but
-never lights, set **Settings > Developer > Log Level** to **Debug**, quit and reopen the app
-so the daemon restarts with the new level, reproduce the problem, then export. Set it back
-to Info afterwards.
-
-To share the bundle with the Hypercolor team, attach it to your bug report or support thread. No personally identifiable information is collected beyond what is listed above.
+When the daemon runs as a Linux service, its log is in the system journal instead. Read it with `hypercolor service logs --follow`.
 
 ---
 
-## Logs folder
+## Export diagnostics
 
-**Open Logs Folder** opens the directory where rolling log files are written. The exact path depends on your platform:
+**Export Diagnostics** collects what a bug report needs into one zip file, saves it to your Desktop, and opens the folder. If you have no Desktop folder, it goes to your home folder. On Linux and macOS this needs the `zip` command.
 
-- Linux: `~/.local/share/hypercolor/logs/` (XDG data directory)
-- macOS: `~/Library/Application Support/hypercolor/logs/`
-- Windows: `%LOCALAPPDATA%\hypercolor\logs\`
+The zip contains:
 
-The daemon's own log is written alongside the app log in the same directory and spans across supervisor restarts.
+- The most recent log files from the logs folder
+- The app version, operating system, processor architecture, and motherboard model
+- On Windows, the hardware support logs and a system check: motherboard lighting support, the devices Hypercolor found, other RGB software that is running, and which driver Windows uses for each USB device
 
-To follow logs live from the CLI:
+Look through it before you post it anywhere public. Logs can contain device names and network addresses.
+
+If a device shows up but never lights, record more detail first:
+
+1. Set **Settings → System → Developer → Log Level** to **Debug**.
+2. Quit Hypercolor and open it again. If the daemon runs as a Linux service, run `hypercolor service restart` instead.
+3. Make the problem happen, then export.
+4. Set the level back to **Info**.
+
+On Linux, add the daemon's log yourself, because the zip does not include the journal:
 
 ```bash
-hypercolor service logs --follow
+hypercolor service logs --since today --lines 5000 > hypercolor.log
 ```
 
 ---
 
-## User Effects folder
+## Your own effects
 
-**Open User Effects Folder** opens `<data>/effects/user/`, the directory where you can drop custom HTML effect files for Hypercolor to load. Place any `.html` effect file there and it will appear in the Effects list after a rescan.
+**Open User Effects Folder** opens the folder for effects you add yourself. Put an `.html` effect file in it, then rescan:
 
 ```bash
 hypercolor effects rescan
 ```
 
-See [Creating effects](@/effects/creating-effects.md) for how to build and package an HTML effect.
+[Creating effects](@/effects/creating-effects.md) shows how to make one.
 
 ---
 
-## Autostart
+## Command line options
 
-The desktop app can register itself to launch at login. When autostart is enabled it passes the `--minimized` flag, so the window stays hidden and only the tray icon appears on boot.
-
-- Linux: registers a systemd user service or XDG autostart entry via the Tauri autostart plugin
-- macOS: installs a LaunchAgent at `~/Library/LaunchAgents/tech.hyperbliss.hypercolor.plist`
-- Windows: registers a Run key in the current user's registry
-
-Toggle autostart in the Settings page inside the app.
-
-{% <callout type="tip"> %}
-If you want to start the app hidden from the command line (for example in a session startup script), pass `--minimized` or `--hidden` directly:
-
-```bash
-hypercolor-app --minimized
-```
-{% </callout> %}
-
----
-
-## App flags
-
-The desktop app binary accepts a small set of flags, primarily for single-instance coordination:
-
-| Flag | Effect |
+| Option | What it does |
 |---|---|
-| `--minimized` / `--hidden` | Start with the window hidden; tray icon only |
-| `--show` | Recognized for forwarding to a running instance |
-| `--quit` | Asks an already-running instance to quit |
+| `--minimized` or `--hidden` | Starts with only the tray icon |
+| `--show` | Brings the window of the running app to the front |
 
-If an instance is already running, the single-instance plugin forwards the new invocation to it: with `--quit` the running app exits, and with any other arguments (including no flags) it shows and focuses the main window.
-
----
-
-## Running from source
-
-To build and run the desktop app from source:
-
-```bash
-just app
-```
-
-This builds the daemon and the app shell at the `preview` profile and launches the app binary. The web UI is served by the daemon on `:9420`. To run the UI dev server alongside the daemon instead (Leptos hot-reload on `:9430`), use:
-
-```bash
-just dev
-```
-
-See [The pieces](@/guide/the-pieces.md) for a full breakdown of what each component does and when to use which entry point.
+Only one copy of the app runs at a time. Starting it again shows the window of the copy that is already open. To stop it, choose **Quit** in the tray menu.
 
 ---
 
-## Troubleshooting
+## If something is wrong
 
-**Window does not appear after clicking the tray icon.** The window may be off-screen if you changed monitor configurations. Quit and restart the app to reset window position.
+**The tray says Hypercolor isn't responding.** Right after a start this is normal for a few seconds. If it stays, choose **Restart Hypercolor** if the menu offers it. Hovering over the icon then tells you which startup step failed. [Common issues](@/troubleshooting/common-issues.md) has more.
 
-**Tray icon shows "Disconnected" at startup.** The supervisor is still launching the daemon. Wait a few seconds; the icon updates automatically when the daemon becomes reachable. If it stays disconnected, check [Common issues](@/troubleshooting/common-issues.md).
+**The window does not appear.** It may have opened on a screen that is no longer connected. Quit and start the app again, which puts the window back in its default place.
 
-**Export Diagnostics fails.** The Desktop directory must be writable. If the zip is not produced, check app logs (via **Open Logs Folder**) for the error message.
-
-**Autostart launches the app but lighting does not start.** The daemon restores the last active scene on boot (`start_scene = "last"` default). Capture or create a scene, activate it, then confirm it is still selected before quitting.
+**No zip appears after an export.** The app writes the reason to its log, so choose **Open Logs Folder**. On Linux and macOS, check that `zip` is installed.

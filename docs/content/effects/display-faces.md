@@ -1,296 +1,241 @@
 +++
 title = "Display faces"
-description = "Build cinematic HTML faces for the LCDs on your rig: pump screens, the Push 2 strip, and virtual simulators."
+description = "Design full-screen pages for the LCDs on your rig: pump caps, fan screens, case panels, and the Push 2 strip."
 weight = 110
 +++
 
-A face is a full-screen HTML page for a real display on your rig: an AIO
-pump-screen, the Ableton Push 2 strip, anything the daemon drives as a
-display surface. Where a [canvas effect](@/effects/typescript-effects.md)
-paints a small canvas that gets sampled onto LEDs, a face owns every
-pixel of an actual screen, so layout, typography, and motion all matter.
+A face is a page that fills one of the screens on your rig: a pump cap, a fan hub, a panel in the case, the display on an Ableton Push 2. An [effect](@/effects/typescript-effects.md) is sampled down to a handful of LEDs. A face keeps every pixel you draw, so type, layout, and detail matter here in a way they do not for lights.
 
-Faces share the SDK, the build pipeline, and the controls model with
-effects. What changes is the target: a face renders through Servo at the
-display's native resolution and composites *with* the active lighting
-scene through the GPU display finalize pass. The SDK ships several
-reference faces under `sdk/src/faces/` (system-pulse, now-playing,
-spectrum, neon-clock, pulse-temp, sensor-grid, silkcircuit-hud) plus a
-shared atmosphere and component kit. Read those for finished,
-gate-passing examples.
+Faces use the same SDK, build, and [controls](@/effects/controls.md) as effects. This page covers what is different.
 
-{% <callout type="info"> %}
-The SDK is published to npm as `hypercolor`. New effect
-and face workspaces pull it from the registry by default. See
-[Setup & workspace](@/effects/setup.md) for the install path.
-{% </callout> %}
+If you only want to put a face on a screen, open Studio, select the screen, and add a layer. [Layers](@/studio/layers.md#a-screen-s-layers) walks through it.
 
-## The face contract
+{{< img path="img/ui/ui-displays.webp" alt="Studio with an LCD selected: its live preview on the canvas and the settings of its face beside it" />}}
 
-A face is declared with `face(name, controls, options, setupFn)`. The
-setup function runs once and **returns** the per-frame update function.
-The context (`ctx`) carries the display truth; the update arguments carry
-the live data.
+## A complete face
 
 ```typescript
-import { face, color, sensor, palette } from 'hypercolor'
+import { color, face, palette, sensor, smoothed, withAlpha } from "hypercolor";
 
-export default face('My Face', {
-    accent: color('Accent', palette.neonCyan),
-    cpuSensor: sensor('CPU Sensor', 'cpu_temp'),
-}, {
-    description: 'What it does',
-    designBasis: { width: 480, height: 480 },  // default basis
-    net: true,          // opt into data.net
-    lighting: true,     // opt into data.lighting
-}, (ctx) => {
-    // Setup: build DOM under ctx.container, draw on ctx.ctx (canvas overlay)
-    return (time, controls, sensors, audio, data) => {
-        // Update: runs every frame at the display's capped fps
-    }
-})
+export default face(
+  "Quiet Temp",
+  {
+    accent: color("Accent", palette.neonCyan),
+    source: sensor("Sensor", "cpu_temp"),
+  },
+  {
+    description: "One temperature, large and calm",
+    presets: [{ name: "Ember", controls: { accent: "#ff6a00" } }],
+  },
+  (ctx) => {
+    const label = document.createElement("div");
+    label.style.font = `600 ${Math.round(110 * ctx.scale)}px sans-serif`;
+    label.style.color = palette.fg.primary;
+    ctx.container.appendChild(label);
+
+    const fill = smoothed(0, 0.4);
+    let last: number | undefined;
+
+    return (time, controls, sensors) => {
+      const dt = Math.min(time - (last ?? time), 0.1);
+      last = time;
+
+      const source = controls.source as string;
+      const accent = controls.accent as string;
+      label.textContent = sensors.formatted(source);
+
+      const { x, y, width, height } = ctx.display.safeArea;
+      const level = fill.update(sensors.normalized(source), dt);
+      ctx.ctx.fillStyle = withAlpha(accent, 0.25);
+      ctx.ctx.fillRect(x, y + height - 12, width, 12);
+      ctx.ctx.fillStyle = accent;
+      ctx.ctx.fillRect(x, y + height - 12, width * level, 12);
+    };
+  },
+);
 ```
 
-The update signature is `(time, controls, sensors, audio, data)`. `time`
-is seconds (from `performance.now()`), `controls` is the resolved control
-map, and `sensors` / `audio` / `data` are safe-defaulted accessors over
-the engine's live state.
+`face(name, controls, options, setup)` calls your setup function once. Build your elements there and return an update function, which runs every frame.
 
-The context gives you two drawing surfaces stacked on the display:
+## What setup receives
 
 | Field | What it is |
 |---|---|
-| `ctx.container` | full-display DOM `<div>`; append your elements here |
-| `ctx.canvas` / `ctx.ctx` | a canvas overlay the same size as the container, z-indexed above the DOM, for gauges and graphics |
-| `ctx.width` / `ctx.height` | display size in CSS pixels |
-| `ctx.scale` | scale factor from `designBasis`, computed off `min(width, height)` so strips keep readable type |
-| `ctx.display` | the resolved device truth (see below) |
+| `ctx.container` | A `<div>` that fills the screen. Put your elements in it |
+| `ctx.canvas`, `ctx.ctx` | A 2D canvas the size of the screen, for gauges and graphics. It is cleared before every frame |
+| `ctx.width`, `ctx.height` | Screen size in pixels |
+| `ctx.scale` | How the screen compares with your `designBasis` (480×480 unless you set it), measured on the shorter side |
+| `ctx.display` | Shape, class, aspect, and safe area. See below |
 
-## Display truth: ctx.display
+The container is a flexbox that centers its children. The canvas lies on top of them. To put an element above the canvas, for example text over a background you draw yourself, give it a `position` and a `z-index` of 3 or more.
 
-The daemon injects a descriptor at `window.hypercolor.display`
-(versioned, `apiVersion: 1`, additive-only) describing the physical
-surface before your code runs. `ctx.display` resolves it, falling back to
-viewport measurements when you preview in a normal browser:
+## Know the screen
+
+`ctx.display` describes the physical screen, as reported by the daemon. In an ordinary browser tab, the SDK works it out from the window size instead.
 
 | Field | Meaning |
 |---|---|
-| `shape` | `round`, `square`, `wide`, or `tall` |
-| `class` | `pump-lcd`, `panel`, or `strip`: a device-family layout hint |
-| `circular` | physical corner clipping; the SDK masks the container for you with `clip-path: circle(50%)` |
-| `safeArea` | largest unclipped rect; the inscribed square on round panels, the full surface otherwise |
-| `aspect` | width over height |
+| `shape` | `round`, `square`, `wide` (at least 2:1), or `tall` (at most 1:2) |
+| `class` | `pump-lcd`, `panel`, or `strip`. A hint about the kind of device |
+| `circular` | Whether the corners are cut off |
+| `safeArea` | The largest rectangle that nothing cuts into |
+| `aspect` | Width divided by height |
 
-Shape derivation is a pure function: `round` when the panel is circular;
-otherwise `wide` when `aspect >= 2.0`, `tall` when `aspect <= 0.5`, else
-`square`. On a round display the safe area is the inscribed square,
-`side = floor(min(w, h) / √2)`. On a 480×480 round LCD that is **339×339
-centered**.
+On a round screen the safe area is the square that fits inside the circle: 339×339 in the middle of a 480×480 screen. Keep text and numbers inside it. Backgrounds and rings can run to the edge.
 
-{% <callout type="warning"> %}
-Design inside the safe area on round displays. Anything outside the
-inscribed square is physically cut off by the bezel, even though your
-canvas extends to the full 480×480.
-{% </callout> %}
+These are the screens faces run on today:
 
-## The displays that gate every face
-
-Two canonical surfaces define the quality bar. A face ships only when it
-looks intentional on **both**, with live data and in its idle state.
-
-| Device family | Resolution | Shape | Class |
+| Screen | Pixels | Shape | Class |
 |---|---|---|---|
-| Corsair LCD (5 SKUs) | 480×480 | round | pump-lcd |
-| Ableton Push 2 | 960×160 | wide strip | strip |
+| Corsair pump and cooler LCDs | 480×480 | `round` | `pump-lcd` |
+| Lian Li fan LCDs | 400×400 | `round` | `pump-lcd` |
+| Thermalright cooler LCDs | 320×240 | `square` | `panel` |
+| Lian Li Universal Screen 8.8" | 480×1920 | `tall` | `strip` |
+| Ableton Push 2 | 960×160 | `wide` | `strip` |
 
-A face that is gorgeous on a 480×480 pump screen is a postage stamp on a
-960×160 strip if you don't reflow. Declare per-shape setups; the SDK
-picks by resolved shape, falling back to the base setup:
+A `square` screen is not always square. It is anything between the wide and tall limits, so 320×240 counts. The Universal Screen takes portrait images whichever way you mount it, and the rotation you set for it is applied after your face is drawn.
+
+The daemon also passes `targetFps` and `pixelFormat` in `window.hypercolor.display`. With `yuv420`, the panel receives JPEG frames with reduced color detail, so avoid hairlines and small text in saturated colors. Light text on a dark ground stays sharp.
+
+### One layout per shape
+
+A centered cluster that fills a round screen looks lost on a 960×160 strip. Give each shape its own setup where it needs one. Any shape you leave out uses the main setup:
 
 ```typescript
 {
-    variants: {
-        wide: (ctx) => buildFace(ctx, true),
-    },
+  variants: {
+    wide: (ctx) => buildStrip(ctx),
+  },
 },
-(ctx) => buildFace(ctx, false)   // base covers round/square/tall
+(ctx) => buildFace(ctx),
 ```
 
-Strip composition rules that survived the two-display gate:
+On a strip, run the composition edge to edge, put the main element at one end, and size type from `ctx.height`.
 
-- Go **edge to edge**. Anchor the hero element left, let atmosphere and
-  rails run the full width like a letterbox frame. Never center a small
-  cluster in a sea of black.
-- Key type sizes off `ctx.height`, not the design basis, so a strip keeps
-  readable proportions.
+## Data you can show
 
-## Data sources
+The update function receives `(time, controls, sensors, audio, data)`. `time` is in seconds. Sensors are always there. Turn on the others in the options, because the daemon only collects what a face asks for.
 
-Sensors are always available. Everything else is opt-in via `face()`
-options, which emit metadata the daemon uses to gate injection. Faces
-that don't opt in pay nothing.
-
-| Option | Update argument | Payload |
+| Option | Read it from | What you get |
 |---|---|---|
-| (always) | `sensors` | `read` / `normalized` / `formatted(label)` over live system telemetry |
-| `audio: true` | `audio` | mel bands, beat, level: the full analysis frame (see [Audio API](@/effects/audio.md)) |
-| `media: true` | `data.media` | track, artist, album-art data URL, eased `positionMs()` (MPRIS) |
-| `net: true` | `data.net` | `rxBps` / `txBps` / `iface` at 1 Hz |
-| `lighting: true` | `data.lighting` | scene name, effect names, dominant LED colors |
+| none | `sensors` | `read(label)`, `normalized(label)`, `formatted(label)`, `list()` |
+| `audio: true` | `audio.data()` | The same fields effects read. See [audio](@/effects/audio.md) |
+| `media: true` | `data.media` | `state()` with track, artist, album, and `artDataUrl`, plus `positionMs()` and `progress()`, which move smoothly between updates |
+| `net: true` | `data.net.state()` | `rxBps`, `txBps`, and `iface`, updated once a second |
+| `lighting: true` | `data.lighting.state()` | `sceneName`, `effectNames`, and `dominantColors` as hex strings |
 
-The reference faces each lean on a different slot: `spectrum` opts into
-`audio: true`, `now-playing` into `media: true`, `system-pulse` into both
-`net: true` and `lighting: true`.
+Built-in sensor labels include `cpu_load`, `cpu_temp`, `gpu_load`, `gpu_temp`, `gpu_vram_used`, `ram_used`, and `ram_used_mb`. A computer usually reports more. Offer a `sensor()` control instead of fixing a label in code, and let people pick.
 
-Every accessor is safe-defaulted: no player means
-`data.media.available()` is `false`, not a crash; `data.net` zeros when
-no source is injected.
+Every source has a safe empty state. `sensors.read()` returns `null` for a missing sensor, `formatted()` returns `--`, and `data.media.available()` is `false` with no player running.
 
 {% <callout type="tip"> %}
-Always design the absent state. An idle card, a breathing glyph, a calm
-fallback, never a blank screen. The daemon may render your face before
-any data source is live, and on hardware with no sensors at all.
+Design the empty state too. Nothing playing, no sensor, and the first second after startup should all look deliberate.
 {% </callout> %}
 
-## Motion that works at 15-30 fps
+## What is behind the face
 
-Faces render through Servo at a capped frame rate. The cap defaults to
-**30**, is set by `display.face_fps_cap` in config, and is clamped to the
-`15..=60` range. The device transport limit still wins below the cap.
-Performance baselines are a product contract: this ceiling is raised or
-made configurable, never lowered for convenience.
+A face is a layer on the screen. The zone that contains the screen is drawn behind it, so a transparent face floats over your lighting effect. Leave the background unpainted, or offer a control for it, and let people choose. Opacity and blend mode belong to the layer, and people set them in Studio.
 
-All SDK motion primitives are time-based, so they stay correct at any
-fps. Drive everything off `time` deltas, never a fixed per-frame step:
+CSS cannot reach that effect. Your page is drawn by itself, and Hypercolor lays the finished picture over the zone afterwards. `backdrop-filter: blur()` blurs what your own page painted behind an element, and the zone behind the face stays sharp.
 
-- `Smoothed(initial, halflife)`: eased tracking for live values.
-- `Transition` / `transitionOnChange`: glide on step changes (controls,
-  presets) with mid-flight retargeting.
-- `Spring`: organic overshoot, stable under fixed substeps.
-- The shared atmosphere kit (`sdk/src/faces/shared/atmosphere.ts`):
-  nebula fields, rising motes, comet rings and rails, and `entrance()`
-  for staggered boot choreography.
+### Keep text readable
 
-Design slow and eased. Fast travel strobes at 15 fps; a hard-blinking
-separator reads as a glitch where a breathing one reads as alive.
+You cannot know what will move behind your text, so bring your own darkness. Put text on a dark card, and make the card more solid than you would on a web page:
+
+```css
+.card {
+  background: rgba(10, 10, 18, 0.82);
+  color: #fff;
+}
+.loose-label {
+  color: #fff;
+  text-shadow: 0 0 3px #000, 0 1px 6px #000;
+}
+```
+
+- **0.82 keeps small white text readable** even over a zone that is fully white. Large digits get by with 0.7. At 0.45, white text over a bright effect is lost.
+- **Text without a card** needs to be large, near white, and have a tight dark shadow.
+- **Check it over a bright, busy effect**, not over black.
+- **Dark cards depend on the blend mode.** They work with **Alpha**, which a face starts with. If someone switches the face to **Add** or **Screen**, dark areas add nothing and the card disappears.
+- **Offer a background control too**, so people can make the whole face solid.
+
+## Motion
+
+Faces run at up to 30 FPS by default. The `display.face_fps_cap` setting raises or lowers that between 15 and 60, and a slower screen sets its own limit. Animate from elapsed time so the same face works at any rate.
+
+The SDK's motion helpers take care of that: `smoothed` follows a live value, `transitionOnChange` glides between settings, `spring` adds a little overshoot, and `timeline` sequences an entrance. They are listed in the [SDK reference](@/effects/sdk-api-reference.md#motion).
+
+Slow, eased movement reads well on a small screen. Fast travel breaks into steps at 15 FPS, and a hard blink looks like a fault.
+
+## Fonts
+
+`font()` controls give people a choice of typefaces, and the build embeds each choice in the file. The bundled families are Audiowide, Bebas Neue, DM Sans, Exo 2, Inter, JetBrains Mono, Orbitron, Rajdhani, Roboto Condensed, Sora, Space Grotesk, and Space Mono.
+
+The daemon does not download fonts. A family that is not embedded falls back to one installed on the computer, and the build prints a warning when that will happen. The font files live in the Hypercolor repository and are not part of the npm package, so in your own workspace expect that warning. To be sure of your type, embed the font yourself with an `@font-face` rule and a `data:` URL.
+
+Use tabular numbers (`font-variant-numeric: tabular-nums`) for anything that counts, or the layout shifts with every digit.
 
 ## Servo CSS support
 
-Faces render in Servo, not Chrome. The pixel-proven matrix (asserted by
-`servo_css_probe_tests` in hypercolor-core):
+Faces are rendered by Servo, not by Chrome. Test there, because a feature Servo does not know is skipped without an error.
 
-| Works | Silently ignored |
+| Works | Ignored |
 |---|---|
-| flexbox (row / column / gap), CSS grid, transforms, `clip-path: circle()`, aspect-ratio media queries, `backdrop-filter` | container queries (`@container`) |
+| Flexbox with `gap`, CSS grid, transforms, `clip-path: circle()`, aspect-ratio media queries, `backdrop-filter` within your own page, WebGL2 | Container queries (`@container`) |
 
-Aspect-ratio media queries are safe for visual refinements such as
-switching ornament density between a square face and a wide strip. Keep
-device class, circular safe areas, and exact geometry driven by
-`ctx.display`, since aspect ratio alone does not carry those contracts.
+The engine's test suite checks this table against real pixels. For sizes, use `ctx.scale` and `ctx.display` in place of container queries.
 
-CSS grid needs Hypercolor 0.6.0 or newer, and `backdrop-filter` needs the
-first release after 0.9.0. Older daemons ignore them.
+Canvas gradients throw when given a color they cannot parse. `withAlpha()` and `parseHex()` accept hex colors only, so convert `hsl()` values before you pass them in.
 
-{% <callout type="danger"> %}
-Never size a layout with `@container` queries. Servo drops them, so
-every rule inside stays dormant with no error and no warning. Drive
-per-display sizing from `ctx.display` or aspect-ratio media queries
-instead. Canvas gradients throw on malformed colors, so pass hex or
-`rgba()` strings; the SDK's `withAlpha` is hex-only, so handle `hsl()`
-yourself if you generate it.
-{% </callout> %}
+## Try it without an LCD { #the-dev-loop }
 
-## The dev loop
+Hypercolor can create a simulated screen of any size, and a face cannot tell the difference. In a source checkout, `just face-dev` runs the whole loop. It builds your face, installs it, puts it on a round 480×480 screen and a 960×160 strip, and does it again each time you save.
+
+It takes those two screens over. If the daemon already has a simulated screen of the same size and shape, `face-dev` uses it instead of creating one, and every build replaces the face and settings saved on it. Your lights are left alone. On Linux, you can keep all of this away from your setup by running it against a [private daemon](https://github.com/hyperb1iss/hypercolor/blob/main/.agents/skills/running-hypercolor/references/private-daemon.md). Otherwise, use a daemon whose simulated screens you can spare:
 
 ```bash
 just face-dev system-pulse
 ```
 
-This builds the face, installs it into the running daemon, creates two
-virtual simulator displays (480×480 round and 960×160 strip), assigns the
-face to both, opens the web UI, and rebuilds on every save. Displays and
-their simulator previews live on the Devices page. Save the file and
-watch both previews update. The simulator path means you can author and
-gate a face with **no physical LCD attached**.
+It talks to `http://127.0.0.1:9420`, or to the address in `HYPERCOLOR_URL`. Leave it running while you work, and stop it with `Ctrl+C`.
 
-The quality gate: a face ships when it looks intentional on *both*
-canonical displays, round and strip, with live data and in its idle
-state. Screenshot both, every time.
+To watch a screen, open `http://127.0.0.1:9420/preview?display=<id>` in your browser. `GET /api/v1/displays` lists the ids. To save a picture of both shapes, run this in a second terminal:
 
-{{< img path="img/ui/ui-displays.webp" alt="Live face simulator previews on the Devices page" />}}
+```bash
+just capture-faces --face system-pulse --daemon http://127.0.0.1:9420
+```
+
+`capture-faces` ignores `HYPERCOLOR_URL`, so give it the address that `face-dev` uses, and the same `nsenter` prefix if that is a private daemon. It looks for screens named exactly `Face Dev Round` and `Face Dev Strip`. If `face-dev` reused a screen of yours with another name, rename it first. The pictures go to `effects/screenshots/drafts/` and show the face without the zone behind it. They are also the way to look at a face on a private daemon, which your browser cannot reach.
+
+Those two shapes catch most layout mistakes. A face is ready when it looks deliberate on both, with live data and without.
+
+In your own workspace, build and install as you would an effect:
+
+```bash
+bunx hypercolor build effects/quiet-temp/main.ts
+bunx hypercolor install dist/quiet-temp.html --daemon
+```
+
+Installing a file with the same name again replaces the face in place, and screens that show it pick up the new version. Create a simulated screen with `POST /api/v1/simulators/displays`, as the [quick start](@/guide/quick-start.md) shows.
+
+## Put it on a screen
+
+Use Studio, or the API if you are scripting:
+
+{% <api_endpoint method="PUT" path="/api/v1/displays/{id}/face"> %}
+Puts a face on a screen. Send `effect_id`, and optionally `controls`, `opacity`, and `blend_mode`. With `"scope": "scene"` the face becomes a layer in the active scene, in the zone that contains the screen. Without a scope it is saved with the screen and shows in every scene that leaves that screen alone. That older form is deprecated and keeps working through 1.x.
+{% </api_endpoint> %}
+
+`GET /api/v1/displays` lists the screens, and `GET /api/v1/displays/{id}/frame` returns what one is showing. A simulated screen draws only while someone has its preview open, so that route answers `404` until then. Agents can use the `set_display_face` tool, described in the [tools reference](@/agents/tools-reference.md).
 
 ## Controls and presets
 
-Controls follow the [effect controls API](@/effects/controls.md) exactly
-(`color`, `num`, `toggle`, `combo`, `sensor`, `font`). Two
-face-specific conventions:
+- Ship a few presets with different moods, including a bare one with no decoration.
+- Keep control names stable. Scenes save settings by name, so renaming one loses what people had set.
+- Give a background control, so the face can sit over an effect or stand on its own.
 
-- **Ship presets.** A face with four to eight presets, including a
-  minimal "naked" variant, feels designed; a face with bare controls
-  feels like homework. Declare them in `options.presets`.
-- **Keep control ids stable across redesigns.** Assignments persist
-  control values by id, so renames silently orphan a user's tweaks.
+## Learn from the bundled faces
 
-## Installing and assigning a face
+The sources are in `sdk/src/faces/`: `neon-clock`, `now-playing`, `pulse-temp`, `sensor-grid`, `silkcircuit-hud`, `spectrum`, and `system-pulse`. Shared pieces for backgrounds, cards, and type are in `sdk/src/faces/shared/`.
 
-A built face is one self-contained HTML file with its manifest in meta
-tags: controls, presets, data-source opt-ins, and the format version.
-Font controls can load selected Google Fonts at runtime unless capture mode
-disables remote fonts.
-
-```bash
-just face-build system-pulse            # build to effects/hypercolor/
-# install into a running daemon (validates manifest, size, render surface):
-curl -F "file=@system-pulse.html" \
-  http://localhost:9420/api/v1/effects/install
-```
-
-Re-uploading a file with the same name updates it in place. The effect id
-is path-derived, so existing display assignments follow the update.
-
-Assigning a built face to a display is a separate step on the daemon's
-display API.
-
-{% <api_endpoint method="PUT" path="/api/v1/displays/{id}/face"> %}
-Assign or clear an HTML face on a display device. The `scope` field is
-`"default"` (the default) or `"scene"`. A `scene` assignment makes the
-face a layer of the active scene, scoped to the screen, in the zone that
-places it. A `default` assignment is a kept face that shows in every scene
-that leaves the screen alone; it is deprecated in favor of screen layers
-and keeps working through 1.x. See the [REST reference](@/api/rest.md) for the request body
-and the envelope.
-{% </api_endpoint> %}
-
-The same operation is exposed to AI agents as the MCP `set_display_face`
-tool, with the same `default` / `scene` scope parity, in the Agents &
-MCP section.
-
-## How a face becomes pixels
-
-{% <mermaid> %}
-graph TD
-    A[face.html assigned to display] --> B[Servo session at native resolution]
-    B --> C[daemon injects window.hypercolor.display]
-    C --> D[per-frame update fn draws DOM and canvas]
-    D --> E[GPU display finalize: blend with lighting scene]
-    E --> F[display device]
-{% </mermaid> %}
-
-Each face gets its own Servo session rendering at the panel's native
-resolution, so there are no scaling hacks. The finalize pass blends the
-face with the active lighting scene through the GPU compositor (circular
-mask, sRGB-correct, viewport transforms), which is why a face can mirror
-the rig's own colors through `data.lighting`. For the deeper render-path
-view, see [Renderer internals](@/architecture/renderer-internals.md).
-
-## Related
-
-- [Setup & workspace](@/effects/setup.md): scaffold a face workspace.
-- [Creating effects](@/effects/creating-effects.md): the build,
-  validate, ship loop that faces share.
-- [Controls reference](@/effects/controls.md): the full controls API,
-  including `sensor` and `font`.
-- [Audio API](@/effects/audio.md): the per-frame audio surface an
-  `audio: true` face receives each frame.
-- [Color science for LEDs](@/effects/color-science.md): gamut and gamma
-  when a face's dominant colors drive the rig.
+[Renderer internals](@/architecture/renderer-internals.md) explains how a face travels from the page to the panel.

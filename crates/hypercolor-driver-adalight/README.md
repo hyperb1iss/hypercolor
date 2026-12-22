@@ -12,9 +12,9 @@ enumerates ports and never claims a device by USB id, because the boards use
 generic USB-serial chips that also sit in unrelated hardware.
 
 Output follows the render loop up to what the serial line can carry. The driver
-computes the line budget from the baud rate and frame size, advertises it as the
-output cadence so faster frames coalesce to the newest one, and shows the
-computed maximum on the device's control surface. Spec 91 has the byte-level
+computes the line budget from the baud rate and frame size and states it as its
+`OutputPolicy`; the host paces to that and keeps only the newest waiting frame.
+The computed maximum shows on the device's control surface. Spec 91 has the byte-level
 details.
 
 ## Position in the Workspace
@@ -41,3 +41,13 @@ details.
 `tests/protocol_tests.rs` pins golden bytes for every header variant and the AWA
 trailer. `tests/backend_tests.rs` (Unix) drives the real backend over
 pseudo-terminal pairs the test creates; no test opens a real serial device.
+
+## Cargo Features
+
+None.
+
+---
+
+Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor), open-source RGB
+lighting orchestration for Linux, Windows, and macOS. Licensed under
+Apache-2.0.

@@ -18,16 +18,35 @@ description: >-
 You can see what you render and read what it throws, so never declare an effect done
 from the source alone. Every change ends with a console read and a capture.
 
+Step 2 replaces what a zone is showing, on lights someone is using. Note the zone's
+current effect and scene first (`hypercolor zones list -j` or `hypercolor://zones`), and put
+it back when you finish. Better still, work in a scene of your own and delete it afterwards:
+
+```bash
+hypercolor scenes create "Effect preview" --zone Desk -j | jq -r .id    # note this ID
+hypercolor scenes activate <scene-id> --transition 0
+hypercolor zones list -j | jq -r '.items[] | select(.name == "Desk") | .scene.id'
+```
+
+Go on only if the last command prints your ID. A scene with a higher priority stays on top of
+yours, and then everything you apply is saved into that one. When you are done, run
+`hypercolor scenes delete <scene-id> --yes`. If the rig was paused when you started, applying
+the effect resumed all of it, so pause it again.
+
 ## The loop
 
 | Step | MCP | CLI |
 | --- | --- | --- |
 | 1. Install the page | `install_effect {html, file_name}` | `hypercolor effects install fx.html` |
-| 2. Apply it, once | `set_effect {query: <id>}` | add `--activate` to the install |
+| 2. Apply it, once | `set_effect {query: <id>, zone: "Desk"}` | `hypercolor effects activate <id> --zone Desk` |
 | 3. Read errors | `get_effect_console {after: <console_after>, level: "warn"}` | `hypercolor effects console --after <N> --level warn` |
 | 4. Look at it | `capture_canvas {frames: 4, interval_ms: 200}` | `hypercolor effects capture -o fx.png --frames 4 --interval-ms 200`, then view the files |
-| 5. Tune live | `adjust_controls {zone, layer, values}` | `hypercolor effects patch --param speed=2` |
+| 5. Tune live | `adjust_controls {zone, layer, values: {speed: {kind: "float", value: 2}}}` | `hypercolor effects patch --param speed=2 --zone Desk` |
 | 6. Edit and reinstall | `install_effect` with the same `file_name` | `hypercolor effects install fx.html` |
+
+Leave out the zone and the effect goes to the primary zone, which is also where
+`effects install --activate` puts it. The layer ID for `adjust_controls` is in the result
+of `set_effect`.
 
 Both install paths return `console_after`, a console cursor taken just before the
 page loads. Pass it to step 3 so you read only what this version printed. Give the
@@ -36,6 +55,9 @@ page about a second to load and throw before you read.
 Without MCP or the CLI, the REST equivalents are `POST /api/v1/effects/install`
 (multipart field `file`), `GET /api/v1/effects/console?after=N&level=warn`, and
 `GET /api/v1/canvas/frame?format=png&width=320`.
+
+If the owner writes effects in TypeScript with the SDK, the source is in their workspace and
+the installed HTML is build output. Read `references/sdk-workspace.md` before you edit.
 
 ## How reloads behave
 
@@ -59,6 +81,10 @@ Without MCP or the CLI, the REST equivalents are `POST /api/v1/effects/install`
   full brightness before the spatial sampler maps it onto LED positions. Detail
   finer than the LED spacing disappears on hardware, and output brightness
   applies after the capture.
+- **With several zones, the capture is a composite.** Each zone is drawn only where its
+  lights sit in the layout, and the rest is black. That is not your effect failing to fill
+  the frame. For the zone's whole picture, save
+  `GET /api/v1/scene/zones/{zone}/frame?format=png&width=320` to a file and view it.
 - **`fresh: false`** means no new full-size frame arrived. The CLI warns and
   REST sends `X-Canvas-Fresh: 0`. A burst ends with the last available
   preview, which can be smaller than the canvas.
@@ -111,8 +137,8 @@ these before calling it done, and use `format: "png"` when exact colors matter.
 - In vivid areas keep `min(r,g,b) / max(r,g,b)` under 0.3: at least one channel
   near zero.
 - Pure yellow reads as white; shift to amber or gold by pulling green below red.
-- Features should span 10 or more LEDs. Thin lines, text, fine noise, and bloom
-  vanish after sampling.
+- Features should span at least three LEDs, and waves ten or more. Thin lines, text, fine
+  noise, and bloom vanish after sampling.
 - Leave a dark floor: 30 to 50 percent of the frame dim or off reads better than
   everything lit.
 - Do not gamma correct. The engine owns the transfer curve, and a second one

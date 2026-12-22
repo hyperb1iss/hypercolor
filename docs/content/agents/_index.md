@@ -1,90 +1,79 @@
 +++
 title = "Agents & MCP"
-description = "Drive Hypercolor with AI agents over MCP and the CLI: 22 tools, 6 resources, 4 prompts, plus a scriptable command line."
+description = "Let Claude Code, Codex, Cursor, or another AI agent see and control your lights: skills, the command line, and the built-in MCP server."
 sort_by = "weight"
 weight = 0
 template = "section.html"
 +++
 
-Hypercolor is built to be driven by AI agents. Point an assistant at the daemon and it can read the live lighting state, browse the effect catalog, apply visuals, tune brightness, manage scenes, and diagnose a misbehaving device, all over two complementary surfaces: a built-in **MCP server** and a scriptable **CLI**. This section shows how to wire them up and put them to work.
+Hypercolor works well with AI agents. Ask for "something calm in purple on the desk, leave the TV alone" and an agent can look at what your lights are doing, pick an effect, apply it to that one zone, check the picture, and put everything back if you don't like it. It can also map a whole PC build, write a new effect while you watch, and find out why a strip is dark.
 
-{% <callout type="info"> %}
-Hypercolor exposes the same engine through every interface. Whether an agent calls an MCP tool, runs a CLI command, or hits the REST API, it operates on one shared state through the event bus, so a change made one way is instantly visible everywhere.
-{% </callout> %}
+There are three ways in, and they all reach the same running Hypercolor. A change made through one shows up in all of them, and in the web UI.
 
-## Map your PC with an agent
+| | What it is | Choose it when |
+|---|---|---|
+| **[Command line](@/agents/cli-scripting.md)** | The `hypercolor` command, with JSON output | Your agent can run commands, as Claude Code and Codex do. Nothing to switch on |
+| **[MCP server](@/agents/mcp-setup.md)** | Typed tools an assistant calls directly, over the [Model Context Protocol](https://modelcontextprotocol.io/) | Your assistant is a chat app with no terminal, or you want it to look at the lights without running commands. Off until you turn it on |
+| **[REST API](@/api/rest.md)** | Plain HTTP on port 9420 | You are writing a program, or need something the other two leave out, such as creating zones |
 
-The shipped **rig-setup** skill turns your case dimensions and controller wiring into
-a spatial layout and scene, with a preview and a guided check on the real LEDs.
-The **hypercolor-control** skill handles daily lighting changes and diagnostics.
-Start with [agent rig setup](@/agents/rig-setup.md) for installation, an example prompt,
-and the files to keep for your next hardware change.
+[Skills](@/agents/skills.md) go with any of them. A skill is a folder of instructions your agent reads when a request calls for it, so it knows how Hypercolor behaves before it touches anything.
 
-## Two surfaces, one engine 🔮
+## Get going
 
-There are two ways to put an agent in control. They are not competitors. Most real workflows cross between them.
+You need Hypercolor [installed](@/guide/installation.md) and running, with lights you can control from the web UI.
 
-| Surface                | Transport                                      | Best for                                                                                       |
-| ---------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| **MCP server**         | Streamable HTTP at `http://127.0.0.1:9420/mcp` | Conversational assistants (Claude, Cursor, Zed) that speak the Model Context Protocol natively |
-| **CLI** (`hypercolor`) | HTTP to the daemon on `:9420`                  | Shell scripts, cron jobs, CI, and agents that shell out and branch on exit codes               |
+**1. Give your agent the skills.** In the folder you work in:
 
-The MCP server gives a model structured tools, browsable resources, and ready-made prompts. The CLI gives any agent that can run a command a machine-readable contract through `--json` output and exit codes. When a job needs both, for example building an effect with the SDK and then applying it, you reach across the line: the SDK authoring CLI installs the effect, then an MCP tool or the daemon CLI applies it.
+```bash
+npx skills add hyperb1iss/hypercolor \
+  --skill hypercolor-control effect-livecoding rig-setup \
+  -a claude-code -a codex -y
+```
 
-{% <callout type="warning"> %}
-The MCP server is **off by default**. Until you enable it in config, `http://127.0.0.1:9420/mcp` returns 404. Start at [MCP setup](@/agents/mcp-setup.md), which leads with turning it on.
-{% </callout> %}
+Name your own agents after `-a`. [Skills](@/agents/skills.md) covers the others, and installing without `npx`.
 
-## The three MCP primitives
+**2. Connect MCP, if you want it.** An agent with a terminal can skip this. Turn on **MCP Server** in the web UI under **Settings → Connectivity → Network → Advanced**, restart Hypercolor, then register it with your agent:
 
-The MCP server speaks in three kinds of building blocks. Knowing which is which tells an agent how to use it.
+```bash
+claude mcp add --transport http hypercolor http://localhost:9420/mcp    # Claude Code
+codex mcp add hypercolor --url http://localhost:9420/mcp                # Codex
+```
 
-{% <mermaid> %}
-graph TD
-A[AI Agent] -->|calls| T[Tools]
-A -->|reads| R[Resources]
-A -->|invokes| P[Prompts]
-T -->|act on| E[Hypercolor Engine]
-R -->|reflect| E
-P -->|orchestrate| T
-P -->|reference| R
-{% </mermaid> %}
+[MCP setup](@/agents/mcp-setup.md) has Cursor, VS Code, Zed, Claude Desktop, and more.
 
-**Tools** are actions and queries the model invokes with structured arguments, the verbs. There are **22**: `get_status`, `get_devices`, `list_effects`, `list_scenes`, `get_audio_state`, `get_layout`, `get_sensor_data`, `diagnose`, `openrgb_status`, `get_effect_console`, `capture_canvas`, `set_brightness`, `set_output_power`, `set_effect`, `add_layer`, `set_color`, `clear_zone`, `adjust_controls`, `activate_scene`, `create_scene`, `set_display_face`, and `install_effect`. The first eleven are read-only. The other eleven mutate state, and six of those mutations are destructive. See the [tools reference](@/agents/tools-reference.md).
+**3. Start a new session and ask.** Begin with something that changes nothing:
 
-**Resources** are browsable, read-only views of live state under the `hypercolor://` scheme, the nouns. There are **6**: `hypercolor://state`, `hypercolor://zones`, `hypercolor://devices`, `hypercolor://effects`, `hypercolor://scenes`, and `hypercolor://audio`. An agent reads a resource to orient itself before acting. See the [resources reference](@/agents/resources-reference.md).
+> What are my lights doing right now? List the zones and what each one shows.
 
-**Prompts** are guided, parameterized templates a client surfaces as slash commands. There are **4**: `mood_lighting`, `troubleshoot`, `setup_automation`, and `openrgb_setup`. Each one encodes a known-good flow so the model does not have to invent it. See [prompt templates](@/agents/prompt-templates.md).
+Then try:
 
-{% <callout type="tip"> %}
-The server ships its own operating instructions to every connected client: start with `get_status` or the `hypercolor://state` resource before making changes, use `list_effects` to discover the catalog before applying visuals, use `capture_canvas` to see what is rendering after a change instead of assuming it looks right, and prefer structured arguments and resource reads over guessing the current state. That read-then-act discipline is the through-line for every agent workflow here.
-{% </callout> %}
+> Find a slow effect in blues and greens and put it on the desk zone only. Save what's there first so I can go back.
 
-## Where to go next
+> The strip behind the monitor is dark. Find out why before you change anything.
 
-{% <callout type="success"> %}
-New to agent control? Walk it in order: enable the server, learn the tools, then study a worked playbook.
-{% </callout> %}
+> Write me an effect with slow embers rising from the bottom, and keep tuning it until I say stop.
 
-- **[MCP setup](@/agents/mcp-setup.md)**: Turn the server on, then copy-paste connection config for Claude Code, Claude Desktop, Cursor, Zed, and generic MCP clients.
-- **[Tools reference](@/agents/tools-reference.md)**: All 22 tools with arguments, defaults, enums, read-only and idempotency flags, and a worked call for each.
-- **[Resources reference](@/agents/resources-reference.md)**: The 6 `hypercolor://` resources, their payload shapes, and how fresh each one is.
-- **[Prompt templates](@/agents/prompt-templates.md)**: The 4 shipped prompts, their arguments, and when each one fits.
-- **[CLI scripting for agents](@/agents/cli-scripting.md)**: Drive the daemon from a shell: `--json` output, exit codes, env vars, and a state-first workflow.
-- **[Agent workflows](@/agents/workflows.md)**: End-to-end playbooks with real call-and-response pairs: set a calm scene, build and apply an effect, write an effect live, diagnose a sick device.
+## What you can hand over
 
-## Authentication in one line
+- **Everyday control.** Effects, colors, brightness, power, and scenes, for the whole rig or one zone. [Workflows](@/agents/workflows.md) shows complete exchanges, including how an agent undoes its own changes.
+- **Setting up a PC.** The agent works out your case, asks what is plugged in where, and builds the layout with you: [Set up your rig with an agent](@/agents/rig-setup.md).
+- **Writing effects.** It installs a page, reads its errors, looks at the picture, and swaps in the next version while your lights run it: [Write an effect live](@/agents/workflows.md#workflow-c-write-an-effect-live).
+- **Troubleshooting.** It reads the same diagnostics you would, and faster.
+- **Schedules.** Hypercolor has no scheduler, but an agent can save a scene and write the cron job, systemd timer, scheduled task, or Home Assistant automation that puts it on: [Lights on a schedule](@/agents/cli-scripting.md#lights-on-a-schedule).
 
-Local agents need no credentials. Loopback requests bypass auth entirely, so an assistant talking to `127.0.0.1:9420` just works. A bearer token is only required when the daemon is reached from a non-loopback address, in which case the agent sends `Authorization: Bearer <token>` using a key from `HYPERCOLOR_API_KEY` (control) or `HYPERCOLOR_READ_API_KEY` (read-only). Full detail, including the loopback exemption and remote-client allowlisting, lives in [MCP setup](@/agents/mcp-setup.md).
+## What an agent may do
 
-## Beyond MCP: the CLI as an agent tool
+An agent on the same computer as Hypercolor needs no key, over any of the three. It can change what your lights show, and scenes you saved. Most agents ask you before they use a tool that changes something, and Hypercolor marks which tools those are.
 
-Any agent that can run a shell command can drive Hypercolor without speaking MCP at all. The `hypercolor` CLI emits machine-readable JSON with `-j` (or `--format json`) and exits non-zero on failure, so an agent can branch on the result. Three top-level commands are easy to confuse, so keep them straight:
+It cannot listen or watch on its own. Turning on the microphone, the keyboard and mouse, or screen capture, or pointing them somewhere else, needs you: the desktop app, the config file, or an API key.
 
-- `hypercolor server`: query the daemon's identity, version, capabilities, and run a quick health check.
-- `hypercolor servers`: discover Hypercolor daemons advertised over mDNS on the local network and save them as connection profiles.
-- `hypercolor service`: manage the daemon's lifecycle (start, stop, restart, enable or disable autostart, tail logs).
+From another computer, you decide whether Hypercolor answers at all, and with which key. [Agent on another computer](@/agents/mcp-setup.md#agent-on-another-computer) shows the setup, and [Authentication and security](@/api/auth-and-security.md) has the whole model.
 
-Read the full command tree and agent recipes in [CLI scripting for agents](@/agents/cli-scripting.md), backed by the complete [CLI reference](@/api/cli.md).
+If your lights change and you don't know why, the daemon keeps a record of [what changed them](@/troubleshooting/common-issues.md#find-out-what-changed-it), agents included.
 
-<!-- product shot: agent driving Hypercolor (no captured image available yet) -->
+## Reference
+
+- [Tools](@/agents/tools-reference.md): every MCP tool, its arguments, and what it returns
+- [Resources](@/agents/resources-reference.md): the state an agent can read without a tool call
+- [Prompts](@/agents/prompt-templates.md): ready-made requests that show up as slash commands
+- [MCP server](@/api/mcp.md): the endpoint, transport, and errors, for people writing a client

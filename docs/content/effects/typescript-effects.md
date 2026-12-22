@@ -1,364 +1,409 @@
 +++
 title = "TypeScript canvas effects"
-description = "The canonical canvas() reference: stateless vs stateful, lifecycle, time in seconds, scale context, viewport control."
+description = "How canvas effects work: the draw function, time, state between frames, canvas size, palettes, sound, keys and touches, the screen, and trails."
 weight = 30
 template = "page.html"
 +++
 
-TypeScript canvas effects are the default authoring path. You write a draw function, declare controls, and the SDK wires up the render loop, control UI, audio pipeline, and palette sampling around you. No lifecycle methods, no manifest file.
-
-An effect is a single module that calls `canvas()` and exports the result as its default:
+A canvas effect is a function that draws one frame with the browser's Canvas 2D API. Hypercolor calls it for every frame, reads the picture at the position of each LED, and sends the colors to your devices. This page explains what your function receives and what you can rely on. If you have not built an effect before, start with [your first effect](@/effects/creating-effects.md).
 
 ```typescript
-import { canvas, num } from "hypercolor";
+import { canvas, num, paletteControl } from "hypercolor";
+import type { PaletteFn } from "hypercolor";
 
 export default canvas(
-  "Gradient Sweep",
+  "Drift",
   {
-    speed: num("Speed", [1, 10], 3),
+    palette: paletteControl("Palette", ["Aurora", "Ember", "Ocean"]),
+    bands: num("Bands", [1, 6], 2, { step: 1 }),
   },
   (ctx, time, controls) => {
     const { width, height } = ctx.canvas;
-    const speed = controls.speed as number;
-    const offset = (time * speed * 0.1) % 1;
+    const color = controls.palette as PaletteFn;
+    const bands = controls.bands as number;
 
-    const gradient = ctx.createLinearGradient(0, 0, width, 0);
-    gradient.addColorStop(offset, "#e135ff");
-    gradient.addColorStop((offset + 0.5) % 1, "#80ffea");
-    ctx.fillStyle = gradient;
+    ctx.fillStyle = "#04050a";
     ctx.fillRect(0, 0, width, height);
+
+    const steps = 48;
+    for (let i = 0; i < steps; i++) {
+      const place = i / steps;
+      const wave = 0.5 + 0.5 * Math.sin(place * bands * Math.PI * 2 - time);
+      ctx.fillStyle = color(place, wave * wave);
+      ctx.fillRect(place * width, 0, width / steps + 1, height);
+    }
   },
-  { description: "A drifting magenta-to-cyan gradient" },
+  { description: "Soft bands of light drifting sideways" },
 );
 ```
 
-The `canvas()` call registers the effect as a side effect; the default export is a void value at runtime. The SDK reads the declaration, generates the controls UI, hooks up the render loop, and bundles the whole thing into one self-contained HTML artifact when you build. See [Creating effects](@/effects/creating-effects.md) for the scaffold-to-build loop and [Setup](@/effects/setup.md) for installing the SDK.
+Each effect is one module with one `export default canvas(...)`. The build turns it into a single HTML file.
 
-{{< img path="img/effects/fiberflies.webp" alt="Fiberflies, a stateful canvas effect: luminous neon particles drifting through warm darkness" />}}
+{{< img path="img/effects/fiberflies.webp" alt="Fiberflies, a canvas effect that remembers its particles from frame to frame: glowing dots drifting through a dark field" />}}
 
-## The `canvas()` signature
+## The `canvas()` call
 
 ```typescript
 canvas(name, controls, draw, options?)
 canvas.stateful(name, controls, factory, options?)
 ```
 
-| Parameter  | Type                    | Purpose                                                        |
-| ---------- | ----------------------- | -------------------------------------------------------------- |
-| `name`     | `string`                | Display name shown in the catalog and UI                       |
-| `controls` | `ControlMap`            | Declared control slots (see [Controls](@/effects/controls.md)) |
-| `draw`     | `DrawFn` or `FactoryFn` | Per-frame render function, or a factory that returns one       |
-| `options`  | `CanvasFnOptions`       | Metadata: `description`, `author`, `audio`, `screen`, `category`, `designBasis`, `presets` |
+| Argument | What it is |
+| --- | --- |
+| `name` | The name people see in the app |
+| `controls` | The settings people can change. See [controls](@/effects/controls.md) |
+| `draw` | Your draw function |
+| `factory` | A function that returns your draw function. See [below](#remember-things-between-frames) |
+| `options` | What the effect is and what it needs. All optional |
 
-`DrawFn` has the signature:
+The options:
 
-```typescript
-type DrawFn = (
-  ctx: CanvasRenderingContext2D,
-  time: number,
-  controls: Record<string, unknown>,
-) => void;
-```
+| Option | What it does |
+| --- | --- |
+| `description`, `author` | Shown with the effect in the app |
+| `category` | Where the app files it, such as `"ambient"` |
+| `presets` | Named sets of control values. See [presets](@/effects/controls.md#presets) |
+| `audio: true` | The effect reacts to [sound](#sound) |
+| `input: true` | The effect reacts to [keys, the mouse, and touches](#input-and-touch) |
+| `screen: true` | The effect reacts to [what is on your screen](#screen) |
 
-- `ctx` is a standard Canvas2D context. Its dimensions are whatever the daemon is currently rendering at, resized on every frame.
-- `time` is elapsed **seconds** since the page loaded, not milliseconds. The base effect passes `timestamp / 1000` into your draw function.
-- `controls` is the resolved map of current control values. The SDK handles speed normalization, palette resolution, and combobox mapping before your function sees it.
+Your draw function receives three arguments:
 
-{% <callout type="tip"> %}
-Every exported name in your effect must match `hypercolor` verbatim. The effect entry points are `canvas`, `canvas.stateful`, `effect` (GLSL, see [GLSL effects](@/effects/glsl-effects.md)), and `face` (display faces). There is no `createCanvasEffect` or `defineEffect`.
-{% </callout> %}
+- `ctx`: a standard Canvas 2D context. The canvas size comes from `ctx.canvas`.
+- `time`: seconds, as a decimal number. It stops while output is paused. Use it for differences and cycles, and do not count on it starting at 0.
+- `controls`: the current value of every control, under the key you gave it.
 
-## Stateless vs stateful
+## Remember things between frames
 
-The SDK distinguishes stateless and stateful effects purely by the render function's arity: `renderFn.length === 0` means it is a factory.
-
-**Stateless** draws from its arguments alone. No closure variables, no persistent buffers. Arity is 1 or more.
+A draw function that takes arguments starts from nothing on every frame. For particles, trails, or anything else that has to persist, use `canvas.stateful()` and pass a function that returns the draw function. Hypercolor calls the outer one once, when the effect starts, and the inner one on every frame:
 
 ```typescript
-canvas("Pulse", { speed: num("Speed", [1, 10], 5) }, (ctx, time, controls) => {
-  // draws entirely from ctx + time + controls
-});
+import { canvas, num } from "hypercolor";
+
+interface Fly {
+  x: number;
+  y: number;
+  phase: number;
+}
+
+export default canvas.stateful(
+  "Fireflies",
+  { count: num("Count", [5, 80], 30, { step: 1 }) },
+  () => {
+    const flies: Fly[] = Array.from({ length: 80 }, () => ({
+      x: Math.random(),
+      y: Math.random(),
+      phase: Math.random() * Math.PI * 2,
+    }));
+
+    return (ctx, time, controls) => {
+      const { width, height } = ctx.canvas;
+      const size = Math.min(width, height) * 0.05;
+
+      ctx.fillStyle = "#04050a";
+      ctx.fillRect(0, 0, width, height);
+
+      ctx.fillStyle = "#ffb000";
+      for (const fly of flies.slice(0, controls.count as number)) {
+        ctx.globalAlpha = 0.5 + 0.5 * Math.sin(time * 2 + fly.phase);
+        ctx.beginPath();
+        ctx.arc(fly.x * width, fly.y * height, size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    };
+  },
+);
 ```
 
-**Stateful** uses a factory that returns the draw function. The factory runs once when the effect starts, so anything you set up in its closure persists across frames. The factory takes no arguments, so its arity is 0.
+Plain `canvas()` accepts this form too: it treats a function without arguments as the outer one. TypeScript cannot work out the types of the inner arguments there, so `canvas.stateful()` saves you from writing them.
+
+## Motion that does not jump
+
+`time * speed` looks right until someone moves the speed slider. The new speed is then applied to all the time that has already passed, and the picture leaps to a new place. Add up the movement instead, one frame at a time:
 
 ```typescript
-canvas("Fireflies", { count: num("Count", [10, 500], 120) }, () => {
-  const flies = Array.from({ length: 120 }, makeFly);
-  return (ctx, time, controls) => {
-    for (const fly of flies) {
-      updateAndDraw(ctx, fly, time, controls);
-    }
-  };
-});
+import { canvas, num } from "hypercolor";
+
+export default canvas.stateful(
+  "Sweep",
+  { speed: num("Speed", [1, 10], 5) },
+  () => {
+    let last: number | undefined;
+    let position = 0;
+
+    return (ctx, time, controls) => {
+      const dt = Math.min(time - (last ?? time), 0.1);
+      last = time;
+      position = (position + dt * 0.2 * (controls.speed as number)) % 1;
+
+      const { width, height } = ctx.canvas;
+      ctx.fillStyle = "#0d0221";
+      ctx.fillRect(0, 0, width, height);
+      ctx.fillStyle = "#80ffea";
+      ctx.fillRect(position * width, 0, width * 0.2, height);
+    };
+  },
+);
 ```
 
-The SDK detects which one you wrote from the function's `.length`. If that heuristic ever fights you (for example a factory that happens to declare a parameter), use the explicit form, which bypasses arity detection entirely:
+`dt` is the time since the last frame. The limit of 0.1 seconds keeps a long pause from turning into one big step.
+
+Always move by time, never by a fixed amount per frame. Hypercolor lowers and raises its frame rate to suit the work it has to do, so a fixed step makes the effect run at a different speed on another computer. The SDK has helpers for eased and springy movement in its [motion section](@/effects/sdk-api-reference.md#motion).
+
+## Canvas size
+
+The canvas is 640×480 unless someone changes it in the settings, and it can change while your effect runs. An effect that covers only part of a zone gets a canvas shaped like the devices it covers, so a light strip might give you one that is very wide and only a few pixels tall. Read the size on every frame, and measure everything as a share of it:
 
 ```typescript
-canvas.stateful("Fireflies", { count: num("Count", [10, 500], 120) }, () => {
-  const flies = Array.from({ length: 120 }, makeFly);
-  return (ctx, time, controls) => {
-    /* ... */
-  };
-});
+const { width, height } = ctx.canvas;
+const unit = Math.min(width, height);
+const radius = unit * 0.2;
 ```
 
-Use stateful when you need particles, history buffers, trail accumulators, color caches, or any data that has to live longer than one frame. Both shipped examples below, Fiberflies and Lava Lamp, are stateful: they keep particle arrays and a marching-squares grid alive across the whole run and only rebuild on resize.
+If you compute something expensive from the size, such as a grid, keep the size you used and compute it again when it differs.
 
-## Lifecycle
+### Drawing on a fixed grid
 
-Each effect runs inside a `BaseEffect` that owns the canvas, the animation loop, and the control contract. The order is fixed and you never call these yourself:
-
-{% <mermaid> %}
-flowchart LR
-  A[initialize] --> B[initializeRenderer]
-  B --> C[initializeControls]
-  C --> D[startAnimation]
-  D --> E[animationFrame loop]
-  E --> F[syncCanvasSizeFromEngine]
-  F --> G[draw / render]
-  G --> H[onFrame: poll controls]
-  H --> E
-{% </mermaid> %}
-
-For a stateful effect, `initializeRenderer` is where the factory runs and captures the returned draw function. Every frame the base effect first calls `syncCanvasSizeFromEngine`, which reads `window.engine.width` / `window.engine.height` and resizes the backing canvas to match, then invokes your draw function. Controls are re-polled every 0.1 seconds, or immediately when the daemon marks them dirty, so live control edits land within a frame or two without you wiring anything up.
-
-The base effect also honors an FPS cap when the host sets one, and supports a host-driven loop in capture mode. Both are transparent to your draw code: write as if you draw one frame per call and the host owns cadence.
-
-## Resolution independence
-
-Read `ctx.canvas.width` and `ctx.canvas.height` **every frame**. The daemon renders at 640x480 by default, but the canvas size is user-tunable (Settings → Rendering, flowing from `daemon.canvas_width` and `daemon.canvas_height`). Nothing in the SDK treats any resolution as canonical, so hardcoded dimensions will be wrong on someone's rig.
-
-```typescript
-canvas("Orbit", controls, (ctx, time, controls) => {
-  const { width, height } = ctx.canvas;
-  const minDim = Math.min(width, height);
-  const cx = width * 0.5;
-  const cy = height * 0.5;
-  // everything below is sized in units of minDim
-});
-```
-
-Sizing in fractions of `width`, `height`, or `Math.min(width, height)` keeps an effect crisp at any canvas size. Both shipped examples do exactly this: Lava Lamp derives its blob radius from `Math.min(w, h) / 15` and rebuilds its grid when the dimensions change.
-
-### Scale context for fixed design grids
-
-Some effects are easier to author against a fixed coordinate space, most commonly the legacy 320x200 LightScript grid. Pass a `designBasis` and use `scaleContext()` to translate design coordinates into live pixels:
+It can be easier to think in fixed coordinates, for example when you port an effect that was written for 320×200. `scaleContext` converts them:
 
 ```typescript
 import { canvas, scaleContext } from "hypercolor";
 
-export default canvas(
-  "Legacy",
-  controls,
-  (ctx, time, controls) => {
-    const s = scaleContext(ctx.canvas, { width: 320, height: 200 });
-    ctx.fillRect(s.dx(20), s.dy(30), s.dw(60), s.dh(40));
-  },
-  { designBasis: { width: 320, height: 200 } },
-);
+export default canvas("Badge", {}, (ctx, time) => {
+  const s = scaleContext(ctx.canvas, { width: 320, height: 200 });
+  ctx.fillStyle = "#0d0221";
+  ctx.fillRect(0, 0, s.width, s.height);
+
+  ctx.fillStyle = "#e135ff";
+  ctx.fillRect(s.dx(20), s.dy(30), s.dw(60), s.dh(40));
+
+  ctx.fillStyle = "#80ffea";
+  ctx.beginPath();
+  ctx.arc(s.dx(230), s.dy(100), s.ds(40 + 10 * Math.sin(time)), 0, Math.PI * 2);
+  ctx.fill();
+});
 ```
 
-`scaleContext(source, designBasis?)` is cheap to build, so construct one fresh each frame. It returns a `ScaleContext` with both the live size and converters:
+| Member | What it gives you |
+| --- | --- |
+| `width`, `height` | The real canvas size |
+| `dx(x)`, `dy(y)` | A position on your grid, in real pixels |
+| `dw(w)`, `dh(h)` | A width or height on your grid, in real pixels |
+| `ds(value)` | A size that must not be stretched, such as a radius or a font size |
+| `nx(t)`, `ny(t)` | A position from 0 to 1, in real pixels |
+| `sx`, `sy`, `scale` | The factors behind them. `scale` is the smaller of the two |
 
-| Member            | Meaning                                                      |
-| ----------------- | ----------------------------------------------------------- |
-| `width`, `height` | Live canvas size in pixels                                  |
-| `sx`, `sy`        | Per-axis scale factors (`width / basis.width`, etc.)        |
-| `scale`           | Uniform scale, `min(sx, sy)`, preserves aspect ratio        |
-| `dx(x)`, `dy(y)`  | Design-space coordinate to live X / Y pixels                |
-| `dw(w)`, `dh(h)`  | Design-space width / height to live pixels                  |
-| `ds(value)`       | Uniform-scale a radius, stroke width, or font size          |
-| `nx(t)`, `ny(t)`  | Normalized `[0,1]` to live X / Y pixels                     |
-
-Omit `designBasis` and the scale becomes the identity: `sx` and `sy` are 1 and the converters echo their inputs. For class-based effects, set `protected designBasis` on the class and call `this.scaleContext()` instead.
-
-## Viewport control
-
-The `rect()` control gives users an interactive viewport rectangle they can drag and resize, which is how a screen-reactive effect lets someone pick the capture region. It returns a `RectValue` with normalized `[0,1]` coordinates:
-
-```typescript
-import { canvas, rect } from "hypercolor";
-
-export default canvas(
-  "Screen Sampler",
-  {
-    region: rect(
-      "Capture region",
-      { x: 0, y: 0, width: 1, height: 1 },
-      { preview: "screen" },
-    ),
-  },
-  (ctx, time, controls) => {
-    const region = controls.region as {
-      x: number;
-      y: number;
-      width: number;
-      height: number;
-    };
-    // region.x/.y/.width/.height are all in [0,1]
-  },
-);
-```
-
-The `preview` option (`"screen"`, `"web"`, or `"canvas"`) tells the control which backdrop to draw behind the draggable rectangle, and `aspectLock` constrains its proportions. Because the coordinates are normalized, the same region maps cleanly onto whatever resolution the daemon is rendering at.
+Build it again on every frame. It costs next to nothing, and the canvas may have changed.
 
 ## Palettes
 
-Declare a palette control with the `paletteControl()` factory and the SDK auto-converts the value to a palette function before your draw sees it. Call it with `t` in `[0, 1]` to get a CSS color string; Oklab interpolation keeps gradients perceptually smooth.
+A `paletteControl` gives you a function. Pass it a position from 0 to 1 and it returns a color for `ctx.fillStyle`. Pass a second number for transparency:
 
 ```typescript
-import { canvas, paletteControl } from "hypercolor";
-
-export default canvas(
-  "Ribbon",
-  {
-    palette: paletteControl("Palette", ["SilkCircuit", "Aurora", "Synthwave"]),
-  },
-  (ctx, time, controls) => {
-    const pal = controls.palette as (t: number, alpha?: number) => string;
-    ctx.fillStyle = pal(0.25, 0.6);
-    // ...
-  },
-);
+const color = controls.palette as PaletteFn;
+ctx.fillStyle = color(0.25);
+ctx.strokeStyle = color(0.8, 0.5);
 ```
 
-{% <callout type="warning"> %}
-The auto-conversion only fires for `paletteControl()`, which sets the internal `palette: true` flag the resolver keys off. A plain `combo("Palette", [...])`, a bare string-array shorthand like `palette: ["A", "B"]`, or any other combobox leaves the value as the selected string. Recover the function with `createPaletteFn(name)` inside your draw, caching it across frames so you only rebuild on change.
-{% </callout> %}
+[Palettes](@/effects/palettes.md) explains how to use one palette for a whole effect, and what else you can read from it.
+
+## Sound
+
+Set `audio: true` and call `audio()` inside your draw function:
 
 ```typescript
-import { canvas, combo, createPaletteFn } from "hypercolor";
-
-export default canvas.stateful(
-  "Ribbon",
-  {
-    palette: combo("Palette", ["SilkCircuit", "Aurora", "Synthwave"], {
-      group: "Color",
-    }),
-  },
-  () => {
-    let name = "";
-    let pal = createPaletteFn("SilkCircuit");
-    return (ctx, time, controls) => {
-      const next = controls.palette as string;
-      if (next !== name) {
-        name = next;
-        pal = createPaletteFn(name);
-      }
-      ctx.fillStyle = pal(0.25, 0.6);
-      // ...
-    };
-  },
-);
-```
-
-See [Palettes](@/effects/palettes.md) for the full registry and the Oklab internals.
-
-## Audio
-
-Canvas effects pull audio with `audio()`, which is the `getAudioData` export under a shorter alias. Call it inside your draw function each frame to get a fresh `AudioData` snapshot.
-
-```typescript
-import { audio, canvas } from "hypercolor";
+import { audio, canvas, color } from "hypercolor";
 
 export default canvas(
   "Pulse",
-  { speed: num("Speed", [1, 10], 5) },
-  (ctx, time, controls) => {
+  { tint: color("Color", "#e135ff") },
+  (ctx, _time, controls) => {
+    const { width, height } = ctx.canvas;
     const a = audio();
-    const intensity = Math.max(a.beatPulse, a.bassEnv * 0.6);
-    // ...
+    const reach = 0.25 + 0.35 * a.bassEnv + 0.3 * a.beatPulse;
+
+    ctx.fillStyle = "#04050a";
+    ctx.fillRect(0, 0, width, height);
+    ctx.fillStyle = controls.tint as string;
+    ctx.fillRect(0, height * (1 - reach), width, height * reach);
   },
   { audio: true },
 );
 ```
 
-{% <callout type="danger"> %}
-`{ audio: true }` is not cosmetic. If the build detects any audio access (`audio(`, `getAudioData(`, `ctx.audio`, `engine.audio`) but the option is missing, the build **fails** with an audio-reactivity validation error. Set it whenever you read audio.
-{% </callout> %}
+The build fails if `main.ts` reads sound and you forget the option. It does not look into helper files. With nothing playing, levels and beats fall to 0, so give the effect some life of its own for quiet moments. [Audio](@/effects/audio.md) lists every field and helps you pick one.
 
-Under no audio every field is zero or a sensible idle value. Don't gate behavior on strict equality with zero; clamp to a floor so the effect still reads in a quiet room:
+## Input and touch
+
+An effect can react to the keyboard, the mouse, and to devices with their own touch surfaces and buttons, such as a ROLI Lightpad or an Ableton Push 2. Set `input: true` and call `getInputData()` inside your draw function. This effect starts a ring wherever something is touched or clicked:
 
 ```typescript
-const level = Math.max(a.levelShort, 0.04);
+import { canvas, getInputData, num } from "hypercolor";
+
+interface Ring {
+  x: number;
+  y: number;
+  born: number;
+}
+
+export default canvas.stateful(
+  "Ripples",
+  { life: num("Life", [0.3, 3], 1.2) },
+  () => {
+    let rings: Ring[] = [];
+
+    return (ctx, time, controls) => {
+      const { width, height } = ctx.canvas;
+      const life = controls.life as number;
+      const input = getInputData();
+
+      for (const event of input.touch.events) {
+        if (event.phase === "began" && event.canvas) {
+          rings.push({ x: event.canvas.x, y: event.canvas.y, born: time });
+        }
+      }
+      for (const event of input.mouse.events) {
+        if (event.kind === "button" && event.state === "pressed" && input.mouse.available) {
+          rings.push({ x: input.mouse.nx * width, y: input.mouse.ny * height, born: time });
+        }
+      }
+
+      ctx.fillStyle = "#04050a";
+      ctx.fillRect(0, 0, width, height);
+
+      rings = rings.filter((ring) => time - ring.born < life);
+      ctx.strokeStyle = "#80ffea";
+      ctx.lineWidth = Math.min(width, height) * 0.08;
+      for (const ring of rings) {
+        const age = (time - ring.born) / life;
+        ctx.globalAlpha = 1 - age;
+        ctx.beginPath();
+        ctx.arc(ring.x, ring.y, age * width * 0.6, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    };
+  },
+  { input: true },
+);
 ```
 
-The richest audio surface is the harmonic stack: `chromagram` (12 pitch classes), `harmonicHue`, `chordMood`, `dominantPitch`, `onsetPulse`. Most effects lean on `bass` and `beatPulse` alone and miss that the SDK already does music-theory-aware analysis for free. See [Audio](@/effects/audio.md) for the full field list and idioms.
+The build fails if `main.ts` reads input and you forget the option. It does not look into helper files. People also have to allow keyboard and mouse capture before those reach any effect, and the app asks them when they apply yours. [Input and screen capture](@/guide/input-capture.md) shows what they see. Touch surfaces and device buttons work without that permission.
+
+### Keys
+
+`input.keyboard` has three views of the same thing:
+
+| Field | Use it for |
+| --- | --- |
+| `keys` | What is held right now: `input.keyboard.keys["a"]`, `keys["Space"]`, `keys["Shift"]` |
+| `recent` | The names of keys pressed since the last frame |
+| `events` | Every press, repeat, and release in order, with the time it happened |
+
+A name stands for the key's place on the board and not for the letter printed on it. `pressEnvelope()` turns the events into a value that rises and fades for each key, and `typingRate()` measures how fast someone is typing. Both are in the [SDK reference](@/effects/sdk-api-reference.md#input).
+
+### Touches
+
+`input.touch.touches` lists every finger that is down, with its position as of this frame. `input.touch.events` lists the ones that landed or lifted since the last frame. Each has:
+
+- `canvas`: where the finger is on your canvas. Draw at `canvas.x` and `canvas.y`, and the light appears under the finger. `nx` and `ny` are the same point from 0 to 1.
+- `x`, `y`: where it is on the device, from 0 to 1, counted from the device's first LED.
+- `pressure`: from 0 to 1.
+- `device` and `contact`: which device, and a number that stays the same until that finger lifts.
+
+`canvas` already accounts for where the device sits in the layout and for the part of the zone your effect covers. It is `null` when the touch has no place in your picture: the device is not in the layout, it is there more than once, or the finger is outside the area your effect fills. Decide what should happen then. Skipping the touch is usually right.
+
+An event's `phase` is `"began"`, `"ended"`, or `"cancelled"`. Treat `cancelled` as a finger that is gone, without playing the effect you have for a lift.
+
+### Keys that count as touches
+
+On keyboards that can say which light sits under which key, a key press also arrives as a touch at that key's position. The ripple above therefore starts under the key you press, with no code for keyboards at all. The key still appears in `input.keyboard`, so an effect that draws for both draws twice. A touch event that came from a key has a `physicalCode`. Once you have seen one, ignore the keyboard events. On a keyboard without this information, `keyToGridPosition(key)` gives you a rough position on a standard layout.
+
+### Mouse and device buttons
+
+`input.mouse` has the pointer position from 0 to 1 (`nx`, `ny`), `down`, `buttons`, `velocity`, and `scroll`. `available` is false when the position is not known, so check it before you use one. `input.deviceButtons` has the buttons on devices such as the Lightpad's side button: `held`, `buttons`, and `events`.
+
+The bundled Touch Ripple effect (`sdk/src/effects/touch-ripple/main.ts`) uses touches, pressure, and buttons together.
+
+## Screen
+
+With `screen: true`, `getScreenZoneData()` gives you the colors on the captured display as a small grid:
+
+```typescript
+import { canvas, getScreenZoneData } from "hypercolor";
+
+export default canvas(
+  "Screen Blocks",
+  {},
+  (ctx) => {
+    const { width, height } = ctx.canvas;
+    const screen = getScreenZoneData();
+    const cellWidth = width / screen.width;
+    const cellHeight = height / screen.height;
+
+    for (let row = 0; row < screen.height; row++) {
+      for (let column = 0; column < screen.width; column++) {
+        const i = row * screen.width + column;
+        const saturation = screen.saturation[i] * 100;
+        const lightness = screen.lightness[i] * 100;
+        ctx.fillStyle = `hsl(${screen.hue[i]}, ${saturation}%, ${lightness}%)`;
+        ctx.fillRect(column * cellWidth, row * cellHeight, cellWidth + 1, cellHeight + 1);
+      }
+    }
+  },
+  { screen: true },
+);
+```
+
+`hue` runs from 0 to 360, `saturation` and `lightness` from 0 to 1. Read the grid size from `width` and `height` instead of assuming one. To let people pick a part of the screen, add a [`rect` control](@/effects/controls.md#rect-label-default-options) with `preview: "screen"`.
 
 ## Composite modes and trails
 
-Canvas effects do not auto-clear between frames. That is deliberate: the SDK overrides `clearCanvas()` with a no-op so trail effects and history accumulators keep their pixels. Your draw function owns clearing.
-
-For a clean-each-frame look, fill the whole canvas with an opaque background:
+The canvas keeps its picture from one frame to the next until you paint over it. For a clean start, fill it with a solid color first:
 
 ```typescript
 ctx.fillStyle = "#04050a";
 ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
 ```
 
-For persistence trails, use a semi-transparent fill so old frames fade out:
+For trails, fill it with a transparent color, so older frames fade out little by little:
 
 ```typescript
 ctx.fillStyle = "rgba(4, 5, 10, 0.22)";
 ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
 ```
 
-For additive glow on top of an existing canvas, switch composite modes. Fiberflies uses `screen` so overlapping neon halos bloom cleanly instead of muddying to white:
+How long a trail lasts then depends on the frame rate, because each frame fades it once more.
+
+To let overlapping light add up, change how new shapes combine with what is there, and change it back when you are done:
 
 ```typescript
 ctx.save();
 ctx.globalCompositeOperation = "screen";
-drawGlowyThings(ctx);
+// Draw the glowing parts here.
 ctx.restore();
 ```
 
-{{< img path="img/effects/lava-lamp.webp" alt="Lava Lamp, a stateful metaball effect: molten blobs merging in slow convection" />}}
+`screen` gets brighter without hitting white as quickly as `lighter` does.
 
-## Presets
+{{< img path="img/effects/lava-lamp.webp" alt="Lava Lamp, a canvas effect with warm blobs that rise, sink, and melt into each other" />}}
 
-Presets are named control snapshots that ship with the effect. Users pick one from the catalog and every control is applied in a single click. Declare them in `options.presets`:
+## Drawing for LEDs
 
-```typescript
-{
-  presets: [
-    {
-      name: "Default",
-      description: "Balanced settings",
-      controls: { speed: 5, palette: "Aurora", bloom: 60 },
-    },
-    {
-      name: "Slow Burn",
-      description: "Minimal motion for ambient sets",
-      controls: { speed: 1, palette: "Ember", bloom: 30 },
-    },
-  ],
-}
-```
+A few habits make the difference between an effect that looks good on a monitor and one that looks good on hardware:
 
-Set every control in every preset. Users expect a preset to fully reset the effect, so a partial snapshot that leaves some sliders untouched reads as a bug. The shipped Lava Lamp and Fiberflies effects each carry seven or eight presets, every one specifying all controls. See [Controls](@/effects/controls.md) for how presets are serialized into the build artifact.
+- Use saturated colors. A vivid color has at least one of red, green, and blue near zero.
+- Keep most of the canvas dark, and make a few things bright. Large pale areas turn into a white glare.
+- Draw big. A keyboard has a few LEDs in each direction, so anything thinner than about a twentieth of the canvas can fall between them.
 
-## Designing for LED hardware
-
-Canvas effects can look great on a monitor and terrible on LEDs for predictable reasons. The two biggest mistakes are large bright white fills that wash out to a blinding amoeba-shaped blob, and medium-saturation colors that read as vivid on screen but as muddy soup on strips.
-
-Rules that pay off every time:
-
-- Keep at least one RGB channel at or near zero for any vivid color.
-- Default to high saturation, around 85-100%; reserve lower saturation for deliberate desaturated looks.
-- Use a dark floor so idle states don't wash out a room.
-- Treat treble as sparkle, bass as structure.
-- Draw small, bright, specific things against near-black, not big washes.
-
-Fiberflies bakes this in with an `ledSafeHue` helper that bends muddy yellow-greens toward LED-friendly hues. [Color science for RGB LEDs](@/effects/color-science.md) has the full treatment.
+[Color science](@/effects/color-science.md) explains why. To see your effect the way the LEDs will show it, use the [LED sheet](@/effects/dev-workflow.md#judge-it-at-led-resolution).
 
 ## Where to go next
 
-- [Controls](@/effects/controls.md): every control factory, shorthand inference, magic names, and presets.
-- [Audio](@/effects/audio.md): the full `AudioData` surface and reactive idioms.
-- [Palettes](@/effects/palettes.md): the named palette registry and Oklab sampling.
-- [Dev workflow](@/effects/dev-workflow.md): build, validate, and ship into the running daemon.
-- [GLSL effects](@/effects/glsl-effects.md): the shader authoring path via `effect()`.
+- [Controls](@/effects/controls.md): every control and option.
+- [Dev workflow](@/effects/dev-workflow.md): the edit, build, and look loop.
+- [GLSL effects](@/effects/glsl-effects.md): the same idea with a shader.
+- [Publishing](@/effects/publishing.md): presets, cover art, and sharing.
 
-The shipped library spans dozens of SDK canvas and shader effects under `sdk/src/effects/` alongside the compiled-in native renderers in `crates/hypercolor-core/src/effect/builtin/`. Browse those directories to see the full set, then scaffold your own with [Creating effects](@/effects/creating-effects.md).
+The sources of the bundled canvas and shader effects are in [`sdk/src/effects/`](https://github.com/hyperb1iss/hypercolor/tree/main/sdk/src/effects).

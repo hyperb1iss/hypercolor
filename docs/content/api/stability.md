@@ -26,7 +26,7 @@ explains how pre-1.0 versions number breaking changes.
 | Portable backups | The `.hypercolor-backup` archive layout and its manifest schema. See [backups](#backups). | [REST reference](@/api/rest.md) |
 | HTML effect SDK | The public API of the [`hypercolor`](https://www.npmjs.com/package/hypercolor) npm package, plus the effect metadata the daemon reads from a built effect: its `<meta>` tags for identity, controls, presets, and audio. | [SDK API reference](@/effects/sdk-api-reference.md), [raw HTML effects](@/effects/raw-html.md) |
 | Python client | The names the [`hypercolor`](https://pypi.org/project/hypercolor/) package exports from `hypercolor` and `hypercolor.models`, and their signatures. The `hypercolor._generated` package is internal. | [PyPI](https://pypi.org/project/hypercolor/) |
-| CLI for scripts | Output under `--format json` (or `-j`) and exit codes: `0` on success, `1` when a command fails, and `2` for a command-line usage error or for `status --watch` losing its daemon connection. | [CLI for agents](@/agents/cli-scripting.md) |
+| CLI for scripts | Output under `--format json` (or `-j`) and exit codes: `0` on success, `1` when a command fails, and `2` for a command-line usage error or for `status --watch` failing to reach the daemon. | [CLI for agents](@/agents/cli-scripting.md) |
 | MCP server | Tool names and the shape of each tool's arguments. | [Tool reference](@/agents/tools-reference.md) |
 
 ## What stays internal
@@ -114,11 +114,13 @@ upgrade, and nothing is applied.
 | Backup schema | Written by | What changed |
 | --- | --- | --- |
 | 1 | v0.9.0 | The first schema. |
-| 2 | Releases after v0.9.0 | Nothing in the manifest's shape. A scene layer may now be limited to some of its zone's outputs, and a release that reads only schema 1 would restore such a layer onto the whole zone, so the number moved to make that release refuse the backup instead. |
+| 2 | v0.10.0 and later | Nothing in the manifest's shape. A scene layer may now be limited to some of its zone's outputs, and a release that reads only schema 1 would restore such a layer onto the whole zone, so the number moved to make that release refuse the backup instead. |
 
-The scene library and the saved session crossed the same boundary in the same
-release, for the same reason. A release after v0.9.0 reads the scenes and the
-session v0.9.0 wrote and upgrades both files the first time it starts. After
-that, v0.9.0 does not start on the same data directory: it refuses the
-upgraded scene library and leaves the file untouched. To return to v0.9.0,
-restore the data directory, or a backup, taken before the upgrade.
+## Going back to an older release
+
+Before 1.0, some releases also change how your scenes are stored. A newer release
+reads the older file and upgrades it the first time it starts. After that, the
+older release refuses to start on the same data directory and leaves the files
+untouched. This applies to going back from v0.10.0 to v0.9.0, and from v0.11.0 to
+anything before it. To return, restore the data directory, or a backup,
+taken before the upgrade.

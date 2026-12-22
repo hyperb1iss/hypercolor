@@ -1,193 +1,86 @@
 +++
 title = "MCP server"
-description = "Hypercolor's Model Context Protocol server: 22 tools, 6 resources, 4 prompts over Streamable HTTP. Canonical docs live in Agents."
+description = "The endpoint, settings, transport, access rules, and errors of Hypercolor's MCP server, for people writing or configuring a client."
 weight = 80
 +++
 
-Hypercolor ships a [Model Context Protocol](https://modelcontextprotocol.io/)
-server so AI agents can drive your lighting through structured tool calls instead
-of raw REST. It runs inside the daemon and speaks the MCP **Streamable HTTP**
-transport, mounted at `/mcp` on the same `:9420` port as everything else.
+Hypercolor's daemon includes a [Model Context Protocol](https://modelcontextprotocol.io/) server, so AI agents can read and change the lighting through typed tools. This page is about the connection itself. To connect an existing assistant, follow [MCP setup](@/agents/mcp-setup.md). What the server offers is documented under Agents: [tools](@/agents/tools-reference.md), [resources](@/agents/resources-reference.md), and [prompts](@/agents/prompt-templates.md).
 
-{% <callout type="info"> %}
-This page is the compact API-reference entry point for the MCP surface. The
-full, worked documentation (client setup, every tool schema, the resource
-shapes, and the prompt templates) lives in the **Agents** section. Start there:
+## Endpoint
 
-- [Agents & MCP overview](@/agents/_index.md): MCP vs CLI and the three primitives
-- [MCP setup](@/agents/mcp-setup.md): Claude Code / Desktop / Cursor / Zed config
-- [Tools reference](@/agents/tools-reference.md): all 22 tools, full JSON schema
-- [Resources reference](@/agents/resources-reference.md): the 6 `hypercolor://` resources
-- [Prompt templates](@/agents/prompt-templates.md): the 4 shipped prompts
-  {% </callout> %}
+{% <api_endpoint method="POST" path="/mcp"> %}
+Every MCP message: listing and calling tools, reading resources, fetching prompts. The path sits at the top level, not under `/api/v1`, and answers are MCP messages without the REST envelope.
+{% </api_endpoint> %}
 
-## The transport at a glance
+| | |
+|---|---|
+| Address | `http://localhost:9420/mcp` |
+| Transport | Streamable HTTP. There is no stdio program to launch |
+| Capabilities | Tools, resources, and prompts. Resource subscriptions are not offered, so read a resource again to see changes |
+| Default | Off. Until it is enabled, no MCP server answers at this path |
 
-The server is built on `rmcp`'s `StreamableHttpService`. One endpoint handles the
-whole protocol (tool listing and calls, resource reads, prompt fetches) over
-HTTP with optional Server-Sent Events for streaming.
+On connect the server also sends instructions for the model: read the state first, look at a capture after a change, and how zones are addressed.
 
-| Property      | Value                                                   |
-| ------------- | ------------------------------------------------------- |
-| Transport     | Streamable HTTP (`streamable-http`)                     |
-| Default URL   | `http://localhost:9420/mcp`                             |
-| Tools         | 22                                                      |
-| Resources     | 5 (`state`, `devices`, `effects`, `audio`, `scenes`)    |
-| Prompts       | 4 (`mood_lighting`, `troubleshoot`, `setup_automation`, `openrgb_setup`) |
-| Default state | **disabled**                                            |
+## Settings
 
-The server advertises tools, resources, and prompts in its capabilities and ships
-`instructions` that tell agents to read `hypercolor://state` or call `get_status`
-before making changes and to check `capture_canvas` after one.
-
-{% <callout type="warning"> %}
-**MCP is off by default.** Until you set `enabled = true` in the `[mcp]` config
-block, the daemon never mounts the `/mcp` route and the endpoint returns 404. The
-[MCP setup](@/agents/mcp-setup.md) page leads with enabling it, then walks the
-per-client config. Enable it there first.
-{% </callout> %}
-
-## Enable the server
-
-Add an `[mcp]` block to your Hypercolor config and restart the daemon. The
-defaults below match the daemon's `McpConfig`:
+All of these are in the `[mcp]` section of the [config file](@/guide/configuration.md#mcp) and take effect after a restart.
 
 ```toml
 [mcp]
-enabled = true            # off by default; this is the switch
-base_path = "/mcp"        # endpoint path under :9420
-stateful_mode = true      # session-tracked transport
-json_response = false     # SSE streaming responses (set true for plain JSON)
-sse_keep_alive_secs = 15  # SSE keepalive interval; 0 disables keepalive
+enabled = true
 ```
 
-Only `enabled = true` is required. Everything else has a sane default, so the
-shortest working config is a single line plus the header.
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Serve MCP |
+| `base_path` | `"/mcp"` | Where it is served. A missing leading slash is added and trailing ones are dropped. An empty value or `"/"` means `/mcp` |
+| `stateful_mode` | `true` | Keep a session for clients that speak a protocol version older than `2026-07-28`. Newer clients never have one |
+| `json_response` | `false` | Answer with one JSON body instead of an event stream, for clients that cannot read streams |
+| `sse_keep_alive_secs` | `15` | Seconds between keep-alive messages on an open stream. `0` sends none |
 
-## Connect a client
+## Access
 
-Any MCP client that speaks Streamable HTTP can connect at the endpoint above.
-For Claude Code, point a server entry at it:
+- **From the same computer** no key is needed.
+- **From elsewhere, by address,** the server refuses. It accepts only `localhost`, `127.0.0.1`, and `::1` in the `Host` header and answers anything else with `403` and `Forbidden: Host header is not allowed`. The `network.allowed_hosts` setting does not change this. Use an [SSH tunnel](@/agents/mcp-setup.md#agent-on-another-computer), or a reverse proxy that sends `Host: localhost:9420`.
+- **Requests a proxy relays for another computer** need the control key as `Authorization: Bearer <key>`. A read-only key is refused, because every MCP message is a `POST`. The key is not accepted as a `?token=` parameter here.
+
+[Authentication and security](@/api/auth-and-security.md) covers keys, network access, and rate limits, which apply to MCP as they do to REST.
+
+## Errors
+
+A tool call that fails still gets a normal answer: a tool result with `isError` set to `true`, so the model sees what went wrong and can correct itself. Its structured content has a `code`, a `message`, and often `details`:
 
 ```json
 {
-  "mcpServers": {
-    "hypercolor": {
-      "type": "streamable-http",
-      "url": "http://localhost:9420/mcp"
-    }
+  "code": -32602,
+  "message": "invalid parameter 'query': selector 'color' is ambiguous",
+  "details": {
+    "kind": "ambiguous",
+    "parameter": "query",
+    "query": "color",
+    "candidates": [
+      { "id": "08d75535-1bd9-48e1-a970-2ef5406bf561", "name": "Color Wave" },
+      { "id": "4c1f0a52-7d3e-4b8a-9e61-2f5d8c7b1a90", "name": "Color Zones" }
+    ]
   }
 }
 ```
 
-Claude Desktop reaches the same endpoint through an `mcp-remote` bridge, and
-Cursor and Zed each have their own config shape. The copy-paste blocks for all of
-them live on the [MCP setup](@/agents/mcp-setup.md) page.
+| `code` | Meaning |
+|---|---|
+| `-32602` | The arguments are wrong: an unknown one, a missing one, a value out of range, or a name that matches nothing (`"kind": "no_match"`) or several things (`"ambiguous"`) |
+| `-32000` | The current state does not allow it, such as an edit in a locked scene |
+| `-32601` | There is no tool of that name |
+| `-32603` | Something failed inside Hypercolor |
 
-## What the server exposes
+Arguments are checked strictly: a misspelled one is an error and is never ignored. Whole numbers may be written as `40` or `40.0`.
 
-The three MCP primitives map cleanly onto Hypercolor's engine.
+Asking for a resource or a prompt that does not exist is a JSON-RPC error instead.
 
-{% <mermaid> %}
-graph TD
-A[MCP client] -->|tools| T[22 tools: set_effect, get_status, capture_canvas, ...]
-A -->|resources| R[6 resources: hypercolor://state, zones, devices, ...]
-A -->|prompts| P[4 prompts: mood_lighting, troubleshoot, setup_automation, openrgb_setup]
-T --> E[Daemon engine + event bus]
-R --> E
-{% </mermaid> %}
+## Stability
 
-**Tools** are actions and reads. Eleven are listed as `read_only` (`list_effects`,
-`get_devices`, `get_status`, `list_scenes`, `get_audio_state`, `get_sensor_data`,
-`get_layout`, `diagnose`, `openrgb_status`, `get_effect_console`,
-`capture_canvas`), and every tool carries an `idempotent` annotation so agents can
-reason about retries. Seven are non-idempotent: `set_effect`, `add_layer`,
-`set_color`, `create_scene`, and `set_display_face` because repeated calls
-replace or add state, `install_effect` because each call restarts the running
-page and returns a new console cursor, and `capture_canvas` because every call
-returns a new frame.
+Tool names and the shape of each tool's arguments follow the [1.x stability promise](@/api/stability.md). Texts such as descriptions, instructions, and error messages may change at any time.
 
-**Resources** are live read-only snapshots the agent can pull for context. The
-`hypercolor://audio` resource updates at roughly 10 Hz when audio is active (not
-per render frame) so it is a summary surface, not a spectrum stream.
+## MCP, REST, or the command line
 
-**Prompts** are guided workflows: `mood_lighting` (vibe to effect), `troubleshoot`
-(diagnostics-driven fixes, the only prompt with a required argument: `issue`), and
-`setup_automation` (scenes for external automation), and `openrgb_setup`
-(native-first hardware coverage).
-
-### Tool catalog
-
-{% <api_endpoint method="POST" path="/mcp"> %}
-Tool calls and all other MCP traffic flow through this single endpoint. The table
-below is a map; the [tools reference](@/agents/tools-reference.md) carries the full
-input schemas, defaults, enums, and a worked call plus response for each tool.
-{% </api_endpoint> %}
-
-| Tool                 | Read-only | Destructive | Idempotent |
-| -------------------- | --------- | ----------- | ---------- |
-| `set_effect`         | No        | Yes         | No         |
-| `add_layer`          | No        | No          | No         |
-| `list_effects`       | Yes       | No          | Yes        |
-| `set_color`          | No        | Yes         | No         |
-| `set_output_power`   | No        | No          | Yes        |
-| `clear_zone`         | No        | Yes         | Yes        |
-| `adjust_controls`    | No        | No          | Yes        |
-| `get_devices`        | Yes       | No          | Yes        |
-| `set_brightness`     | No        | No          | Yes        |
-| `get_status`         | Yes       | No          | Yes        |
-| `activate_scene`     | No        | Yes         | Yes        |
-| `list_scenes`        | Yes       | No          | Yes        |
-| `create_scene`       | No        | No          | No         |
-| `get_audio_state`    | Yes       | No          | Yes        |
-| `get_sensor_data`    | Yes       | No          | Yes        |
-| `set_display_face`   | No        | Yes         | No         |
-| `get_layout`         | Yes       | No          | Yes        |
-| `diagnose`           | Yes       | No          | Yes        |
-| `openrgb_status`     | Yes       | No          | Yes        |
-| `capture_canvas`     | Yes       | No          | No         |
-| `install_effect`     | No        | Yes         | No         |
-| `get_effect_console` | Yes       | No          | Yes        |
-
-`set_effect` resolves an effect by exact ID, exact case-insensitive name, or a
-unique case-insensitive name substring. Scene, zone, layer, device, output, and
-display face selectors follow the same deterministic policy. No match or an ambiguous
-substring returns structured candidate details instead of choosing silently.
-Color text keeps its separate CSS and natural-language resolver. Zones are
-flexible partitions of the rig and scenes are what they show; the tools follow
-that vocabulary exactly. `activate_scene` and `create_scene` take `zones`, a list
-of zone IDs or exact names, to act on part of the rig.
-
-### Resources
-
-| URI                    | Updates                           |
-| ---------------------- | --------------------------------- |
-| `hypercolor://state`   | on every state change             |
-| `hypercolor://zones`   | when zones change                 |
-| `hypercolor://devices` | on device connect/disconnect      |
-| `hypercolor://effects` | when effects are added or removed |
-| `hypercolor://scenes`  | when scenes change                |
-| `hypercolor://audio`   | ~10 Hz while audio is active      |
-
-## CLI as the scripting alternative
-
-MCP is the structured-agent path. The `hypercolor` CLI is the scripting path for
-the same engine, and it carries a few capabilities MCP does not, notably effect
-installation and rescan. The CLI exposes three distinct top-level commands that are
-easy to confuse:
-
-- `hypercolor server`: operate against the local daemon process
-- `hypercolor servers`: manage multiple known daemon endpoints
-- `hypercolor service`: manage the daemon as a system service
-
-There is no MCP command in the CLI, and there is no install-or-rescan tool over
-MCP, so a build-and-apply workflow crosses from MCP to the CLI. See
-[CLI scripting for agents](@/agents/cli-scripting.md) and the
-[CLI reference](@/api/cli.md) for the full command tree.
-
-## Where to go next
-
-- [Agents & MCP overview](@/agents/_index.md): the canonical MCP home
-- [MCP setup](@/agents/mcp-setup.md): enable it, then configure your client
-- [Tools reference](@/agents/tools-reference.md): every tool's schema and a worked example
-- [REST API reference](@/api/rest.md): the surface MCP tools sit on top of
+MCP covers what an assistant needs in a conversation. It has no tool to take a scene off, save a snapshot, delete a scene, create or rename zones, edit layouts, scan for devices, or pair them. For those use the [CLI](@/api/cli.md) or [REST](@/api/rest.md), which also suit programs that run without a model.

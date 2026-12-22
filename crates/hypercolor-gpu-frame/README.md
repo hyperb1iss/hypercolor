@@ -22,24 +22,24 @@ frame.
 
 ## Key types
 
-- `ImportedEffectFrame` — the frame itself: dimensions, format, allocation
+- `ImportedEffectFrame`: the frame itself: dimensions, format, allocation
   identity, content generation, row origin, the imported `wgpu::Texture` and its
   default view, a lifetime lease, and timing counters.
-- `ImportedFrameAllocationId` — opaque, producer-scoped identity of one GPU
+- `ImportedFrameAllocationId`: opaque, producer-scoped identity of one GPU
   allocation. Deliberately separate from `content_generation`, so a consumer can
   tell "same allocation, new contents" from "new allocation".
-- `ImportedFrameFormat` — neutral pixel format (`Rgba8Unorm`, `Bgra8Unorm`,
+- `ImportedFrameFormat`: neutral pixel format (`Rgba8Unorm`, `Bgra8Unorm`,
   `Rgba16Float`, `R8Unorm`, and more). Non-exhaustive; each interop crate adds
   its own extension trait to project it onto native format constants.
-- `FrameOrigin` — `TopLeft` or `BottomLeft` row convention, so the compositor
+- `FrameOrigin`: `TopLeft` or `BottomLeft` row convention, so the compositor
   never has to guess whether a producer flips.
-- `ImportedFrameLease` — a cloneable lifetime token holding
+- `ImportedFrameLease`: a cloneable lifetime token holding
   `Arc<dyn Send + Sync>`. It retains a platform-owned resource for as long as
   the frame lives without exposing the native type, and `retains_same_owner`
   compares two frames by allocation.
-- `ImportedFrameTimings` — optional `blit_us`, `wrap_us`, and `sync_us` phases
+- `ImportedFrameTimings`: optional `blit_us`, `wrap_us`, and `sync_us` phases
   plus a required `total_us`, for import observability.
-- `GpuFrameImportFallbackReason` and the `GpuFrameImportError` trait — the
+- `GpuFrameImportFallbackReason` and the `GpuFrameImportError` trait: the
   stable diagnostic vocabulary a platform error maps into so shared code can log
   and route a failure without matching on a platform error type.
 
@@ -52,6 +52,6 @@ frame.
 
 ---
 
-Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor) — open-source
+Part of [Hypercolor](https://github.com/hyperb1iss/hypercolor), open-source
 RGB lighting orchestration for Linux, Windows, and macOS. Licensed under
 Apache-2.0.

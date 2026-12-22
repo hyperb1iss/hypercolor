@@ -1,219 +1,55 @@
 +++
 title = "First launch"
-description = "What happens the first time Hypercolor runs: app starts, daemon boots, single-instance guard, the first-run wizard, and the tray appearing."
+description = "What you see the first time Hypercolor runs: the welcome card, the tray icon, the effect that is already playing, and how to start without the desktop app."
 weight = 60
 +++
 
-The first time you open Hypercolor, several things happen in quick succession. The app
-shell starts, the daemon boots inside it, a single-instance guard fires, and a welcome
-wizard guides you through the three setup decisions that matter most. This page walks you
-through each stage so you know what to expect and can intervene if anything stalls.
+This page covers the first minute with Hypercolor: what starts, what it asks you, and what it does on its own. When you're past it, the [Quick start](@/guide/quick-start.md) takes you from there to a saved setup.
 
----
+## With the desktop app
 
-## What "the app" actually is
+Opening Hypercolor starts two programs. The **app** is the window and the tray icon. The **daemon** is the engine behind it, which finds your devices and draws the lighting. The app starts the daemon for you, restarts it if it crashes, and uses one that is already running instead of starting a second.
 
-Hypercolor ships as two cooperating processes: the **app** (`hypercolor-app`) and the
-**daemon** (`hypercolor-daemon`). When you launch the desktop installer build, you are
-launching the app, a Tauri native shell that owns the window, the system tray, and
-autostart registration. The app *supervises* the daemon as a child process, starting it
-automatically and keeping it running for you.
+Closing the window leaves both running, so your lights stay on. Click the tray icon or choose **Show Window** in its menu to bring the window back, and choose **Quit** there to stop everything. Opening Hypercolor again while it is running brings up the window you already have. [Desktop app](@/guide/desktop-app.md) covers the tray menu, logs, and the rest.
 
-The daemon is the real engine: it runs the render loop, hosts the REST and WebSocket API
-on port 9420, discovers devices, and applies effects. The app's built-in web UI connects
-to the daemon at that address and is what you see in the window.
+### The welcome card
 
-If you are running Hypercolor headless (no desktop app), you start `hypercolor-daemon`
-directly, and the single-instance guard and first-run wizard are app-only features. See
-[The pieces](@/guide/the-pieces.md) for the full mental model.
+On a fresh install, a **Welcome to Hypercolor** card appears over the dashboard. It points you to where devices, effects, and hardware support live, and it has one setting: **Start at sign in**. That starts on, because most people want their lights to come up with their computer. When Hypercolor starts this way, it goes straight to the tray without opening a window.
 
----
+Depending on your machine, the card may also offer one of these. Either one closes the card and opens the **Device Discovery** settings:
 
-## Launch sequence
+- **Explore OpenRGB setup** appears when you have USB devices that may have lighting and that no Hypercolor driver handles. [OpenRGB can fill that gap](@/hardware/openrgb-fallback.md).
+- **Set up RGB hardware support** appears on Windows when your motherboard comes from a brand that often has built-in lighting and Hypercolor can't reach it yet. Motherboard and memory lighting needs a small system driver called PawnIO, and Windows asks for administrator approval to install it. [Motherboard and memory lighting](@/hardware/smbus-i2c.md) explains what gets installed and which boards work. Quit other lighting software before you install it, since two programs driving the same hardware cause glitches.
 
-### 1. App starts
+Press **Let's go** or Escape to save your choice and close the card. It won't come back on its own. To see it again, use **Show welcome again** under **Settings**, **System**, then restart the app. You can change **Start at Sign In** later under **Settings**, **Behavior**.
 
-The app reads any command-line flags it was given:
+The card is part of the desktop app, so you won't see it when you open the web UI in a browser.
 
-- `--minimized` or `--hidden`: start with the window hidden (used by autostart).
-- `--show`: if another instance is already running, bring its window to the front.
-- `--quit`: if another instance is already running, tell it to exit.
+## Without the desktop app
 
-On Linux, the WebKit environment is checked first; if the required environment variables
-are absent the binary re-execs itself with the correct setup.
-
-### 2. Single-instance guard
-
-The app uses `tauri-plugin-single-instance`. If a second copy of the app launches while
-one is already running, the new copy forwards its arguments to the running instance and
-exits. This means:
-
-- Launching from your application menu when the app is already in the tray brings the
-  window to the front. It does not start a second daemon.
-- The `--quit` flag routes through the same mechanism and gracefully stops the running
-  instance.
-
-The daemon has its own independent single-instance guard (`single_instance::SingleInstance`
-keyed to `"hypercolor-daemon"` on Linux/Windows, and a lockfile under the system temp
-directory on macOS). If you somehow launch `hypercolor-daemon` directly while the app's
-supervised daemon is running, the second daemon prints `hypercolor-daemon is already
-running; exiting` and stops immediately.
-
-### 3. Daemon supervisor starts
-
-Inside the app's `setup` hook, the daemon supervisor checks whether a daemon is already
-answering on the API port. If one is, it reuses that instance; on Linux it will also try a
-systemd user service. Otherwise it spawns the daemon child process and monitors it. The
-daemon binds to `127.0.0.1:9420` by default (loopback only) and starts the render loop.
-Bundle resources, including bundled effect HTML files, are unpacked to the data directory
-if they have not been installed yet.
-
-### 4. Tray icon appears
-
-The tray icon registers immediately after the window is created. You will see the
-Hypercolor mark in your notification area. The tray is live even when the window is hidden,
-giving you quick access to effects, brightness, and controls without opening the full UI.
-
-### 5. Webview window opens
-
-The app opens a native window (default 1200×800 px, minimum 800×500 px) pointing at
-`http://localhost:9420`, the daemon's embedded web UI. Links that open new pages route to
-your system browser rather than opening additional in-app tabs.
-
----
-
-## The first-run wizard
-
-On a fresh install the desktop app asks the Tauri backend whether the first-run marker
-file exists, and shows the **Welcome to Hypercolor** overlay before you reach the
-dashboard when it does not. The check is a Tauri command, so the wizard appears only
-inside the desktop app, never in a plain browser pointed at `:9420`.
-
-The wizard is a single centered card. It covers three orientation topics and one
-preference toggle.
-
-### Devices
-
-> "Add network lights from the Devices page. mDNS picks most up automatically."
-
-USB devices are discovered automatically once udev rules are installed. Network devices
-(WLED, Nanoleaf, Hue, Govee) are picked up via mDNS without configuration on most
-networks. If a device does not appear, see [Finding devices](@/guide/finding-devices.md).
-
-### Effects
-
-> "Pick a built-in look from Effects or wire one to an audio or capture source."
-
-The effects library is waiting for you right after the wizard. Audio-reactive effects need
-a monitor source configured. See [Audio setup](@/guide/audio-setup.md).
-
-### Hardware support (Windows only)
-
-> "On Windows, Settings → Device Discovery can install motherboard SMBus access."
-
-USB-HID and network devices work on Windows without any extra step. Motherboard and DRAM
-RGB zones use the SMBus bus, which requires an additional kernel-level driver called
-**PawnIO**. The wizard surfaces a "Set up RGB hardware support" button when:
-
-- The host is Windows.
-- WMI reports a motherboard vendor whose lighting may need SMBus access.
-  Hypercolor drives supported ASUS Aura hardware natively. MSI, Gigabyte,
-  ASRock, and other vendors may use the separately installed
-  [OpenRGB bridge](@/hardware/openrgb-fallback.md).
-- The SMBus broker service (`HypercolorSmBus`) is not already running.
-
-If those conditions are not met (you are on Linux or macOS, your board is not
-RGB-capable, or PawnIO is already installed), the hardware support row does not appear.
-
-Clicking "Set up RGB hardware support" dismisses the wizard and navigates you to
-Settings → Device Discovery where an elevated installer flow handles PawnIO, the SMBus
-broker service (`HypercolorSmBus`), and five kernel modules
-(`SmbusI801.bin`, `SmbusPIIX4.bin`, `SmbusNCT6793.bin`, `IntelMSR.bin`, `AMDFamily17.bin`).
-Installation requires a UAC elevation prompt (PowerShell running
-`install-windows-hardware-support.ps1`).
-
-{% <callout type="warning"> %}
-If another RGB tool is running (SignalRGB, Corsair iCUE, ASUS Armoury Crate, MSI Center,
-Gigabyte RGB Fusion, Razer Synapse, and others), it may already hold the SMBus or the HID
-device open.
-The wizard detects and lists conflicting services so you can close them before clicking
-"Install support." Two RGB managers fighting for the same bus produces unpredictable
-behavior.
-{% </callout> %}
-
-### Start at sign in
-
-A toggle in the wizard card controls **autostart**. It defaults to on, since most users
-who installed an RGB orchestration tool want it running with their session. The toggle
-registers or removes a system-level autostart entry (LaunchAgent on macOS, the Tauri
-autostart plugin mechanism on Windows and Linux). When autostart fires, the app starts
-with `--minimized`, so it goes directly to the tray without opening the window.
-
-You can change this preference at any time in Settings → Session.
-
-### "Let's go"
-
-Clicking "Let's go" (or pressing Escape) applies the autostart choice and writes a marker
-file to disk. The overlay will not appear again on subsequent launches.
-
-The marker file lives at:
-
-| Platform | Path |
-|---|---|
-| Linux | `~/.local/share/hypercolor/first-run-complete` |
-| Windows | `%LOCALAPPDATA%\hypercolor\first-run-complete` |
-| macOS | `~/Library/Application Support/hypercolor/first-run-complete` |
-
-The file is empty; its presence is the entire state machine. Deleting it (or using
-"Show welcome again" in Developer settings) resets the wizard so it appears on the next
-launch.
-
----
-
-## After the wizard
-
-The window lands on the Hypercolor dashboard. The daemon is running, the tray is live,
-and device discovery is already in progress.
-
-On a fresh install the dashboard is already lit. The first time the daemon starts with no
-saved session, scenes, or library, it loads **Hyperbloom** into the default scene with its
-default controls, so the preview glows on its own and reacts to sound, and it seeds your
-favorites with Hyperbloom, Borealis, Bubble Garden, Plasma Engine, and Spectral Fire. This
-happens once: clear the scene or remove the favorites and they stay that way, and an
-upgraded install keeps exactly what it had. From here:
-
-- Head to **Devices** to confirm your hardware was found.
-- Open **Effects** to apply your first look.
-- Follow [Your first 10 minutes](@/guide/your-first-10-minutes.md) for an opinionated
-  path through the most useful features.
-
-If devices are missing, the [Finding devices](@/guide/finding-devices.md) guide covers
-USB udev rules, network mDNS, and per-protocol pairing.
-
-On macOS, Hyperbloom glows without reacting until it has something to listen to. The
-default audio source never falls back to your microphone before you have granted it
-access, so first boot asks for nothing unless a loopback-named device is already
-installed. Choose an input under **Device** in the Audio settings, a loopback driver
-such as BlackHole or Default Microphone, and macOS asks for Microphone permission then.
-See [Audio setup](@/guide/audio-setup.md#macos-install-a-loopback-driver).
-
----
-
-## Launching without the desktop app
-
-If you installed the daemon only (Linux server, headless setup, or manual `just daemon`
-from source), there is no wizard and no tray. The daemon starts, writes its config to
-`~/.config/hypercolor/hypercolor.toml` on first run, and listens on `:9420`. It applies
-the same first-run defaults, Hyperbloom in the default scene and the curated favorites,
-without any help from the app. You can
-reach the web UI at `http://localhost:9420` in a browser, or use the CLI or TUI:
+On a server, over SSH, or with a command-line install, start the daemon yourself. Both commands also bring it back every time you log in.
 
 ```bash
-# Check that the daemon is up
-hypercolor status
-
-# Open the terminal UI
-hypercolor tui
+hypercolor service enable && hypercolor service start   # Linux
+brew services start hypercolor                          # Homebrew, on macOS or Linux
 ```
 
-See [Quick start](@/guide/quick-start.md) for the CLI-first path.
+Then open [http://localhost:9420](http://localhost:9420) in a browser on the same machine, or run `hypercolor tui` for the terminal interface. By default the daemon only accepts connections from the machine it runs on. To reach it from another device, see [Configuration](@/guide/configuration.md#network).
+
+## What Hypercolor sets up for you
+
+The first time the daemon runs with nothing saved, it gives you something to look at:
+
+- It loads the **Hyperbloom** effect, so the dashboard glows right away. Your devices join in once you [add them to your canvas](@/guide/quick-start.md#2-add-them-to-your-canvas).
+- It fills your favorites with Hyperbloom, Borealis, Bubble Garden, Plasma Engine, and Spectral Fire.
+
+This happens once. Change the effect, clear it, or remove the favorites, and Hypercolor leaves them the way you left them. Upgrading never touches an existing setup.
+
+Hyperbloom also moves with sound when Hypercolor can hear what your computer is playing. On Linux and Windows that usually works without any setup. macOS needs one extra step, covered in [Audio setup](@/guide/audio-setup.md).
+
+## If something looks wrong
+
+- **Your devices are listed but dark.** New devices wait until you [add them to your canvas](@/guide/quick-start.md#2-add-them-to-your-canvas).
+- **Your devices are missing.** See [Finding devices](@/guide/finding-devices.md).
+- **The tray menu says "Hypercolor isn't responding".** The daemon is still starting. Give it a few seconds, then check [Common issues](@/troubleshooting/common-issues.md).
+- **The lights flicker or ignore Hypercolor.** Another lighting program is probably running. See [Conflicting software](@/hardware/conflicting-software.md).
