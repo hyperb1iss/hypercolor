@@ -306,6 +306,9 @@ fn animated_webp_loop_timing_is_deterministic() {
 /// in order, however little it decodes to.
 #[test]
 fn a_run_of_too_many_frames_streams_in_order() {
+    const LAST_SHOWN: usize = 79;
+    const WINDOW_FRAMES: usize = 32;
+
     let colors = numbered_colors(16_400);
     let producer = MediaProducer::from_bytes(&gif_bytes(1, &colors), "image/gif")
         .expect("a long GIF should stream");
@@ -313,24 +316,28 @@ fn a_run_of_too_many_frames_streams_in_order() {
 
     assert!(producer.is_streaming());
     assert!(producer.error().is_none());
-    for (step, color) in colors.iter().enumerate().take(80) {
+    for (step, color) in colors.iter().enumerate().take(LAST_SHOWN + 1) {
         assert_eq!(
             streamed_pixel(&producer, &playback, step_ms(step), *color),
             rgba(*color),
             "step {step}"
         );
     }
-    // The playhead never passes the newest decoded frame, so a jump ahead
-    // lands inside the window and not past it.
+
+    // Hold the playhead while the decoder fills the window, including the
+    // frame on screen. A jump must stop at the newest frame in that window.
+    let decoded = LAST_SHOWN + WINDOW_FRAMES;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while producer.frame_count() < decoded && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(producer.frame_count(), decoded, "the window should fill");
+
     let jumped = producer
         .frame(&playback, 600_000)
         .map(|canvas| canvas.get_pixel(0, 0))
         .expect("a frame after the jump");
-    let landed = colors
-        .iter()
-        .position(|color| rgba(*color) == jumped)
-        .expect("a frame of the run");
-    assert!((80..=112).contains(&landed), "landed on frame {landed}");
+    assert_eq!(jumped, rgba(colors[decoded - 1]));
 }
 
 /// A run that decodes to more than is held whole streams from its first
