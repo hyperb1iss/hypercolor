@@ -23,9 +23,14 @@ current effect and scene first (`hypercolor zones list -j` or `hypercolor://zone
 it back when you finish. Better still, work in a scene of your own and delete it afterwards:
 
 ```bash
-hypercolor scenes create "Effect preview" --zone Desk
-hypercolor scenes activate "Effect preview" --transition 0
+hypercolor scenes create "Effect preview" --zone Desk -j | jq -r .id    # note this ID
+hypercolor scenes activate <scene-id> --transition 0
+hypercolor zones list -j | jq -r '.items[] | select(.name == "Desk") | .scene.id'
 ```
+
+Go on only if the last command prints your ID. A scene with a higher priority stays on top of
+yours, and then everything you apply is saved into that one. When you are done, run
+`hypercolor scenes delete <scene-id> --yes`.
 
 ## The loop
 

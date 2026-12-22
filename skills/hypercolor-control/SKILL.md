@@ -26,9 +26,13 @@ smallest thing that does the job, look at the result, and leave a way back.
 | **`hypercolor` CLI** | You have a shell. Also needed for what MCP lacks: taking a scene off, snapshots, deleting scenes, layouts, pairing, config, the service |
 | **REST** on `http://localhost:9420/api/v1` | You have HTTP and nothing else, or the CLI is not on `PATH` |
 
-All of them act on the same live state, so mixing them is fine. `references/surfaces.md` has
-JSON shapes, REST equivalents, where the CLI binary hides on Windows and macOS, API keys,
-remote daemons, and how to turn MCP on.
+**Check that they reach the same rig before you mix them.** MCP talks to the address it was
+registered with, the CLI to its saved profile, and REST to the URL you type, and those can be
+different machines. Every rig has its own zone IDs, so compare the ones in `get_status`,
+`hypercolor zones list -j`, and `GET /scene/zones`. If they differ, use one surface only.
+
+`references/surfaces.md` has JSON shapes, REST equivalents, where the CLI binary hides on
+Windows and macOS, API keys, remote daemons, and how to turn MCP on.
 
 `bunx hypercolor` is a different program: the effect authoring tool of an SDK workspace.
 
@@ -57,7 +61,8 @@ one zone; "turn the lights off" is the rig. When a request could be either, the 
 usually settles it.
 
 **What happens when you leave the zone out differs by action.** Effects, colors, `patch`, and
-`reset` go to the primary zone. Brightness, power, and `effects stop` cover the whole rig.
+`reset` go to the primary zone. Brightness, power, `clear_zone`, and `effects stop` cover the
+whole rig: `clear_zone` without a `zone` empties **every** lighting zone and stops output.
 
 ## Common requests
 
@@ -94,14 +99,23 @@ apply it with `POST /api/v1/effects/{effect}/presets/{preset}/apply`, a JSON con
 command. Worse, when the zone shows a saved scene whose `mutation_mode` is `live`, your edit
 is **saved into that scene**. Choose one of these first.
 
-**Trying something out: work in a scene of your own.** Everything beneath stays untouched.
+**Trying something out: work in a scene of your own.** Everything beneath stays untouched, as
+long as your scene really is the one on top. Another scene can have a higher priority, and then
+your activation succeeds, changes nothing, and your next edit lands in **their** scene. So look
+before you edit:
 
 ```bash
-hypercolor scenes create "Agent preview" --zone Desk
-hypercolor scenes activate "Agent preview" --transition 0
+hypercolor scenes create "Agent preview" --zone Desk -j | jq -r .id    # note this ID
+hypercolor scenes activate <scene-id> --transition 0
+hypercolor zones list -j | jq -r '.items[] | select(.name == "Desk") | .scene.id'
+```
+
+Go on only if the last command prints your ID. If it doesn't, delete your scene and ask.
+
+```bash
 hypercolor effects activate borealis --zone Desk
 # they say no thanks: the zone goes back to exactly what it showed
-hypercolor scenes delete "Agent preview" --yes
+hypercolor scenes delete <scene-id> --yes
 ```
 
 Name the zones. A scene that covers every zone also covers the ones you never fill, and
@@ -110,17 +124,26 @@ those go dark. If they love it, leave the scene on: it is already saved.
 **Changing the look for good: take a snapshot first.**
 
 ```bash
-hypercolor scenes snapshot "Before tonight" --zone Desk
+hypercolor scenes snapshot "Before tonight" --zone Desk -j | jq -r .id    # note this ID
 hypercolor effects activate borealis --zone Desk
 # undo
-hypercolor scenes activate "Before tonight" --zone Desk
+hypercolor scenes activate <snapshot-id> --zone Desk
 ```
 
-**Only MCP, no shell.** Note each zone's `scene` from `hypercolor://zones` first. Work in your
-own scene as above (`create_scene`, `activate_scene`, `set_effect`), then put the noted scene
-back on in the same zones with `activate_scene {name, zones}`. If the zone showed Default,
-that is `activate_scene {name:"Default", zones:["Desk"]}`. Your scene stays in the list until
-someone deletes it, so say so.
+**Always use the ID you noted.** Two scenes can have the same name, and then the name finds
+neither.
+
+**Only MCP, no shell.** Note each zone's `scene` from `hypercolor://zones` first. Then
+`create_scene`, `activate_scene`, check in `hypercolor://zones` that the zone shows your scene,
+and `set_effect`. MCP cannot take a single scene off, so the undo is less exact:
+
+1. `activate_scene {name:"Default", zones:["Desk"]}` takes every saved scene off that zone.
+2. If the zone showed a saved scene before, put it back: `activate_scene {name:"<its ID>",
+   zones:["Desk"]}`.
+
+Skip step 1 and your preview stays underneath, and comes back when the owner takes theirs off.
+Other scenes that lay beneath are off now, and a locked scene forgets power and brightness
+changed since it went on. Your scene also stays in the list until someone deletes it. Say so.
 
 - `activate_scene {name:"Default"}` without `zones` takes **every** saved scene off the rig,
   including ones the owner put on. It is not an undo for your change.
@@ -142,7 +165,7 @@ someone deletes it, so say so.
   `set_effect` and `add_layer` want plain ones: `{"speed": 2}`. Details in
   `references/surfaces.md`.
 - **A locked scene** (`mutation_mode: "snapshot"`) refuses layer and control edits. Choosing a
-  new effect works, and takes that scene off the zone.
+  new effect works, and takes that scene off the zone, with any locked ones right beneath it.
 - **Brightness multiplies.** A zone at 20% under a global 50% is close to dark. MCP and CLI
   arguments use 0 to 100; REST bodies and CLI JSON use 0.0 to 1.0.
 - **On a rig with several zones, `capture_canvas` is a composite**: each zone is drawn only

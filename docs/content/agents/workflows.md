@@ -42,6 +42,8 @@ The desk shows "Deep Work", and that scene is `live`. An effect applied now woul
 { "name": "Agent preview", "transition_ms": 0 }
 ```
 
+Then it reads the zones again. The desk should now show "Agent preview". If it still shows another scene, that one has a higher priority, and the agent should stop and ask, because its next change would be saved there.
+
 **3. Find something that fits**, with the controls it offers:
 
 ```json
@@ -95,20 +97,22 @@ The desk shows "Deep Work", and that scene is `live`. An effect applied now woul
 
 > Hm, no. Go back to what I had.
 
-With the command line, the agent deletes its scene, and the desk shows "Deep Work" again, unchanged:
+With the command line, the agent deletes its scene by the ID that `create_scene` returned, and the desk shows "Deep Work" again, unchanged:
 
 ```bash
-hypercolor scenes delete "Agent preview" --yes
+hypercolor scenes delete <scene-id> --yes
 ```
 
-There is no MCP tool that takes a scene off or deletes one. With MCP alone, the agent puts the scene it saw in step 1 back on, in that zone:
+There is no MCP tool that takes one scene off or deletes one. With MCP alone, the agent clears the saved scenes from that zone, then puts back the one it saw in step 1:
 
 ```json
+// activate_scene
+{ "name": "Default", "zones": ["Desk"] }
 // activate_scene
 { "name": "Deep Work", "zones": ["Desk"] }
 ```
 
-"Agent preview" then stays in your scene list until you delete it, and a good agent tells you so. It should not activate `Default` without `zones`, which would take every saved scene off your whole rig.
+This is close, but not exact. If other scenes were waiting beneath "Deep Work" on the desk, they are off now. "Agent preview" also stays in your scene list until you delete it, and a good agent tells you both. It should never activate `Default` without `zones`, which would take every saved scene off your whole rig.
 
 ## Workflow B: a scene for part of the rig
 

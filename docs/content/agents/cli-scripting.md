@@ -97,20 +97,28 @@ hypercolor effects capture -o look.png
 Applying an effect replaces what the zone showed, and there is no undo command. Make one:
 
 ```bash
-hypercolor scenes snapshot "Before" --zone Desk
+hypercolor scenes snapshot "Before" --zone Desk -j | jq -r .id   # prints the new scene's ID
 hypercolor effects activate borealis --zone Desk
 
 # and back
-hypercolor scenes activate "Before" --zone Desk
+hypercolor scenes activate <scene-id> --zone Desk
 ```
 
-To try things without touching any scene you have, use a scene of your own and delete it afterwards. The zone then goes back to what is underneath:
+Use the ID and not the name. Two scenes can have the same name, and then the name finds neither of them.
+
+To try things without touching any scene you have, use a scene of your own:
 
 ```bash
-hypercolor scenes create "Trying out" --zone Desk
-hypercolor scenes activate "Trying out" --transition 0
+hypercolor scenes create "Trying out" --zone Desk -j | jq -r .id
+hypercolor scenes activate <scene-id> --transition 0
+hypercolor zones list -j | jq -r '.items[] | select(.name == "Desk") | .scene.id'
+```
+
+The last command should print the same ID. If it prints another one, a scene with a higher priority is on top, and your changes would be saved into that scene. Otherwise try what you like, then delete the scene. The zone goes back to what is underneath:
+
+```bash
 hypercolor effects activate borealis --zone Desk
-hypercolor scenes delete "Trying out" --yes
+hypercolor scenes delete <scene-id> --yes
 ```
 
 [Scenes and snapshots](@/guide/scenes-and-snapshots.md) explains how scenes stack.
@@ -175,23 +183,27 @@ If you may rename the scene later, use its ID, which `hypercolor scenes list -j`
 
 ## Lights that tell you something
 
-A signal should also go away again. Prepare a scene for it once:
+A signal should also go away again. Prepare a scene for it once, and check as [above](#put-it-back) that the zone shows it before you fill it:
 
 ```bash
-hypercolor scenes create "Build failed" --zone Desk
-hypercolor scenes activate "Build failed" --transition 0
+hypercolor scenes create "Build failed" --zone Desk -j | jq -r .id
+hypercolor scenes activate <scene-id> --transition 0
+hypercolor zones list -j | jq -r '.items[] | select(.name == "Desk") | .scene.id'
+```
+
+```bash
 hypercolor effects activate "Solid Color" --zone Desk --param color=#ff1030
-hypercolor scenes deactivate "Build failed"
+hypercolor scenes deactivate <scene-id>
 ```
 
 Then put it on and take it off from your script. The zone returns to what it was showing:
 
 ```bash
 if make; then
-  hypercolor scenes deactivate "Build failed" || true
+  hypercolor scenes deactivate <scene-id> || true
 else
   status=$?
-  hypercolor scenes activate "Build failed" --transition 0 || true
+  hypercolor scenes activate <scene-id> --transition 0 || true
   exit "$status"
 fi
 ```

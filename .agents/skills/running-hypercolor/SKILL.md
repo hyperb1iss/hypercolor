@@ -32,20 +32,29 @@ curl -s http://127.0.0.1:9420/api/v1/system | jq '.data.status | {version, confi
 - **Read only.** `GET` requests, `hypercolor status`, and `effects capture` change
   nothing. `diagnose` is a `POST`, but it only inspects.
 - **Do not change it without saying so first.** Say what will change, then work in
-  a scene of your own. Deleting it uncovers exactly what was there:
+  a scene of your own, and only once the zone really shows that scene. Another
+  scene with a higher priority stays on top, and your edit would be saved into it:
 
   ```bash
   export HYPERCOLOR_HOST=127.0.0.1 HYPERCOLOR_PORT=9420
-  scene=$(hypercolor scenes create "Agent test" --zone Desk -j | jq -r .id)
-  hypercolor scenes activate "$scene" --transition 0
-  # apply and look here
+  scene=$(hypercolor scenes create "Agent test" --zone Desk -j | jq -er .id) &&
+    hypercolor scenes activate "$scene" --transition 0 &&
+    shown=$(hypercolor zones list -j | jq -r '.items[] | select(.name == "Desk") | .scene.id') &&
+    [ "$shown" = "$scene" ] && echo "ready: $scene" || echo "STOP: do not apply anything"
+  ```
+
+  After `ready`, apply and look. Then delete the scene, which uncovers exactly
+  what was there. Do that after `STOP` too, if it was created:
+
+  ```bash
   hypercolor scenes delete "$scene" --yes
   ```
 
   The two variables matter: without them the CLI may follow a saved connection to
-  another machine, not the daemon `curl` just showed you. Keep the ID, since two
-  scenes can share a name. Brightness and power of the whole rig belong to no
-  scene, so note their old values. The `hypercolor-control` skill has the rest.
+  another machine, not the daemon `curl` just showed you. A key saved in that
+  connection is still sent, which on localhost is harmless. Brightness and power
+  of the whole rig belong to no scene, so note their old values. The
+  `hypercolor-control` skill has the rest.
 - **Do not stop it to free the port.** Run your own beside it, as below.
 
 These recipes look harmless and are not. Each one drives or changes whatever

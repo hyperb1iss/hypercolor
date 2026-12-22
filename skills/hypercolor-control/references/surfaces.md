@@ -49,11 +49,12 @@ expected.
 
 ### Turning it on
 
-MCP is off until the owner enables it, in the web UI (Settings, Connectivity, then Advanced under Network) or
-with the first command here. The change takes effect at the next start:
+MCP is off until the owner enables it, in the web UI (Settings, Connectivity, then Advanced
+under Network) or with the first command here. The change takes effect at the next start. Run
+both on the machine whose lights you mean, because `service` always acts on the local one:
 
 ```bash
-hypercolor config set mcp.enabled true
+hypercolor --host 127.0.0.1 config set mcp.enabled true
 hypercolor service restart        # Linux service or macOS LaunchAgent
 ```
 
@@ -120,7 +121,7 @@ or its complete name, URL-encoded. A layer is always its ID.
 | Everything that is on now, with layer IDs | `GET /scene` |
 | Zones | `GET /scene/zones`, `PATCH /scene/zones/{zone}` `{"brightness":0.4,"enabled":true,"audio":"none"}` |
 | Global power and brightness | `GET /output`, `PATCH /output` `{"power":"paused","brightness":0.5}` |
-| Apply an effect | `POST /effects/{id}/apply` `{"zone":"Desk","controls":{…}}` with tagged control values |
+| Apply an effect | `POST /effects/{id}/apply` `{"zone":"<zone ID>","controls":{…}}` with tagged control values. This and the preset apply refuse a zone name |
 | Patch a layer | `PATCH /scene/zones/{zone}/layers/{layer}/controls` `{"values":{…}}`. The zone and layer belong in the path only |
 | Put a scene on | `POST /scenes/{id}/activate` `{"zones":["Desk"],"transition_ms":1000}` |
 | Take one off | `POST /scene/deactivate` `{"scene":"Movie Night","zones":["Desk"]}` |
@@ -144,7 +145,8 @@ From another machine the daemon must be opened to the network and usually wants 
   `HYPERCOLOR_API_KEY`. `hypercolor servers discover` finds daemons on the network.
 - REST: `Authorization: Bearer <key>`.
 - MCP: tunnel it, because `/mcp` answers only to `localhost`:
-  `ssh -L 9420:127.0.0.1:9420 <host>`, then use `http://localhost:9420/mcp`. The tunnel ends on
-  the daemon's own machine, so no key is needed.
+  `ssh -o ExitOnForwardFailure=yes -L 19420:127.0.0.1:9420 <host>`, then register
+  `http://localhost:19420/mcp`. A port of its own keeps you from reaching a daemon on this
+  machine by mistake. The tunnel ends on the daemon's own machine, so no key is needed.
 
 Never print a key, put it in a script you hand over, or commit it.

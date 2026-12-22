@@ -23,7 +23,7 @@ Read `scene.{id,name,mutation_mode}` on each zone (`hypercolor zones list -j` or
 | The zone shows a scene that is | Edit layers or controls | New effect or color | Power and brightness |
 |---|---|---|---|
 | `live` | Saved into the scene as you go | Saved into the scene | Saved into the scene |
-| `snapshot` | Refused with a conflict | Takes that scene off the zone, unchanged, and plays in the one beneath | Works, forgotten at the next activation |
+| `snapshot` | Refused with a conflict | Takes that scene off the zone, unchanged, and plays in the first one beneath that is not locked | Works, forgotten at the next activation |
 
 `scenes snapshot` makes locked scenes, `scenes create` makes live ones. To build a look meant
 to stay fixed, tune it live and then snapshot it.
@@ -64,12 +64,13 @@ REST:
 | Stop it reacting to sound | `PATCH /scene/zones/{zone}` `{"audio":"none"}`, and `"rig"` to undo |
 | Delete | `DELETE /scene/zones/{zone}`. Its devices end up in no zone, and dark |
 
-`layout_device_id` comes from `GET /devices`. List `segments` to move one channel of a
-controller; leave it empty for the whole device. The primary zone cannot be deleted.
+`layout_device_id` comes from `GET /devices`. Leave `segments` empty only for a device with one
+segment. For a controller, name each one, or the daemon refuses and lists them for you in the
+error's `details.segments`. The primary zone cannot be deleted.
 
-A newly discovered device lands in no zone unless the active layout already places it. It is
-connected and dark until someone assigns it. That is the most common reason a "working" device
-shows nothing.
+A newly discovered device lands in no zone unless the active layout already places it, and it
+stays dark until someone assigns it. Most devices are not even connected before that and are
+listed as `known`. That is the most common reason a "working" device shows nothing.
 
 ## Screens
 

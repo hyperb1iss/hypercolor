@@ -174,10 +174,10 @@ The assistant should answer with your own zones and effects. Now read [Agent wor
 The simplest way, and the safest, is an SSH tunnel. On the computer with the agent:
 
 ```bash
-ssh -N -L 9420:127.0.0.1:9420 you@lighting-pc
+ssh -N -o ExitOnForwardFailure=yes -L 19420:127.0.0.1:9420 you@lighting-pc
 ```
 
-While it runs, `http://localhost:9420/mcp` on that computer is your Hypercolor. The tunnel ends on the lighting computer itself, so nothing has to be opened to the network and no key is needed.
+While it runs, `http://localhost:19420/mcp` on that computer is your Hypercolor, so register that address. The tunnel uses port 19420 because the agent's computer may run a Hypercolor of its own on 9420. It ends on the lighting computer itself, so nothing has to be opened to the network and no key is needed.
 
 Entering the other computer's address directly, such as `http://192.168.1.50:9420/mcp`, does not work. The MCP server answers only to the names `localhost`, `127.0.0.1`, and `::1`, and refuses others with `Forbidden: Host header is not allowed`, whatever key you send.
 

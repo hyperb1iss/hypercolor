@@ -91,23 +91,30 @@ automation:
 ## A build, a test run, a long command
 
 A signal should leave by itself. Put a scene on, and take that same scene off when it has done
-its job. Prepare it once:
+its job. Prepare it once, and note the ID that the first command prints:
 
 ```bash
-hypercolor scenes create "Build failed" --zone Desk
-hypercolor scenes activate "Build failed" --transition 0
+hypercolor scenes create "Build failed" --zone Desk -j | jq -r .id
+hypercolor scenes activate <scene-id> --transition 0
+hypercolor zones list -j | jq -r '.items[] | select(.name == "Desk") | .scene.id'
+```
+
+If the last command prints another ID, a scene with a higher priority is on top, and the next
+step would change that one. Otherwise fill the scene and take it off again:
+
+```bash
 hypercolor effects activate "Solid Color" --param color=#ff1030 --zone Desk
-hypercolor scenes deactivate "Build failed"
+hypercolor scenes deactivate <scene-id>
 ```
 
 Then, in the script:
 
 ```bash
 if make; then
-  hypercolor scenes deactivate "Build failed" || true
+  hypercolor scenes deactivate <scene-id> || true
 else
   status=$?
-  hypercolor scenes activate "Build failed" --transition 0 || true
+  hypercolor scenes activate <scene-id> --transition 0 || true
   exit "$status"
 fi
 ```
