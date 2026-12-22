@@ -610,7 +610,8 @@ widgets, so it links to the `mobile_only` pages those widgets lead to.
 
 The player carries two levels, and each says what it moves: the selected zone's
 brightness beside its name, and "All zones" for the whole rig. Previous, next,
-and random live on the preview, where their result shows.
+and random sit with the live picture, where their result shows: on the page's
+own preview, or beside the player's thumbnail on a page without one.
 
 In light mode the logo sits on `--gradient-brand-stage`, because the wordmark is
 drawn for dark.

@@ -40,7 +40,7 @@ Studio shows one zone at a time. Each LED zone is a tab in the page header, foll
 - The **device pane** on the left lists the devices in the open zone, the scene's other zones, and the hardware no zone claims yet.
 - The **Stage** in the center is the open zone's live canvas. The effect renders under the device boxes, and you drag, resize, and rotate them in place.
 
-The **composition panel** for the zone's layers slides in over the Stage when you click the now-playing chip.
+The **composition panel** for the zone's layers opens beside the Stage when you click the now-playing chip.
 
 Every edit commits as you make it. There is no Save button: device moves, canvas edits, and layer changes land immediately, and **Undo** (`Ctrl+Z`) takes back device moves, canvas edits, and zone changes one step at a time.
 

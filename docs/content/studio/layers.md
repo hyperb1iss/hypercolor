@@ -7,9 +7,9 @@ template = "page.html"
 
 Layers are how a single zone shows more than one thing at once. Each zone owns a stack of layers, and the engine composites them bottom-to-top into the finished image that drives that zone's LEDs or screen. A pulsing effect on the bottom, a logo clip blended over it, a color wash on top: that is a layer stack.
 
-You edit the stack in the **Layer Stack** panel. It opens from the Stage by clicking the now-playing chip, which slides the composition panel over the canvas. The panel always edits the stack of the tab you have open.
+You edit the stack in the **Layer Stack** panel. It opens from the Stage by clicking the now-playing chip, which opens the composition panel beside the canvas. The panel always edits the stack of the tab you have open.
 
-{{< img path="img/ui/studio.webp" alt="The Studio composition panel open over the Stage, showing the open zone's layer stack" />}}
+{{< img path="img/ui/studio.webp" alt="The Studio composition panel open beside the Stage, showing the open zone's layer stack" />}}
 
 This page covers adding layers, the 11 blend modes, opacity, the transform and color adjustments, reordering, the runtime health pill, and sending one face layer to every screen at once.
 

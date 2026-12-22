@@ -1,11 +1,11 @@
 +++
 title = "Workspace tour"
-description = "Guided tour of every Studio surface: the scene picker, the zone tab strip, the device pane, the Stage, the composition slide-over, and the narrow-viewport drawer."
+description = "Guided tour of every Studio surface: the scene picker, the zone tab strip, the device pane, the Stage, the composition panel, and the phone drawer."
 weight = 20
 template = "page.html"
 +++
 
-Studio shows one zone at a time. The page header carries the scene picker and a tab for every zone; below it, the device pane sits on the left and the Stage fills the center, and the composition panel slides in over the Stage when you summon it. There is no Save button anywhere: every edit commits as you make it. This page walks every surface in order, so you know what each control does before you start composing.
+Studio shows one zone at a time. The page header carries the scene picker and a tab for every zone; below it, the device pane sits on the left and the Stage fills the center, and the composition panel opens beside the Stage when you summon it. There is no Save button anywhere: every edit commits as you make it. This page walks every surface in order, so you know what each control does before you start composing.
 
 {{< img path="img/ui/studio.webp" alt="The Studio workspace: the scene picker and zone tabs in the header, the device pane on the left, the live Stage in the center" />}}
 
@@ -48,7 +48,7 @@ The device pane answers one question about the open tab: what is in this zone, a
 
 ### Search
 
-The search field sits at the top of the pane, and **/** jumps to it from anywhere on the page. It filters every section at once. It matches device names, channel names (the hardware's and your own renames), and the names of components bound to channels. Other zones with hits expand, other zones and the Unassigned section hide when they have none, and each count reads like `3 of 19` while a search is active. **Escape** clears the search; a second **Escape** leaves the field.
+The search field sits at the top of the pane, and **/** jumps to it from anywhere on the page. It filters every section at once. It matches device and brand names, channel names (the hardware's and your own renames), the names of components bound to channels, and the face a screen shows, and it lights the matching boxes on the canvas. Other zones with hits expand, other zones and the Unassigned section hide when they have none, and each count reads like `3 of 19` while a search is active. **Escape** clears the search; a second **Escape** leaves the field.
 
 ### This zone
 
@@ -80,7 +80,7 @@ The Stage is the workspace for whatever tab is open.
 
 ### An LED zone: the live canvas
 
-For an LED zone, the Stage *is* the spatial layout editor. The live effect renders under the device boxes, always on, and only the open zone's outputs appear. Boxes name themselves when their name fits; smaller boxes show their name on hover or selection. A press on overlapping boxes picks the smallest one under the pointer, and **Alt**-click reaches the boxes stacked beneath it. Below the canvas, a properties panel edits the selected output. The full editor is documented in [Layouts](@/studio/layouts.md).
+For an LED zone, the Stage *is* the spatial layout editor. The live effect renders under the device boxes, always on, and only the open zone's outputs appear. Boxes rest as thin lines without names, so the picture stays in front. Hovering a box names it and dims the rest, and selecting one draws a white outline and opens its card in the device pane. A press on overlapping boxes picks the smallest one under the pointer; **Alt**-click, or the **stacked** list in the bar under the canvas, reaches the ones beneath it. Below the canvas, a properties panel edits the selected output. The full editor is documented in [Layouts](@/studio/layouts.md).
 
 A zone with no devices shows **Drag devices here, or add them from Unassigned** over the canvas.
 
@@ -111,15 +111,15 @@ When the open zone or screen has a layer that failed to render or is missing its
 
 ## The now-playing chip
 
-The now-playing chip lives at the left of the Stage header for every zone and screen. It names the top layer of the stack (the effect's own name when the layer has no name of its own), or **No layers** when the stack is empty. With a screen selected the chip names that screen's face instead and reads **Face settings**, or **+ Face** when the screen shows none.
+The now-playing chip lives at the left of the Stage header for every zone and screen. It reads **Layers**, how many the zone has when there is more than one, and the name of the top one (the effect's own name when the layer has no name of its own), or **No layers** when the stack is empty. With a screen selected the chip names that screen's face instead and reads **Face settings**, or **+ Face** when the screen shows none.
 
-Clicking the chip toggles the composition slide-over. It is the way layer editing opens, which is what keeps the Stage uncluttered.
+Clicking the chip toggles the composition panel. It is the way layer editing opens, which is what keeps the Stage uncluttered.
 
-## The composition slide-over
+## The composition panel
 
-The composition panel slides in over the Stage from the right edge when you click the now-playing chip. It hosts the open zone's layer stack (the list of effects, faces, media, and other inputs), and it covers only the Stage, never the device pane or the tabs.
+The composition panel opens beside the canvas when you click the now-playing chip, or below it when the window is too narrow for both, so the live picture stays in view while you edit. It hosts the open zone's layer stack (the list of effects, faces, media, and other inputs).
 
-Dismiss it three ways: click the scrim behind it, click the close button in its top-right corner, or press `Escape`.
+Close it with the button in its top-right corner, by clicking the chip again, or with `Escape`.
 
 The panel is the same layer editor used everywhere layers are edited, so what you learn here transfers directly. Layer mechanics (adding a layer, blend modes, opacity, transforms, reordering, and per-layer health) are covered in [Layers](@/studio/layers.md), and live effect controls in [Effects and controls](@/studio/effects-and-controls.md).
 
@@ -127,9 +127,9 @@ The panel is the same layer editor used everywhere layers are edited, so what yo
 
 Deleting a zone shows a bar at the bottom of the Stage that reads **Deleted** and the zone's name, with an **Undo** button. It stays for eight seconds. Undo rebuilds the zone with its name, color, layers, brightness, whether it was on, position, and the devices it held. The bar and `Ctrl+Z` share one record, so a zone comes back once whichever you use. See [Zones](@/studio/zones.md#deleting-a-zone).
 
-## The narrow-viewport drawer
+## The phone drawer
 
-On narrow viewports the device pane collapses into a slide-over drawer to free the Stage. A **Devices** button appears in a strip below the header (it is hidden on wide viewports, where the pane sits beside the Stage).
+On a phone (below 768 pixels) the device pane collapses into a slide-over drawer to free the Stage, and a **Devices** button appears in a strip below the header. A tablet has room for the pane, so it stays on the page beneath the canvas, and the layers share that row when they are open.
 
 Tapping **Devices** slides the pane in from the left over a dark scrim. Opening another tab closes the drawer and reveals the Stage behind it. Tapping the scrim dismisses the drawer, and focusing the search field opens it.
 

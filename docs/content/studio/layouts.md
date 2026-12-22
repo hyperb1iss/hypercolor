@@ -91,7 +91,7 @@ Labels declutter the same way. A box's label is its name and LED count, or its r
 
 ## The properties panel
 
-Select a single output and the panel below the canvas opens its properties. With nothing selected it reads **Click an output on the canvas to edit its properties**.
+Select a single output and the panel below the canvas opens its properties. With nothing selected it counts the zone's devices and outputs and names the canvas gestures. In a narrow window the placement fields sit behind **Arrange**.
 
 The panel heads with the output's name and its channel (**Ch**) as the zone holds them, read-only. Below them sit the controls a canvas edit saves:
 
@@ -111,8 +111,9 @@ Click an output to select it. Shift-click adds or removes outputs from a multi-s
 Compound selection lets you treat a whole device, or a wired component, as one unit:
 
 - **Double-click** descends one level: from the whole canvas into a device, then into a component slot.
-- **Escape** ascends one level back out.
-- A breadcrumb in the corner shows your current depth.
+- **Escape** ascends one level back out, and so does the button in the canvas corner, which names the level you are in.
+
+Lights often sit on top of one another. When a click lands on a pile, the bar under the canvas says how many are **stacked** there. Open it for a named list: pointing at a name lights its box, and choosing one selects that light alone. **Alt**-click steps down through the pile without the list.
 
 When more than one output is selected, the properties panel switches to group controls for aligning, distributing, packing, and mirroring the set, plus its position, rotation, and scale.
 

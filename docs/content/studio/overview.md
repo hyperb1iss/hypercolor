@@ -40,7 +40,7 @@ For the zone lifecycle (add, rename, color, turn on or off, dim, reorder, delete
 
 Opening a zone's tab loads two things: its layer stack and its layout.
 
-The **layer stack** is the zone's set of inputs. You stack an effect, drop a gif on top, blend a screen capture underneath, and the compositor renders the result. Layers are authored bottom to top, with blend modes, opacity, and per-layer transform and color controls. The stack opens as a slide-over panel over the Stage when you want it, so it never crowds the canvas while you are just watching. See [layers](@/studio/layers.md) for the stack editor.
+The **layer stack** is the zone's set of inputs. You stack an effect, drop a gif on top, blend a screen capture underneath, and the compositor renders the result. Layers are authored bottom to top, with blend modes, opacity, and per-layer transform and color controls. The stack opens in a panel beside the Stage when you want it, so it never crowds the canvas while you are just watching. See [layers](@/studio/layers.md) for the stack editor.
 
 The **layout** is the zone's own spatial canvas, where each of the zone's outputs is placed, sized, and rotated. For an LED zone the Stage *is* the layout editor: the live effect renders right under the device boxes, so you see exactly how the composition maps onto your hardware. A device that joins a zone lands where it physically sits in your rig, and **Fit** scales the zone's devices to fill the canvas. Layouts use normalized `[0.0, 1.0]` coordinates, so they stay resolution-independent. See [layouts](@/studio/layouts.md) for the canvas editor.
 
@@ -75,7 +75,7 @@ The header carries the scene picker on its title row and the zone tabs on the ro
 
 The left column is the **device pane**: a search field, the open zone's devices, one collapsed row per other zone, and the **Unassigned** section with the scene's policy for hardware no zone claims. Its width is draggable and persists per browser. On narrow viewports it collapses into a slide-over drawer behind a **Devices** button.
 
-The center column is the **Stage**. For an LED zone it is the live canvas with the effect under the device boxes, a properties panel for the selected output below it, and **Undo**, **Redo**, and **Fit** in its header. The now-playing chip on the Stage opens the **composition panel**, a slide-over that hosts the layer editor over the Stage instead of occupying a permanent rail.
+The center column is the **Stage**. For an LED zone it is the live canvas with the effect under the device boxes, a properties panel for the selected output below it, and **Undo**, **Redo**, and **Fit** in its header. The now-playing chip on the Stage opens the **composition panel**, which hosts the layer editor beside the Stage instead of occupying a permanent rail.
 
 Every edit commits when you make it. Moving a device, releasing a drag on the canvas, and changing a layer all write to the active scene right away, and one undo history covers device moves, canvas edits, and zone changes. There is nothing to save before you switch tabs or leave the page.
 

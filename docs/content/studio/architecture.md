@@ -21,7 +21,7 @@ Studio reads from three app-root contexts and provides its own. The rule of thum
 | `ZonesContext` | `zones.rs` | App root | The shared active scene, the zone lists, the target zone (`focused_zone`) |
 | `ScenesContext` | `zones.rs` | App root | The scene library, switching and activation state |
 | `EffectsContext` | `app.rs` | App root | Per-zone effect state, active-effect signals, and the apply path that lands in the target zone |
-| `StudioContext` | `pages/studio/mod.rs` | Studio page | Tab selection, slide-over state, pane state, rail highlight and hidden-output UI state, the rig layout |
+| `StudioContext` | `pages/studio/mod.rs` | Studio page | Tab selection, composition panel state, pane state, rail highlight and hidden-output UI state, the rig layout |
 | `StudioHistory` | `pages/studio/history.rs`, `history/zones.rs` | Studio page | The undo journal and the queue every membership, zone-structure, and layout write goes through |
 | `DragController` | `pages/studio/drag.rs` | Studio page | The one pointer drag between the pane, the tabs, and the canvas, the **Move to** menu, and the move announcements |
 | `LayoutEditorContext` / `ZoneCanvasActions` | `components/layout_builder.rs` | The Stage | The in-flight `SpatialLayout`, selection, undo and redo, Fit |
@@ -64,7 +64,7 @@ Three writers move it:
 | `selected_surface_id` | `RwSignal<Option<String>>` | The open tab's zone; the single selection source |
 | `active_scene` | `Signal<Option<SceneDocument>>` | Re-exposed shared active-scene document, the last one read through a failed read |
 | `refresh_scene` | `Callback<()>` | Re-fetch the shared active scene after a zone mutation |
-| `composition_open` | `RwSignal<bool>` | Whether the composition slide-over is open |
+| `composition_open` | `RwSignal<bool>` | Whether the composition panel is open |
 | `screens` | `screens::Screens` | Everything Studio shares about screens: the ones zones place, the ones selected, the panel they turn the composition panel to, their saved faces, Focus, and the screen no zone places whose layers are open |
 | `hidden_outputs` | `RwSignal<HashMap<String, HashSet<String>>>` | Per-`(scene, zone)` hidden-output sets, client UI state only |
 | `selected_output_ids` | `RwSignal<HashSet<String>>` | Pane click selection bridged into the canvas |
@@ -97,7 +97,7 @@ flowchart TD
     C --> F[ZoneLayoutProvider]
     C --> P[DevicePane sections]
     D --> G[ZonesContext.focused_zone]
-    E --> H[LayerPanel in the slide-over]
+    E --> H[LayerPanel in the composition panel]
     F --> I[Stage canvas]
 {% </mermaid> %}
 
@@ -159,7 +159,7 @@ Two pieces of Studio are shared components mounted with a fixed contract, so the
 
 ### LayerPanel
 
-`LayerPanel` (`components/layer_panel/mod.rs`) is the single layer-stack editor. Studio's composition slide-over is its only mount today; the mount contract keeps it host-agnostic, small, and deliberate:
+`LayerPanel` (`components/layer_panel/mod.rs`) is the single layer-stack editor. Studio's composition panel is its only mount today; the mount contract keeps it host-agnostic, small, and deliberate:
 
 - **Zone identity**: the shared active-scene projection plus the selected zone id identify the live stack. Structural routes need the zone id, and layer-specific routes use the real layer id embedded by `GET /scene`.
 - **Scene revision**: `layers_resource` extracts the selected zone's stack and the enclosing document `revision`. Structural layer writes may send that value as `If-Match`.

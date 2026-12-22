@@ -10,30 +10,33 @@ The now-playing controls show what each zone is rendering and let you steer it. 
 
 ## The sidebar Now Playing panel
 
-The Now Playing panel sits below the nav and above the collapse toggle. It appears whenever something is rendering, and it carries a live thumbnail of the running effect, an extracted color palette, transport controls, and a global brightness slider.
+The Now Playing panel sits below the nav and above the collapse toggle. It appears whenever something is rendering, and it carries the pause button and the brightness of the whole rig. In a multi-zone rig it also carries the selected zone's power and brightness. On pages without a preview of their own it adds a live thumbnail, the effect's name, and the transport buttons.
 
-The panel's glow picks up the running effect's colors. In a single-zone rig, the header names the effect and its category. A multi-zone rig shows a compact zone selector with the selected zone's name, color swatch, and effect label.
+The panel's glow picks up the running effect's colors. When the sidebar is collapsed to its icon rail, the panel keeps the pause button only. Windows narrower than 1120 pixels start with the rail.
 
 ### Transport controls
 
-The control row carries five actions:
+Previous, Next, and Random sit with the live picture: in the corner of the preview on the Dashboard and the Effects page, and beside the player's thumbnail on Media, Devices, and Settings. Studio has none, since it is where you compose rather than flip through effects.
 
 - **Previous** and **Next** step through the effect catalog. They walk the runnable effects in order and wrap around, so Next from the last effect returns to the first.
-- **Pause / Resume** is the center button. It is global: it pauses or resumes all device output at once, in every scene shape.
-- **Shuffle** jumps to a random runnable effect, skipping the one already playing when more than one exists.
-- The **brightness slider** sets global brightness from 0 to 100 percent. It pushes updates as you drag, throttled so a fast drag does not flood the daemon.
+- **Random** jumps to a random runnable effect, skipping the one already playing when more than one exists.
 
-Previous, Next, and Shuffle act on the zone shown in the preview. Changing the selected zone updates both the preview and these controls on every page.
+The rig's own controls stay in the sidebar on every page:
+
+- **Pause / Resume** is global: it pauses or resumes all device output at once, in every scene shape.
+- The **brightness slider** beside it sets global brightness from 0 to 100 percent. It pushes updates as you drag, throttled so a fast drag does not flood the daemon.
+
+Previous, Next, and Random act on the zone shown in the preview. Changing the selected zone updates both the preview and these controls on every page.
 
 {% <callout type="info"> %}
-Previous, Next, and Shuffle only consider effects flagged `runnable`. The full catalog is browsable from the [Effects](@/effects/_index.md) section; the transport is the quick way to cycle through it without leaving your current page.
+Previous, Next, and Random only consider effects flagged `runnable`. The full catalog is browsable from the [Effects](@/effects/_index.md) section; the transport is the quick way to cycle through it without leaving your current page.
 {% </callout> %}
 
 ### The audio toggle
 
-A small audio button rides in the metadata row of a single-zone rig. Its behavior depends on the running effect:
+A small audio button sits beside the rig's brightness. Its behavior depends on the running effect:
 
-- **Audio on:** a waveform icon that glows coral and pulses purple on the beat. Click to disable audio.
+- **Audio on:** a waveform icon that lights up on the beat. Click to disable audio.
 - **Audio off, effect is audio-reactive:** a muted icon, dimmed. Click to enable audio.
 - **Audio off, effect is not reactive:** hidden entirely, since there is nothing to react to.
 
@@ -54,17 +57,17 @@ The card has a row of controls under the selector, and they act on the selected 
 - The **power button** turns the zone on or off. Its glyph is struck through while the zone is off, and its tooltip names the target, such as **Turn Keyboard off** or **Turn Desk on**. Other zones keep rendering.
 - The **brightness slider** dims the zone, and the percent beside it shows how far. The lights follow as you drag.
 
-Zone brightness multiplies with global brightness, so a zone at 50% while the whole rig is at 50% looks like a rig at 25%. To keep the two sliders apart, the global one below the transport buttons is labeled **All** whenever the zone row is there.
+Zone brightness multiplies with global brightness, so a zone at 50% while the whole rig is at 50% looks like a rig at 25%. To keep the two sliders apart, the global one is labeled **All zones** whenever the zone row is there.
 
-The center transport button pauses or resumes all device output. Its tooltip reads **Pause all output** or **Resume all output**. Global brightness also applies to every zone.
+The pause button beside the rig's brightness stops and restarts all device output. Its tooltip reads **Pause all output** or **Resume all output**. Global brightness also applies to every zone.
 
 Under the hood, the power button flips that zone's `enabled` flag through a guarded zone PATCH, not the global stop. While Studio is open, power and brightness changes made here join Studio's history, so `Ctrl+Z` takes them back like changes from the tab menu, with a whole drag or held arrow key as one step; on other pages they are written with no undo step. A brightness drag carries no revision guard, so the newest value wins. If the daemon refuses it, a toast says so once and the slider returns to the zone's real brightness when you let go. For the power button, if the scene changed underneath you between read and write, the toast reads **"Scene changed, try again"** and the panel reloads rather than clobbering someone else's edit. That optimistic-concurrency contract is shared across Studio; see [Zone API and concurrency](@/studio/zone-api-and-concurrency.md) for how the revision guard works.
 
 ## The Studio Stage now-playing chip
 
-The Stage header carries its own now-playing chip, and it does a different job from the sidebar's. It names the **top layer** of the open zone or screen: the layer's own name, else the name of the effect it runs, else its source kind. It reads **No layers** when the stack is empty, and a screen showing its display's stored default face adds a **Default** badge. When those layers belong to another scene than the one the scene picker names, the scene's name follows. Clicking the chip toggles the composition slide-over, the way layer editing opens in Studio, so the chip is your handle on the layer stack.
+The Stage header carries its own now-playing chip, and it does a different job from the sidebar's. It counts the open zone's layers and names the **top layer** of the zone or screen: the layer's own name, else the name of the effect it runs, else its source kind. It reads **No layers** when the stack is empty, and a screen showing its display's stored default face adds a **Default** badge. When those layers belong to another scene than the one the scene picker names, the scene's name follows. Clicking the chip toggles the composition panel, the way layer editing opens in Studio, so the chip is your handle on the layer stack.
 
-The chip appears for every LED zone and every screen, because both carry a layer stack and both need a way to open the composition panel. For how the layer stack itself works, see [Layers](@/studio/layers.md).
+The chip appears for every LED zone and every screen, because both carry a layer stack and both need a way to open that panel. For how the layer stack itself works, see [Layers](@/studio/layers.md).
 
 {{< img path="img/ui/ui-studio-zones.webp" alt="The Studio Stage header with the now-playing chip naming the open zone's top layer" />}}
 
@@ -96,7 +99,7 @@ graph TD
     PATCH -->|enabled flag| Scene
     Selector -->|brightness of selected zone| Live[Live zone PATCH]
     Live -->|brightness| Scene
-    Chip[Stage now-playing chip] -->|click| Comp[Composition slide-over]
+    Chip[Stage now-playing chip] -->|click| Comp[Composition panel]
 {% </mermaid> %}
 
 ## Related pages

@@ -83,7 +83,7 @@ Every zone keeps its own canvas, so arranging the Keyboard zone never moves anyt
 
 With the **Keyboard** tab open, use either route:
 
-- **From the Stage chip.** Click the now-playing chip at the left of the Stage header. It reads **No layers** for a new zone. The composition panel slides in; click **Add layer**, stay on the **Effect** tab, and pick an effect, such as Borealis. It renders under the keyboard's box right away.
+- **From the Stage chip.** Click the now-playing chip at the left of the Stage header. It reads **No layers** for a new zone. The composition panel opens; click **Add layer**, stay on the **Effect** tab, and pick an effect, such as Borealis. It renders under the keyboard's box right away.
 - **From the Effects page.** The Keyboard zone is now the app's target zone, and the preview's zone tabs show it selected. Click an effect card and it replaces the Keyboard zone's layers with that effect.
 
 Tune the effect from its controls in the composition panel. See [Effects and controls](@/studio/effects-and-controls.md) for live tuning and [Layers](@/studio/layers.md) for blend modes and stacking.
