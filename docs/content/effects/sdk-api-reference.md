@@ -1,680 +1,1190 @@
 +++
 title = "SDK API reference"
-description = "Flat export-by-export reference for hypercolor: effects, controls, audio, palettes, math, layout, motion, gauges, faces."
+description = "Every export of the hypercolor npm package with its signature, grouped by what you use it for."
 weight = 130
 template = "page.html"
 +++
 
-This is the complete export surface of `hypercolor`, generated directly from
-`sdk/packages/core/src/index.ts`. Every name below is exported from the package
-root, so a single import line reaches all of it:
+This page lists everything the `hypercolor` npm package exports. To learn how to write an effect, start with [creating effects](@/effects/creating-effects.md) and come back when you need a signature.
+
+Everything comes from the package root:
 
 ```typescript
-import { canvas, effect, face, num, paletteControl, audio, lerp } from 'hypercolor'
+import { canvas, num, scaleContext } from "hypercolor";
 ```
 
-The package is `hypercolor`, published to npm (currently the 0.3 line).
-Scaffolded workspaces pull it from the registry by default; pass
-`--sdk-spec file:...` to the scaffolder to resolve against a local checkout
-instead. See [Setup](@/effects/setup.md) for how that wires up.
+Some option types below are marked "not exported". You can pass those objects, but you cannot import the name.
 
-{% <callout type="info"> %}
-The narrative guides cover the common surface in depth:
-[TypeScript canvas effects](@/effects/typescript-effects.md),
-[Controls](@/effects/controls.md), [Palettes](@/effects/palettes.md),
-[Audio](@/effects/audio.md), [GLSL effects](@/effects/glsl-effects.md), and
-[Display faces](@/effects/display-faces.md). This page is the flat index: reach
-for it when you want every signature in one place, including the math, layout,
-motion, and gauge helper families the guides do not enumerate.
-{% </callout> %}
+## Defining an effect {#declarative-api}
 
-## Declarative API
-
-The three entry points. Each one **registers** the effect as a side effect of the
-call and returns `void`. You `export default` the call, but the runtime value of
-that default export is `undefined`; registration happens through a global the
-build harness reads.
+Call one of these once per `main.ts` and export the result as the default export. The call registers the effect with the build and returns nothing.
 
 ### canvas
 
+A 2D canvas effect, described in [TypeScript effects](@/effects/typescript-effects.md).
+
 ```typescript
 function canvas(
-    name: string,
-    controls: ControlMap,
-    renderFn: DrawFn | FactoryFn,
-    options?: CanvasFnOptions,
-): void
+  name: string,
+  controls: ControlMap,
+  draw: DrawFn | FactoryFn,
+  options?: CanvasFnOptions,
+): void;
 
-canvas.stateful(
+namespace canvas {
+  function stateful(
     name: string,
     controls: ControlMap,
     factory: FactoryFn,
     options?: CanvasFnOptions,
-): void
-```
+  ): void;
+}
 
-Canvas2D effects. `renderFn` is either a stateless draw function or a stateful
-factory. Detection is purely by **arity**: `renderFn.length === 0` is treated as a
-factory (runs once, returns the per-frame draw function); arity of one or more is a
-stateless draw function called every frame. Use `canvas.stateful()` to force the
-factory path when the heuristic fights you.
-
-```typescript
 type DrawFn = (
-    ctx: CanvasRenderingContext2D,
-    time: number,
-    controls: Record<string, unknown>,
-) => void
+  ctx: CanvasRenderingContext2D,
+  time: number, // seconds
+  controls: Record<string, unknown>,
+) => void;
 
-type FactoryFn = () => DrawFn
-```
+type FactoryFn = () => DrawFn;
 
-`time` is in **seconds**. The canvas never auto-clears: your draw function owns
-clearing (opaque `fillRect` for clean frames, semi-transparent for trails). Read
-`ctx.canvas.width` / `ctx.canvas.height` every frame; the daemon renders at
-640×480 by default but the size is user-configurable.
-
-```typescript
 interface CanvasFnOptions {
-    description?: string
-    author?: string
-    audio?: boolean      // required when you read audio (enforced at build time)
-    screen?: boolean     // opt into screen-zone sampling
-    input?: boolean      // required when you read keyboard, mouse, touch, or device buttons (enforced at build time)
-    category?: string
-    builtinId?: string
-    designBasis?: DesignBasis  // author against a fixed grid, scale automatically
-    presets?: PresetDef[]
+  description?: string;
+  author?: string;
+  category?: string;
+  presets?: PresetDef[];
+  audio?: boolean; // required if you read sound
+  input?: boolean; // required if you read keys, mouse, touches, or device buttons
+  screen?: boolean; // required if you read screen colors
+  designBasis?: DesignBasis;
+  builtinId?: string; // used by effects that ship with Hypercolor
+}
+
+// not exported
+interface PresetDef {
+  id?: string;
+  name: string;
+  description?: string;
+  controls: Record<string, unknown>;
 }
 ```
 
-{% <callout type="warning"> %}
-`audio: true` is not cosmetic. If your source touches `audio(`, `ctx.audio`,
-`getAudioData(`, or `engine.audio` without it, the build **fails** with an audio
-reactivity validation error. `input: true` carries the same contract: reading
-`getInputData(`, `engine.keyboard`, `engine.mouse`, `engine.touch`, or
-`engine.deviceButtons` without it fails the build with "effect uses input
-helpers but is missing input: true". Both apply to `effect()` shaders too.
-{% </callout> %}
+`canvas()` calls a function without parameters once and expects it to return the draw function. Any other function is the draw function itself. Prefer `canvas.stateful()` for the first form. TypeScript can then work out the types of the inner function's parameters, which it cannot do with plain `canvas()`.
+
+`designBasis` does not scale your drawing. To draw in fixed coordinates, call [`scaleContext`](#scaling) in every frame.
 
 ### effect
 
+A shader effect, described in [GLSL effects](@/effects/glsl-effects.md).
+
 ```typescript
 function effect(
-    name: string,
-    shader: string,          // fragment shader GLSL source
-    controls: ControlMap,
-    options?: EffectFnOptions,
-): void
-```
+  name: string,
+  shader: string, // the GLSL source, usually imported from a .glsl file
+  controls: ControlMap,
+  options?: EffectFnOptions,
+): void;
 
-GLSL fragment-shader effects. These run as **WebGL2 inside Servo**, not as a native
-wgpu lane; the SDK bundles the GLSL into an HTML/WebGL artifact. There is no
-runnable native wgpu shader path in the engine today; treat that as future work. See
-[GLSL effects](@/effects/glsl-effects.md) for the uniform contract.
-
-Each control maps to a uniform named `i` + PascalCase of the key (`trailLength` →
-`iTrailLength`), overridable per control. Every control except `asset` must have a
-matching uniform in the shader or the build fails.
-
-```typescript
 interface EffectFnOptions {
-    description?: string
-    author?: string
-    audio?: boolean
-    screen?: boolean
-    input?: boolean
-    category?: string
-    builtinId?: string
-    presets?: PresetDef[]
-    vertexShader?: string
-    preserveDrawingBuffer?: boolean
-    setup?: (ctx: ShaderContext) => void | Promise<void>
-    frame?: (ctx: ShaderContext, time: number) => void
+  description?: string;
+  author?: string;
+  category?: string;
+  presets?: PresetDef[];
+  audio?: boolean;
+  input?: boolean;
+  screen?: boolean;
+  setup?: (ctx: ShaderContext) => void | Promise<void>; // once, after compiling
+  frame?: (ctx: ShaderContext, time: number) => void; // before every frame
+  vertexShader?: string;
+  preserveDrawingBuffer?: boolean;
+  builtinId?: string;
 }
 
 interface ShaderContext {
-    readonly controls: Record<string, unknown>
-    readonly audio: AudioData | null   // getter, pulls fresh data each access
-    readonly gl: WebGL2RenderingContext
-    readonly program: WebGLProgram
-    readonly width: number
-    readonly height: number
-    registerUniform(name: string, value: UniformValue): void
-    setUniform(name: string, value: UniformValue): void
+  readonly controls: Record<string, unknown>;
+  readonly audio: AudioData | null;
+  readonly gl: WebGL2RenderingContext;
+  readonly program: WebGLProgram;
+  readonly width: number;
+  readonly height: number;
+  registerUniform(name: string, value: UniformValue): void;
+  setUniform(name: string, value: UniformValue): void;
 }
+
+type UniformValue = number | number[] | Float32Array;
 ```
 
 ### face
 
+A face for a device with a screen, described in [display faces](@/effects/display-faces.md).
+
 ```typescript
 function face(
-    name: string,
-    controls: ControlMap,
-    options: FaceOptions,
-    setupFn: (ctx: FaceContext) => FaceUpdateFn,
-): void
+  name: string,
+  controls: ControlMap,
+  options: FaceOptions,
+  setup: (ctx: FaceContext) => FaceUpdateFn,
+): void;
+
+interface FaceOptions {
+  description?: string;
+  author?: string;
+  presets?: FacePresetDef[];
+  designBasis?: DesignBasis; // 480 × 480 unless you set it
+  circular?: boolean; // the shape to assume in a plain browser
+  audio?: boolean;
+  media?: boolean;
+  net?: boolean;
+  lighting?: boolean;
+  variants?: FaceVariants;
+}
+
+interface FaceVariants {
+  round?: FaceSetupFn;
+  square?: FaceSetupFn;
+  wide?: FaceSetupFn;
+  tall?: FaceSetupFn;
+}
+
+// not exported
+type FaceSetupFn = (ctx: FaceContext) => FaceUpdateFn;
+
+// not exported
+interface FacePresetDef {
+  id?: string;
+  name: string;
+  description?: string;
+  controls: Record<string, unknown>;
+}
 ```
 
-Full-screen HTML faces for device LCDs (pump caps, strips, panels). `setupFn` runs
-once and **returns** the per-frame update function. Data sources are opt-in through
-`FaceOptions` (`audio`, `media`, `net`, `lighting`; `sensors` is always present),
-and per-shape variants can be supplied via `variants`. See
-[Display faces](@/effects/display-faces.md) for the full contract, the Servo CSS
-matrix, and the two canonical displays every face must handle.
+The types that `setup` and the update function receive are under [Faces](#faces).
 
-### Shared types
+## Controls
+
+[Controls](@/effects/controls.md) explains each type and what your effect receives.
 
 ```typescript
-type ControlMap        // record of control key → shorthand or ControlSpec
-type ControlShorthand  // [min,max,default] | [min,max,default,step] | string[] | bool | "#hex" | string | number
-type ControlSpec       // the resolved spec a factory produces
-type PresetDef = { id?: string; name: string; description?: string; controls: Record<string, unknown> }
+type ControlMap = Record<string, ControlMapValue>;
+
+// not exported
+type ControlMapValue = ControlSpec | ControlShorthand;
+
+type ControlShorthand =
+  | readonly [number, number, number] // slider: min, max, default
+  | readonly [number, number, number, number] // the same, plus step
+  | readonly string[] // menu
+  | boolean // switch
+  | number // slider from 0 to 100
+  | string; // color if it starts with "#", otherwise a text field
 ```
 
-## Control factories
-
-Every factory returns a `ControlSpec`. You can pass shorthand instead and the SDK
-infers the type; see [Controls](@/effects/controls.md) for the inference rules.
+### Factories
 
 ```typescript
-num(label, range: readonly [number, number], defaultValue: number, opts?: NumOptions): ControlSpec<'number'>
-combo(label, values: readonly string[], opts?: ComboOptions): ControlSpec<'combobox'>
-paletteControl(label, values: readonly string[], opts?: PaletteControlOptions): ControlSpec<'combobox'>
-toggle(label, defaultValue: boolean, opts?: ToggleOptions): ControlSpec<'boolean'>
-color(label, defaultValue: string, opts?: ColorOptions): ControlSpec<'color'>
-hue(label, range: readonly [number, number], defaultValue: number, opts?: HueOptions): ControlSpec<'hue'>
-text(label, defaultValue: string, opts?: TextOptions): ControlSpec<'textfield'>
-asset(label, mediaKind?: MediaKind, opts?: AssetOptions): ControlSpec<'asset'>
-sensor(label, defaultValue: string, opts?: SensorOptions): ControlSpec<'sensor'>
-rect(label, defaultValue: RectValue, opts?: RectOptions): ControlSpec<'rect'>
-font(label, defaultFamily: string, opts?: FontOptions): ControlSpec<'combobox'>
+function num(label: string, range: readonly [number, number], defaultValue: number, opts?: NumOptions): ControlSpec<"number">;
+function combo(label: string, values: readonly string[], opts?: ComboOptions): ControlSpec<"combobox">;
+function paletteControl(label: string, values: readonly string[], opts?: PaletteControlOptions): ControlSpec<"combobox">;
+function toggle(label: string, defaultValue: boolean, opts?: ToggleOptions): ControlSpec<"boolean">;
+function color(label: string, defaultValue: string, opts?: ColorOptions): ControlSpec<"color">;
+function hue(label: string, range: readonly [number, number], defaultValue: number, opts?: HueOptions): ControlSpec<"hue">;
+function text(label: string, defaultValue: string, opts?: TextOptions): ControlSpec<"textfield">;
+function font(label: string, defaultFamily: string, opts?: FontOptions): ControlSpec<"combobox">;
+function sensor(label: string, defaultValue: string, opts?: SensorOptions): ControlSpec<"sensor">;
+function rect(label: string, defaultValue: RectValue, opts?: RectOptions): ControlSpec<"rect">;
+function asset(label: string, mediaKind?: MediaKind, opts?: AssetOptions): ControlSpec<"asset">;
 ```
 
-Notes that bite if you miss them:
-
-- `paletteControl` is a distinct factory from `combo`. It sets `meta.palette = true`,
-  which triggers the palette magic. In canvas effects the control value becomes a
-  `PaletteFn`; in shaders it becomes an integer index uniform (`iPalette`). A plain
-  `combo` does **not** get this treatment.
-- `font` is sugar over `combo` whose values are font-family names. The default
-  family is auto-prepended if it is not already in the list. The bundled default
-  set is `JetBrains Mono`, `Inter`, `Orbitron`, `Audiowide`, `Bebas Neue`,
-  `DM Sans`, `Exo 2`, `Roboto Condensed`, `Rajdhani`, `Space Mono`,
-  `Space Grotesk`, `Sora`.
-- `sensor` returns a sensor-label string (`"cpu_temp"`); read the live value with
-  `engine.getSensorValue(label)`. Mostly used in faces.
-- `rect` returns a `RectValue` (`{ x, y, width, height }`, normalized `[0,1]`).
-  `MediaKind` is `'any' | 'image' | 'video' | 'lottie'`.
+Their options:
 
 ```typescript
-interface RectValue { x: number; y: number; width: number; height: number }
-type MediaKind = 'any' | 'image' | 'video' | 'lottie'
+// not exported
+interface NumOptions {
+  step?: number;
+  normalize?: NormalizeHint;
+  tooltip?: string;
+  group?: string;
+  uniform?: string; // must start with "i"
+}
+
+// not exported
+interface ComboOptions {
+  default?: string; // the first entry unless you set it
+  tooltip?: string;
+  group?: string;
+  uniform?: string;
+}
+
+interface PaletteControlOptions extends ComboOptions {}
+
+// not exported. ColorOptions, HueOptions, and TextOptions are the same
+interface ToggleOptions {
+  tooltip?: string;
+  group?: string;
+  uniform?: string;
+}
+type ColorOptions = ToggleOptions;
+type HueOptions = ToggleOptions;
+type TextOptions = ToggleOptions;
+
+interface FontOptions {
+  families?: string[];
+  weights?: number[]; // the weights a built face embeds, 400 and 600 unless you set them
+  tooltip?: string;
+  group?: string;
+}
+
+interface SensorOptions {
+  tooltip?: string;
+  group?: string;
+}
+
+interface RectOptions {
+  aspectLock?: number; // width divided by height
+  preview?: "screen" | "web" | "canvas";
+  tooltip?: string;
+  group?: string;
+}
+
+interface AssetOptions {
+  default?: string;
+  tooltip?: string;
+  group?: string;
+}
+
+interface RectValue { x: number; y: number; width: number; height: number } // 0 to 1
+type MediaKind = "any" | "image" | "video" | "lottie";
+
+// not exported
+type NormalizeHint = "speed" | "percentage" | "none";
 ```
 
-### Control value helpers
+A factory returns a `ControlSpec`:
 
 ```typescript
-getControlValue<T>(propertyName: string, defaultValue: T): T
-getAllControls<T extends Record<string, unknown>>(controls: T): T
-normalizeSpeed(speed: number): number        // max(0.2, (speed/5) ** 1.5)
-normalizePercentage(value: number, defaultValue?: number, minValue?: number): number  // max(minValue, value / 100); defaults 100 / 0.01
-comboboxValueToIndex(value: string | number, options: string[], defaultIndex?: number): number
-boolToInt(value: boolean | number): number
+interface ControlSpec<T extends ControlTypeName = ControlTypeName> {
+  readonly __brand: "ControlSpec";
+  readonly __type: T;
+  readonly label: string;
+  readonly defaultValue: unknown;
+  readonly tooltip?: string;
+  readonly group?: string;
+  readonly uniform?: string;
+  readonly normalize?: NormalizeHint;
+  readonly meta: Readonly<Record<string, unknown>>;
+}
+
+// not exported
+type ControlTypeName =
+  | "number" | "combobox" | "boolean" | "color" | "hue"
+  | "textfield" | "sensor" | "rect" | "asset";
 ```
 
-`speed` is the **only** magic-normalized control name. A slider value of `5` maps
-to `1.0` through `normalizeSpeed`. These helpers are exposed for when you author a
-control manually and need to reproduce the same normalization.
+### Reading values by hand
 
-Exported control-definition types (the resolved shapes the runtime consumes):
-`BaseControls`, `ControlValues`, `ControlDefinition`, `ControlDefinitionType`,
-`NumberControlDefinition`, `ComboboxControlDefinition`, `BooleanControlDefinition`,
-`ColorControlDefinition`, `HueControlDefinition`, `TextFieldControlDefinition`,
-`AssetControlDefinition`, `RectControlDefinition`, plus the option interfaces
-(`AssetOptions`, `FontOptions`, `PaletteControlOptions`, `RectOptions`,
-`SensorOptions`).
+`canvas()`, `effect()`, and `face()` hand you the current values. You need these only outside of them, for example in a class or a helper module:
+
+```typescript
+function getControlValue<T>(propertyName: string, defaultValue: T): T;
+function getAllControls<T extends Record<string, unknown>>(controls: T): T; // pass the defaults
+function normalizeSpeed(speed: number): number; // 5 becomes 1, never below 0.2
+function normalizePercentage(value: number, defaultValue?: number, minValue?: number): number; // 100 becomes 1, never below minValue (0.01)
+function comboboxValueToIndex(value: string | number, options: string[], defaultIndex?: number): number;
+function boolToInt(value: boolean | number): number; // 0 or 1
+```
+
+### Resolved control types
+
+These describe a control after the build has resolved it. Effects rarely need them.
+
+```typescript
+interface ControlDefinition {
+  id: string;
+  type: string;
+  label: string;
+  default: unknown;
+  tooltip?: string;
+  [key: string]: unknown;
+}
+
+interface NumberControlDefinition extends ControlDefinition { type: "number"; min: number; max: number; default: number; step?: number }
+interface BooleanControlDefinition extends ControlDefinition { type: "boolean"; default: boolean | number }
+interface ComboboxControlDefinition extends ControlDefinition { type: "combobox"; values: string[]; default: string }
+interface HueControlDefinition extends ControlDefinition { type: "hue"; min: number; max: number; default: number }
+interface ColorControlDefinition extends ControlDefinition { type: "color"; default: string }
+interface TextFieldControlDefinition extends ControlDefinition { type: "textfield"; default: string }
+interface AssetControlDefinition extends ControlDefinition { type: "asset"; default: string; mediaKind?: string }
+interface RectControlDefinition extends ControlDefinition {
+  type: "rect";
+  default: { x: number; y: number; width: number; height: number };
+  aspectLock?: number;
+  preview?: "screen" | "web" | "canvas";
+}
+
+type ControlDefinitionType =
+  | NumberControlDefinition
+  | BooleanControlDefinition
+  | ComboboxControlDefinition
+  | HueControlDefinition
+  | ColorControlDefinition
+  | AssetControlDefinition
+  | RectControlDefinition
+  | TextFieldControlDefinition;
+
+interface ControlValues { [key: string]: unknown }
+interface BaseControls { [key: string]: unknown }
+```
 
 ## Audio
 
+Set `audio: true` and call `audio()` in every frame. The [audio page](@/effects/audio.md#fields) explains each field and helps you choose.
+
 ```typescript
-import { audio } from 'hypercolor'
-// `audio` is getAudioData re-exported. Both names work.
+function audio(): AudioData;
+function getAudioData(): AudioData; // the same function under its older name
 
-function getAudioData(): AudioData          // pull model: call inside draw, every frame
-function getScreenZoneData(): ScreenZoneData // 28×20 = 560-point screen grid
+interface AudioData {
+  // Level and bands, 0 to 1 unless noted
+  levelLinear: number; // overall level, weighted toward bass
+  levelDb: number; // the same in decibels, -100 to 0
+  levelShort: number; // smoothed quickly
+  levelLong: number; // smoothed slowly
+  bass: number; // 20 to 250 Hz
+  mid: number; // 250 Hz to 4 kHz
+  treble: number; // 4 to 20 kHz
+  bassEnv: number; // the bands with a fast rise and a slow fall
+  midEnv: number;
+  trebleEnv: number;
 
-const FFT_SIZE = 200       // frequency / frequencyRaw / frequencyWeighted length
-const MEL_BANDS = 24       // melBands / melBandsNormalized length
-const PITCH_CLASSES = 12   // chromagram length (C..B)
+  // Beats and attacks
+  beat: number; // 1 for one frame after a bass attack, otherwise 0
+  beatPulse: number; // jumps up on a beat, falls to 0 within 200 ms
+  beatPhase: number; // position between two beats, 0 to 1
+  beatConfidence: number; // how steady the tempo is, 0 to 1
+  tempo: number; // 60 to 180 beats per minute, 120 when unknown
+  onset: number; // 1 for one frame after an attack in any band
+  onsetPulse: number; // like beatPulse, for onsets
+  spectralFlux: number; // how much the spectrum is changing, 0 to 1
+  spectralFluxBands: Float32Array; // rising energy in bass, mid, and treble
+
+  // Spectrum
+  frequency: Float32Array; // 200 bins in logarithmic steps, 20 Hz to 20 kHz, 0 to 1
+  frequencyWeighted: Float32Array; // the same with a slight tilt toward the top
+  frequencyRaw: Int8Array; // the same as whole numbers from 0 to 127
+  melBands: Float32Array; // 24 bands spaced the way we hear pitch, 0 to 1
+  melBandsNormalized: Float32Array; // the same with more contrast
+
+  // Pitch
+  chromagram: Float32Array; // strength of the 12 notes, C first, 0 to 1
+  dominantPitch: number; // the strongest note, 0 to 11
+  dominantPitchConfidence: number; // how strong it is, 0 to 1
+  harmonicHue: number; // dominantPitch times 30, in degrees
+
+  // Simple descriptors
+  swell: number; // largest of the pulses, flux, and level, falls slowly
+  momentum: number; // mid minus bass, smoothed, -1 to 1
+  density: number; // mostly levelLinear
+  brightness: number; // rises with treble, 0.22 in silence
+  rolloff: number; // rises with treble, 0.46 in silence
+  roughness: number; // the gap between mid and treble
+  chordMood: number; // mid minus about half the bass, -1 to 1
+  width: number; // always 0.5
+  spread: number; // always about 0.47
+}
+
+const FFT_SIZE: 200; // length of frequency, frequencyWeighted, and frequencyRaw
+const MEL_BANDS: 24; // length of melBands and melBandsNormalized
+const PITCH_CLASSES: 12; // length of chromagram
 ```
-
-`AudioData` is a wide per-frame struct. Key fields (all `0-1` unless noted):
-`levelLinear`, `levelDb`, `bass`, `mid`, `treble`, `beat`, `beatPulse`
-(decaying, prefer this over raw `beat`), `beatPhase`, `beatConfidence`, `tempo`
-(BPM), `frequency` (200, `Float32Array`), `frequencyRaw` (200, `Int8Array`),
-`frequencyWeighted` (200), `melBands` / `melBandsNormalized` (24), `chromagram`
-(12), `dominantPitch` (0-11), `harmonicHue` (0-360), `chordMood` (−1 minor → +1
-major), `brightness` (spectral centroid), `spectralFlux`, `onset`, `onsetPulse`,
-`bassEnv` / `midEnv` / `trebleEnv`, `swell`, `momentum`. See
-[Audio](@/effects/audio.md) for the full table and idioms.
-
-{% <callout type="info"> %}
-The TypeScript field names here (camelCase, `tempo`, `frequency`) differ from the
-**Rust** `AudioData` used by native effects (snake_case, `bpm`, `spectrum`).
-Shaders also see only a subset: no `chromagram`, `melBands`, or `dominantPitch`
-uniforms. See [Native Rust effects](@/effects/native-rust-effects.md) for the
-Rust-side names.
-{% </callout> %}
 
 ### Audio helpers
 
 ```typescript
-getBassLevel(frequency: Float32Array): number
-getMidLevel(frequency: Float32Array): number
-getTrebleLevel(frequency: Float32Array): number
-getFrequencyRange(frequency: Float32Array, start: number, end: number): number
-getMelRange(audio: AudioData, startBand: number, endBand: number): number
-getPitchEnergy(audio: AudioData, pitchClass: number | string): number
-getPitchClassName(pitchClass: number): string
-getPitchClassIndex(name: string): number
-pitchClassToHue(pitchClass: number): number              // Circle of Fifths → hue
-getHarmonicColor(audio: AudioData, saturation?: number, lightness?: number): [number, number, number]
-getMoodColor(majorColor: [number, number, number], minorColor: [number, number, number], audio: AudioData): [number, number, number]
-getBeatAnticipation(audio: AudioData, anticipation?: number): number
-isOnBeat(audio: AudioData, division?: number, tolerance?: number): boolean
-normalizeFrequencyBin(value: number, max?: number): number
-smoothValue(currentValue: number, previousValue: number, smoothing?: number): number
+function getMelRange(audio: AudioData, startBand: number, endBand: number): number; // average of melBandsNormalized, without endBand
+function getFrequencyRange(frequency: Float32Array, start: number, end: number): number; // average of the bins, without end
+function getBassLevel(frequency: Float32Array): number; // bins 0 to 9
+function getMidLevel(frequency: Float32Array): number; // bins 10 to 79
+function getTrebleLevel(frequency: Float32Array): number; // bins 80 to 199
+function normalizeFrequencyBin(value: number, max?: number): number; // value / max, max is 128 unless you set it
+
+function getPitchEnergy(audio: AudioData, pitchClass: number | string): number; // chromagram entry for 9 or "A"
+function getPitchClassName(pitchClass: number): string; // 9 becomes "A"
+function getPitchClassIndex(name: string): number; // "A" becomes 9. Sharps only: "C#", not "Db"
+function pitchClassToHue(pitchClass: number): number; // notes around the circle of fifths, in degrees
+
+function getHarmonicColor(audio: AudioData, saturation?: number, lightness?: number): [number, number, number];
+function getMoodColor(
+  majorColor: [number, number, number],
+  minorColor: [number, number, number],
+  audio: AudioData,
+): [number, number, number];
+
+function isOnBeat(audio: AudioData, division?: number, tolerance?: number): boolean; // near a beat, by beatPhase
+function getBeatAnticipation(audio: AudioData, anticipation?: number): number; // rises to 1 just before a beat
+function smoothValue(currentValue: number, previousValue: number, smoothing?: number): number;
 ```
 
-`getHarmonicColor` and `getMoodColor` return unit floats, `0.0` to `1.0` per
-channel. For encoded bytes, see [Color](#color) below.
+- **For bass, mid, and treble, read the fields** `bass`, `mid`, and `treble`. `getBassLevel` and its two siblings average fixed groups of bins, and in this logarithmic spectrum the first ten bins only reach about 28 Hz.
+- `getHarmonicColor` and `getMoodColor` return red, green, and blue from 0 to 1. `getMoodColor` mixes by `chordMood`, so bass-heavy sound leans toward the second color. It does not detect major or minor.
+- `smoothValue` depends on the frame rate. Use [`smoothed`](#motion) or [`smoothApproach`](#math) in new effects.
+
+## Screen colors
+
+Set `screen: true` and call `getScreenZoneData()` in every frame. [TypeScript effects](@/effects/typescript-effects.md#screen) has an example.
+
+```typescript
+function getScreenZoneData(): ScreenZoneData;
+
+interface ScreenZoneData {
+  width: number; // columns in the grid
+  height: number; // rows in the grid
+  hue: Float32Array; // 0 to 360, row by row from the top left
+  saturation: Float32Array; // 0 to 1
+  lightness: Float32Array; // 0 to 1
+}
+```
 
 ## Input
 
-Interactive keyboard and mouse input, plus touches and buttons on hardware
-Hypercolor drives, such as a ROLI Lightpad. Capture and per-frame aggregation
-happen in the Rust daemon; the runtime injects state plus ordered,
-capture-timestamped events into `engine.keyboard`, `engine.mouse`,
-`engine.touch`, and `engine.deviceButtons` when the effect declares
-`input: true` in its options. Without the declaration no input is routed. The
-browser preview can inject input on its own, so an effect can look interactive
-in the preview without the host ever granting it input; the lifecycle fields
-below tell you what is actually routed.
+Set `input: true` and call `getInputData()` in every frame. [Input and touch](@/effects/typescript-effects.md#input-and-touch) explains how to use it and what permission it needs. Outside of Hypercolor it returns an idle state, so your effect still runs.
 
 ```typescript
-function getInputData(): InputData   // pull model: call inside draw, every frame
-```
+function getInputData(): InputData;
 
-`getInputData()` returns a typed per-frame snapshot read from the injected
-globals, with silent idle fallbacks when running outside the daemon (all-false
-availability, empty keyboard, idle mouse). The snapshot carries:
-
-- `keyboard: KeyboardInputState`: `keys` (currently held, including alias forms
-  like `"A"` and `"KeyA"`), `recent` (newly pressed since last frame), and
-  `events` (ordered `KeyInputEvent`s).
-- `mouse: MouseInputState`: `x`/`y` in platform pixels, `nx`/`ny` normalized to
-  `[0, 1]`, `down`, `buttons`, exact two-axis `scroll` totals, `velocity`,
-  `mode`, `available`, and ordered `events` (`MouseInputEvent`s).
-- `touch: TouchInputState`: held `touches` (`TouchContact`s with live
-  positions), `down`, and ordered `events` (`TouchInputEvent`s).
-- `deviceButtons: DeviceButtonInputState`: held `buttons` keyed by name from
-  any device, attributed `held` pairs (`DeviceButtonHold`), and ordered
-  `events` (`DeviceButtonInputEvent`s).
-- Lifecycle fields from `InputAvailability`: `declared`, `routed`, `healthy`,
-  `fresh`, and `degraded`. These describe host keyboard and pointer capture;
-  device touches can arrive while they read unrouted.
-- `dropped`: count of input events dropped this frame due to overflow.
-
-Events carry a monotonic capture timestamp (`atMs`), a strictly increasing
-`seq`, the producing `source` device, an optional backend-neutral
-`physicalCode`, and a `repeatCount` collapsing equivalent ordered events.
-`KeyInputEvent` adds `key` and `state` (`KeyEventState`:
-`'pressed' | 'released' | 'repeated'`); `MouseInputEvent` covers button events
-(`button`, `state`) and exact scroll events (`deltaX`, `deltaY`, `unit`,
-`phase`, `momentumPhase`). `MouseMode` is
-`'none' | 'absolute' | 'virtual'`.
-
-`EngineKeyboard` and `EngineMouse` describe the injected globals themselves,
-including the helper methods the runtime pre-installs: `isKeyDown(key)`,
-`wasKeyPressed(key)`, `consumePressedKeys()` on the keyboard, and
-`isDown(button?)` on the mouse. `EngineTouch` adds `isDown(device?)` and
-`EngineDeviceButtons` adds `isDown(button?, device?)`.
-
-### Touch surfaces
-
-A `TouchContact` names the touched `device` (its Hypercolor device id) and a
-`contact` id that stays stable from landing to lift on that device. `x` and
-`y` are device-surface coordinates in `[0, 1]` from the surface's top left,
-and `pressure` is in `[0, 1]`. `canvas` places the contact on your canvas:
-`nx`/`ny` are normalized canvas coordinates and `x`/`y` are Canvas 2D
-drawing coordinates (`nx * (width - 1) + 0.5`) of the point the LED under the
-finger samples, resolved through the device's position, size, and rotation
-in the layout. The point is in the canvas the zone samples, so an effect on a
-scene layer with a non-default transform sees it offset. `canvas` is `null`
-when the device has no output in the layout this canvas is sampled through,
-or has more than one, which includes a pad that only lights through the
-unassigned-output fallback. Surface coordinates stay valid either way, so
-decide explicitly what an unplaced touch should do; place the device in the
-layout to give its touches a canvas point.
-
-`TouchInputEvent` adds `phase` (`TouchPhase`: `'began' | 'ended' |
-'cancelled'`) to a contact, plus the shared `source`, `atMs`, `seq`,
-`repeatCount`, and optional `physicalCode`. Movement is not an event: read
-`touches` every frame for live positions. A `cancelled` contact was lost
-without a lift, so treat it like `ended` without the lift gesture.
-`DeviceButtonInputEvent` carries `device`, `button` (the driver's name, such
-as `mode`), and `state` (`KeyEventState`).
-
-```typescript
-const input = getInputData()
-for (const event of input.touch.events) {
-    if (event.phase === 'began' && event.canvas) spawnRipple(event.canvas.x, event.canvas.y, event.pressure)
+interface InputData extends InputAvailability {
+  keyboard: KeyboardInputState;
+  mouse: MouseInputState;
+  touch: TouchInputState;
+  deviceButtons: DeviceButtonInputState;
+  dropped: number; // events lost in this frame because too many arrived
 }
-for (const touch of input.touch.touches) {
-    if (touch.canvas) glow(touch.canvas.x, touch.canvas.y, touch.pressure)
+
+// not exported. Describes keyboard and mouse capture. Touches can arrive without it
+interface InputAvailability {
+  declared: boolean; // the effect asked for input
+  routed: boolean; // input reaches this effect
+  healthy: boolean; // the capture works
+  fresh: boolean; // its data is recent
+  degraded: boolean; // it works with limits
 }
 ```
 
-Deduplicate edges by `seq` if your effect can draw more than once per host
-frame. The built-in Touch Ripple effect (`sdk/src/effects/touch-ripple`) is
-a complete example.
+### Keyboard
+
+```typescript
+interface KeyboardInputState {
+  keys: Record<string, boolean>; // held now
+  recent: string[]; // pressed since the last frame
+  events: KeyInputEvent[]; // in order
+}
+
+interface KeyInputEvent {
+  kind: "key";
+  source: string;
+  key: string;
+  state: KeyEventState;
+  atMs: number;
+  seq: number;
+  physicalCode?: string;
+  repeatCount: number;
+}
+
+type KeyEventState = "pressed" | "released" | "repeated";
+```
+
+`keys` holds several names for the same key, so `keys["a"]`, `keys["A"]`, and `keys["KeyA"]` all work.
+
+### Mouse
+
+```typescript
+interface MouseInputState {
+  nx: number; // position on your canvas, 0 to 1
+  ny: number;
+  x: number; // position in screen pixels
+  y: number;
+  mode: MouseMode;
+  available: boolean; // false when the position is unknown
+  down: boolean; // any button
+  buttons: Record<string, boolean>;
+  velocity: number;
+  scroll: MouseScrollState;
+  events: MouseInputEvent[];
+}
+
+type MouseMode = "none" | "absolute" | "virtual";
+type MouseInputEvent = MouseButtonInputEvent | MouseScrollInputEvent;
+
+interface MouseButtonInputEvent {
+  kind: "button";
+  button: string;
+  state: KeyEventState;
+  source: string;
+  atMs: number;
+  seq: number;
+  physicalCode?: string;
+  repeatCount: number;
+}
+
+interface MouseScrollInputEvent {
+  kind: "scroll";
+  deltaX: number;
+  deltaY: number;
+  unit: MouseScrollUnit;
+  phase: MouseScrollPhase;
+  momentumPhase: MouseScrollPhase;
+  source: string;
+  atMs: number;
+  seq: number;
+  physicalCode?: string;
+  repeatCount: number;
+}
+
+// Scrolling in this frame. 120 line units are one notch of a mouse wheel
+interface MouseScrollState { line120X: number; line120Y: number; pixelX: number; pixelY: number }
+type MouseScrollUnit = "line120" | "pixels";
+type MouseScrollPhase =
+  | "none" | "may_begin" | "began" | "changed" | "stationary" | "ended" | "cancelled";
+```
+
+### Touches {#touch-surfaces}
+
+```typescript
+interface TouchInputState {
+  touches: TouchContact[]; // every contact that is down, where it is now
+  down: boolean; // any contact
+  events: TouchInputEvent[]; // landings and lifts since the last frame
+}
+
+interface TouchContact {
+  device: string; // Hypercolor's id of the device
+  contact: number; // stays the same until this contact lifts
+  x: number; // position on the device, 0 to 1, from its first LED
+  y: number;
+  pressure: number; // 0 to 1
+  canvas: TouchCanvasPoint | null; // position in your drawing
+}
+
+interface TouchCanvasPoint {
+  x: number; // where to draw
+  y: number;
+  nx: number; // the same point, 0 to 1
+  ny: number;
+}
+
+interface TouchInputEvent extends TouchContact {
+  kind: "touch";
+  phase: TouchPhase;
+  source: string;
+  atMs: number;
+  seq: number;
+  physicalCode?: string; // set when the touch is a key press
+  repeatCount: number;
+}
+
+type TouchPhase = "began" | "ended" | "cancelled";
+```
+
+- `canvas` is the spot under the finger in your own drawing. It already accounts for the device's place in the layout and for the part of the zone your layer covers. It is `null` when there is no single such spot: the device is not in the layout, it is there more than once, or the finger is outside your layer.
+- A finger that moves sends no event. Read `touches` in every frame to follow it.
+- `cancelled` means that the contact was lost, not lifted.
+- Keyboards that know which light sits under which key report key presses here too, with `physicalCode` set.
+
+### Device buttons
+
+```typescript
+interface DeviceButtonInputState {
+  buttons: Record<string, boolean>; // held on any device, by name
+  held: DeviceButtonHold[]; // the same, with the device
+  events: DeviceButtonInputEvent[];
+}
+
+interface DeviceButtonHold { device: string; button: string }
+
+interface DeviceButtonInputEvent extends DeviceButtonHold {
+  kind: "device_button";
+  state: KeyEventState;
+  source: string;
+  atMs: number;
+  seq: number;
+  physicalCode?: string;
+  repeatCount: number;
+}
+```
+
+All events share a few fields. `atMs` is when it happened, in milliseconds on a clock of its own. `seq` always goes up. `source` names where it came from, and `repeatCount` says how many equal events were folded into this one.
 
 ### Input helpers
 
-Timestamp-driven building blocks computed from the event stream, so results are
-independent of frame rate.
-
 ```typescript
-class PressEnvelope   // per-key attack/decay envelope tracker
-pressEnvelope(options?: PressEnvelopeOptions): PressEnvelope
-// feed(events, nowMs?) each frame; value(key) and total() return [0, 1] envelopes.
-// Defaults: attackMs 20, decayMs 350. A re-press replaces the live envelope.
+class PressEnvelope {
+  constructor(options?: PressEnvelopeOptions);
+  feed(events: readonly KeyInputEvent[], nowMs?: number): void; // once per frame
+  value(key: string): number; // 0 to 1
+  total(): number; // sum over all keys
+}
+function pressEnvelope(options?: PressEnvelopeOptions): PressEnvelope;
+interface PressEnvelopeOptions { attackMs?: number; decayMs?: number } // 20 and 350
 
-class TypingRate      // sliding-window key-press rate tracker
-typingRate(options?: TypingRateOptions): TypingRate
-// feed(events, nowMs?) each frame; rate() returns presses per second.
-// Default windowMs is 2000.
+class TypingRate {
+  constructor(options?: TypingRateOptions);
+  feed(events: readonly KeyInputEvent[], nowMs?: number): void; // once per frame
+  rate(): number; // key presses per second
+}
+function typingRate(options?: TypingRateOptions): TypingRate;
+interface TypingRateOptions { windowMs?: number } // 2000
 
-wasdVector(keys: Record<string, boolean>): { x: number; y: number }
-// Movement vector from WASD and arrow keys, each axis in [-1, 1],
-// canvas convention (positive y is down).
-
-keyToGridPosition(key: string): { x: number; y: number } | null
-// Approximate QWERTY grid position normalized to [0, 1]; null for unknown keys.
-// A layout projection, not physical-device truth: real key-to-LED mapping
-// needs the device's own topology.
+function wasdVector(keys: Record<string, boolean>): { x: number; y: number }; // WASD and arrows, -1 to 1, y points down
+function keyToGridPosition(key: string): { x: number; y: number } | null; // rough place on a standard QWERTY board, 0 to 1
 ```
 
-Exported input types: `InputData`, `EngineKeyboard`, `EngineMouse`,
-`EngineTouch`, `EngineDeviceButtons`, `KeyboardInputState`, `MouseInputState`,
-`TouchInputState`, `DeviceButtonInputState`, `MouseMode`, `KeyInputEvent`,
-`MouseInputEvent`, `MouseButtonInputEvent`, `MouseScrollInputEvent`,
-`MouseScrollPhase`, `MouseScrollState`, `MouseScrollUnit`, `KeyEventState`,
-`TouchContact`, `TouchCanvasPoint`, `TouchInputEvent`, `TouchPhase`,
-`DeviceButtonHold`, `DeviceButtonInputEvent`, `PressEnvelopeOptions`,
-`TypingRateOptions`.
+`PressEnvelope` and `TypingRate` only know the time from the events you feed them. For values that keep falling while nobody types, pass `nowMs`, which has to be on the same clock as `atMs`. Carry that clock forward yourself:
+
+```typescript
+import { canvas, getInputData, pressEnvelope } from "hypercolor";
+
+export default canvas.stateful(
+  "Key Glow",
+  { tint: "#80ffea" },
+  () => {
+    const envelope = pressEnvelope({ decayMs: 600 });
+    let last: number | undefined;
+    let clock = 0;
+
+    return (ctx, time, controls) => {
+      const { events } = getInputData().keyboard;
+      clock += (time - (last ?? time)) * 1000;
+      last = time;
+      for (const event of events) clock = Math.max(clock, event.atMs);
+      envelope.feed(events, clock);
+
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+      ctx.globalAlpha = Math.min(1, envelope.total());
+      ctx.fillStyle = controls.tint as string;
+      ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+      ctx.globalAlpha = 1;
+    };
+  },
+  { input: true },
+);
+```
+
+## The `engine` object {#engine}
+
+Hypercolor puts a global `engine` object into the page. The functions above read from it, and importing anything from `hypercolor` gives TypeScript its type. In a plain browser it does not exist, so guard direct reads with `globalThis.engine?.`.
+
+| Member | What it is |
+| --- | --- |
+| `time`, `deltaTime`, `frame` | Seconds, seconds since the last frame, and frame number. They stop while output is paused |
+| `width`, `height` | Canvas size in pixels |
+| `audio` | The fields of `AudioData`, plus `rms`, `peak`, `bpm`, `confidence`, and `freq` for LightScript effects. `beat` and `onset` are `true` or `false` here |
+| `zone` | Screen colors: `width`, `height`, `hue` (0 to 360), `saturation` and `lightness` (0 to 100 here) |
+| `getSensorValue(name)` | A sensor's `{ value, min, max, unit }`. An unknown sensor gives 0 between 0 and 100 |
+| `sensorList`, `sensors` | The names of all sensors, and all readings by name |
+| `setSensorValue(name, value, min, max, unit)` | Sets a reading yourself, for tests |
+| `keyboard`, `mouse`, `touch`, `deviceButtons` | The states described under [Input](#input), with the extra methods below |
+| `inputAvailability`, `inputDropped` | The remaining fields of `InputData` |
+
+```typescript
+interface EngineKeyboard extends KeyboardInputState {
+  isKeyDown(key: string): boolean;
+  wasKeyPressed(key: string): boolean; // since the last frame
+  consumePressedKeys(): string[]; // returns recent and empties it
+}
+interface EngineMouse extends MouseInputState { isDown(button?: string | number): boolean }
+interface EngineTouch extends TouchInputState { isDown(device?: string): boolean }
+interface EngineDeviceButtons extends DeviceButtonInputState { isDown(button?: string, device?: string): boolean }
+```
 
 ## Palettes
 
-```typescript
-paletteNames(): string[]                                       // every registered palette name
-getPalette(name: string): PaletteEntry | undefined             // stops + metadata, undefined if unknown
-createPaletteFn(name: string): PaletteFn                       // t in [0,1] → CSS color
-samplePalette(name: string, t: number): [number, number, number]
-samplePaletteCSS(name: string, t: number, alpha?: number): string
-
-type PaletteFn = (t: number, alpha?: number) => string
-type PaletteEntry  // { id, name, mood, stops, iq, accent, background }, the registry shape
-```
-
-Palette interpolation is **Oklab** (256-entry LUT, cached per name). An unknown
-palette name samples to magenta so the mistake is visible on the hardware. The
-registry lives in `sdk/shared/palettes.json`; [Palettes](@/effects/palettes.md)
-lists the named entries.
-
-## Base classes
-
-For authors who want the class form instead of `canvas()` / `effect()`:
+The [palettes page](@/effects/palettes.md) lists the names.
 
 ```typescript
-class BaseEffect      // shared lifecycle + control re-poll
-class CanvasEffect    // Canvas2D base (designBasis, scaleContext())
-class WebGLEffect     // WebGL2 shader base
+function paletteNames(): string[];
+function getPalette(name: string): PaletteEntry | undefined;
+function createPaletteFn(paletteName: string): PaletteFn;
+function samplePalette(paletteName: string, t: number): [number, number, number]; // 0 to 1 per channel
+function samplePaletteCSS(paletteName: string, t: number, alpha?: number): string;
 
-type EffectConfig
-type CanvasEffectConfig
-type WebGLEffectConfig
-type UniformValue
+type PaletteFn = (t: number, alpha?: number) => string; // t from 0 to 1, returns a CSS color
+
+interface PaletteEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly mood: readonly string[];
+  readonly stops: readonly string[]; // hex colors
+  readonly iq: { a: number[]; b: number[]; c: number[]; d: number[] }; // cosine coefficients for shaders
+  readonly accent: string;
+  readonly background: string;
+}
 ```
 
-The declarative functions generate subclasses of these; reach for the classes only
-when you need lifecycle control the functions do not expose.
+An unknown name gives magenta, so a typo is easy to see.
 
 ## Color
 
-The color kernel. Every conversion here mirrors the `hypercolor-color` Rust
-crate, and the two are held together by a shared vector table, so an effect and
-the engine resolve a color identically.
-
-Hue is degrees and wraps into `[0, 360)` at every entry point. Saturation,
-value, lightness and alpha are `0.0` to `1.0`. Byte channels are `0` to `255`,
-converted by rounding then clamping.
+Hue is in degrees and wraps around. Saturation, value, and lightness run from 0 to 1. The channels of `Rgb` and `Rgba`, alpha included, run from 0 to 255.
 
 ```typescript
-interface Rgb  { r: number; g: number; b: number }
+interface Rgb { r: number; g: number; b: number }
 interface Rgba { r: number; g: number; b: number; a: number }
-interface Hsl  { h: number; s: number; l: number }
-interface Hsv  { h: number; s: number; v: number }
-interface LinearRgba { r: number; g: number; b: number; a: number }   // linear light
+interface Hsv { h: number; s: number; v: number }
+interface Hsl { h: number; s: number; l: number }
+interface LinearRgba { r: number; g: number; b: number; a: number } // linear light, 0 to 1
 interface Oklab { l: number; a: number; b: number; alpha: number }
 
-hexToRgb(source: string, fallback: Rgb): Rgb      // 3 or 6 digits, optional '#'
-hexToRgba(source: string, fallback: Rgba): Rgba   // 3, 4, 6 or 8 digits
-rgbToHex(rgb: Rgb): string                        // lowercase '#rrggbb'
+function hexToRgb(source: string, fallback: Rgb): Rgb; // 3 or 6 digits
+function hexToRgba(source: string, fallback: Rgba): Rgba; // 3, 4, 6, or 8 digits
+function rgbToHex(rgb: Rgb): string; // "#rrggbb"
 
-hsvToRgb(h: number, s: number, v: number): Rgb
-hslToRgb(h: number, s: number, l: number): Rgb
-hslToRgbUnit(h: number, s: number, l: number): [number, number, number]
-rgbToHsv(rgb: Rgb): Hsv
-rgbToHsl(rgb: Rgb): Hsl
+function hsvToRgb(h: number, s: number, v: number): Rgb;
+function hslToRgb(h: number, s: number, l: number): Rgb;
+function hslToRgbUnit(h: number, s: number, l: number): [number, number, number]; // 0 to 1 per channel
+function rgbToHsv(rgb: Rgb): Hsv;
+function rgbToHsl(rgb: Rgb): Hsl;
 
-scaleRgb(rgb: Rgb, factor: number): Rgb           // brightness, round then clamp
-wrapHue(hue: number): number
-unitToByte(value: number): number
+function scaleRgb(rgb: Rgb, factor: number): Rgb; // brighter or darker
+function wrapHue(hue: number): number; // into 0 to 360
+function unitToByte(value: number): number; // 0 to 1 into 0 to 255
 
-srgbToLinear(c: number): number
-linearToSrgb(c: number): number
-rgbToLinear(rgb: Rgb): LinearRgba
-linearToRgba(linear: LinearRgba): Rgba
-linearLuma(linear: LinearRgba): number            // BT.709 on linear values
-linearToOklab(linear: LinearRgba): Oklab
-oklabToLinear(lab: Oklab): LinearRgba
+function srgbToLinear(c: number): number; // one channel, 0 to 1
+function linearToSrgb(c: number): number;
+function rgbToLinear(rgb: Rgb): LinearRgba;
+function linearToRgba(linear: LinearRgba): Rgba;
+function linearToOklab(linear: LinearRgba): Oklab;
+function oklabToLinear(lab: Oklab): LinearRgba;
+
+function linearLuma(linear: LinearRgba): number; // perceived brightness
+const LUMA_R: 0.2126; // the weights linearLuma uses
+const LUMA_G: 0.7152;
+const LUMA_B: 0.0722;
 ```
 
-`hexToRgb` takes the fallback as a required argument. A malformed string returns
-exactly what you pass, so a typo in a color control can never masquerade as a
-color someone chose. The 4- and 8-digit forms are rejected by `hexToRgb` rather
-than silently losing their alpha; parse those with `hexToRgba`.
+`hexToRgb` and `hexToRgba` return your `fallback` when the text is not a valid color. `hexToRgb` also rejects colors with alpha instead of dropping it.
 
-Shaders get the same helpers. `hsv2rgb`, `rgb2hsv`, `saturateColor`,
-`limitWhiteness`, `softClip`, `blendOverlay` and `blendSoftLight` are injected
-into a fragment shader automatically when it calls them, so a `.glsl` file uses
-them without declaring them. Define one yourself and yours wins.
+[Color science](@/effects/color-science.md) explains when to use linear light and Oklab. Shaders have their own [color helpers](@/effects/glsl-effects.md#color-helpers).
 
 ## Math
 
 ```typescript
-clamp(value, min, max): number
-saturate(value): number                  // clamp to [0,1]
-lerp(a, b, t): number
-mix(a, b, t): number                     // alias of lerp
-inverseLerp(a, b, value): number
-step(edge, value): number
-smoothstep(edge0, edge1, value): number
-smoothApproach(current, target, lambda, dt): number   // frame-rate-independent
-smoothAsymmetric(...): number
+function clamp(value: number, min: number, max: number): number;
+function saturate(value: number): number; // clamp to 0 and 1
+function lerp(a: number, b: number, t: number): number;
+function mix(a: number, b: number, t: number): number; // the same as lerp
+function inverseLerp(a: number, b: number, value: number): number;
+function step(edge: number, value: number): number;
+function smoothstep(edge0: number, edge1: number, value: number): number;
 
-// Easings (number → number, domain [0,1])
-easeInQuad, easeOutQuad, easeInOutQuad
-easeInCubic, easeOutCubic, easeInOutCubic
+// Move toward a target at the same speed on every frame rate.
+// Higher lambda is faster, and dt is in seconds
+function smoothApproach(current: number, target: number, lambda: number, dt: number): number;
+function smoothAsymmetric(
+  current: number,
+  target: number,
+  attackLambda: number, // while rising
+  decayLambda: number, // while falling
+  dt: number,
+): number;
 ```
 
-### Scale context
+### Scaling {#scaling}
 
 ```typescript
-scaleContext(source: CanvasSize, designBasis?: DesignBasis): ScaleContext
+function scaleContext(source: CanvasSize, designBasis?: DesignBasis): ScaleContext;
 
+interface CanvasSize { readonly width: number; readonly height: number }
 interface DesignBasis { width: number; height: number }
+
 interface ScaleContext {
-    width: number; height: number
-    sx: number; sy: number; scale: number
-    dx(x): number; dy(y): number        // design coord → live pixels
-    dw(w): number; dh(h): number        // design size → live pixels
-    ds(value): number                   // uniform scale (radii, strokes, fonts)
-    nx(t): number; ny(t): number        // normalized [0,1] → live pixels
+  readonly width: number; // real canvas size
+  readonly height: number;
+  readonly sx: number; // real width divided by design width
+  readonly sy: number;
+  readonly scale: number; // the smaller of the two
+  dx(x: number): number; // design position to pixels
+  dy(y: number): number;
+  dw(w: number): number; // design size to pixels
+  dh(h: number): number;
+  ds(value: number): number; // radii, line widths, and font sizes
+  nx(t: number): number; // 0 to 1 to pixels
+  ny(t: number): number;
 }
 ```
 
-Build one per frame inside your draw function. With no `designBasis` the scale is
-the identity, so `dx/dy/dw/dh` echo their inputs. This is how effects stay
-pixel-identical when the daemon's canvas size changes.
-
-## Layout
-
-Geometry helpers, primarily for faces but usable anywhere. All operate on plain
-`Rect` / `Point` objects.
-
-```typescript
-grid(area: Rect, cols: number, rows: number, gap?: number): Rect[]
-rail(area: Rect, n: number, gap?: number): Rect[]          // single-axis split
-ring(area: Rect, n: number, options?: RingOptions): Point[]
-polar(center: Point, radius: number, angle: number): Point
-center(area: Rect): Point
-inset(area: Rect, amount: number): Rect
-anchor(area: Rect, position: AnchorPosition, size: AnchorSize, margin?: number): Rect
-fitText(ctx: CanvasRenderingContext2D, text: string, rect: Rect, options?: FitTextOptions): number
-
-interface Rect { x: number; y: number; width: number; height: number }
-interface Point { x: number; y: number }
-type AnchorPosition
-type AnchorSize
-type RingOptions
-type FitTextOptions
-```
+Call `scaleContext(ctx.canvas, { width: 320, height: 200 })` at the top of your draw function and draw through it. Your effect then fills a canvas of any size.
 
 ## Motion
 
-Stateful animation primitives. Each holds internal state and is advanced by your
-update call with a delta or current time. Construct once (in a stateful factory or
-face setup), then drive it each frame.
+Create these once, in `canvas.stateful()` or in a face's setup, and call them in every frame. All times are in seconds.
 
 ```typescript
-class Spring     // critically-dampable spring; update(target, dt) → number
-spring(initial: number, options?: SpringOptions): Spring
+// Follows a target and covers half the remaining distance every halflife seconds
+class Smoothed {
+  constructor(initial: number, halflife: number);
+  value: number;
+  update(target: number, dt: number): number;
+  snap(value: number): void; // jump there
+}
+function smoothed(initial: number, halflife: number): Smoothed;
 
-class Tween      // timed interpolation; done(elapsed) → boolean
-tween(from: number, to: number, duration: number, easing?: EasingFn): Tween
+// Follows a target like a spring. Less damping gives more overshoot
+class Spring {
+  constructor(initial: number, options?: SpringOptions);
+  value: number;
+  velocity: number;
+  update(target: number, dt: number): number;
+  snap(value: number): void;
+  settled(target: number, epsilon?: number): boolean;
+}
+function spring(initial: number, options?: SpringOptions): Spring;
+interface SpringOptions { stiffness?: number; damping?: number } // 170 and 26
 
-class Smoothed   // exponential smoothing by half-life; update(target, dt) → number
-smoothed(initial: number, halflife: number): Smoothed
+// Glides to each new target over a fixed time
+class Transition {
+  constructor(duration: number, easing?: EasingFn);
+  update(target: number, now: number): number; // now is the current time, not dt
+}
+function transitionOnChange(duration: number, easing?: EasingFn): Transition;
 
-class Transition // eased transition that retargets on change; update(target, now) → number
-transitionOnChange(duration: number, easing?: EasingFn): Transition
+// One movement from a to b. You pass the time since it started
+class Tween {
+  constructor(from: number, to: number, duration: number, easing?: EasingFn);
+  at(elapsed: number): number;
+  done(elapsed: number): boolean;
+}
+function tween(from: number, to: number, duration: number, easing?: EasingFn): Tween;
 
-class Timeline   // named, sequenced keyframes; add(name, start, duration, easing)
-timeline(): Timeline
-
-// Easings (EasingFn = (t: number) => number)
-linear, easeInQuad, easeOutQuad, easeInOutQuad
-easeInCubic, easeOutCubic, easeInOutCubic
-easeOutBack, easeOutElastic
-
-type EasingFn
-type SpringOptions
+// Several named movements in sequence
+class Timeline {
+  constructor();
+  add(name: string, start: number, duration: number, easing?: EasingFn): this;
+  after(name: string, duration: number, gap?: number, easing?: EasingFn): this; // starts when the others end
+  progress(name: string, elapsed: number): number; // 0 to 1
+  done(elapsed: number): boolean;
+  duration(): number;
+}
+function timeline(): Timeline;
 ```
 
-{% <callout type="tip"> %}
-FPS is adaptive across five tiers. Always drive motion off a time or delta
-(`time_secs`, `performance.now()` deltas, `dt`), never off frame counts, so the
-animation is correct at 15, 30, and 60 FPS alike.
-{% </callout> %}
+`easing` is `easeOutCubic` unless you pass another. These are available, and your own function works too:
+
+```typescript
+type EasingFn = (t: number) => number;
+
+function linear(t: number): number;
+function easeInQuad(t: number): number;
+function easeOutQuad(t: number): number;
+function easeInOutQuad(t: number): number;
+function easeInCubic(t: number): number;
+function easeOutCubic(t: number): number;
+function easeInOutCubic(t: number): number;
+function easeOutBack(t: number): number; // overshoots once
+function easeOutElastic(t: number): number; // overshoots and rings
+```
+
+## Layout
+
+Rectangles and points for faces, though they work in any effect. Everything is in pixels.
+
+```typescript
+interface Rect { x: number; y: number; width: number; height: number }
+interface Point { x: number; y: number }
+
+function grid(area: Rect, cols: number, rows: number, gap?: number): Rect[]; // row by row
+function rail(area: Rect, n: number, gap?: number): Rect[]; // n columns side by side
+function ring(area: Rect, n: number, options?: RingOptions): Point[]; // n points on a circle, clockwise from the top
+function polar(centerPoint: Point, radius: number, angle: number): Point; // radians, 0 points right, clockwise
+function center(area: Rect): Point;
+function inset(area: Rect, amount: number): Rect;
+function anchor(area: Rect, position: AnchorPosition, size: AnchorSize, margin?: number): Rect;
+
+// Finds the largest font size that fits, sets ctx.font to it, and returns it
+function fitText(ctx: CanvasRenderingContext2D, text: string, rect: Rect, options?: FitTextOptions): number;
+
+interface RingOptions { radiusFrac?: number; startAngle?: number }
+interface AnchorSize { width: number; height: number }
+type AnchorPosition =
+  | "top-left" | "top" | "top-right"
+  | "left" | "center" | "right"
+  | "bottom-left" | "bottom" | "bottom-right";
+interface FitTextOptions {
+  family?: string; // sans-serif
+  weight?: number | string; // 600
+  minSize?: number; // 6
+  maxSize?: number; // the height of the rectangle
+}
+```
 
 ## Gauges
 
-Drawing helpers for sensor dashboards and faces. The plain functions render once;
-the `create*` variants return animated objects that ease toward new values across
-frames.
+The plain functions draw a gauge once. `createArcGauge`, `createBarGauge`, and `createRingGauge` return a gauge that sweeps in at first and then glides to each new value. Gauge values run from 0 to 1.
 
 ```typescript
-arcGauge(ctx: CanvasRenderingContext2D, opts: ArcGaugeOptions): void
-barGauge(ctx: CanvasRenderingContext2D, opts: BarGaugeOptions): void
-ringGauge(ctx: CanvasRenderingContext2D, opts: RingGaugeOptions): void
-sparkline(ctx: CanvasRenderingContext2D, opts: SparklineOptions): void
+function arcGauge(ctx: CanvasRenderingContext2D, opts: ArcGaugeOptions): void;
+function barGauge(ctx: CanvasRenderingContext2D, opts: BarGaugeOptions): void;
+function ringGauge(ctx: CanvasRenderingContext2D, opts: RingGaugeOptions): void;
+function sparkline(ctx: CanvasRenderingContext2D, opts: SparklineOptions): void;
 
-createArcGauge(base: Omit<ArcGaugeOptions, 'value'>, animate?: GaugeAnimateOptions): AnimatedArcGauge
-createBarGauge(base: Omit<BarGaugeOptions, 'value'>, animate?: GaugeAnimateOptions): AnimatedBarGauge
-createRingGauge(base, animate?: GaugeAnimateOptions): AnimatedRingGauge
+function createArcGauge(base: Omit<ArcGaugeOptions, "value">, animate?: GaugeAnimateOptions): AnimatedArcGauge;
+function createBarGauge(base: Omit<BarGaugeOptions, "value">, animate?: GaugeAnimateOptions): AnimatedBarGauge;
+function createRingGauge(base: Omit<RingGaugeOptions, "value">, animate?: GaugeAnimateOptions): AnimatedRingGauge;
 
-class ValueHistory   // rolling buffer for sparklines; push(value), values(), latest(), length
+interface GaugeAnimateOptions { duration?: number; easing?: EasingFn } // 0.6 seconds
 
-type ArcGaugeOptions; type BarGaugeOptions; type RingGaugeOptions
-type SparklineOptions; type SparklineBand; type GaugeAnimateOptions
-type AnimatedArcGauge; type AnimatedBarGauge; type AnimatedRingGauge
+interface ArcGaugeOptions {
+  cx: number;
+  cy: number;
+  radius: number;
+  thickness: number;
+  value: number;
+  fillColor: string | readonly [string, string]; // two colors make a gradient
+  trackColor?: string;
+  startAngle?: number; // radians, bottom left unless you set it
+  sweep?: number; // radians, 270 degrees unless you set it
+  glow?: number; // 0 to 1
+  cap?: CanvasLineCap;
+}
+
+interface BarGaugeOptions {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  value: number;
+  fillColor: string | readonly [string, string];
+  trackColor?: string;
+  borderRadius?: number;
+  direction?: "horizontal" | "vertical";
+  glow?: number;
+  label?: string;
+  labelFont?: string;
+  labelColor?: string;
+}
+
+interface RingGaugeOptions {
+  cx: number;
+  cy: number;
+  radius: number;
+  thickness?: number;
+  value: number;
+  color: string;
+  trackColor?: string;
+  valueText?: string; // drawn in the middle
+  valueFont?: string;
+  valueColor?: string;
+  label?: string; // drawn below valueText
+  labelFont?: string;
+  labelColor?: string;
+  glow?: number;
+}
+
+interface SparklineOptions {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  values: number[]; // newest last
+  range: [number, number];
+  color: string;
+  lineWidth?: number;
+  fill?: boolean; // true unless you set it
+  fillOpacity?: number;
+  bands?: SparklineBand[];
+  drawIn?: number; // how much of the line to show, 0 to 1
+}
+interface SparklineBand { min: number; color: string } // line color from this value up
+
+interface AnimatedArcGauge {
+  draw(ctx: CanvasRenderingContext2D, value: number, time: number): void;
+  value(): number;
+}
+interface AnimatedBarGauge {
+  draw(ctx: CanvasRenderingContext2D, value: number, time: number, overrides?: Partial<Omit<BarGaugeOptions, "value">>): void;
+  value(): number;
+}
+interface AnimatedRingGauge {
+  draw(ctx: CanvasRenderingContext2D, value: number, time: number, overrides?: Partial<Omit<RingGaugeOptions, "value">>): void;
+  value(): number;
+}
+
+// Keeps the newest values for a sparkline
+class ValueHistory {
+  constructor(capacity: number);
+  push(value: number): void;
+  values(): number[]; // newest last
+  latest(): number;
+  readonly length: number;
+}
 ```
 
 ## Faces
 
-Face-specific exports. The `face()` entry point lives under [Declarative
-API](#declarative-api); these are the supporting types and a token kit.
+What a face's setup and update functions receive. [Display faces](@/effects/display-faces.md) explains how to use it.
 
 ```typescript
-// Types
-type FaceContext; type FaceUpdateFn; type FaceOptions; type FaceVariants
-type FaceDisplayInfo; type FaceDisplayShape; type FaceDisplayClass
-type InjectedDisplayDescriptor
-type AudioAccessor; type MediaAccessor; type NetAccessor
-type LightingAccessor; type SensorAccessor
-type MediaInfo; type NetInfo; type LightingInfo; type SensorReading
-type FaceDataSources
+interface FaceContext {
+  container: HTMLDivElement;
+  canvas: HTMLCanvasElement; // above the container's elements
+  ctx: CanvasRenderingContext2D; // the 2D context of that canvas
+  width: number;
+  height: number;
+  circular: boolean;
+  scale: number; // screen size compared with designBasis
+  dpr: number;
+  display: FaceDisplayInfo;
+}
 
-// Token kit (from hypercolor, sourced from faces/tokens)
-const palette        // named face color ramps
-const spacing
-const radius
-const sensorColors
-parseHex(hex: string): [number, number, number, number]
-lerpColor(a: string, b: string, t: number): string
-colorByValue(value: number, stops: readonly string[]): string
-withAlpha(color: string, alpha: number): string                 // hex input only
-withGlow(ctx, color: string, intensity: number, fn: () => void): void
+type FaceUpdateFn = (
+  time: number,
+  controls: Record<string, unknown>,
+  sensors: SensorAccessor,
+  audio: AudioAccessor,
+  data: FaceDataSources,
+) => void;
+
+interface FaceDisplayInfo {
+  shape: FaceDisplayShape;
+  class: FaceDisplayClass;
+  circular: boolean;
+  aspect: number; // width divided by height
+  safeArea: Rect; // the largest rectangle a round screen does not cut off
+}
+type FaceDisplayShape = "round" | "square" | "tall" | "wide";
+type FaceDisplayClass = "panel" | "pump-lcd" | "strip";
+
+interface SensorAccessor {
+  read(label: string): SensorReading | null;
+  list(): string[];
+  normalized(label: string): number; // 0 to 1, or 0 for an unknown sensor
+  formatted(label: string): string; // such as "65°C", or "--"
+}
+interface SensorReading { value: number; min: number; max: number; unit: string }
+
+interface AudioAccessor {
+  data(): AudioData;
+  available(): boolean;
+}
+
+interface FaceDataSources {
+  media: MediaAccessor; // needs media: true
+  net: NetAccessor; // needs net: true
+  lighting: LightingAccessor; // needs lighting: true
+}
+
+interface MediaAccessor {
+  state(): MediaInfo;
+  available(): boolean;
+  positionMs(): number; // runs on smoothly between updates
+  progress(): number; // 0 to 1
+}
+interface MediaInfo {
+  available: boolean;
+  playing: boolean;
+  track: string;
+  artist: string;
+  album: string;
+  artDataUrl: string | null;
+  positionMs: number;
+  durationMs: number;
+  player: string;
+}
+
+interface NetAccessor { state(): NetInfo }
+interface NetInfo { rxBps: number; txBps: number; iface: string } // bytes per second
+
+interface LightingAccessor { state(): LightingInfo }
+interface LightingInfo { sceneName: string | null; effectNames: string[]; dominantColors: string[] }
+
+// What Hypercolor tells the page about the screen. ctx.display is the friendlier form
+interface InjectedDisplayDescriptor {
+  apiVersion: number;
+  width: number;
+  height: number;
+  circular: boolean;
+  shape: string;
+  class: string;
+  safeArea: { x: number; y: number; width: number; height: number };
+  targetFps: number;
+  pixelFormat: string;
+}
 ```
 
-## Utilities and initialization
+### Face colors and sizes
 
 ```typescript
-// Debug
-createDebugLogger(namespace: string, enabled?: boolean)
-debug(...args: unknown[]): void
-printStartupBanner(): void
-type HSLColor; type RGBColor; type UpdateFunction
+const palette: {
+  readonly electricPurple: string;
+  readonly neonCyan: string;
+  readonly coral: string;
+  readonly electricYellow: string;
+  readonly successGreen: string;
+  readonly errorRed: string;
+  readonly fg: { readonly primary: string; readonly secondary: string; readonly tertiary: string };
+  readonly bg: { readonly deep: string; readonly surface: string; readonly raised: string; readonly overlay: string };
+};
+const spacing: { readonly xs: 4; readonly sm: 8; readonly md: 16; readonly lg: 24; readonly xl: 32; readonly xxl: 48 };
+const radius: { readonly sm: 4; readonly md: 8; readonly lg: 16; readonly full: 9999 };
+const sensorColors: {
+  readonly load: { readonly low: string; readonly mid: string; readonly high: string; readonly gradient: readonly string[] };
+  readonly temperature: { readonly cool: string; readonly warm: string; readonly hot: string; readonly gradient: readonly string[] };
+  readonly memory: { readonly free: string; readonly used: string; readonly gradient: readonly string[] };
+};
 
-// Initialization (called for you by canvas/effect/face; rarely needed directly)
-initializeEffect(initFunction: () => void, options?: InitOptions): void
-type InitializationMode = 'immediate' | 'deferred' | 'metadata-only'
+function colorByValue(value: number, stops: readonly string[]): string; // 0 to 1 along the stops
+function lerpColor(a: string, b: string, t: number): string;
+function withAlpha(color: string, alpha: number): string;
+function parseHex(hex: string): [number, number, number, number]; // 0 to 255 per channel
+function withGlow(ctx: CanvasRenderingContext2D, color: string, intensity: number, fn: () => void): void; // everything fn draws glows
+```
+
+The color functions take hex colors only. The exported `palette` holds these fixed face colors and has nothing to do with [`paletteControl`](#factories).
+
+## Classes
+
+`canvas()` and `effect()` create one of these classes for you. Extend one yourself only if you need control over the life of the effect that the functions do not give you.
+
+```typescript
+abstract class BaseEffect<T> {
+  constructor(config: EffectConfig);
+  initialize(): Promise<void>;
+  update(force?: boolean): void; // reads the controls again
+  stop(): void;
+}
+abstract class CanvasEffect<T> extends BaseEffect<T> {
+  constructor(config: CanvasEffectConfig);
+}
+abstract class WebGLEffect<T> extends BaseEffect<T> {
+  constructor(config: WebGLEffectConfig);
+}
+
+interface EffectConfig { id: string; name: string; debug?: boolean; designBasis?: DesignBasis }
+interface CanvasEffectConfig extends EffectConfig { backgroundColor?: string }
+interface WebGLEffectConfig extends EffectConfig {
+  fragmentShader: string;
+  vertexShader?: string;
+  audioReactive?: boolean;
+  inputReactive?: boolean;
+  preserveDrawingBuffer?: boolean;
+}
+
+function initializeEffect(initFunction: () => void, options?: InitOptions): void; // runs it when the page is ready
 interface InitOptions { mode?: InitializationMode; onReady?: () => void; instance?: object }
+type InitializationMode = "immediate" | "deferred" | "metadata-only";
 ```
 
-`metadata-only` mode is what the build harness sets to extract control and preset
-metadata without running the effect. You will not call `initializeEffect` by hand
-in normal authoring.
+A `CanvasEffect` implements `initializeControls`, `getControlValues`, `applyControls`, and `draw`, and its canvas is cleared before each `draw`. A `WebGLEffect` implements `initializeControls`, `getControlValues`, `createUniforms`, and `updateUniforms`.
 
-## Where to go next
+## Debugging
 
-- Build and ship the artifact: [Dev workflow](@/effects/dev-workflow.md).
-- The authoring CLI flags (`build` / `validate` / `install` / `add`) are covered in
-  the [SDK CLI reference](@/effects/sdk-cli-reference.md); it is distinct from the
-  system `hypercolor` CLI documented under [the API section](@/api/cli.md).
-- Drive a running daemon from an agent over the CLI or MCP: see
-  [Agents & MCP](@/agents/_index.md), or the MCP server notes under the API
-  section.
+```typescript
+function createDebugLogger(namespace: string, enabled?: boolean): (...args: unknown[]) => void;
+function debug(...args: unknown[]): void;
+function printStartupBanner(): void;
+
+interface RGBColor { r: number; g: number; b: number }
+interface HSLColor { h: number; s: number; l: number }
+type UpdateFunction = (force?: boolean) => void;
+```
+
+The loggers write to the console, which you read with [`hypercolor effects console`](@/effects/dev-workflow.md#read-what-your-effect-printed). Start the arguments with `"warn"` or `"error"` to set the level.
