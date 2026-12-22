@@ -206,6 +206,8 @@ test("An effect card counts the zones it has no room to dot", async ({ page }) =
   const scene = roomOf(names.map((name, index) => pulsing(
     `22222222-2222-4222-8222-22222222222${index}`, name, index ? "custom" : "primary", true, "#80ffea",
   )));
+  // The daemon's own pause state would add itself to the card's words.
+  await page.routeWebSocket(/\/api\/v1\/ws(?:\?|$)/, () => {});
   await page.route("**/api/v1/scene", (route) => route.fulfill({
     json: envelope(scene), headers: daemonHeaders(scene, { fence: true }),
   }));
