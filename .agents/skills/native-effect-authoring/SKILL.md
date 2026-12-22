@@ -1,319 +1,119 @@
 ---
 name: native-effect-authoring
-version: 1.0.0
+version: 2.0.0
 description: >-
-  This skill should be used when writing Rust-native effects for Hypercolor's
-  native rendering path. Triggers on "native effect", "builtin effect", "Rust
-  effect", "EffectRenderer", "FrameInput", "tick function", "audio reactive
-  Rust", "canvas fill", "effect renderer trait", "write a new effect", "builtin
-  audio pulse", "breathing effect", "color wave", or any work in
-  crates/hypercolor-core/src/effect/builtin/.
+  Write, change, or debug the effects compiled into Hypercolor in Rust: the
+  EffectRenderer implementations in crates/hypercolor-core/src/effect/builtin/.
+  Use this for "native effect", "builtin effect", "Rust effect",
+  "EffectRenderer", "FrameInput", "render_into", "register a builtin", "audio
+  reactive Rust", "breathing effect", "color wave", "media player effect",
+  "screen cast", or when a builtin is missing from the list, ignores a change, or
+  draws at the wrong size. For effects written in TypeScript, GLSL, or HTML use
+  rgb-effect-design.
 ---
 
 # Native Effect Authoring
 
-Native effects are Rust implementations of `EffectRenderer` in
-`crates/hypercolor-core/src/effect/builtin/`. They render directly to Canvas
-without Servo, the fastest path at about 1ms per frame.
+A native effect is a Rust struct that fills an sRGB `Canvas` on the CPU, inside
+the render loop. Its cost comes straight out of the frame budget. There is no
+native GPU path: `EffectSource::Shader` is rejected by `effect/factory.rs`.
 
-## EffectRenderer Trait Contract
+## Decide whether it should be native
 
-Every fallible method returns `anyhow::Result<()>`; there is no dedicated
-control error type. Five methods sit outside that shape, all visible in the
-signatures below: `destroy`, `bind_asset_library`, and `set_display_descriptor`
-return `()`, `preview_canvas` returns `Option<Canvas>`, and `render_output`
-returns `anyhow::Result<EffectRenderOutput>`. Four methods are required, seven
-have default bodies.
+Write it in the SDK (`rgb-effect-design`) unless it must work in a build without
+Servo or wraps an engine feature such as screen capture or media.
 
-```rust
-pub trait EffectRenderer: Send {
-    // Required.
-    fn init(&mut self, metadata: &EffectMetadata) -> anyhow::Result<()>;
-    fn render_into(&mut self, input: &FrameInput<'_>, target: &mut Canvas)
-        -> anyhow::Result<()>;
-    fn apply_controls(&mut self, batch: &ControlDeltaBatch<'_>) -> anyhow::Result<()>;
-    fn destroy(&mut self);
+**In a Servo build, SDK effects replace several builtins.** An effect in
+`sdk/src/effects/` that declares `builtinId: 'breathing'` takes over that builtin's
+id, so a change to `breathing.rs` has no visible effect on a normal daemon. Run
+`rg builtinId sdk/src/effects` before you touch a builtin. If it is taken over,
+decide with the requester whether the change belongs in the SDK version, in both,
+or only in the fallback. `hypercolor effects list --source native` shows the ones a
+running daemon really uses.
 
-    // Defaulted: override only when you need them.
-    fn init_with_canvas_size(
-        &mut self,
-        metadata: &EffectMetadata,
-        canvas_width: u32,
-        canvas_height: u32,
-    ) -> anyhow::Result<()> { /* forwards to init */ }
-    fn render_output(&mut self, input: &FrameInput<'_>)
-        -> anyhow::Result<EffectRenderOutput> { /* wraps render_into in Cpu(canvas) */ }
-    fn advance_output(&mut self, input: &FrameInput<'_>) -> anyhow::Result<()> { Ok(()) }
-    fn initialize_controls(&mut self, controls: &ControlSet)
-        -> anyhow::Result<()> { /* replays the whole set through apply_controls */ }
-    fn bind_asset_library(&mut self, library: Arc<RwLock<AssetLibrary>>) {}
-    fn set_display_descriptor(&mut self, descriptor: Option<DisplayDescriptor>) {}
-    fn preview_canvas(&self) -> Option<Canvas> { None }
-}
+## The contract
+
+`crates/hypercolor-core/src/effect/traits.rs` is short. Read it. Implement `init`,
+`render_into`, `apply_controls`, and `destroy`, and leave the defaulted methods
+alone unless [the reference](references/effect-renderer-contract.md) gives you a
+reason.
+
+What the signatures do not tell you:
+
+- **Call `prepare_target_canvas(canvas, input.canvas_width, input.canvas_height)`
+  first, every frame.** The canvas can be resized while the effect runs.
+- **Never rely on the canvas's previous contents.** The live path hands you a fresh
+  black canvas each frame, while other callers reuse one. For trails, keep your own
+  copy and reset it on resize, as `color_wave.rs` does.
+- **Accumulate phase from `delta_secs`.** `time_secs * speed` jumps when someone
+  drags the speed slider, and a fixed step per frame changes speed as the loop moves
+  between 10 and 60 FPS. Decay is `value *= (-delta_secs / tau).exp()`.
+- **`time_secs` is `f64`** and `delta_secs` is `f32`. Wrap a phase with `fract()`
+  before you narrow it, or motion gets coarse after a few days of uptime.
+- **Colors arrive in linear light.** `ControlValue::ColorLinear` is a `LinearRgba`.
+  Do the math there or in `Oklab`/`Oklch`, and call `to_encoded()` when you write.
+  Never apply gamma yourself.
+- **Keep `apply_controls` cheap.** A control bound to a sensor can change on every
+  frame. Store the value and mark derived state dirty.
+- **`apply_controls` runs before the first frame** with every control, so defaults
+  in `new()` are overwritten by the ones in the metadata. Keep the two equal, because
+  tests often skip that step.
+- **Silence is normal.** `audio` is `AudioData::silence()` when nothing plays and in
+  zones that ignore audio. `sensors` can be empty, and `screen` can be `None` or have
+  no pixels on the CPU (`surface_canvas()` returns `None`).
+- **No `unwrap()`**, and no unsafe code in this crate.
+
+## Beats become motion
+
+Use `beat_pulse`, not `beat_detected`, for anything you can see, and send it into
+size, speed, or spawning. A canvas-wide brightness jump on a beat is a defect here:
+`audio_pulse_beat_does_not_brighten_far_field` guards against it for Audio Pulse.
+Copy that test for a new audio effect. `docs/content/effects/audio.md` explains every
+field.
+
+## Register it
+
+All in `crates/hypercolor-core/src/effect/builtin/mod.rs`: the `mod` line, the
+`pub use`, an entry in `builtin_metadata()`, an arm in `create_builtin_renderer()`,
+and a row in the module docs. Then update the tests that list the builtins:
+`register_builtin_effects_populates_registry` and
+`registered_builtins_use_human_readable_names_and_stable_native_keys` in
+`tests/builtin_effect_tests.rs`. Add the effect to
+`docs/content/effects/catalog.md`.
+
+| Mistake | What you see |
+|---|---|
+| No `builtin_metadata()` entry | It compiles, and the effect is never listed |
+| No `create_builtin_renderer()` arm | Listed, then fails with "is registered but has no built-in renderer implementation" |
+| Arm name differs from the last part of `EffectSource::Native { path }` | The same failure |
+| Two presets with one name | The whole effect is skipped, with "duplicate preset id" in the log |
+| `builtin_effect_id` name changed later | Saved scenes lose the effect |
+
+Build controls and presets with the constructors in `builtin/common.rs`. In
+`apply_controls`, accept both `ControlValue::Enum` and `ControlValue::Text` for a
+dropdown.
+
+## Copy from
+
+| Need | File |
+|---|---|
+| Smallest complete effect | `breathing.rs` |
+| Unchanging output, cached | `solid_color.rs` |
+| Oklab and OKLCH gradients | `gradient.rs` |
+| Kept frame, trails, timed spawning | `color_wave.rs` |
+| Audio without strobing | `audio_pulse.rs` |
+| Screen pixels | `screen_cast.rs` |
+| Uploaded files, slow loading | `media_player.rs` |
+
+## Test and finish
+
+`tests/builtin_effect_tests.rs` has the fixtures: `frame`, `frame_with_size`,
+`frame_with_audio`, `frame_with_screen`, `render_frame`, and `apply_test_control`.
+Compare two frames that differ in one input instead of asserting exact pixels. Cover
+the defaults, every control, a size change between frames, silence, and the same
+elapsed time split into 10 and 60 FPS steps.
+
+```bash
+just test-crate hypercolor-core
+just verify
 ```
-
-Required methods:
-
-- `init`: called once when the effect activates, receives full metadata
-- `render_into`: called every frame with a caller-owned, reused target canvas
-- `apply_controls`: one ordered atomic batch of resolved changes, may arrive
-  between frames
-- `destroy`: cleanup (rarely needed for native effects)
-
-Defaulted methods, and when to override:
-
-- `init_with_canvas_size`: the renderer needs the presentation size before its
-  first frame. The default ignores the size and forwards to `init`.
-- `render_output` / `advance_output`: the GPU-resident output path
-  (`EffectRenderOutput::Gpu`). Servo overrides these; the default allocates a
-  `Canvas` and delegates to `render_into`, so CPU builtins leave them alone.
-- `initialize_controls`: the default hands the complete `ControlSet` to
-  `apply_controls` as resolution sequence zero, which is right for almost every
-  effect. Override only when replacing derived state needs behavior distinct
-  from applying an ordinary delta. `SetRevision` is never a parameter; it rides
-  inside `ControlDeltaBatch`.
-- `bind_asset_library`: the effect resolves uploaded media by asset id
-  (`media_player.rs:189`).
-- `set_display_descriptor`: the effect drives a device display and adapts to
-  device truth (shape, safe area, fps).
-- `preview_canvas`: the effect renders a higher-resolution source image the
-  control panel can preview on demand (`web_viewport.rs:357`).
-
-## FrameInput: What's Available Per Frame
-
-```rust
-pub struct FrameInput<'a> {
-    pub time_secs: f64,          // elapsed since activation (f64, not f32)
-    pub delta_secs: f32,         // frame delta (use for animation!)
-    pub frame_number: u64,       // monotonic counter
-    pub audio: &'a AudioData,    // full audio analysis snapshot
-    pub interaction: &'a InteractionData,
-    pub screen: Option<&'a Arc<ScreenBranchPublication>>,
-    pub sensors: &'a SystemSnapshot,
-    pub sources: FrameDataSources<'a>,
-    pub canvas_width: u32,       // default 640 (configurable)
-    pub canvas_height: u32,      // default 480 (configurable)
-}
-```
-
-All ten fields are required when you construct one in a test. `time_secs` is
-`f64`, so mixing it into `f32` phase math needs an explicit cast.
-
-**Always use `delta_secs` for animation.** Frame rate is adaptive (10-60 FPS),
-so fixed increments produce stuttery motion at lower tiers.
-
-### screen, sensors, sources
-
-Three input channels beyond audio and interaction:
-
-- `screen` is the leased screen publication, `None` when no screen source is
-  routed. Read CPU pixels with `screen.surface_canvas()`, which returns
-  `Option<Canvas>` and yields `None` for GPU-resident publications, so a
-  screen-reactive effect always needs a no-content path. `screen_cast.rs:55`
-  is the reference use.
-- `sensors` is a `&SystemSnapshot` shared by every renderer: `cpu_load_percent`,
-  `cpu_loads`, `ram_used_percent`, `ram_used_mb`, `ram_total_mb`,
-  `polled_at_ms`, the raw `components` readings, and the optional
-  `cpu_temp_celsius`, `gpu_temp_celsius`, `gpu_load_percent`,
-  `gpu_vram_used_mb`. It is never absent; it is `SystemSnapshot::empty()`
-  before the first poll.
-- `sources` is a `FrameDataSources<'a>` carrying the cadenced data feeds that
-  display faces read: `media: Option<&MediaState>`, `net: Option<&NetStats>`
-  (1 Hz), `lighting: Option<&LightingState>`, and `input_availability`, an
-  `InputSourceAvailability { routed, healthy, fresh, degraded }` describing the
-  routed interaction source independently of activity. Each `Option` stays
-  `None` until its producer delivers a snapshot, including on platforms that
-  have no producer at all.
-
-## AudioData Fields Catalog
-
-Available every frame when audio input is active:
-
-| Field               | Type       | Range      | Use For                                           |
-| ------------------- | ---------- | ---------- | ------------------------------------------------- |
-| `rms_level`         | f32        | 0.0-1.0    | Overall loudness                                  |
-| `peak_level`        | f32        | 0.0-1.0    | Transient detection                               |
-| `beat_detected`     | bool       | n/a        | Impulse on beat onset                             |
-| `beat_confidence`   | f32        | 0.0-1.0    | Beat reliability                                  |
-| `beat_phase`        | f32        | 0.0-1.0    | Position in beat cycle                            |
-| `beat_pulse`        | f32        | 0.0-1.0    | Decaying impulse (1.0 on beat, exponential decay) |
-| `bpm`               | f32        | n/a        | Estimated BPM                                     |
-| `spectrum`          | Vec\<f32\> | 200 bins   | Logarithmic 20Hz-20kHz                            |
-| `mel_bands`         | Vec\<f32\> | 24 bands   | Perceptual frequency bands                        |
-| `chromagram`        | Vec\<f32\> | 12 classes | Pitch class energy (C, C#, D, ...)                |
-| `spectral_centroid` | f32        | 0.0-1.0    | Brightness (high = treble-heavy)                  |
-| `spectral_flux`     | f32        | 0.0-1.0    | Rate of spectral change                           |
-| `onset_detected`    | bool       | n/a        | Onset (broader than beat)                         |
-| `onset_pulse`       | f32        | 0.0-1.0    | Decaying onset impulse                            |
-
-`AudioData::silence()` builds a correctly sized zero-filled snapshot; there is
-no `Default` impl, because the three spectral vectors have to be allocated at
-their fixed lengths. `bass()`, `mid()`, and `treble()` average the spectrum
-over bins 0-39, 40-129, and 130-199, and each returns 0.0 when the spectrum is
-shorter than its range.
-
-## Control Dispatch Pattern
-
-Apply the complete batch before returning. Native renderers normally cannot
-fail once values have passed control admission, so updating derived fields in
-one method call is atomic from the render loop's perspective.
-
-```rust
-fn apply_controls(&mut self, batch: &ControlDeltaBatch<'_>) -> anyhow::Result<()> {
-    for (control_id, value) in batch.changes {
-        match control_id.as_str() {
-            "base_color" => if let ControlValue::ColorLinear(c) = value {
-                self.base_color = [c.r, c.g, c.b, c.a];
-            },
-            "sensitivity" => if let Some(v) = value.as_effect_f32() {
-                self.sensitivity = v;
-            },
-            "palette" => if let ControlValue::Enum(s) = value {
-                self.palette.clone_from(s);
-            },
-            _ => {}
-        }
-    }
-    Ok(())
-}
-```
-
-`ControlValue::ColorLinear` carries linear RGBA. Convert to encoded sRGB only
-when writing the canvas.
-
-## Canvas Output
-
-`Canvas` is `Rgba` pixels in **sRGB gamma space** (u8 per channel). Default
-dimensions are 640x480 (`DEFAULT_CANVAS_WIDTH/HEIGHT` constants), but always
-use `input.canvas_width/height` from `FrameInput` because they are configurable.
-Available operations:
-
-- `Canvas::new(width, height)`: opaque black canvas
-- `canvas.fill(rgba)`: solid fill
-- `canvas.set_pixel(x, y, rgba)`: individual pixel write
-- `canvas.get_pixel(x, y)`: read a pixel (returns `Rgba::BLACK` for out-of-bounds)
-- `canvas.pixels()`: iterator of `[u8; 4]` chunks (read-only)
-- `canvas.as_rgba_bytes()`: raw `&[u8]` slice (read-only)
-- `canvas.as_rgba_bytes_mut()`: raw `&mut [u8]` slice (mutable, for bulk pixel manipulation)
-- `canvas.clear()`: fill with opaque black
-- `canvas.width()` / `canvas.height()`: dimensions
-- `canvas.sample(nx, ny, method)`: normalized `[0.0, 1.0]` read, clamped, where
-  `method` is `SamplingMethod::{Nearest, Bilinear, Area { radius }}`
-- `canvas.sample_nearest(nx, ny)` / `sample_bilinear(nx, ny)` /
-  `sample_area(nx, ny, radius)`: the same three directly. Bilinear and area
-  blend in linear light, so they do not desaturate midpoints.
-
-**Call `prepare_target_canvas(target, input.canvas_width, input.canvas_height)`
-first, every frame.** The helper lives in `effect::traits` and reallocates the
-target only when the requested dimensions changed. Skipping it is a live bug,
-not a style nit: the engine resizes the canvas at runtime, and a renderer that
-writes through stale dimensions either panics on the byte slice or draws into
-the wrong stride.
-
-## Available Color Types
-
-| Type           | Space            | Use                             |
-| -------------- | ---------------- | ------------------------------- |
-| `Rgba` / `Rgb` | sRGB u8          | Canvas pixels, final output     |
-| `LinearRgba`   | Linear f32       | Math, blending, lerp            |
-| `Oklab`        | Perceptual       | Smooth gradients                |
-| `Oklch`        | Perceptual polar | Hue cycling, palette generation |
-
-The engine provides correct sRGB transfer functions and Oklab/Oklch conversions between all types.
-
-## Beat Flash Anti-Pattern
-
-**Do not** map `beat_detected` directly to brightness spikes. The result is
-harsh strobing that's unpleasant on LEDs. Instead, redirect beat energy to
-**movement**:
-
-- Zoom/scale pulses on beat
-- Rotation speed boosts
-- Wave acceleration
-- Particle emission bursts
-
-Use `beat_pulse` (decaying exponential) for smooth energy, not the binary `beat_detected`.
-
-## Effect Lifecycle States
-
-```
-Loading → Initializing → Running → Paused → Destroying
-```
-
-`Paused` exists for crossfade transitions. The effect is alive but not actively rendering.
-
-## Registration
-
-Registering a builtin takes five edits in `src/effect/builtin/mod.rs`, on top
-of the new module file itself:
-
-1. `mod my_effect;` in the module list
-2. `pub use self::my_effect::MyEffectRenderer;` in the re-exports
-3. A `my_effect::metadata()` entry in `builtin_metadata()`
-4. A `"my_effect" => Some(Box::new(MyEffectRenderer::new()))` arm in
-   `create_builtin_renderer()`
-5. A row in the module-level doc table
-
-**Step 3 is the silent failure.** Skip it and everything still compiles and the
-match arm still resolves, but the effect never enters the registry, so nothing
-can list or select it. Skip step 4 instead and the effect appears in listings
-and then fails to instantiate with "native effect '<name>' is registered but
-has no built-in renderer implementation", which at least says what is wrong.
-
-The factory in `src/effect/factory.rs` dispatches `EffectSource::Native`
-effects to `create_builtin_renderer` automatically, so nothing outside
-`builtin/mod.rs` needs touching.
-
-### Metadata
-
-Your module's `metadata()` returns an `EffectMetadata` whose `id` is
-`builtin_effect_id("my_effect")` (a stable UUID derived from the stem name) and
-whose `source` is `EffectSource::Native { path: PathBuf::from("builtin/my_effect") }`.
-Control definitions go in `EffectMetadata.controls`, presets in
-`EffectMetadata.presets`. Build both from the shared constructors in
-`builtin/common.rs` rather than filling the structs by hand: `color_control`,
-`slider_control`, `toggle_control`, `dropdown_control`, `asset_control`,
-`rect_control`, and `text_control` (that last one is gated on the `servo`
-feature), plus `preset` and `preset_with_desc`.
-
-**Preset names must be unique within one effect.** `PresetId::stable(name)`
-derives the id from the name, and `register_builtin_effects` logs an error and
-skips the *entire effect* when it finds a duplicate id, so one copy-pasted
-preset name silently removes the whole effect from the registry.
-
-## Existing Builtins as Templates
-
-| Effect        | File              | Good Template For                                    |
-| ------------- | ----------------- | ---------------------------------------------------- |
-| `SolidColor`  | `solid_color.rs`  | Simplest possible effect, plus split/checker patterns |
-| `Breathing`   | `breathing.rs`    | Time-based animation                                 |
-| `AudioPulse`  | `audio_pulse.rs`  | Audio reactivity with time-based envelopes           |
-| `ColorWave`   | `color_wave.rs`   | Retained framebuffer, spawned wavefronts, trails     |
-| `Rainbow`     | `rainbow.rs`      | Hue cycling                                          |
-| `Gradient`    | `gradient.rs`     | Multi-stop Oklch/Oklab interpolation                 |
-| `ColorZones`  | `color_zones.rs`  | Multi-zone color grid with per-zone control          |
-| `ScreenCast`  | `screen_cast.rs`  | Reading `FrameInput::screen`                         |
-| `MediaPlayer` | `media_player.rs` | Asset-backed effects via `bind_asset_library`        |
-| `Calibration` | `calibration.rs`  | High-contrast layout calibration patterns            |
-| `WebViewport` | `web_viewport.rs` | Servo-backed page render (feature `servo`)           |
-
-## Testing
-
-Test in `crates/hypercolor-core/tests/builtin_effect_tests.rs`. Create a
-renderer, feed it a `FrameInput` built from synthetic `AudioData`, and verify
-Canvas output pixels. That file already carries the fixtures worth copying:
-`SILENCE` / `DEFAULT_INTERACTION` / `EMPTY_SENSORS` as `LazyLock` statics, a
-`frame()` / `frame_with_audio()` builder pair, and a `render_frame` extension
-trait. Control setup goes through `apply_test_control` from
-`tests/support/control_renderer.rs`, which wraps one change in a
-`ControlDeltaBatch`.
-
-Two things bite here: `AudioData` has no `Default` impl (start from
-`AudioData::silence()` and mutate fields), and every one of `FrameInput`'s ten
-fields has to be present in the literal, `screen`, `sensors`, and `sources`
-included.
-
-## Detailed References
-
-- **`references/effect-renderer-contract.md`**: Annotated examples from
-  AudioPulse and ColorWave, control value edge cases, and Canvas pixel math

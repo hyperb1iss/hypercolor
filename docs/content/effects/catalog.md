@@ -1,74 +1,186 @@
 +++
 title = "Effect catalog"
-description = "Browse the Hypercolor effect library from the CLI, REST API, web UI, or an MCP agent: counts, categories, filters, and a visual gallery."
+description = "Every effect and display face that ships with Hypercolor, by category, with what each one reacts to and how to browse them from the CLI, REST, and MCP."
 weight = 190
 +++
 
-The catalog is whatever the daemon currently has loaded. Browse it live with `hypercolor effects list`, `GET /api/v1/effects`, the web UI effects browser, or the MCP `list_effects` tool. Every surface reads the same registry, so the list reflects exactly what is installed right now: built-in effects, SDK effects, and anything you have shipped yourself.
+This page lists what ships with Hypercolor: the effects in `sdk/src/effects/`, the display faces in `sdk/src/faces/`, and the effects compiled into the daemon. Your own daemon may know more, because effects you install join the same catalog. To see exactly what yours has loaded, run `hypercolor effects list` or open the **Effects** page.
 
-{{< img path="img/ui/effects.webp" alt="The Hypercolor effects browser" />}}
+The **Reacts to** column says what an effect listens to besides its own controls. **Audio** effects need sound playing and [audio capture](@/effects/audio.md) working. **Input** effects respond to key presses, clicks, pads, and touch surfaces, and several stay dark until you press something, so they layer well over another effect. **Screen** effects need screen capture turned on.
 
-Two effect families ship out of the box. Eleven native effects are compiled into the daemon (`crates/hypercolor-core/src/effect/builtin/`), and forty-six SDK effects build from `sdk/src/effects/` into self-contained HTML, alongside seven display faces from `sdk/src/faces/`. Those numbers move as the library grows, so the catalog is the source of truth, not a count pinned in a doc. Query the daemon to see what you actually have.
+## Ambient
 
-{% <callout type="info"> %}
-Effect counts drift as the library grows and as you install your own work. Never hardcode a total; ask the daemon. `hypercolor effects list -o json` returns the full set with a `total`, and the web UI shows the live count beside the search box.
-{% </callout> %}
+Slow, set-and-forget looks.
+
+| Effect | Reacts to | What you see |
+|---|---|---|
+| Ambilight | Screen | The colors at the edge of your screen, spread outward around the rig |
+| Breathing | none | A soft pulse in one color, two crossfading colors, or an aurora mode |
+| Color Wave | none | Bands of light traveling across the rig, from soft glow to hard edges |
+| Color Zones | none | Several solid color areas on one canvas, with blended or sharp seams |
+| Deep Current | none | Two fields of color pushing against each other along a turbulent edge |
+| Einstein Bridge | none | A braided bridge of light stretched between two anchors |
+| Frost Crystal | none | A hexagonal lattice that grows, breathes, and slowly turns |
+| Gradient | none | Linear and radial gradients with gentle drift |
+| Hyperbloom | Audio | The Hypercolor mark in a breathing bloom that opens up on bass and beats |
+| Ink Tide | none | Ink drops spreading through dark water |
+| Lava Lamp | none | Blobs rising, merging, and sinking |
+| Nebula Drift | none | Ribbons of nebula moving at different depths, with stars behind |
+| Nyan Dash | none | A small pixel cat running through stars |
+| Poisonous | none | Neon rings moving through a dark haze |
+| Rainbow | none | Rainbow sweeps, with a tunnel mode and an adjustable black floor |
+| Roller Rink | none | Blacklight arcade-carpet patterns |
+| Solid Color | none | One color, or split and checker patterns |
+| Synth Horizon | none | A synthwave sun over a scrolling wireframe landscape |
+| Vortex | none | Spiral arms turning inward at different speeds |
+
+{{< img path="img/effects/frost-crystal.webp" alt="Frost Crystal: a glowing hexagonal lattice in cold blues" />}} {{< img path="img/effects/synth-horizon.webp" alt="Synth Horizon: a striped sun setting behind a neon wireframe grid" />}} {{< img path="img/effects/lava-lamp.webp" alt="Lava Lamp: smooth glowing blobs merging on a dark background" />}}
+
+## Audio
+
+Driven by whatever your computer is playing.
+
+| Effect | Reacts to | What you see |
+|---|---|---|
+| Audio Pulse | Audio | Blooms and rings that expand on the beat |
+| Cymatics | Audio | Geometric figures shaped by the sound, with a camera that follows |
+| Frequency Cascade | Audio | Frequency bars in 3D, with older rows receding into the distance |
+| Interlock | Audio | Two shutters that close on the kick and let a notch of light through between beats |
+| Iris | Audio | An iris that closes on the kick while high notes trace its rim |
+| Shockwave | Audio | Rotating bands that swell with bass and throw rings on beats |
+| Spectral Fire | Audio | Flames whose height and embers follow the music |
+
+{{< img path="img/effects/cymatics.webp" alt="Cymatics: symmetrical glowing geometry formed by sound" />}} {{< img path="img/effects/iris.webp" alt="Iris: layered petals of light around a dark pupil" />}} {{< img path="img/effects/spectral-fire.webp" alt="Spectral Fire: tall layered flames with rising embers" />}}
+
+## Interactive
+
+Played with your keyboard, mouse, pads, or a touch surface. On a keyboard with per-key lighting, a key press starts at that key's position on the rig.
+
+| Effect | Reacts to | What you see |
+|---|---|---|
+| Echo Loop | Input, audio | Every hit flashes where it lands, then repeats as a fading loop, locked to the beat when one is steady |
+| Fracture | Input | Each press breaks into flat shards of light that fly apart when you let go |
+| Interference | Input | Held presses send out rings that cancel where they cross |
+| Keystrike | Input | Ripples from each key, a light that follows the mouse, and a slow breath when idle |
+| Overdrive | Input | Each press fires a chevron, and the stream speeds up with your typing |
+| Stir | Input | Presses push dye around a tank of moving liquid |
+| Touch Ripple | Input | Each finger lights a glow that grows with pressure and sends out a ripple |
+
+{{< img path="img/effects/fracture.webp" alt="Fracture: flat magenta and teal shards flying apart from a point" />}} {{< img path="img/effects/interference.webp" alt="Interference: two sets of rings cutting each other into a checkered pattern" />}} {{< img path="img/effects/echo-loop.webp" alt="Echo Loop: glowing rings of different colors spreading from several hits" />}}
+
+## Particle
+
+Many small things in motion.
+
+| Effect | Reacts to | What you see |
+|---|---|---|
+| Bubble Garden | none | Glossy bubbles rising and drifting |
+| Digital Rain | none | Falling columns of glyphs with bright leading edges |
+| Ember Glow | none | Embers spiraling through hot air |
+| Fiberflies | none | Glowing creatures drifting through the dark |
+| Hyperfocus | none | Sparks and halos collapsing toward a single point |
+| Hyperspace | none | Star lanes streaking past a turning tunnel |
+| Meteor Storm | none | Meteors with fading trails over a night-sky gradient |
+| Starfall | none | Falling particles with comet tails |
+| Swirl Reactor | none | Particle trails winding into a colorful spiral |
+| Voidweaver | none | An endless tunnel with several surface styles |
+
+{{< img path="img/effects/bubble-garden.webp" alt="Bubble Garden: glossy colored bubbles floating on a dark field" />}} {{< img path="img/effects/hyperspace.webp" alt="Hyperspace: star trails streaking toward the viewer" />}} {{< img path="img/effects/voidweaver.webp" alt="Voidweaver: the inside of a glowing, ribbed tunnel" />}}
+
+## Generative
+
+Patterns from math.
+
+| Effect | Reacts to | What you see |
+|---|---|---|
+| Arc Storm | none | Branching lightning with colored edges |
+| Breakthrough | none | Mirrored fractals folding into each other |
+| Fractalux | none | A fractal kaleidoscope with several motion modes |
+| Plasma Engine | none | Layered plasma with dark valleys between bright bands |
+| Voronoi Glass | none | Stained-glass cells that shift and reform |
+
+{{< img path="img/effects/arc-storm.webp" alt="Arc Storm: white-hot lightning with violet and cyan edges" />}} {{< img path="img/effects/plasma-engine.webp" alt="Plasma Engine: saturated waves of color separated by dark valleys" />}} {{< img path="img/effects/voronoi-glass.webp" alt="Voronoi Glass: a mosaic of glowing cells" />}}
+
+## Scenic
+
+Places.
+
+| Effect | Reacts to | What you see |
+|---|---|---|
+| Borealis | none | Aurora curtains over a starry sky |
+| Cyber Descent | none | A flight down through neon towers |
+| Neon City | none | A night skyline with lit windows, traffic, rain, and a hazy moon |
+
+{{< img path="img/effects/borealis.webp" alt="Borealis: green and violet aurora curtains over stars" />}} {{< img path="img/effects/cyber-descent.webp" alt="Cyber Descent: neon-lit towers seen from above" />}} {{< img path="img/effects/neon-city.webp" alt="Neon City: a dark skyline with glowing windows and a large moon" />}}
+
+## Source and utility
+
+Effects that show something from outside, or help you set up a rig. **Media Player**, **Web Viewport**, and **Screen Cast** are compiled into the daemon.
+
+| Effect | Category | Reacts to | What it does |
+|---|---|---|---|
+| Media Player | `source` | none | Plays an image, animation, or video from your [media library](@/studio/layers.md#media-layers) |
+| Web Viewport | `source` | none | Shows a crop of any web page |
+| Calibration | `utility` | none | Sweeps, quadrants, rings, and corner markers for checking a layout |
+| Screen Cast | `utility` | Screen | Shows a crop of your screen |
+| Screen Cast Canvas2D | `utility` | Screen | A coarser screen projection built with the SDK |
+
+## Display faces
+
+Faces are pages for the LCDs on your rig. They have the `display` category. The Effects page leaves them out; you pick them in Studio when you add a layer to a screen. See [display faces](@/effects/display-faces.md) for how they work and how to write one.
+
+| Face | Reads | What it shows |
+|---|---|---|
+| Neon Clock | none | Large digits over a drifting nebula |
+| Now Playing | Media player | Album art, progress, and track details |
+| Pulse Temp | Sensors | One reading, with a background that shifts from cool to hot |
+| Sensor Grid | Sensors | Several readings side by side |
+| SilkCircuit HUD | Sensors | A system panel whose parts you can switch on and off |
+| Spectrum | Audio | The spectrum as a glowing landscape |
+| System Pulse | Sensors, network, rig lighting | Clock, metrics, network throughput, and your rig's current colors |
 
 ## Browse from the CLI
 
-The `hypercolor effects` command tree is the fastest way to explore the catalog from a terminal or a script.
-
 ```bash
-# Every effect, as a table
+# Everything the daemon has loaded
 hypercolor effects list
 
-# Filter to audio-reactive effects only
+# Narrow it down; filters combine
 hypercolor effects list --audio
-
-# Free-text search across names and descriptions
+hypercolor effects list --category interactive
+hypercolor effects list --source native
 hypercolor effects list --search aurora
 
-# Narrow by category or rendering source
-hypercolor effects list --category ambient
-hypercolor effects list --source native
-
-# Full detail for one effect
+# One effect's controls and presets
 hypercolor effects info borealis
+
+# Names only, one per line
+hypercolor effects list --format plain
 ```
 
-`effects list` takes four filters, all optional and combinable: `--source <native|html|shader>`, `--audio` (a flag, audio-reactive only), `--search <text>`, and `--category <name>`. The daemon applies them, so the response carries only the matching rows, and a `--category` or `--source` value that does not exist answers with a validation error rather than an empty list. The table view prints effect name, category, author, and version, then a count footer. Add `-o json` for the raw response or `-o plain` for one name per line, which pipes cleanly into other tools.
+The daemon does the filtering. A `--category` or `--source` value that does not exist is an error, not an empty list. Add `--json` for the raw response.
 
-```bash
-# Names only, ready for a shell loop
-hypercolor effects list -o plain | grep -i fire
-
-# Activate the first match with a speed shorthand
-hypercolor effects activate spectral-fire --speed 60
-```
-
-After installing a new effect into the daemon's library directory, run `hypercolor effects rescan` to make the daemon re-read the catalog. The command reports how many effects it found.
+`hypercolor effects install my-effect.html` adds an effect file to a running daemon, and `hypercolor effects rescan` picks up files you copied into the library yourself. The [CLI reference](@/api/cli.md) covers the rest of the `effects` commands.
 
 ## Browse over REST
 
-`GET /api/v1/effects` returns the catalog as a list of effect summaries wrapped in the standard `{ data, meta }` envelope.
-
 {% <api_endpoint method="GET" path="/api/v1/effects"> %}
-List the effect catalog. Optional query parameters mirror the CLI filters: `q` (a case-insensitive substring match over name, description, author, and tags), `category`, `source`, `audio_reactive`, `screen_reactive`, `input_reactive`, and `include=controls,presets`. The response carries `items` (an array of effect summaries) and a `total`; the catalog answers complete, so there is no `page` block.
+Lists the effect catalog. Optional query parameters: `q` (a case-insensitive substring of the name, description, author, or tags), `category`, `source`, `audio_reactive`, `screen_reactive`, `input_reactive`, and `include=controls,presets`. The answer is complete, so there is no `page` block.
 {% </api_endpoint> %}
 
-Each entry in `items` is an effect summary with this shape:
+Each entry in `items` is a summary:
 
 ```json
 {
-  "id": "borealis",
+  "id": "827c9703-0314-460c-86a9-585787224799",
   "name": "Borealis",
-  "description": "Slow aurora curtains in cool greens and violets.",
+  "description": "Aurora curtains ripple across a star-dusted polar sky.",
   "author": "Hypercolor",
-  "category": "ambient",
+  "category": "scenic",
   "source": "html",
   "runnable": true,
-  "tags": ["aurora", "ambient", "cool"],
-  "version": "1.0.0",
+  "tags": ["combobox-control", "html", "scenic", "webgl"],
+  "version": "0.1.0",
   "audio_reactive": false,
   "input_reactive": false,
   "capabilities": {
@@ -76,87 +188,34 @@ Each entry in `items` is an effect summary with this shape:
     "screen_reactive": false,
     "input_reactive": false
   },
-  "cover_image_url": "/api/v1/effects/borealis/cover?v=<sha256 of the cover>"
+  "cover_image_url": "/api/v1/effects/827c9703-0314-460c-86a9-585787224799/cover?v=<sha256 of the cover>"
 }
 ```
 
-The `runnable` field matters when you build tooling on top of the catalog. An effect can be registered but not runnable on the current build: GLSL shader effects authored for the future native lane report `runnable: false` until that path ships, and the daemon refuses to apply them. Filter on `runnable` before offering an effect to a user. The `source` field tells you the rendering path: `html` (SDK and raw HTML effects rendered through Servo), `native` (a compiled-in Rust renderer), or `shader` (the future GPU lane, not runnable today).
+- **`id`** is a UUID. A bundled effect's id comes from its file name, so it is the same on every install and safe to store.
+- **`source`** is `html` for SDK and raw HTML effects, or `native` for effects compiled into the daemon.
+- **`runnable`** is `false` when the daemon knows an effect but cannot render it. Check it before offering an effect to someone.
+- **`cover_image_url`** is missing when the effect has no cover image.
 
-`GET /api/v1/effects/{id}` returns full detail for a single effect, including its control definitions and any presets. Reach for it when you want to render a controls panel or validate a parameter before applying.
-
-## Categories
-
-Effects carry a category for discovery and filtering. The canonical taxonomy lives in `EffectCategory` (`crates/hypercolor-types/src/effect.rs`) and serializes as snake_case:
-
-| Category | What lives here |
-|---|---|
-| `ambient` | Slow, set-and-forget: aurora, breathing, gradient |
-| `audio` | Music-reactive: spectrum, beat pulse, waveform |
-| `generative` | Algorithmic and mathematical: voronoi, fractals, cellular automata |
-| `particle` | Physics simulations: fire, meteors, bubbles |
-| `scenic` | Environmental compositions: cyberpunk city, underwater |
-| `interactive` | Input-responsive: keystroke ripple, heatmap |
-| `fun` | Playful and seasonal: corner hunt, snowfall, dragonfire |
-| `source` | Live feeds and sampled surfaces: web pages, cameras, screen capture |
-| `utility` | Functional: solid color, off, system monitor |
-| `display` | Full-fidelity HTML display faces for LCD surfaces |
-
-{% <callout type="info"> %}
-The MCP `list_effects` tool advertises the same vocabulary. Its `category` enum is generated from `EffectCategory::VARIANTS` precisely so it cannot drift, so the names in the table above are the names an agent sends, byte for byte.
-{% </callout> %}
+`GET /api/v1/effects/{id}` returns one effect with its controls and presets.
 
 ## Browse from an MCP agent
 
-An agent driving Hypercolor reads the catalog with the read-only `list_effects` tool before applying anything. It accepts `category`, `audio_reactive`, `query` (full-text across names, descriptions, and tags), plus `limit` (default 20, max 100) and `offset` for pagination.
+The `list_effects` tool takes `category`, `audio_reactive`, `query` (names, descriptions, and tags), `limit` (default 20, at most 100), and `offset`.
 
 ```json
 {
   "name": "list_effects",
-  "arguments": {
-    "category": "audio",
-    "audio_reactive": true,
-    "limit": 10
-  }
+  "arguments": { "category": "audio", "limit": 10 }
 }
 ```
 
-The companion `set_effect` tool takes a `query` that accepts an exact effect ID, an exact name, or a unique name substring, and returns the updated zone resource. There is no fuzzy matching and no confidence score; natural-language colour descriptions are handled by `set_color`, not `set_effect`. The canonical agent loop is read state, discover options with `list_effects`, then apply with `set_effect`. The MCP server is off by default; enable it in the daemon's `[mcp]` config before an agent can reach the catalog.
+Then `set_effect` applies one. Its `query` accepts an effect ID, an exact name, or a part of a name that matches only one effect, and its optional `zone` picks which zone to change. The MCP server is off until you enable it in the daemon's config; see [Agents & MCP](@/agents/_index.md).
 
-## Visual gallery
+## Categories
 
-The web UI renders each effect as a live, animated tile, which is the best way to actually choose one. The cards below are static captures of a selection of shipped effects; the running UI shows every effect in your library, animated, with search and category filters above the grid.
-
-{{< img path="img/effects/arc-storm.webp" alt="Arc Storm" />}} {{< img path="img/effects/audio-pulse.webp" alt="Audio Pulse" />}} {{< img path="img/effects/borealis.webp" alt="Borealis" />}}
-
-{{< img path="img/effects/bubble-garden.webp" alt="Bubble Garden" />}} {{< img path="img/effects/cyber-descent.webp" alt="Cyber Descent" />}} {{< img path="img/effects/cymatics.webp" alt="Cymatics" />}}
-
-{{< img path="img/effects/ember-glow.webp" alt="Ember Glow" />}} {{< img path="img/effects/fiberflies.webp" alt="Fiberflies" />}} {{< img path="img/effects/frequency-cascade.webp" alt="Frequency Cascade" />}}
-
-{{< img path="img/effects/frost-crystal.webp" alt="Frost Crystal" />}} {{< img path="img/effects/hyperspace.webp" alt="Hyperspace" />}} {{< img path="img/effects/ink-tide.webp" alt="Ink Tide" />}}
-
-{{< img path="img/effects/iris.webp" alt="Iris" />}} {{< img path="img/effects/lava-lamp.webp" alt="Lava Lamp" />}} {{< img path="img/effects/meteor-storm.webp" alt="Meteor Storm" />}}
-
-{{< img path="img/effects/nebula-drift.webp" alt="Nebula Drift" />}} {{< img path="img/effects/neon-city.webp" alt="Neon City" />}} {{< img path="img/effects/plasma-engine.webp" alt="Plasma Engine" />}}
-
-{{< img path="img/effects/spectral-fire.webp" alt="Spectral Fire" />}} {{< img path="img/effects/synth-horizon.webp" alt="Synth Horizon" />}} {{< img path="img/effects/voronoi-glass.webp" alt="Voronoi Glass" />}}
-
-{{< img path="img/effects/vortex.webp" alt="Vortex" />}} {{< img path="img/effects/voidweaver.webp" alt="Voidweaver" />}} {{< img path="img/effects/digital-rain.webp" alt="Digital Rain" />}}
-
-## Where effects come from
-
-{% <mermaid> %}
-graph LR
-  N[Native Rust<br/>builtin/] --> R[Effect registry]
-  S[SDK effects<br/>sdk/src/effects] --> R
-  U[Your shipped<br/>HTML effects] --> R
-  R --> CLI[hypercolor effects]
-  R --> REST[GET /api/v1/effects]
-  R --> UI[Web UI browser]
-  R --> MCP[list_effects tool]
-{% </mermaid> %}
-
-The eleven native effects are part of the daemon binary. The SDK effects build from TypeScript and GLSL sources into HTML artifacts. Effects you author land in the daemon's library directory and join the same registry after a rescan. Every browsing surface reads that one registry, so the catalog stays consistent no matter how you query it.
+An SDK or HTML effect can declare its category. If it does not, the daemon picks one from what the effect listens to and the words in its name, description, and controls. The accepted values are `ambient`, `audio`, `generative`, `particle`, `scenic`, `interactive`, `fun`, `source`, `utility`, and `display`. No bundled effect uses `fun`, so it is free for your seasonal ones.
 
 ## Add your own
 
-The catalog grows when you ship an effect. Start at [creating effects](@/effects/creating-effects.md) for the scaffold-to-hardware loop, then [the dev workflow](@/effects/dev-workflow.md) for the build, validate, and ship cycle. To add a compiled-in native effect, see [native Rust effects](@/effects/native-rust-effects.md), which walks through registration in `builtin/mod.rs`. Once shipped, your effect appears in `hypercolor effects list` alongside everything else after a `hypercolor effects rescan`.
+Start with [creating effects](@/effects/creating-effects.md). To contribute an effect to Hypercolor itself, see [adding an effect](@/contributing/adding-an-effect.md).

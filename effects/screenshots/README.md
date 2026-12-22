@@ -1,69 +1,84 @@
-# Effect Screenshots
+# Effect screenshots
 
-Capture output for effect card artwork. This directory holds the **capture
-workflow's** working files; it is not where shipped artwork lives.
+This directory is where card art for effects and faces is captured and reviewed.
+Everything in it except this file is ignored by Git. The art that ships lives
+elsewhere: a `cover.webp` beside the effect's `main.ts`, which the build embeds in
+the HTML file.
 
-Shipped card art travels inside the effect that owns it. A `cover.webp` beside
-an effect's `main.ts` is embedded as a `data:image/webp;base64,` URI in the
-built artifact's `<meta cover>` tag, and the daemon decodes it on demand at
-`/api/v1/effects/<id>/cover`. That keeps artwork and effect in one file, so a
-shared `.html` carries its own card art and a rebuild can never drop it.
+## Where a card gets its picture
 
-Curated files under `curated/` still win when present, which is what makes this
-directory useful: it is the local override layer for reviewing replacement art
-without rebuilding an effect.
+The daemon serves the first of these at `/api/v1/effects/<id>/cover`:
+
+1. An override on this machine: `effects/screenshots/curated/<slug>/default.webp`
+   in the daemon's data directory (`~/.local/share/hypercolor` on Linux). It reads
+   that directory, not this one
+2. The cover embedded in the effect's HTML
+3. A frame the daemon captured by itself. It takes one when an effect without art
+   has had the whole scene to itself for a few seconds
+
+If there is none, the web UI shows a thumbnail it took from the live preview, or a
+gradient in the color of the effect's category.
 
 ## Layout
 
-```
+```text
 effects/screenshots/
-├── curated/              # Gitignored override layer
-│   └── <slug>/
-│       ├── default.webp  # Overrides the effect's inline cover
-│       └── <preset>.webp # Named preset variants
-└── drafts/               # Gitignored, capture-tool output awaiting review
-    └── <slug>/
-        └── <variant>/
-            ├── rank-1.png
-            ├── rank-2.png
-            └── rank-3.png
+├── drafts/<slug>/<variant>/rank-1.png    capture output, best frame first
+├── drafts/sheets/                        output of just effect-sheet
+└── curated/<slug>/<variant>.webp         output of just promote-screenshots
 ```
 
-`<slug>` is `kebab-case(effect.name)` — e.g. `color-wave`, `audio-pulse`.
-`<variant>` is `default` or `kebab-case(preset.name)` — e.g. `silk-sweep`.
+`<slug>` is the effect's name in lowercase with hyphens, such as `color-wave`.
+`<variant>` is `default`, or the name of a preset in the same form.
 
-## Workflow
+## Make a cover
 
-1. Start the daemon (`just daemon`).
-2. Capture: `just capture-screenshots` (or one effect with
-   `just capture-screenshots --effect color-wave`). Output lands in `drafts/`.
-3. Review `drafts/<slug>/<variant>/rank-{1,2,3}.png` — each rank comes from an
-   HSV score combining mean saturation and luminance variance. Rank 1 is
-   usually the pick.
-4. Install the picks as effect covers with `just sync-covers`, which downscales
-   rank-1 to a 960px WebP and writes `sdk/src/effects/<id>/cover.webp`. Pass
-   `--force` to replace covers that already exist.
-5. Rebuild (`just effects-build`) so the new covers embed, then commit the
-   `cover.webp` files.
+You need a running daemon with the effect installed. Capturing drives that daemon,
+and with it any lights that are connected. It applies each effect in turn and turns
+the last one off when it finishes.
 
-`sync-covers` prefers a fresh draft over the docs-site imagery, so re-running
-the capture tool is what ships.
+```bash
+just capture-screenshots --effect color-wave   # one effect and its presets
+just browse-drafts                             # write drafts-browser.html to compare them
+just sync-covers --effect color-wave --force   # drafts/…/default/rank-1.png to cover.webp
+just effect-build color-wave                   # embed it
+```
 
-## Sizing
+Leave out `--effect` to do them all. Then commit the `cover.webp` files.
 
-Covers embed in every built artifact and the daemon parses each one on a
-registry scan, so they are deliberately small: 960px wide WebP at q88, which
-lands between roughly 4KB and 130KB per effect, with the median near 29KB. The
-build warns above 256KB and the parser refuses anything over 1MB.
-Full-resolution art for the documentation site lives in
+- The ranking favors saturated frames with contrast. Look at the other ranks too.
+  To use one of them, rename it to `rank-1.png`.
+- `sync-covers` leaves existing covers alone unless you pass `--force`. Without a
+  draft it falls back to `docs/static/img/effects/<slug>.webp`. `--dry-run` only
+  prints what it would do. Note that `--effect` takes the folder name here.
+- Effects that show your screen are skipped on purpose, so nothing from your
+  desktop ends up in published art. So are utility effects.
+- An effect that needs sound looks empty in a capture. Play something while it
+  runs.
+- For an effect that reacts to keys or touch, skip the daemon and take one frame of
+  scripted input, three seconds in here:
+
+  ```bash
+  just effect-sheet fracture --cover 3 -o ../effects/screenshots/drafts/fracture/default/rank-1.png
+  ```
+
+Faces have their own command. It captures on two simulated displays, which
+`just face-dev <name>` creates the first time you use it, and puts back the faces
+they had:
+
+```bash
+just capture-faces --face system-pulse
+just sync-covers --effect system-pulse --force
+```
+
+`just promote-screenshots` converts every rank 1 draft to WebP in `curated/`. To try
+one on your own cards without a rebuild, copy its folder into the override
+directory above, and delete it there when you are done. While it exists you will
+not see the cover that ships.
+
+## Size
+
+Covers travel inside every built file, so `sync-covers` scales them down to 960
+pixels wide and saves WebP at quality 88. The build warns above 256 KB, and the
+daemon ignores a cover above 1 MB. Full-size art for the website is in
 `docs/static/img/effects/`.
-
-## UI contract
-
-`crates/hypercolor-ui/src/components/effect_card.rs` renders the
-`cover_image_url` the daemon advertises on each effect. Effects with no cover
-omit the field entirely, and the card falls back to an opportunistic
-localStorage thumbnail, then to a category-coloured radial gradient.
-
-Preset variants aren't shown on cards yet — they exist so we can expand card
-states or swap artwork when a preset is active in a future pass.

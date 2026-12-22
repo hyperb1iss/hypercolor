@@ -1,366 +1,127 @@
-# Effect Design Theory Reference
+# Writing effects that work on LEDs
 
-Detailed reference covering mathematical patterns, rendering pipeline, animation techniques, shader porting, and audio reactivity for RGB LED effects. Consult SKILL.md for quick rules.
+Project-specific guidance on motion, trails, audio, input, and shaders. General
+graphics technique (noise, Voronoi, metaballs, easing) works here as it does
+anywhere, as long as the result is large and slow enough to survive sampling.
 
----
+## Size and sampling
 
-## Mathematical Patterns
+Each LED takes one bilinear sample of the canvas by default. The canvas is not
+blurred first, so a feature smaller than the gap between two LEDs is hit or missed
+as it moves, and that shows up as sparkle or flicker.
 
-### Noise Functions
+- Give features at least three LEDs of width, and waves ten or more.
+- Two or three octaves of noise are enough. Further octaves are aliasing.
+- Judge a design at LED resolution. `just effect-sheet <id> --device huntsman`
+  shows it for input effects.
+- A layer can be limited to some of a zone's outputs. The canvas then covers just
+  those outputs, so its aspect ratio can be a long strip or a small square. Never
+  assume 4:3.
 
-#### Simplex Noise (Preferred)
+Do not spend time on bloom, film grain, motion blur, ray-marched detail, or text.
+Draw glow as a radial falloff and add the sources together with
+`globalCompositeOperation = 'lighter'`.
 
-Uses a simplicial grid (triangles in 2D) instead of squares. Benefits for LED effects:
+## Time
 
-- Fewer directional artifacts than Perlin (no grid-aligned bias)
-- O(n^2) complexity vs O(2^n) for classic Perlin
-- Better isotropic (direction-independent) noise
-- Ideal for organic/flowing effects
+The render loop shifts between 10 and 60 FPS, so every rate must come from `dt`.
+`canvas()` hands you absolute seconds only.
 
-For LED grids, **2-3 octaves** of fractal noise is sufficient. More octaves add detail below LED resolution that gets aliased away.
+```typescript
+import { canvas, smoothed } from 'hypercolor'
 
-#### Perlin Noise
+canvas.stateful('Comet', { trail: [0.1, 2, 0.6] }, () => {
+    let last = 0
+    let x = 0
+    const pace = smoothed(0.2, 0.25)
 
-Good for 1D and 2D but shows grid-aligned artifacts (horizontal/vertical bias) at low resolution. Prefer simplex for 2D effects.
+    return (ctx, time, controls) => {
+        const dt = last === 0 ? 0 : Math.min(time - last, 0.1)
+        last = time
+        const { width, height } = ctx.canvas
 
-#### Multi-Octave (Fractal) Noise
+        const fade = 1 - Math.exp(-dt / (controls.trail as number))
+        ctx.fillStyle = `rgba(0, 0, 0, ${fade})`
+        ctx.fillRect(0, 0, width, height)
 
-Layer noise at different frequencies and amplitudes:
-
-```
-value = noise(x) * 1.0          // base
-      + noise(x*2) * 0.5        // detail
-      + noise(x*4) * 0.25       // fine detail
-```
-
-Each octave at 2x frequency, 0.5x amplitude. 2-3 octaves for LEDs.
-
-### Voronoi (Worley Noise)
-
-Partition space into cells around random seed points. Each pixel colored by nearest seed distance. Produces:
-
-- Organic cell patterns (like soap bubbles or cracked mud)
-- Clean boundaries between color regions
-- Works well at low LED density because cells are naturally large
-
-**Variants:** Color by nearest seed, color by second-nearest, color by distance difference (cracks).
-
-### Metaballs
-
-Implicit surface technique where each "blob" has an influence field:
-
-```
-field(x,y) = sum(radius_i^2 / distance(x,y, center_i)^2)
-```
-
-When `field > threshold`, the pixel is "inside." Creates smooth, organic merging shapes. Naturally glow-like without post-processing.
-
-**LED advantage:** Metaballs are inherently low-frequency. The smooth falloff fields survive downsampling to LED grids.
-
-### Sine Plasma
-
-The simplest successful pattern. Layer sinusoidal functions:
-
-```
-value = sin(x * freq1 + time)
-      + sin(y * freq2 + time * 0.7)
-      + sin((x + y) * freq3 + time * 1.3)
-      + sin(sqrt(x*x + y*y) * freq4 + time * 0.5)
+        x = (x + pace.update(0.35, dt) * dt) % 1
+        ctx.fillStyle = 'rgb(0, 220, 255)'
+        ctx.beginPath()
+        ctx.arc(x * width, height / 2, height * 0.12, 0, Math.PI * 2)
+        ctx.fill()
+    }
+})
 ```
 
-Map the summed value to a color palette. Produces smooth, flowing, psychedelic patterns that look great on LEDs.
-
-### Expanding Rings / Ripples
-
-Concentric circles emanating from a point:
-
-```
-distance = sqrt((x - cx)^2 + (y - cy)^2)
-value = sin(distance * frequency - time * speed)
-```
-
-Naturally low spatial frequency. Multiple overlapping ring sources create interference patterns.
-
-### Particle Systems
-
-Discrete bright points moving through space with trails. The standard community approach:
-
-1. Array of particles with position, velocity, color, lifetime
-2. Each frame: update positions, draw particles, apply trail fade
-3. Trail via semi-transparent black overlay (see Animation section)
-
-Particle effects work on LEDs because the bright particles are point sources — exactly what LEDs are.
-
----
-
-## Patterns That Fail on LEDs
-
-### Bloom / Glow Post-Processing
-
-Traditional bloom convolves bright regions with a Gaussian blur. Fails because:
-
-1. LEDs are too sparse for blur kernels to produce visible softness
-2. No optical blending between physically separated LEDs
-3. Keycap bezels isolate each LED perceptually
-
-**What works instead:**
-
-- Radial falloff functions: `1.0 / (1.0 + distance^2)` per glow source
-- Additive blending of multiple falloff sources
-- Brightness boost at source (saturated white core, colored surround)
-- Temporal glow (pulse adjacent LEDs with delayed, attenuated color)
-
-### Ray Marching / Complex 3D
-
-Detail below LED resolution is wasted compute. A 100-LED keyboard cannot represent the detail a ray marcher produces.
-
-### Film Grain / Dithering
-
-Single-pixel noise is invisible at LED density.
-
-### Fine Fractals
-
-Mandelbrot at high zoom has detail that aliases to mush when sampled to LED positions.
-
-### Thin Lines / Sharp Geometry
-
-Below the Nyquist limit for LED grids. Lines vanish or alias between LEDs.
-
----
-
-## The Nyquist Rule
-
-Maximum representable spatial frequency = `1 / (2 * LED_pitch)`. On a keyboard with ~18mm key pitch, the finest visible feature spans ~2 keys. Pre-filter (low-pass) the canvas before sampling to avoid aliasing.
-
-**Practical rule:** Design features that span at least 3-4 LEDs. Below that, patterns break down.
-
----
-
-## Rendering Pipeline
-
-### Canvas 2D at the daemon's configured resolution
-
-The universal format across all 210 community effects:
-
-- Canvas 2D context (not WebGL)
-- Resolution is **whatever the daemon is configured for** — 640x480 by default
-- `requestAnimationFrame` for the render loop
-- Engine samples canvas pixels at LED positions
-- Effects MUST read `ctx.canvas.width` / `ctx.canvas.height` every frame — never hardcode
-- Effects ported from the historical 320x200 SDK grid use
-  `scaleContext(ctx.canvas, { width: 320, height: 200 })` to translate design coords to live pixels
-
-Why Canvas 2D over WebGL:
-
-1. Simpler mental model — draw calls map to visual intent
-2. No shader compilation — instant effect loading
-3. Adequate performance — even 640x480 is trivial; USB transfer is the bottleneck
-4. Better portability — no driver issues
-
-### Compositing Modes
-
-| Mode          | Effect                              | Use Case                           |
-| ------------- | ----------------------------------- | ---------------------------------- |
-| `source-over` | Normal layering                     | Default                            |
-| `lighter`     | Additive blending                   | Overlapping lights, energy effects |
-| `screen`      | Soft additive (never exceeds white) | Controlled glow                    |
-| `multiply`    | Darken overlaps                     | Shadows, masking                   |
-
-**`lighter` is the key mode for LED effects** — simulates how real light combines.
-
----
-
-## Temporal Patterns and Animation
-
-### Trail/Fade Technique
-
-Each frame: overlay semi-transparent black, then draw new elements:
-
-```javascript
-ctx.fillStyle = "rgba(0, 0, 0, alpha)";
-ctx.fillRect(0, 0, canvas.width, canvas.height);
-```
-
-| Alpha     | Trail Length | Use                     |
-| --------- | ------------ | ----------------------- |
-| 0.02-0.05 | Very long    | Slow comets, aurora     |
-| 0.05-0.10 | Long         | Flowing effects         |
-| 0.10-0.20 | Medium       | Standard (most effects) |
-| 0.20-0.40 | Short        | Reactive, snappy        |
-| 0.50-1.0  | None/minimal | Full redraw each frame  |
-
-### Delta-Time Animation
-
-Always base motion on elapsed time:
-
-```javascript
-const now = performance.now();
-const dt = (now - lastTime) / 1000;
-lastTime = now;
-position += velocity * dt;
-```
-
-Never use frame count — `requestAnimationFrame` rate varies.
-
-### Easing Functions
-
-**Sinusoidal** for organic motion (breathing, pulsing):
-
-```javascript
-brightness = (Math.sin(time * speed) + 1) / 2;
-```
-
-**Fast attack / slow decay** for reactive effects:
-
-- Instant jump to peak on trigger
-- Exponential decay: `value *= 0.95` each frame
-- Or `value = peak * Math.exp(-decay * elapsed)`
-
-### Breathing Effect
-
-```javascript
-const phase = (Math.sin((time * 2 * Math.PI) / period) + 1) / 2;
-const brightness = minBright + phase * (maxBright - minBright);
-```
-
-Period of 2-4 seconds. Use HSV V for brightness control.
-
----
-
-## Audio Reactivity
-
-### Available Engine Data
-
-- **Beat detection:** Boolean pulse on bass hits
-- **Frequency bands:** Bass, mid, treble energy levels
-- **Overall level:** RMS amplitude
-- **Audio density:** How "full" the spectrum is
-
-### Design Principles
-
-1. **Fast onset, slow decay:** Jump to peak on beat, exponential fade over 300-500ms
-2. **Map bass to brightness:** Low frequencies drive overall intensity
-3. **Map treble to detail:** High frequencies modulate fine pattern elements
-4. **Smooth the input:** Apply EMA smoothing (alpha 0.1-0.3) to raw audio data
-5. **Threshold, don't scale:** Beats should trigger clear visual events, not proportional nudges
-
----
-
-## Property System
-
-Effects expose user controls via HTML meta tags:
-
-```html
-<meta
-  property="speed"
-  label="Speed"
-  type="number"
-  min="1"
-  max="10"
-  default="5"
-/>
-<meta property="color" label="Color" type="color" default="#ff0000" />
-<meta
-  property="mode"
-  label="Mode"
-  type="combobox"
-  values="wave,pulse,chase"
-  default="wave"
-/>
-```
-
-Available types: `number`, `boolean`, `color`, `combobox` (alias `dropdown`), `sensor`, `hue`, `area`, `textfield` (aliases `text`, `input`), `asset`, and `rect`. There is no `string` type; use `textfield`. Anything else parses as an unknown kind and gets no control panel widget.
-
-Callbacks: the engine builds the callback name by concatenating, so the
-property name is used **verbatim** with no capitalization. `property="speed"`
-calls `window.onspeedChanged()`, not `onSpeedChanged`. Name properties in the
-casing you want to see in the callback.
-
-**Best practice:** 3-5 meaningful controls with sensible defaults. The effect should look great at zero configuration.
-
----
-
-## Shader Porting Guide
-
-When adapting Shadertoy/GLSL shaders to LED Canvas 2D effects:
-
-### What Translates Well
-
-- **UV-based math** — normalize pixel coordinates to 0-1, same logic applies
-- **Distance fields** — compute distance from shapes, map to color
-- **Noise functions** — reimplement in JS (simplex noise libraries available)
-- **Color palettes** — `palette(t) = a + b * cos(2*pi * (c*t + d))` (Inigo Quilez technique)
-- **Time-based animation** — `iTime` maps to `performance.now() / 1000`
-
-### What Doesn't Translate
-
-- **Per-pixel parallelism** — Canvas 2D is CPU-sequential; use imageData for batch pixel writes
-- **Multi-pass rendering** — No framebuffer ping-pong; use multiple canvas layers
-- **3D ray marching** — Too much detail for LED density; simplify to 2D projections
-- **Post-processing chains** — Bloom, DOF, motion blur — skip these entirely for LEDs
-
-### Porting Checklist
-
-1. Replace `fragCoord/iResolution` with `x/width, y/height`
-2. Replace `iTime` with `performance.now() / 1000`
-3. Remove any post-processing passes
-4. Reduce spatial frequency (increase scale factors)
-5. Convert color output to canvas RGB
-6. Test at effective LED resolution (not full canvas)
-
----
-
-## Hypercolor Engine Details
-
-### Color Types
-
-```rust
-Rgba       // u8 sRGB — input/output format
-Rgb        // u8 sRGB — no alpha
-LinearRgba // linear f32 — internal math
-Oklab      // perceptually uniform — gradients, blending
-Oklch      // polar perceptual: palette generation, hue cycling
-```
-
-### Sampling Pipeline
-
-```
-Canvas (sRGB u8)
-  -> zone_local_to_canvas (scale, rotate, translate, then edge behavior)
-  -> decode sRGB to linear u16
-  -> resample in linear light (nearest, bilinear, area, or gaussian)
-  -> FadeToBlack attenuation when the edge behavior asks for it, still linear
-  -> encode linear back to sRGB u8
-  -> ZoneColors
-```
-
-The sampler applies no color styling. Every stage above is decode, resample,
-attenuate, encode, so a sampled pixel reaches `ZoneColors` with its color
-intact. There is no chroma boost and no Oklch anywhere in
-`core/src/spatial/`; `polish_sampled_color()` does not exist in the tree. An
-LED-safe palette is the effect's job.
-
-### Output Pipeline
-
-`BackendManager::write_frame(zone_colors, layout)` routes each zone's colors to
-its mapped device and runs the only color adjustment left in the engine:
-
-1. Zone brightness scaling
-2. Decode sRGB to linear
-3. LED perceptual compensation: a bounded lift for low-luma chromatic colors,
-   which point-source LEDs under-represent (blue, cyan, magenta most of all),
-   weighted down toward neutrals and never exceeding channel headroom
-4. Output brightness in linear
-5. Write linear-light bytes straight to LED PWM, with no sRGB re-encode
-
-Step 5 is why an effect must never apply its own gamma: the engine's decode
-already is the transfer.
-
-### Linear-Light Discipline
-
-Everything downstream of the canvas works in linear light. Bilinear and area
-sampling decode before they blend, `FadeToBlack` attenuates in linear, the
-screen-capture `TemporalSmoother` keeps its EMA state in linear-light units to
-avoid gamma-space smearing, and `<meta type="color">` defaults parse through
-`LinearRgba::from_hex_srgb`, so a control color is linear by the time a
-renderer sees it.
+- **Trail alpha comes from `dt`.** `1 - exp(-dt / tau)` leaves the same trail at
+  every frame rate. A constant such as `0.15` makes trails longer when the engine
+  slows down.
+- **A fade never quite reaches black.** Eight-bit alpha rounds, so very long trails
+  leave a gray floor. The output stage turns levels of 6 and below off, which hides
+  most of it. If a haze stays, clear fully now and then or subtract a constant.
+- **Decay with `value *= exp(-dt / tau)`**, never `value *= 0.95`.
+- **Use the motion primitives** in `sdk/packages/core/src/motion/`: `smoothed`
+  (half-life in seconds), `spring`, `tween`, `transitionOnChange`, `timeline`.
+
+Starting points: breathing takes 2 to 4 seconds per cycle, a palette journey about
+20 seconds, a reaction rises in under 100 ms and falls over 300 to 500 ms.
+
+## Audio
+
+Read `docs/content/effects/audio.md` before choosing fields. Several names promise
+more than the engine computes: `chordMood` does not detect major and minor,
+`harmonicHue` steps 30 degrees per semitone and has nothing to do with the circle of
+fifths (`pitchClassToHue` does), and `width` is always 0.5.
+
+- Declare `audio: true`. Without it the build fails, or worse, a helper module
+  slips past the entry-file scan and reads silence.
+- A person can switch a zone to ignore audio, and then every field reads as silence.
+  The effect still has to look finished.
+- Use `beatPulse` and `onsetPulse` for hits, `bassEnv`, `midEnv`, and `trebleEnv` for
+  bodies, and `melBandsNormalized` for spectra.
+- Smooth in your own state from `dt`. Hold a pitch color for a moment before letting
+  it move, or it will jitter between notes.
+- Let hits change speed, scale, or spawn rate. Keep brightness changes local.
+- `sdk/src/effects/iris/motion.ts` is the reference implementation for all of this.
+
+## Input
+
+Declare `input: true`. `getInputData()` returns keyboard, mouse, touch, and device
+buttons.
+
+- **Use `sdk/src/effects/_shared/contacts.ts`** when a press can come from anywhere.
+  It turns touches, keys, and clicks into strikes, holds, and lifts, and drops the
+  duplicate when a keyboard reports the same press as a key and as a touch.
+- **Draw at `contact.canvas`**, which is where the LED under the finger samples the
+  canvas. It is `null` when the device is not placed in the layout, or is placed
+  more than once. Decide what to do then.
+- **`keyToGridPosition` is an approximation** of a QWERTY board, for keyboards that
+  do not report where their keys are.
+- **Time animations on the render clock.** Event timestamps only arrive on frames
+  that carry events, so anything driven by them stalls in between.
+- **Rest state matters.** Most input effects run as overlays. Leave black when
+  nothing is pressed.
+
+## Shaders
+
+- Write for WebGL2: `#version 300 es`, and declare the output. Servo runs it, so test
+  there and not only in Chrome.
+- The SDK supplies `iTime`, `iResolution`, and `iMouse`, plus the `iAudio*` uniforms
+  with `audio: true`, and `iMouseDown` and `iWheel` with `input: true`. The list and
+  types are in `docs/content/effects/glsl-effects.md`.
+- `iResolution` is a `vec2`. Shadertoy code expects a `vec3`.
+- There is one pass. A shader that needs feedback buffers has to manage its own
+  framebuffers in `setup` and `frame`.
+- Palettes reach a shader as an index. `getPalette(name)` gives you stops to upload
+  yourself.
+- When porting: remove post-processing first, widen the pattern, then limit
+  whiteness. A shader that looked busy on screen is usually three times too fine.
+
+## Controls and presets
+
+- Three to six controls that each change something visible. Names become ids, and
+  saved scenes refer to them by id, so renaming one drops people's settings.
+- For raw HTML, the change callback is `on` plus the property name exactly as
+  written plus `Changed`: `property="speed"` calls `window.onspeedChanged`.
+- Presets are the first thing people try. Give each its own mood, and check that
+  every id and combo value in it still exists. The validator only warns.

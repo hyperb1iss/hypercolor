@@ -1,200 +1,118 @@
 ---
 name: rgb-effect-design
-version: 1.0.0
+version: 2.0.0
 description: >-
-  This skill should be used when creating, modifying, or debugging RGB lighting
-  effects for Hypercolor or LightScript-compatible engines. Triggers on "create an
-  effect", "write a lighting effect", "design LED colors", "fix washed out
-  colors", "port a shader to LEDs", "why does this look bad on LEDs",
-  "color palette for RGB", "effect looks white", "colors too bright",
-  "effect flickering", "design a palette for keyboard", "LED animation", or any
-  work involving HTML canvas effects, LED color science, gamma correction, or
-  the Hypercolor SDK effect pipeline.
+  Design and write Hypercolor effects and LCD display faces with the TypeScript
+  SDK in this repository, so they look right on physical LEDs. Use this when
+  creating, porting, restyling, or debugging anything under sdk/src/effects or
+  sdk/src/faces, or an HTML effect whose look is the problem. Triggers on
+  "create an effect", "write a lighting effect", "make it audio reactive",
+  "react to keys", "port a shader to LEDs", "design a palette", "fix washed out
+  colors", "effect looks white", "why does this look bad on LEDs", "effect
+  flickering", "gamma", "display face", "LCD face", "pump screen", and
+  "Push 2 display". For the live install, read errors, capture loop against a
+  running daemon use effect-livecoding; for compiled Rust renderers use
+  native-effect-authoring.
 ---
 
-# RGB Effect Design for LED Hardware
+# RGB Effect Design
 
-Practical guidance for creating high-quality lighting effects on physical RGB LEDs — keyboards, strips, fans, and other addressable hardware. Derived from analysis of 210+ community effects and LED color science research.
+An effect paints a canvas (640x480 by default, set by the user). The engine reads
+that canvas at each LED's position and sends the result to hardware. A keyboard
+reads about a hundred points. Everything below follows from that.
 
-## Core Principle
+## Pick the reference you need
 
-LEDs are discrete point light sources separated by physical space. There is no sub-pixel blending, no backlight diffusion. Design with bold strokes, high saturation, and low spatial frequency.
+| Work | Read |
+|---|---|
+| Choosing colors, gradients, or debugging a color that looks wrong | [references/color-science.md](references/color-science.md) |
+| Motion, trails, audio, input, shader porting, SDK contracts | [references/effect-design.md](references/effect-design.md) |
+| A face for an LCD: pump screen, Push 2, fan or case screen | [references/display-faces.md](references/display-faces.md) |
+| SDK signatures | `docs/content/effects/sdk-api-reference.md` |
+| What each audio field really means | `docs/content/effects/audio.md` |
 
-## Color Rules
+## Where things live
 
-### Saturation: High or Nothing
+| Path | Contents |
+|---|---|
+| `sdk/src/effects/<id>/main.ts` | One effect. The folder name is the file stem and the effect id is derived from it |
+| `sdk/src/effects/<id>/fragment.glsl` | Its shader, when it uses `effect()` |
+| `sdk/src/effects/<id>/cover.webp` | Card art, embedded at build |
+| `sdk/src/effects/_shared/` | `contacts.ts` (one press model for keys, touch, and pointer) and `tones.ts` (flat palette stops for input overlays) |
+| `sdk/src/faces/<id>/main.ts`, `sdk/src/faces/shared/` | Faces and their atmosphere, component, and typography kits |
+| `sdk/shared/palettes.json` | The palette registry |
+| `effects/hypercolor/` | Build output. Never edit or commit it |
 
-LED hardware rewards binary saturation. Use **85-100%** for vivid colors, **0%** for intentional white. Avoid the 20-70% range — it produces muddy, indistinct results on RGB LEDs without a dedicated white channel.
+Good models to copy from: `borealis` for a shader, `meteor-storm` for a stateful
+canvas, `iris` for audio, `fracture` for input.
 
-### Blowout Prevention
+## The loop in this repository
 
-Keep the **whiteness ratio** below 0.3:
+1. `just effect-build <id>` (or `just face-build <id>`). The build typechecks
+   nothing, so run `just sdk-check` too.
+2. Install and look at it on a running daemon with the `effect-livecoding` skill.
+   Applying an effect changes someone's real lights, so do it only when the task
+   includes that.
+3. For effects that react to input, `just effect-sheet <id> --device huntsman`
+   renders a contact sheet in headless Chromium with scripted keys and touches.
+   It needs no daemon. Judge the third tile of each column, which shows the canvas
+   sampled down to an LED grid.
+4. `just sdk-lint` before you finish.
 
-```
-whiteness_ratio = min(R, G, B) / max(R, G, B)
-```
+## Contracts that fail quietly
 
-- Never run all three channels above 200/255 unless white is intended
-- HSL lightness above 60% washes out to white on LEDs
-- For vivid colors, at least one RGB channel should be near 0
+- **`canvas()` counts the parameters of your function.** Zero parameters means a
+  factory that runs once and returns the draw function. A draw function that
+  ignores its arguments is mistaken for a factory. Use `canvas.stateful()` for
+  factories: it skips the guess, and TypeScript can then infer the inner parameters.
+- **The canvas is never cleared for you** in `canvas()` effects. Paint an opaque
+  background or fade the last frame on purpose. Faces are cleared every frame.
+- **Your draw function gets absolute time in seconds, no delta.** Keep the last
+  time and compute `dt` yourself, clamped, because the first frame after a pause
+  can be a long one.
+- **A control named `speed` is transformed.** The SDK applies
+  `max(0.2, (v / 5) ^ 1.5)`, which assumes a 1 to 10 range. Any other range warns
+  at build time and misbehaves. Use `num(..., { normalize: 'none' })` to opt out.
+- **Only `paletteControl()` gives you a palette function.** A plain string array
+  named `palette` gives you the selected string. Values are names from the
+  registry, never hex stops.
+- **A shader control must have its uniform.** `trailLength` needs
+  `uniform float iTrailLength;` or the build fails. Combo and palette controls are
+  `uniform int`.
+- **Common color helpers are injected into shaders** when you call them and do not
+  define them: `hsv2rgb`, `rgb2hsv`, `softClip`, `blendOverlay`, `blendSoftLight`,
+  `saturateColor`, `limitWhiteness` (`sdk/shared/glsl/color.glsl`). The other files
+  in that folder are for copying from; nothing injects them.
+- **Reading audio or input needs `audio: true` or `input: true`** in the options.
+  The build checks this by scanning only the entry file's text, so a helper module
+  that reads audio passes the build and gets silence at runtime.
+- **Read the canvas size every frame** from `ctx.canvas`. For a fixed design grid,
+  use `scaleContext(ctx.canvas, { width, height })`.
 
-### Hue Quality
+## Design rules for LEDs
 
-| Tier         | Hues                                                      | Notes                   |
-| ------------ | --------------------------------------------------------- | ----------------------- |
-| **1 (best)** | Red(0), Green(120), Blue(240), Cyan(180), Magenta(300)    | Single die or clean mix |
-| **2**        | Orange(25), Purple(270), Rose(330), Azure(210), Amber(35) | Excellent with tuning   |
-| **3**        | Yellow(60), Warm White, Pastels                           | Tend to wash out        |
-| **4**        | Brown, Gray                                               | Impossible in isolation |
+- **Never gamma-correct.** Draw sRGB. The output stage decodes, dims, and encodes
+  per device.
+- **Saturation 85 to 100 percent, or 0 for a deliberate white.** Keep
+  `min(r,g,b) / max(r,g,b)` under 0.3 wherever the color should read as a color.
+- **Pull green down in yellows.** `rgb(255, 190, 0)` is a good gold.
+- **Keep part of the frame dark.** Canvas grays of 6 and below are fully off on
+  hardware, and dimming raises that cutoff.
+- **Features span at least three LEDs, and waves ten or more.** Hairlines, grain,
+  small text, and bloom vanish.
+- **Animate from `dt`.** The render loop moves between 10 and 60 FPS. A fixed
+  per-frame decay changes speed with load.
+- **Music drives motion and structure first, brightness second.** A full-field
+  flash on every beat is the fastest way to make people turn an effect off.
+- **Good at the default settings.** Ship presets that differ in character, not
+  only in color.
 
-**Safe vivid range: 180-330** (cyan through magenta). **Danger zone: 30-90** (orange through yellow-green).
+## Before you call it done
 
-### Fixing Yellow
-
-Never use pure yellow (255,255,0) — shift to gold (255,190,0) or amber (255,140,0) by pulling green below red.
-
-## Color Spaces
-
-| Task                     | Use                 | Why                                 |
-| ------------------------ | ------------------- | ----------------------------------- |
-| Hue cycling / rainbow    | HSV                 | Increment H; fast and clean         |
-| Gradients between colors | Oklab               | No muddy midpoints                  |
-| Palette generation       | OKLCH               | Equal perceptual weight across hues |
-| Brightness control       | HSV (V channel)     | Maps to LED PWM                     |
-| Internal blending        | Linear RGB or Oklab | Never blend in sRGB                 |
-
-Do not use HSL for LED work. Its lightness model causes yellow to appear 6x brighter than blue at equal L values.
-
-## Patterns That Work on LEDs
-
-**High success:** Sine plasma, expanding rings, particle systems, noise fields (simplex/Perlin), linear/radial gradients, wave sweeps, Voronoi cells, metaballs.
-
-**Fail on LEDs:** Bloom/glow post-processing, ray marching, film grain, fine fractals, thin lines, text rendering. Detail below ~3 LED widths is wasted.
-
-## Animation Techniques
-
-### Trail/Fade (The Universal Technique)
-
-```javascript
-ctx.fillStyle = "rgba(0, 0, 0, 0.15)"; // alpha controls trail length
-ctx.fillRect(0, 0, canvas.width, canvas.height);
-```
-
-- 0.05-0.10: long trails (comets)
-- 0.10-0.20: standard (most effects)
-- 0.20-0.40: snappy (reactive effects)
-
-### Timing
-
-- Ambient: 1-3s transitions
-- Breathing: 2-4s cycle, sinusoidal easing
-- Reactive: 50-100ms onset, 300-500ms decay
-- Minimum transition: 200ms (below = flicker)
-
-### Always Use Delta-Time
-
-```javascript
-const dt = (performance.now() - lastTime) / 1000;
-position += velocity * dt;
-```
-
-## Composition
-
-- **Use darkness:** 30-50% of LEDs off or very dim often looks better than everything lit
-- **Color count:** 1-2 coordinated colors > rainbow everything. Max 3-4 for tasteful results
-- **Hot spots:** Single bright LED surrounded by dim ones creates intentional focal points
-- **Spatial frequency:** Waves should span 10-20+ LEDs minimum
-
-## Gamma Correction
-
-**In Hypercolor the engine owns the transfer, so your effect must not apply
-one.** Your canvas is already sRGB-encoded, the way every HTML canvas is, and
-the daemon's output stage decodes it with the sRGB piecewise curve
-(IEC 61966-2-1, not a 2.2 power law) before writing linear-light PWM bytes to
-the device. A gamma pass of your own double-encodes and crushes the midtones.
-
-What that means for authoring is that you design in perceptual space: a color
-that reads mid-bright on screen lands mid-bright on the strip.
-
-The classic rule applies only when you are writing for an engine that hands
-your bytes straight to LED PWM with no transfer of its own:
-
-```
-corrected = 255 * (input / 255) ^ 2.2
-```
-
-Perceptual 50% brightness is PWM 56/255 (about 22%), not 128/255.
-
-## Rendering Model
-
-The Hypercolor engine renders at **640x480 by default** (user-configurable in Settings → Rendering). Effects use Canvas 2D with `requestAnimationFrame` and must always read `ctx.canvas.width` / `ctx.canvas.height` on every frame — never hardcode dimensions. The SDK ships a `scaleContext(canvas, designBasis?)` helper for effects authored against a fixed coordinate system (pass `{ width: 320, height: 200 }` if you're porting an effect designed at the historical SDK grid). Higher canvas resolutions give smoother gradients that survive downsampling to LED positions.
-
-Use `globalCompositeOperation = 'lighter'` for additive blending of overlapping light sources.
-
-## Hypercolor Engine Pipeline
-
-```
-Effect canvas (sRGB u8)
-  -> SpatialEngine::sample: zone_local_to_canvas affine, then edge behavior
-  -> decode sRGB to linear, resample in linear light
-  -> optional FadeToBlack attenuation, still in linear
-  -> encode back to sRGB u8 as ZoneColors
-  -> BackendManager::write_frame: zone brightness, LED perceptual
-     compensation, output brightness, linear-light PWM bytes
-  -> device backends (the USB/HID driver families plus the Hue, Nanoleaf,
-     WLED, and Govee network drivers)
-```
-
-**The sampler does not restyle color.** It decodes, resamples in linear light,
-attenuates for `FadeToBlack` edges, and re-encodes. A pixel that survives
-sampling reaches `ZoneColors` unchanged, so an LED-safe palette has to come
-from the effect itself. There is no chroma-boost pass in the sampler.
-
-The one place the engine adjusts color is the output stage in
-`BackendManager`, which decodes back to linear, applies a bounded perceptual
-lift for low-luma chromatic colors (blue, cyan, and magenta read dimmer than
-they should on point-source LEDs), scales by zone and device brightness, and
-writes linear-light bytes. That final decode is the gamma transfer, which is
-why your effect must not apply one of its own.
-
-Available color types: `Rgba`/`Rgb` (u8 sRGB), `LinearRgba` (linear f32), `Oklab`, `Oklch`. The engine implements correct sRGB transfer functions and Oklab/Oklch math.
-
-## Quick Checklist
-
-Before starting:
-
-- Pick 1-3 colors from Tier 1/2 hues
-- Saturation 85-100%, HSL lightness 40-55%
-- Choose a low-spatial-frequency pattern
-
-While building:
-
-- Trail/fade overlay for motion
-- Delta-time animation
-- Oklab interpolation for gradients
-- Sinusoidal easing for organic motion
-- Design darkness into the composition
-
-Testing:
-
-- Whiteness ratio < 0.3 for vivid areas? Measure it on real pixels from a PNG
-  capture (`capture_canvas` with `format: "png"`, or
-  `hypercolor effects capture --image-format png`), not on the colors in the source
-- Any hues in 30-90 danger zone? Test on hardware
-- Transitions > 200ms? A capture burst (`--frames 4 --interval-ms 100`) shows motion
-- Works on both small (keyboard) and large (strip) layouts?
-- Console clean? `hypercolor effects console --level warn` after each install
-
-Install, error reading, capture, and live control tuning against a running daemon
-form one loop; the `effect-livecoding` skill covers it.
-
-## Detailed References
-
-For deeper information, consult:
-
-- **`references/color-science.md`** — Full LED color science: saturation ranges, hue tiers, gamma correction, blowout prevention, yellow/brown problem, gradient transitions, per-channel calibration
-- **`references/effect-design.md`** — Complete effect design theory: noise functions, Voronoi, metaballs, temporal patterns, palette design, shader porting, rendering pipeline details
-- **`docs/content/effects/color-science.md`** — The shipping guide: hue tiers, saturation strategy, whiteness ratio test, gamma, composite modes, community patterns
-- **`docs/content/effects/typescript-effects.md`**, **`glsl-effects.md`**, **`raw-html.md`** — Authoring references for each rendering path
-- **`docs/content/effects/native-rust-effects.md`**: the Rust-native path (`EffectRenderer`, `FrameInput`, Canvas writes, registration). See also the `native-effect-authoring` skill
-- **`docs/content/effects/display-faces.md`** — Display-face authoring: the descriptor contract, layout variants per form factor, typed data sources (media/net/lighting), 15-30fps motion design, the Servo CSS support matrix, and the two-display quality gate
+- `just sdk-check`, `just sdk-lint`, and the single build all pass, with no
+  warnings about control ranges or unused uniforms.
+- You have looked at a rendered capture or an effect sheet, not only at the source.
+- It holds up with audio silent, with no input, and at every end of each slider.
+- A new effect has a `cover.webp` (see `effects/screenshots/README.md`) and an
+  entry in `docs/content/effects/catalog.md`.
+- You say plainly that color on real hardware is unverified unless someone looked.

@@ -7,7 +7,7 @@ template = "page.html"
 
 A palette is a curated color ramp with an `id`, `name`, mood tags, hex `stops`, an `iq` cosine approximation for shaders, and `accent` / `background` swatches. The SDK interpolates between stops in Oklab space so gradients stay perceptually smooth, bakes a 256-entry lookup table per palette on first use, and caches that LUT for every sample afterward.
 
-Twenty-eight palettes ship in the registry today, all tuned for LED hardware: high saturation, dark floors, and a wide berth around the orange-yellow washout zone. The registry lives in `sdk/shared/palettes.json` and is the single source of truth. Read it there rather than memorizing a list that will drift.
+The registry's palettes are all tuned for LED hardware: high saturation, dark floors, and a wide berth around the orange-yellow washout zone. The registry lives in `sdk/shared/palettes.json` and is the single source of truth. Read it there rather than memorizing a list that will drift.
 
 ## The registry
 

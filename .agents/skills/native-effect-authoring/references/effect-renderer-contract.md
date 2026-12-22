@@ -1,331 +1,121 @@
-# Effect Renderer Contract Details
+# Effect renderer reference
 
-Annotated patterns from existing Hypercolor native effects.
+What each defaulted trait method is for, and the details that are easy to get wrong.
+Signatures are in `crates/hypercolor-core/src/effect/traits.rs`.
 
-## AudioPulse: Audio Reactivity Template
+## When to override a default
 
-The canonical audio-reactive effect. It paints an RMS-driven ambient floor and
-spawns a radial ring from the canvas center on every detected beat. Beat energy
-drives ring *motion*, never a canvas-wide brightness add.
+| Method | Default | Override when |
+|---|---|---|
+| `init_with_canvas_size` | Calls `init` | You need the size before the first frame |
+| `render_cpu_output` | New canvas, then `render_into` | Your output often repeats. Pass a kept canvas to `render_cpu_frame`, which returns it untouched if the size still matches |
+| `render_output` | Calls `render_cpu_output` | You produce a GPU frame (Servo does), or have none ready and return `EffectRenderOutput::Pending` |
+| `advance_output` | Nothing | You have work in flight that must move on although nobody takes this frame |
+| `initialize_controls` | Sends the full set through `apply_controls` | Replacing all state differs from applying a change |
+| `bind_asset_library` | Nothing | You resolve uploaded files by asset id |
+| `set_display_descriptor` | Nothing | You draw on an LCD. Called before `init_with_canvas_size` |
+| `preview_canvas` | `None` | The control panel should show a larger source image, as Web Viewport does for its crop |
+| `park` | Nothing | You work between frames without being asked, such as a page with timers. The next render call resumes you |
+| `is_warming` | `false` | Your content takes time to arrive. The loop keeps rendering until it does, then may park |
+| `has_failed` | `false` | Your content is gone for good. The pool rebuilds a failed renderer instead of reusing it |
+
+### Caching a frame
+
+Drop the cache in `apply_controls`, and let `render_cpu_frame` handle the size:
 
 ```rust
-/// A single ring expanding outward from the canvas center.
-struct RadialWave {
-    /// Normalized radius. 0.0 at the center, 1.0 at the farthest corner.
-    radius: f32,
-}
-
-pub struct AudioPulseRenderer {
-    base_color: [f32; 4],   // Linear RGBA ambient floor
-    peak_color: [f32; 4],   // Linear RGBA reached at peak RMS
-    sensitivity: f32,       // Multiplier on rms_level
-    wave_speed: f32,        // Normalized radii per second
-    wave_width: f32,        // Ring half-width, fraction of the canvas radius
-    beat_decay_secs: f32,   // ~95% decay time of the beat envelope
-    brightness: f32,        // Master brightness scalar
-    waves: Vec<RadialWave>, // Live rings, capped at MAX_WAVES = 12
-    beat_energy: f32,       // Decaying envelope, drives motion only
+fn render_cpu_output(&mut self, input: &FrameInput<'_>) -> anyhow::Result<EffectRenderOutput> {
+    let output = render_cpu_frame(self.cached_frame.take(), input, self)?;
+    self.cached_frame = output.as_cpu_canvas().cloned();
+    Ok(output)
 }
 ```
 
-### Beat Envelope Pattern
+Cloning a `Canvas` copies a handle. The pixels are copied only when one of the
+copies is written to while the other still exists, which is what happens in an
+effect that keeps its last frame and draws over it.
 
-Decay against elapsed time, not against frames:
+## Call order
 
-```rust
-/// `beat_decay_secs` is the ~95% decay time (three time constants),
-/// so `tau = beat_decay_secs / 3`.
-fn decay_beat_energy(&mut self, delta_secs: f32) {
-    if self.beat_decay_secs <= 1e-4 {
-        self.beat_energy = 0.0;
-        return;
-    }
-    let tau = self.beat_decay_secs / 3.0;
-    self.beat_energy *= (-delta_secs / tau).exp();
-    if self.beat_energy < 1e-3 {
-        self.beat_energy = 0.0;
-    }
-}
-```
+`set_display_descriptor` and `bind_asset_library`, then `init_with_canvas_size`, then
+`initialize_controls`, then frames, with `apply_controls` between them, then
+`destroy`. One instance exists per layer, so the same effect in two zones never shares
+state. Time and `frame_number` belong to the layer and stop while the loop is parked.
 
-```rust
-fn render_into(
-    &mut self,
-    input: &FrameInput<'_>,
-    canvas: &mut Canvas,
-) -> anyhow::Result<()> {
-    prepare_target_canvas(canvas, input.canvas_width, input.canvas_height);
+## Per-frame data beyond audio
 
-    let delta = input.delta_secs.max(0.0);
-    if input.audio.beat_detected {
-        self.beat_energy = 1.0;
-        self.spawn_wave();
-    } else {
-        self.decay_beat_energy(delta);
-    }
+- **`screen`**: `input.screen.and_then(|screen| screen.surface_canvas())` gives CPU
+  pixels or `None`. Set `screen_reactive: true` in the metadata.
+- **`interaction`**: keyboard, mouse, touches, and device buttons. Set
+  `input_reactive: true`. `sources.input_availability` tells you whether a source is
+  routed, healthy, and fresh, so you can tell "no keys pressed" from "no input".
+  `sources.device_surfaces` maps touches onto the canvas and is `None` without a
+  placed device.
+- **`sensors`**: a `SystemSnapshot`. Loads are plain numbers, while temperatures and
+  GPU values are `Option`.
+- **`sources.media`, `.net`, `.lighting`**: `None` until the first snapshot arrives,
+  and permanently on platforms without a producer.
 
-    // Beat energy surges the rings outward faster and widens them.
-    // It never brightens the canvas.
-    let beat_surge = 1.0 + self.beat_energy * 0.8;
-    for wave in &mut self.waves {
-        wave.radius += self.wave_speed * beat_surge * delta;
-    }
-    self.waves.retain(|w| w.radius < 2.0);
+The metadata flags decide what the daemon captures
+(`render_thread/scene_snapshot.rs`). Reading a field without its flag compiles, and
+works only while some other effect asks for the same source.
 
-    let base = LinearRgba::new(self.base_color[0], self.base_color[1],
-                               self.base_color[2], self.base_color[3]);
-    let peak = LinearRgba::new(self.peak_color[0], self.peak_color[1],
-                               self.peak_color[2], self.peak_color[3]);
+## Audio fields
 
-    // RMS drives the ambient floor; rings wash toward a boosted accent.
-    let rms_t = (input.audio.rms_level * self.sensitivity).clamp(0.0, 1.0);
-    let ambient = base.lerp(peak, rms_t);
-    let half_width = self.wave_width.max(1e-4) * (1.0 + self.beat_energy * 0.5);
+Names differ from the ones scripts see. In Rust they are `rms_level`, `peak_level`,
+`beat_detected`, `beat_confidence`, `beat_phase`, `beat_pulse`, `bpm` (0 when
+unknown), `onset_detected`, `onset_pulse`, `spectral_centroid`, `spectral_flux`,
+`spectrum` (200 log-spaced bins), `mel_bands` (24), and `chromagram` (12, C first).
+`bass()`, `mid()`, and `treble()` average ranges of the spectrum.
 
-    // ... per-pixel ring accumulation, then write the encoded pixel.
-    Ok(())
-}
-```
+- `beat_pulse` falls in a straight line and reaches 0 within 200 ms. For a longer
+  tail, keep your own envelope with an exponential decay.
+- Pulses scale with loudness, so a quiet track never reaches 1.0.
+- `chromagram` fades to zero for drums and noise. Hold your last hue.
 
-Per pixel, accumulate the contribution of every live ring by distance:
+## Control values
 
-```rust
-let dist_norm = (dx * dx + dy * dy).sqrt() / half_diag;
+| Control | Variant to match |
+|---|---|
+| Slider | `as_effect_f32()`, which refuses non-finite values |
+| Color | `ColorLinear(LinearRgba)` |
+| Toggle | `Bool` |
+| Dropdown | `Enum` or `Text` |
+| Rectangle | `Rect(NormalizedRect)` |
+| Asset, text | `Text` |
 
-let mut wave_accum = 0.0_f32;
-for wave in &self.waves {
-    let age_fade = (1.0 - wave.radius * 0.5).clamp(0.0, 1.0);
-    if age_fade <= 0.0 {
-        continue;
-    }
-    let ring_dist = (dist_norm - wave.radius).abs();
-    if ring_dist < half_width {
-        let falloff = 1.0 - (ring_dist / half_width);
-        wave_accum += age_fade * falloff * falloff;
-    }
-}
-let wave_t = wave_accum.clamp(0.0, 1.0);
-```
+Values have passed the definition's own checks when they reach you. Still guard
+against zero before you divide by one, since tests and presets can sit at the
+minimum. Ignore ids you do not know.
 
-**Key insight**: a per-frame multiplier such as `beat_flash *= 0.85` decays at a
-rate that depends entirely on frame rate, so the same effect reads as a snap at
-20 FPS and a smear at 60 FPS. Hypercolor's render loop shifts tiers at runtime,
-so a per-frame multiplier changes the look mid-playback with no control input.
-Express the tail as a duration instead and convert: `tau` is the decay time
-constant, and `energy *= (-delta_secs / tau).exp()` is frame-rate independent.
+## Media
 
-**Key insight**: `beat_energy` feeds `beat_surge` (ring speed) and `half_width`
-(ring thickness), never the color mix. Lerping the whole canvas toward white on
-beat is the anti-pattern the skill forbids, and the engine test
-`audio_pulse_beat_does_not_brighten_far_field` asserts that a beat leaves the
-far corner byte-identical.
+`media_player.rs` finds files through the bound `AssetLibrary` with `try_read`,
+because a frame must never wait for a lock. It draws black until the file is ready
+and reports that through `is_warming`. Decoders are in `effect/media/`: images,
+animations, Lottie, and video. Video decoding uses the platform (Media Foundation on
+Windows, AVFoundation on macOS, `ffmpeg` and `ffprobe` from the path on Linux) and
+runs on its own thread.
 
-### Color Control Value Handling
+## Fixtures
 
-Color controls arrive as `ControlValue::ColorLinear(LinearRgba)` in linear
-RGBA. The picker works in sRGB hex and converts with
-`LinearRgba::from_hex_srgb` before it sends, so both the wire and the renderer
-see linear light.
-
-Do all math in linear space. Convert to sRGB only at the final `canvas.fill()` / `canvas.set_pixel()` / byte-slice write.
-
-## ColorWave: Spatial Animation Template
-
-Traveling wavefronts over a retained framebuffer, which is what makes fade
-trails possible:
+- `AudioData` has no `Default`, because its arrays have fixed lengths. Start from
+  `AudioData::silence()` and change fields.
+- A `FrameInput` literal needs every field. Use the helpers in the test file.
+- `frame(time, number)` sets a fixed `delta_secs` of 1/60 second. For a frame-rate
+  test, change `delta_secs` on the returned value.
+- Assert on differences. This is the pattern for "a beat moves something, and does not
+  brighten everything":
 
 ```rust
-fn render_into(
-    &mut self,
-    input: &FrameInput<'_>,
-    canvas: &mut Canvas,
-) -> anyhow::Result<()> {
-    if self.last_size != (input.canvas_width, input.canvas_height) {
-        self.last_size = (input.canvas_width, input.canvas_height);
-        self.reset_state();
-    }
+let mut quiet = AudioData::silence();
+quiet.rms_level = 0.5;
+let mut beat = quiet.clone();
+beat.beat_detected = true;
+beat.beat_pulse = 1.0;
 
-    // Reuse last frame's pixels when the size still matches so trails persist.
-    if let Some(previous) = self.framebuffer.take()
-        && previous.width() == input.canvas_width
-        && previous.height() == input.canvas_height
-    {
-        *canvas = previous;
-    } else {
-        prepare_target_canvas(canvas, input.canvas_width, input.canvas_height);
-        canvas.fill(self.background_fill());
-    }
-
-    self.fade_canvas(canvas);
-
-    // Delta-driven spawning: the wave cadence is a duration, not a frame count.
-    let spawn_interval = self.spawn_interval_secs();
-    self.spawn_accumulator += input.delta_secs.max(0.0);
-    while self.spawn_accumulator >= spawn_interval {
-        self.spawn_wave(input.canvas_width, input.canvas_height);
-        self.spawn_accumulator -= spawn_interval;
-    }
-
-    self.advance_waves(input.delta_secs);
-    self.retain_visible_waves(input.canvas_width, input.canvas_height);
-    self.draw_waves(canvas, input.time_secs, input.canvas_width, input.canvas_height);
-
-    self.framebuffer = Some(canvas.clone());
-    Ok(())
-}
+let before = without_beat.render_frame(&frame_with_audio(0.0, &quiet)).expect("quiet");
+let after = with_beat.render_frame(&frame_with_audio(0.0, &beat)).expect("beat");
+assert_ne!(before.get_pixel(W / 2, H / 2), after.get_pixel(W / 2, H / 2));
+assert_eq!(before.get_pixel(0, 0), after.get_pixel(0, 0));
 ```
-
-**Pattern**: three separable pieces. State resets on canvas resize, because
-positions cached in pixels are meaningless at a new size. Spawning runs off an
-accumulator so the wave cadence is a duration rather than a frame count. The
-previous frame is retained and faded rather than cleared, which is where the
-trails come from.
-
-**Typing**: `input.time_secs` is `f64`. `draw_waves` takes it as `f64` and
-narrows only where it needs to; a helper typed `f32` needs an explicit cast at
-the call site.
-
-For bulk pixel writes, take `canvas.as_rgba_bytes_mut()` once and index by
-`row_offset + x * BYTES_PER_PIXEL` rather than calling `set_pixel` per pixel.
-
-## Gradient: Multi-Stop Interpolation
-
-The builtin gradient has no gradient-stop control. It builds up to three stops
-from `color_start`, an optional `color_mid` gated by `use_mid_color` at
-position `midpoint`, and `color_end`, then prepares each stop once per frame in
-the space named by the `interpolation` dropdown:
-
-```rust
-enum PreparedGradientColor {
-    Direct(LinearRgba),
-    Smooth(Oklab),
-    Vivid(Oklch),
-}
-
-impl PreparedGradientColor {
-    fn interpolate(self, other: Self, t: f32) -> LinearRgba {
-        match (self, other) {
-            (Self::Direct(a), Self::Direct(b)) => a.lerp(b, t),
-            (Self::Smooth(a), Self::Smooth(b)) => a.lerp(b, t).to_linear(),
-            (Self::Vivid(a), Self::Vivid(b)) => a.lerp(b, t).to_linear(),
-            _ => unreachable!("prepared stops always share the same interpolation mode"),
-        }
-    }
-}
-```
-
-Converting each stop once, up front, keeps the per-pixel path to a single lerp
-in the chosen space. Never interpolate in encoded sRGB because the midpoints
-desaturate. Oklch (Vivid) preserves hue and chroma; Oklab (Smooth) blends
-evenly; Direct mixes linear RGB.
-
-`ControlValue::Gradient(Vec<GradientStop>)` exists in the control vocabulary
-(`GradientStop { position: f32, color: [f32; 4] }`, linear RGBA, 2 to 8 stops)
-but no builtin uses it today.
-
-## Control Value Type Reference
-
-Effect-facing variants:
-
-| ControlValue Variant          | Rust Type       | Typical Use                   |
-| ----------------------------- | --------------- | ----------------------------- |
-| `Float(f64)`                  | f64             | Speed, sensitivity, frequency |
-| `Bool(bool)`                  | bool            | Toggle features on/off        |
-| `ColorLinear(LinearRgba)`     | LinearRgba      | Linear RGBA                   |
-| `Gradient(Vec<GradientStop>)` | Vec             | Multi-stop color ramp         |
-| `Rect(NormalizedRect)`        | NormalizedRect  | Crop and viewport regions     |
-| `Enum(String)`                | String          | Named options (palette, mode) |
-| `Int(i64)`                    | i64             | Discrete counts               |
-| `Text(String)`                | String          | Labels, names, asset ids      |
-
-Use `value.as_effect_f32()` for a range-checked renderer scalar; it narrows
-`Float` and `Int` and returns `None` for everything else, including non-finite
-floats. Match on the variant for everything else, and accept both
-`ControlValue::Enum` and `ControlValue::Text` for dropdown controls, the way
-`color_wave.rs` does.
-
-## Testing Native Effects
-
-Fixtures live at the top of `crates/hypercolor-core/tests/builtin_effect_tests.rs`:
-
-```rust
-const W: u32 = 32;
-const H: u32 = 16;
-static SILENCE: LazyLock<AudioData> = LazyLock::new(AudioData::silence);
-static DEFAULT_INTERACTION: LazyLock<InteractionData> = LazyLock::new(InteractionData::default);
-static EMPTY_SENSORS: LazyLock<SystemSnapshot> = LazyLock::new(SystemSnapshot::empty);
-
-fn frame_with_audio(time_secs: f64, audio: &AudioData) -> FrameInput<'_> {
-    FrameInput {
-        time_secs,
-        delta_secs: 1.0 / 60.0,
-        frame_number: 0,
-        audio,
-        interaction: &DEFAULT_INTERACTION,
-        screen: None,
-        sensors: &EMPTY_SENSORS,
-        sources: hypercolor_core::effect::FrameDataSources::default(),
-        canvas_width: W,
-        canvas_height: H,
-    }
-}
-```
-
-A test then reads:
-
-```rust
-#[test]
-fn audio_pulse_responds_to_beat() {
-    let mut r = AudioPulseRenderer::new();
-    r.init(&make_metadata("audio_pulse")).expect("init");
-
-    // Same RMS on both frames so only the beat differs.
-    let mut steady = AudioData::silence();
-    steady.rms_level = 0.5;
-    let canvas_no_beat = r
-        .render_frame(&frame_with_audio(0.0, &steady))
-        .expect("render no beat");
-
-    let mut beat_audio = AudioData::silence();
-    beat_audio.beat_detected = true;
-    beat_audio.rms_level = 0.5;
-    let canvas_beat = r
-        .render_frame(&frame_with_audio(0.0, &beat_audio))
-        .expect("render with beat");
-
-    assert_ne!(
-        canvas_no_beat.get_pixel(W / 2, H / 2),
-        canvas_beat.get_pixel(W / 2, H / 2),
-        "a beat should spawn a ring visible at the canvas center"
-    );
-}
-```
-
-`render_frame` is a local extension trait over `EffectRenderer` that allocates
-a `Canvas` at the input dimensions and calls `render_into`. Setting a control
-goes through `apply_test_control` from `tests/support/control_renderer.rs`,
-which wraps one `(ControlId, ControlValue)` pair in a `ControlDeltaBatch`:
-
-```rust
-r.apply_test_control("wave_width", &ControlValue::Float(8.0));
-r.apply_test_control(
-    "background_color",
-    &ControlValue::linear_color([0.0, 0.0, 0.0, 1.0]),
-);
-```
-
-Three things trip up hand-written fixtures:
-
-- `AudioData` has no `Default` impl. Its three spectral vectors are fixed
-  length (200 / 24 / 12), so start from `AudioData::silence()` and mutate.
-- Every one of `FrameInput`'s ten fields must appear in the literal, including
-  `screen`, `sensors`, and `sources`.
-- Hold `AudioData`, `InteractionData`, and `SystemSnapshot` in `LazyLock`
-  statics when you want a `FrameInput<'static>`; otherwise the borrow dies with
-  the local.
-
-Prefer differential assertions (same renderer, two inputs that differ in one
-field) over exact pixel values. They survive palette and tuning changes and
-they state the actual contract, as
-`audio_pulse_beat_does_not_brighten_far_field` does when it asserts the far
-corner is unchanged by a beat.
