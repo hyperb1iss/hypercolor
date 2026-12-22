@@ -8,6 +8,7 @@
 //! [`ServoRenderer`]: crate::effect::servo::ServoRenderer
 
 use std::sync::Arc;
+use std::time::Duration;
 
 pub use hypercolor_gpu_frame::{ImportedEffectFrame, ImportedFrameFormat, ImportedFrameTimings};
 use hypercolor_types::audio::AudioData;
@@ -55,6 +56,9 @@ pub struct FrameDataSources<'a> {
 
     /// Now-playing media snapshot from the MPRIS source.
     pub media: Option<&'a MediaState>,
+
+    /// Scheduled playback time on the render loop's clock, excluding pauses.
+    pub media_time: Option<Duration>,
 
     /// Network throughput snapshot, refreshed at 1 Hz.
     pub net: Option<&'a NetStats>,

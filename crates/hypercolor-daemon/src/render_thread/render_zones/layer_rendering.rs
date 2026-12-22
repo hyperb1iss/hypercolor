@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use anyhow::Result;
 use hypercolor_core::effect::media::MediaProducer;
 use hypercolor_core::effect::{EffectRenderOutput, FrameDataSources};
@@ -188,7 +190,7 @@ impl ZoneRuntime {
                         *asset_id,
                         layer_runtime.id,
                         playback,
-                        context.elapsed_ms,
+                        context.media_time,
                         sparkleflinger,
                     ) {
                         MediaLayerFrame::Ready { frame, health } => Ok((frame, health)),
@@ -534,7 +536,7 @@ impl ZoneRuntime {
         asset_id: AssetId,
         layer_id: SceneLayerId,
         playback: &MediaPlayback,
-        elapsed_ms: u64,
+        media_time: Duration,
         sparkleflinger: &mut SparkleFlinger,
     ) -> MediaLayerFrame {
         let Some(asset_library) = &self.asset_library else {
@@ -608,7 +610,10 @@ impl ZoneRuntime {
             &std::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default(),
             layer_id,
         );
-        let Some(canvas) = cached.producer.frame_for(consumer, playback, elapsed_ms) else {
+        let Some(canvas) = cached
+            .producer
+            .frame_for_deadline(consumer, playback, media_time)
+        else {
             return error.map_or(MediaLayerFrame::Loading, MediaLayerFrame::Failed);
         };
         MediaLayerFrame::Ready {
@@ -871,7 +876,7 @@ impl ZoneRuntime {
         let device_surfaces = self.layer_device_surfaces(zone, touch);
         let sources = FrameDataSources {
             device_surfaces: device_surfaces.as_ref(),
-            ..context.inputs.sources()
+            ..context.inputs.sources(context.media_time)
         };
         let delta_secs = self
             .effect_starts
@@ -912,7 +917,7 @@ impl ZoneRuntime {
         let device_surfaces = self.device_surfaces_for(zone);
         let sources = FrameDataSources {
             device_surfaces: device_surfaces.as_ref(),
-            ..context.inputs.sources()
+            ..context.inputs.sources(context.media_time)
         };
         let delta_secs = self
             .effect_starts

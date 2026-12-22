@@ -640,16 +640,18 @@ fn cpu_compositor_draws_a_media_frame_once_until_it_changes() {
     let registry = EffectRegistry::new(Vec::new());
     let mut sparkleflinger = SparkleFlinger::cpu();
     let mut zone_colors = Vec::new();
-    let mut render = |runtime: &mut ZoneRuntime, elapsed_ms| {
-        let result = render_scene_for_test_with_screen_and_sparkleflinger(
+    let mut render = |runtime: &mut ZoneRuntime, scheduled_us: u64| {
+        let result = render_scene_for_test_with_screen_start(
             runtime,
             std::slice::from_ref(&zone),
             1,
-            elapsed_ms,
+            scheduled_us.div_ceil(1_000),
+            Duration::from_micros(scheduled_us),
             &HashMap::new(),
             &registry,
             &mut zone_colors,
             None,
+            false,
             &mut sparkleflinger,
         )
         .expect("media zone should render");
@@ -662,15 +664,19 @@ fn cpu_compositor_draws_a_media_frame_once_until_it_changes() {
     render(&mut runtime, 0);
     runtime.settle_media_for_test();
 
-    assert_eq!(render(&mut runtime, 1_000), Rgba::new(255, 0, 0, 255));
+    assert_eq!(render(&mut runtime, 1_000_000), Rgba::new(255, 0, 0, 255));
     assert_eq!(draws(), 1, "the first frame is drawn once");
-    for elapsed_ms in [1_016, 1_033, 1_050, 1_083] {
-        assert_eq!(render(&mut runtime, elapsed_ms), Rgba::new(255, 0, 0, 255));
+    // Both sides of the GIF's rounding boundary wake at 1,095 ms.
+    for scheduled_us in [1_016_666, 1_033_333, 1_050_000, 1_083_333, 1_094_999] {
+        assert_eq!(
+            render(&mut runtime, scheduled_us),
+            Rgba::new(255, 0, 0, 255)
+        );
     }
     assert_eq!(draws(), 1, "an unchanged frame is not drawn again");
 
     assert_eq!(
-        render(&mut runtime, 1_100),
+        render(&mut runtime, 1_095_000),
         Rgba::new(0, 0, 255, 255),
         "the render that reaches the second frame shows it"
     );
@@ -679,7 +685,8 @@ fn cpu_compositor_draws_a_media_frame_once_until_it_changes() {
         2,
         "a new frame is drawn on the render that shows it"
     );
-    render(&mut runtime, 1_116);
+    assert_eq!(render(&mut runtime, 1_100_000), Rgba::new(0, 0, 255, 255));
+    render(&mut runtime, 1_116_666);
     assert_eq!(draws(), 2);
 }
 
@@ -947,6 +954,7 @@ fn a_zone_loads_until_every_layer_that_draws_has_its_content() {
                 std::slice::from_ref(&zone),
                 1,
                 0,
+                Duration::ZERO,
                 &HashMap::new(),
                 &registry,
                 &mut Vec::new(),

@@ -2,7 +2,7 @@
 //! frame timing, and render loop state machine.
 
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hypercolor_core::engine::{
     FpsController, FpsTier, RenderLoop, RenderLoopState, TierTransitionConfig,
@@ -728,6 +728,29 @@ fn render_loop_stats_snapshot() {
 fn render_loop_elapsed_is_zero_before_start() {
     let rl = RenderLoop::new(60);
     assert_eq!(rl.elapsed(), Duration::ZERO);
+}
+
+#[test]
+fn scheduled_playback_time_keeps_submillisecond_deadlines_and_freezes_on_hold() {
+    let mut rl = RenderLoop::new(60);
+    let before = Instant::now();
+    assert_eq!(rl.elapsed_at(before), Duration::ZERO);
+    rl.start();
+    assert_eq!(rl.elapsed_at(before), Duration::ZERO);
+    let tick = rl.target_interval();
+    let first = Instant::now();
+    assert_eq!(rl.elapsed_at(first + tick), rl.elapsed_at(first) + tick);
+
+    rl.park();
+    let held = rl.elapsed();
+    let after = Instant::now() + tick;
+    assert_eq!(rl.elapsed_at(after), held);
+    rl.pause();
+    rl.unpark();
+    assert_eq!(rl.elapsed_at(after), held);
+    rl.resume();
+    let resumed = Instant::now();
+    assert_eq!(rl.elapsed_at(resumed + tick), rl.elapsed_at(resumed) + tick);
 }
 
 #[test]

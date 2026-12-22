@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn pausing_releases_live_streams_but_keeps_file_players() {
+    use crate::render_thread::render_zones::model::CachedMediaProducer;
+    use hypercolor_core::effect::media::MediaProducer;
+
+    let mut runtime = ZoneRuntime::new(4, 4);
+    let file = AssetId::new();
+    let stream = AssetId::new();
+    for (id, mime, bytes) in [
+        (file, "image/gif", red_gif_bytes()),
+        // Invalid URL bytes exercise live ownership without opening a socket.
+        (stream, "application/vnd.hypercolor.stream-url", Vec::new()),
+    ] {
+        runtime.media_producers.insert(
+            id,
+            CachedMediaProducer {
+                hash_sha256: String::new(),
+                mime_type: mime.to_owned(),
+                producer: MediaProducer::from_bytes(&bytes, mime).expect("media producer"),
+            },
+        );
+    }
+    assert!(runtime.media_producers[&stream].producer.is_live_stream());
+    runtime.release_live_streams();
+    runtime.release_live_streams();
+    assert!(!runtime.media_producers.contains_key(&stream));
+    assert!(
+        runtime.media_producers[&file]
+            .producer
+            .has_renderable_frame()
+    );
+}
+
+#[test]
 fn clear_inactive_zones_releases_cached_zone_state() {
     let mut runtime = ZoneRuntime::new(4, 4);
     let zone = sample_zone(4, 4);

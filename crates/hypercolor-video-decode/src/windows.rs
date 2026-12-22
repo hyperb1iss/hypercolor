@@ -40,6 +40,7 @@ use windows::Win32::System::LibraryLoader::{
 use windows::Win32::System::Variant::{VT_I8, VT_UI8};
 use windows::core::{GUID, HRESULT, Interface, PCSTR, PCWSTR, w};
 
+use crate::timing::FrameDurations;
 use crate::{Container, QuarterTurns, VideoError, VideoFrame, VideoRequest};
 
 const VIDEO_STREAM: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0.cast_unsigned();
@@ -88,6 +89,7 @@ pub(crate) struct Decoder {
     max_height: u32,
     duration_us: Option<u64>,
     previous_timestamp: Option<i64>,
+    durations: FrameDurations,
     ended: bool,
     // Fields drop in order: the reader goes before Media Foundation shuts
     // down, and both before the thread leaves COM.
@@ -111,6 +113,7 @@ impl Decoder {
             max_height: request.max_height,
             duration_us,
             previous_timestamp: None,
+            durations: FrameDurations::default(),
             ended: false,
             _media_foundation: started,
             _com: com,
@@ -185,6 +188,7 @@ impl Decoder {
             .map_err(|error| decode("rewind", &error))?;
         self.ended = false;
         self.previous_timestamp = None;
+        self.durations = FrameDurations::default();
         Ok(())
     }
 
@@ -212,10 +216,14 @@ impl Decoder {
         own.filter(|&ticks| ticks > 0)
             .or(gap.filter(|&ticks| ticks > 0))
             .and_then(|ticks| u64::try_from(ticks).ok())
-            .map(|ticks| (ticks + TICKS_PER_US / 2) / TICKS_PER_US)
-            .or(self.format.frame_us)
+            .map(|ticks| self.durations.next_us(ticks, TICKS_PER_US * 1_000_000))
+            .or_else(|| {
+                self.format.frame_rate.map(|(frames, seconds)| {
+                    self.durations
+                        .next_us(u64::from(seconds), u64::from(frames))
+                })
+            })
             .unwrap_or(FALLBACK_FRAME_US)
-            .max(1)
     }
 }
 
@@ -227,7 +235,7 @@ struct Format {
     stride: isize,
     picture: Picture,
     turns: QuarterTurns,
-    frame_us: Option<u64>,
+    frame_rate: Option<(u32, u32)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -272,24 +280,23 @@ impl Format {
                 height,
             });
 
-        let frame_us = pair(&current, &MF_MT_FRAME_RATE)
+        let frame_rate = pair(&current, &MF_MT_FRAME_RATE)
             .or_else(|| {
                 native
                     .as_ref()
                     .and_then(|native| pair(native, &MF_MT_FRAME_RATE))
             })
-            .filter(|&(frames, seconds)| frames > 0 && seconds > 0)
-            .map(|(frames, seconds)| {
-                (1_000_000 * u64::from(seconds) + u64::from(frames) / 2) / u64::from(frames)
-            })
-            .filter(|&frame_us| frame_us > 0);
+            // Ignore invalid rates and nominal intervals that round to zero microseconds.
+            .filter(|&(frames, seconds)| {
+                frames > 0 && u64::from(frames) <= 2_000_000 * u64::from(seconds)
+            });
 
         Ok(Self {
             frame_height: height,
             stride,
             picture,
             turns: turns_left(&current, native.as_ref(), picture, native_picture),
-            frame_us,
+            frame_rate,
         })
     }
 }

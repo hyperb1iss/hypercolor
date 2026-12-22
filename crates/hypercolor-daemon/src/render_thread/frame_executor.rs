@@ -29,7 +29,7 @@ use super::pipeline_runtime::{
     SceneSnapshotState, ScreenPlacementRevision, needs_gpu_preview_advance,
 };
 use super::scene_snapshot::{
-    FrameSceneSnapshot, SceneTransitionSnapshot, apply_zone_layout_previews,
+    FrameSceneSnapshot, RenderLoopSnapshot, SceneTransitionSnapshot, apply_zone_layout_previews,
     build_frame_scene_snapshot, display_descriptors_for_zones, refresh_effect_scene_snapshot,
     scene_dependency_key, snapshot_display_zone_target_metadata,
 };
@@ -336,7 +336,7 @@ pub(crate) async fn service_scene_transactions(
 pub(crate) async fn execute_frame(
     state: &RenderThreadState,
     runtime: &mut PipelineRuntime,
-    scheduled_start: Instant,
+    timing: RenderLoopSnapshot,
     skip_decision: SkipDecision,
 ) -> FrameExecution {
     let scene = &mut runtime.scene;
@@ -347,7 +347,7 @@ pub(crate) async fn execute_frame(
     let delta_secs = frame_tick.delta_secs;
     let frame_interval = frame_tick.frame_interval;
     let frame_interval_us = frame_tick.frame_interval_us;
-    let wake_late_us = micros_u32(frame_start.saturating_duration_since(scheduled_start));
+    let wake_late_us = micros_u32(frame_start.saturating_duration_since(timing.scheduled_start));
     let reused_inputs = matches!(
         skip_decision,
         SkipDecision::ReuseInputs | SkipDecision::ReuseCanvas
@@ -378,6 +378,7 @@ pub(crate) async fn execute_frame(
         state,
         &mut scene.snapshot_cache,
         &mut scene.render_state,
+        timing,
         delta_secs,
     )
     .await;
@@ -460,7 +461,7 @@ pub(crate) async fn execute_frame(
     };
     // Only frames that render count toward preview cadence: sleep and idle
     // polls returned above.
-    let elapsed_us = scene_snapshot.elapsed_us;
+    let elapsed_us = super::micros_u64(scene_snapshot.presentation_time);
     // A stepped pipeline advances previews on the same clock as its effects.
     #[cfg(test)]
     let elapsed_us = frame_loop.clock.step_for_test.map_or(elapsed_us, |_| {
