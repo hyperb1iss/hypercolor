@@ -914,6 +914,10 @@ impl DeferredSamplingState {
     }
 
     pub(crate) fn store_pending(&mut self, pending: PendingZoneSampling) {
+        debug_assert!(
+            self.pending.is_none(),
+            "a pending sample still owns its slot"
+        );
         self.pending = Some(pending);
     }
 

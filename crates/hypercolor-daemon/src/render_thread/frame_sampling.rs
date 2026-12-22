@@ -803,6 +803,14 @@ pub(crate) fn resolve_led_sampling(
         render_stage.led_sampling_strategy,
         LedSamplingStrategy::RetainedPreSampled { .. }
     );
+    // A retained frame has no sampling target, but a late readback still
+    // owns its slot. Keep polling it until it finishes or is discarded.
+    if gpu_sample_target.is_none()
+        && let Some(pending) = stale_deferred_sampling.take()
+    {
+        sampling.deferred_sampling.store_pending(pending);
+        gpu_sample_deferred = true;
+    }
     let layout = if let LedSamplingStrategy::PreSampled(layout)
     | LedSamplingStrategy::ReusePublished(layout) =
         &render_stage.led_sampling_strategy
@@ -868,14 +876,12 @@ pub(crate) fn resolve_led_sampling(
             gpu_sample_retry_hit = true;
             should_queue_followup_sampling = true;
         }
-        let mut stale_sampling_matches_current = false;
         if !gpu_zone_sampling && let Some(mut pending) = stale_deferred_sampling.take() {
             if sampling.sparkleflinger.sampled_in_current_epoch(&pending)
                 && sampling
                     .sparkleflinger
                     .pending_zone_sampling_matches_request(&pending, target.request())
             {
-                stale_sampling_matches_current = true;
                 let stale_sample_finish = Instant::now();
                 match sampling.sparkleflinger.try_finish_pending_zone_sampling(
                     &mut pending,
@@ -896,7 +902,12 @@ pub(crate) fn resolve_led_sampling(
                         render_stage.sampled_us = render_stage
                             .sampled_us
                             .saturating_add(micros_between(stale_sample_finish, Instant::now()));
-                        stale_deferred_sampling = Some(pending);
+                        if can_hold_published_frame {
+                            sampling.deferred_sampling.store_pending(pending);
+                            gpu_sample_deferred = true;
+                        } else {
+                            stale_deferred_sampling = Some(pending);
+                        }
                     }
                     Err(error) => {
                         warn!(%error, "Deferred GPU spatial sampling retry failed; resampling current frame");
@@ -906,31 +917,18 @@ pub(crate) fn resolve_led_sampling(
                 stale_deferred_sampling = Some(pending);
             }
         }
-        if !gpu_zone_sampling && stale_sampling_matches_current && can_hold_published_frame {
-            if let Some(pending) = stale_deferred_sampling.take() {
-                sampling.deferred_sampling.store_pending(pending);
-            }
-            gpu_sample_deferred = true;
+        if let Some(pending) = stale_deferred_sampling.take()
+            && let Some(pending) = try_retire_stale_zone_sampling(sampling, pending)
+        {
+            sampling.deferred_sampling.store_pending(pending);
+            gpu_sample_queue_saturated = true;
+            gpu_sample_deferred = can_hold_published_frame;
+        }
+        if gpu_sample_deferred {
             render_stage.led_sampling_strategy =
                 LedSamplingStrategy::ReusePublished(Arc::clone(&layout));
             refresh_reused_frame_metadata = render_stage.screen_retained;
-        } else if let Some(pending) = stale_deferred_sampling.take()
-            && let Some(pending) = try_retire_stale_zone_sampling(sampling, pending)
-        {
-            stale_deferred_sampling = Some(pending);
-            gpu_sample_queue_saturated = true;
-        }
-        if !gpu_zone_sampling && gpu_sample_queue_saturated {
-            if let Some(pending) = stale_deferred_sampling.take() {
-                sampling.deferred_sampling.store_pending(pending);
-            }
-            if can_hold_published_frame {
-                gpu_sample_deferred = true;
-                render_stage.led_sampling_strategy =
-                    LedSamplingStrategy::ReusePublished(Arc::clone(&layout));
-                refresh_reused_frame_metadata = render_stage.screen_retained;
-            }
-        } else if !gpu_zone_sampling {
+        } else if !gpu_zone_sampling && !gpu_sample_queue_saturated {
             gpu_zone_sampling = if matches!(
                 render_stage.composed_frame.backend,
                 crate::performance::CompositorBackendKind::Gpu
