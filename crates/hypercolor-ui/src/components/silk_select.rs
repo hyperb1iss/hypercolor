@@ -85,6 +85,10 @@ pub fn SilkSelect(
     /// Accessible name when the trigger contains richer content than its label.
     #[prop(into, optional)]
     aria_label: MaybeProp<String>,
+    /// Hears the value of the option under the pointer or the keyboard
+    /// highlight while the panel is open, and `None` once there is none.
+    #[prop(optional)]
+    on_highlight: Option<Callback<Option<String>>>,
     /// Optional trigger content; option labels still drive the dropdown.
     #[prop(optional)]
     children: Option<Children>,
@@ -136,6 +140,18 @@ pub fn SilkSelect(
             set_open.set(false);
         }
     });
+
+    let pointed = RwSignal::new(None::<usize>);
+    if let Some(on_highlight) = on_highlight {
+        let lit = Memo::new(move |_| {
+            let index = open
+                .get()
+                .then(|| pointed.get().or(highlighted.get()))
+                .flatten()?;
+            options.with(|opts| opts.get(index).map(|(value, _)| value.clone()))
+        });
+        Effect::new(move |_| on_highlight.run(lit.get()));
+    }
 
     // Keep the keyboard highlight in sync with open state and scroll it
     // into view inside the portaled panel. The rAF defers the scroll until
@@ -292,6 +308,7 @@ pub fn SilkSelect(
                                 }
                             }
                             on:pointerdown=|ev: leptos::ev::PointerEvent| ev.stop_propagation()
+                            on:pointerleave=move |_| pointed.set(None)
                         >
                             {move || options.get().into_iter().enumerate().map(|(index, (val, label))| {
                                 let on_pick = val.clone();
@@ -313,6 +330,7 @@ pub fn SilkSelect(
                                         class=("dropdown-option-active", move || value.get() == v_a)
                                         class=("dropdown-option-keyboard", move || highlighted.get() == Some(index))
                                         class=("text-fg-tertiary", move || value.get() != v_b)
+                                        on:pointerenter=move |_| pointed.set(Some(index))
                                         on:click=move |_| {
                                             on_change.run(on_pick.clone());
                                             set_open.set(false);
