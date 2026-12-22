@@ -1,5 +1,5 @@
-//! Component picker — searchable dropdown for selecting from the component library.
-//! Used only for known hardware definitions (Lian Li fans, Corsair strips, etc.).
+//! A searchable dropdown of the component library: fans, strips, and coolers
+//! whose shape is already known.
 
 use std::time::Duration;
 
@@ -11,63 +11,20 @@ use hypercolor_leptos_ext::prelude::{
 use leptos::{ev, portal::Portal, prelude::*};
 use leptos_icons::Icon;
 use leptos_use_event_listener::{UseEventListenerOptions, use_event_listener_with_options};
+use wasm_bindgen::JsCast;
 
 use crate::api;
+use crate::components::attachment_panel::channels::component_name;
+use crate::components::device_card::ACTION_BUTTON;
 use crate::icons::*;
 
-// ── Category shape SVGs ─────────────────────────────────────────────────────
-
-#[component]
-fn CategoryShape(category: String, size: u32) -> impl IntoView {
-    let s = size;
-    let half = s / 2;
-    let r = half.saturating_sub(2).max(3);
-    let inner_r = r / 3;
-    let shape = match category.as_str() {
-        "fan" | "aio" | "ring" | "heatsink" => view! {
-            <circle cx=half cy=half r=r fill="none" stroke="currentColor"
-                stroke-width="1.5" opacity="0.6" />
-            <circle cx=half cy=half r=inner_r fill="currentColor" opacity="0.25" />
-        }
-        .into_any(),
-        "strip" | "radiator" | "case" => {
-            let y = half.saturating_sub(2);
-            let w = s.saturating_sub(4);
-            view! {
-                <rect x="2" y=y width=w height="5" rx="2" fill="none"
-                    stroke="currentColor" stroke-width="1.5" opacity="0.6" />
-            }
-            .into_any()
-        }
-        "strimer" => {
-            let y = half.saturating_sub(3);
-            let w = s.saturating_sub(4);
-            view! {
-                <rect x="2" y=y width=w height="7" rx="1" fill="none"
-                    stroke="currentColor" stroke-width="1.5" opacity="0.6"
-                    stroke-dasharray="3 1.5" />
-            }
-            .into_any()
-        }
-        "matrix" => {
-            let p = 3_u32;
-            let sz = s.saturating_sub(p * 2);
-            view! {
-                <rect x=p y=p width=sz height=sz rx="1" fill="none"
-                    stroke="currentColor" stroke-width="1.5" opacity="0.6" />
-            }
-            .into_any()
-        }
-        _ => view! {
-            <circle cx=half cy=half r=inner_r fill="currentColor" opacity="0.35" />
-        }
-        .into_any(),
-    };
-
-    view! {
-        <svg viewBox=format!("0 0 {s} {s}") width=s height=s aria-hidden="true">
-            {shape}
-        </svg>
+/// The icon for a kind of component.
+fn category_icon(category: &str) -> icondata::Icon {
+    match category {
+        "fan" | "aio" | "ring" | "heatsink" => LuCircleDot,
+        "strip" | "radiator" | "case" | "strimer" => LuMinus,
+        "matrix" => LuGrid2x2,
+        _ => LuCircle,
     }
 }
 
@@ -198,10 +155,39 @@ fn restore_selected_component_scroll(
     }
 }
 
+/// Move focus to the next or previous result, or back to the search field
+/// from the first one.
+fn step_focus(
+    list_ref: NodeRef<leptos::html::Div>,
+    search_ref: NodeRef<leptos::html::Input>,
+    forward: bool,
+) {
+    let Some(list) = list_ref.get_untracked() else {
+        return;
+    };
+    let items = list.get_elements_by_tag_name("button");
+    let active = browser_document().and_then(|doc| doc.active_element());
+    let current = (0..items.length()).find(|index| items.item(*index).as_ref() == active.as_ref());
+    let next = match (current, forward) {
+        (None, true) => Some(0),
+        (Some(index), true) => Some((index + 1).min(items.length().saturating_sub(1))),
+        (Some(index), false) => index.checked_sub(1),
+        (None, false) => None,
+    };
+    let target = next
+        .and_then(|index| items.item(index))
+        .and_then(|item| item.dyn_into::<web_sys::HtmlElement>().ok());
+    if let Some(item) = target {
+        let _ = item.focus();
+    } else if let Some(search) = search_ref.get_untracked() {
+        let _ = search.focus();
+    }
+}
+
 // ── Picker component ────────────────────────────────────────────────────────
 
-/// Component library picker — opens a searchable dropdown of known hardware components.
-/// When a component is selected, calls `on_select` with the template ID and name.
+/// A button that opens the component library. Picking a component calls
+/// `on_select` with its template ID and name.
 #[component]
 pub fn ComponentPicker(
     components: Vec<api::TemplateSummary>,
@@ -247,6 +233,27 @@ pub fn ComponentPicker(
         focus_timeout.set_value(Some(timeout));
     });
 
+    let close_to_trigger = move || {
+        set_open.set(false);
+        if let Some(trigger) = trigger_ref.get_untracked() {
+            let _ = trigger.focus();
+        }
+    };
+    let on_panel_key = move |ev: web_sys::KeyboardEvent| match ev.key().as_str() {
+        "Escape" => {
+            // Closes this list, not whatever it was opened from.
+            ev.prevent_default();
+            ev.stop_propagation();
+            close_to_trigger();
+        }
+        "ArrowDown" | "ArrowUp" => {
+            ev.prevent_default();
+            step_focus(list_ref, search_ref, ev.key() == "ArrowDown");
+        }
+        "Tab" => set_open.set(false),
+        _ => {}
+    };
+
     view! {
         <div class="component-picker">
             <Show when=move || open.get()>
@@ -255,107 +262,87 @@ pub fn ComponentPicker(
             <button
                 type="button"
                 node_ref=trigger_ref
-                class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-caption font-medium transition-all btn-press"
-                style="color: rgba(128, 255, 234, 0.6); border: 1px solid rgba(128, 255, 234, 0.1)"
+                class=ACTION_BUTTON
+                aria-haspopup="dialog"
+                aria-expanded=move || open.get().to_string()
                 on:click=move |ev: web_sys::MouseEvent| {
                     ev.stop_propagation();
-                    if open.get_untracked() { set_open.set(false); return; }
-                    set_open.set(true);
+                    set_open.update(|open| *open = !*open);
                 }
             >
-                <Icon icon=LuPlus width="10px" height="10px" />
-                "Component"
+                <Icon icon=LuPlus width="12px" height="12px" />
+                "From library"
             </button>
 
             {move || open.get().then(|| {
                 view! {
                     <Portal>
                         <div
-                            class="component-picker-panel fixed flex flex-col rounded-xl border border-edge-subtle
-                                   bg-surface-overlay shadow-xl dropdown-glow animate-enter-fade overflow-hidden"
+                            class="component-picker-panel fixed flex flex-col overflow-hidden rounded-xl border border-edge-default bg-surface-overlay animate-enter-fade"
+                            role="dialog"
+                            aria-label="Component library"
                             style=move || dropdown_panel_style(trigger_ref.get())
                             on:pointerdown=|ev: leptos::ev::PointerEvent| ev.stop_propagation()
+                            on:keydown=on_panel_key
                         >
-                            <div class="p-1.5 border-b border-edge-subtle">
-                                <div class="relative">
-                                    <span class="absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none text-fg-tertiary">
-                                        <Icon icon=LuSearch width="11px" height="11px" />
-                                    </span>
-                                    <input
-                                        type="text"
-                                        node_ref=search_ref
-                                        placeholder="Search components..."
-                                        class="w-full bg-surface-base/60 border border-edge-subtle rounded-lg pl-6 pr-2 py-1
-                                               text-caption text-fg-primary placeholder-fg-tertiary
-                                               focus:outline-none focus:border-accent-muted search-glow"
-                                        prop:value=move || search.get()
-                                        on:input=move |ev| {
-                                            let event = Input::from_event(ev);
-                                            if let Some(value) = event.value_string() {
-                                                set_search.set(value);
-                                            }
+                            <div class="relative border-b border-edge-subtle p-2">
+                                <span class="pointer-events-none absolute left-4 top-1/2 inline-flex -translate-y-1/2 text-fg-tertiary">
+                                    <Icon icon=LuSearch width="13px" height="13px" />
+                                </span>
+                                <input
+                                    type="text"
+                                    node_ref=search_ref
+                                    placeholder="Search fans, strips, coolers"
+                                    aria-label="Search the component library"
+                                    class="w-full rounded-lg border border-edge-subtle bg-surface-base py-1.5 pl-7 pr-2 text-xs text-fg-primary placeholder-fg-tertiary outline-none focus:border-accent-muted pointer-coarse:min-h-11"
+                                    prop:value=move || search.get()
+                                    on:input=move |ev| {
+                                        if let Some(value) = Input::from_event(ev).value_string() {
+                                            set_search.set(value);
                                         }
-                                        on:click=move |ev| ev.stop_propagation()
-                                    />
-                                </div>
+                                    }
+                                />
                             </div>
 
-                            <div
-                                node_ref=list_ref
-                                class="flex-1 overflow-y-auto scrollbar-dropdown"
-                            >
+                            <div node_ref=list_ref class="flex-1 overflow-y-auto p-1 scrollbar-dropdown">
                                 {move || {
                                     let results = filtered.get();
                                     if results.is_empty() {
                                         return view! {
-                                            <div class="px-3 py-4 text-center text-caption text-fg-tertiary">"No components found"</div>
+                                            <p class="px-3 py-4 text-center text-xs leading-relaxed text-fg-secondary">
+                                                "Nothing by that name. Add a strip or a matrix and type its LED count."
+                                            </p>
                                         }.into_any();
                                     }
                                     let selected_index = selected_result_index(
                                         &results,
                                         selected_template_id.get().as_deref(),
                                     );
-                                    results.into_iter().enumerate().map(|(index, t)| {
-                                        let is_selected = selected_index == Some(index);
-                                        let tid = t.id.clone();
-                                        let tname = t.name.clone();
-                                        let tname_display = tname.clone();
-                                        let vendor = t.vendor.clone();
-                                        let led_count = t.led_count;
-                                        let category = t.category.as_str().to_string();
+                                    results.into_iter().enumerate().map(|(index, template)| {
+                                        let is_last_pick = selected_index == Some(index);
+                                        let category = template.category.as_str().to_owned();
+                                        let about = format!("{} \u{b7} {} LEDs", template.vendor, template.led_count);
+                                        let title = component_name(&template.name).to_owned();
+                                        let id = template.id.clone();
                                         view! {
                                             <button
                                                 type="button"
-                                                data-template-id=tid.clone()
-                                                class=if is_selected {
-                                                    "w-full flex items-center gap-2 px-2 py-1.5 mx-1 rounded-lg bg-surface-hover/30 ring-1 ring-cyan/20 transition-colors text-left"
-                                                } else {
-                                                    "w-full flex items-center gap-2 px-2 py-1.5 mx-1 rounded-lg hover:bg-surface-hover/40 transition-colors text-left"
-                                                }
-                                                style="width: calc(100% - 8px)"
-                                                on:click={
-                                                    let tid = tid.clone();
-                                                    let tname = tname.clone();
-                                                    move |ev: web_sys::MouseEvent| {
-                                                        ev.stop_propagation();
-                                                        set_selected_template_id.set(Some(tid.clone()));
-                                                        on_select.run((tid.clone(), tname.clone()));
-                                                        set_open.set(false);
-                                                    }
+                                                data-template-id=template.id.clone()
+                                                class="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-left outline-none hover:bg-surface-hover focus:bg-surface-hover pointer-coarse:min-h-11"
+                                                class=("bg-accent-subtle", is_last_pick)
+                                                on:click=move |ev: web_sys::MouseEvent| {
+                                                    ev.stop_propagation();
+                                                    set_selected_template_id.set(Some(id.clone()));
+                                                    on_select.run((id.clone(), template.name.clone()));
+                                                    close_to_trigger();
                                                 }
                                             >
-                                                <div class="w-4 h-4 shrink-0 flex items-center justify-center"
-                                                     style="color: rgba(128, 255, 234, 0.4)">
-                                                    <CategoryShape category=category.clone() size=16 />
-                                                </div>
-                                                <div class="flex-1 min-w-0">
-                                                    <div class="text-caption text-fg-primary leading-tight">{tname_display}</div>
-                                                    <div class="text-micro text-edge-strong">
-                                                        {vendor} " \u{b7} " <span class="capitalize">{category}</span>
-                                                    </div>
-                                                </div>
-                                                <span class="text-micro font-mono tabular-nums text-fg-tertiary shrink-0 px-1 py-0.5 rounded bg-surface-overlay/20">
-                                                    {led_count}
+                                                <span class="inline-flex shrink-0 text-fg-tertiary">
+                                                    <Icon icon=category_icon(&category) width="14px" height="14px" />
+                                                </span>
+                                                <span class="min-w-0 flex-1">
+                                                    <span class="block text-xs leading-snug text-fg-primary [overflow-wrap:anywhere]">{title}</span>
+                                                    <span class="block text-caption leading-snug text-fg-tertiary tabular-nums">{about}</span>
                                                 </span>
                                             </button>
                                         }

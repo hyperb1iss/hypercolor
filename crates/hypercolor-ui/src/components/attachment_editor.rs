@@ -101,14 +101,6 @@ impl DraftRow {
         }
     }
 
-    /// Whether this row needs a template to be created before saving.
-    pub(crate) fn needs_template_creation(&self) -> bool {
-        matches!(
-            self.kind,
-            ComponentDraft::Strip { .. } | ComponentDraft::Matrix { .. }
-        )
-    }
-
     /// Whether this row is complete (has enough info to save).
     pub(crate) fn is_complete(&self, templates: &[TemplateSummary]) -> bool {
         match &self.kind {
