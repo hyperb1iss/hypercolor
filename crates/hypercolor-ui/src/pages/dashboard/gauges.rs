@@ -172,7 +172,7 @@ pub(super) fn HeroGauges(
                     <Icon icon=LuActivity width="14px" height="14px" style="color: var(--color-cyan)" />
                     <h2 class="text-[13px] font-medium text-fg-secondary">"Performance"</h2>
                 </div>
-                <div class="text-[10px] font-mono text-fg-tertiary/70">
+                <div class="text-caption font-mono text-fg-tertiary">
                     {move || dropped_text.get()}
                 </div>
             </div>
@@ -227,7 +227,7 @@ fn StatTile(
     view! {
         <div class="rounded-md bg-surface-overlay/20 px-3 pt-2.5 pb-2 flex flex-col gap-1 min-w-0">
             <div class="flex items-center justify-between gap-2">
-                <span class="text-[9px] font-mono uppercase tracking-[0.16em] text-fg-tertiary">
+                <span class="text-micro font-mono uppercase tracking-[0.16em] text-fg-tertiary">
                     {label}
                 </span>
                 {healthy.map(|healthy| view! {
@@ -242,7 +242,7 @@ fn StatTile(
             <div class="text-xl font-semibold tabular-nums leading-none text-fg-primary">
                 {move || value.get()}
             </div>
-            <div class="text-[10px] font-mono text-fg-tertiary/70 truncate">
+            <div class="text-caption font-mono text-fg-tertiary truncate">
                 {move || detail.get()}
             </div>
             {series.map(|s| view! {
@@ -285,7 +285,7 @@ pub(super) fn ReuseRatesPanel(
                     <Icon icon=LuZap width="14px" height="14px" style="color: var(--color-status-success)" />
                     <h2 class="text-[13px] font-medium text-fg-secondary">"Reuse Efficiency"</h2>
                 </div>
-                <div class="text-[10px] font-mono text-fg-tertiary/70">"120-frame window"</div>
+                <div class="text-caption font-mono text-fg-tertiary">"120-frame window"</div>
             </div>
             <div class="p-4 space-y-3">
                 <HitRateBar

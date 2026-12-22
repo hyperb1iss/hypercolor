@@ -45,7 +45,7 @@ pub(super) fn CompoundBoundingBoxOutline(
                 let hint = matches!(depth, CompoundDepth::Root).then(|| {
                     view! {
                         <div class="absolute -bottom-4 left-1/2 -translate-x-1/2 whitespace-nowrap
-                                    text-[9px] text-fg-tertiary/40 pointer-events-none select-none
+                                    text-micro text-fg-tertiary pointer-events-none select-none
                                     animate-[fadeIn_0.3s_ease]">
                             "Double-click to select individually"
                         </div>
@@ -85,13 +85,13 @@ pub(super) fn CanvasDepthBreadcrumb(
                                     flex items-center gap-2 px-3 py-1.5 rounded-lg
                                     bg-black/60 backdrop-blur-sm border border-edge-subtle/30
                                     pointer-events-none select-none">
-                            <span class="text-[10px] font-medium" style="color: rgba(128, 255, 234, 0.7)">
+                            <span class="text-caption font-medium" style="color: rgba(128, 255, 234, 0.7)">
                                 {name}
                             </span>
-                            <span class="text-[9px] text-fg-tertiary/40">
+                            <span class="text-micro text-fg-tertiary">
                                 "\u{203a} Slots"
                             </span>
-                            <span class="text-[9px] text-fg-tertiary/25 ml-1">
+                            <span class="text-micro text-fg-tertiary ml-1">
                                 "Esc to exit"
                             </span>
                         </div>
@@ -123,16 +123,16 @@ pub(super) fn CanvasDepthBreadcrumb(
                                     flex items-center gap-2 px-3 py-1.5 rounded-lg
                                     bg-black/60 backdrop-blur-sm border border-edge-subtle/30
                                     pointer-events-none select-none">
-                            <span class="text-[10px] font-medium" style="color: rgba(128, 255, 234, 0.7)">
+                            <span class="text-caption font-medium" style="color: rgba(128, 255, 234, 0.7)">
                                 {dev_name}
                             </span>
-                            <span class="text-[9px] text-fg-tertiary/40">
+                            <span class="text-micro text-fg-tertiary">
                                 "\u{203a} "
                             </span>
-                            <span class="text-[10px] font-medium capitalize" style="color: rgba(128, 255, 234, 0.5)">
+                            <span class="text-caption font-medium capitalize" style="color: rgba(128, 255, 234, 0.5)">
                                 {slot_name}
                             </span>
-                            <span class="text-[9px] text-fg-tertiary/25 ml-1">
+                            <span class="text-micro text-fg-tertiary ml-1">
                                 "Esc to go back"
                             </span>
                         </div>

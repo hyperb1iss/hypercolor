@@ -62,7 +62,7 @@ pub(super) fn FrameTimelinePanel(
                 <div class="flex items-center gap-2">
                     <Icon icon=LuTimer width="14px" height="14px" style="color: var(--color-status-warning)" />
                     <h2 class="text-[13px] font-medium text-fg-secondary">"Frame Timeline"</h2>
-                    <span class="text-[9px] font-mono uppercase tracking-[0.1em] text-fg-tertiary/50">
+                    <span class="text-micro font-mono uppercase tracking-[0.1em] text-fg-tertiary">
                         "last 30s"
                     </span>
                 </div>
@@ -70,18 +70,18 @@ pub(super) fn FrameTimelinePanel(
                     {move || scene_badge.get().map(|(active, xfade)| view! {
                         <div class="flex items-center gap-1.5">
                             {active.then(|| view! {
-                                <span class="text-[9px] font-mono uppercase tracking-[0.1em] px-1.5 py-0.5 rounded bg-accent/10 text-accent border border-accent/20">
+                                <span class="text-micro font-mono uppercase tracking-[0.1em] px-1.5 py-0.5 rounded bg-accent/10 text-accent border border-accent/20">
                                     "scene"
                                 </span>
                             })}
                             {xfade.then(|| view! {
-                                <span class="text-[9px] font-mono uppercase tracking-[0.1em] px-1.5 py-0.5 rounded bg-coral/10 text-coral border border-coral/20">
+                                <span class="text-micro font-mono uppercase tracking-[0.1em] px-1.5 py-0.5 rounded bg-coral/10 text-coral border border-coral/20">
                                     "xfade"
                                 </span>
                             })}
                         </div>
                     })}
-                    <div class="text-[10px] font-mono text-fg-tertiary">
+                    <div class="text-caption font-mono text-fg-tertiary">
                         {move || token_text.get()}
                     </div>
                 </div>
@@ -189,7 +189,7 @@ fn PacingRow(
         <div class="space-y-1.5">
             <div class="flex items-baseline justify-between gap-2">
                 <span class=label_class(LabelSize::Small, LabelTone::Default)>{label}</span>
-                <span class="text-[11px] font-mono tabular-nums" style=format!("color: {color}")>
+                <span class="text-caption font-mono tabular-nums" style=format!("color: {color}")>
                     {move || detail.get()}
                 </span>
             </div>
@@ -240,7 +240,7 @@ pub(super) fn LatestFramePanel(
                     <span class=label_class(LabelSize::Small, LabelTone::Default)>"Latest Frame"</span>
                 </div>
             </div>
-            <div class="text-[11px] font-mono text-fg-secondary/90 break-all">
+            <div class="text-caption font-mono text-fg-secondary break-all">
                 {move || line.get()}
             </div>
         </div>

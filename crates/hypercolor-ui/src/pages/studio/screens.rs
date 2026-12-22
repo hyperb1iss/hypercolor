@@ -917,7 +917,7 @@ fn UnplacedNote(screens: Screens, studio: StudioContext) -> impl IntoView {
                 class="space-y-2 rounded-xl border border-edge-subtle/70 bg-surface-sunken/50 px-3 py-2.5"
                 data-unplaced-note=""
             >
-                <p class="text-[11px] leading-relaxed text-fg-tertiary">
+                <p class="text-caption leading-relaxed text-fg-tertiary">
                     {format!(
                         "{} is not on the canvas, so it shows its own layers with nothing behind them.",
                         screen.name
@@ -926,7 +926,7 @@ fn UnplacedNote(screens: Screens, studio: StudioContext) -> impl IntoView {
                 {target.map(|(_, zone_name)| view! {
                     <button
                         type="button"
-                        class="inline-flex items-center gap-1.5 rounded-md border border-accent-muted bg-accent/10 px-2.5 py-1.5 text-[11px] font-medium text-fg-primary transition-colors btn-press hover:bg-accent/15 disabled:cursor-wait disabled:opacity-60"
+                        class="inline-flex items-center gap-1.5 rounded-md border border-accent-muted bg-accent/10 px-2.5 py-1.5 text-caption font-medium text-fg-primary transition-colors btn-press hover:bg-accent/15 disabled:cursor-wait disabled:opacity-60"
                         title=format!("Add {} to {zone_name}", screen.name)
                         disabled=move || studio.history.busy.get()
                         data-place-screen=""
@@ -1030,7 +1030,7 @@ fn KeptFaceCard(kept: KeptFace) -> impl IntoView {
     view! {
         {move || note.get().map(|note| view! {
             <p
-                class="rounded-xl border border-edge-subtle/70 bg-surface-sunken/50 px-3 py-2.5 text-[11px] leading-relaxed text-fg-tertiary"
+                class="rounded-xl border border-edge-subtle/70 bg-surface-sunken/50 px-3 py-2.5 text-caption leading-relaxed text-fg-tertiary"
                 data-kept-note=""
             >
                 {note}
@@ -1052,11 +1052,11 @@ fn KeptFaceCard(kept: KeptFace) -> impl IntoView {
                         {move || row.with(|row| row.as_ref().map(|row| row.name.clone()))}
                     </span>
                     <div class="col-start-2 flex min-w-0 items-center gap-1.5">
-                        <span class="shrink-0 text-[10px] font-mono uppercase tracking-[0.12em] text-fg-tertiary/65">
+                        <span class="shrink-0 text-caption font-mono uppercase tracking-[0.12em] text-fg-tertiary">
                             "Face"
                         </span>
                         <span
-                            class="inline-flex min-w-0 items-center gap-1 rounded-full border border-edge-subtle bg-surface-overlay px-1.5 py-0.5 text-[10px] font-medium text-fg-secondary"
+                            class="inline-flex min-w-0 items-center gap-1 rounded-full border border-edge-subtle bg-surface-overlay px-1.5 py-0.5 text-caption font-medium text-fg-secondary"
                             title="This face is saved with its screen, not in this scene"
                         >
                             <span class="flex shrink-0 text-accent">
@@ -1078,7 +1078,7 @@ fn KeptFaceCard(kept: KeptFace) -> impl IntoView {
                     }
                     Some(view! {
                         <div class="space-y-3 border-t border-edge-subtle/45 px-3 py-3">
-                            <p class="text-[11px] leading-relaxed text-fg-tertiary" data-kept-notice="">
+                            <p class="text-caption leading-relaxed text-fg-tertiary" data-kept-notice="">
                                 {KEPT_NOTICE}
                             </p>
                             <KeptFaceControls kept=kept device_ids=device_ids effect_id=effect_id />
@@ -1088,7 +1088,7 @@ fn KeptFaceCard(kept: KeptFace) -> impl IntoView {
                 <div class="flex flex-wrap items-center gap-2 border-t border-edge-subtle/45 px-3 py-2.5">
                     <button
                         type="button"
-                        class="inline-flex items-center gap-1.5 rounded-md border border-accent-muted bg-accent/10 px-2.5 py-1.5 text-[11px] font-medium text-fg-primary transition-colors btn-press hover:bg-accent/15 disabled:cursor-not-allowed disabled:opacity-60"
+                        class="inline-flex items-center gap-1.5 rounded-md border border-accent-muted bg-accent/10 px-2.5 py-1.5 text-caption font-medium text-fg-primary transition-colors btn-press hover:bg-accent/15 disabled:cursor-not-allowed disabled:opacity-60"
                         title=move || kept.refusal.get().unwrap_or_else(|| {
                             "Make this scene its own copy of the face, as a layer".to_owned()
                         })
@@ -1100,7 +1100,7 @@ fn KeptFaceCard(kept: KeptFace) -> impl IntoView {
                     </button>
                     <button
                         type="button"
-                        class="inline-flex items-center gap-1.5 rounded-md border border-edge-subtle px-2.5 py-1.5 text-[11px] font-medium text-fg-secondary transition-colors btn-press hover:border-status-error/40 hover:text-status-error disabled:cursor-wait disabled:opacity-60"
+                        class="inline-flex items-center gap-1.5 rounded-md border border-edge-subtle px-2.5 py-1.5 text-caption font-medium text-fg-secondary transition-colors btn-press hover:border-status-error/40 hover:text-status-error disabled:cursor-wait disabled:opacity-60"
                         title="Remove the saved face from its screen, in every scene"
                         disabled=move || busy.get()
                         aria-haspopup="dialog"
@@ -1238,7 +1238,7 @@ fn KeptFaceControls(kept: KeptFace, device_ids: Vec<String>, effect_id: String) 
             <Show
                 when=move || detail.get().is_some()
                 fallback=|| view! {
-                    <div class="rounded-lg border border-edge-subtle/50 bg-surface-sunken/40 px-3 py-4 text-center text-[11px] text-fg-tertiary">
+                    <div class="rounded-lg border border-edge-subtle/50 bg-surface-sunken/40 px-3 py-4 text-center text-caption text-fg-tertiary">
                         "Loading settings\u{2026}"
                     </div>
                 }
@@ -1246,7 +1246,7 @@ fn KeptFaceControls(kept: KeptFace, device_ids: Vec<String>, effect_id: String) 
                 <Show
                     when=move || !defs.with(Vec::is_empty)
                     fallback=|| view! {
-                        <div class="text-[11px] text-fg-tertiary">"This face has no settings."</div>
+                        <div class="text-caption text-fg-tertiary">"This face has no settings."</div>
                     }
                 >
                     <ControlPanel
@@ -1561,7 +1561,7 @@ pub(crate) fn OutputScreenFacts() -> impl IntoView {
                 <crate::components::mounting_select::MountingSelect
                     device_id=device_id
                     rotation=rotation
-                    class="h-7 border border-edge-subtle px-2 text-[11px] text-fg-secondary"
+                    class="h-7 border border-edge-subtle px-2 text-caption text-fg-secondary"
                 />
                 {move || device_id.get().map(|id| view! { <super::stage::PreviewLink device_id=id /> })}
             </div>
@@ -1749,7 +1749,7 @@ pub(super) fn ScreenSheet(screen: PlacedScreen, on_close: Callback<()>) -> impl 
                         .filter(|screen| !screen.placed)
                         .map(|screen| view! {
                             <p
-                                class="rounded-xl border border-edge-subtle/70 bg-surface-sunken/50 px-3 py-2.5 text-[11px] leading-relaxed text-fg-tertiary"
+                                class="rounded-xl border border-edge-subtle/70 bg-surface-sunken/50 px-3 py-2.5 text-caption leading-relaxed text-fg-tertiary"
                                 data-unplaced-note=""
                             >
                                 {format!(

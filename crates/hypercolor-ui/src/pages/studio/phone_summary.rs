@@ -306,7 +306,7 @@ pub fn StudioPhoneSummary() -> impl IntoView {
                     <ScenePicker />
                 </HeaderTrailing>
                 <HeaderToolbar slot>
-                    <span class="truncate font-mono text-[11px] tabular-nums text-fg-tertiary">
+                    <span class="truncate font-mono text-caption tabular-nums text-fg-tertiary">
                         {move || toolbar_summary.get()}
                     </span>
                 </HeaderToolbar>
@@ -586,7 +586,7 @@ fn ZoneCard(
                     {move || {
                         let scene = scene_name.get();
                         (!category.is_empty() || scene.is_some()).then(|| view! {
-                            <span class="block truncate text-[11px] text-fg-tertiary">
+                            <span class="block truncate text-caption text-fg-tertiary">
                                 <span class="capitalize">{category.clone()}</span>
                                 {scene.map(|scene| {
                                     if category.is_empty() {
@@ -850,7 +850,7 @@ fn ZoneEffectPicker(zone: Surface, on_close: Callback<()>) -> impl IntoView {
                                         />
                                         <span class="min-w-0 flex-1">
                                             <span class="block truncate text-sm text-fg-primary">{choice.name.clone()}</span>
-                                            <span class="block truncate text-[11px] capitalize text-fg-tertiary">{choice.category.clone()}</span>
+                                            <span class="block truncate text-caption capitalize text-fg-tertiary">{choice.category.clone()}</span>
                                         </span>
                                         {choice.favorite.then(|| view! {
                                             <span class="flex shrink-0 text-coral" title="Favorite">

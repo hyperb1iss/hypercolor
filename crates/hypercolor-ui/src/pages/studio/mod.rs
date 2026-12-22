@@ -635,7 +635,7 @@ fn StudioWorkspace() -> impl IntoView {
             <div class="flex shrink-0 items-center justify-between gap-2 border-b border-edge-subtle/70 bg-surface-raised/40 px-3 py-2 lg:hidden">
                 <button
                     type="button"
-                    class="inline-flex items-center gap-1.5 rounded-lg border border-edge-subtle/70 bg-surface-overlay/40 px-2.5 py-1.5 text-[11px] font-medium text-fg-secondary btn-press max-md:min-h-11 max-md:px-3.5 max-md:text-xs"
+                    class="inline-flex items-center gap-1.5 rounded-lg border border-edge-subtle/70 bg-surface-overlay/40 px-2.5 py-1.5 text-caption font-medium text-fg-secondary btn-press max-md:min-h-11 max-md:px-3.5 max-md:text-xs"
                     on:click=move |_| pane_drawer.set(true)
                 >
                     <Icon icon=LuLightbulb width="13px" height="13px" />

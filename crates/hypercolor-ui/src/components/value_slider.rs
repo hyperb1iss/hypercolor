@@ -377,7 +377,7 @@ pub fn ValueSlider(
                 fallback=move || view! {
                     <button
                         type="button"
-                        class="w-[42px] shrink-0 cursor-text rounded px-1.5 py-0.5 text-right font-mono text-[10px] tabular-nums transition-shadow hover:ring-1 hover:ring-accent/40"
+                        class="w-[42px] shrink-0 cursor-text rounded px-1.5 py-0.5 text-right font-mono text-caption tabular-nums transition-shadow hover:ring-1 hover:ring-accent/40"
                         style=badge_style.clone()
                         title="Type a value"
                         aria-label=move || format!("{}: {}", label.get(), format.write(shown.get()))
@@ -394,7 +394,7 @@ pub fn ValueSlider(
                     inputmode="decimal"
                     autocomplete="off"
                     spellcheck="false"
-                    class="w-[42px] shrink-0 rounded bg-surface-sunken px-1.5 py-0.5 text-right font-mono text-[10px] tabular-nums text-fg-primary outline-none ring-1"
+                    class="w-[42px] shrink-0 rounded bg-surface-sunken px-1.5 py-0.5 text-right font-mono text-caption tabular-nums text-fg-primary outline-none ring-1"
                     class=("ring-accent/60", move || !refused.get())
                     class=("ring-status-error", move || refused.get())
                     aria-label=move || format!("{} value", label.get())

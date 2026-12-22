@@ -76,7 +76,7 @@ fn paint_order(
 }
 
 /// The dark pill a name wears beside the box or the group it names.
-const CALLOUT_CLASS: &str = "absolute text-[9px] font-mono whitespace-nowrap pointer-events-none \
+const CALLOUT_CLASS: &str = "absolute text-micro font-mono whitespace-nowrap pointer-events-none \
                              px-2 py-0.5 rounded bg-black/80";
 
 /// The group caption paints over every box, the pressed one included.
@@ -1578,7 +1578,7 @@ pub fn LayoutCanvas() -> impl IntoView {
                                             style=move || zone_style.get().map(|zd| zd.label_style).unwrap_or_default()
                                         >
                                             <div
-                                                class="text-[11px] font-semibold leading-tight tracking-tight text-center max-w-full select-none break-words line-clamp-2 shrink-0"
+                                                class="text-caption font-semibold leading-tight tracking-tight text-center max-w-full select-none break-words line-clamp-2 shrink-0"
                                                 style=move || {
                                                     zone_style.get()
                                                         .map(|zd| format!(
@@ -1591,7 +1591,7 @@ pub fn LayoutCanvas() -> impl IntoView {
                                                 {move || zone_style.get().map(|zd| zd.name.clone()).unwrap_or_default()}
                                             </div>
                                             <div
-                                                class="text-[9px] font-mono select-none tabular-nums mt-1 shrink min-h-0 overflow-hidden"
+                                                class="text-micro font-mono select-none tabular-nums mt-1 shrink min-h-0 overflow-hidden"
                                                 style="color: rgba(255, 255, 255, 0.68); text-shadow: 0 1px 2px rgba(0,0,0,0.7)"
                                             >
                                                 {move || zone_style.get().map(|zd| zd.detail).unwrap_or_default()}

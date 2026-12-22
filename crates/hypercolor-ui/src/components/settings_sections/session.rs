@@ -538,7 +538,7 @@ fn NativeStartupPanel() -> impl IntoView {
             {move || match autostart.get() {
                 None => view! {
                     <NativeStartupFrame>
-                        <div class="flex items-center gap-2 text-xs text-fg-tertiary/60">
+                        <div class="flex items-center gap-2 text-xs text-fg-tertiary">
                             <Icon icon=LuLoader width="13px" height="13px" />
                             "Checking startup setting"
                         </div>
@@ -578,13 +578,13 @@ fn NativeStartupToggle(
                     <div class="flex items-center gap-2">
                         <span class="text-sm text-fg-primary font-medium">"Start at Sign In"</span>
                         <span
-                            class="text-[9px] font-mono px-1.5 py-0.5 rounded"
+                            class="text-micro font-mono px-1.5 py-0.5 rounded"
                             style="color: rgba(128, 255, 234, 0.7); background: rgba(128, 255, 234, 0.08)"
                         >
                             "app"
                         </span>
                     </div>
-                    <div class="text-xs text-fg-tertiary/70 mt-0.5">
+                    <div class="text-xs text-fg-tertiary mt-0.5">
                         "Launch Hypercolor in the system tray when you sign in"
                     </div>
                 </div>
@@ -674,13 +674,13 @@ fn ManagedDaemonLauncherPanel(
                         <Icon icon=LuActivity width="15px" height="15px" style="color: rgba(241, 250, 140, 0.76)" />
                         <span class="text-sm text-fg-primary font-medium">"Service Mode"</span>
                         <span
-                            class="text-[9px] font-mono px-1.5 py-0.5 rounded"
+                            class="text-micro font-mono px-1.5 py-0.5 rounded"
                             style="color: rgba(241, 250, 140, 0.78); background: rgba(241, 250, 140, 0.08); border: 1px solid rgba(241, 250, 140, 0.12)"
                         >
                             {service_state}
                         </span>
                     </div>
-                    <div class="text-xs text-fg-tertiary/70 mt-0.5">
+                    <div class="text-xs text-fg-tertiary mt-0.5">
                         {format!("Hypercolor is running as the {unit} {launcher_name}")}
                     </div>
                 </div>

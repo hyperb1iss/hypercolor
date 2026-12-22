@@ -371,7 +371,7 @@ pub fn CaptureSection(
                 />
                 <div class="mt-3 border-t border-edge-subtle/40 pt-3">
                     <div class="text-sm font-medium text-fg-primary">"LED tone mapping"</div>
-                    <div class="mt-0.5 text-xs text-fg-tertiary/70">
+                    <div class="mt-0.5 text-xs text-fg-tertiary">
                         "Calibrate HDR white, output headroom, and exposure"
                     </div>
                 </div>
@@ -1035,7 +1035,7 @@ pub fn RenderingSection(
     view! {
         <section id="section-rendering" class="pt-5 pb-3 space-y-0">
             <SectionHeader title="Rendering" icon=LuGauge />
-            <div class="text-xs text-fg-tertiary/50 -mt-2 mb-4">
+            <div class="text-xs text-fg-tertiary -mt-2 mb-4">
                 "Frame rate, canvas resolution, and scene compositor acceleration"
             </div>
             <SettingSegmented

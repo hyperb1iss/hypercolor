@@ -8,7 +8,7 @@ breathes light.
 surface, not a proposal.
 **Scope:** The web UI (`crates/hypercolor-ui/`) and any future surface that
 renders application chrome.
-**Last reconciled with code:** 2026-08-25
+**Last reconciled with code:** 2026-12-21
 
 > **Source of truth.** Exact token values live in
 > `crates/hypercolor-ui/tokens/primitives.css` and `tokens/semantic.css`;
@@ -177,8 +177,12 @@ brighter than the last; in light mode each step is darker.
 | `--surface-active` | `void-6` | `cloud-5` | Pressed, selected |
 
 **Text:** `--text-primary` (near-white in dark, near-black in light, never pure
-either way), `--text-secondary` (muted labels), `--text-tertiary` (placeholders,
-disabled), `--text-inverse`.
+either way), `--text-secondary` (supporting copy), `--text-tertiary` (metadata,
+placeholders), `--text-inverse`. All three clear 4.5:1 on every surface token in
+both themes. Never fade one with an alpha suffix (`text-fg-tertiary/50`): the
+tertiary step is already the quietest readable text, and any alpha drops it
+below AA. A decorative separator takes `text-edge-strong`; a disabled control
+fades as a whole with `opacity`.
 
 **Borders:** `--border-subtle`, `--border-default`, `--border-strong`,
 `--border-focus`. Dark-mode borders are white at 10%, 16%, and 22% opacity;
@@ -333,8 +337,12 @@ text runs `letter-spacing: -0.01em` with `line-height: 1.5`; headings tighten to
 | Heading | 16px | 600 | -0.015em | Subsections, panel headers |
 | Body | 14px | 400 | -0.01em | Primary content |
 | Label | 12px | 500 | 0 | Control labels, nav items |
-| Caption | 11px | 500 | 0.01em | Metadata, badges, timestamps |
-| Micro | 10px | 500 | 0.02em | Tiny labels, status text |
+| Caption | 11px | 500 | 0.01em | Metadata, badges, timestamps (`text-caption`) |
+| Micro | 10px | 500 | 0.02em | Axis ticks, uppercase micro labels (`text-micro`) |
+
+Micro is the floor. Nothing in the UI renders smaller, and no component writes
+an arbitrary `text-[Npx]` below Label: `text-caption` and `text-micro` are the
+two steps, declared in `primitives.css`.
 
 Mono scale: 14px/500 for hex values in pickers, 12px/400 for status values and
 the FPS counter, 10px/400 for slider values and RGB channels. Mono runs with

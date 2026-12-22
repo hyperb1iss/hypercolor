@@ -919,7 +919,7 @@ pub(crate) fn DragLayer() -> impl IntoView {
                                         {payload.label.clone()}
                                     </div>
                                     <div
-                                        class="flex h-4 items-center gap-1 text-[10px] text-fg-tertiary transition-opacity duration-150 motion-reduce:transition-none"
+                                        class="flex h-4 items-center gap-1 text-caption text-fg-tertiary transition-opacity duration-150 motion-reduce:transition-none"
                                         class=("opacity-0", move || hint.with(Option::is_none))
                                     >
                                         <Icon icon=LuChevronRight width="10px" height="10px" />
@@ -928,7 +928,7 @@ pub(crate) fn DragLayer() -> impl IntoView {
                                 </div>
                                 {payload.badge().map(|count| {
                                     view! {
-                                        <span class="shrink-0 rounded-full border border-accent-muted bg-accent-subtle px-1.5 font-mono text-[10px] tabular-nums text-fg-primary">
+                                        <span class="shrink-0 rounded-full border border-accent-muted bg-accent-subtle px-1.5 font-mono text-caption tabular-nums text-fg-primary">
                                             {count}
                                         </span>
                                     }

@@ -151,7 +151,7 @@ fn HardwareSupportPanel() -> impl IntoView {
             {move || match status.get() {
                 None => view! {
                     <HardwareSupportFrame>
-                        <div class="flex items-center gap-2 text-xs text-fg-tertiary/60">
+                        <div class="flex items-center gap-2 text-xs text-fg-tertiary">
                             <Icon icon=LuLoader width="13px" height="13px" />
                             "Checking Windows hardware support"
                         </div>
@@ -229,16 +229,16 @@ fn HardwareSupportStatusPanel(
                         <Icon icon=LuShieldCheck width="15px" height="15px" style="color: rgba(128, 255, 234, 0.72)" />
                         <span class="text-sm text-fg-primary font-medium">"Windows SMBus Support"</span>
                     </div>
-                    <div class="text-xs text-fg-tertiary/70 mt-1">
+                    <div class="text-xs text-fg-tertiary mt-1">
                         "PawnIO runtime and HypercolorSmBus broker for motherboard and memory RGB"
                     </div>
                     {board_summary.map(|summary| view! {
-                        <div class="text-[11px] text-accent-cyan/80 mt-1 font-mono truncate">
+                        <div class="text-caption text-accent-cyan/80 mt-1 font-mono truncate">
                             {summary}
                         </div>
                     })}
                     {move || conflict_warning.get().map(|warning| view! {
-                        <div class="flex items-center gap-1.5 text-[11px] mt-1.5 px-2 py-1 rounded \
+                        <div class="flex items-center gap-1.5 text-caption mt-1.5 px-2 py-1 rounded \
                                     border border-status-warning/24 bg-status-warning/8 text-status-warning">
                             <Icon icon=LuTriangleAlert width="11px" height="11px" />
                             <span>{warning}</span>
@@ -286,7 +286,7 @@ fn HardwareSupportFrame(children: Children) -> impl IntoView {
 fn SupportPill(label: &'static str, ready: bool) -> impl IntoView {
     view! {
         <span
-            class="inline-flex items-center gap-1.5 rounded px-2 py-1 text-[10px] font-mono uppercase tracking-wide"
+            class="inline-flex items-center gap-1.5 rounded px-2 py-1 text-caption font-mono uppercase tracking-wide"
             style=if ready {
                 "color: rgba(80, 250, 123, 0.78); background: rgba(80, 250, 123, 0.08); border: 1px solid rgba(80, 250, 123, 0.12)"
             } else {
@@ -316,19 +316,19 @@ fn DiscoveryDriverRow(
                     <div class="flex flex-wrap items-center gap-1.5">
                         <span class="text-sm text-fg-primary font-medium mr-1">{setting.label.clone()}</span>
                         {setting.transport_labels.into_iter().map(|label| view! {
-                            <span class="text-[10px] font-mono uppercase tracking-wide px-1.5 py-0.5 rounded text-fg-tertiary/75 bg-surface-overlay/60 border border-edge-subtle/50">
+                            <span class="text-caption font-mono uppercase tracking-wide px-1.5 py-0.5 rounded text-fg-tertiary bg-surface-overlay/60 border border-edge-subtle/50">
                                 {label}
                             </span>
                         }).collect_view()}
                         {setting.supports_pairing.then(|| view! {
-                            <span class="text-[10px] font-mono uppercase tracking-wide px-1.5 py-0.5 rounded"
+                            <span class="text-caption font-mono uppercase tracking-wide px-1.5 py-0.5 rounded"
                                 style="color: rgba(128, 255, 234, 0.78); background: rgba(128, 255, 234, 0.07); border: 1px solid rgba(128, 255, 234, 0.12)">
                                 "Pairing"
                             </span>
                         })}
                     </div>
                     {setting.hint.map(|hint| view! {
-                        <div class="text-xs text-fg-tertiary/60 mt-0.5">{hint}</div>
+                        <div class="text-xs text-fg-tertiary mt-0.5">{hint}</div>
                     })}
                 </div>
                 <button

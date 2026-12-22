@@ -89,7 +89,7 @@ pub fn CaptureLockNotice(
 fn restart_badge() -> impl IntoView {
     view! {
         <span
-            class="text-[9px] font-mono px-1.5 py-0.5 rounded"
+            class="text-micro font-mono px-1.5 py-0.5 rounded"
             style="color: rgba(241, 250, 140, 0.7); background: rgba(241, 250, 140, 0.08)"
         >
             "restart"
@@ -367,7 +367,7 @@ pub fn SettingTextInput(
                 type="text"
                 aria-label=label
                 class="bg-surface-overlay/60 border border-edge-subtle rounded-lg px-3 py-1.5 text-sm text-fg-primary
-                       placeholder-fg-tertiary/40 focus:outline-none focus:border-accent-muted shrink-0 w-48"
+                       placeholder-fg-tertiary focus:outline-none focus:border-accent-muted shrink-0 w-48"
                 prop:value=move || value.get()
                 placeholder=placeholder
                 on:change=move |ev| {
@@ -497,7 +497,7 @@ pub fn SettingPathList(
                     let current_paths = paths.get();
                     if current_paths.is_empty() {
                         view! {
-                            <div class="text-xs text-fg-tertiary/50 italic px-3 py-2">"No custom directories"</div>
+                            <div class="text-xs text-fg-tertiary italic px-3 py-2">"No custom directories"</div>
                         }.into_any()
                     } else {
                         let key_for_remove = key_owned.clone();
@@ -509,7 +509,7 @@ pub fn SettingPathList(
                                     <span class="text-xs text-fg-secondary font-mono flex-1 truncate">{path.clone()}</span>
                                     <button
                                         aria-label=format!("Remove {path}")
-                                        class="touch-reveal touch-hit relative w-5 h-5 rounded flex items-center justify-center text-fg-tertiary/30
+                                        class="touch-reveal touch-hit relative w-5 h-5 rounded flex items-center justify-center text-fg-tertiary
                                                hover:text-status-error transition-colors opacity-0 group-hover:opacity-100"
                                         on:click=move |_| {
                                             let mut updated = paths.get();
@@ -534,7 +534,7 @@ pub fn SettingPathList(
                     type="text"
                     aria-label=label
                     class="min-w-0 flex-1 bg-surface-overlay/40 border border-edge-subtle rounded-lg px-3 py-1.5 text-xs text-fg-primary
-                           font-mono placeholder-fg-tertiary/30 focus:outline-none focus:border-accent-muted"
+                           font-mono placeholder-fg-tertiary focus:outline-none focus:border-accent-muted"
                     placeholder="Path to effects directory"
                     prop:value=move || new_path.get()
                     on:input=move |ev| {

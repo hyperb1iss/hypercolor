@@ -150,7 +150,7 @@ pub fn DevicePairingModal(
                 </div>
                 <div class="flex-1 min-w-0">
                     <h2 class="text-sm font-medium text-fg-primary">{title.clone()}</h2>
-                    <p class="text-[11px] text-fg-tertiary truncate">{device_name.clone()}</p>
+                    <p class="text-caption text-fg-tertiary truncate">{device_name.clone()}</p>
                 </div>
                 <button
                     class="w-7 h-7 rounded-lg flex items-center justify-center text-fg-tertiary hover:text-fg-secondary hover:bg-surface-hover/40 transition-colors"
@@ -168,7 +168,7 @@ pub fn DevicePairingModal(
                     view! {
                         <div class="flex items-start gap-2.5">
                             <span
-                                class="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-mono font-medium shrink-0 mt-0.5"
+                                class="w-5 h-5 rounded-full flex items-center justify-center text-caption font-mono font-medium shrink-0 mt-0.5"
                                 style=format!("background: rgba({rgb}, 0.1); color: rgba({rgb}, 0.7)")
                             >
                                 {i + 1}
@@ -194,7 +194,7 @@ pub fn DevicePairingModal(
 
                             view! {
                                 <div>
-                                    <label class="text-[10px] font-medium text-fg-tertiary uppercase tracking-wider mb-1 flex items-center gap-1">
+                                    <label class="text-caption font-medium text-fg-tertiary uppercase tracking-wider mb-1 flex items-center gap-1">
                                         {if field.secret {
                                             view! { <Icon icon=LuLock width="9px" height="9px" /> }.into_any()
                                         } else {
@@ -202,14 +202,14 @@ pub fn DevicePairingModal(
                                         }}
                                         {label}
                                         {optional.then(|| view! {
-                                            <span class="text-fg-tertiary/30 normal-case">"(optional)"</span>
+                                            <span class="text-fg-tertiary normal-case">"(optional)"</span>
                                         })}
                                     </label>
                                     <input
                                         type=input_type
                                         placeholder=placeholder
                                         class="w-full bg-surface-overlay/60 border border-edge-subtle rounded-lg px-3 py-1.5 text-sm text-fg-primary
-                                               placeholder-fg-tertiary/30 focus:outline-none focus:border-accent-muted transition-colors"
+                                               placeholder-fg-tertiary focus:outline-none focus:border-accent-muted transition-colors"
                                         on:input=move |ev| {
                                             let event = Input::from_event(ev);
                                             if let Some(value) = event.value_string() {

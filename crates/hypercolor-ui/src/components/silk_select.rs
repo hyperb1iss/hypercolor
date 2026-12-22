@@ -75,7 +75,7 @@ pub fn SilkSelect(
     #[prop(into, optional)]
     class: String,
     /// Extra classes appended to the trigger's label span (font / size
-    /// tweaks, e.g. `font-mono text-[10px]`).
+    /// tweaks, e.g. `font-mono text-caption`).
     #[prop(into, optional)]
     label_class: String,
     /// Let the option panel grow past the trigger so every option's label

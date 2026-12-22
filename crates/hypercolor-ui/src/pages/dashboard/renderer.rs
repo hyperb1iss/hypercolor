@@ -130,7 +130,7 @@ pub(super) fn RendererHardwarePanel(
                     <h2 class="min-w-0 break-words text-[13px] font-medium text-fg-secondary">
                         "Renderer & Hardware"
                     </h2>
-                    <span class="min-w-0 break-words text-[9px] font-mono uppercase tracking-[0.08em] text-fg-tertiary/55 sm:tracking-[0.12em]">
+                    <span class="min-w-0 break-words text-micro font-mono uppercase tracking-[0.08em] text-fg-tertiary sm:tracking-[0.12em]">
                         "live diagnostics"
                     </span>
                 </div>
@@ -308,10 +308,10 @@ pub(super) fn RendererHardwarePanel(
                         <Icon icon=LuChevronRight width="13px" height="13px" style="color: var(--color-fg-tertiary)" />
                     </span>
                     <span class=label_class(LabelSize::Small, LabelTone::Default)>"Diagnostics"</span>
-                    <span class="min-w-0 flex-1 truncate text-[10px] font-mono lowercase tracking-[0.04em] text-fg-tertiary/45">
+                    <span class="min-w-0 flex-1 truncate text-caption font-mono lowercase tracking-[0.04em] text-fg-tertiary">
                         "compositor · gpu import · composition · output"
                     </span>
-                    <span class="shrink-0 text-[9px] font-mono uppercase tracking-[0.12em] text-fg-tertiary/55">
+                    <span class="shrink-0 text-micro font-mono uppercase tracking-[0.12em] text-fg-tertiary">
                         {move || if diagnostics_open.get() { "hide" } else { "show" }}
                     </span>
                 </button>
@@ -707,11 +707,11 @@ fn HealthPill(label: &'static str, #[prop(into)] badge: Signal<DiagnosticBadge>)
     view! {
         <div class=move || {
             format!(
-                "inline-flex max-w-full flex-wrap items-center gap-1 rounded-full border px-2 py-1 text-[10px] font-mono uppercase tracking-[0.08em] sm:tracking-[0.12em] {}",
+                "inline-flex max-w-full flex-wrap items-center gap-1 rounded-full border px-2 py-1 text-caption font-mono uppercase tracking-[0.08em] sm:tracking-[0.12em] {}",
                 badge.get().tone.chip_classes(),
             )
         }>
-            <span class="min-w-0 break-words text-fg-tertiary/75">{label}</span>
+            <span class="min-w-0 break-words text-fg-tertiary">{label}</span>
             <span class="min-w-0 break-words font-semibold">{move || badge.get().label}</span>
         </div>
     }
@@ -725,7 +725,7 @@ fn VitalGroupLabel(label: &'static str, hint: &'static str) -> impl IntoView {
     view! {
         <div class="flex items-baseline gap-1.5 px-3 pb-1 pt-2.5">
             <span class=label_class(LabelSize::Micro, LabelTone::Strong)>{label}</span>
-            <span class="truncate text-[9px] font-mono lowercase tracking-[0.04em] text-fg-tertiary/45">
+            <span class="truncate text-micro font-mono lowercase tracking-[0.04em] text-fg-tertiary">
                 {hint}
             </span>
         </div>
@@ -748,7 +748,7 @@ fn VitalTile(
 ) -> impl IntoView {
     view! {
         <div class="flex min-w-0 flex-col gap-1.5 bg-surface-overlay/55 px-3 py-2.5">
-            <span class="truncate text-[9px] font-mono uppercase tracking-[0.14em] text-fg-tertiary/70">
+            <span class="truncate text-micro font-mono uppercase tracking-[0.14em] text-fg-tertiary">
                 {label}
             </span>
             <span
@@ -757,7 +757,7 @@ fn VitalTile(
             >
                 {move || value.get()}
             </span>
-            <span class="truncate text-[10px] font-mono tabular-nums text-fg-tertiary/65">
+            <span class="truncate text-caption font-mono tabular-nums text-fg-tertiary">
                 {move || sub.get()}
             </span>
             <div class="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-surface-sunken/70">
@@ -811,11 +811,11 @@ fn DetailRow(
         move || tone.map_or("var(--color-fg-secondary)", |tone| tone.get().value_color());
     view! {
         <div class="grid min-w-0 grid-cols-1 items-start gap-0.5 sm:grid-cols-[minmax(0,0.92fr)_minmax(0,1.28fr)] sm:gap-3">
-            <span class="min-w-0 break-words text-[10px] font-mono uppercase tracking-normal text-fg-tertiary/65 sm:tracking-[0.11em]">
+            <span class="min-w-0 break-words text-caption font-mono uppercase tracking-normal text-fg-tertiary sm:tracking-[0.11em]">
                 {label}
             </span>
             <span
-                class="min-w-0 break-words text-left text-[11px] font-mono tabular-nums leading-snug sm:text-right"
+                class="min-w-0 break-words text-left text-caption font-mono tabular-nums leading-snug sm:text-right"
                 style=move || format!("color: {}", value_color())
             >
                 {move || value.get()}

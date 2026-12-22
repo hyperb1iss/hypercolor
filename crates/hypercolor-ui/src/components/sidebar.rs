@@ -196,7 +196,7 @@ pub fn Sidebar() -> impl IntoView {
             >
                 <span class="text-accent text-sm font-bold">{"\u{2665}"}</span>
                 <span
-                    class="text-[11px] whitespace-nowrap"
+                    class="text-caption whitespace-nowrap"
                     style:display=move || if collapsed.get() { "none" } else { "inline" }
                 >"Sponsor the project"</span>
             </a>
@@ -244,11 +244,11 @@ pub fn Sidebar() -> impl IntoView {
                                         String::new()
                                     }
                                 />
-                                <div class="flex-1 min-w-0 truncate text-[11px] font-medium text-fg-primary leading-tight">
+                                <div class="flex-1 min-w-0 truncate text-caption font-medium text-fg-primary leading-tight">
                                     {move || fx.active_effect_name.get().unwrap_or_default()}
                                 </div>
                                 <div
-                                    class="shrink-0 text-[10px] capitalize"
+                                    class="shrink-0 text-caption capitalize"
                                     style:color="rgba(var(--np-secondary), 0.85)"
                                 >
                                     {move || fx.active_effect_category.get()}
@@ -340,7 +340,7 @@ pub fn Sidebar() -> impl IntoView {
                         >
                             {move || zones_ctx.multi_zone.get().then(|| view! {
                                 <span
-                                    class="w-5 shrink-0 text-center text-[10px] font-medium tracking-[0.02em] text-fg-tertiary"
+                                    class="w-5 shrink-0 text-center text-caption font-medium tracking-[0.02em] text-fg-tertiary"
                                     aria-hidden="true"
                                 >
                                     "All"
@@ -366,7 +366,7 @@ pub fn Sidebar() -> impl IntoView {
                                     }
                                 }
                             />
-                            <span class="shrink-0 text-fg-primary font-medium tabular-nums w-9 text-right text-[11px]">
+                            <span class="shrink-0 text-fg-primary font-medium tabular-nums w-9 text-right text-caption">
                                 {move || format!("{}%", global_brightness.get())}
                             </span>
                         </div>
@@ -509,9 +509,9 @@ pub(crate) fn SidebarAudioToggle(#[prop(default = false)] touch: bool) -> impl I
                 Some(view! {
                     <button
                         class=if touch {
-                            "flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-fg-tertiary/60 btn-press"
+                            "flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-fg-tertiary btn-press"
                         } else {
-                            "shrink-0 p-1 rounded text-fg-tertiary/30 hover:text-coral/70 transition-colors"
+                            "shrink-0 p-1 rounded text-fg-tertiary hover:text-coral/70 transition-colors"
                         }
                         title="Enable audio"
                         aria-label="Enable audio"

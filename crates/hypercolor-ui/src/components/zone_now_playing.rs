@@ -305,14 +305,14 @@ pub fn SidebarZoneSelector() -> impl IntoView {
                     fit_options=true
                 >
                     <span class="flex items-center gap-2 min-w-0">
-                        <span class="flex shrink-0 text-[11px]">
+                        <span class="flex shrink-0 text-caption">
                             <ZoneDot color=Signal::derive(move || selected.get().and_then(|zone| zone.color)) />
                         </span>
                         <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-                            <span class="truncate text-[11px] font-medium leading-tight">
+                            <span class="truncate text-caption font-medium leading-tight">
                                 {move || zone_name.get()}
                             </span>
-                            <span class="truncate text-[10px] text-fg-secondary" title=shown_label>
+                            <span class="truncate text-caption text-fg-secondary" title=shown_label>
                                 {move || effect_label.get()}
                                 <SceneSuffix name=scene_name />
                             </span>
@@ -375,7 +375,7 @@ pub fn SidebarZoneSelector() -> impl IntoView {
                             on:keyup=move |ev| brightness.key_up(&ev, selected_id.get_untracked().as_deref())
                             on:blur=move |_| brightness.blur(selected_id.get_untracked().as_deref())
                         />
-                        <span class="w-9 shrink-0 text-right text-[11px] font-medium tabular-nums text-fg-primary">
+                        <span class="w-9 shrink-0 text-right text-caption font-medium tabular-nums text-fg-primary">
                             {move || format!("{}%", percent.get())}
                         </span>
                     </div>
@@ -485,7 +485,7 @@ pub(crate) fn ApplyTarget() -> impl IntoView {
         view! {
             <span class="flex min-w-0 flex-col">
                 <span class="truncate text-xs font-medium text-fg-primary">{name}</span>
-                <span class="truncate text-[11px] text-fg-secondary">{detail}</span>
+                <span class="truncate text-caption text-fg-secondary">{detail}</span>
             </span>
         }
     };

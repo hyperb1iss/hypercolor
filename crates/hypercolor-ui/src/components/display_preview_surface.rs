@@ -28,10 +28,10 @@ fn preview_pending_state(quiet: bool) -> impl IntoView {
     }
     view! {
         <div class="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-black/40 text-center">
-            <span class="text-[11px] font-medium tracking-wide text-fg-tertiary">
+            <span class="text-caption font-medium tracking-wide text-fg-tertiary">
                 "No preview yet"
             </span>
-            <span class="px-4 text-[10px] leading-relaxed text-fg-tertiary/60">
+            <span class="px-4 text-caption leading-relaxed text-fg-tertiary">
                 "Assign a face to start rendering"
             </span>
         </div>

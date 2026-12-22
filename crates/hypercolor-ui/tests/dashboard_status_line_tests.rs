@@ -69,7 +69,7 @@ fn wider_screens_keep_every_separator() {
         assert!(
             class
                 .split_whitespace()
-                .all(|token| token == "text-fg-tertiary/50" || token.starts_with("max-md:")),
+                .all(|token| token == "text-edge-strong" || token.starts_with("max-md:")),
             "{class}"
         );
     }

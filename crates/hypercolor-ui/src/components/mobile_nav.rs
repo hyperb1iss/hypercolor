@@ -66,7 +66,7 @@ fn TabLink(item: NavEntry) -> impl IntoView {
             >
                 <Icon icon=item.icon width="18px" height="18px" />
             </span>
-            <span class="text-[10px] leading-none truncate max-w-full px-0.5">
+            <span class="text-caption leading-none truncate max-w-full px-0.5">
                 {item.label}
             </span>
         </A>
@@ -121,7 +121,7 @@ pub fn MobileNav() -> impl IntoView {
                         >
                             <Icon icon=LuEllipsis width="18px" height="18px" />
                         </span>
-                        <span class="text-[10px] leading-none truncate max-w-full px-0.5">"More"</span>
+                        <span class="text-caption leading-none truncate max-w-full px-0.5">"More"</span>
                     </button>
                 })}
             </div>

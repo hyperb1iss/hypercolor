@@ -100,9 +100,9 @@ pub enum StatusValue {
 #[must_use]
 pub fn separator_class(value: StatusValue, shown: &[StatusValue]) -> &'static str {
     if shown.first() == Some(&value) {
-        "text-fg-tertiary/50 max-md:hidden"
+        "text-edge-strong max-md:hidden"
     } else {
-        "text-fg-tertiary/50"
+        "text-edge-strong"
     }
 }
 
@@ -166,7 +166,7 @@ pub(super) fn StatusLine() -> impl IntoView {
     };
 
     view! {
-        <div class="flex min-w-0 items-center gap-2 text-[12px] text-fg-secondary tabular-nums max-md:text-[11px]">
+        <div class="flex min-w-0 items-center gap-2 text-[12px] text-fg-secondary tabular-nums max-md:text-caption">
             <span
                 class="h-2 w-2 shrink-0 rounded-full"
                 class=("bg-status-success", move || health.get().tone() == HealthTone::Success)

@@ -83,7 +83,7 @@ pub fn AddLayerPicker(
                         <Icon icon=LuLayers width="16px" height="16px" style="color: rgba(225, 53, 255, 0.75)" />
                         <div>
                             <div class="text-sm font-semibold text-fg-primary">"Add Layer"</div>
-                            <div class="text-[11px] text-fg-tertiary">
+                            <div class="text-caption text-fg-tertiary">
                                 {move || match target.get() {
                                     Some(_) if everywhere.get() && all_screens.with(Option::is_some) => {
                                         "Pick what plays on every screen".to_owned()
@@ -110,7 +110,7 @@ pub fn AddLayerPicker(
                         view! {
                             <button
                                 type="button"
-                                class="rounded-lg px-3 py-1.5 text-[11px] font-medium transition-all chip-interactive"
+                                class="rounded-lg px-3 py-1.5 text-caption font-medium transition-all chip-interactive"
                                 class=("text-fg-tertiary", move || !is_active())
                                 class=("hover:text-fg-secondary", move || !is_active())
                                 class=("bg-accent/12", is_active)
@@ -142,7 +142,7 @@ pub fn AddLayerPicker(
                                 type="button"
                                 role="radio"
                                 aria-checked=move || selected().to_string()
-                                class="max-w-[16rem] truncate rounded-md border px-2 py-1 text-[11px] font-medium transition-colors"
+                                class="max-w-[16rem] truncate rounded-md border px-2 py-1 text-caption font-medium transition-colors"
                                 class=("border-accent-muted", selected)
                                 class=("bg-accent/10", selected)
                                 class=("text-fg-primary", selected)
@@ -158,12 +158,12 @@ pub fn AddLayerPicker(
                     Some(view! {
                         <div class="border-b border-edge-subtle/50 px-5 py-2.5">
                             <div class="flex flex-wrap items-center gap-2" role="radiogroup" aria-label="Add to">
-                                <span class="text-[11px] font-medium text-fg-tertiary">"Add to"</span>
+                                <span class="text-caption font-medium text-fg-tertiary">"Add to"</span>
                                 {choice(false, here)}
                                 {choice(true, "All screens".to_owned())}
                             </div>
                             <Show when=move || everywhere.get()>
-                                <p class="mt-1.5 text-[11px] leading-relaxed text-fg-tertiary" data-all-screens-reach="">
+                                <p class="mt-1.5 text-caption leading-relaxed text-fg-tertiary" data-all-screens-reach="">
                                     {reach.clone()}
                                 </p>
                             </Show>
@@ -191,7 +191,7 @@ fn PickerSearch(placeholder: &'static str, value: RwSignal<String>) -> impl Into
             <Icon icon=LuSearch width="13px" height="13px" style="color: rgba(139, 133, 160, 0.6)" />
             <input
                 type="text"
-                class="w-full bg-transparent text-xs text-fg-primary placeholder-fg-tertiary/60 focus:outline-none"
+                class="w-full bg-transparent text-xs text-fg-primary placeholder-fg-tertiary focus:outline-none"
                 placeholder=placeholder
                 prop:value=move || value.get()
                 on:input=move |event| {
@@ -267,7 +267,7 @@ fn EffectTab(
                                             </span>
                                             <span class="min-w-0 flex-1">
                                                 <span class="block truncate text-sm font-medium text-fg-primary">{effect.name}</span>
-                                                <span class="block truncate text-[11px] text-fg-tertiary">{category}</span>
+                                                <span class="block truncate text-caption text-fg-tertiary">{category}</span>
                                             </span>
                                             <Icon icon=LuPlus width="14px" height="14px" style="color: rgba(139, 133, 160, 0.55)" />
                                         </button>
@@ -350,7 +350,7 @@ fn PickerEmpty(detail: &'static str) -> impl IntoView {
     view! {
         <div class="flex flex-col items-center justify-center gap-2 py-10 text-center">
             <Icon icon=LuLayers width="26px" height="26px" style="color: rgba(139, 133, 160, 0.32)" />
-            <div class="text-xs text-fg-tertiary/75">{detail}</div>
+            <div class="text-xs text-fg-tertiary">{detail}</div>
         </div>
     }
 }

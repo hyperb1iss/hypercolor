@@ -77,10 +77,10 @@ pub fn DeviceDriverControls(#[prop(into)] device_id: Signal<String>) -> impl Int
                             <div class="px-4 py-3 border-b border-edge-subtle/60 flex items-center justify-between">
                                 <div class="flex items-center gap-2 min-w-0">
                                     <Icon icon=LuSlidersHorizontal width="13px" height="13px" style="color: rgba(128, 255, 234, 0.72)" />
-                                    <h3 class="text-[11px] font-medium text-fg-secondary truncate">"Driver Controls"</h3>
+                                    <h3 class="text-caption font-medium text-fg-secondary truncate">"Driver Controls"</h3>
                                 </div>
                                 <button
-                                    class="w-6 h-6 rounded-md flex items-center justify-center text-fg-tertiary/55 hover:text-fg-secondary hover:bg-surface-hover/40 transition-colors"
+                                    class="w-6 h-6 rounded-md flex items-center justify-center text-fg-tertiary hover:text-fg-secondary hover:bg-surface-hover/40 transition-colors"
                                     title="Refresh"
                                     on:click=move |_| {
                                         surface_overrides.update(BTreeMap::clear);
@@ -101,7 +101,7 @@ pub fn DeviceDriverControls(#[prop(into)] device_id: Signal<String>) -> impl Int
             }
             Some(Err(error)) => view! {
                 <div class="rounded-xl bg-surface-raised border border-edge-subtle/60 overflow-hidden">
-                    <div class="px-4 py-3 flex items-center gap-2 text-[10px] text-fg-tertiary/60">
+                    <div class="px-4 py-3 flex items-center gap-2 text-caption text-fg-tertiary">
                         <Icon icon=LuTriangleAlert width="12px" height="12px" />
                         <span>{error.to_string()}</span>
                     </div>
@@ -152,10 +152,10 @@ fn render_surface(
             {show_title.then(|| view! {
                 <div class="px-4 py-2 border-b border-edge-subtle/35">
                     <div class="flex items-center justify-between gap-2">
-                        <div class="text-[10px] font-mono font-semibold tracking-[0.14em] uppercase text-fg-tertiary/70 truncate">
+                        <div class="text-caption font-mono font-semibold tracking-[0.14em] uppercase text-fg-tertiary truncate">
                             {title}
                         </div>
-                        <div class="text-[9px] font-mono text-fg-tertiary/35 tabular-nums">
+                        <div class="text-micro font-mono text-fg-tertiary tabular-nums">
                             {"rev "}{surface.revision}
                         </div>
                     </div>
@@ -279,7 +279,7 @@ fn render_section(
         <section>
             {label.map(|label| view! {
                 <div class="px-4 pt-3 pb-1.5 bg-surface-sunken/10">
-                    <div class="text-[9px] font-semibold uppercase tracking-[0.12em] text-fg-tertiary/65">
+                    <div class="text-micro font-semibold uppercase tracking-[0.12em] text-fg-tertiary">
                         {label}
                     </div>
                 </div>
@@ -326,12 +326,12 @@ fn render_field(
     view! {
         <div class="px-4 py-2.5 grid grid-cols-[minmax(0,1fr)_minmax(8rem,12rem)] gap-3 items-center">
             <div class="min-w-0">
-                <div class="text-[11px] text-fg-secondary font-medium truncate">{field_label}</div>
+                <div class="text-caption text-fg-secondary font-medium truncate">{field_label}</div>
                 {description.map(|text| view! {
-                    <div class="text-[9px] text-fg-tertiary/45 leading-snug mt-0.5">{text}</div>
+                    <div class="text-micro text-fg-tertiary leading-snug mt-0.5">{text}</div>
                 })}
                 {availability_reason.map(|text| view! {
-                    <div class="text-[9px] text-yellow-200/65 leading-snug mt-0.5">{text}</div>
+                    <div class="text-micro text-yellow-200/65 leading-snug mt-0.5">{text}</div>
                 })}
             </div>
             <div class="min-w-0 flex justify-end">{value_view}</div>
@@ -428,7 +428,7 @@ fn render_read_only_value(current_value: Option<&ControlValue>) -> impl IntoView
     let summary = value_text(current_value);
     view! {
         <div class="max-w-full rounded-md border border-edge-subtle/45 bg-surface-sunken/70 px-2 py-1 text-right">
-            <div class="truncate text-[10px] font-mono text-fg-tertiary/70">
+            <div class="truncate text-caption font-mono text-fg-tertiary">
                 {if summary.is_empty() { "Unavailable".to_string() } else { summary }}
             </div>
         </div>
@@ -493,7 +493,7 @@ fn render_number_editor(props: NumberEditorProps) -> impl IntoView {
     view! {
         <input
             type="number"
-            class="w-full max-w-36 bg-surface-sunken border border-edge-subtle rounded-md px-2 py-1 text-[10px] font-mono text-fg-secondary
+            class="w-full max-w-36 bg-surface-sunken border border-edge-subtle rounded-md px-2 py-1 text-caption font-mono text-fg-secondary
                    focus:outline-none focus:border-accent-muted"
             prop:value=value
             min=min
@@ -530,7 +530,7 @@ fn render_enum_editor(
 ) -> impl IntoView {
     view! {
         <select
-            class="w-full max-w-40 bg-surface-sunken border border-edge-subtle rounded-md px-2 py-1 text-[10px] text-fg-secondary
+            class="w-full max-w-40 bg-surface-sunken border border-edge-subtle rounded-md px-2 py-1 text-caption text-fg-secondary
                    focus:outline-none focus:border-accent-muted"
             prop:value=value
             on:change=move |ev| {
@@ -563,7 +563,7 @@ fn render_text_editor(
     view! {
         <input
             type=if is_secret { "password" } else { "text" }
-            class="w-full max-w-44 bg-surface-sunken border border-edge-subtle rounded-md px-2 py-1 text-[10px] font-mono text-fg-secondary
+            class="w-full max-w-44 bg-surface-sunken border border-edge-subtle rounded-md px-2 py-1 text-caption font-mono text-fg-secondary
                    focus:outline-none focus:border-accent-muted"
             prop:value=if is_secret { String::new() } else { value }
             placeholder=if is_secret { "Configured" } else { "" }
@@ -617,9 +617,9 @@ fn render_action(
     view! {
         <div class="px-4 py-2.5 grid grid-cols-[minmax(0,1fr)_auto] gap-3 items-center">
             <div class="min-w-0">
-                <div class="text-[11px] text-fg-secondary font-medium truncate">{action_label}</div>
+                <div class="text-caption text-fg-secondary font-medium truncate">{action_label}</div>
                 {description.map(|text| view! {
-                    <div class="text-[9px] text-fg-tertiary/45 leading-snug mt-0.5">{text}</div>
+                    <div class="text-micro text-fg-tertiary leading-snug mt-0.5">{text}</div>
                 })}
             </div>
             <button
@@ -663,18 +663,18 @@ fn action_button_class(
     armed: bool,
 ) -> &'static str {
     if !enabled {
-        return "px-2 py-1 rounded-md text-[10px] font-medium transition-all flex items-center gap-1 bg-surface-hover/35 text-fg-tertiary/45 disabled:pointer-events-none";
+        return "px-2 py-1 rounded-md text-caption font-medium transition-all flex items-center gap-1 bg-surface-hover/35 text-fg-tertiary disabled:pointer-events-none";
     }
 
     match (confirmation_level, armed) {
         (Some(ActionConfirmationLevel::Destructive), true) => {
-            "px-2 py-1 rounded-md text-[10px] font-medium transition-all btn-press flex items-center gap-1 bg-red-500/15 text-red-300 hover:text-red-200"
+            "px-2 py-1 rounded-md text-caption font-medium transition-all btn-press flex items-center gap-1 bg-red-500/15 text-red-300 hover:text-red-200"
         }
         (Some(_), true) | (Some(ActionConfirmationLevel::Destructive), false) => {
-            "px-2 py-1 rounded-md text-[10px] font-medium transition-all btn-press flex items-center gap-1 bg-yellow-500/10 text-yellow-200 hover:text-yellow-100"
+            "px-2 py-1 rounded-md text-caption font-medium transition-all btn-press flex items-center gap-1 bg-yellow-500/10 text-yellow-200 hover:text-yellow-100"
         }
         _ => {
-            "px-2 py-1 rounded-md text-[10px] font-medium transition-all btn-press flex items-center gap-1 bg-surface-hover/45 text-fg-secondary hover:text-accent"
+            "px-2 py-1 rounded-md text-caption font-medium transition-all btn-press flex items-center gap-1 bg-surface-hover/45 text-fg-secondary hover:text-accent"
         }
     }
 }

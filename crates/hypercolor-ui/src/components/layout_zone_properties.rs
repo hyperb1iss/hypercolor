@@ -588,12 +588,12 @@ pub fn LayoutZoneProperties() -> impl IntoView {
 /// A cluster of related controls in the bar; clusters wrap as units.
 pub(super) const GROUP: &str = "flex shrink-0 items-center gap-1.5";
 /// The word in front of a cluster that needs one.
-pub(super) const GROUP_LABEL: &str = "shrink-0 select-none text-[11px] text-fg-tertiary";
+pub(super) const GROUP_LABEL: &str = "shrink-0 select-none text-caption text-fg-tertiary";
 /// The box around a number: its letter, the value, and its unit.
 pub(super) const FIELD_BOX: &str = "flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-edge-subtle \
      bg-surface-sunken px-2 transition-colors focus-within:border-accent-muted";
 /// The letter or unit beside a number, inside its box.
-pub(super) const FIELD_AFFIX: &str = "shrink-0 select-none font-mono text-[11px] text-fg-tertiary";
+pub(super) const FIELD_AFFIX: &str = "shrink-0 select-none font-mono text-caption text-fg-tertiary";
 /// The number itself. The box draws the focus ring.
 pub(super) const FIELD_INPUT: &str = "prop-number min-w-0 bg-transparent font-mono text-xs tabular-nums text-fg-primary focus:outline-none";
 /// A square icon button at the bar's control height.

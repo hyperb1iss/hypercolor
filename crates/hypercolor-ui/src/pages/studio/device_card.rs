@@ -635,7 +635,7 @@ pub fn StudioDeviceCard(
                             let named = face.is_some();
                             let words = face.unwrap_or_else(|| "No face".to_owned());
                             view! {
-                                <div class="flex min-w-0 items-center gap-1 text-[11px]" data-card-face="">
+                                <div class="flex min-w-0 items-center gap-1 text-caption" data-card-face="">
                                     <span class="flex shrink-0 text-accent/75">
                                         <Icon icon=LuMonitor width="11px" height="11px" />
                                     </span>
@@ -649,13 +649,13 @@ pub fn StudioDeviceCard(
                                 </div>
                             }
                         })}
-                        <div class="flex min-w-0 items-center gap-1.5 font-mono text-[10px] text-fg-tertiary/70">
+                        <div class="flex min-w-0 items-center gap-1.5 font-mono text-caption text-fg-tertiary">
                             <span class="shrink-0 whitespace-nowrap tabular-nums">{leds}</span>
                             {transport
                                 .map(|t| {
                                     view! {
                                         <>
-                                            <span class="shrink-0 text-fg-tertiary/30">"\u{b7}"</span>
+                                            <span class="shrink-0 text-edge-strong">"\u{b7}"</span>
                                             <span class="shrink-0 whitespace-nowrap">{t}</span>
                                         </>
                                     }
@@ -664,7 +664,7 @@ pub fn StudioDeviceCard(
                                 .map(|label| {
                                     view! {
                                         <>
-                                            <span class="shrink-0 text-fg-tertiary/30">"\u{b7}"</span>
+                                            <span class="shrink-0 text-edge-strong">"\u{b7}"</span>
                                             <span class="min-w-0 truncate uppercase tracking-wide">
                                                 {label}
                                             </span>
@@ -714,7 +714,7 @@ pub fn StudioDeviceCard(
                                 view! {
                                     <button
                                         type="button"
-                                        class="flex w-full items-center gap-1.5 border-t px-2.5 py-1 text-left text-[10px] text-fg-tertiary/80 transition-colors hover:text-fg-secondary"
+                                        class="flex w-full items-center gap-1.5 border-t px-2.5 py-1 text-left text-caption text-fg-tertiary transition-colors hover:text-fg-secondary"
                                         style=list_style.clone()
                                         aria-expanded=move || channels_open.get().to_string()
                                         aria-controls=channels_id.clone()
@@ -771,7 +771,7 @@ pub fn StudioDeviceCard(
                                     view! {
                                         <button
                                             type="button"
-                                            class="flex w-full items-center gap-1 text-left text-[10px] text-fg-tertiary/80 transition-colors hover:text-fg-secondary"
+                                            class="flex w-full items-center gap-1 text-left text-caption text-fg-tertiary transition-colors hover:text-fg-secondary"
                                             on:click=move |_| reveal_pane_zone(studio, &zone_id)
                                         >
                                             <span class="min-w-0 truncate">
@@ -854,7 +854,7 @@ fn card_actions(args: CardActionsArgs) -> impl IntoView {
                     view! {
                         <button
                             type="button"
-                            class="btn-press flex h-6 w-6 items-center justify-center rounded-md text-fg-tertiary/55 transition-colors hover:text-fg-secondary"
+                            class="btn-press flex h-6 w-6 items-center justify-center rounded-md text-fg-tertiary transition-colors hover:text-fg-secondary"
                             title=move || {
                                 if all_hidden.get() {
                                     "Show every output for this device"
@@ -900,7 +900,7 @@ fn card_actions(args: CardActionsArgs) -> impl IntoView {
                     view! {
                         <button
                             type="button"
-                            class="btn-press flex h-6 w-6 items-center justify-center rounded-md text-fg-tertiary/55 transition-colors hover:text-fg-secondary disabled:cursor-wait disabled:opacity-60"
+                            class="btn-press flex h-6 w-6 items-center justify-center rounded-md text-fg-tertiary transition-colors hover:text-fg-secondary disabled:cursor-wait disabled:opacity-60"
                             title="Identify (flash the hardware)"
                             aria-label=identify_label.clone()
                             disabled=move || identifying.get()
@@ -924,7 +924,7 @@ fn card_actions(args: CardActionsArgs) -> impl IntoView {
                         <button
                             type="button"
                             id=kebab_id
-                            class="btn-press flex h-6 w-6 items-center justify-center rounded-md text-fg-tertiary/55 transition-colors hover:text-fg-secondary"
+                            class="btn-press flex h-6 w-6 items-center justify-center rounded-md text-fg-tertiary transition-colors hover:text-fg-secondary"
                             class=("text-fg-secondary", move || ops_open.get())
                             aria-expanded=move || ops_open.get().to_string()
                             title="Device options"
@@ -1014,7 +1014,7 @@ fn card_ops_menu(
     });
 
     let row = "btn-press flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left \
-               text-[11px] transition-colors";
+               text-caption transition-colors";
 
     view! {
         <div class="space-y-0.5 border-t border-edge-subtle/45 bg-surface-sunken/60 px-1.5 py-1.5">
@@ -1310,7 +1310,7 @@ fn component_row_view(
                 <TopologyShape kind=shape size=12 />
             </div>
             <div class="min-w-0 flex-1">
-                <div class="truncate text-[10px] text-fg-tertiary">{name}</div>
+                <div class="truncate text-caption text-fg-tertiary">{name}</div>
                 {move || {
                     let bindings = bindings.get();
                     if bindings.is_empty() {
@@ -1346,7 +1346,7 @@ fn component_row_view(
                     Some(
                         view! {
                             <span
-                                class="mt-0.5 inline-flex max-w-[140px] items-center gap-1 truncate rounded px-1 py-0.5 font-mono text-[8px]"
+                                class="mt-0.5 inline-flex max-w-[140px] items-center gap-1 truncate rounded px-1 py-0.5 font-mono text-micro"
                                 style="color: rgb(128, 255, 234); background: rgba(128, 255, 234, 0.08); border: 1px solid rgba(128, 255, 234, 0.12)"
                                 title=title
                             >
@@ -1357,7 +1357,7 @@ fn component_row_view(
                     )
                 }}
             </div>
-            <span class="shrink-0 font-mono text-[9px] tabular-nums text-fg-tertiary/55">
+            <span class="shrink-0 font-mono text-micro tabular-nums text-fg-tertiary">
                 {led_count}
             </span>
             {hide_pair
@@ -1365,7 +1365,7 @@ fn component_row_view(
                     view! {
                         <button
                             type="button"
-                            class="btn-press flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-tertiary/50 transition-colors hover:text-fg-secondary"
+                            class="btn-press flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-tertiary transition-colors hover:text-fg-secondary"
                             title=move || {
                                 if is_hidden.get() { "Show output" } else { "Hide output" }
                             }

@@ -331,7 +331,7 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                                 view! {
                                     <span
                                         class="inline-flex max-w-[180px] min-w-0 items-center gap-1.5 shrink-0 \
-                                               text-[9px] font-mono px-2 py-0.5 rounded-full border \
+                                               text-micro font-mono px-2 py-0.5 rounded-full border \
                                                border-edge-subtle bg-surface-overlay/40 text-fg-tertiary"
                                         title="Effects apply to this zone"
                                     >
@@ -341,7 +341,7 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                                 }
                             })
                     }}
-                    <kbd class="text-[9px] font-mono text-fg-tertiary bg-surface-overlay/40 px-1.5 py-0.5 rounded border border-edge-subtle">"ESC"</kbd>
+                    <kbd class="text-micro font-mono text-fg-tertiary bg-surface-overlay/40 px-1.5 py-0.5 rounded border border-edge-subtle">"ESC"</kbd>
                 </div>
 
                 // Results
@@ -399,9 +399,9 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                                                     >
                                                         <div class="flex-1 min-w-0">
                                                             <div class="text-sm text-fg-secondary group-hover:text-fg-primary truncate transition-colors duration-150">{name}</div>
-                                                            <div class="text-[10px] text-fg-tertiary truncate">{desc}</div>
+                                                            <div class="text-caption text-fg-tertiary truncate">{desc}</div>
                                                         </div>
-                                                        <span class="text-[10px] text-fg-tertiary capitalize shrink-0 px-2 py-0.5 rounded-full bg-surface-overlay/30">{category}</span>
+                                                        <span class="text-caption text-fg-tertiary capitalize shrink-0 px-2 py-0.5 rounded-full bg-surface-overlay/30">{category}</span>
                                                     </button>
                                                 }.into_any()
                                             }
@@ -441,12 +441,12 @@ fn CommandPalette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                                                                 {row.label}
                                                             </span>
                                                             {note.map(|words| view! {
-                                                                <span class="shrink-0 text-[10px] text-fg-tertiary">{words}</span>
+                                                                <span class="shrink-0 text-caption text-fg-tertiary">{words}</span>
                                                             })}
                                                             {row.locked.then(|| view! { <LockGlyph /> })}
                                                         </div>
                                                         <span
-                                                            class="text-[10px] shrink-0 px-2 py-0.5 rounded-full"
+                                                            class="text-caption shrink-0 px-2 py-0.5 rounded-full"
                                                             style="background: rgba(225, 53, 255, 0.10); color: var(--color-accent)"
                                                         >
                                                             "Scene"

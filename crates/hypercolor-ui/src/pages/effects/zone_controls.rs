@@ -155,7 +155,7 @@ pub fn ControlsZoneName() -> impl IntoView {
         let title = format!("Editing {}", zone.name);
         Some(view! {
             <span
-                class="inline-flex min-w-0 max-w-[160px] items-center gap-1.5 text-[11px] font-medium text-fg-secondary"
+                class="inline-flex min-w-0 max-w-[160px] items-center gap-1.5 text-caption font-medium text-fg-secondary"
                 title=title
             >
                 <ZoneTabLabel zone=zone />
@@ -306,7 +306,7 @@ fn ZoneControlsPanel(
 #[component]
 fn ZoneQuietNotice(message: &'static str) -> impl IntoView {
     view! {
-        <div class="rounded-lg border border-edge-subtle/50 bg-surface-sunken/40 px-3 py-4 text-center text-[11px] text-fg-tertiary/55">
+        <div class="rounded-lg border border-edge-subtle/50 bg-surface-sunken/40 px-3 py-4 text-center text-caption text-fg-tertiary">
             {message}
         </div>
     }

@@ -120,7 +120,7 @@ pub fn CaptureSharedControls(
                         <div class="flex items-center gap-2.5 mt-3 mb-1.5 px-1">
                             <div class="h-px flex-1" style=line_style.clone() />
                             <h4
-                                class="text-[9px] font-mono uppercase tracking-[0.15em] shrink-0"
+                                class="text-micro font-mono uppercase tracking-[0.15em] shrink-0"
                                 style=label_style
                                 title="Changes this installation's capture source; affects every screen-reactive effect"
                             >
@@ -131,7 +131,7 @@ pub fn CaptureSharedControls(
                     }
                 }}
                 <Show when=move || locked.get()>
-                    <p class="px-3 pb-1 text-[11px] text-fg-tertiary" role="note">
+                    <p class="px-3 pb-1 text-caption text-fg-tertiary" role="note">
                         "Locked in this browser. Change capture tuning from the Hypercolor app."
                     </p>
                 </Show>
@@ -180,7 +180,7 @@ pub fn CaptureSharedControls(
                                     }
                                 />
                                 <span
-                                    class="text-[10px] font-mono tabular-nums w-[36px] text-right shrink-0 px-1.5 py-0.5 rounded"
+                                    class="text-caption font-mono tabular-nums w-[36px] text-right shrink-0 px-1.5 py-0.5 rounded"
                                     style=move || {
                                         let rgb = accent_rgb.get();
                                         format!(

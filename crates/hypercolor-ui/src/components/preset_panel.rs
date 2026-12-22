@@ -682,7 +682,7 @@ fn PresetSelectorRow(
                                                     )
                                                 />
                                                 <span
-                                                    class="text-[8px] font-mono uppercase tracking-[0.18em]"
+                                                    class="text-micro font-mono uppercase tracking-[0.18em]"
                                                     style=label_style
                                                 >
                                                     "Built-in"
@@ -758,7 +758,7 @@ fn PresetSelectorRow(
                                                     )
                                                 />
                                                 <span
-                                                    class="text-[8px] font-mono uppercase tracking-[0.18em]"
+                                                    class="text-micro font-mono uppercase tracking-[0.18em]"
                                                     style=label_style
                                                 >
                                                     "My Presets"
@@ -802,7 +802,7 @@ fn PresetSelectorRow(
 
             // Phones: the cabinet's preset label leads the actions row.
             <span
-                class="md:hidden mr-auto inline-flex items-center gap-1.5 text-[9px] font-mono \
+                class="md:hidden mr-auto inline-flex items-center gap-1.5 text-micro font-mono \
                        uppercase tracking-[0.18em] font-semibold"
                 style=move || format!("color: rgb({})", accent_rgb.get())
             >
@@ -877,7 +877,7 @@ fn DropdownItem(
             <span class="flex-1 min-w-0">
                 <span class="block truncate">{label}</span>
                 {has_description.then(|| view! {
-                    <span class="block text-[10px] leading-relaxed text-[var(--text-tertiary)]/70 mt-0.5 whitespace-normal">
+                    <span class="block text-caption leading-relaxed text-[var(--text-tertiary)]/70 mt-0.5 whitespace-normal">
                         {description.clone()}
                     </span>
                 })}

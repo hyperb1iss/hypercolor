@@ -350,7 +350,7 @@ pub fn DevicesPage() -> impl IntoView {
                 accent=PageAccent::Cyan
             >
                 <HeaderTrailing slot>
-                    <span class="shrink-0 text-[11px] font-mono text-fg-tertiary/55 tabular-nums">
+                    <span class="shrink-0 text-caption font-mono text-fg-tertiary tabular-nums">
                         {move || {
                             let total = device_count.get();
                             let filtered = filtered_devices.get().len();
@@ -365,7 +365,7 @@ pub fn DevicesPage() -> impl IntoView {
                     // is the only chrome accent) — matches the Effects
                     // header's Install button.
                     <button
-                        class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-all btn-press shrink-0 disabled:opacity-60 pointer-coarse:min-h-[44px]
+                        class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-caption font-medium transition-all btn-press shrink-0 disabled:opacity-60 pointer-coarse:min-h-[44px]
                                text-fg-primary bg-surface-overlay/70 border border-edge-subtle hover:border-accent-muted hover:bg-surface-overlay glow-ring"
                         prop:disabled=move || scanning.get()
                         on:click=move |_| {
@@ -417,7 +417,7 @@ pub fn DevicesPage() -> impl IntoView {
                             {move || {
                                 let count = active_filter_count.get();
                                 (count > 0).then(|| view! {
-                                    <span class="min-w-[16px] h-4 flex items-center justify-center rounded-full text-[9px] font-mono"
+                                    <span class="min-w-[16px] h-4 flex items-center justify-center rounded-full text-micro font-mono"
                                           style="background: rgba(225, 53, 255, 0.3); color: rgb(225, 53, 255)">
                                         {count}
                                     </span>
@@ -435,14 +435,14 @@ pub fn DevicesPage() -> impl IntoView {
                                        rounded-xl border border-edge-subtle bg-surface-overlay dropdown-glow
                                        py-1.5 animate-enter-fade animate-glow-reveal scrollbar-dropdown">
                                 <div class="px-3 pt-1 pb-1.5">
-                                    <div class=format!("{} mb-1.5", label_class(LabelSize::Small, LabelTone::Subtle))>"Status"</div>
+                                    <div class=format!("{} mb-1.5", label_class(LabelSize::Small, LabelTone::Default))>"Status"</div>
                                     <div class="flex gap-1 flex-wrap">
                                         {filter_chips(STATUS_CHIPS, status_filter, set_status_filter)}
                                     </div>
                                 </div>
                                 <div class="h-px bg-edge-subtle/30 mx-2 my-1" />
                                 <div class="px-3 pt-1 pb-1.5">
-                                    <div class=format!("{} mb-1.5", label_class(LabelSize::Small, LabelTone::Subtle))>"Driver"</div>
+                                    <div class=format!("{} mb-1.5", label_class(LabelSize::Small, LabelTone::Default))>"Driver"</div>
                                     <div class="flex gap-1 flex-wrap">
                                         {move || driver_filter_options.get().into_iter().map(|option| {
                                             let chip_label = option.label.clone();
@@ -452,7 +452,7 @@ pub fn DevicesPage() -> impl IntoView {
                                             let is_active = Memo::new(move |_| driver_filter.get() == selected_id);
                                             view! {
                                                 <button
-                                                    class="px-2 py-0.5 rounded-full text-[10px] font-medium border transition-all"
+                                                    class="px-2 py-0.5 rounded-full text-caption font-medium border transition-all"
                                                     class=("filter-chip-active", is_active)
                                                     class=("filter-chip-inactive", move || !is_active.get())
                                                     style=("--glow-rgb", rgb)
@@ -467,7 +467,7 @@ pub fn DevicesPage() -> impl IntoView {
                                 {move || (active_filter_count.get() > 0).then(|| view! {
                                     <div class="h-px bg-edge-subtle/30 mx-2 my-1" />
                                     <button
-                                        class="w-full text-left px-5 py-1.5 text-[11px] text-fg-tertiary hover:text-fg-secondary hover:bg-surface-hover/40 transition-colors"
+                                        class="w-full text-left px-5 py-1.5 text-caption text-fg-tertiary hover:text-fg-secondary hover:bg-surface-hover/40 transition-colors"
                                         on:click=move |_| {
                                             set_status_filter.set("all".to_string());
                                             set_driver_filter.set("all".to_string());

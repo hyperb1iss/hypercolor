@@ -268,7 +268,7 @@ pub fn EffectCard(
                         let title = label.clone();
                         view! {
                             <div
-                                class="mb-1 flex min-w-0 items-center gap-1.5 text-[10px] \
+                                class="mb-1 flex min-w-0 items-center gap-1.5 text-caption \
                                        text-white/90 drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]"
                                 title=title
                             >
@@ -282,7 +282,7 @@ pub fn EffectCard(
                 // Description in a softer tint so the title stays dominant.
                 // Phones show two cards a row, with room for title and meta.
                 <p
-                    class="text-[11px] line-clamp-2 leading-relaxed mb-2.5 \
+                    class="text-caption line-clamp-2 leading-relaxed mb-2.5 \
                            drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] max-md:hidden"
                     style:color=move || format!("rgba({}, 0.88)", body_tint.get())
                 >
@@ -299,7 +299,7 @@ pub fn EffectCard(
                             style:box-shadow=move || format!("0 0 6px rgba({}, 0.7)", accent_rgb.get())
                         />
                         <span
-                            class="text-[10px] font-mono uppercase tracking-wider capitalize truncate drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]"
+                            class="text-caption font-mono uppercase tracking-wider capitalize truncate drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]"
                             style:color=move || format!("rgb({})", meta_tint.get())
                         >
                             {category.as_str()}
@@ -310,7 +310,7 @@ pub fn EffectCard(
                     <div class="flex items-center gap-1.5 shrink-0">
                         {is_calibration.then(|| view! {
                             <span
-                                class="inline-flex items-center gap-1 text-[9px] font-mono px-1.5 py-0.5 rounded-full bg-cyan/14 text-cyan backdrop-blur-sm"
+                                class="inline-flex items-center gap-1 text-micro font-mono px-1.5 py-0.5 rounded-full bg-cyan/14 text-cyan backdrop-blur-sm"
                                 title="Layout setup and calibration tool"
                             >
                                 <Icon icon=LuRadar width="11px" height="11px" />
@@ -325,7 +325,7 @@ pub fn EffectCard(
                             };
                             view! {
                                 <span
-                                    class="inline-flex items-center gap-1 text-[9px] font-mono \
+                                    class="inline-flex items-center gap-1 text-micro font-mono \
                                            px-1.5 py-0.5 rounded-full bg-white/5 backdrop-blur-sm"
                                     style:color=move || format!("rgba({}, 0.85)", meta_tint.get())
                                     title=source_label_text

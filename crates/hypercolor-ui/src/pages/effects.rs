@@ -491,7 +491,7 @@ pub fn EffectsPage() -> impl IntoView {
             >
                 <HeaderTrailing slot>
                     <ScenePicker />
-                    <span class="max-md:hidden shrink-0 text-[11px] font-mono text-fg-tertiary/55 tabular-nums">
+                    <span class="max-md:hidden shrink-0 text-caption font-mono text-fg-tertiary tabular-nums">
                         {move || {
                             let total = total_effects.get();
                             let filtered = filtered_effects.get().len();
@@ -533,7 +533,7 @@ pub fn EffectsPage() -> impl IntoView {
                                 let count = active_filter_count.get();
                                 (count > 0).then(|| view! {
                                     <span
-                                        class="min-w-[16px] h-4 flex items-center justify-center rounded-full text-[9px] font-mono"
+                                        class="min-w-[16px] h-4 flex items-center justify-center rounded-full text-micro font-mono"
                                         style="background: rgba(225, 53, 255, 0.3); color: rgb(225, 53, 255)"
                                     >
                                         {count}
@@ -564,7 +564,7 @@ pub fn EffectsPage() -> impl IntoView {
                                 >
                                     // ── Category section ──
                                     <div class="px-3 pt-1 pb-1.5">
-                                        <div class=format!("{} mb-1.5", label_class(LabelSize::Small, LabelTone::Subtle))>"Category"</div>
+                                        <div class=format!("{} mb-1.5", label_class(LabelSize::Small, LabelTone::Default))>"Category"</div>
                                         <div class="flex gap-1 flex-wrap">
                                             {filter_chips(CATEGORY_CHIPS, category_filter, set_category_filter)}
                                         </div>
@@ -598,7 +598,7 @@ pub fn EffectsPage() -> impl IntoView {
                                             {move || {
                                                 let count = favorites_count.get();
                                                 (count > 0).then(|| view! {
-                                                    <span class="text-[9px] font-mono text-fg-tertiary ml-auto">{count}</span>
+                                                    <span class="text-micro font-mono text-fg-tertiary ml-auto">{count}</span>
                                                 })
                                             }}
                                         </button>
@@ -633,10 +633,10 @@ pub fn EffectsPage() -> impl IntoView {
                                         view! {
                                             <div class="h-px bg-edge-subtle/30 mx-2 my-1" />
                                             <div class="px-3 pt-1 pb-1">
-                                                <div class=format!("{} mb-1", label_class(LabelSize::Small, LabelTone::Subtle))>"Author"</div>
+                                                <div class=format!("{} mb-1", label_class(LabelSize::Small, LabelTone::Default))>"Author"</div>
                                                 // Clear all
                                                 <button
-                                                    class="w-full flex items-center gap-2.5 px-2 py-1 rounded-lg text-[11px] text-fg-tertiary hover:bg-surface-hover/40 transition-colors"
+                                                    class="w-full flex items-center gap-2.5 px-2 py-1 rounded-lg text-caption text-fg-tertiary hover:bg-surface-hover/40 transition-colors"
                                                     on:click=move |_| set_selected_authors.set(std::collections::BTreeSet::new())
                                                 >
                                                     "All authors"
@@ -686,7 +686,7 @@ pub fn EffectsPage() -> impl IntoView {
                                     {move || (active_filter_count.get() > 0).then(|| view! {
                                         <div class="h-px bg-edge-subtle/30 mx-2 my-1" />
                                         <button
-                                            class="w-full text-left px-5 py-1.5 text-[11px] text-fg-tertiary hover:text-fg-secondary hover:bg-surface-hover/40 transition-colors"
+                                            class="w-full text-left px-5 py-1.5 text-caption text-fg-tertiary hover:text-fg-secondary hover:bg-surface-hover/40 transition-colors"
                                             on:click=move |_| {
                                                 set_category_filter.set("all".to_string());
                                                 set_favorites_only.set(false);
@@ -725,7 +725,7 @@ pub fn EffectsPage() -> impl IntoView {
                             // and the scene beneath this one may be.
                             {notice.action.map(|action| view! {
                                 <button
-                                    class="rounded-lg border border-status-warning/28 px-3 py-1.5 text-[11px] font-medium text-status-warning/92 transition-all duration-200 hover:bg-status-warning/8 disabled:cursor-wait disabled:opacity-60 max-md:min-h-11 max-md:text-xs"
+                                    class="rounded-lg border border-status-warning/28 px-3 py-1.5 text-caption font-medium text-status-warning/92 transition-all duration-200 hover:bg-status-warning/8 disabled:cursor-wait disabled:opacity-60 max-md:min-h-11 max-md:text-xs"
                                     disabled=move || returning_to_default.get()
                                     on:click=move |_| scenes_ctx.switch.run(api::SceneSwitch::PutOn {
                                         scene: None,
@@ -787,7 +787,7 @@ pub fn EffectsPage() -> impl IntoView {
                                 view! {
                                     <div class="text-center py-20">
                                         <div class="text-fg-tertiary text-sm">"No effects found"</div>
-                                        <div class="text-fg-tertiary/50 text-xs mt-1">"Try a different search or category"</div>
+                                        <div class="text-fg-tertiary text-xs mt-1">"Try a different search or category"</div>
                                     </div>
                                 }.into_any()
                             } else {
@@ -935,7 +935,7 @@ pub fn EffectsPage() -> impl IntoView {
                                                         <ControlsLock />
                                                         <div class="flex-1" />
                                                         <button
-                                                            class="p-1 rounded-md hover:bg-surface-hover/40 text-fg-tertiary/50 hover:text-fg-secondary transition-all duration-150 max-md:hidden"
+                                                            class="p-1 rounded-md hover:bg-surface-hover/40 text-fg-tertiary hover:text-fg-secondary transition-all duration-150 max-md:hidden"
                                                             title="Float controls into separate panel"
                                                             aria-label="Float controls into separate panel"
                                                             on:click=move |_| {
@@ -1007,14 +1007,14 @@ pub fn EffectsPage() -> impl IntoView {
                                                                     <Icon icon=LuSettings2 width="13px" height="13px" />
                                                                 </span>
                                                             </div>
-                                                            <h3 class="text-[11px] font-semibold tracking-wide text-fg-secondary uppercase">
+                                                            <h3 class="text-caption font-semibold tracking-wide text-fg-secondary uppercase">
                                                                 "Controls"
                                                             </h3>
                                                             <ControlsZoneName />
                                                             <ControlsLock />
                                                             <div class="flex-1" />
                                                             <button
-                                                                class="p-1 rounded-md hover:bg-surface-hover/40 text-fg-tertiary/50 hover:text-fg-secondary transition-all duration-150"
+                                                                class="p-1 rounded-md hover:bg-surface-hover/40 text-fg-tertiary hover:text-fg-secondary transition-all duration-150"
                                                                 title="Dock controls back"
                                                                 aria-label="Dock controls back"
                                                                 on:click=move |_| {

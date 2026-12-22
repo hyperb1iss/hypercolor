@@ -279,7 +279,7 @@ fn ActiveZoneSection(
                                 }
                             })
                     }}
-                    <span class="font-mono text-[10px] tabular-nums text-fg-tertiary/70">
+                    <span class="font-mono text-caption tabular-nums text-fg-tertiary">
                         {move || {
                             section
                                 .get()
@@ -307,7 +307,7 @@ fn ActiveZoneSection(
                                 "No devices yet. Move some here from another zone, or add them from Unassigned."
                             };
                             view! {
-                                <div class="rounded-lg border border-dashed border-edge-subtle/45 px-3 py-4 text-center text-[11px] text-fg-tertiary/60">
+                                <div class="rounded-lg border border-dashed border-edge-subtle/45 px-3 py-4 text-center text-caption text-fg-tertiary">
                                     {note}
                                 </div>
                             }
@@ -361,7 +361,7 @@ fn ActiveZoneSection(
                                             LabelSize::Micro,
                                             LabelTone::Default,
                                         )>"Offline"</span>
-                                        <span class="font-mono text-[9px] tabular-nums text-fg-tertiary/60">
+                                        <span class="font-mono text-micro tabular-nums text-fg-tertiary">
                                             {count}
                                         </span>
                                     </div>
@@ -493,7 +493,7 @@ fn OtherZoneRow(
                 <span class="min-w-0 flex-1 truncate text-[12px] font-medium text-fg-secondary">
                     {name}
                 </span>
-                <span class="shrink-0 font-mono text-[10px] tabular-nums text-fg-tertiary/70">
+                <span class="shrink-0 font-mono text-caption tabular-nums text-fg-tertiary">
                     {count}
                 </span>
             </button>
@@ -510,7 +510,7 @@ fn OtherZoneRow(
                 >
                     {if rows.is_empty() {
                         view! {
-                            <div class="px-2 py-1 text-[10px] text-fg-tertiary/55">"No devices"</div>
+                            <div class="px-2 py-1 text-caption text-fg-tertiary">"No devices"</div>
                         }
                             .into_any()
                     } else {
@@ -615,10 +615,10 @@ fn CompactDeviceRow(
                 class="h-3.5 w-0.5 shrink-0 rounded-full bg-fg-tertiary/40"
                 style=move || accent.get().unwrap_or_default()
             />
-            <span class="min-w-0 flex-1 truncate text-[11px] text-fg-secondary" title=label_title>
+            <span class="min-w-0 flex-1 truncate text-caption text-fg-secondary" title=label_title>
                 {label}
             </span>
-            <span class="shrink-0 font-mono text-[9px] tabular-nums text-fg-tertiary/60">
+            <span class="shrink-0 font-mono text-micro tabular-nums text-fg-tertiary">
                 {(row.led_count > 0).then_some(row.led_count)}
             </span>
         </div>
@@ -655,7 +655,7 @@ fn UnassignedSection(
             >
                 <div class="flex items-center gap-1.5 px-1">
                     <span class=label_class(LabelSize::Small, LabelTone::Default)>"Unassigned"</span>
-                    <span class="font-mono text-[10px] tabular-nums text-fg-tertiary/70">
+                    <span class="font-mono text-caption tabular-nums text-fg-tertiary">
                         {move || {
                             section
                                 .with(|section| {
@@ -670,7 +670,7 @@ fn UnassignedSection(
                     let rows = section.with(|section| section.rows.clone());
                     if rows.is_empty() {
                         return view! {
-                            <div class="px-1 text-[10px] text-fg-tertiary/55">"Nothing unassigned"</div>
+                            <div class="px-1 text-caption text-fg-tertiary">"Nothing unassigned"</div>
                         }
                             .into_any();
                     }
@@ -775,13 +775,13 @@ fn UnassignedPolicy(lights: Memo<Vec<Surface>>) -> impl IntoView {
                             })
                             aria_label="Outputs in no zone"
                             fit_options=true
-                            class="rounded-md border border-edge-subtle/60 bg-surface-overlay/40 px-2 py-1 text-[11px] text-fg-secondary"
+                            class="rounded-md border border-edge-subtle/60 bg-surface-overlay/40 px-2 py-1 text-caption text-fg-secondary"
                         />
                     }
                         .into_any()
                 } else {
                     view! {
-                        <span class="block truncate text-right text-[11px] text-fg-tertiary">
+                        <span class="block truncate text-right text-caption text-fg-tertiary">
                             {move || label.get()}
                         </span>
                     }
@@ -840,7 +840,7 @@ fn PaneSearch(search: RwSignal<String>) -> impl IntoView {
                     }
                 }
             />
-            <kbd class="pointer-events-none absolute right-5 top-1/2 mt-0.5 -translate-y-1/2 rounded border border-edge-subtle bg-surface-overlay/30 px-1.5 py-0.5 font-mono text-[9px] text-fg-tertiary">
+            <kbd class="pointer-events-none absolute right-5 top-1/2 mt-0.5 -translate-y-1/2 rounded border border-edge-subtle bg-surface-overlay/30 px-1.5 py-0.5 font-mono text-micro text-fg-tertiary">
                 "/"
             </kbd>
         </div>

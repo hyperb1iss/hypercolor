@@ -218,7 +218,7 @@ pub(super) fn render_sensor_dropdown(
                                         if option.group != current_group {
                                             current_group = option.group;
                                             rows.push(view! {
-                                                <div class="px-3 pb-0.5 pt-2 text-[9px] font-semibold uppercase tracking-[0.18em] text-fg-tertiary/70">
+                                                <div class="px-3 pb-0.5 pt-2 text-micro font-semibold uppercase tracking-[0.18em] text-fg-tertiary">
                                                     {option.group}
                                                 </div>
                                             }.into_any());
@@ -256,7 +256,7 @@ pub(super) fn render_sensor_dropdown(
                                                     class=("opacity-0", move || selected.get() != m4_opacity)
                                                 />
                                                 <span class="min-w-0 flex-1 truncate">{label}</span>
-                                                <span class="shrink-0 tabular-nums text-[10px] text-fg-tertiary/80">
+                                                <span class="shrink-0 tabular-nums text-caption text-fg-tertiary">
                                                     {live}
                                                 </span>
                                             </button>

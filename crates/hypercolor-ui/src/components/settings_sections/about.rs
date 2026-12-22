@@ -45,7 +45,7 @@ pub fn AboutSection() -> impl IntoView {
                     <Icon icon=LuExternalLink width="11px" height="11px" />
                     "GitHub"
                 </a>
-                <span class="text-[10px] text-fg-tertiary/30">"Apache-2.0"</span>
+                <span class="text-caption text-fg-tertiary">"Apache-2.0"</span>
             </div>
         </section>
     }

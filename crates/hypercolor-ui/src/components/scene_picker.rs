@@ -509,7 +509,7 @@ pub fn ScenePicker() -> impl IntoView {
                 }
                 on:keydown=on_trigger_keydown
             >
-                <span class="max-md:hidden shrink-0 text-[10px] font-semibold uppercase tracking-[0.14em] text-fg-tertiary">
+                <span class="max-md:hidden shrink-0 text-caption font-semibold uppercase tracking-[0.14em] text-fg-tertiary">
                     "Scene"
                 </span>
                 {move || {
@@ -822,7 +822,7 @@ fn SceneListRow(
                         {row.locked.then(|| view! { <LockGlyph /> })}
                     </span>
                     {row.note().map(|words| view! {
-                        <span class="line-clamp-2 text-[11px] leading-tight text-fg-tertiary">{words.to_owned()}</span>
+                        <span class="line-clamp-2 text-caption leading-tight text-fg-tertiary">{words.to_owned()}</span>
                     })}
                 </span>
             </button>
@@ -993,7 +993,7 @@ fn StartChoice(
             </Show>
             {move || match gap.get().and_then(|gap| gap.words().map(|words| (gap, words))) {
                 Some((gap, words)) => view! {
-                    <p class="text-[11px] leading-snug text-status-warning max-md:text-xs" role="alert">
+                    <p class="text-caption leading-snug text-status-warning max-md:text-xs" role="alert">
                         {words}
                         {(gap == ZonesGap::Gone).then(|| view! {
                             <button
@@ -1032,7 +1032,7 @@ fn ChoiceButton(
         <button
             type="button"
             aria-pressed=move || chosen.get().to_string()
-            class="rounded-md px-2 py-1 text-[11px] font-medium transition-colors max-md:min-h-10 max-md:text-xs"
+            class="rounded-md px-2 py-1 text-caption font-medium transition-colors max-md:min-h-10 max-md:text-xs"
             class=("bg-accent/15", move || chosen.get())
             class=("text-fg-primary", move || chosen.get())
             class=("text-fg-tertiary", move || !chosen.get())
@@ -1066,7 +1066,7 @@ fn DeleteConfirm(
                 <p class="text-xs font-medium text-fg-primary break-words">
                     {format!("Delete \"{name}\"?")}
                 </p>
-                <p class="text-[11px] leading-snug text-fg-tertiary">
+                <p class="text-caption leading-snug text-fg-tertiary">
                     "Its layers go with it. This can't be undone."
                 </p>
             </div>

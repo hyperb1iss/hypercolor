@@ -26,8 +26,8 @@
 
     /* Text */
     --text-primary:      oklch(0.96 0.01 280);
-    --text-secondary:    oklch(0.68 0.03 280);
-    --text-tertiary:     oklch(0.52 0.04 280);
+    --text-secondary:    oklch(0.75 0.025 280);
+    --text-tertiary:     oklch(0.62 0.035 280);
     --text-inverse:      oklch(0.110 0.020 280);
 
     /* Borders */
@@ -112,8 +112,8 @@
 
     /* Text */
     --text-primary:      oklch(0.18 0.02 280);
-    --text-secondary:    oklch(0.42 0.03 280);
-    --text-tertiary:     oklch(0.58 0.02 280);
+    --text-secondary:    oklch(0.38 0.03 280);
+    --text-tertiary:     oklch(0.48 0.025 280);
     --text-inverse:      oklch(0.985 0.005 280);
 
     /* Borders */

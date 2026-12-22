@@ -44,7 +44,7 @@ pub fn PageSearchBar(
                     }
                 }
             />
-            <kbd class="absolute right-3 top-1/2 -translate-y-1/2 text-[9px] font-mono \
+            <kbd class="absolute right-3 top-1/2 -translate-y-1/2 text-micro font-mono \
                         text-fg-tertiary bg-surface-overlay/30 px-1.5 py-0.5 rounded border border-edge-subtle">
                 "/"
             </kbd>

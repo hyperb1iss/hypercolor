@@ -265,13 +265,13 @@ pub fn RemoteVideoPreview(
             ></video>
             {move || preview_note(state.get(), presenting.get()).map(|note| view! {
                 <div class="pointer-events-none absolute bottom-2 left-1/2 z-10 max-w-[90%] -translate-x-1/2 \
-                            truncate rounded-full bg-black/60 px-2 py-0.5 font-mono text-[10px] \
+                            truncate rounded-full bg-black/60 px-2 py-0.5 font-mono text-caption \
                             uppercase tracking-wider text-fg-tertiary backdrop-blur-sm">
                     {note}
                 </div>
             })}
             {show_fps.then(|| view! {
-                <div class="absolute top-2 right-2 rounded bg-black/70 px-2 py-0.5 font-mono text-[10px] \
+                <div class="absolute top-2 right-2 rounded bg-black/70 px-2 py-0.5 font-mono text-caption \
                             text-fg-tertiary backdrop-blur-sm transition-opacity duration-300 animate-enter-fade">
                     {move || format!("{fps_label} {:.0} fps [video]", presented_fps.get())}
                 </div>

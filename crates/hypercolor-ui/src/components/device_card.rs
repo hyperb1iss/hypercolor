@@ -526,7 +526,7 @@ pub fn DeviceCard(
                                     .map(|name| {
                                         view! {
                                             <span
-                                                class="shrink-0 rounded bg-surface-overlay/60 px-1.5 py-[1px] text-[9px] font-medium text-fg-tertiary/80"
+                                                class="shrink-0 rounded bg-surface-overlay/60 px-1.5 py-[1px] text-micro font-medium text-fg-tertiary"
                                                 title="Assigned zone"
                                             >
                                                 {name}
@@ -535,15 +535,15 @@ pub fn DeviceCard(
                                     })
                             }}
                             {vendor_label_for_chip.map(|label| view! {
-                                <span class="text-[10px] font-semibold uppercase tracking-[0.06em] truncate"
+                                <span class="text-caption font-semibold uppercase tracking-[0.06em] truncate"
                                       style=format!("color: rgba({primary}, 0.92)", primary = primary.clone())>
                                     {label}
                                 </span>
                             })}
                             {vendor_label_for_separator.map(|_| view! {
-                                <span class="text-[8px] text-fg-tertiary/25">{"\u{b7}"}</span>
+                                <span class="text-micro text-edge-strong">{"\u{b7}"}</span>
                             })}
-                            <span class="flex items-center gap-1 text-[10px]" style=format!("color: rgba({primary}, 0.60)", primary = primary.clone())>
+                            <span class="flex items-center gap-1 text-caption" style=format!("color: rgba({primary}, 0.60)", primary = primary.clone())>
                                 // Show the device-class glyph inline only when the chip is the
                                 // brand mark (otherwise it would duplicate the chip icon).
                                 {vendor.map(|_| view! {
@@ -551,8 +551,8 @@ pub fn DeviceCard(
                                 })}
                                 {type_label}
                             </span>
-                            <span class="text-[8px] text-fg-tertiary/25">{"\u{b7}"}</span>
-                            <span class="flex items-center gap-0.5 text-[10px] text-fg-tertiary/45">
+                            <span class="text-micro text-edge-strong">{"\u{b7}"}</span>
+                            <span class="flex items-center gap-0.5 text-caption text-fg-tertiary">
                                 <Icon icon=conn_icon width="9px" height="9px" />
                                 {conn_type}
                             </span>
@@ -570,7 +570,7 @@ pub fn DeviceCard(
                     let pair_id = device_id_for_pair.clone();
                     view! {
                         <button
-                            class="self-start flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium transition-all btn-press"
+                            class="self-start flex items-center gap-1 px-1.5 py-0.5 rounded-full text-caption font-medium transition-all btn-press"
                             style=format!(
                                 "background: rgba({badge_rgb}, 0.10); color: rgb({badge_rgb}); border: 1px solid rgba({badge_rgb}, 0.22)"
                             )
@@ -600,13 +600,13 @@ pub fn DeviceCard(
                                         <div class="w-3 h-3 shrink-0" style=format!("color: rgba({zrgb}, 0.85)")>
                                             <TopologyShape kind=shape size=12 />
                                         </div>
-                                        <span class="text-[9px] font-mono tabular-nums"
+                                        <span class="text-micro font-mono tabular-nums"
                                               style=format!("color: rgba({zrgb}, 0.75)")>{led_count}</span>
                                     </div>
                                 }
                             }).collect_view()}
                             {(remaining_zones > 0).then(|| view! {
-                                <span class="text-[9px] font-mono text-fg-tertiary/50 px-1">
+                                <span class="text-micro font-mono text-fg-tertiary px-1">
                                     "+" {remaining_zones}
                                 </span>
                             })}
@@ -617,7 +617,7 @@ pub fn DeviceCard(
                         <div class="flex items-center gap-1.5 px-2 py-1.5 rounded-lg"
                              style=format!("background: rgba({primary}, 0.05); border: 1px solid rgba({primary}, 0.15)", primary = primary.clone())>
                             <Icon icon=LuInfo width="10px" height="10px" style=format!("color: rgba({primary}, 0.6); flex-shrink: 0", primary = primary.clone()) />
-                            <span class="text-[9px] leading-tight" style=format!("color: rgba({primary}, 0.7)", primary = primary.clone())>
+                            <span class="text-micro leading-tight" style=format!("color: rgba({primary}, 0.7)", primary = primary.clone())>
                                 "No addressable zones reported"
                             </span>
                         </div>
@@ -631,12 +631,12 @@ pub fn DeviceCard(
                               style=led_count_style>
                             {total_leds}
                         </span>
-                        <span class="text-[10px] font-mono uppercase tracking-widest"
+                        <span class="text-caption font-mono uppercase tracking-widest"
                               style=format!("color: rgba({primary}, 0.45)", primary = primary.clone())>
                             "LEDs"
                         </span>
                         {firmware.map(|fw| view! {
-                            <span class="text-[8px] font-mono text-fg-tertiary/30 ml-1">"v" {fw}</span>
+                            <span class="text-micro font-mono text-fg-tertiary ml-1">"v" {fw}</span>
                         })}
                     </div>
                     <div class="flex items-center gap-1.5">
@@ -647,7 +647,7 @@ pub fn DeviceCard(
                                 style=brightness_bar_style
                             />
                         </div>
-                        <span class="text-[9px] font-mono tabular-nums"
+                        <span class="text-micro font-mono tabular-nums"
                               style=format!("color: rgba({primary}, 0.60)", primary = primary.clone())>
                             {brightness} "%"
                         </span>

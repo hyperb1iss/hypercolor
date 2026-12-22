@@ -326,11 +326,11 @@ pub(super) fn ViewportPicker(
         let label = binding.label;
         view! {
             <div class="space-y-1.5">
-                <div class="text-[9px] font-mono uppercase" style=label_style.clone()>{label}</div>
+                <div class="text-micro font-mono uppercase" style=label_style.clone()>{label}</div>
                 <input
                     type="text"
                     class="w-full bg-surface-sunken border border-edge-subtle rounded-xl px-3 py-2 text-xs text-fg-primary
-                           focus:outline-none focus:border-accent-muted glow-ring placeholder-fg-tertiary/40 transition-all duration-150"
+                           focus:outline-none focus:border-accent-muted glow-ring placeholder-fg-tertiary transition-all duration-150"
                     placeholder=placeholder
                     prop:value=move || url_text.get()
                     on:change=move |ev| {
@@ -374,13 +374,13 @@ pub(super) fn ViewportPicker(
         <div class="mb-2 rounded-xl border p-3 space-y-3" style=card_style>
             <div class="flex items-start gap-2">
                 <div>
-                    <div class="text-[9px] font-mono uppercase" style=label_style.clone()>{label.clone()}</div>
-                    <div class="text-[11px] text-fg-tertiary/70 mt-1">{description}</div>
+                    <div class="text-micro font-mono uppercase" style=label_style.clone()>{label.clone()}</div>
+                    <div class="text-caption text-fg-tertiary mt-1">{description}</div>
                 </div>
                 <div class="flex-1" />
                 <button
                     type="button"
-                    class="rounded-lg border px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em]
+                    class="rounded-lg border px-2.5 py-1 text-caption font-medium uppercase tracking-[0.12em]
                            transition-all duration-150 hover:scale-[1.02]
                            disabled:opacity-60 disabled:cursor-wait disabled:hover:scale-100"
                     style=reset_button_style.clone()
@@ -392,7 +392,7 @@ pub(super) fn ViewportPicker(
                 </button>
                 <button
                     type="button"
-                    class="rounded-lg border px-2.5 py-1 text-[10px] font-medium uppercase tracking-[0.12em] transition-all duration-150 hover:scale-[1.02]"
+                    class="rounded-lg border px-2.5 py-1 text-caption font-medium uppercase tracking-[0.12em] transition-all duration-150 hover:scale-[1.02]"
                     style=reset_button_style
                     on:click=reset_viewport
                 >
@@ -403,7 +403,7 @@ pub(super) fn ViewportPicker(
             {url_section}
 
             <div class="rounded-lg border border-white/[0.06] bg-[#09070f]/90 p-3 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]">
-                <div class="flex items-center gap-2 text-[10px] text-fg-tertiary/55 font-mono uppercase tracking-[0.12em] mb-3">
+                <div class="flex items-center gap-2 text-caption text-fg-tertiary font-mono uppercase tracking-[0.12em] mb-3">
                     <span class="inline-block h-1.5 w-1.5 rounded-full" style=move || format!("background: rgba({}, 0.85)", preview_dot_rgb) />
                     <span>
                         {if url_input.is_some() {
@@ -440,7 +440,7 @@ pub(super) fn ViewportPicker(
                             on:lostpointercapture=move |ev| end_interaction(ev, PointerEnd::LostCapture)
                         >
                             <div class="absolute inset-0 rounded-md bg-white/[0.035] backdrop-blur-[1px]" />
-                            <div class="absolute left-2 top-2 rounded-full bg-black/45 px-2 py-1 text-[9px] font-semibold uppercase tracking-[0.14em] text-white/80">
+                            <div class="absolute left-2 top-2 rounded-full bg-black/45 px-2 py-1 text-micro font-semibold uppercase tracking-[0.14em] text-white/80">
                                 {label.clone()}
                             </div>
 
@@ -516,7 +516,7 @@ fn FrameReadout(
 ) -> impl IntoView {
     view! {
         <div class="rounded-xl border px-2.5 py-2" style=pill_style>
-            <div class="text-[9px] font-mono uppercase tracking-[0.14em] text-fg-tertiary/55">{label}</div>
+            <div class="text-micro font-mono uppercase tracking-[0.14em] text-fg-tertiary">{label}</div>
             <div class="mt-1 text-xs font-semibold tabular-nums text-fg-secondary">
                 {move || format!("{:.2}", value.get())}
             </div>

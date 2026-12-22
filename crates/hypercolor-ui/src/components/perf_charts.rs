@@ -175,7 +175,7 @@ pub fn RadialGauge(
         // letting the glow spill freely.
         <div class="flex flex-col items-center gap-1" style="contain: layout">
             {(!caption.is_empty()).then(|| view! {
-                <div class="text-[9px] font-mono uppercase tracking-[0.16em] text-fg-tertiary">
+                <div class="text-micro font-mono uppercase tracking-[0.16em] text-fg-tertiary">
                     {caption}
                 </div>
             })}
@@ -239,7 +239,7 @@ pub fn RadialGauge(
                     >
                         {move || primary.get()}
                     </div>
-                    <div class="mt-1 text-[9px] font-mono text-fg-tertiary uppercase tracking-[0.08em] whitespace-nowrap max-w-full overflow-hidden text-ellipsis">
+                    <div class="mt-1 text-micro font-mono text-fg-tertiary uppercase tracking-[0.08em] whitespace-nowrap max-w-full overflow-hidden text-ellipsis">
                         {move || secondary.get()}
                     </div>
                 </div>
@@ -362,10 +362,10 @@ pub fn StackedBar(
                                     }
                                 />
                                 <div class="min-w-0 flex-1">
-                                    <div class="text-[9px] font-mono uppercase tracking-[0.1em] text-fg-tertiary truncate">
+                                    <div class="text-micro font-mono uppercase tracking-[0.1em] text-fg-tertiary truncate">
                                         {move || slot_meta.get().map(|(label, _)| label)}
                                     </div>
-                                    <div class="text-[10px] tabular-nums text-fg-secondary">
+                                    <div class="text-caption tabular-nums text-fg-secondary">
                                         {move || format!("{:.2} ms", slot_value.get())}
                                     </div>
                                 </div>
@@ -632,8 +632,8 @@ pub fn PhaseWaterfall(
                 </div>
 
                 // Scale label (top-left) + budget annotation (top-right)
-                <div class="absolute top-1 left-2 right-2 flex items-center justify-between pointer-events-none text-[9px] font-mono tabular-nums">
-                    <span class="text-fg-tertiary/50">
+                <div class="absolute top-1 left-2 right-2 flex items-center justify-between pointer-events-none text-micro font-mono tabular-nums">
+                    <span class="text-fg-tertiary">
                         {move || scale_info.with(|s| format!("{:.2} ms", s.scale))}
                     </span>
                     <span class="text-status-warning/60">
@@ -647,7 +647,7 @@ pub fn PhaseWaterfall(
             </div>
 
             // Phase legend row — dots + labels (fully static)
-            <div class="flex items-center flex-wrap gap-x-3 gap-y-1 text-[9px] font-mono uppercase tracking-[0.08em] text-fg-tertiary">
+            <div class="flex items-center flex-wrap gap-x-3 gap-y-1 text-micro font-mono uppercase tracking-[0.08em] text-fg-tertiary">
                 {[
                     "input",
                     "deferred sample",
@@ -729,11 +729,11 @@ fn DistributionMarker(
                     }
                 />
             </Show>
-            <div class="absolute inset-y-0 left-2 flex items-center text-[9px] font-mono uppercase tracking-[0.1em] text-fg-tertiary">
+            <div class="absolute inset-y-0 left-2 flex items-center text-micro font-mono uppercase tracking-[0.1em] text-fg-tertiary">
                 {label}
             </div>
             <div
-                class="absolute inset-y-0 right-2 flex items-center text-[10px] font-mono tabular-nums"
+                class="absolute inset-y-0 right-2 flex items-center text-caption font-mono tabular-nums"
                 style=format!("color: {color}")
             >
                 {move || format!("{:.2} ms", value.get())}
@@ -790,11 +790,11 @@ pub fn DistributionBar(
             <DistributionMarker label="p95" value=p95 color="var(--color-cyan)" scale_info=scale_info />
             <DistributionMarker label="p99" value=p99 color="var(--color-accent)" scale_info=scale_info />
             <DistributionMarker label="max" value=max color="var(--color-coral)" scale_info=scale_info />
-            <div class="flex items-center justify-between text-[9px] font-mono tabular-nums px-0.5 pt-0.5">
-                <span class="text-fg-tertiary/60">"0 ms"</span>
+            <div class="flex items-center justify-between text-micro font-mono tabular-nums px-0.5 pt-0.5">
+                <span class="text-fg-tertiary">"0 ms"</span>
                 <span class=move || {
                     scale_info.with(|s| if s.budget_in_range {
-                        "text-fg-tertiary/60"
+                        "text-fg-tertiary"
                     } else {
                         "text-status-warning/70"
                     })
@@ -876,7 +876,7 @@ pub fn ProgressRing(
                 </svg>
                 <div class="absolute inset-0 flex items-center justify-center">
                     <span
-                        class="text-[11px] font-mono tabular-nums"
+                        class="text-caption font-mono tabular-nums"
                         style=format!("color: {color}")
                     >
                         {move || format!("{:.0}%", pct.get() * 100.0)}
@@ -884,7 +884,7 @@ pub fn ProgressRing(
                 </div>
             </div>
             <div class="flex-1 min-w-0">
-                <div class="text-[10px] font-mono uppercase tracking-[0.12em] text-fg-tertiary truncate">
+                <div class="text-caption font-mono uppercase tracking-[0.12em] text-fg-tertiary truncate">
                     {move || label.get()}
                 </div>
                 <div class="text-[12px] tabular-nums text-fg-secondary truncate">
@@ -917,11 +917,11 @@ pub fn HitRateBar(
     view! {
         <div class="space-y-1">
             <div class="flex items-baseline justify-between gap-2">
-                <span class="text-[10px] font-mono uppercase tracking-[0.1em] text-fg-tertiary truncate">
+                <span class="text-caption font-mono uppercase tracking-[0.1em] text-fg-tertiary truncate">
                     {move || label.get()}
                 </span>
                 <span
-                    class="text-[10px] font-mono tabular-nums shrink-0"
+                    class="text-caption font-mono tabular-nums shrink-0"
                     style=format!("color: {color}")
                 >
                     {move || format!("{:.0}%  ({}/{})", pct.get(), value.get(), total.get())}

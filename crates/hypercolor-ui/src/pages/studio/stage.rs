@@ -341,7 +341,7 @@ fn FocusToggle() -> impl IntoView {
             <button
                 type="button"
                 id="studio-screen-focus"
-                class="flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors btn-press"
+                class="flex items-center gap-1 rounded-md border px-2 py-1 text-caption font-medium transition-colors btn-press"
                 class=("border-accent-muted", move || focus.get())
                 class=("bg-accent/10", move || focus.get())
                 class=("text-fg-primary", move || focus.get())
@@ -404,7 +404,7 @@ fn FocusedScreen() -> impl IntoView {
                     <span class="min-w-0 truncate font-medium text-fg-primary">
                         {move || shape.get().map(|(_, name, ..)| name)}
                     </span>
-                    <span class="shrink-0 font-mono text-[11px] tabular-nums text-fg-tertiary">
+                    <span class="shrink-0 font-mono text-caption tabular-nums text-fg-tertiary">
                         {move || shape.get().map(|(_, _, width, height, ..)| format!("{width}\u{d7}{height}"))}
                     </span>
                 </div>
@@ -412,7 +412,7 @@ fn FocusedScreen() -> impl IntoView {
                     <MountingSelect
                         device_id=device_id
                         rotation=rotation
-                        class="border border-edge-subtle/60 bg-surface-overlay/40 px-2.5 py-1 text-[11px] text-fg-secondary"
+                        class="border border-edge-subtle/60 bg-surface-overlay/40 px-2.5 py-1 text-caption text-fg-secondary"
                     />
                     {move || device_id.get().map(|id| view! { <PreviewLink device_id=id /> })}
                 </div>
@@ -457,7 +457,7 @@ pub(crate) fn PreviewLink(device_id: String) -> impl IntoView {
             href=crate::route_ui::route_href(&display_preview_shell_url(&device_id))
             target="_blank"
             rel="noopener"
-            class="flex h-7 shrink-0 items-center gap-1 rounded-md border border-edge-subtle px-2 text-[11px] font-medium text-fg-secondary transition-colors hover:border-accent-muted hover:text-fg-primary"
+            class="flex h-7 shrink-0 items-center gap-1 rounded-md border border-edge-subtle px-2 text-caption font-medium text-fg-secondary transition-colors hover:border-accent-muted hover:text-fg-primary"
             title="Open this screen's live face full screen, in a new tab"
             aria-label="Open full-screen preview"
         >
@@ -506,7 +506,7 @@ fn ZoneCanvasBar() -> impl IntoView {
                 </button>
                 <button
                     type="button"
-                    class="flex items-center gap-1 rounded-md border border-edge-subtle px-2 py-1 text-[11px] font-medium text-fg-secondary transition-colors hover:bg-surface-hover disabled:opacity-40 btn-press"
+                    class="flex items-center gap-1 rounded-md border border-edge-subtle px-2 py-1 text-caption font-medium text-fg-secondary transition-colors hover:bg-surface-hover disabled:opacity-40 btn-press"
                     title="Fit every output to the canvas"
                     on:click=move |_| fit.run(())
                     disabled=move || !can_fit.get() || history.busy.get()
@@ -636,7 +636,7 @@ fn NowPlayingChip(#[prop(into)] surface: Signal<Option<Surface>>) -> impl IntoVi
                 </span>
                 {move || scene_name.get().map(|name| view! {
                     <span
-                        class="min-w-0 max-w-[140px] truncate text-[11px] text-fg-tertiary"
+                        class="min-w-0 max-w-[140px] truncate text-caption text-fg-tertiary"
                         title=format!("Shows {name}")
                         data-zone-scene=""
                     >
@@ -645,7 +645,7 @@ fn NowPlayingChip(#[prop(into)] surface: Signal<Option<Surface>>) -> impl IntoVi
                 })}
             })}
             <span
-                class="shrink-0 text-[11px] group-hover:text-fg-secondary"
+                class="shrink-0 text-caption group-hover:text-fg-secondary"
                 class=("border-l", move || !offers_face.get())
                 class=("border-edge-subtle", move || !offers_face.get())
                 class=("pl-2", move || !offers_face.get())
@@ -683,7 +683,7 @@ fn DegradedBanner() -> impl IntoView {
                     <Icon icon=LuTriangleAlert width="14px" height="14px" />
                 </span>
                 <div class="min-w-0">
-                    <div class="text-[11px] font-semibold uppercase tracking-[0.16em] text-[rgba(255,99,99,0.84)]">
+                    <div class="text-caption font-semibold uppercase tracking-[0.16em] text-[rgba(255,99,99,0.84)]">
                         "Degraded"
                     </div>
                     <div class="mt-1 text-sm leading-5 text-fg-secondary">

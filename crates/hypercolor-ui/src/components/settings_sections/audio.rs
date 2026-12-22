@@ -87,7 +87,7 @@ fn LevelBar(
 ) -> impl IntoView {
     view! {
         <div class="flex items-center gap-2 min-w-0">
-            <span class="text-[11px] font-mono text-fg-secondary w-10 shrink-0 uppercase">{label}</span>
+            <span class="text-caption font-mono text-fg-secondary w-10 shrink-0 uppercase">{label}</span>
             <div role="meter" aria-label=label aria-valuemin="0" aria-valuemax="100"
                 aria-valuenow=move || format!("{:.0}", (value.get() * 100.0).clamp(0.0,100.0))
                 class="flex-1 h-1.5 rounded-full overflow-hidden bg-edge-subtle">

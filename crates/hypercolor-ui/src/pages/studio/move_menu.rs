@@ -25,7 +25,7 @@ use super::zone_strip::{focus_first_item, menu_position, move_item_focus};
 const ITEM_CLASS: &str = "dropdown-option flex w-full items-center gap-2.5 rounded-md px-2.5 \
     py-1.5 text-left text-[12px] text-fg-secondary transition-colors hover:text-fg-primary \
     disabled:cursor-not-allowed disabled:opacity-40";
-const GROUP_LABEL_CLASS: &str = "px-2.5 pb-1 pt-1.5 text-[10px] font-semibold uppercase \
+const GROUP_LABEL_CLASS: &str = "px-2.5 pb-1 pt-1.5 text-caption font-semibold uppercase \
     tracking-[0.14em] text-fg-tertiary";
 
 /// An open "Move to" menu.

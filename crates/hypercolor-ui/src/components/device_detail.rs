@@ -246,7 +246,7 @@ pub fn DeviceDetail(
                                             <VendorMark vendor=v size=VendorMarkSize::Sm />
                                         })}
                                         {label.map(|label| view! {
-                                            <span class="text-[10px] font-mono font-bold tracking-[0.16em]"
+                                            <span class="text-caption font-mono font-bold tracking-[0.16em]"
                                                   style=format!("color: rgba({chip_rgb}, 0.9)")>
                                                 {label}
                                             </span>
@@ -297,14 +297,14 @@ pub fn DeviceDetail(
                                 }}
                             </div>
 
-                            <div class="flex items-center gap-2 text-[10px] font-mono text-fg-tertiary/65 mb-3">
+                            <div class="flex items-center gap-2 text-caption font-mono text-fg-tertiary mb-3">
                                 <span>{driver_label}</span>
                                 {route_label.clone().map(|backend| view! {
-                                    <span class="text-fg-tertiary/30">{"\u{b7}"}</span>
+                                    <span class="text-edge-strong">{"\u{b7}"}</span>
                                     <span>"via " {backend}</span>
                                 })}
                                 {dev.firmware_version.clone().map(|fw| view! {
-                                    <span class="text-fg-tertiary/30">{"\u{b7}"}</span>
+                                    <span class="text-edge-strong">{"\u{b7}"}</span>
                                     <span>"v" {fw}</span>
                                 })}
                             </div>
@@ -317,7 +317,7 @@ pub fn DeviceDetail(
                             })}
                             // ── Stats chips: LEDs · channels · connection ──
                             <div class="flex items-center gap-1.5 flex-wrap mb-3">
-                                <span class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded-md"
+                                <span class="inline-flex items-center gap-1 text-caption font-mono px-1.5 py-0.5 rounded-md"
                                       style=format!(
                                           "color: rgba({rgb_for_border}, 0.9); \
                                            background: rgba({rgb_for_border}, 0.10); \
@@ -326,7 +326,7 @@ pub fn DeviceDetail(
                                     <span class="font-bold tabular-nums">{dev.total_leds}</span>
                                     <span class="opacity-70">"LEDs"</span>
                                 </span>
-                                <span class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded-md
+                                <span class="inline-flex items-center gap-1 text-caption font-mono px-1.5 py-0.5 rounded-md
                                              text-fg-tertiary bg-surface-overlay/25 border border-edge-subtle/35">
                                     <span class="font-bold tabular-nums text-fg-secondary">{zone_count}</span>
                                     <span>{if zone_count == 1 { "channel" } else { "channels" }}</span>
@@ -334,7 +334,7 @@ pub fn DeviceDetail(
                                 {connection_endpoint.clone().map(|ep| {
                                     let ep_title = ep.clone();
                                     view! {
-                                        <span class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded-md
+                                        <span class="inline-flex items-center gap-1 text-caption font-mono px-1.5 py-0.5 rounded-md
                                                      text-fg-tertiary bg-surface-overlay/25 border border-edge-subtle/35 max-w-[180px]"
                                               title=ep_title>
                                             <Icon icon={if is_network { LuGlobe } else { LuCable }}
@@ -357,15 +357,15 @@ pub fn DeviceDetail(
                                              style="background: rgba(255, 183, 77, 0.05); border-color: rgba(255, 183, 77, 0.12)">
                                             <div class="flex items-center gap-2 mb-1.5">
                                                 <Icon icon=LuKeyRound width="12px" height="12px" style="color: rgba(255, 183, 77, 0.7)" />
-                                                <span class="text-[11px] font-medium" style="color: rgba(255, 183, 77, 0.8)">
+                                                <span class="text-caption font-medium" style="color: rgba(255, 183, 77, 0.8)">
                                                     {desc_title.unwrap_or_else(|| "Pairing required".to_string())}
                                                 </span>
                                             </div>
-                                            <p class="text-[10px] text-fg-tertiary/60 mb-2">
+                                            <p class="text-caption text-fg-tertiary mb-2">
                                                 "This device requires pairing before it can be controlled."
                                             </p>
                                             <button
-                                                class="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[10px] font-medium transition-all btn-press"
+                                                class="flex items-center gap-1.5 px-2.5 py-1 rounded-md text-caption font-medium transition-all btn-press"
                                                 style=format!(
                                                     "background: rgba({rgb_pair}, 0.1); color: rgb({rgb_pair}); border: 1px solid rgba({rgb_pair}, 0.15)"
                                                 )
@@ -387,12 +387,12 @@ pub fn DeviceDetail(
                                              style="background: rgba(255, 99, 99, 0.05); border-color: rgba(255, 99, 99, 0.12)">
                                             <div class="flex items-center gap-2 mb-1">
                                                 <Icon icon=LuTriangleAlert width="12px" height="12px" style="color: rgba(255, 99, 99, 0.7)" />
-                                                <span class="text-[11px] font-medium" style="color: rgba(255, 99, 99, 0.8)">
+                                                <span class="text-caption font-medium" style="color: rgba(255, 99, 99, 0.8)">
                                                     "Authentication error"
                                                 </span>
                                             </div>
                                             {err_msg.map(|msg| view! {
-                                                <p class="text-[10px] text-fg-tertiary/50 mb-2">{msg}</p>
+                                                <p class="text-caption text-fg-tertiary mb-2">{msg}</p>
                                             })}
                                             <div class="flex items-center gap-2">
                                                 {can_pair.then(|| {
@@ -400,7 +400,7 @@ pub fn DeviceDetail(
                                                     let rgb_pair = rgb_pair.clone();
                                                     view! {
                                                         <button
-                                                            class="flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-medium transition-all btn-press"
+                                                            class="flex items-center gap-1 px-2 py-1 rounded-md text-caption font-medium transition-all btn-press"
                                                             style=format!(
                                                                 "background: rgba({rgb_pair}, 0.1); color: rgb({rgb_pair}); border: 1px solid rgba({rgb_pair}, 0.15)"
                                                             )
@@ -412,8 +412,8 @@ pub fn DeviceDetail(
                                                     }
                                                 })}
                                                 <button
-                                                    class="flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-medium transition-all btn-press
-                                                           text-fg-tertiary/60 bg-surface-overlay/20 border border-edge-subtle hover:text-fg-tertiary"
+                                                    class="flex items-center gap-1 px-2 py-1 rounded-md text-caption font-medium transition-all btn-press
+                                                           text-fg-tertiary bg-surface-overlay/20 border border-edge-subtle hover:text-fg-tertiary"
                                                     on:click=move |_| on_forget.run(forget_id.clone())
                                                 >
                                                     <Icon icon=LuTrash2 width="9px" height="9px" />
@@ -430,10 +430,10 @@ pub fn DeviceDetail(
                                              style="background: rgba(80, 250, 123, 0.03); border-color: rgba(80, 250, 123, 0.08)">
                                             <div class="flex items-center gap-2">
                                                 <Icon icon=LuShieldCheck width="11px" height="11px" style="color: rgba(80, 250, 123, 0.5)" />
-                                                <span class="text-[10px] text-fg-tertiary/50">"Credentials configured"</span>
+                                                <span class="text-caption text-fg-tertiary">"Credentials configured"</span>
                                             </div>
                                             <button
-                                                class="text-[9px] font-medium text-fg-tertiary/30 hover:text-fg-tertiary/60 transition-colors"
+                                                class="text-micro font-medium text-fg-tertiary hover:text-fg-secondary transition-colors"
                                                 on:click=move |_| on_forget.run(forget_id.clone())
                                             >
                                                 "Forget"
@@ -461,7 +461,7 @@ pub fn DeviceDetail(
                                         }
                                     }
                                 />
-                                <span class="text-[10px] font-mono tabular-nums text-fg-tertiary w-8 text-right">
+                                <span class="text-caption font-mono tabular-nums text-fg-tertiary w-8 text-right">
                                     {move || format!("{}%", device_brightness.get())}
                                 </span>
                             </div>
@@ -470,13 +470,13 @@ pub fn DeviceDetail(
                             <MountingSelect
                                 device_id=Signal::derive(move || Some(mount_device_id.clone()))
                                 rotation=Signal::derive(move || mount_rotation)
-                                class="flex-1 border border-edge-subtle bg-surface-sunken/55 px-2.5 py-1.5 text-[11px] text-fg-primary"
+                                class="flex-1 border border-edge-subtle bg-surface-sunken/55 px-2.5 py-1.5 text-caption text-fg-primary"
                             />
                         </div>
 
                         <div class="relative px-4 py-2 bg-surface-overlay/10 border-t border-edge-subtle flex items-center gap-2">
                             <button
-                                class="text-[10px] font-medium px-2 py-1 rounded-md transition-all btn-press flex items-center gap-1"
+                                class="text-caption font-medium px-2 py-1 rounded-md transition-all btn-press flex items-center gap-1"
                                 style=move || {
                                     if enabled {
                                         "color: rgba(255, 99, 99, 0.7); background: rgba(255, 99, 99, 0.06)".to_string()
@@ -495,7 +495,7 @@ pub fn DeviceDetail(
                             </button>
                             // Identify (gated when pairing required)
                             <button
-                                class="text-[10px] font-medium px-2 py-1 rounded-md transition-all btn-press flex items-center gap-1"
+                                class="text-caption font-medium px-2 py-1 rounded-md transition-all btn-press flex items-center gap-1"
                                 class:opacity-40=pairing_required
                                 class:pointer-events-none=pairing_required
                                 disabled=pairing_required
@@ -527,11 +527,11 @@ pub fn DeviceDetail(
                                 <div class="px-4 py-3">
                                     <div class="flex items-center gap-2 mb-2">
                                         <Icon icon=LuInfo width="13px" height="13px" style=format!("color: rgba({hint_rgb}, 0.6)") />
-                                        <h3 class="text-[11px] font-medium" style=format!("color: rgba({hint_rgb}, 0.8)")>
+                                        <h3 class="text-caption font-medium" style=format!("color: rgba({hint_rgb}, 0.8)")>
                                             "No Addressable Zones"
                                         </h3>
                                     </div>
-                                    <p class="text-[10px] text-fg-tertiary/60 leading-relaxed">
+                                    <p class="text-caption text-fg-tertiary leading-relaxed">
                                         "This driver has not reported any controllable LED zones for this device yet."
                                     </p>
                                 </div>
@@ -549,13 +549,13 @@ pub fn DeviceDetail(
                             <div class="rounded-xl bg-surface-raised border border-edge-subtle overflow-hidden edge-glow">
                                 <div class="px-4 py-3 flex items-center justify-between gap-3">
                                     <div>
-                                        <h3 class="text-[11px] font-medium text-fg-secondary mb-0.5">"Simulated display"</h3>
-                                        <p class="text-[10px] text-fg-tertiary/60 leading-relaxed">
+                                        <h3 class="text-caption font-medium text-fg-secondary mb-0.5">"Simulated display"</h3>
+                                        <p class="text-caption text-fg-tertiary leading-relaxed">
                                             "Deleting stops its face rendering and removes it from layouts and scenes."
                                         </p>
                                     </div>
                                     <button
-                                        class="flex items-center gap-1 px-2 py-1 rounded-md text-[10px] font-medium transition-all btn-press shrink-0"
+                                        class="flex items-center gap-1 px-2 py-1 rounded-md text-caption font-medium transition-all btn-press shrink-0"
                                         style="background: rgba(255, 99, 99, 0.08); color: rgb(255, 99, 99); border: 1px solid rgba(255, 99, 99, 0.15)"
                                         on:click=move |_| on_delete_simulator.run(delete_id.clone())
                                     >

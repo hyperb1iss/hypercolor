@@ -154,7 +154,7 @@ pub fn InstallEffectPanel() -> impl IntoView {
                     <div class="flex items-center justify-between gap-3 border-b border-edge-subtle/70 px-4 py-3">
                         <div>
                             <div class="text-sm font-semibold text-fg-primary">"Install Custom Effect"</div>
-                            <div class="text-[11px] text-fg-tertiary">"Preview the artifact metadata before adding it to Hypercolor."</div>
+                            <div class="text-caption text-fg-tertiary">"Preview the artifact metadata before adding it to Hypercolor."</div>
                         </div>
                         <button
                             type="button"
@@ -188,10 +188,10 @@ pub fn InstallEffectPanel() -> impl IntoView {
                                         <div class="flex items-start justify-between gap-3">
                                             <div class="min-w-0">
                                                 <div class="text-sm font-semibold text-fg-primary">{preview_for_title.title}</div>
-                                                <div class="mt-1 truncate text-[11px] text-fg-tertiary">{preview_for_title.file_name}</div>
+                                                <div class="mt-1 truncate text-caption text-fg-tertiary">{preview_for_title.file_name}</div>
                                             </div>
                                             <div
-                                                class="inline-flex items-center gap-1 rounded-full border px-2 py-1 text-[10px] font-medium"
+                                                class="inline-flex items-center gap-1 rounded-full border px-2 py-1 text-caption font-medium"
                                                 class=("bg-status-error/12", has_errors)
                                                 class=("text-status-error", has_errors)
                                                 class=("border-status-error/25", has_errors)
@@ -208,7 +208,7 @@ pub fn InstallEffectPanel() -> impl IntoView {
                                             {preview_for_desc.description.unwrap_or_else(|| "No description metadata found.".to_owned())}
                                         </div>
 
-                                        <div class="mt-4 grid grid-cols-3 gap-2 text-[11px]">
+                                        <div class="mt-4 grid grid-cols-3 gap-2 text-caption">
                                             <div class="rounded-xl border border-edge-subtle/70 bg-surface-base/40 px-3 py-2">
                                                 <div class="text-fg-tertiary">"Author"</div>
                                                 <div class="mt-1 truncate text-fg-primary">{preview_for_meta.author.unwrap_or_else(|| "Unknown".to_owned())}</div>
@@ -230,7 +230,7 @@ pub fn InstallEffectPanel() -> impl IntoView {
                                                 <Icon icon=LuTriangleAlert width="14px" height="14px" />
                                                 "Validation errors"
                                             </div>
-                                            <ul class="space-y-1 text-[11px] text-fg-secondary">
+                                            <ul class="space-y-1 text-caption text-fg-secondary">
                                                 {preview_for_errors.errors.into_iter().map(|error| view! {
                                                     <li>{error}</li>
                                                 }).collect_view()}
@@ -244,7 +244,7 @@ pub fn InstallEffectPanel() -> impl IntoView {
                                                 <Icon icon=LuInfo width="14px" height="14px" />
                                                 "Metadata notes"
                                             </div>
-                                            <ul class="space-y-1 text-[11px] text-fg-secondary">
+                                            <ul class="space-y-1 text-caption text-fg-secondary">
                                                 {preview_for_warnings.warnings.into_iter().map(|warning| view! {
                                                     <li>{warning}</li>
                                                 }).collect_view()}

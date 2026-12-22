@@ -43,7 +43,7 @@ pub fn DeveloperSection(
     view! {
         <section id="section-developer" class="pt-5 pb-3 space-y-0">
             <SectionHeader title="Developer" icon=LuCode />
-            <div class="text-xs text-fg-tertiary/50 -mt-2 mb-4">"Advanced options for development and debugging"</div>
+            <div class="text-xs text-fg-tertiary -mt-2 mb-4">"Advanced options for development and debugging"</div>
             {cfg!(debug_assertions).then(|| view! {
                 <p class="text-xs text-fg-secondary mb-3">{crate::config_state::DEV_CAPTURE_UNLOCK_HINT}</p>
             })}
@@ -112,13 +112,13 @@ fn ShowWelcomeAgainRow() -> impl IntoView {
                     <div class="flex items-center gap-2">
                         <span class="text-sm text-fg-primary font-medium">"Show welcome again"</span>
                         <span
-                            class="text-[9px] font-mono px-1.5 py-0.5 rounded"
+                            class="text-micro font-mono px-1.5 py-0.5 rounded"
                             style="color: rgba(241, 250, 140, 0.7); background: rgba(241, 250, 140, 0.08)"
                         >
                             "app"
                         </span>
                     </div>
-                    <div class="text-xs text-fg-tertiary/70 mt-0.5">
+                    <div class="text-xs text-fg-tertiary mt-0.5">
                         {move || if done.get() {
                             "Reset queued. Restart the app to see the welcome overlay."
                         } else {

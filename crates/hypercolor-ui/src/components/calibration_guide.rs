@@ -159,7 +159,7 @@ pub fn CalibrationGuide(
                     <Icon icon=LuRadar width="15px" height="15px" />
                 </div>
                 <div class="min-w-0">
-                    <div class="text-[11px] font-semibold uppercase tracking-[0.16em] text-fg-secondary">
+                    <div class="text-caption font-semibold uppercase tracking-[0.16em] text-fg-secondary">
                         "Calibration Guide"
                     </div>
                     <p class="text-[12px] leading-relaxed text-fg-tertiary mt-1">
@@ -169,7 +169,7 @@ pub fn CalibrationGuide(
             </div>
 
             <div class="rounded-lg border border-cyan/15 bg-black/20 px-3 py-2.5 mb-3">
-                <div class="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-[0.14em] text-cyan/80 mb-1.5">
+                <div class="flex items-center gap-1.5 text-caption font-mono uppercase tracking-[0.14em] text-cyan/80 mb-1.5">
                     <Icon icon=LuCircleDot width="11px" height="11px" />
                     "Current Pass"
                 </div>
@@ -187,13 +187,13 @@ pub fn CalibrationGuide(
                 <p class="text-[12px] leading-relaxed text-fg-secondary">
                     {move || current_focus.get()}
                 </p>
-                <p class="text-[11px] leading-relaxed text-fg-tertiary mt-2">
+                <p class="text-caption leading-relaxed text-fg-tertiary mt-2">
                     {move || format!("Next recommended pass: {}", next_recommended.get())}
                 </p>
             </div>
 
             <div class="mb-3">
-                <div class="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-[0.14em] text-fg-tertiary/75 mb-2">
+                <div class="flex items-center gap-1.5 text-caption font-mono uppercase tracking-[0.14em] text-fg-tertiary mb-2">
                     <Icon icon=LuZap width="11px" height="11px" />
                     "Recommended Sequence"
                 </div>
@@ -256,24 +256,24 @@ pub fn CalibrationGuide(
                             <div class="rounded-lg border border-edge-subtle/70 bg-black/15 px-3 py-2.5">
                                 <div class="flex items-start gap-2.5">
                                     <div class="w-6 h-6 rounded-md bg-white/5 border border-white/6 flex items-center justify-center shrink-0 mt-0.5">
-                                        <span class="text-[10px] font-mono text-fg-tertiary/75">{index + 1}</span>
+                                        <span class="text-caption font-mono text-fg-tertiary">{index + 1}</span>
                                     </div>
                                     <div class="min-w-0 flex-1">
                                         <div class="flex items-center gap-2 mb-1">
-                                            <span class="text-fg-secondary/80">
+                                            <span class="text-fg-secondary">
                                                 <Icon icon=step.icon width="12px" height="12px" />
                                             </span>
                                             <div class="text-[12px] font-semibold text-fg-secondary">{step.title}</div>
                                         </div>
-                                        <p class="text-[11px] leading-relaxed text-fg-tertiary mb-2">
+                                        <p class="text-caption leading-relaxed text-fg-tertiary mb-2">
                                             {move || description.get()}
                                         </p>
                                         <div class="flex items-center justify-between gap-2">
-                                            <div class="text-[10px] font-mono uppercase tracking-[0.12em] text-fg-tertiary/60 truncate">
+                                            <div class="text-caption font-mono uppercase tracking-[0.12em] text-fg-tertiary truncate">
                                                 {step.preset}
                                             </div>
                                             <button
-                                                class="shrink-0 inline-flex items-center gap-1.5 rounded-md border border-cyan/20 bg-cyan/8 px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-cyan transition-colors hover:bg-cyan/14"
+                                                class="shrink-0 inline-flex items-center gap-1.5 rounded-md border border-cyan/20 bg-cyan/8 px-2 py-1 text-caption font-semibold uppercase tracking-[0.12em] text-cyan transition-colors hover:bg-cyan/14"
                                                 on:click=on_apply
                                             >
                                                 <Icon icon=LuPlay width="10px" height="10px" />
@@ -289,7 +289,7 @@ pub fn CalibrationGuide(
             </div>
 
             <div>
-                <div class="flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-[0.14em] text-fg-tertiary/75 mb-2">
+                <div class="flex items-center gap-1.5 text-caption font-mono uppercase tracking-[0.14em] text-fg-tertiary mb-2">
                     <Icon icon=LuLightbulb width="11px" height="11px" />
                     "Diagnosis Cheatsheet"
                 </div>
@@ -301,8 +301,8 @@ pub fn CalibrationGuide(
                                     <Icon icon=tip.icon width="12px" height="12px" />
                                 </span>
                                 <div class="min-w-0">
-                                    <div class="text-[11px] font-semibold text-fg-secondary">{tip.title}</div>
-                                    <div class="text-[11px] leading-relaxed text-fg-tertiary mt-0.5">{tip.body}</div>
+                                    <div class="text-caption font-semibold text-fg-secondary">{tip.title}</div>
+                                    <div class="text-caption leading-relaxed text-fg-tertiary mt-0.5">{tip.body}</div>
                                 </div>
                             </div>
                         }
@@ -316,7 +316,7 @@ pub fn CalibrationGuide(
 #[component]
 fn GuideChip(#[prop(into)] label: Signal<String>) -> impl IntoView {
     view! {
-        <span class="inline-flex items-center rounded-full border border-white/8 bg-white/5 px-2 py-1 text-[10px] font-mono uppercase tracking-[0.12em] text-fg-tertiary/85">
+        <span class="inline-flex items-center rounded-full border border-white/8 bg-white/5 px-2 py-1 text-caption font-mono uppercase tracking-[0.12em] text-fg-tertiary">
             {move || label.get()}
         </span>
     }

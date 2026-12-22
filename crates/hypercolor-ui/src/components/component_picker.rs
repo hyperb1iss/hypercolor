@@ -255,7 +255,7 @@ pub fn ComponentPicker(
             <button
                 type="button"
                 node_ref=trigger_ref
-                class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-medium transition-all btn-press"
+                class="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-caption font-medium transition-all btn-press"
                 style="color: rgba(128, 255, 234, 0.6); border: 1px solid rgba(128, 255, 234, 0.1)"
                 on:click=move |ev: web_sys::MouseEvent| {
                     ev.stop_propagation();
@@ -278,7 +278,7 @@ pub fn ComponentPicker(
                         >
                             <div class="p-1.5 border-b border-edge-subtle">
                                 <div class="relative">
-                                    <span class="absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none text-fg-tertiary/40">
+                                    <span class="absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none text-fg-tertiary">
                                         <Icon icon=LuSearch width="11px" height="11px" />
                                     </span>
                                     <input
@@ -286,7 +286,7 @@ pub fn ComponentPicker(
                                         node_ref=search_ref
                                         placeholder="Search components..."
                                         class="w-full bg-surface-base/60 border border-edge-subtle rounded-lg pl-6 pr-2 py-1
-                                               text-[11px] text-fg-primary placeholder-fg-tertiary/40
+                                               text-caption text-fg-primary placeholder-fg-tertiary
                                                focus:outline-none focus:border-accent-muted search-glow"
                                         prop:value=move || search.get()
                                         on:input=move |ev| {
@@ -308,7 +308,7 @@ pub fn ComponentPicker(
                                     let results = filtered.get();
                                     if results.is_empty() {
                                         return view! {
-                                            <div class="px-3 py-4 text-center text-[10px] text-fg-tertiary/40">"No components found"</div>
+                                            <div class="px-3 py-4 text-center text-caption text-fg-tertiary">"No components found"</div>
                                         }.into_any();
                                     }
                                     let selected_index = selected_result_index(
@@ -349,12 +349,12 @@ pub fn ComponentPicker(
                                                     <CategoryShape category=category.clone() size=16 />
                                                 </div>
                                                 <div class="flex-1 min-w-0">
-                                                    <div class="text-[11px] text-fg-primary leading-tight">{tname_display}</div>
-                                                    <div class="text-[9px] text-fg-tertiary/40">
+                                                    <div class="text-caption text-fg-primary leading-tight">{tname_display}</div>
+                                                    <div class="text-micro text-edge-strong">
                                                         {vendor} " \u{b7} " <span class="capitalize">{category}</span>
                                                     </div>
                                                 </div>
-                                                <span class="text-[9px] font-mono tabular-nums text-fg-tertiary/40 shrink-0 px-1 py-0.5 rounded bg-surface-overlay/20">
+                                                <span class="text-micro font-mono tabular-nums text-fg-tertiary shrink-0 px-1 py-0.5 rounded bg-surface-overlay/20">
                                                     {led_count}
                                                 </span>
                                             </button>

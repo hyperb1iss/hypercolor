@@ -159,7 +159,7 @@ pub fn ControlPanel(
                 if groups.is_empty() {
                     view! {
                         <div class="text-center py-6">
-                            <div class="text-fg-tertiary/40 text-xs">"No controls available"</div>
+                            <div class="text-fg-tertiary text-xs">"No controls available"</div>
                         </div>
                     }.into_any()
                 } else {
@@ -188,7 +188,7 @@ pub fn ControlPanel(
                                     move || view! {
                                         <div class="flex items-center gap-2.5 mt-3 mb-1.5 px-1">
                                             <div class="h-px flex-1" style=line_style.clone() />
-                                            <h4 class="text-[9px] font-mono uppercase tracking-[0.15em] shrink-0"
+                                            <h4 class="text-micro font-mono uppercase tracking-[0.15em] shrink-0"
                                                 style=label_style>
                                                 {group.clone()}
                                             </h4>

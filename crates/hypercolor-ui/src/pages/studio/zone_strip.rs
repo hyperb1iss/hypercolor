@@ -65,7 +65,7 @@ const MENU_ITEM_CLASS: &str = "dropdown-option flex w-full items-center gap-2.5 
     py-1.5 text-left text-[12px] text-fg-secondary transition-colors hover:text-fg-primary \
     disabled:cursor-not-allowed disabled:opacity-40";
 /// The menu's right-hand readout of an item's current value.
-const MENU_VALUE_CLASS: &str = "font-mono text-[10px] tabular-nums text-fg-tertiary";
+const MENU_VALUE_CLASS: &str = "font-mono text-caption tabular-nums text-fg-tertiary";
 const MENU_DANGER_CLASS: &str = "dropdown-option flex w-full items-center gap-2.5 rounded-md \
     px-2.5 py-1.5 text-left text-[12px] text-status-error transition-colors \
     disabled:cursor-not-allowed disabled:opacity-40";
@@ -434,7 +434,7 @@ pub fn ZoneStrip() -> impl IntoView {
             <Show when=move || !hidden_ids.with(Vec::is_empty)>
                 <button
                     type="button"
-                    class="mb-1 flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[11px] font-medium text-fg-tertiary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary"
+                    class="mb-1 flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-caption font-medium text-fg-tertiary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary"
                     aria-haspopup="menu"
                     title="More zones"
                     on:click=move |ev: web_sys::MouseEvent| {
@@ -1212,7 +1212,7 @@ fn ColorSwatches(
             <button
                 type="button"
                 role="menuitem"
-                class="col-span-4 flex h-6 items-center rounded-md px-1.5 text-[11px] text-fg-tertiary transition-colors hover:text-fg-primary"
+                class="col-span-4 flex h-6 items-center rounded-md px-1.5 text-caption text-fg-tertiary transition-colors hover:text-fg-primary"
                 on:click=move |_| on_pick.run(None)
             >
                 "No color"

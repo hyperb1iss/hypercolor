@@ -237,7 +237,7 @@ pub fn MediaPage() -> impl IntoView {
                 accent=PageAccent::Pink
             >
                 <HeaderTrailing slot>
-                    <span class="shrink-0 text-[11px] font-mono text-fg-tertiary/55 tabular-nums">
+                    <span class="shrink-0 text-caption font-mono text-fg-tertiary tabular-nums">
                         {move || {
                             let total = total_count.get();
                             let shown = u64::try_from(filtered_media.get().len())
@@ -254,7 +254,7 @@ pub fn MediaPage() -> impl IntoView {
                     // header's Install button.
                     <button
                         type="button"
-                        class="flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition-all btn-press disabled:opacity-60 pointer-coarse:min-h-[44px]
+                        class="flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-caption font-medium transition-all btn-press disabled:opacity-60 pointer-coarse:min-h-[44px]
                                text-fg-primary bg-surface-overlay/70 border border-edge-subtle hover:border-accent-muted hover:bg-surface-overlay glow-ring"
                         prop:disabled=move || uploading.get()
                         on:click=move |_| open_file_picker.run(())
@@ -322,7 +322,7 @@ pub fn MediaPage() -> impl IntoView {
                                             >
                                                 <button
                                                     type="button"
-                                                    class="rounded-lg border border-edge-subtle bg-surface-overlay/70 px-3 py-1.5 text-[11px] font-medium text-fg-primary transition-all hover:border-accent-muted hover:bg-surface-overlay btn-press glow-ring"
+                                                    class="rounded-lg border border-edge-subtle bg-surface-overlay/70 px-3 py-1.5 text-caption font-medium text-fg-primary transition-all hover:border-accent-muted hover:bg-surface-overlay btn-press glow-ring"
                                                     on:click=clear_filters
                                                 >
                                                     "Clear filters"
@@ -464,7 +464,7 @@ fn MediaEmptyHero(
                     </span>
                     {move || if uploading.get() { "Uploading..." } else { "Upload media" }}
                 </button>
-                <div class="mt-6 font-mono text-[10px] uppercase tracking-wider text-fg-tertiary/60">
+                <div class="mt-6 font-mono text-caption uppercase tracking-wider text-fg-tertiary">
                     "PNG · JPEG · GIF · WebP · MP4 · Lottie JSON"
                 </div>
             </div>
@@ -602,7 +602,7 @@ fn MediaDetail(
                             </div>
                             <div class="min-w-0 flex-1">
                                 <div class="truncate text-sm font-semibold text-fg-primary">{header_name}</div>
-                                <div class="text-[11px] font-medium" style=format!("color: rgba({accent}, 0.85)")>
+                                <div class="text-caption font-medium" style=format!("color: rgba({accent}, 0.85)")>
                                     {label}
                                 </div>
                             </div>
@@ -611,7 +611,7 @@ fn MediaDetail(
                         <div class="space-y-4 px-4 py-4">
                             <MediaPreview asset=asset on_video_loaded=Some(on_video_loaded) />
 
-                            <div class="grid grid-cols-2 gap-2 text-[11px]">
+                            <div class="grid grid-cols-2 gap-2 text-caption">
                                 <MediaFact label="Type" value=Signal::derive(move || type_text.clone()) />
                                 <MediaFact label="Size" value=Signal::derive(move || size_text.clone()) />
                                 <MediaFact label="Pixels" value=Signal::derive(pixels) />
@@ -621,7 +621,7 @@ fn MediaDetail(
                             </div>
 
                             <label class="block space-y-1.5">
-                                <span class="text-[10px] font-mono uppercase tracking-wide text-fg-tertiary/70">"Name"</span>
+                                <span class="text-caption font-mono uppercase tracking-wide text-fg-tertiary">"Name"</span>
                                 <input
                                     type="text"
                                     class="w-full rounded-lg border border-edge-subtle bg-surface-sunken/55 px-3 py-2 text-sm text-fg-primary focus:border-accent-muted focus:outline-none"
@@ -634,7 +634,7 @@ fn MediaDetail(
                                 />
                             </label>
                             <label class="block space-y-1.5">
-                                <span class="text-[10px] font-mono uppercase tracking-wide text-fg-tertiary/70">"Tags"</span>
+                                <span class="text-caption font-mono uppercase tracking-wide text-fg-tertiary">"Tags"</span>
                                 <input
                                     type="text"
                                     class="w-full rounded-lg border border-edge-subtle bg-surface-sunken/55 px-3 py-2 text-sm text-fg-primary focus:border-accent-muted focus:outline-none"
@@ -679,12 +679,12 @@ fn MediaDetail(
                 }
                 None => view! {
                     <div class="flex flex-col items-center gap-3 px-4 py-12 text-center">
-                        <div class="flex h-11 w-11 items-center justify-center rounded-xl border border-edge-subtle/70 bg-surface-sunken/60 text-fg-tertiary/60">
+                        <div class="flex h-11 w-11 items-center justify-center rounded-xl border border-edge-subtle/70 bg-surface-sunken/60 text-fg-tertiary">
                             <Icon icon=LuImages width="18px" height="18px" />
                         </div>
                         <div>
                             <div class="text-xs font-semibold text-fg-secondary">"Nothing selected"</div>
-                            <div class="mx-auto mt-1 max-w-[24ch] text-[11px] leading-relaxed text-fg-tertiary/75">
+                            <div class="mx-auto mt-1 max-w-[24ch] text-caption leading-relaxed text-fg-tertiary">
                                 "Choose an item from the grid to preview it and edit its details."
                             </div>
                         </div>
@@ -699,7 +699,7 @@ fn MediaDetail(
 fn MediaFact(label: &'static str, #[prop(into)] value: Signal<String>) -> impl IntoView {
     view! {
         <div class="rounded-lg border border-edge-subtle/55 bg-surface-sunken/45 px-2.5 py-2">
-            <div class="font-mono text-[9px] uppercase tracking-wide text-fg-tertiary/55">{label}</div>
+            <div class="font-mono text-micro uppercase tracking-wide text-fg-tertiary">{label}</div>
             <div class="mt-1 truncate text-xs font-medium text-fg-secondary">{move || value.get()}</div>
         </div>
     }

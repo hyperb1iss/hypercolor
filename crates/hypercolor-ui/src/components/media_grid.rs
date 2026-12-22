@@ -153,7 +153,7 @@ fn AssetCard(
                         style=format!("background: rgb({accent}); box-shadow: 0 0 6px rgba({accent}, 0.7)")
                     ></span>
                     <span
-                        class="font-mono text-[10px] font-medium uppercase tracking-wider"
+                        class="font-mono text-caption font-medium uppercase tracking-wider"
                         style=format!("color: rgba({accent}, 0.92)")
                     >
                         {label}
@@ -162,7 +162,7 @@ fn AssetCard(
                 <div class="truncate text-[13px] font-semibold text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.85)]">
                     {name}
                 </div>
-                <div class="truncate font-mono text-[10px] text-white/65 drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">
+                <div class="truncate font-mono text-caption text-white/65 drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]">
                     {meta_line}
                 </div>
             </div>

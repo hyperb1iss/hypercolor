@@ -1357,7 +1357,7 @@ pub fn CanvasPreview(
                     />
                     <div class="absolute top-2 left-1/2 -translate-x-1/2 z-20 pointer-events-none \
                                 px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-sm \
-                                text-[9px] font-mono uppercase tracking-wider">
+                                text-micro font-mono uppercase tracking-wider">
                         {move || if capture_focused.get() {
                             view! { <span class="text-accent">"Input live — Esc releases"</span> }
                                 .into_any()
@@ -1370,7 +1370,7 @@ pub fn CanvasPreview(
             })}
             {if show_fps {
                 Some(view! {
-                    <div class="absolute top-2 right-2 bg-black/70 backdrop-blur-sm px-2 py-0.5 rounded text-[10px] font-mono text-fg-tertiary
+                    <div class="absolute top-2 right-2 bg-black/70 backdrop-blur-sm px-2 py-0.5 rounded text-caption font-mono text-fg-tertiary
                                 transition-opacity duration-300 animate-enter-fade">
                         {move || {
                             let target = fps_target.get();

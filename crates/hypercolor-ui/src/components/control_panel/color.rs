@@ -82,7 +82,7 @@ pub(super) fn render_color_picker(
                     }
                 />
                 <label class="text-xs text-fg-secondary font-medium truncate flex-1 min-w-0">{name.clone()}</label>
-                <span class="text-[10px] font-mono text-fg-tertiary/75 uppercase tabular-nums shrink-0">
+                <span class="text-caption font-mono text-fg-tertiary uppercase tabular-nums shrink-0">
                     {move || color.get().to_uppercase()}
                 </span>
             </div>
@@ -120,7 +120,7 @@ pub(super) fn render_color_picker(
                                 type="text"
                                 class="flex-1 min-w-0 rounded-lg border border-white/[0.06] bg-white/[0.04]
                                        px-2.5 py-1.5 text-xs font-mono uppercase text-fg-primary
-                                       placeholder-fg-tertiary/30 focus:outline-none
+                                       placeholder-fg-tertiary focus:outline-none
                                        focus:border-accent-muted/50 transition-all duration-150"
                                 maxlength="7"
                                 placeholder="#E135FF"

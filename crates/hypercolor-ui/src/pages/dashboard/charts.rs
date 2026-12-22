@@ -123,7 +123,7 @@ pub(super) fn PipelinePanel(
                     <Icon icon=LuLayers width="14px" height="14px" style="color: var(--color-accent)" />
                     <h2 class="text-[13px] font-medium text-fg-secondary">"Pipeline Breakdown"</h2>
                 </div>
-                <div class="text-[10px] font-mono text-fg-tertiary/70">
+                <div class="text-caption font-mono text-fg-tertiary">
                     {move || total_label.get()}
                 </div>
             </div>
@@ -167,7 +167,7 @@ pub(super) fn DistributionPanel(
                     <Icon icon=LuGauge width="14px" height="14px" style="color: var(--color-coral)" />
                     <h2 class="text-[13px] font-medium text-fg-secondary">"Frame Time Distribution"</h2>
                 </div>
-                <div class="text-[10px] font-mono text-fg-tertiary/70">
+                <div class="text-caption font-mono text-fg-tertiary">
                     {move || format!("budget {:.1} ms", budget.get())}
                 </div>
             </div>
@@ -218,7 +218,7 @@ pub(super) fn ThroughputPanel(
                     <Icon icon=LuWifi width="14px" height="14px" style="color: var(--color-status-warning)" />
                     <h2 class="text-[13px] font-medium text-fg-secondary">"WebSocket Throughput"</h2>
                 </div>
-                <div class="text-[10px] font-mono text-fg-tertiary/70">
+                <div class="text-caption font-mono text-fg-tertiary">
                     {move || ws_clients.get()}
                 </div>
             </div>
@@ -285,7 +285,7 @@ pub(super) fn FavoritesPanel() -> impl IntoView {
                     </span>
                     <h2 class="text-[13px] font-medium text-fg-secondary">"Favorites"</h2>
                 </div>
-                <div class="text-[10px] font-mono text-fg-tertiary/70 tabular-nums">
+                <div class="text-caption font-mono text-fg-tertiary tabular-nums">
                     {move || favorites_count.get().to_string()}
                 </div>
             </div>
@@ -331,7 +331,7 @@ fn FavoritesEmpty() -> impl IntoView {
             </div>
             <div class="space-y-1">
                 <p class="text-[12px] font-medium text-fg-secondary">"Nothing pinned yet"</p>
-                <p class="text-[10px] text-fg-tertiary leading-relaxed">
+                <p class="text-caption text-fg-tertiary leading-relaxed">
                     "Tap the heart on any effect to save it here."
                 </p>
             </div>
@@ -559,7 +559,7 @@ fn FavoriteCinemaCard(
                         {move || {
                             if let Some(text) = label() {
                                 view! {
-                                    <span class="text-[11px] leading-tight line-clamp-2 text-white">
+                                    <span class="text-caption leading-tight line-clamp-2 text-white">
                                         {text}
                                     </span>
                                 }.into_any()
@@ -578,7 +578,7 @@ fn FavoriteCinemaCard(
                                             }
                                         />
                                         <span
-                                            class="text-[8px] font-mono uppercase tracking-[0.16em] leading-none capitalize"
+                                            class="text-micro font-mono uppercase tracking-[0.16em] leading-none capitalize"
                                             style=move || format!(
                                                 "color: rgba({}, 0.88); \
                                                  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9)",
@@ -604,7 +604,7 @@ fn FavoriteCinemaCard(
                         // Optional audio-reactive chip.
                         {audio_reactive.then(|| view! {
                             <span
-                                class="inline-flex items-center gap-1 w-fit text-[8.5px] font-mono \
+                                class="inline-flex items-center gap-1 w-fit text-micro font-mono \
                                        px-1.5 py-[1px] rounded-full"
                                 style="background: rgba(255, 106, 193, 0.16); \
                                        color: rgb(255, 180, 218); \

@@ -133,14 +133,14 @@ pub fn DisplayPreviewPage() -> impl IntoView {
 
                         view! {
                             <div class="absolute inset-x-0 top-0 z-10 flex items-start justify-between gap-3 p-4">
-                                <div class="inline-flex min-w-0 items-center gap-2 rounded-full border border-white/12 bg-black/55 px-3 py-1.5 text-[11px] uppercase tracking-[0.18em] text-white/78 backdrop-blur-md">
+                                <div class="inline-flex min-w-0 items-center gap-2 rounded-full border border-white/12 bg-black/55 px-3 py-1.5 text-caption uppercase tracking-[0.18em] text-white/78 backdrop-blur-md">
                                     <Icon icon=LuMonitor width="12" height="12" />
                                     <span class="truncate">{display.name.clone()}</span>
                                     <span class="text-white/35">"·"</span>
                                     <span>{format!("{}x{}", display.width, display.height)}</span>
                                 </div>
                                 {move || face_name.get().map(|name| view! {
-                                    <div class="inline-flex min-w-0 items-center gap-2 rounded-full border border-coral/30 bg-black/55 px-3 py-1.5 text-[11px] uppercase tracking-[0.18em] text-coral backdrop-blur-md">
+                                    <div class="inline-flex min-w-0 items-center gap-2 rounded-full border border-coral/30 bg-black/55 px-3 py-1.5 text-caption uppercase tracking-[0.18em] text-coral backdrop-blur-md">
                                         <Icon icon=LuLayers width="12" height="12" />
                                         <span class="truncate">{name}</span>
                                     </div>

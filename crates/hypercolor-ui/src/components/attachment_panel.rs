@@ -118,7 +118,7 @@ pub fn WiringPanel(
             <div class="relative flex items-center justify-between px-4 py-2.5 border-b border-edge-subtle">
                 <div class="flex items-center gap-2">
                     <Icon icon=LuLayers width="12px" height="12px" style="color: rgba(128, 255, 234, 0.85)" />
-                    <h3 class="text-[10px] font-mono uppercase tracking-[0.16em] font-semibold text-fg-secondary">"Channels"</h3>
+                    <h3 class="text-caption font-mono uppercase tracking-[0.16em] font-semibold text-fg-secondary">"Channels"</h3>
                 </div>
                 // Animated accent bar across the header bottom
                 <div class="absolute bottom-0 left-0 right-0 h-[1px]"
@@ -127,7 +127,7 @@ pub fn WiringPanel(
 
             <div>
                 <Suspense fallback=|| view! {
-                    <div class="text-[10px] text-fg-tertiary animate-pulse py-3 px-4">"Loading..."</div>
+                    <div class="text-caption text-fg-tertiary animate-pulse py-3 px-4">"Loading..."</div>
                 }>
                     {move || {
                         let all_templates = templates.get().map(|t| t.to_vec()).unwrap_or_default();
@@ -148,7 +148,7 @@ pub fn WiringPanel(
                                 }).cloned().collect::<Vec<_>>();
                                 if slots.is_empty() && missing.is_empty() {
                                     return view! {
-                                        <div class="text-[10px] text-fg-tertiary/50 text-center py-4 px-4">
+                                        <div class="text-caption text-fg-tertiary text-center py-4 px-4">
                                             "No channels"
                                         </div>
                                     }.into_any();
@@ -282,7 +282,7 @@ pub fn WiringPanel(
                                                          on:click=move |_| set_expanded.update(|v| *v = !*v)>
                                                         // Expand/collapse chevron
                                                         <div
-                                                            class="w-3 h-3 shrink-0 text-fg-tertiary/40 transition-transform duration-150"
+                                                            class="w-3 h-3 shrink-0 text-fg-tertiary transition-transform duration-150"
                                                             class=("rotate-90", move || expanded.get())
                                                         >
                                                             <Icon icon=LuChevronRight width="12px" height="12px" />
@@ -304,7 +304,7 @@ pub fn WiringPanel(
                                                                 view! {
                                                                     <input
                                                                         type="text"
-                                                                        class="bg-surface-overlay border border-edge-subtle rounded px-1.5 py-0.5 text-[11px] text-fg-primary
+                                                                        class="bg-surface-overlay border border-edge-subtle rounded px-1.5 py-0.5 text-caption text-fg-primary
                                                                                focus:outline-none focus:border-accent-muted w-full"
                                                                         prop:value=move || name_input.get()
                                                                         on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()
@@ -338,7 +338,7 @@ pub fn WiringPanel(
                                                                         }
                                                                     >
                                                                         {move || channel_name.get()}
-                                                                        <span class="w-2.5 h-2.5 text-fg-tertiary/25 shrink-0">
+                                                                        <span class="w-2.5 h-2.5 text-fg-tertiary shrink-0">
                                                                             <Icon icon=LuPencil width="10px" height="10px" />
                                                                         </span>
                                                                     </span>
@@ -347,13 +347,13 @@ pub fn WiringPanel(
                                                         </div>
 
                                                         // LED count — glows in the channel accent
-                                                        <span class="text-[10px] font-mono tabular-nums font-semibold shrink-0"
+                                                        <span class="text-caption font-mono tabular-nums font-semibold shrink-0"
                                                               style=format!(
                                                                   "color: rgba({accent}, 0.85); \
                                                                    text-shadow: 0 0 8px rgba({accent}, 0.25)"
                                                               )>
                                                             {slot.led_count}
-                                                            <span class="text-[8px] opacity-60 ml-0.5">"LED"</span>
+                                                            <span class="text-micro opacity-60 ml-0.5">"LED"</span>
                                                         </span>
 
                                                         // Component count badge (collapsed only)
@@ -361,7 +361,7 @@ pub fn WiringPanel(
                                                             let component_count = initial_drafts.len();
                                                             (component_count > 0).then(|| view! {
                                                                 <Show when=move || !expanded.get()>
-                                                                    <span class="text-[9px] font-mono tabular-nums px-1.5 py-0.5 rounded-full shrink-0"
+                                                                    <span class="text-micro font-mono tabular-nums px-1.5 py-0.5 rounded-full shrink-0"
                                                                           style=format!(
                                                                               "color: rgba({accent}, 0.7); \
                                                                                background: rgba({accent}, 0.10); \
@@ -380,7 +380,7 @@ pub fn WiringPanel(
                                                                 <button
                                                                     class="touch-reveal touch-hit relative w-5 h-5 flex items-center justify-center rounded shrink-0
                                                                            opacity-0 group-hover/slot:opacity-100 transition-opacity
-                                                                           text-fg-tertiary/40 hover:text-accent btn-press"
+                                                                           text-fg-tertiary hover:text-accent btn-press"
                                                                     title="Identify channel"
                                                                     on:click={
                                                                         let did = did.clone();
@@ -646,7 +646,7 @@ pub fn WiringPanel(
                                                                                     type="text"
                                                                                     placeholder=placeholder
                                                                                     class="flex-1 min-w-0 bg-transparent text-[12px] text-fg-primary
-                                                                                           placeholder-fg-tertiary/30 focus:outline-none border-none p-0"
+                                                                                           placeholder-fg-tertiary focus:outline-none border-none p-0"
                                                                                     prop:value=move || name_sig.get()
                                                                                     on:input=move |ev| {
                                                                                         let val = Input::from_event(ev).value_string().unwrap_or_default();
@@ -673,7 +673,7 @@ pub fn WiringPanel(
                                                                                 <input
                                                                                     type="number" min="1" max=slot_max_leds.to_string()
                                                                                     class="w-14 bg-surface-base/40 border border-edge-subtle rounded px-1.5 py-0.5
-                                                                                           text-[11px] font-mono tabular-nums text-right shrink-0
+                                                                                           text-caption font-mono tabular-nums text-right shrink-0
                                                                                            focus:outline-none focus:border-cyan/30"
                                                                                     style="color: rgba(128, 255, 234, 0.8)"
                                                                                     prop:value=move || strip_led_count.get().to_string()
@@ -694,7 +694,7 @@ pub fn WiringPanel(
                                                                                     <input
                                                                                         type="number" min="1" max="64"
                                                                                         class="w-10 bg-surface-base/40 border border-edge-subtle rounded px-1 py-0.5
-                                                                                               text-[11px] font-mono tabular-nums text-right
+                                                                                               text-caption font-mono tabular-nums text-right
                                                                                                focus:outline-none focus:border-cyan/30"
                                                                                         style="color: rgba(128, 255, 234, 0.8)"
                                                                                         prop:value=move || matrix_cols_sig.get().to_string()
@@ -710,11 +710,11 @@ pub fn WiringPanel(
                                                                                             }
                                                                                         }
                                                                                     />
-                                                                                    <span class="text-[9px] text-fg-tertiary/30">{"\u{00d7}"}</span>
+                                                                                    <span class="text-micro text-edge-strong">{"\u{00d7}"}</span>
                                                                                     <input
                                                                                         type="number" min="1" max="64"
                                                                                         class="w-10 bg-surface-base/40 border border-edge-subtle rounded px-1 py-0.5
-                                                                                               text-[11px] font-mono tabular-nums text-right
+                                                                                               text-caption font-mono tabular-nums text-right
                                                                                                focus:outline-none focus:border-cyan/30"
                                                                                         style="color: rgba(128, 255, 234, 0.8)"
                                                                                         prop:value=move || matrix_rows_sig.get().to_string()
@@ -735,7 +735,7 @@ pub fn WiringPanel(
                                                                             attachment_editor::ComponentDraft::Component { template_id } => {
                                                                                 let count = templates_for_summary.with_value(|ts| ts.iter().find(|t| t.id == *template_id).map(|t| t.led_count)).unwrap_or(0);
                                                                                 view! {
-                                                                                    <span class="text-[10px] font-mono tabular-nums shrink-0"
+                                                                                    <span class="text-caption font-mono tabular-nums shrink-0"
                                                                                           style=format!("color: rgba({accent}, 0.7)")>
                                                                                         {count} " LEDs"
                                                                                     </span>
@@ -748,7 +748,7 @@ pub fn WiringPanel(
                                                                         <button
                                                                             class="touch-reveal touch-hit relative w-5 h-5 flex items-center justify-center rounded shrink-0
                                                                                    opacity-0 group-hover/row:opacity-100 transition-opacity
-                                                                                   text-fg-tertiary/40 hover:text-accent btn-press
+                                                                                   text-fg-tertiary hover:text-accent btn-press
                                                                                    disabled:opacity-0 disabled:pointer-events-none"
                                                                             title="Identify component"
                                                                             disabled=move || persisted_sig.get().is_none()
@@ -778,7 +778,7 @@ pub fn WiringPanel(
                                                                         <button
                                                                             class="touch-reveal touch-hit relative w-5 h-5 flex items-center justify-center rounded shrink-0
                                                                                    opacity-0 group-hover/row:opacity-100 transition-opacity
-                                                                                   text-fg-tertiary/40 hover:text-status-error btn-press"
+                                                                                   text-fg-tertiary hover:text-status-error btn-press"
                                                                             on:click=move |_| {
                                                                                 set_drafts.update(|rows| { rows.retain(|r| r.row_id != row_id); });
                                                                             }
@@ -790,14 +790,14 @@ pub fn WiringPanel(
                                                             }
                                                         />
                                                         <Show when=move || drafts.with(Vec::is_empty)>
-                                                            <div class="text-[10px] text-fg-tertiary/40 py-1.5">"No components"</div>
+                                                            <div class="text-caption text-fg-tertiary py-1.5">"No components"</div>
                                                         </Show>
 
                                                         // Add + save buttons — compact inline strip
                                                         <div class="flex items-center justify-between pt-1.5 mt-1 border-t border-edge-subtle/20">
                                                             <div class="flex items-center gap-1">
                                                                 <button
-                                                                    class="text-[10px] font-medium px-2 py-1 rounded-md transition-all btn-press flex items-center gap-1"
+                                                                    class="text-caption font-medium px-2 py-1 rounded-md transition-all btn-press flex items-center gap-1"
                                                                     style=format!("color: rgba({accent}, 0.75); background: rgba({accent}, 0.06)")
                                                                     on:click=add_strip
                                                                 >
@@ -805,7 +805,7 @@ pub fn WiringPanel(
                                                                     "Strip"
                                                                 </button>
                                                                 <button
-                                                                    class="text-[10px] font-medium px-2 py-1 rounded-md transition-all btn-press flex items-center gap-1"
+                                                                    class="text-caption font-medium px-2 py-1 rounded-md transition-all btn-press flex items-center gap-1"
                                                                     style=format!("color: rgba({accent}, 0.75); background: rgba({accent}, 0.06)")
                                                                     on:click=add_matrix
                                                                 >
@@ -822,7 +822,7 @@ pub fn WiringPanel(
                                                                     let s = summary.get();
                                                                     (s.overflow_leds > 0).then(|| view! {
                                                                         <span
-                                                                            class="text-[9px] font-mono"
+                                                                            class="text-micro font-mono"
                                                                             style="color: rgb(255, 99, 99)"
                                                                             title="This channel's hardware capacity is exceeded. Reduce the component(s) or remove one."
                                                                         >
@@ -832,7 +832,7 @@ pub fn WiringPanel(
                                                                 }}
                                                                 <Show when=move || is_dirty.get()>
                                                                     <button
-                                                                        class="text-[10px] font-semibold px-2.5 py-1 rounded-md transition-all btn-press disabled:opacity-30
+                                                                        class="text-caption font-semibold px-2.5 py-1 rounded-md transition-all btn-press disabled:opacity-30
                                                                                flex items-center gap-1"
                                                                         style=format!(
                                                                             "color: rgb({accent}); \
@@ -858,7 +858,7 @@ pub fn WiringPanel(
                                 }.into_any()
                             }
                             Err(error) => view! {
-                                <div class="text-[10px] text-status-error py-2">{error.to_string()}</div>
+                                <div class="text-caption text-status-error py-2">{error.to_string()}</div>
                             }.into_any(),
                         })
                     }}

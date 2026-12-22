@@ -143,7 +143,7 @@ pub fn WelcomeOverlay() -> impl IntoView {
                             </div>
                         </div>
                     </div>
-                    <div class="mt-2 text-sm text-fg-tertiary/80 leading-relaxed">
+                    <div class="mt-2 text-sm text-fg-tertiary leading-relaxed">
                         "Orchestrate every RGB device in your setup from one place. \
                          Network lights, motherboard zones, and ambient capture \
                          live in a single canvas."
@@ -362,7 +362,7 @@ fn AutostartRow(#[prop(into)] enabled: Signal<bool>, on_toggle: Callback<()>) ->
         >
             <div class="min-w-0">
                 <div class="text-sm text-fg-primary font-medium">"Start at sign in"</div>
-                <div class="text-xs text-fg-tertiary/70 mt-0.5">
+                <div class="text-xs text-fg-tertiary mt-0.5">
                     "Launch Hypercolor in the tray when you log in. Toggle later in Settings."
                 </div>
             </div>
@@ -400,7 +400,7 @@ fn WelcomePoint(label: &'static str, description: &'static str) -> impl IntoView
             />
             <div class="min-w-0">
                 <div class="text-sm text-fg-primary font-medium">{label}</div>
-                <div class="text-xs text-fg-tertiary/70 leading-snug">{description}</div>
+                <div class="text-xs text-fg-tertiary leading-snug">{description}</div>
             </div>
         </div>
     }

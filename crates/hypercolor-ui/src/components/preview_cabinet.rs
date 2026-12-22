@@ -409,7 +409,7 @@ pub fn PreviewCabinet(
                                     </h3>
                                     {(!author.is_empty()).then(|| view! {
                                         <span
-                                            class="text-[10px] font-mono uppercase tracking-wider shrink-0 truncate \
+                                            class="text-caption font-mono uppercase tracking-wider shrink-0 truncate \
                                                    max-w-[140px] drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]"
                                             style:color=move || format!("rgba({}, 0.65)", meta_tint.get())
                                         >
@@ -420,7 +420,7 @@ pub fn PreviewCabinet(
 
                                 {(!description.is_empty()).then(|| view! {
                                     <p
-                                        class="text-[11px] line-clamp-2 leading-relaxed mb-2 \
+                                        class="text-caption line-clamp-2 leading-relaxed mb-2 \
                                                drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]"
                                         class:animate-effect-swap-2=move || igniting.get()
                                         style:color=move || format!("rgba({}, 0.88)", body_tint.get())
@@ -440,7 +440,7 @@ pub fn PreviewCabinet(
                                             style:box-shadow=move || format!("0 0 6px rgba({}, 0.75)", accent_rgb.get())
                                         />
                                         <span
-                                            class="text-[10px] font-mono uppercase tracking-wider capitalize truncate \
+                                            class="text-caption font-mono uppercase tracking-wider capitalize truncate \
                                                    drop-shadow-[0_1px_3px_rgba(0,0,0,0.85)]"
                                             style:color=move || format!("rgb({})", meta_tint.get())
                                         >
@@ -450,7 +450,7 @@ pub fn PreviewCabinet(
                                     <div class="flex items-center gap-1.5 shrink-0">
                                         {is_calibration.then(|| view! {
                                             <span
-                                                class="inline-flex items-center gap-1 text-[9px] font-mono px-1.5 py-0.5 rounded-full bg-cyan/14 text-cyan backdrop-blur-sm"
+                                                class="inline-flex items-center gap-1 text-micro font-mono px-1.5 py-0.5 rounded-full bg-cyan/14 text-cyan backdrop-blur-sm"
                                                 title="Layout setup and calibration tool"
                                             >
                                                 <Icon icon=LuRadar width="11px" height="11px" />
@@ -461,7 +461,7 @@ pub fn PreviewCabinet(
                                             let icon = if is_html { LuGlobe } else { LuCode };
                                             view! {
                                                 <span
-                                                    class="inline-flex items-center text-[9px] font-mono px-1.5 py-0.5 \
+                                                    class="inline-flex items-center text-micro font-mono px-1.5 py-0.5 \
                                                            rounded-full bg-white/5 backdrop-blur-sm"
                                                     style:color=move || format!("rgba({}, 0.85)", meta_tint.get())
                                                 >
@@ -529,7 +529,7 @@ pub fn PreviewCabinet(
                             <Icon icon=LuZap width="12px" height="12px" />
                         </span>
                         <span
-                            class="text-[9px] font-mono uppercase tracking-[0.18em] font-semibold"
+                            class="text-micro font-mono uppercase tracking-[0.18em] font-semibold"
                             style=move || format!("color: rgb({})", label_tint.get())
                         >
                             "Preset"
@@ -563,7 +563,7 @@ pub fn PreviewCabinet(
                             }.into_any()
                         } else {
                             view! {
-                                <div class="flex items-center h-[30px] text-[10px] font-mono uppercase tracking-[0.14em] text-[var(--text-tertiary)]/60">
+                                <div class="flex items-center h-[30px] text-caption font-mono uppercase tracking-[0.14em] text-[var(--text-tertiary)]/60">
                                     "Pick an effect to load presets"
                                 </div>
                             }.into_any()

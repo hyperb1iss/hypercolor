@@ -42,7 +42,7 @@ pub(super) fn render_text_input(
                 type="text"
                 class="flex-1 min-w-0 bg-surface-sunken border border-edge-subtle rounded-lg px-2.5 py-1.5 text-xs text-fg-primary
                        focus:outline-none focus:border-accent-muted glow-ring
-                       placeholder-fg-tertiary/40 transition-all duration-150"
+                       placeholder-fg-tertiary transition-all duration-150"
                 prop:value=move || text.get()
                 on:change=move |ev| {
                     let event = Change::from_event(ev);

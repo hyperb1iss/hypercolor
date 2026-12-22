@@ -640,7 +640,7 @@ fn LayoutMenu(
                     height="12px"
                     style="color: var(--color-accent)"
                 />
-                <span class="text-[10px] font-mono uppercase tracking-[0.16em] font-semibold text-accent">
+                <span class="text-caption font-mono uppercase tracking-[0.16em] font-semibold text-accent">
                     "Dashboard panels"
                 </span>
             </div>
@@ -659,7 +659,7 @@ fn LayoutMenu(
                                     type="button"
                                     aria-pressed=visible.to_string()
                                     class="flex items-center gap-2.5 px-2 py-1.5 rounded-md text-left \
-                                           text-[11px] transition-colors hover:bg-surface-hover/40"
+                                           text-caption transition-colors hover:bg-surface-hover/40"
                                     on:click=move |_| {
                                         if visible {
                                             on_hide.run(id);
@@ -672,7 +672,7 @@ fn LayoutMenu(
                                         class="shrink-0 inline-flex items-center justify-center w-4 h-4 rounded \
                                                transition-all"
                                         class=("text-accent", move || visible)
-                                        class=("text-fg-tertiary/40", move || !visible)
+                                        class=("text-fg-tertiary", move || !visible)
                                         style=if visible {
                                             "background: rgba(225, 53, 255, 0.12); \
                                              border: 1px solid rgba(225, 53, 255, 0.35)"
@@ -694,7 +694,7 @@ fn LayoutMenu(
                                     >
                                         {id.label()}
                                     </span>
-                                    <span class=label_class(LabelSize::Micro, LabelTone::Subtle)>
+                                    <span class=label_class(LabelSize::Micro, LabelTone::Default)>
                                         {config.width.label()}
                                     </span>
                                 </button>
@@ -708,7 +708,7 @@ fn LayoutMenu(
 
             <button
                 type="button"
-                class="w-full px-3 py-2.5 flex items-center gap-2 text-[11px] text-fg-tertiary \
+                class="w-full px-3 py-2.5 flex items-center gap-2 text-caption text-fg-tertiary \
                        hover:text-accent hover:bg-accent/5 transition-colors"
                 on:click=move |_| on_reset.run(())
             >

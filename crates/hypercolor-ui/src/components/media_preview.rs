@@ -243,7 +243,7 @@ pub fn VideoClipPlayer(
                     class="slider-silk h-1.5 flex-1"
                     on:input=seek
                 />
-                <span class="shrink-0 font-mono text-[11px] tabular-nums text-fg-tertiary">
+                <span class="shrink-0 font-mono text-caption tabular-nums text-fg-tertiary">
                     {move || {
                         format!("{} / {}", format_timecode(current.get()), format_timecode(duration.get()))
                     }}
@@ -272,7 +272,7 @@ pub fn VideoClipPlayer(
                 <div class="flex items-center gap-1">
                     <button
                         type="button"
-                        class="flex h-7 items-center justify-center rounded-md px-2 font-mono text-[11px] tabular-nums text-fg-tertiary player-btn hover:text-fg-secondary"
+                        class="flex h-7 items-center justify-center rounded-md px-2 font-mono text-caption tabular-nums text-fg-tertiary player-btn hover:text-fg-secondary"
                         title="Playback speed"
                         on:click=cycle_speed
                     >

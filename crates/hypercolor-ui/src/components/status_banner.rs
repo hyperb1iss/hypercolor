@@ -53,10 +53,10 @@ impl StatusBannerTone {
     pub fn title_class(self) -> &'static str {
         match self {
             Self::Warning => {
-                "text-[11px] font-semibold uppercase tracking-[0.16em] text-status-warning/82"
+                "text-caption font-semibold uppercase tracking-[0.16em] text-status-warning/82"
             }
             Self::Error => {
-                "text-[11px] font-semibold uppercase tracking-[0.16em] text-status-error/85"
+                "text-caption font-semibold uppercase tracking-[0.16em] text-status-error/85"
             }
         }
     }

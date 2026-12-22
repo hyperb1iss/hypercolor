@@ -80,7 +80,7 @@ const DISCLOSURE_CHEVRON: &str =
     "flex shrink-0 transition-transform duration-150 group-open/disclosure:rotate-90";
 
 const TARGET_CHIP: &str = "group/target inline-flex min-w-0 max-w-[13rem] items-center gap-1 rounded-full border \
-     border-edge-subtle bg-surface-overlay py-0.5 pl-1.5 pr-1 text-[10px] font-medium \
+     border-edge-subtle bg-surface-overlay py-0.5 pl-1.5 pr-1 text-caption font-medium \
      text-fg-secondary transition-colors hover:border-accent-muted hover:text-fg-primary";
 
 /// Icon, accent RGB triplet, and kind word for a layer source — the
@@ -444,7 +444,7 @@ pub fn LayerRow(
                         label_class="font-medium"
                     />
                     <Show when=move || meets_backdrop.get()>
-                        <p class="px-1 text-[10px] leading-relaxed text-fg-tertiary">
+                        <p class="px-1 text-caption leading-relaxed text-fg-tertiary">
                             {move || face_blend_option(blend_mode.get()).blurb}
                         </p>
                     </Show>
@@ -481,7 +481,7 @@ pub fn LayerRow(
                                 view! {
                                     <button
                                         type="button"
-                                        class="rounded-md border px-2 py-1 text-[10px] font-medium transition-colors btn-press"
+                                        class="rounded-md border px-2 py-1 text-caption font-medium transition-colors btn-press"
                                         class=("border-accent-muted", is_active)
                                         class=("bg-accent/10", is_active)
                                         class=("text-fg-primary", is_active)
@@ -551,7 +551,7 @@ pub fn LayerRow(
                         {move || health_pill(health.get())}
                     </div>
                     <div class="col-span-2 col-start-2 row-start-2 flex min-w-0 items-center gap-1.5">
-                        <span class="shrink-0 text-[10px] font-mono uppercase tracking-[0.12em] text-fg-tertiary/65">
+                        <span class="shrink-0 text-caption font-mono uppercase tracking-[0.12em] text-fg-tertiary">
                             {kind_word}
                         </span>
                         {move || {
@@ -561,7 +561,7 @@ pub fn LayerRow(
                                     TargetWords::WholeZone => None,
                                     TargetWords::Outputs { label, .. } => Some(view! {
                                         <span
-                                            class="inline-flex min-w-0 max-w-[13rem] items-center gap-1 rounded-full border border-edge-subtle bg-surface-overlay px-1.5 py-0.5 text-[10px] font-medium text-fg-secondary"
+                                            class="inline-flex min-w-0 max-w-[13rem] items-center gap-1 rounded-full border border-edge-subtle bg-surface-overlay px-1.5 py-0.5 text-caption font-medium text-fg-secondary"
                                             title=format!("Applies to {detail}")
                                             data-layer-target="fixed"
                                         >
@@ -574,7 +574,7 @@ pub fn LayerRow(
                                     .into_any()),
                                     TargetWords::Dormant => Some(view! {
                                         <span
-                                            class="inline-flex min-w-0 items-center gap-1 rounded-full border border-status-warning/30 bg-status-warning/10 px-1.5 py-0.5 text-[10px] font-medium text-status-warning"
+                                            class="inline-flex min-w-0 items-center gap-1 rounded-full border border-status-warning/30 bg-status-warning/10 px-1.5 py-0.5 text-caption font-medium text-status-warning"
                                             title="Its outputs have left this zone, so it draws nothing."
                                             data-layer-target="dormant"
                                         >
@@ -591,7 +591,7 @@ pub fn LayerRow(
                                 TargetWords::WholeZone => view! {
                                     <button
                                         type="button"
-                                        class="min-w-0 truncate rounded px-1 text-[10px] text-fg-tertiary transition-colors hover:bg-surface-hover/40 hover:text-fg-secondary"
+                                        class="min-w-0 truncate rounded px-1 text-caption text-fg-tertiary transition-colors hover:bg-surface-hover/40 hover:text-fg-secondary"
                                         aria-haspopup="dialog"
                                         aria-label=move || format!("{} applies to the whole zone", title.get())
                                         title="Choose what this layer applies to"
@@ -643,7 +643,7 @@ pub fn LayerRow(
                                     view! {
                                         <button
                                             type="button"
-                                            class="inline-flex min-w-0 items-center gap-1 rounded-full border border-status-warning/30 bg-status-warning/10 px-1.5 py-0.5 text-[10px] font-medium text-status-warning transition-colors hover:border-status-warning/60"
+                                            class="inline-flex min-w-0 items-center gap-1 rounded-full border border-status-warning/30 bg-status-warning/10 px-1.5 py-0.5 text-caption font-medium text-status-warning transition-colors hover:border-status-warning/60"
                                             aria-haspopup="dialog"
                                             aria-label=move || format!("{} applies to outputs that are not in this zone", title.get())
                                             title="Its outputs have left this zone, so it draws nothing. Choose other outputs, or remove it."
@@ -657,7 +657,7 @@ pub fn LayerRow(
                                         </button>
                                         <button
                                             type="button"
-                                            class="shrink-0 rounded px-1 text-[10px] font-medium text-fg-tertiary transition-colors hover:bg-status-error/10 hover:text-status-error"
+                                            class="shrink-0 rounded px-1 text-caption font-medium text-fg-tertiary transition-colors hover:bg-status-error/10 hover:text-status-error"
                                             aria-label=move || format!("Remove {}", title.get())
                                             on:click=move |_| delete_layer(
                                                 zone_id.clone(),
@@ -782,7 +782,7 @@ pub fn LayerRow(
                                 }
                             }
                         >
-                            <summary class="flex cursor-pointer items-center gap-1.5 px-3 py-2 text-[11px] font-semibold text-fg-secondary">
+                            <summary class="flex cursor-pointer items-center gap-1.5 px-3 py-2 text-caption font-semibold text-fg-secondary">
                                 <span class=DISCLOSURE_CHEVRON>
                                     <Icon icon=LuChevronRight width="12px" height="12px" />
                                 </span>
@@ -841,7 +841,7 @@ pub fn LayerRow(
                         }
                     }
                 >
-                    <summary class="flex cursor-pointer items-center gap-1.5 px-3 py-2 text-[11px] font-semibold text-fg-secondary">
+                    <summary class="flex cursor-pointer items-center gap-1.5 px-3 py-2 text-caption font-semibold text-fg-secondary">
                         <span class=DISCLOSURE_CHEVRON>
                             <Icon icon=LuChevronRight width="12px" height="12px" />
                         </span>
@@ -851,7 +851,7 @@ pub fn LayerRow(
                             // space so the first edit doesn't shift the sliders.
                             <button
                                 type="button"
-                                class="ml-auto -my-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium text-fg-tertiary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary btn-press disabled:cursor-not-allowed disabled:opacity-40"
+                                class="ml-auto -my-0.5 rounded px-1.5 py-0.5 text-caption font-medium text-fg-tertiary transition-colors hover:bg-surface-hover/40 hover:text-fg-primary btn-press disabled:cursor-not-allowed disabled:opacity-40"
                                 disabled=locked
                                 title=move || refusal.get().unwrap_or_else(|| {
                                     "Reset fit, brightness, saturation, tint and scale".to_owned()
@@ -895,7 +895,7 @@ pub fn LayerRow(
                                         }
                                     })
                                     placeholder="Fit"
-                                    class="border border-edge-subtle bg-surface-sunken/55 px-2.5 py-1.5 text-[11px] text-fg-primary"
+                                    class="border border-edge-subtle bg-surface-sunken/55 px-2.5 py-1.5 text-caption text-fg-primary"
                                     label_class="font-mono"
                                 />
                                 <div class="space-y-0.5">
@@ -1069,7 +1069,7 @@ fn health_pill(health: Option<LayerHealth>) -> impl IntoView {
         Some(view! {
             <span
                 class=format!(
-                    "shrink-0 rounded-full border px-1.5 py-0.5 text-[9px] font-semibold \
+                    "shrink-0 rounded-full border px-1.5 py-0.5 text-micro font-semibold \
                      uppercase tracking-wide {classes}",
                 )
                 title=tooltip

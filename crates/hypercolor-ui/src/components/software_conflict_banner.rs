@@ -189,7 +189,7 @@ pub fn SoftwareConflictBanner(state: SoftwareConflictsState) -> impl IntoView {
                                 <CheckAgainButton state=state />
                             </div>
                             {move || state.stale.get().map(|note| view! {
-                                <p class="mt-1 text-[11px] leading-4 text-fg-tertiary">{note}</p>
+                                <p class="mt-1 text-caption leading-4 text-fg-tertiary">{note}</p>
                             })}
                             <ul class="mt-2 space-y-3">
                                 {conflicts.into_iter().map(|conflict| view! {
@@ -222,7 +222,7 @@ fn ConflictRow(conflict: SoftwareConflict, state: SoftwareConflictsState) -> imp
                 </p>
                 <p class="mt-1 text-sm leading-5 text-fg-secondary">{conflict.remedy}</p>
                 {detected.map(|names| view! {
-                    <p class="mt-1 text-[11px] leading-4 text-fg-tertiary break-words">
+                    <p class="mt-1 text-caption leading-4 text-fg-tertiary break-words">
                         "Detected as "
                         <span class="font-mono">{names}</span>
                     </p>
@@ -248,7 +248,7 @@ fn CheckAgainButton(state: SoftwareConflictsState) -> impl IntoView {
     view! {
         <button
             type="button"
-            class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-all btn-press shrink-0 disabled:opacity-60
+            class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-caption font-medium transition-all btn-press shrink-0 disabled:opacity-60
                    text-fg-primary bg-surface-overlay/70 border border-edge-subtle hover:border-accent-muted hover:bg-surface-overlay glow-ring"
             prop:disabled=move || scanning.get()
             on:click=move |_| state.check_again()
@@ -266,7 +266,7 @@ fn CheckAgainButton(state: SoftwareConflictsState) -> impl IntoView {
 #[component]
 pub fn SoftwareConflictHint(text: String) -> impl IntoView {
     view! {
-        <div class="flex items-start gap-1.5 text-[11px] leading-4 text-fg-secondary">
+        <div class="flex items-start gap-1.5 text-caption leading-4 text-fg-secondary">
             <span class="mt-px inline-flex shrink-0 text-status-warning/90">
                 <Icon icon=LuTriangleAlert width="11px" height="11px" />
             </span>

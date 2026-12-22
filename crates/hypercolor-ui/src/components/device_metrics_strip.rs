@@ -93,7 +93,7 @@ pub fn DeviceMetricsStrip(
             class:opacity-60=move || !has_entry.get()
         >
             <span
-                class="text-[10px] font-mono tabular-nums leading-none whitespace-nowrap"
+                class="text-caption font-mono tabular-nums leading-none whitespace-nowrap"
                 style=move || format!("color: {}", fps_color.get())
                 title=move || {
                     entry
@@ -109,16 +109,16 @@ pub fn DeviceMetricsStrip(
             >
                 {move || fps_line.get().unwrap_or_else(|| "-- fps".to_owned())}
             </span>
-            <span class="text-[8px] text-fg-tertiary/30">{"\u{b7}"}</span>
+            <span class="text-micro text-edge-strong">{"\u{b7}"}</span>
             <span
-                class="text-[10px] font-mono tabular-nums text-fg-tertiary/80 leading-none whitespace-nowrap"
+                class="text-caption font-mono tabular-nums text-fg-tertiary leading-none whitespace-nowrap"
                 title="Payload bandwidth estimate (excludes transport framing)"
             >
                 {move || bandwidth_label.get().unwrap_or_else(|| "-- bps".to_owned())}
             </span>
-            <span class="text-[8px] text-fg-tertiary/30">{"\u{b7}"}</span>
+            <span class="text-micro text-edge-strong">{"\u{b7}"}</span>
             <span
-                class="text-[10px] font-mono tabular-nums leading-none whitespace-nowrap"
+                class="text-caption font-mono tabular-nums leading-none whitespace-nowrap"
                 style=move || format!("color: {}", error_color.get())
                 title=move || {
                     last_error_tooltip
