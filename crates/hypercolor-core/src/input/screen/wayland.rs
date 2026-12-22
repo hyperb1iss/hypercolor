@@ -3301,8 +3301,8 @@ impl AnalysisExchange {
         }
     }
 
-    fn stop(&self) {
-        let (discarded_frame, discarded_adoption, discarded_exact) = {
+    fn stop(&self) -> VecDeque<CaptureExactCommand> {
+        let (discarded_frame, discarded_adoption, mut pending) = {
             let mut state = self
                 .state
                 .lock()
@@ -3316,8 +3316,9 @@ impl AnalysisExchange {
         };
         drop(discarded_frame);
         drop(discarded_adoption);
-        drop(discarded_exact);
+        pending.retain(|command| matches!(command, CaptureExactCommand::Reap { .. }));
         self.wake.notify_all();
+        pending
     }
 }
 
@@ -3674,6 +3675,22 @@ impl WaylandAnalysisState {
         );
     }
 
+    fn is_retired_publication(&self, error: &anyhow::Error, cancel: &AtomicBool) -> bool {
+        let Some(super::CpuPublicationFanoutError::Publisher(
+            super::ScreenPublicationHubError::PublisherStale { .. },
+        )) = error.downcast_ref()
+        else {
+            return false;
+        };
+        // The hub can drop this source before the detached worker sees cancellation.
+        cancel.load(Ordering::Acquire)
+            || self.settings.exact.hub().is_some_and(|hub| {
+                hub.committed_state()
+                    .runtime_binding(&self.source.signature.source_id)
+                    .is_none()
+            })
+    }
+
     fn handle_exact_command(&mut self, command: CaptureExactCommand) {
         execute_capture_exact_command(
             command,
@@ -3960,6 +3977,7 @@ fn run_analysis_worker(
             Err(error) => {
                 latch_wayland_analysis_failure(
                     status_writer.as_ref(),
+                    cancel,
                     &mut analysis_failure_latched,
                     &error,
                 );
@@ -3980,6 +3998,9 @@ fn run_analysis_worker(
                 if let Some(status) = status_writer.as_ref() {
                     let _ = status.record_sample(captured_at, fresh_until, 1);
                 }
+            }
+            Err(error) if state.is_retired_publication(&error, cancel) => {
+                debug!(%error, "Discarded a Wayland frame after publisher retirement");
             }
             Err(error) => {
                 #[cfg(feature = "screen-gpu-import")]
@@ -4013,10 +4034,12 @@ fn run_analysis_worker(
 
 fn latch_wayland_analysis_failure(
     status_writer: Option<&SourceSessionWriter>,
+    cancel: &AtomicBool,
     latched: &mut bool,
     error: &anyhow::Error,
 ) {
-    if *latched {
+    // Stopping clears the expected epoch while a frame can still be converting.
+    if *latched || cancel.load(Ordering::Acquire) {
         return;
     }
     warn!(%error, "Wayland screen capture rejected a frame; retaining last good publication");
@@ -4751,9 +4774,10 @@ fn run_pipewire_loop(
                     &command_tx,
                 );
             }));
-            if result.is_err() {
+            if let Err(panic) = result {
                 let _ =
                     command_tx.send(WorkerCommand::Backend(BackendWorkerCommand::AnalysisExited));
+                std::panic::resume_unwind(panic);
             }
         },
     );
@@ -4776,15 +4800,22 @@ fn run_pipewire_loop(
     };
 
     let run_result = session.run();
-    exchange.stop();
+    let pending = exchange.stop();
     let (receiver, disconnect_result) = session.disconnect();
     *command_rx = Some(receiver);
-    analysis_handle
-        .join()
-        .map_err(|panic| anyhow!("Wayland analysis worker join failed: {panic:?}"))?;
-    run_result
+    let exit = run_result
         .and(disconnect_result)
-        .context("PipeWire stream session failed")?;
+        .context("PipeWire stream session failed")
+        .map(|()| {
+            loop_exit
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+                .unwrap_or_else(|| {
+                    PipeWireLoopExit::Terminal("PipeWire main loop exited unexpectedly".to_owned())
+                })
+        });
+    let exit = finish_analysis_worker(analysis_handle, pending, exit)?;
     let metrics = callback_metrics.snapshot();
     debug!(
         copied_frames = metrics.copied_frames,
@@ -4792,13 +4823,31 @@ fn run_pipewire_loop(
         copied_bytes = metrics.copied_bytes,
         "Wayland capture callback totals"
     );
-    Ok(loop_exit
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take()
-        .unwrap_or_else(|| {
-            PipeWireLoopExit::Terminal("PipeWire main loop exited unexpectedly".to_owned())
-        }))
+    Ok(exit)
+}
+
+fn finish_analysis_worker(
+    worker: thread::JoinHandle<()>,
+    pending: VecDeque<CaptureExactCommand>,
+    exit: anyhow::Result<PipeWireLoopExit>,
+) -> anyhow::Result<PipeWireLoopExit> {
+    worker
+        .join()
+        .map_err(|panic| anyhow!("Wayland analysis worker join failed: {panic:?}"))?;
+    // A stop can overtake an accepted retirement. The worker owns the
+    // runtimes, so a clean join also finishes those pending retirements.
+    if matches!(exit, Ok(PipeWireLoopExit::Stopped)) {
+        for command in pending {
+            if let CaptureExactCommand::Reap {
+                completion: Some(completion),
+                ..
+            } = command
+            {
+                let _ = completion.send(Ok(()));
+            }
+        }
+    }
+    exit
 }
 
 fn convert_packed_to_rgba(decoded: &DecodedChunk, rgba: &mut [u8]) {

@@ -319,6 +319,37 @@ impl PresenterState {
         *self = Self::default();
     }
 
+    fn retire_screen(&mut self, previous: u32, next: Option<u32>) -> bool {
+        // A stopped capture sends one black frame numbered 0, or 1 after
+        // frame 0. A failed presenter cannot wait for more frames to retry.
+        let retry_clear = matches!(next, Some(0 | 1)) && matches!(self, Self::CoolingDown { .. });
+        if next.is_some_and(|number| number >= previous) && !retry_clear {
+            return false;
+        }
+
+        // Keep the working JPEG decoder when the browser already rejected the worker.
+        if let Self::Ready { runtime, .. } = self
+            && runtime.restart_main_thread_jpeg()
+        {
+            return true;
+        }
+        // Drop any outstanding worker and preserve the Canvas2D fallback.
+        if let Self::Ready {
+            webgl_unavailable_streak,
+            ..
+        }
+        | Self::CoolingDown {
+            webgl_unavailable_streak,
+            ..
+        } = self
+        {
+            *self = Self::Uninitialized {
+                webgl_unavailable_streak: *webgl_unavailable_streak,
+            };
+        }
+        true
+    }
+
     fn mode_label(&self) -> Option<&'static str> {
         match self {
             Self::Ready { runtime, .. } => Some(runtime.mode_label()),
@@ -662,8 +693,39 @@ pub fn CanvasPreview(
         let latest_frame_received_at = Rc::clone(&latest_frame_received_at);
         let latest_frame_tag = Rc::clone(&latest_frame_tag);
         let schedule_present = Rc::clone(&schedule_present);
+        let mounted_canvas = Rc::clone(&mounted_canvas);
+        let presenter = Rc::clone(&presenter);
+        let last_presented_frame = Rc::clone(&last_presented_frame);
         move |_| {
             let next_frame = frame.get().filter(has_preview_extent);
+            let screen_number = |frame: &CanvasFrame| {
+                (frame.channel == PreviewFrameChannel::ScreenCanvas).then_some(frame.frame_number)
+            };
+            let previous = latest_frame.borrow().as_ref().and_then(screen_number);
+            let retire = previous.is_some_and(|previous| {
+                presenter
+                    .borrow_mut()
+                    .retire_screen(previous, next_frame.as_ref().and_then(screen_number))
+            });
+            if retire {
+                last_presented_frame.borrow_mut().take();
+                // A hidden tab can unsubscribe without another animation
+                // frame. Only look up a context after a presenter claimed it.
+                if let Some(canvas) = mounted_canvas.borrow().as_ref() {
+                    if runtime_mode.get_untracked().is_some()
+                        && let Some(bitmap) =
+                            hypercolor_leptos_ext::canvas::bitmap_renderer_context(canvas)
+                    {
+                        use wasm_bindgen::{JsCast, JsValue};
+                        // Bitmap renderers retain pixels across resize. The browser
+                        // accepts null to discard them, but web-sys types it as ImageBitmap.
+                        bitmap.transfer_from_image_bitmap(JsValue::NULL.unchecked_ref());
+                    } else {
+                        canvas.set_width(0);
+                    }
+                }
+                runtime_mode.set(presenter.borrow().mode_label());
+            }
             let has_next_frame = next_frame.is_some();
             let received_at_ms = has_next_frame.then(now_ms);
             latest_frame_tag.set(counted_surface.zip(next_frame.as_ref()).and_then(
@@ -1332,4 +1394,36 @@ pub fn CanvasPreview(
         </div>
     }
     .into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CANVAS2D_FALLBACK_THRESHOLD, PresenterState};
+
+    #[test]
+    fn a_screen_clear_bypasses_cooldown_and_preserves_the_fallback() {
+        for (previous, clear) in [(123, 0), (0, 1)] {
+            let mut presenter = PresenterState::default();
+            presenter.schedule_retry(previous, CANVAS2D_FALLBACK_THRESHOLD);
+            assert_eq!(presenter.retry_state(clear), None);
+            assert!(presenter.retire_screen(previous, Some(clear)));
+            assert_eq!(
+                presenter.retry_state(clear),
+                Some(CANVAS2D_FALLBACK_THRESHOLD)
+            );
+        }
+    }
+
+    #[test]
+    fn screen_disappearance_and_rewind_retire_the_picture_but_normal_progress_does_not() {
+        let mut presenter = PresenterState::default();
+        assert!(!presenter.retire_screen(0, Some(1)));
+        assert!(!presenter.retire_screen(123, Some(124)));
+        assert!(presenter.retire_screen(123, Some(0)));
+        presenter.schedule_retry(123, 1);
+        assert!(!presenter.retire_screen(123, Some(124)));
+        assert_eq!(presenter.retry_state(124), None);
+        assert!(presenter.retire_screen(124, None));
+        assert_eq!(presenter.retry_state(1), Some(1));
+    }
 }

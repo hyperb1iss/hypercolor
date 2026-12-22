@@ -730,6 +730,15 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
     }
     drop(mixed_plan);
 
+    let cancel = AtomicBool::new(false);
+    let active_error = crate::input::screen::CpuPublicationFanoutError::Publisher(
+        crate::input::screen::ScreenPublicationHubError::PublisherStale {
+            expected: mixed_generation,
+            observed: initial_generation,
+        },
+    );
+    assert!(!worker.is_retired_publication(&active_error.into(), &cancel));
+    let last_frame = capture_raw(&mut worker, 4, 2, 33);
     let owned_source_id = source.epoch.source_id.clone();
     settings.exact.replace_source_if_current(
         CaptureSessionAuthority::new(source.epoch.session_generation),
@@ -772,6 +781,27 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
         .commit(armed, retirement_revision, graph_generation)
         .unwrap_or_else(|failure| panic!("empty successor plan commits: {}", failure.error()));
     let (_, retirement) = committed.into_parts();
+    // The empty plan can commit before the detached worker receives cancellation.
+    let fanout = worker
+        .exact_runtimes
+        .iter_mut()
+        .next()
+        .and_then(|runtime| runtime.fanout.as_mut())
+        .expect("the worker still holds the mixed plan");
+    let now = Instant::now() + Duration::from_secs(1);
+    let health = super::ScreenPublicationHealth::Healthy;
+    let rejected = fanout
+        .publish_due(&hub, Some(&last_frame), now, health)
+        .expect_err("the hub rejects a late frame");
+    let reduced = fanout
+        .publish_prereduced_physical(&hub, 0, &[0; 4 * 2 * 4], 4, now, now, health)
+        .expect_err("the hub rejects a late reduction");
+    let malformed = fanout
+        .publish_prereduced_physical(&hub, 0, &[], 4, now, now, health)
+        .expect_err("invalid pixels still fail validation");
+    assert!(worker.is_retired_publication(&rejected.into(), &cancel));
+    assert!(worker.is_retired_publication(&reduced.into(), &cancel));
+    assert!(!worker.is_retired_publication(&malformed.into(), &cancel));
     reap_capture_exact_runtimes(
         CaptureSessionAuthority::new(source.epoch.session_generation),
         &mut worker.exact_runtimes,
@@ -855,7 +885,7 @@ fn stale_frame_cannot_replace_the_resolved_exact_source() {
         .try_acquire(4)
         .expect("test plane allocation succeeds");
     plane.resize(4, 2);
-    worker
+    let error = worker
         .capture_frame(
             Instant::now(),
             1,
@@ -868,6 +898,14 @@ fn stale_frame_cannot_replace_the_resolved_exact_source() {
         .expect_err("capture without an active epoch is stale");
 
     assert!(settings.exact.source().is_none());
+    let mut latched = false;
+    super::latch_wayland_analysis_failure(None, &AtomicBool::new(true), &mut latched, &error);
+    assert!(
+        !latched,
+        "a frame finishing after stop cannot degrade the source"
+    );
+    super::latch_wayland_analysis_failure(None, &AtomicBool::new(false), &mut latched, &error);
+    assert!(latched, "a missing epoch during capture is still an error");
 }
 
 #[test]
@@ -2287,6 +2325,64 @@ fn failed_format_negotiation_retains_last_good_metadata_and_planes() {
         callback.buffers.latest_bytes(),
         Some(previous_bytes.as_slice())
     );
+}
+
+#[test]
+fn queued_retirement_waits_for_a_clean_analysis_shutdown() {
+    use tokio::sync::oneshot::{self, error::TryRecvError};
+
+    for (exit, panic, succeeds) in [
+        (Ok(PipeWireLoopExit::Stopped), false, true),
+        (Ok(PipeWireLoopExit::Stopped), true, false),
+        (Ok(PipeWireLoopExit::Reselect), false, false),
+        (Err(anyhow::anyhow!("disconnect failed")), false, false),
+    ] {
+        let exchange = AnalysisExchange::default();
+        let (completion, mut receipt) = oneshot::channel();
+        assert!(
+            exchange
+                .send_exact(CaptureExactCommand::Reap {
+                    authority: CaptureSessionAuthority::new(1),
+                    completion: Some(completion),
+                })
+                .is_ok()
+        );
+        let pending = exchange.stop();
+        assert_eq!(
+            receipt
+                .try_recv()
+                .expect_err("worker still owns the runtime"),
+            TryRecvError::Empty
+        );
+        let (send, receive) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            assert_eq!(
+                receipt
+                    .try_recv()
+                    .expect_err("join must precede acknowledgment"),
+                TryRecvError::Empty
+            );
+            send.send(receipt).expect("test keeps the receiver");
+            assert!(!panic, "analysis worker panic");
+        });
+        let result = super::finish_analysis_worker(worker, pending, exit);
+        assert_eq!(
+            result.is_ok_and(|exit| exit == PipeWireLoopExit::Stopped),
+            succeeds
+        );
+        let mut receipt = receive.recv().expect("worker returned receipt");
+        if succeeds {
+            receipt
+                .try_recv()
+                .expect("retirement acknowledged")
+                .expect("worker released resources");
+        } else {
+            assert_eq!(
+                receipt.try_recv().expect_err("no false acknowledgment"),
+                TryRecvError::Closed
+            );
+        }
+    }
 }
 
 #[test]

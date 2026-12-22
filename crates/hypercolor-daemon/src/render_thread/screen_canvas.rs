@@ -165,6 +165,7 @@ impl ScreenCanvasPublisher {
                 continue;
             }
             let fresh_until = publication.freshness_deadline();
+            let plan = publication.plan_generation();
             if std::time::Instant::now() > fresh_until {
                 route.clear();
                 continue;
@@ -184,7 +185,8 @@ impl ScreenCanvasPublisher {
             previews.record_screen_preview();
             route.frames.send_replace(Some(ScreenPreviewFrame {
                 canvas: CanvasFrame::from_owned_canvas(canvas, number, timestamp),
-                fresh_until: Some(fresh_until),
+                fresh_until,
+                plan,
             }));
             active.stamp = Some(stamp);
         }
