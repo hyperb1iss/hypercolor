@@ -96,13 +96,17 @@ fenced drag would have most of its writes refused.
 ## Idempotency keys and lost answers
 
 A write that must not run twice goes out under a key (`send_json_keyed`). Every
-retry of that one write reuses the key and the same body, and the daemon applies
-it at most once. A keyed write with no answer inside `KEYED_WRITE_DEADLINE`
-counts as unanswered, not as failed.
+retry of that one write reuses the key, the fence, and the same body, and the
+daemon applies it once for as long as it remembers the key. A keyed write with no
+answer inside `KEYED_WRITE_DEADLINE` counts as unanswered, not as failed.
 
-Keys live for one daemon run. If the answer comes from a different run, read the
-scene to learn what happened. The module docs in
-`src/components/layout_builder/keyed.rs` cover the rest.
+The daemon forgets a key when it restarts, after an hour, or sooner when many
+newer answers push it out. From then on a resend runs as a new write, and only
+the fence stops it from applying twice. So always fence a keyed write, and stop
+resending once the outcome is unknown: another run answered, or a retry was
+refused for what the scene holds now (`404`, `409`, `412`). Read the scene and
+reconcile from that. `classify` and `tells` in
+`src/components/layout_builder/keyed.rs` hold the exact rules.
 
 ## Optimistic updates
 
@@ -149,8 +153,9 @@ Read them through `CapabilitiesContext`:
 
 - `zone_crud_ready()` before offering to create, delete, or fill a zone.
 - `layer_scope_field()` when replacing a layer. It decides whether the request
-  states the layer's scope, because an older daemon would refuse the field and a
-  newer one would clear a scope that was left out.
+  states the layer's scope. An older daemon refuses the field. A newer one keeps
+  the old scope when the field is left out, so widening a layer to its whole zone
+  takes an explicit `null`.
 - `has("...")` for anything else. The daemon declares the names in
   `SCENE_CAPABILITIES` (`crates/hypercolor-daemon/src/api/system.rs`).
 

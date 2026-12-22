@@ -159,8 +159,11 @@ device call to it.
 - A successful connect does not reset the backoff until it has held for
   `RECONNECT_STABLE_AFTER`. Several unstable reconnects in a row raise a flap report
   the user sees (`state_machine.rs`).
-- A hot-unplug drops the device to `Known`. `Disabled` is the user's choice and only the
-  user leaves it.
+- A hot-unplug drops the device to `Known`, and so does a scan that no longer finds it,
+  even from `Disabled`.
+- Read the user's choice from `user_settings.enabled` in the device registry, never from
+  the state. The conflict guard also sets `Disabled`, and discovery puts a returning
+  device back in it from the saved setting.
 
 ## Downstream builds
 

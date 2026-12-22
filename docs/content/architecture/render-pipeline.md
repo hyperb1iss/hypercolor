@@ -122,9 +122,9 @@ The loop aims for `daemon.target_fps` (60 by default) and steps down when frames
 | `Full` | 60 | 16.6 ms |
 
 - **Stepping down is fast.** Two frames in a row over budget drop the loop one tier.
-- **Stepping up is slow.** The smoothed frame time has to stay under 70% of the current budget for five seconds.
+- **Stepping up is slow.** For five seconds, the smoothed frame time has to stay at or under 70% of the current budget and also under the budget of the next tier up. Going from 10 to 20 FPS, for example, takes frames under 50 ms, not 70 ms.
 
-The configured target is also the ceiling: automatic upshifts never go past it. Every tier change publishes an `FpsChanged` event. A separate admission check can hold the ceiling at `High` while the machine is under sustained pressure and lifts it after a run of healthy frames.
+The configured target is also the ceiling: automatic upshifts never go past it. A target between two tiers uses the nearer one, and the higher one when it is halfway, so 25 becomes 30. Every tier change publishes an `FpsChanged` event. A separate admission check can hold the ceiling at `High` while the machine is under sustained pressure and lifts it after a run of healthy frames.
 
 {% <callout type="warning" title="Baselines stay where they are"> %}
 Do not lower tier ceilings, canvas size, preview rates, or device output rates to make a slow frame fit. Find what is slow and fix that.
@@ -166,7 +166,8 @@ The render thread is supervised. After a panic or an error it is restarted insid
 1. Effects write sRGB bytes into a canvas.
 2. The compositor decodes to linear light, blends, and encodes back.
 3. The sampler decodes the pixels it reads, averages them in linear light, and encodes the result as one RGB value per LED. Both conversions use lookup tables, so they are cheap.
-4. The driver converts that value to the device's wire format.
+4. The output stage scales that value by the output's own brightness, decodes it to linear light, lifts dim saturated colors slightly, and applies zone, device, and master brightness. Most devices get the linear result. Devices that apply their own curve get it encoded back to sRGB.
+5. The driver converts the result to the device's wire format.
 
 For choosing colors that look right on LEDs, see [Color science](@/effects/color-science.md).
 

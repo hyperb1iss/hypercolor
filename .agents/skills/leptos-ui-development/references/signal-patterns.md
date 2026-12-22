@@ -113,8 +113,8 @@ everything below it rebuilds.
 ## Counters over latest-value events
 
 A hint signal holds one event. When two arrive before effects run, only the
-second is seen. `SceneEventHint` therefore carries counters that never go
-backwards, and a consumer memoizes the one it cares about:
+second is seen. `SceneEventHint` therefore carries counters, and a consumer
+memoizes the one it cares about:
 
 ```rust
 let scene_generation = Memo::new(move |_| {
@@ -127,10 +127,14 @@ let scene_generation = Memo::new(move |_| {
 | Counter | Moves when |
 | ------- | ---------- |
 | `generation` | Any scene event lands |
-| `scene_generation` | Any scene event except `effect_control_changed` lands, so once per commit |
+| `scene_generation` | Any scene event except `effect_control_changed` lands |
 | `structural_generation` | A scene event other than a control change lands |
 | `active_effect_generation` | The playing effect may have changed |
 | `control_generations` | A zone's controls were patched, counted per zone |
+
+React to a changed value, not a larger one: `control_generations` starts over
+when the active scene changes. The counters count events, and one commit can send
+several, so never use one as a commit count or a scene revision.
 
 `metrics` compares for equality, so a steady rig stops notifying. Code that
 smooths over time tracks `WsContext::metrics_tick` instead, which moves on every

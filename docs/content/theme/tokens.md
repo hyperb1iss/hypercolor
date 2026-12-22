@@ -143,7 +143,7 @@ Surfaces say how high something sits. In dark mode, higher and more active surfa
 
 ### Text
 
-Text is never pure white or pure black.
+Text is never pure white or pure black. Tertiary is for placeholders, disabled controls, and labels that repeat something said elsewhere. It is too faint on `--surface-active`, so use secondary on pressed and selected rows.
 
 | Token | Dark | Light |
 |-------|------|-------|

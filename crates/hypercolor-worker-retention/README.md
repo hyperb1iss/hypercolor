@@ -27,8 +27,8 @@ that lands here on an ordinary shutdown is a bug in its stop path.
 
 - Depends on: `tracing`. A leaf crate, so that every input and session crate, HAL
   transport, and core source can share one service
-- Consumed by: `hypercolor-core`, `hypercolor-hal`, the three host input crates, and
-  `hypercolor-macos-session`
+- Consumed by: `hypercolor-core`, `hypercolor-hal`, `hypercolor-linux-input`,
+  `hypercolor-macos-input`, `hypercolor-windows-input`, and `hypercolor-macos-session`
 
 ---
 

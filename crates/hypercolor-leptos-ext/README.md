@@ -4,9 +4,10 @@
 
 This crate has a protocol half and a browser half:
 
-- **`ws`** is the only definition of Hypercolor's WebSocket topics and binary frames. The
-  daemon encodes with it, and the web UI and the TUI decode with it. It is plain Rust, with
-  no Leptos or WASM dependency.
+- **`ws`** defines Hypercolor's WebSocket topics and every binary frame except the LED color
+  frame (`0x01`), which the daemon encodes in `src/api/ws/cache.rs`. The daemon encodes with
+  this crate, and the web UI and the TUI decode with it. It is plain Rust, with no Leptos or
+  WASM dependency.
 - **`events`, `canvas`, `raf`, and `prelude`** are thin wrappers over `web-sys` for the
   browser.
 

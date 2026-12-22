@@ -9,8 +9,8 @@ The protocol itself is documented once, for every client:
   settings, and every JSON message.
 - `docs/content/api/websocket-binary-frames.md` covers byte layouts.
 
-Never decode a frame by hand. `hypercolor-leptos-ext::ws` is the one definition
-of the binary format, shared with the daemon and the TUI.
+Never decode a frame by hand. `hypercolor-leptos-ext::ws` defines every binary
+frame the UI receives, shared with the daemon and the TUI.
 
 ## Contents
 
@@ -90,8 +90,9 @@ cap from backpressure. These caps are product contracts: the main preview is
 allowed 60 fps, screen and web viewport previews 15. Do not lower one to quiet a
 profile.
 
-Local browsers ask for raw pixels. Remote hosts ask for JPEG, with a width cap
-that tightens as the rate falls. Under a remote bridge no canvas topics are
+Local browsers ask for raw RGBA. Remote ones ask for JPEG when the browser can
+decode bitmaps in a worker, and for raw RGB when it can't, with a width cap that
+tightens as the rate falls. Under a remote bridge no canvas topics are
 subscribed at all, and video arrives another way (`RemotePreviewContext`).
 
 `PreviewBinaryDecoder` handles whole and chunked frames. Pixel payloads stay in
@@ -100,9 +101,11 @@ copies the full frame across the WASM boundary.
 
 ## Events and hints
 
-Each bus event reaches the page as `{ "type": "event", "event": "...", "data": {} }`.
-`src/ws/messages.rs` sorts the ones the UI uses into lists, and each list feeds
-one signal on `WsContext`:
+The page subscribes to the `events` topic, which carries every bus event but two
+as `{ "type": "event", "event": "...", "data": {} }`. `frame_rendered` arrives only
+on `frame_events` and `input_event_received` only on `input_events`, so using
+either takes a subscription to its topic. `src/ws/messages.rs` sorts the events the
+UI uses into lists, and each list feeds one signal on `WsContext`:
 
 | List | Signal | What a consumer does |
 | ---- | ------ | -------------------- |

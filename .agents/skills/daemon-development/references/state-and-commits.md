@@ -27,15 +27,19 @@ brightness, and power belong to the owning scene.
 
 ## Writing
 
-All scene writes go through `SceneContext` in `src/domain/scene.rs`:
+All scene writes go through `SceneContext` in `src/domain/context.rs`:
 
 ```rust
 let mut mutation = ctx.scene.begin_mutation().await;   // private copy, no lock held
 check_scene_fence(&mutation, fence.as_ref())?;         // If-Match, against this copy
 // edit through SceneMutation methods, which also queue the right events
 let commit = ctx.scene.commit(mutation).await?;
+ctx.scene.save_runtime_session().await;                // what a restart brings back
 ```
 
+- **`commit` does not save the runtime session**: what the Default scene shows, which
+  scenes are on, and the zones each one claims. Call `save_runtime_session` after it, or a
+  restart brings back the state from before the change.
 - **An `Err` from `commit` means nothing changed.** The usual one is
   `SceneCommitSuperseded`: somebody committed first. Return it for a user's request, so
   the caller can rebase.
@@ -83,4 +87,6 @@ values another way.
   automatically. A store that must not be rolled back needs a row in `HISTORY_EXCLUSIONS`
   with the reason.
 - A failed config write still takes effect and is retried. The response says so in
-  `persisted`; do not turn it into an error.
+  `persisted`; do not turn it into an error. A live change to the `capture` section, or a
+  whole-config reset, is a transaction instead: when the file cannot be staged, the
+  request fails and the running value stays.

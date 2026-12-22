@@ -85,11 +85,11 @@ Controls bound to a sensor are evaluated every frame, smoothed, and sent to the 
 
 Effect ids are derived, not random, so they are the same after a restart:
 
-- a bundled HTML effect's id comes from its file name without the extension, so it is the same on every install;
+- a bundled HTML effect's id comes from its file name without the extension, so it is the same on every install. A few bundled effects replace a built-in one: they name it in a `builtin-id` meta tag (the SDK's `builtinId` option) and take over its id;
 - any other HTML file's id comes from its path;
 - a built-in Rust effect's id is fixed in code.
 
-Renaming or moving your own HTML effect therefore gives it a new id, and scenes that used the old id no longer find it.
+Renaming or moving your own HTML effect therefore gives it a new id, and scenes that used the old id no longer find it. When you need an id, read it from `GET /api/v1/effects` instead of deriving it.
 
 ## Servo
 

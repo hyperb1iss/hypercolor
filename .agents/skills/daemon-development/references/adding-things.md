@@ -22,8 +22,11 @@ A recent example to copy is the zone still image: `git show c14ff3887`.
    well as documentation:
    - `get_list::<Item>` for a collection. A bare array fails `openapi_tests`.
    - `.fenced()` or `.requires_fence()` when it honors `If-Match`.
-   - `.idempotent()` turns on `Idempotency-Key` handling. Every write to the scene tree
-     needs it, and `scene_write_contract_tests` checks.
+   - `.idempotent()` turns on `Idempotency-Key` handling. Give it to a structural zone or
+     layer write. Control patches and `POST /scene/deactivate` go without. No test notices
+     when it is missing, and the daemon then ignores the key. `scene_write_contract_tests`
+     and `openapi_tests` check only the routes that declare it and pin their total, so
+     update both when you add one.
    - `.error_status("503")`, `.status("201")`, `.empty()`, `.binary(..)`, and
      `.not_modified()` when the route does those things.
 5. **Pinned inventory.** Add the path and method to
@@ -79,8 +82,10 @@ tools that share an install path with REST.
    is live, takes effect on the next read or scan, or needs a restart. A new key inherits
    its section's row. Add an `Exact` row when it behaves differently, or clients will be
    told the wrong thing. A new section needs a row of its own.
-3. **Live apply.** When the policy is `Live(..)`, handle it in
-   `src/api/config/live/{audio,input,render}.rs`. When it is `LiveOnRead`, read it from
+3. **Live apply.** When the policy is `Live(..)`, handle audio, input, and render keys in
+   `src/api/config/live/`. A capture key goes through `apply_capture_config_transaction` in
+   `src/domain/input_configuration/capture.rs`, which prepares the new source and saves the
+   file before it switches over. When the policy is `LiveOnRead`, read the key from
    `ConfigManager` at each use and do not cache it.
 4. **Secrets and consent.** Mark a secret `Redaction::Secret`. A key that starts or
    retargets a capture stream is protected, so writing it needs a credential.

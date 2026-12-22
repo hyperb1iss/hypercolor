@@ -690,9 +690,13 @@ a now-playing strip docks above it. Dialogs become a `BottomSheet`
 ## 13. Accessibility
 
 - **Contrast.** `--text-primary` and `--text-secondary` meet WCAG 2.1 AA for body
-  text (4.5:1) on every surface in both themes. `--text-tertiary` clears only the
-  3:1 large-text bar, so keep it for placeholders, disabled controls, and labels
-  that repeat something said elsewhere. Never put the only copy of a fact in it.
+  text (4.5:1) on every solid surface in both themes. `--text-tertiary` clears only
+  the 3:1 large-text bar, on `--surface-base`, `-raised`, `-overlay`, `-sunken`, and
+  `-hover`. On `--surface-active` it falls to about 2.6:1 in both themes, and an
+  `--accent-muted` wash over `-hover` lands below 3:1 too, so pressed, selected, and
+  tinted rows use `--text-secondary`. Keep tertiary for placeholders, disabled
+  controls, and labels that repeat something said elsewhere. Never put the only copy
+  of a fact in it.
 - **Focus.** The glow ring (§12.4) is visible on every surface level, in both
   themes.
 - **Reduced motion.** `prefers-reduced-motion` suppresses animation, ambient

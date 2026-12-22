@@ -149,6 +149,10 @@ never "room".
   (`src/control_session.rs`), which owns the debounce, batching, and retry.
 - Domain types come from `hypercolor-types::api`. Never hand-mirror a request,
   response, or daemon enum in the UI.
+- **Enums from the desktop app are the exception.** `src/tauri_bridge.rs` declares
+  its own, and the app can be newer than the page. Give a tagged one a
+  `#[serde(other)] Unknown` variant, or a new outcome fails to parse.
+  `#[serde(default)]` does not cover an unknown variant.
 
 `references/scene-writes.md` has the model, the client helpers, and the rules
 for optimistic updates.

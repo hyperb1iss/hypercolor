@@ -26,8 +26,12 @@ pub async fn patch_output(
   use `ListResponse::complete(items)`; `page` is set only on routes that really page.
 - **Provenance.** Commands whose events carry a trigger take a `MutationContext` beside
   the command: `MutationContext::api()` here, `MutationContext::mcp()` from MCP.
-- **IDs.** REST takes IDs and answers 404 for anything else. The effect routes also accept
-  an exact effect name. Looser name matching belongs to the MCP adapters.
+- **IDs and names.** A path that names a scene, zone, device, layout, preset, playlist, or
+  effect takes its ID or its whole name in any case, on deletes too. Effect names also
+  ignore spaces and punctuation. Use the area's resolver (`resolve_zone_id`,
+  `resolve_scene_id`, and the like). Two paths are UUID only: `{layer}`, and `{preset}` in
+  `/effects/{id}/presets/{preset}/apply`. Matching part of a name belongs to the MCP
+  adapters.
 - **Config routes** do not publish. `ConfigManager` sends `ConfigChanged` when a save lands.
 
 ## Errors
@@ -90,7 +94,8 @@ pub async fn patch_output(
             "effects",
             "Apply effect",
         )
-        .optional_body::<hypercolor_types::api::scene::ApplyEffectRequest>(),
+        .optional_body::<hypercolor_types::api::scene::ApplyEffectRequest>()
+        .fenced(),
     ],
 ))
 ```
