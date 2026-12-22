@@ -1,11 +1,12 @@
-//! The sidebar's compact zone selector and the selected zone's power and
-//! brightness, plus the zone power and brightness writes Studio shares.
+//! The selected zone's power and brightness in the sidebar, plus the zone
+//! power and brightness writes Studio shares.
 //!
 //! Selection shares the app's focused zone, keeping the preview and player
-//! on the same target. The dropdown holds every zone without growing the
-//! rail, and one slim row under it turns the selected zone on or off and
-//! sets how bright it runs. Zone power goes through the guarded zone PATCH
-//! (`api::zones::update_zone` with `enabled`), never the global stop.
+//! on the same target. One [`LevelRow`] turns the selected zone on or off
+//! and sets how bright it runs, and where the page offers no zone picker of
+//! its own the zone's name in that row is one. Zone power goes through the
+//! guarded zone PATCH (`api::zones::update_zone` with `enabled`), never the
+//! global stop.
 
 use std::time::Duration;
 
@@ -216,11 +217,54 @@ pub fn SceneSuffix(#[prop(into)] name: Signal<Option<String>>) -> impl IntoView 
     }
 }
 
-/// A fixed-height player card with every LED zone in a bounded dropdown,
-/// and the selected zone's power and brightness in one row beneath it.
+/// One level in the sidebar's player: a round button that turns what it
+/// names on or off, the name with its percentage, and a brightness slider
+/// beneath. The selected zone and the whole rig both draw as one of these,
+/// stacked, so the two sliders read as one control at two scopes.
 #[component]
-pub fn SidebarZoneSelector() -> impl IntoView {
-    let fx = expect_context::<EffectsContext>();
+pub(crate) fn LevelRow(
+    /// The on/off button.
+    button: AnyView,
+    /// What the level belongs to.
+    name: AnyView,
+    #[prop(into)] percent: Signal<u8>,
+    /// Dims the level while what it names shows nothing.
+    #[prop(into)]
+    off: Signal<bool>,
+    /// The range input.
+    slider: AnyView,
+) -> impl IntoView {
+    view! {
+        <div class="flex items-center gap-2">
+            {button}
+            <div class="min-w-0 flex-1" class=(OFF_DIM, move || off.get())>
+                <div class="flex items-center justify-between gap-2 text-caption">
+                    <div class="min-w-0 flex-1">{name}</div>
+                    <span class="shrink-0 font-medium tabular-nums text-fg-primary">
+                        {move || format!("{}%", percent.get())}
+                    </span>
+                </div>
+                {slider}
+            </div>
+        </div>
+    }
+}
+
+/// The classes of a [`LevelRow`]'s button.
+pub(crate) const LEVEL_BUTTON_CLASS: &str = "relative touch-hit flex h-7 w-7 shrink-0 items-center \
+     justify-center rounded-full player-btn hover:bg-surface-hover";
+
+/// The classes of a [`LevelRow`]'s slider.
+pub(crate) const LEVEL_SLIDER_CLASS: &str =
+    "block h-4 w-full min-w-0 appearance-none cursor-pointer pointer-coarse:h-1";
+
+/// The selected zone's power and brightness in the sidebar.
+///
+/// `pick` turns the zone's name into a dropdown of every LED zone. A page
+/// with zone tabs of its own leaves it off, so there is one zone picker on
+/// screen, and the row follows it.
+#[component]
+pub fn SidebarZoneLevel(#[prop(into)] pick: Signal<bool>) -> impl IntoView {
     let zones = expect_context::<ZonesContext>();
     let selected = Memo::new(move |_| zones.target_zone());
     let value = Signal::derive(move || selected.get().map(|zone| zone.id).unwrap_or_default());
@@ -239,19 +283,6 @@ pub fn SidebarZoneSelector() -> impl IntoView {
             })
             .collect::<Vec<_>>()
     });
-    let effect_label = Memo::new(move |_| {
-        let id = value.get();
-        fx.zone_effects.with(|states| {
-            states
-                .iter()
-                .find(|state| state.zone.id == id)
-                .and_then(crate::zones::ZoneEffectState::display_label)
-                .unwrap_or_else(|| "No effect".to_owned())
-        })
-    });
-    // The scene the zone shows, when it is not the one the picker names.
-    let scene_name = Memo::new(move |_| zones.other_scene(&value.get()));
-    let shown_label = move || with_scene(effect_label.get(), scene_name.get().as_deref());
     let enabled =
         Memo::new(move |_| selected.with(|zone| zone.as_ref().is_none_or(|zone| zone.enabled)));
     let zone_name = Memo::new(move |_| {
@@ -259,21 +290,6 @@ pub fn SidebarZoneSelector() -> impl IntoView {
             zone.as_ref()
                 .map(|zone| zone.name.clone())
                 .unwrap_or_default()
-        })
-    });
-    let selection_label = Signal::derive(move || {
-        selected.with(|zone| {
-            zone.as_ref().map_or_else(
-                || "Preview zone".to_owned(),
-                |zone| {
-                    format!(
-                        "Preview zone: {}, {}{}",
-                        zone.name,
-                        shown_label(),
-                        if zone.enabled { "" } else { ", off" },
-                    )
-                },
-            )
         })
     });
 
@@ -293,95 +309,93 @@ pub fn SidebarZoneSelector() -> impl IntoView {
         )
     };
 
+    let button = view! {
+        <button
+            type="button"
+            class=LEVEL_BUTTON_CLASS
+            class=("text-accent", move || enabled.get())
+            class=("text-fg-tertiary", move || !enabled.get())
+            title=power_title
+            aria-label=move || format!("{} power", zone_name.get())
+            aria-pressed=move || enabled.get().to_string()
+            disabled=move || selected.with(Option::is_none)
+            on:click=move |_| {
+                if let Some(zone) = selected.get_untracked() {
+                    set_zone_enabled(zones, zone.id, !zone.enabled);
+                }
+            }
+        >
+            <span class="flex" aria-hidden="true">
+                <Icon
+                    icon=Signal::derive(move || power_icon(enabled.get()))
+                    width="14px"
+                    height="14px"
+                />
+            </span>
+        </button>
+    }
+    .into_any();
+
+    let label = move || {
+        view! {
+            <span class="flex min-w-0 items-center gap-1.5 text-caption">
+                <ZoneDot color=Signal::derive(move || selected.get().and_then(|zone| zone.color)) />
+                <span class="truncate pr-0.5 font-medium leading-tight text-fg-primary">
+                    {move || zone_name.get()}
+                </span>
+            </span>
+        }
+    };
+    let name = view! {
+        <Show when=move || pick.get() fallback=label>
+            <SilkSelect
+                value=value
+                options=options
+                on_change=Callback::new(move |id: String| zones.focused_zone.set(Some(id)))
+                aria_label=Signal::derive(move || format!("Zone: {}", zone_name.get()))
+                class="-ml-1.5 min-h-6 max-w-full px-1.5 py-0.5 text-fg-primary hover:bg-surface-hover"
+                fit_options=true
+            >
+                {label()}
+            </SilkSelect>
+        </Show>
+    }
+    .into_any();
+
+    let slider = view! {
+        <input
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            aria-label=move || format!("{} brightness", zone_name.get())
+            title=move || format!("{} brightness", zone_name.get())
+            class=LEVEL_SLIDER_CLASS
+            disabled=move || selected.with(Option::is_none)
+            prop:value=move || percent.get().to_string()
+            on:input=move |ev| {
+                if let (Some(percent), Some(id)) =
+                    (Input::from_event(ev).value::<u8>(), selected_id.get_untracked())
+                {
+                    brightness.input(&id, brightness_from_percent(percent));
+                }
+            }
+            on:change=move |_| brightness.let_go(selected_id.get_untracked().as_deref())
+            on:keydown=move |ev| brightness.key_down(&ev)
+            on:keyup=move |ev| brightness.key_up(&ev, selected_id.get_untracked().as_deref())
+            on:blur=move |_| brightness.blur(selected_id.get_untracked().as_deref())
+        />
+    }
+    .into_any();
+
     view! {
-        <div class="px-3" data-testid="sidebar-zone-selector">
-            <div class="rounded-lg border border-edge-subtle bg-surface-overlay">
-                <SilkSelect
-                    value=value
-                    options=options
-                    on_change=Callback::new(move |id: String| zones.focused_zone.set(Some(id)))
-                    aria_label=selection_label
-                    class="rounded-b-none px-2 py-2 text-fg-primary hover:bg-surface-hover"
-                    fit_options=true
-                >
-                    <span class="flex items-center gap-2 min-w-0">
-                        <span class="flex shrink-0 text-caption">
-                            <ZoneDot color=Signal::derive(move || selected.get().and_then(|zone| zone.color)) />
-                        </span>
-                        <span class="flex min-w-0 flex-1 flex-col gap-0.5">
-                            <span class="truncate text-caption font-medium leading-tight">
-                                {move || zone_name.get()}
-                            </span>
-                            <span class="truncate text-caption text-fg-secondary" title=shown_label>
-                                {move || effect_label.get()}
-                                <SceneSuffix name=scene_name />
-                            </span>
-                        </span>
-                    </span>
-                </SilkSelect>
-                <div
-                    class="flex items-center gap-2 border-t border-edge-subtle py-1 pl-1 pr-1"
-                    data-testid="sidebar-zone-controls"
-                >
-                    <button
-                        type="button"
-                        class="shrink-0 rounded-md p-1 player-btn hover:bg-surface-hover"
-                        class=("text-accent", move || enabled.get())
-                        class=("text-fg-tertiary", move || !enabled.get())
-                        class=("hover:text-fg-primary", move || !enabled.get())
-                        title=power_title
-                        aria-label=move || format!("{} power", zone_name.get())
-                        aria-pressed=move || enabled.get().to_string()
-                        disabled=move || selected.with(Option::is_none)
-                        on:click=move |_| {
-                            if let Some(zone) = selected.get_untracked() {
-                                set_zone_enabled(zones, zone.id, !zone.enabled);
-                            }
-                        }
-                    >
-                        <span class="flex" aria-hidden="true">
-                            <Icon
-                                icon=Signal::derive(move || power_icon(enabled.get()))
-                                width="12px"
-                                height="12px"
-                            />
-                        </span>
-                    </button>
-                    <div
-                        class="flex min-w-0 flex-1 items-center gap-2 transition-opacity duration-150"
-                        class=(OFF_DIM, move || !enabled.get())
-                    >
-                        <input
-                            type="range"
-                            min="0"
-                            max="100"
-                            step="1"
-                            aria-label=move || format!("{} brightness", zone_name.get())
-                            title=move || format!("{} brightness", zone_name.get())
-                            class="min-w-0 flex-1 h-1 rounded-full appearance-none cursor-pointer"
-                            style:accent-color="rgb(var(--np-primary))"
-                            style:background="rgba(139, 133, 160, 0.15)"
-                            disabled=move || selected.with(Option::is_none)
-                            prop:value=move || percent.get().to_string()
-                            on:input=move |ev| {
-                                if let (Some(percent), Some(id)) =
-                                    (Input::from_event(ev).value::<u8>(), selected_id.get_untracked())
-                                {
-                                    brightness.input(&id, brightness_from_percent(percent));
-                                }
-                            }
-                            on:change=move |_| brightness.let_go(selected_id.get_untracked().as_deref())
-                            on:keydown=move |ev| brightness.key_down(&ev)
-                            on:keyup=move |ev| brightness.key_up(&ev, selected_id.get_untracked().as_deref())
-                            on:blur=move |_| brightness.blur(selected_id.get_untracked().as_deref())
-                        />
-                        <span class="w-9 shrink-0 text-right text-caption font-medium tabular-nums text-fg-primary">
-                            {move || format!("{}%", percent.get())}
-                        </span>
-                    </div>
-                </div>
-            </div>
-        </div>
+        <LevelRow
+            button=button
+            name=name
+            percent=percent
+            off=Signal::derive(move || !enabled.get())
+            slider=slider
+        />
     }
 }
 
@@ -448,8 +462,13 @@ fn target_name(zone: &crate::zones::surface::Surface) -> String {
 }
 
 /// Keep the target beside immediate actions, even with the sidebar hidden.
+///
+/// `pick` offers the zones in a dropdown. A view whose zone tabs sit right
+/// beside it leaves it off, and the target follows those.
 #[component]
-pub(crate) fn ApplyTarget() -> impl IntoView {
+pub(crate) fn ApplyTarget(
+    #[prop(into, default = Signal::stored(true))] pick: Signal<bool>,
+) -> impl IntoView {
     let fx = expect_context::<EffectsContext>();
     let zones = expect_context::<ZonesContext>();
     let ws = expect_context::<crate::app::WsContext>();
@@ -494,7 +513,7 @@ pub(crate) fn ApplyTarget() -> impl IntoView {
             <div class="flex items-center gap-2 min-w-0 text-xs text-fg-secondary" data-testid="apply-target">
                 <span class="shrink-0">"Apply to"</span>
                 <div class="flex-1 min-w-0">
-                    <Show when=move || zones.multi_zone.get() fallback=caption>
+                    <Show when=move || zones.multi_zone.get() && pick.get() fallback=caption>
                         <SilkSelect
                             value=value options=options
                             on_change=Callback::new(move |id: String| zones.focused_zone.set(Some(id)))
@@ -507,7 +526,7 @@ pub(crate) fn ApplyTarget() -> impl IntoView {
                     </Show>
                 </div>
                 <Show when=move || ws.output_paused.get() || zone_paused()>
-                    <button class="touch-hit relative rounded-md border border-edge-subtle text-status-warning px-2 py-2 hover:bg-surface-hover"
+                    <button class="touch-hit relative rounded-md border border-edge-subtle text-accent px-2 py-2 hover:bg-surface-hover"
                         on:click=move |_| {
                             if ws.output_paused.get_untracked() {
                                 fx.resume_effect();

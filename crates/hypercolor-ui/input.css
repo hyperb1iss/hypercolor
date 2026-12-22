@@ -1649,7 +1649,7 @@ html {
    same visible track. Padding grows the box, and the background is
    clipped to the content box so a track drawn on the input itself stays
    its own thickness. The clip must win over an inline `background`
-   shorthand (the settings and sidebar brightness sliders set their track
+   shorthand (the settings brightness sliders set their track
    color inline) and over `.slider-silk`'s shorthand, both of which reset
    the clip to the border box and paint the whole 44px box; only
    !important beats an inline style. Padding also eats rounded ends, since

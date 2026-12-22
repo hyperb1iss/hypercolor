@@ -83,7 +83,7 @@ pub fn Shell(children: Children) -> impl IntoView {
 
     view! {
         <div class="fixed inset-0 flex min-h-0 bg-surface-base text-fg-primary overflow-clip noise-overlay">
-            <Sidebar />
+            <Sidebar on_search=move |()| set_palette_open.set(true) />
             // Phones pad the content clear of the tab bar and the
             // now-playing strip docked above it (`.shell-main`).
             <main class="shell-main flex flex-col flex-1 min-h-0 min-w-0 overflow-clip">

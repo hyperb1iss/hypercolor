@@ -37,12 +37,20 @@ use leptos_use_element_size::{UseElementSizeOptions, use_element_size_with_optio
 use crate::app::{EffectsContext, WsContext};
 use crate::color;
 use crate::components::canvas_preview::CanvasPreview;
+use crate::components::now_playing::use_now_playing;
 use crate::components::preset_panel::PresetToolbar;
 use crate::components::preview_box::PreviewFit;
+use crate::components::sidebar::StepButtons;
 use crate::components::zone_tabs::CompactZoneTabs;
 use crate::icons::*;
 use crate::style_utils::category_accent_rgb;
 use crate::thumbnails::ThumbnailStore;
+
+/// A button on the picture. The picture is dark under both themes, so the
+/// colors are fixed rather than the theme's.
+const PICTURE_BUTTON_CLASS: &str = "relative touch-hit flex h-7 w-7 items-center justify-center \
+     rounded-lg border border-white/15 bg-black/45 text-white/80 backdrop-blur-sm \
+     transition-colors duration-200 hover:border-white/30 hover:bg-black/65 hover:text-white";
 
 /// Unified cinematic preview widget with integrated preset strip.
 #[component]
@@ -77,6 +85,7 @@ pub fn PreviewCabinet(
     let fx = expect_context::<EffectsContext>();
     let zones_ctx = expect_context::<crate::zones::ZonesContext>();
     let thumb_store = use_context::<ThumbnailStore>();
+    let has_active = use_now_playing().has_active;
     let strip_ref = NodeRef::<leptos::html::Div>::new();
     if let Some(strip_height) = strip_height {
         let measured = use_element_size_with_options(
@@ -282,41 +291,43 @@ pub fn PreviewCabinet(
                     fit=if fill_height { PreviewFit::Contain } else { PreviewFit::FillWidth }
                 />
 
-                // Maximize / exit-fullscreen button — floats above the scrim
-                // so the overlay info row's `pointer-events-none` wrapper
-                // doesn't swallow clicks. Only rendered when the host page
-                // actually wires up `on_toggle_fullscreen`; on pages that
-                // don't care (effects sidebar), the control disappears.
-                {on_toggle_fullscreen.map(|cb| view! {
-                    <button
-                        type="button"
-                        class="touch-hit absolute top-3 right-3 z-20 p-1.5 rounded-lg \
-                               bg-black/45 backdrop-blur-sm border border-edge-subtle/60 \
-                               text-fg-secondary hover:text-fg-primary \
-                               hover:bg-black/65 hover:border-edge-default \
-                               transition-colors duration-200"
-                        title=move || if is_fullscreen.get().unwrap_or(false) {
-                            "Exit fullscreen (Esc)"
-                        } else {
-                            "Fullscreen preview"
-                        }
-                        aria-label=move || if is_fullscreen.get().unwrap_or(false) {
-                            "Exit fullscreen"
-                        } else {
-                            "Fullscreen preview"
-                        }
-                        on:click=move |ev: ev::MouseEvent| {
-                            ev.stop_propagation();
-                            cb.run(());
-                        }
-                    >
-                        {move || if is_fullscreen.get().unwrap_or(false) {
-                            view! { <Icon icon=LuMinimize width="13px" height="13px" /> }.into_any()
-                        } else {
-                            view! { <Icon icon=LuMaximize width="13px" height="13px" /> }.into_any()
-                        }}
-                    </button>
-                })}
+                // Picture controls — above the scrim, so the info overlay's
+                // `pointer-events-none` wrapper doesn't swallow clicks. The
+                // sidebar leaves stepping through effects to a page with a
+                // cabinet; a phone's now-playing strip keeps it.
+                <div class="absolute right-3 top-3 z-20 flex items-center gap-1.5">
+                    {move || has_active.get().then(|| view! {
+                        <div class="flex items-center gap-1.5 max-md:hidden">
+                            <StepButtons class=PICTURE_BUTTON_CLASS />
+                        </div>
+                    })}
+                    {on_toggle_fullscreen.map(|cb| view! {
+                        <button
+                            type="button"
+                            class=PICTURE_BUTTON_CLASS
+                            title=move || if is_fullscreen.get().unwrap_or(false) {
+                                "Exit fullscreen (Esc)"
+                            } else {
+                                "Fullscreen preview"
+                            }
+                            aria-label=move || if is_fullscreen.get().unwrap_or(false) {
+                                "Exit fullscreen"
+                            } else {
+                                "Fullscreen preview"
+                            }
+                            on:click=move |ev: ev::MouseEvent| {
+                                ev.stop_propagation();
+                                cb.run(());
+                            }
+                        >
+                            {move || if is_fullscreen.get().unwrap_or(false) {
+                                view! { <Icon icon=LuMinimize width="14px" height="14px" /> }.into_any()
+                            } else {
+                                view! { <Icon icon=LuMaximize width="14px" height="14px" /> }.into_any()
+                            }}
+                        </button>
+                    })}
+                </div>
 
                 // Ignition curtain — absolute overlay that fades out over the
                 // canvas on each effect swap. Uses opacity animation only so
@@ -563,8 +574,8 @@ pub fn PreviewCabinet(
                             }.into_any()
                         } else {
                             view! {
-                                <div class="flex items-center h-[30px] text-caption font-mono uppercase tracking-[0.14em] text-[var(--text-tertiary)]/60">
-                                    "Pick an effect to load presets"
+                                <div class="flex h-[30px] items-center text-caption text-[var(--text-secondary)]">
+                                    "Choose an effect to see its presets."
                                 </div>
                             }.into_any()
                         }}

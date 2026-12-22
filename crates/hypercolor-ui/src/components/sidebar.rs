@@ -1,6 +1,13 @@
-//! Fixed navigation sidebar — nav + now-playing section with player controls.
-//! The Now Playing panel renders a live canvas thumbnail of the running effect
-//! and extracts a color palette for ambient glow styling.
+//! Fixed navigation sidebar: the logo, search, page links, and a player.
+//!
+//! The sidebar is either full or an icon rail. The rail is the default in a
+//! narrow window, where the full sidebar would take a third of the page,
+//! and each width band remembers its own choice (see [`RailChoice`]).
+//!
+//! The player holds what belongs to the whole rig (pause, audio, and
+//! brightness) with the selected zone's level above it. On a page without
+//! a preview of its own it also shows the light, names it, and steps
+//! through the effects.
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -12,27 +19,79 @@ use crate::api;
 use crate::app::{EffectsContext, WsContext};
 use crate::components::canvas_preview::CanvasPreview;
 use crate::components::now_playing::{NowPlaying, use_now_playing};
-use crate::components::zone_now_playing::SidebarZoneSelector;
+use crate::components::zone_now_playing::{
+    LEVEL_BUTTON_CLASS, LEVEL_SLIDER_CLASS, LevelRow, SidebarZoneLevel, with_scene,
+};
 use crate::config_state::ConfigContext;
 use crate::extensions::SidebarExtensionWidgets;
 use crate::icons::*;
 use crate::nav::{NavExtensionItems, nav_model};
 use crate::route_ui::NowPlayingCanvasMode;
+use crate::storage;
 use crate::tauri_bridge;
-use crate::viewport::is_phone_layout;
+use crate::viewport::{is_narrow_layout, is_phone_layout};
+use crate::zones::ZonesContext;
 use hypercolor_leptos_ext::events::Input;
 
 const SPONSOR_URL: &str = "https://github.com/sponsors/hyperb1iss";
 
+// ── Rail or full ───────────────────────────────────────────────────────────
+
+const WIDE_RAIL_KEY: &str = "hc-sidebar-rail";
+const NARROW_RAIL_KEY: &str = "hc-sidebar-rail-narrow";
+
+/// Whether the sidebar is an icon rail, per width band. A narrow window
+/// starts on the rail and a wide one on the full sidebar; a choice made in
+/// one band is kept there and never changes the other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RailChoice {
+    wide: Option<bool>,
+    narrow: Option<bool>,
+}
+
+impl RailChoice {
+    /// The choices this browser remembers.
+    #[must_use]
+    pub fn load() -> Self {
+        Self {
+            wide: storage::get_parsed(WIDE_RAIL_KEY),
+            narrow: storage::get_parsed(NARROW_RAIL_KEY),
+        }
+    }
+
+    /// Whether the sidebar is a rail in this width band.
+    #[must_use]
+    pub fn is_rail(self, narrow: bool) -> bool {
+        if narrow {
+            self.narrow.unwrap_or(true)
+        } else {
+            self.wide.unwrap_or(false)
+        }
+    }
+
+    /// Switch between rail and full in this width band, and remember it.
+    pub fn toggle(&mut self, narrow: bool) {
+        let rail = !self.is_rail(narrow);
+        let (choice, key) = if narrow {
+            (&mut self.narrow, NARROW_RAIL_KEY)
+        } else {
+            (&mut self.wide, WIDE_RAIL_KEY)
+        };
+        *choice = Some(rail);
+        storage::set(key, &rail.to_string());
+    }
+}
+
 // ── Sidebar Component ──────────────────────────────────────────────────────
 
-/// Navigation sidebar with manual toggle.
+/// Navigation sidebar. `on_search` opens the command palette.
 #[component]
-pub fn Sidebar() -> impl IntoView {
-    let (collapsed, set_collapsed) = signal(false);
+pub fn Sidebar(#[prop(into)] on_search: Callback<()>) -> impl IntoView {
+    let narrow = is_narrow_layout();
+    let rail_choice = RwSignal::new(RailChoice::load());
+    let collapsed = Memo::new(move |_| rail_choice.get().is_rail(narrow.get()));
 
     let location = use_location();
-    let fx = expect_context::<EffectsContext>();
     // Extension-contributed nav items and footer widgets (both empty in the
     // standalone OSS app).
     let extension_nav = use_context::<NavExtensionItems>().unwrap_or_default();
@@ -42,27 +101,8 @@ pub fn Sidebar() -> impl IntoView {
     let has_footer_widgets = !extension_widgets.0.is_empty();
     let chrome_flags = use_context::<crate::extensions::UiChromeFlags>();
     let sponsor_visible = move || chrome_flags.is_none_or(|flags| flags.sponsor_link_visible.get());
-    let zones_ctx = expect_context::<crate::zones::ZonesContext>();
+    let has_active = use_now_playing().has_active;
 
-    // The player state is shared with the phone now-playing strip, so the
-    // two shells steer the same zone and never race brightness writes.
-    let now_playing = use_now_playing();
-    let NowPlaying {
-        has_active,
-        canvas_mode,
-        primary_rgb,
-        secondary_rgb,
-        tertiary_rgb,
-        output_paused,
-        canvas_frame,
-        preview_fps,
-        preview_target_fps,
-        global_brightness,
-        ..
-    } = now_playing;
-    // Phones never show the sidebar; its live thumbnail must not keep a
-    // preview stream running behind `hidden`.
-    let phone = is_phone_layout();
     let open_sponsor = move |ev: leptos::ev::MouseEvent| {
         if !tauri_bridge::is_tauri_available() {
             return;
@@ -78,16 +118,21 @@ pub fn Sidebar() -> impl IntoView {
 
     view! {
         <nav
-            class="hidden md:flex flex-col h-full bg-surface-raised border-r border-edge-subtle shrink-0 transition-[width] duration-250 ease-out relative"
+            class="hidden md:flex flex-col h-full bg-surface-raised border-r border-edge-subtle shrink-0 transition-[width] duration-200 ease-out relative"
             class:w-56=move || !collapsed.get()
             class:w-14=move || collapsed.get()
+            aria-label="Primary"
         >
             // Logo — canonical mark, static. The glow layer behind it drifts
-            // through brand hues; the mark itself doesn't move.
+            // through brand hues; the mark itself doesn't move. A short
+            // window takes the smaller lockup, so the page links keep their
+            // room.
             <div
-                class="w-full border-b border-edge-subtle transition-[height] duration-300"
+                class="w-full shrink-0 border-b border-edge-subtle transition-[height] duration-200"
                 class:h-14=move || collapsed.get()
-                class:h-32=move || !collapsed.get()
+                class=("h-32", move || !collapsed.get())
+                class=("[@media(height<52rem)]:h-20", move || !collapsed.get())
+                class=("[@media(height<48rem)]:h-14!", move || !collapsed.get())
             >
                 // Collapsed: static 32px trinity.
                 <div
@@ -111,14 +156,41 @@ pub fn Sidebar() -> impl IntoView {
                     <img
                         src=crate::route_ui::asset_href("/assets/brand/lockup-vertical-color.png")
                         alt="Hypercolor"
-                        class="h-24 w-auto select-none object-contain logo-mark-image"
+                        class="h-24 w-auto select-none object-contain logo-mark-image [@media(height<52rem)]:h-16 [@media(height<48rem)]:h-11!"
                         draggable="false"
                     />
                 </div>
             </div>
 
+            <div class="shrink-0 px-2 pt-3">
+                <button
+                    type="button"
+                    class="flex h-9 w-full items-center rounded-lg border border-edge-subtle px-3 \
+                           text-fg-tertiary transition-colors hover:border-edge-default \
+                           hover:bg-surface-hover/30 hover:text-fg-primary"
+                    title="Search effects, scenes, and pages (Ctrl K)"
+                    aria-label="Search"
+                    aria-haspopup="dialog"
+                    aria-keyshortcuts="Control+K Meta+K"
+                    on:click=move |_| on_search.run(())
+                >
+                    <span class="flex h-[18px] w-[18px] shrink-0 items-center justify-center">
+                        <Icon icon=LuSearch width="16px" height="16px" />
+                    </span>
+                    <span
+                        class="ml-3 min-w-0 flex-1 items-center justify-between gap-2 text-left text-sm"
+                        style:display=move || if collapsed.get() { "none" } else { "flex" }
+                    >
+                        "Search"
+                        <kbd class="shrink-0 rounded border border-edge-subtle px-1.5 py-0.5 font-mono text-micro">
+                            "Ctrl K"
+                        </kbd>
+                    </span>
+                </button>
+            </div>
+
             // Nav items (§5.1).
-            <div class="flex-1 py-3 space-y-0.5 px-2">
+            <div class="flex-1 min-h-0 overflow-x-hidden overflow-y-auto py-3 [@media(height<48rem)]:py-1.5 space-y-0.5 px-2">
                 {move || nav_model(&extension_nav.0).into_iter().filter(|item| !item.mobile_only).map(|item| {
                     let is_active = {
                         let path = item.path;
@@ -131,8 +203,9 @@ pub fn Sidebar() -> impl IntoView {
                     let link = view! {
                         <A
                             href=crate::route_ui::route_href(item.path)
+                            attr:title=move || collapsed.get().then_some(item.label)
                             attr:class=move || {
-                                let base = "flex items-center h-10 px-3 rounded-lg nav-item-hover group relative";
+                                let base = "flex items-center h-10 [@media(height<52rem)]:h-9 [@media(height<48rem)]:h-8! px-3 rounded-lg nav-item-hover group relative";
                                 if is_active.get() {
                                     format!("{base} text-fg-primary")
                                 } else {
@@ -184,7 +257,7 @@ pub fn Sidebar() -> impl IntoView {
                 target="_blank"
                 rel="noopener"
                 on:click=open_sponsor
-                class="flex items-center mx-2
+                class="flex shrink-0 items-center mx-2 rounded-lg
                        text-fg-tertiary hover:text-fg-primary
                        transition-colors duration-200"
                 class:justify-center=move || collapsed.get()
@@ -201,178 +274,17 @@ pub fn Sidebar() -> impl IntoView {
                 >"Sponsor the project"</span>
             </a>
 
-            // Now Playing — live thumbnail + palette-styled panel
-            //
-            // IMPORTANT: The outer closure ONLY reads has_active + collapsed so that
-            // palette/name/category updates don't rebuild the DOM (which would destroy
-            // the canvas element and cause flicker). All dynamic values use fine-grained
-            // reactive style:/class: bindings or inner {move || ...} text nodes.
-            {move || {
-                if !has_active.get() || collapsed.get() {
-                    return None;
-                }
-                Some(view! {
-                    <div
-                        class="shrink-0 border-t border-edge-subtle py-2 space-y-2 animate-enter-fade"
-                        style:--np-primary=move || primary_rgb.get()
-                        style:--np-secondary=move || secondary_rgb.get()
-                        style:--np-tertiary=move || tertiary_rgb.get()
-                        style:box-shadow="inset 3px 0 0 rgb(var(--np-primary)), \
-                                          inset 4px 0 12px rgba(var(--np-primary), 0.15), \
-                                          inset 0 -1px 20px rgba(var(--np-secondary), 0.06)"
-                        style:background="linear-gradient(180deg, \
-                                          rgba(var(--np-primary), 0.04) 0%, \
-                                          rgba(var(--np-secondary), 0.03) 60%, \
-                                          transparent 100%)"
-                    >
-                        // Header — the effect itself titles the widget: alive
-                        // dot, name, category, audio toggle in one row. A
-                        // multi-zone scene has no singular effect, so the
-                        // header yields to the zone selector.
-                        {move || (!zones_ctx.multi_zone.get()).then(|| view! {
-                            <div class="px-3 flex items-center gap-2 min-w-0">
-                                <div
-                                    class=move || if fx.is_playing.get() {
-                                        "w-2 h-2 rounded-full dot-alive shrink-0"
-                                    } else {
-                                        "w-2 h-2 rounded-full shrink-0 opacity-50"
-                                    }
-                                    style:background="rgb(var(--np-primary))"
-                                    style:box-shadow=move || if fx.is_playing.get() {
-                                        "0 0 8px rgba(var(--np-primary), 0.7)".to_string()
-                                    } else {
-                                        String::new()
-                                    }
-                                />
-                                <div class="flex-1 min-w-0 truncate text-caption font-medium text-fg-primary leading-tight">
-                                    {move || fx.active_effect_name.get().unwrap_or_default()}
-                                </div>
-                                <div
-                                    class="shrink-0 text-caption capitalize"
-                                    style:color="rgba(var(--np-secondary), 0.85)"
-                                >
-                                    {move || fx.active_effect_category.get()}
-                                </div>
-                                <SidebarAudioToggle />
-                            </div>
-                        })}
-
-                        // Live canvas thumbnail — only on pages without their own preview
-                        {move || {
-                            (canvas_mode.get() == NowPlayingCanvasMode::Preview && !phone.get()).then(|| view! {
-                                <div class="px-3 animate-enter-fade">
-                                    <div
-                                        class="relative rounded-lg overflow-hidden bg-black/40"
-                                        style:box-shadow="0 4px 20px rgba(var(--np-primary), 0.25), \
-                                                          0 0 40px rgba(var(--np-secondary), 0.08)"
-                                    >
-                                        <CanvasPreview
-                                            frame=canvas_frame
-                                            fps=preview_fps
-                                            fps_target=preview_target_fps
-                                            max_width="100%".to_string()
-                                            main_canvas=true
-                                        />
-                                    </div>
-                                </div>
-                            })
-                        }}
-
-                        // The zone selector keeps the player compact as the scene grows.
-                        {move || zones_ctx.multi_zone.get().then(|| view! { <SidebarZoneSelector /> })}
-
-                        // Player controls
-                        <div class="px-3 flex items-center justify-between">
-                            <button
-                                class="p-1.5 rounded-lg text-fg-tertiary hover:text-fg-primary hover:bg-surface-hover/40 player-btn"
-                                title="Previous effect"
-                                aria-label="Previous effect"
-                                on:click=move |_| now_playing.step(-1)
-                            >
-                                <Icon icon=LuSkipBack width="16px" height="16px" />
-                            </button>
-                            {move || if !output_paused.get() {
-                                view! {
-                                    <button
-                                        class="p-1.5 rounded-lg text-cyan hover:text-cyan hover:bg-cyan/[0.08] player-btn"
-                                        title="Pause all output"
-                                        aria-label="Pause all output"
-                                        on:click=move |_| fx.stop_effect()
-                                    >
-                                        <Icon icon=LuPause width="16px" height="16px" />
-                                    </button>
-                                }.into_any()
-                            } else {
-                                view! {
-                                    <button
-                                        class="p-1.5 rounded-lg text-cyan/40 hover:text-cyan hover:bg-cyan/[0.06] player-btn"
-                                        title="Resume all output"
-                                        aria-label="Resume all output"
-                                        on:click=move |_| fx.resume_effect()
-                                    >
-                                        <Icon icon=LuPlay width="16px" height="16px" />
-                                    </button>
-                                }.into_any()
-                            }}
-                            <button
-                                class="p-1.5 rounded-lg text-fg-tertiary hover:text-fg-primary hover:bg-surface-hover/40 player-btn"
-                                title="Next effect"
-                                aria-label="Next effect"
-                                on:click=move |_| now_playing.step(1)
-                            >
-                                <Icon icon=LuSkipForward width="16px" height="16px" />
-                            </button>
-                            <button
-                                class="p-1.5 rounded-lg text-fg-tertiary hover:text-fg-primary hover:bg-surface-hover/40 player-btn"
-                                title="Random effect"
-                                aria-label="Random effect"
-                                on:click=move |_| now_playing.shuffle()
-                            >
-                                <Icon icon=LuShuffle width="16px" height="16px" />
-                            </button>
-                        </div>
-
-                        // Global brightness. Beside a zone's own slider it
-                        // says it is the whole rig's.
-                        <div
-                            class="px-4 flex items-center gap-2"
-                            title=move || zones_ctx.multi_zone.get().then_some("Brightness of the whole rig, every zone")
-                        >
-                            {move || zones_ctx.multi_zone.get().then(|| view! {
-                                <span
-                                    class="w-5 shrink-0 text-center text-caption font-medium tracking-[0.02em] text-fg-tertiary"
-                                    aria-hidden="true"
-                                >
-                                    "All"
-                                </span>
-                            })}
-                            <input
-                                type="range"
-                                min="0"
-                                max="100"
-                                step="1"
-                                aria-label=move || if zones_ctx.multi_zone.get() {
-                                    "Global brightness, every zone"
-                                } else {
-                                    "Global brightness"
-                                }
-                                class="min-w-0 flex-1 h-1 rounded-full appearance-none cursor-pointer"
-                                style:accent-color="rgb(var(--np-primary))"
-                                style:background="rgba(139, 133, 160, 0.15)"
-                                prop:value=move || global_brightness.get().to_string()
-                                on:input=move |ev| {
-                                    if let Some(brightness) = Input::from_event(ev).value::<u8>() {
-                                        now_playing.set_brightness(brightness);
-                                    }
-                                }
-                            />
-                            <span class="shrink-0 text-fg-primary font-medium tabular-nums w-9 text-right text-caption">
-                                {move || format!("{}%", global_brightness.get())}
-                            </span>
-                        </div>
+            // The closure reads only whether anything plays and the rail, so
+            // a palette or name change never rebuilds the live thumbnail.
+            {move || has_active.get().then(|| if collapsed.get() {
+                view! {
+                    <div class="flex shrink-0 justify-center border-t border-edge-subtle py-2">
+                        <OutputToggle />
                     </div>
-                })
-            }}
+                }.into_any()
+            } else {
+                view! { <SidebarPlayer /> }.into_any()
+            })}
 
             // Bottom bar — extension footer widgets (expanded only; the
             // 56px rail has no room) inline with the collapse toggle, so
@@ -392,13 +304,15 @@ pub fn Sidebar() -> impl IntoView {
                     }
                 }
                 <button
+                    type="button"
                     class="flex items-center justify-center h-8 rounded-lg text-fg-tertiary hover:text-fg-secondary
                            hover:bg-surface-hover/30 btn-press shrink-0"
                     class:w-8=move || !collapsed.get() && has_footer_widgets
                     class:w-full=move || collapsed.get() || !has_footer_widgets
-                    on:click=move |_| set_collapsed.update(|v| *v = !*v)
+                    on:click=move |_| rail_choice.update(|choice| choice.toggle(narrow.get_untracked()))
                     title=move || if collapsed.get() { "Expand sidebar" } else { "Collapse sidebar" }
                     aria-label=move || if collapsed.get() { "Expand sidebar" } else { "Collapse sidebar" }
+                    aria-expanded=move || (!collapsed.get()).to_string()
                 >
                     <span
                         class="w-4 h-4 flex items-center justify-center transition-transform duration-200"
@@ -412,16 +326,216 @@ pub fn Sidebar() -> impl IntoView {
     }
 }
 
-// The nav set + `Ctrl/Cmd+<digit>` shortcut map now live in `crate::nav`
-// (`nav_model`/`nav_shortcut_path`), so the sidebar and the shell shortcut
-// handler share one source of truth and extension-contributed items land in
-// both consistently.
+// ── Player ─────────────────────────────────────────────────────────────────
+
+/// Pause or resume every zone. Neutral while output runs, and filled while
+/// it is paused, when resuming is the one thing left to do.
+#[component]
+fn OutputToggle() -> impl IntoView {
+    let now_playing = use_now_playing();
+    let paused = now_playing.output_paused;
+    let label = move || {
+        if paused.get() {
+            "Resume all output"
+        } else {
+            "Pause all output"
+        }
+    };
+    view! {
+        <button
+            type="button"
+            class=move || if paused.get() {
+                "relative touch-hit flex h-7 w-7 shrink-0 items-center justify-center rounded-full \
+                 player-btn bg-accent text-white"
+            } else {
+                "relative touch-hit flex h-7 w-7 shrink-0 items-center justify-center rounded-full \
+                 player-btn text-fg-secondary hover:bg-surface-hover hover:text-fg-primary"
+            }
+            title=label
+            aria-label=label
+            on:click=move |_| now_playing.toggle_output()
+        >
+            {move || {
+                let icon = if paused.get() { LuPlay } else { LuPause };
+                view! { <Icon icon=icon width="14px" height="14px" /> }
+            }}
+        </button>
+    }
+}
+
+/// The player at the foot of the full sidebar.
+#[component]
+fn SidebarPlayer() -> impl IntoView {
+    let fx = expect_context::<EffectsContext>();
+    let zones = expect_context::<ZonesContext>();
+    let now_playing = use_now_playing();
+    let NowPlaying {
+        canvas_mode,
+        shown_zone_effect,
+        primary_rgb,
+        secondary_rgb,
+        output_paused,
+        canvas_frame,
+        preview_fps,
+        preview_target_fps,
+        global_brightness,
+        ..
+    } = now_playing;
+    // Phones never show the sidebar; its live thumbnail must not keep a
+    // preview stream running behind `hidden`.
+    let phone = is_phone_layout();
+    let multi_zone = zones.multi_zone;
+    // A page with its own preview already shows the light, names it, and
+    // offers the zone tabs.
+    let stands_in = Memo::new(move |_| canvas_mode.get() == NowPlayingCanvasMode::Preview);
+
+    let title = Memo::new(move |_| {
+        if !multi_zone.get() {
+            return fx.active_effect_name.get().unwrap_or_default();
+        }
+        shown_zone_effect
+            .with(|state| {
+                let state = state.as_ref()?;
+                let scene = zones.other_scene(&state.zone.id);
+                Some(with_scene(state.stack_label()?, scene.as_deref()))
+            })
+            .unwrap_or_else(|| "No effect".to_owned())
+    });
+    let rig_name = move || match (multi_zone.get(), output_paused.get()) {
+        (true, false) => "All zones",
+        (true, true) => "All zones paused",
+        (false, false) => "Brightness",
+        (false, true) => "Paused",
+    };
+
+    let rig_label = view! {
+        <span class="flex min-w-0 items-center gap-1">
+            <span class="truncate pr-0.5 font-medium text-fg-primary">{rig_name}</span>
+            <SidebarAudioToggle />
+        </span>
+    }
+    .into_any();
+    let rig_slider = view! {
+        <input
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            aria-label=move || if multi_zone.get() {
+                "Global brightness, every zone"
+            } else {
+                "Global brightness"
+            }
+            title=move || multi_zone.get().then_some("Brightness of every zone together")
+            class=LEVEL_SLIDER_CLASS
+            prop:value=move || global_brightness.get().to_string()
+            on:input=move |ev| {
+                if let Some(brightness) = Input::from_event(ev).value::<u8>() {
+                    now_playing.set_brightness(brightness);
+                }
+            }
+        />
+    }
+    .into_any();
+
+    view! {
+        <section
+            class="shrink-0 space-y-2.5 border-t border-edge-subtle px-3 py-3 animate-enter-fade"
+            aria-label="Now playing"
+            style:--np-primary=move || primary_rgb.get()
+            style:--np-secondary=move || secondary_rgb.get()
+            style:background="linear-gradient(180deg, \
+                              rgba(var(--np-primary), 0.05) 0%, \
+                              rgba(var(--np-secondary), 0.03) 60%, \
+                              transparent 100%)"
+        >
+            // A tall window gives the light the sidebar's full width. A
+            // shorter one sets it beside its name, and the shortest drops
+            // it, so the page links above keep their room.
+            <Show when=move || stands_in.get()>
+                <div class="flex flex-col gap-2 [@media(height<60rem)]:flex-row [@media(height<60rem)]:items-center">
+                    {move || (!phone.get()).then(|| view! {
+                        <div class="w-full shrink-0 overflow-hidden rounded-lg bg-black \
+                                    [@media(height<60rem)]:w-24 [@media(height<48rem)]:hidden">
+                            <CanvasPreview
+                                frame=canvas_frame
+                                fps=preview_fps
+                                fps_target=preview_target_fps
+                                max_width="100%".to_string()
+                                main_canvas=true
+                            />
+                        </div>
+                    })}
+                    <div class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-1 gap-y-1.5">
+                        <span
+                            class="min-w-[5rem] flex-1 truncate text-xs font-medium text-fg-primary"
+                            title=move || title.get()
+                        >
+                            {move || title.get()}
+                        </span>
+                        <span class="flex shrink-0 items-center gap-1">
+                            <StepButtons class=format!(
+                                "{LEVEL_BUTTON_CLASS} text-fg-tertiary hover:text-fg-primary"
+                            ) />
+                        </span>
+                    </div>
+                </div>
+            </Show>
+            <Show when=move || multi_zone.get()>
+                <SidebarZoneLevel pick=stands_in />
+            </Show>
+            <LevelRow
+                button=view! { <OutputToggle /> }.into_any()
+                name=rig_label
+                percent=global_brightness
+                off=output_paused
+                slider=rig_slider
+            />
+        </section>
+    }
+}
+
+/// Previous, next, and random effect, for the zone the page is showing.
+/// The host's `class` sizes and colors the buttons for what they sit on.
+#[component]
+pub(crate) fn StepButtons(#[prop(into)] class: String) -> impl IntoView {
+    let now_playing = use_now_playing();
+    view! {
+        <button
+            type="button"
+            class=class.clone()
+            title="Previous effect"
+            aria-label="Previous effect"
+            on:click=move |_| now_playing.step(-1)
+        >
+            <Icon icon=LuSkipBack width="14px" height="14px" />
+        </button>
+        <button
+            type="button"
+            class=class.clone()
+            title="Next effect"
+            aria-label="Next effect"
+            on:click=move |_| now_playing.step(1)
+        >
+            <Icon icon=LuSkipForward width="14px" height="14px" />
+        </button>
+        <button
+            type="button"
+            class=class
+            title="Random effect"
+            aria-label="Random effect"
+            on:click=move |_| now_playing.shuffle()
+        >
+            <Icon icon=LuShuffle width="14px" height="14px" />
+        </button>
+    }
+}
 
 // ── Sidebar Audio Toggle ───────────────────────────────────────────────────
 
-/// Tiny icon button in the Now Playing header row.
+/// Tiny icon button beside the rig's level.
 ///
-/// - Audio on: waveform icon, glows coral (purple pulse on beat). Click to disable.
+/// - Audio on: waveform icon, accent on each beat. Click to disable.
 /// - Audio off + audio-reactive effect: muted icon, dim. Click to enable.
 /// - Audio off + non-reactive: hidden entirely.
 ///
@@ -466,23 +580,14 @@ pub(crate) fn SidebarAudioToggle(#[prop(default = false)] touch: bool) -> impl I
         });
     };
 
-    // Quantized glow tier for the audio-on state. The memo dedupes the
-    // ~10 Hz audio stream down to actual tier changes, so the static
-    // button DOM below only re-patches its style string when the tier
-    // flips — never per audio tick.
-    let audio_glow = Memo::new(move |_| {
-        let al = ws.audio_level.get();
-        if al.beat {
-            ("rgb(225, 53, 255)", "0 0 6px rgba(225, 53, 255, 0.5)")
-        } else if al.level > 0.01 {
-            ("rgba(255, 106, 193, 0.7)", "none")
-        } else {
-            ("rgba(255, 106, 193, 0.4)", "none")
-        }
-    });
+    // The glyph lights up on a beat. The memo dedupes the ~10 Hz audio
+    // stream down to beats starting and ending, so the static button below
+    // re-patches one class only then, never per audio tick.
+    let on_beat = Memo::new(move |_| ws.audio_level.with(|audio| audio.beat));
 
     const TOUCH_CLASS: &str =
         "flex h-11 w-11 shrink-0 items-center justify-center rounded-lg btn-press";
+    const COMPACT_CLASS: &str = "relative touch-hit shrink-0 rounded p-1";
     let glyph = if touch { "18px" } else { "13px" };
 
     view! {
@@ -493,11 +598,9 @@ pub(crate) fn SidebarAudioToggle(#[prop(default = false)] touch: bool) -> impl I
             if audio_on {
                 Some(view! {
                     <button
-                        class=if touch { TOUCH_CLASS } else { "shrink-0 p-1 rounded" }
-                        style=move || {
-                            let (color, shadow) = audio_glow.get();
-                            format!("color: {color}; filter: drop-shadow({shadow})")
-                        }
+                        class=if touch { TOUCH_CLASS } else { COMPACT_CLASS }
+                        class=("text-accent", move || on_beat.get())
+                        class=("text-fg-secondary", move || !on_beat.get())
                         title="Disable audio"
                         aria-label="Disable audio"
                         on:click=toggle_audio
@@ -511,7 +614,7 @@ pub(crate) fn SidebarAudioToggle(#[prop(default = false)] touch: bool) -> impl I
                         class=if touch {
                             "flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-fg-tertiary btn-press"
                         } else {
-                            "shrink-0 p-1 rounded text-fg-tertiary hover:text-coral/70 transition-colors"
+                            "relative touch-hit shrink-0 rounded p-1 text-fg-tertiary hover:text-fg-primary transition-colors"
                         }
                         title="Enable audio"
                         aria-label="Enable audio"

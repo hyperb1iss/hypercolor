@@ -1,4 +1,5 @@
-//! Phone layout detection.
+//! Viewport width bands: the phone layout, and widths where the full
+//! sidebar would crowd the page.
 //!
 //! Spec 75 makes `md` (768px) the single phone/desktop boundary: below it
 //! the bottom tab bar replaces the sidebar. Most phone styling is plain
@@ -18,6 +19,11 @@ use leptos::prelude::*;
 /// queries resolve `rem` against the initial 16px, so 48rem is 768px.
 pub const PHONE_MEDIA_QUERY: &str = "(width < 48rem)";
 
+/// The media query matching widths where the full sidebar takes too much
+/// of the page, so it starts as its icon rail: tablets and small windows,
+/// below 1120px. Phones match too, where there is no sidebar at all.
+pub const NARROW_MEDIA_QUERY: &str = "(width < 70rem)";
+
 /// App-wide phone layout flag, provided once at the app root.
 #[derive(Clone, Copy)]
 pub struct PhoneLayout(pub Signal<bool>);
@@ -25,7 +31,14 @@ pub struct PhoneLayout(pub Signal<bool>);
 /// Create the phone layout signal and provide it as context. Call once,
 /// at the app root, inside the reactive owner that outlives every page.
 pub fn provide_phone_layout() {
-    provide_context(PhoneLayout(phone_layout_signal()));
+    provide_context(PhoneLayout(media_query_signal(PHONE_MEDIA_QUERY)));
+}
+
+/// Whether the window is too narrow for the full sidebar by default. The
+/// listener lives as long as the calling owner.
+#[must_use]
+pub fn is_narrow_layout() -> Signal<bool> {
+    media_query_signal(NARROW_MEDIA_QUERY)
 }
 
 /// Whether the viewport is below the `md` breakpoint. Without the root
@@ -36,11 +49,10 @@ pub fn is_phone_layout() -> Signal<bool> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn phone_layout_signal() -> Signal<bool> {
+fn media_query_signal(query: &'static str) -> Signal<bool> {
     use leptos_use_event_listener::{UseEventListenerOptions, use_event_listener_with_options};
 
-    let Some(query) =
-        web_sys::window().and_then(|window| window.match_media(PHONE_MEDIA_QUERY).ok().flatten())
+    let Some(query) = web_sys::window().and_then(|window| window.match_media(query).ok().flatten())
     else {
         return Signal::stored(false);
     };
@@ -58,6 +70,6 @@ fn phone_layout_signal() -> Signal<bool> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn phone_layout_signal() -> Signal<bool> {
+fn media_query_signal(_query: &'static str) -> Signal<bool> {
     Signal::stored(false)
 }
