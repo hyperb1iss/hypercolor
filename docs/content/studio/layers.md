@@ -110,7 +110,7 @@ A **Missing** or **Failed** layer also puts a red banner on the Stage and a warn
 
 The LCD on a cooler or keyboard is an output with a box on the canvas, among the lights. What it shows is its **face**: a layer of the zone that applies to that screen alone. The zone's own picture shows behind the box, wherever the face lets it through.
 
-{{< img path="img/ui/ui-displays.webp" alt="Studio with a pump screen selected on the canvas and the settings of its face open in the panel underneath" />}}
+{{< img path="img/ui/ui-displays.webp" alt="Studio with a pump screen selected on the canvas and the settings of its face open in the panel beside it" />}}
 
 Select the screen, on the canvas or by its card, and click **Face settings** in the Stage header. If the screen shows nothing, the button reads **+ Face** and lets you pick one. The face's name on the device's card opens the same settings. The **Face** tab lists clocks, gauges, and other faces first, with your effects after them.
 

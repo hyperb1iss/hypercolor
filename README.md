@@ -265,7 +265,7 @@ rig.
   </tr>
   <tr>
     <td align="center">
-      <img src="docs/images/devices.png" alt="Devices page listing each connected device" width="400"><br>
+      <img src="docs/images/devices.png" alt="Devices page with a light waiting to be paired above the connected devices" width="400"><br>
       <sub>Every device, and which ones need attention</sub>
     </td>
     <td align="center">
