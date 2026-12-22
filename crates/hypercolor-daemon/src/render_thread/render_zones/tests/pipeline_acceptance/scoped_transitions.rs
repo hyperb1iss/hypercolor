@@ -560,6 +560,54 @@ async fn a_slow_gpu_only_delays_its_own_rig() {
     assert_eq!(shade(&fast.frame().await), 80);
 }
 
+/// A frame that reuses the canvas has no zone textures to sample. If it
+/// loses the previous frame's late readback, each reuse strands a slot
+/// until no sample of the incoming scene can ever land.
+#[tokio::test]
+async fn reusing_the_canvas_with_late_samples_keeps_the_fade_moving() {
+    let step = Duration::from_millis(40);
+    let Some(mut rig) =
+        SplitRig::start(RenderAccelerationMode::Gpu, step, "solid_color", |_| {}).await
+    else {
+        return;
+    };
+    rig.settle_samples();
+    let before = rig
+        .step_until("both zones", |frame| {
+            frame.theater[0] == [BLUE; HALF] && frame.desk[0] == [RED; HALF]
+        })
+        .await;
+    rig.pipeline.withhold_readback_polls(1);
+    rig.switch().await;
+    let slots = rig
+        .pipeline
+        .runtime
+        .render
+        .sparkleflinger
+        .max_pending_zone_sampling();
+    for _ in 0..slots {
+        rig.frame().await;
+        rig.frame_with(SkipDecision::ReuseCanvas).await;
+    }
+
+    rig.pipeline.withhold_readback_polls(0);
+    rig.frame().await;
+    let metrics = rig.pipeline.state.performance.read().await.snapshot();
+    let latest = metrics.latest_frame.expect("a rendered frame");
+    assert!(
+        !latest.gpu_sample_queue_saturated,
+        "reusing the canvas stranded every readback slot"
+    );
+
+    // Allow a readback and the full 400 ms fade in 40 ms steps.
+    for _ in 0..11 {
+        rig.frame().await;
+    }
+    let frame = rig.frame().await;
+    assert_eq!(frame.theater[0], [GREEN; HALF]);
+    assert_eq!(frame.desk, before.desk);
+}
+
 /// A sample of the desk taken before the switch and read back after it is
 /// still the desk's. It reaches the desk's LEDs, and says nothing about the
 /// theater, whose transition goes on waiting for a sample of its own.

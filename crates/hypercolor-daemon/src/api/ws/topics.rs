@@ -121,6 +121,7 @@ static RELAYS: &[RelayRegistration] = &[
         source: RelaySource::Connection(|context| {
             tokio::spawn(relay_screen_canvas(
                 Arc::clone(&context.state.preview_runtime),
+                context.state.input_publication_demands.clone(),
                 context.preview_tx.clone(),
                 context.subscriptions.clone(),
             ))

@@ -311,6 +311,50 @@ impl Fixture {
 }
 
 #[test]
+fn publication_wakes_readers_across_the_snapshot_gap_without_retaining_slots() {
+    use std::task::{Context, Waker};
+
+    let mut fixture = Fixture::new(
+        2,
+        2,
+        ScreenPublicationKind::Surface,
+        ScreenPublicationSlotPolicy::default(),
+        60,
+    );
+    let hub = &fixture.hub;
+    let mut context = Context::from_waker(Waker::noop());
+    let mut waiting = std::pin::pin!(hub.publication_changed());
+    let mut reading = std::pin::pin!(hub.publication_changed());
+    assert!(waiting.as_mut().poll(&mut context).is_pending());
+    let binding = binding(&fixture.builder);
+    let publisher = hub
+        .publisher(&fixture.descriptor, &binding)
+        .expect("active branch");
+    let reserve = |sequence| {
+        hub.prepare_writable_publication(
+            &publisher,
+            ScreenPayloadKind::Surface,
+            &intent(&fixture.descriptor, &binding, sequence),
+        )
+        .expect("writable reservation")
+    };
+    assert!(hub.finalize_publication(reserve(1)).is_err());
+    assert!(waiting.as_mut().poll(&mut context).is_pending());
+    for sequence in 1..=8 {
+        finalize(hub, reserve(sequence)).expect("publish without retaining history");
+    }
+    assert!(waiting.as_mut().poll(&mut context).is_ready());
+    assert!(reading.as_mut().poll(&mut context).is_ready());
+    let mut retired = std::pin::pin!(hub.publication_changed());
+    assert!(retired.as_mut().poll(&mut context).is_pending());
+    drop(publisher);
+    drop(binding);
+    commit(&mut fixture.builder, []);
+    assert!(retired.as_mut().poll(&mut context).is_ready());
+    assert_eq!(hub.committed_state().branch_count(), 0);
+}
+
+#[test]
 fn writable_surface_slots_preserve_last_good_and_reuse_exact_bytes() {
     let policy = ScreenPublicationSlotPolicy::try_new(NonZeroU32::MIN, 1)
         .expect("two publication slots are valid");

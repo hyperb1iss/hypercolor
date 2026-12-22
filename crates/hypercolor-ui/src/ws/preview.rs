@@ -50,6 +50,21 @@ impl PreviewSubscriptionRequest {
         }
     }
 
+    fn screen_for_host(hostname: &str, engine_target_fps: u32, canvas_width: u32) -> Self {
+        // The picker follows the render canvas width while keeping the
+        // screen's aspect ratio. Two zero axes would request the full desktop.
+        let width = if is_loopback_host(hostname) {
+            canvas_width
+        } else {
+            0
+        };
+        Self::canvas_for_host(
+            hostname,
+            desired_preview_fps(engine_target_fps, SCREEN_PREVIEW_FPS_CAP),
+            width,
+        )
+    }
+
     fn web_viewport(requested_fps: u32) -> Self {
         Self::web_viewport_for_host(preview_hostname().as_str(), requested_fps)
     }
@@ -275,10 +290,12 @@ pub(super) fn request_screen_preview_subscription(
     ws: &dyn WebSocketConnection,
     requested_preview_request: StoredValue<Option<PreviewSubscriptionRequest>>,
     engine_target_fps: u32,
+    canvas_width: u32,
 ) {
-    let request = PreviewSubscriptionRequest::canvas(
-        desired_preview_fps(engine_target_fps, SCREEN_PREVIEW_FPS_CAP),
-        0,
+    let request = PreviewSubscriptionRequest::screen_for_host(
+        &preview_hostname(),
+        engine_target_fps,
+        canvas_width,
     );
     if requested_preview_request.get_value() == Some(request) {
         return;
@@ -982,6 +999,18 @@ mod tests {
     #[test]
     fn loopback_preview_uses_rgba_format() {
         assert_eq!(preview_canvas_format_for_host("localhost"), "rgba");
+    }
+
+    #[test]
+    fn screen_picker_tracks_local_canvas_width_and_keeps_source_aspect() {
+        let local = PreviewSubscriptionRequest::screen_for_host("localhost", 60, 1280);
+        assert_eq!(
+            (local.width, local.height, local.fps, local.format),
+            (1280, 0, 15, "rgba")
+        );
+        let resized = PreviewSubscriptionRequest::screen_for_host("localhost", 60, 960);
+        assert_eq!(resized.width, 960);
+        assert_ne!(resized, local);
     }
 
     #[test]

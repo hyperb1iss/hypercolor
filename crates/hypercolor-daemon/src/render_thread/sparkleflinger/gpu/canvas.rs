@@ -183,8 +183,7 @@ impl GpuSparkleFlinger {
     ) {
         self.discard_pending_preview_map();
         self.clear_sampling_readback_latch();
-        drop(self.supersede_frame_in_flight("canvas resize committed"));
-        self.discard_pending_uploads();
+        self.drop_frame_in_flight("canvas resize committed");
         let (surfaces, preview_surfaces, sampling_readback_buffers) = match preparation {
             GpuCanvasPreparation::Gpu {
                 mut generation,

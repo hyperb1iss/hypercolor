@@ -140,6 +140,7 @@ impl GpuSparkleFlinger {
                     request,
                 })
             {
+                self.submit_frame_in_flight();
                 self.discard_superseded_preview_work();
                 return Ok(gpu_composed_with_preview_surface(cached));
             }
@@ -156,7 +157,7 @@ impl GpuSparkleFlinger {
                 })
                 .map(|cached| cached.surface.clone())
             {
-                self.retire_superseded_preview_work(plan);
+                self.retire_reused_output_preview_work(plan);
                 return Ok(gpu_composed_from_surface(
                     surface,
                     requires_cpu_sampling_canvas,
@@ -164,7 +165,7 @@ impl GpuSparkleFlinger {
             }
             if !requires_cpu_sampling_canvas
                 && let Some(request) = preview_surface_request
-                && self.has_pending_or_ready_preview_for(request)
+                && self.has_pending_or_ready_preview_for(key, request)
             {
                 return Ok(gpu_composed_without_surfaces());
             }

@@ -575,6 +575,52 @@ fn gpu_deferred_preview_queues_next_compose_after_pending_map() {
     );
 }
 
+/// A readback kept while a composition that wanted no preview replaced the
+/// output is not taken for a preview of that composition.
+#[test]
+fn gpu_kept_preview_map_does_not_stand_in_for_a_later_composition() {
+    let Some(mut compositor) = super::gpu_test_compositor() else {
+        return;
+    };
+    let plan = |color| {
+        CompositionPlan::with_layers(
+            4,
+            4,
+            vec![
+                CompositionLayer::replace(ProducerFrame::Surface(slot_surface(color))),
+                CompositionLayer::alpha(ProducerFrame::Surface(slot_surface(color)), 0.35),
+            ],
+        )
+    };
+    let first = plan(Rgba::new(255, 0, 0, 255));
+    let second = plan(Rgba::new(0, 0, 255, 255));
+    let request = PreviewSurfaceRequest {
+        width: 2,
+        height: 2,
+    };
+
+    compositor
+        .compose(&first, false, Some(request))
+        .expect("first compose should stage a preview");
+    compositor
+        .submit_pending_preview_work()
+        .expect("first preview submit should succeed");
+    defer_pending_preview_map(&mut compositor);
+    compositor
+        .compose(&second.clone().keeping_scene_preview(true), false, None)
+        .expect("a compose without a preview should keep the map in flight");
+    assert!(compositor.pending_preview_map.is_some());
+
+    compositor
+        .compose(&second, false, Some(request))
+        .expect("the unchanged composition should stage its own preview");
+    let shown = [(); 2].map(|()| {
+        let surface = resolve_preview_surface_blocking(&mut compositor);
+        [surface.rgba_bytes()[0], surface.rgba_bytes()[2]]
+    });
+    assert_eq!(shown, [[255, 0], [0, 255]]);
+}
+
 #[test]
 fn gpu_fresh_preview_restage_uses_alternate_readback_slot() {
     let Some(mut compositor) = super::gpu_test_compositor() else {
@@ -801,7 +847,7 @@ fn gpu_discard_superseded_preview_work_clears_preview_state() {
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("stale cached preview test"),
         });
-    compositor.stage_frame_in_flight(
+    compositor.stage_frame_in_flight_with_native_screen_leases(
         encoder,
         Some(PendingPreviewReadback::PreviewBuffer {
             request: PreviewSurfaceRequest {
@@ -811,7 +857,9 @@ fn gpu_discard_superseded_preview_work_clears_preview_state() {
             readback_key: None,
             cache_as_full_size: false,
             slot: 0,
+            lanes: crate::render_thread::sparkleflinger::ScenePreviewLanes::default(),
         }),
+        Vec::new(),
     );
     let (_sender, receiver) = mpsc::channel::<std::result::Result<(), wgpu::BufferAsyncError>>();
     compositor.pending_preview_map = Some(PendingPreviewMap {
@@ -823,6 +871,7 @@ fn gpu_discard_superseded_preview_work_clears_preview_state() {
             readback_key: None,
             cache_as_full_size: false,
             slot: 1,
+            lanes: crate::render_thread::sparkleflinger::ScenePreviewLanes::default(),
         },
         submission_index: None,
         used_bytes: 16,

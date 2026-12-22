@@ -29,7 +29,9 @@ use super::render_zones::{
 use super::scene_dependency::SceneDependencyKey;
 use super::scene_snapshot::FrameSceneSnapshot;
 use super::screen_fade::{ScreenTransition, begin_screen_fades};
-use super::sparkleflinger::{ComposedFrameSet, PreviewSurfaceRequest, SparkleFlinger};
+use super::sparkleflinger::{
+    ComposedFrameSet, PreviewSurfaceRequest, ScenePreviewLanes, SparkleFlinger,
+};
 use super::{RenderThreadState, micros_between, micros_u32};
 use crate::performance::FullFrameCopyMetrics;
 
@@ -42,6 +44,8 @@ mod preview_policy;
 pub(crate) struct RenderStageStats {
     pub(crate) composed_frame: ComposedFrameSet,
     pub(crate) preview_requested: bool,
+    /// The frame composed no preview and left an earlier frame's to land.
+    pub(crate) awaits_earlier_preview: bool,
     pub(crate) web_viewport_preview: Option<PublishedSurface>,
     pub(crate) producer_full_frame_copy: FullFrameCopyMetrics,
     /// Scene zones that reused their held frame instead of composing.
@@ -85,6 +89,9 @@ pub(crate) struct ComposeRequest<'a> {
     pub(crate) scene_snapshot: &'a FrameSceneSnapshot,
     pub(crate) publish_canvas_preview: bool,
     pub(crate) publish_screen_canvas_preview: bool,
+    /// The lanes an earlier frame's scene preview is still being read back
+    /// for.
+    pub(crate) scene_previews_in_flight: ScenePreviewLanes,
     pub(crate) skip_decision: SkipDecision,
     pub(crate) inputs: &'a mut FrameInputs,
     pub(crate) frame_delta: Duration,
@@ -103,6 +110,7 @@ struct ComposeContext<'a> {
     scene_snapshot: &'a FrameSceneSnapshot,
     publish_canvas_preview: bool,
     publish_screen_canvas_preview: bool,
+    scene_previews_in_flight: ScenePreviewLanes,
     skip_decision: SkipDecision,
     inputs: &'a mut FrameInputs,
     frame_delta: Duration,
@@ -116,6 +124,7 @@ pub(crate) async fn compose_frame(request: ComposeRequest<'_>) -> RenderStageSta
         scene_snapshot: request.scene_snapshot,
         publish_canvas_preview: request.publish_canvas_preview,
         publish_screen_canvas_preview: request.publish_screen_canvas_preview,
+        scene_previews_in_flight: request.scene_previews_in_flight,
         skip_decision: request.skip_decision,
         inputs: request.inputs,
         frame_delta: request.frame_delta,
@@ -347,13 +356,17 @@ impl ComposeContext<'_> {
         );
         let producer_retained = producer_state.is_some_and(ProducerFrameState::is_retained);
         let preview_request = self.preview_surface_request();
+        let keeps_preview = self.keeps_scene_preview(preview_request);
         let preview_surface_pressure = self.preview_surface_pressure();
         let scene_canvas_forced_surface = self.scene_canvas_forced_surface();
         let requires_cpu_sampling_canvas = self.requires_cpu_sampling_canvas();
         let composed = self.compose.sparkleflinger.compose_for_outputs(
-            compiled_plan.plan.with_cpu_replay_cacheable(
-                producer_retained && !compiled_plan.metadata.transition_active,
-            ),
+            compiled_plan
+                .plan
+                .with_cpu_replay_cacheable(
+                    producer_retained && !compiled_plan.metadata.transition_active,
+                )
+                .keeping_scene_preview(keeps_preview),
             requires_cpu_sampling_canvas,
             preview_request,
         );
@@ -366,6 +379,7 @@ impl ComposeContext<'_> {
             composition_bypassed: composed.bypassed,
             composed_frame: composed,
             preview_requested: preview_request.is_some(),
+            awaits_earlier_preview: keeps_preview,
             web_viewport_preview: None,
             producer_full_frame_copy: FullFrameCopyMetrics::default(),
             zone_composition_skips: 0,
@@ -455,6 +469,7 @@ impl ComposeContext<'_> {
                 let preview_request = (render_zone_result.scene_picture == ScenePicture::Composed)
                     .then(|| self.preview_surface_request())
                     .flatten();
+                let keeps_preview = self.keeps_scene_preview(preview_request);
                 let preview_surface_pressure = self.preview_surface_pressure();
                 let scene_canvas_forced_surface = self.scene_canvas_forced_surface();
                 let requires_full_composition = render_zone_requires_full_composition(
@@ -477,16 +492,21 @@ impl ComposeContext<'_> {
                     });
                 let composed = if requires_full_composition {
                     self.compose.sparkleflinger.compose_for_outputs(
-                        compiled_plan.plan.with_cpu_replay_cacheable(
-                            effect_retained && !compiled_plan.metadata.transition_active,
-                        ),
+                        compiled_plan
+                            .plan
+                            .with_cpu_replay_cacheable(
+                                effect_retained && !compiled_plan.metadata.transition_active,
+                            )
+                            .keeping_scene_preview(keeps_preview),
                         requires_cpu_sampling_canvas,
                         preview_request,
                     )
                 } else {
-                    self.compose
-                        .sparkleflinger
-                        .preview_only_frame(scene_frame.clone(), preview_request)
+                    self.compose.sparkleflinger.preview_only_frame(
+                        scene_frame.clone(),
+                        preview_request,
+                        keeps_preview,
+                    )
                 };
                 let display_lanes = self.materialize_display_lanes(
                     dependency_key,
@@ -504,6 +524,7 @@ impl ComposeContext<'_> {
                 RenderStageStats {
                     composed_frame: composed,
                     preview_requested: preview_request.is_some(),
+                    awaits_earlier_preview: keeps_preview,
                     web_viewport_preview: None,
                     producer_full_frame_copy: render_zone_result.producer_full_frame_copy,
                     zone_composition_skips: render_zone_result.zone_composition_skips,
@@ -585,11 +606,15 @@ impl ComposeContext<'_> {
                     self.interrupted_transition_base.take(),
                 );
                 let preview_request = self.preview_surface_request();
+                let keeps_preview = self.keeps_scene_preview(preview_request);
                 let preview_surface_pressure = self.preview_surface_pressure();
                 let scene_canvas_forced_surface = self.scene_canvas_forced_surface();
                 let requires_cpu_sampling_canvas = self.requires_cpu_sampling_canvas();
                 let composed = self.compose.sparkleflinger.compose_for_outputs(
-                    compiled_plan.plan.with_cpu_replay_cacheable(false),
+                    compiled_plan
+                        .plan
+                        .with_cpu_replay_cacheable(false)
+                        .keeping_scene_preview(keeps_preview),
                     requires_cpu_sampling_canvas,
                     preview_request,
                 );
@@ -602,6 +627,7 @@ impl ComposeContext<'_> {
                 RenderStageStats {
                     composed_frame: composed,
                     preview_requested: preview_request.is_some(),
+                    awaits_earlier_preview: keeps_preview,
                     web_viewport_preview: None,
                     producer_full_frame_copy: FullFrameCopyMetrics::default(),
                     zone_composition_skips: 0,
@@ -686,11 +712,14 @@ impl ComposeContext<'_> {
     }
 
     fn preview_surface_request(&self) -> Option<PreviewSurfaceRequest> {
+        let (screen_receivers, screen_demand) =
+            self.state.preview_runtime.shared_screen_canvas_demand();
         preview_surface_request(PreviewSurfaceRequestContext {
             canvas_width: self.state.canvas_dims.width(),
             canvas_height: self.state.canvas_dims.height(),
             publish_canvas_preview: self.publish_canvas_preview,
             publish_screen_canvas_preview: self.publish_screen_canvas_preview,
+            in_flight: self.scene_previews_in_flight,
             effect_running: self.scene_snapshot.effect_demand.effect_running,
             screen_capture_active: self.scene_snapshot.effect_demand.screen_capture_active,
             scene_canvas: PreviewSurfaceDemandLane {
@@ -705,10 +734,16 @@ impl ComposeContext<'_> {
             },
             screen_canvas: PreviewSurfaceDemandLane {
                 receivers: self.state.event_bus.screen_canvas_receiver_count(),
-                tracked_receivers: self.state.preview_runtime.screen_canvas_receiver_count(),
-                demand: self.state.preview_runtime.screen_canvas_demand(),
+                tracked_receivers: screen_receivers,
+                demand: screen_demand,
             },
         })
+    }
+
+    /// Whether a frame that asks for `request` leaves an earlier frame's
+    /// scene preview to land.
+    fn keeps_scene_preview(&self, request: Option<PreviewSurfaceRequest>) -> bool {
+        request.is_none() && self.scene_previews_in_flight.any()
     }
 
     /// How the LEDs of a frame that renders no scene of zones sample `frame`,

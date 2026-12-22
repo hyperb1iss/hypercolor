@@ -301,8 +301,17 @@ pub(crate) struct GpuSparkleFlinger {
     preview_surface_allocation_count: usize,
     #[cfg(test)]
     defer_preview_resolve_once: bool,
+    /// The lanes of a scene preview superseded before its map began. The
+    /// next one staged this frame is newer and serves them instead.
+    superseded_preview_lanes: super::ScenePreviewLanes,
+    /// The lanes of the scene previews finished since the frame last asked.
+    landed_scene_previews: super::ScenePreviewLanes,
     #[cfg(test)]
     defer_preview_map_resolve_once: bool,
+    /// Resolves each new preview map stays unfinished for, and the current
+    /// map's remaining ones. A map with none remaining is waited for.
+    #[cfg(test)]
+    withheld_preview_map_polls: (u32, u32),
     #[cfg(test)]
     defer_display_finalize_resolve_once: bool,
     #[cfg(test)]

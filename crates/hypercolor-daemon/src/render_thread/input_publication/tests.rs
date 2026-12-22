@@ -15,13 +15,13 @@ use hypercolor_core::input::screen::implementer::{
 use hypercolor_core::input::screen::planner::{
     CaptureBackendId, RegisteredScreenBranchDemand, ResolvedScreenSource,
     ResolvedScreenSourceConfig, ScreenAspectPolicy, ScreenBackendResourceIdentity,
-    ScreenExtentRequest, ScreenNativeExecutionTarget, ScreenNativeExecutionTargetId,
-    ScreenNativePreparationPayload, ScreenNativeTargetPreparation, ScreenNativeTargetPreparer,
-    ScreenPhysicalGpuDeviceIdentity, ScreenProcessingProfile, ScreenPublicationExecutorRequest,
-    ScreenPublicationHub, ScreenPublicationKind, ScreenPublicationRequest, ScreenResourceApi,
-    ScreenResourceLifetime, ScreenSourceReflection, ScreenSourceSelector, ScreenUpscalePolicy,
-    ScreenWorkerBinding, ScreenWorkerBindingState, ScreenWorkerPreparation,
-    ScreenWorkerPreparationTicket, ScreenWorkerRetirement,
+    ScreenBranchDemand, ScreenExtentRequest, ScreenNativeExecutionTarget,
+    ScreenNativeExecutionTargetId, ScreenNativePreparationPayload, ScreenNativeTargetPreparation,
+    ScreenNativeTargetPreparer, ScreenPhysicalGpuDeviceIdentity, ScreenProcessingProfile,
+    ScreenPublicationExecutorRequest, ScreenPublicationHub, ScreenPublicationKind,
+    ScreenPublicationRequest, ScreenResourceApi, ScreenResourceLifetime, ScreenSourceReflection,
+    ScreenSourceSelector, ScreenUpscalePolicy, ScreenWorkerBinding, ScreenWorkerBindingState,
+    ScreenWorkerPreparation, ScreenWorkerPreparationTicket, ScreenWorkerRetirement,
 };
 use hypercolor_core::input::screen::planner::{
     ScreenBranchLease, ScreenNativeExecutionPolicy, ScreenNativeExecutionUnavailableReason,
@@ -42,8 +42,24 @@ use super::{
     exact_screen_failure_retry_at, run_exact_screen_transition, run_pump,
     screen_executor_matches_render_target,
 };
+use crate::preview_runtime::{PreviewRuntime, ScreenPreviewWatch};
 use crate::render_thread::capture_demand::CaptureDomain;
 use crate::render_thread::producer_queue::{ProducerFrame, ProducerQueue};
+
+async fn start_pump(
+    manager: InputManager,
+    demands: InputPublicationDemandHandle,
+    devices: Option<hypercolor_core::input::DeviceInputHandle>,
+) -> anyhow::Result<InputPublicationPump> {
+    let bus = Arc::new(hypercolor_core::bus::HypercolorBus::new());
+    InputPublicationPump::start(
+        manager,
+        demands,
+        devices,
+        Arc::new(PreviewRuntime::new(bus)),
+    )
+    .await
+}
 
 fn extent(width: u32, height: u32) -> PixelExtent {
     PixelExtent::new(width, height).expect("test extent is non-empty")
@@ -151,7 +167,7 @@ async fn renderer_observation_prefers_native_over_same_extent_cpu_fallback() {
         .expect("screen demand source should register");
     manager.start_all().expect("screen source starts");
     let demands = InputPublicationDemandHandle::new(ScreenNativeExecutionPolicy::Preferred);
-    let mut pump = InputPublicationPump::start(manager, demands.clone(), None)
+    let mut pump = start_pump(manager, demands.clone(), None)
         .await
         .expect("publication pump starts");
     let reader = pump.reader();
@@ -1117,7 +1133,7 @@ async fn pump_waits_for_live_demand_then_samples_without_render_frames() {
         InputPublicationConsumer::Authoritative,
         InputPublicationDemand::all_sources(60, extent(640, 480)),
     );
-    let mut pump = InputPublicationPump::start(manager.clone(), demands, None)
+    let mut pump = start_pump(manager.clone(), demands, None)
         .await
         .expect("publication pump should start");
 
@@ -1156,7 +1172,7 @@ async fn dropping_the_pump_aborts_its_worker() {
         InputPublicationConsumer::Authoritative,
         InputPublicationDemand::all_sources(120, extent(640, 480)),
     );
-    let pump = InputPublicationPump::start(manager, demands, None)
+    let pump = start_pump(manager, demands, None)
         .await
         .expect("publication pump should start");
     tokio::time::timeout(Duration::from_millis(500), async {
@@ -1184,10 +1200,9 @@ async fn pump_sleeps_with_zero_typed_demand() {
         )))
         .expect("counting source should register");
     manager.start_all().expect("counting source should start");
-    let mut pump =
-        InputPublicationPump::start(manager, InputPublicationDemandHandle::default(), None)
-            .await
-            .expect("publication pump should start");
+    let mut pump = start_pump(manager, InputPublicationDemandHandle::default(), None)
+        .await
+        .expect("publication pump should start");
 
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(samples.load(Ordering::Relaxed), 0);
@@ -1199,7 +1214,7 @@ async fn pump_sleeps_with_zero_typed_demand() {
 #[tokio::test]
 async fn zero_demand_graph_change_shuts_down_new_source() {
     let manager = InputManager::new();
-    let mut pump = InputPublicationPump::start(
+    let mut pump = start_pump(
         manager.clone(),
         InputPublicationDemandHandle::default(),
         None,
@@ -1243,7 +1258,7 @@ async fn aggregate_demand_owns_interaction_lifecycle_and_cadence() {
     let graph = manager.input_graph_handle();
     let manager = manager;
     let demands = InputPublicationDemandHandle::default();
-    let mut pump = InputPublicationPump::start(manager.clone(), demands.clone(), None)
+    let mut pump = start_pump(manager.clone(), demands.clone(), None)
         .await
         .expect("publication pump should start");
 
@@ -1279,7 +1294,7 @@ async fn device_input_follows_interaction_demand_without_host_capture() {
     let manager = InputManager::new();
     let devices = hypercolor_core::input::DeviceInputHandle::new();
     let demands = InputPublicationDemandHandle::default();
-    let mut pump = InputPublicationPump::start(manager, demands.clone(), Some(devices.clone()))
+    let mut pump = start_pump(manager, demands.clone(), Some(devices.clone()))
         .await
         .expect("publication pump should start");
     wait_for_device_demand(&devices, false).await;
@@ -1508,7 +1523,7 @@ async fn pump_replans_exact_extent_changes_without_a_new_capture_transition() {
     manager.start_all().expect("screen source starts");
     let manager = manager;
     let demands = InputPublicationDemandHandle::default();
-    let mut pump = InputPublicationPump::start(manager.clone(), demands.clone(), None)
+    let mut pump = start_pump(manager.clone(), demands.clone(), None)
         .await
         .expect("publication pump starts");
     let publications = pump.reader().screen_publications();
@@ -1550,7 +1565,7 @@ async fn pump_propagates_exact_branches_with_revision_and_graph_fences() {
     manager.start_all().expect("screen source starts");
     let manager = manager;
     let demands = InputPublicationDemandHandle::default();
-    let mut pump = InputPublicationPump::start(manager.clone(), demands.clone(), None)
+    let mut pump = start_pump(manager.clone(), demands.clone(), None)
         .await
         .expect("publication pump starts");
     let publications = pump.reader().screen_publications();
@@ -1609,7 +1624,7 @@ async fn source_extent_and_transform_revisions_replan_without_demand_change() {
         .expect("screen demand source should register");
     manager.start_all().expect("screen source starts");
     let demands = InputPublicationDemandHandle::default();
-    let mut pump = InputPublicationPump::start(manager.clone(), demands.clone(), None)
+    let mut pump = start_pump(manager.clone(), demands.clone(), None)
         .await
         .expect("publication pump starts");
     let publications = pump.reader().screen_publications();
@@ -1708,7 +1723,7 @@ async fn passive_cpu_surface_observation(
     manager.start_all().expect("screen source starts");
     let manager = manager;
     let demands = InputPublicationDemandHandle::new(policy);
-    let mut pump = InputPublicationPump::start(manager.clone(), demands.clone(), None)
+    let mut pump = start_pump(manager.clone(), demands.clone(), None)
         .await
         .expect("publication pump starts");
     let reader = pump.reader();
@@ -1721,7 +1736,30 @@ async fn passive_cpu_surface_observation(
 
     wait_for_exact_extent(&publications, output_extent).await;
     let committed = publications.committed_state();
-    let descriptor = committed.plan().branches()[0].descriptor().clone();
+    let pixels = publish_test_surface(&publications, &runtime, output_extent, 1, 37);
+    let (generation, lease) = reader.screen_observation(None, output_extent);
+    assert_eq!(generation, committed.plan().generation());
+
+    drop(registration);
+    pump.shutdown().await.expect("publication pump stops");
+    lease.map(|lease| (lease, pixels))
+}
+
+fn publish_test_surface(
+    publications: &ScreenPublicationHub,
+    runtime: &StdMutex<Vec<ScreenRuntimeAllocation>>,
+    output_extent: PixelExtent,
+    sequence: u64,
+    byte: u8,
+) -> Vec<u8> {
+    let committed = publications.committed_state();
+    let descriptor = committed
+        .plan()
+        .branches()
+        .iter()
+        .map(ScreenBranchDemand::descriptor)
+        .find(|d| d.geometry().output_extent() == output_extent)
+        .expect("requested branch committed");
     let binding = runtime
         .lock()
         .expect("screen runtime lock is healthy")
@@ -1730,14 +1768,16 @@ async fn passive_cpu_surface_observation(
         .binding
         .clone();
     let publisher = publications
-        .publisher(&descriptor, &binding)
+        .publisher(descriptor, &binding)
         .expect("committed branch issues a publisher");
-    let pixels = vec![37_u8; 16 * 9 * 4];
+    let len = usize::try_from(output_extent.width() * output_extent.height() * 4)
+        .expect("test frame fits in memory");
+    let pixels = vec![byte; len];
     let now = Instant::now();
     let metadata = ScreenPublicationMetadata::try_new(
         descriptor.source_epoch().clone(),
         binding.plan_generation(),
-        NonZeroU64::MIN,
+        NonZeroU64::new(sequence).expect("test sequence is positive"),
         now,
         now,
         now + Duration::from_secs(1),
@@ -1757,12 +1797,106 @@ async fn passive_cpu_surface_observation(
         .publish(&publisher, payload, &metadata)
         .expect("exact CPU surface publishes");
 
-    let (generation, lease) = reader.screen_observation(None, output_extent);
-    assert_eq!(generation, committed.plan().generation());
+    pixels
+}
 
-    drop(registration);
+#[tokio::test]
+async fn screen_previews_follow_exact_leases_and_cadence_without_a_scene_lease() {
+    let source = ScreenDemandSource::new(Arc::default());
+    let runtime = Arc::clone(&source.runtime);
+    let manager = InputManager::new();
+    manager
+        .add_source(ManagedSourceRole::screen(Box::new(source)))
+        .expect("register screen");
+    manager.start_all().expect("start screen");
+    let demands = InputPublicationDemandHandle::new(ScreenNativeExecutionPolicy::Preferred);
+    let full = extent(640, 360);
+    let small = extent(320, 180);
+    let subscribe = |fps, width, height| {
+        let bounds = ScreenExtentRequest::bounded(
+            NonZeroU32::new(width),
+            NonZeroU32::new(height),
+            ScreenUpscalePolicy::Never,
+        );
+        let request = super::InputScreenBranchRequest::processed(
+            ScreenPublicationKind::Surface,
+            bounds,
+            NonZeroU32::new(fps).expect("nonzero fps"),
+        );
+        let lease = demands.register(
+            InputPublicationConsumer::PassiveStream,
+            InputPublicationDemand::default().with_renderer_screen_requests([request]),
+        );
+        let receiver = demands
+            .screen_preview_receiver(bounds)
+            .expect("screen preview watch");
+        (lease, receiver)
+    };
+    let (_slow, mut low) = subscribe(15, 0, 180);
+    let (_shared, duplicate) = subscribe(12, 640, 360);
+    let (_fast, mut high) = subscribe(60, 640, 360);
+    assert!(high.same_channel(&duplicate));
+    assert!(!high.same_channel(&low));
+    let bus = Arc::new(hypercolor_core::bus::HypercolorBus::new());
+    let previews = Arc::new(PreviewRuntime::new(bus));
+    let worker_owner = Arc::downgrade(&previews);
+    let mut pump = InputPublicationPump::start(manager, demands.clone(), None, previews)
+        .await
+        .expect("publication pump starts");
+    let reader = pump.reader();
+    let hub = reader.screen_publications();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while hub.committed_state().branch_count() != 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("independent passive extents commit");
+    assert!(
+        reader
+            .screen_observation(None, extent(640, 480))
+            .1
+            .is_none()
+    );
+    // The producer drives both sizes without advancing a render clock.
+    // Two high-resolution updates before a wake leave only the newest one.
+    let _ = publish_test_surface(&hub, &runtime, full, 1, 37);
+    let a = publish_test_surface(&hub, &runtime, full, 2, 111);
+    let b = publish_test_surface(&hub, &runtime, small, 1, 92);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        high.changed().await.expect("high watch");
+        low.changed().await.expect("low watch");
+        let assert_pixels = |receiver: &ScreenPreviewWatch, pixels: &[u8]| {
+            let frame = receiver.borrow();
+            let screen = frame.as_ref().expect("screen frame");
+            assert!(screen.fresh_until.is_some());
+            assert_eq!(screen.canvas.rgba_bytes(), pixels);
+        };
+        assert_pixels(&high, &a);
+        assert_pixels(&duplicate, &a);
+        assert_pixels(&low, &b);
+        for sequence in 3..=10 {
+            let expected = publish_test_surface(&hub, &runtime, full, sequence, 123);
+            high.changed()
+                .await
+                .expect("every distinct capture wakes the watch");
+            assert_pixels(&high, &expected);
+            assert!(!low.has_changed().expect("low watch remains open"));
+        }
+        let d = publish_test_surface(&hub, &runtime, small, 2, 231);
+        low.changed().await.expect("updated independent branch");
+        assert_pixels(&low, &d);
+        assert!(!high.has_changed().expect("unchanged surface stays quiet"));
+    })
+    .await
+    .expect("previews are driven by capture alone");
     pump.shutdown().await.expect("publication pump stops");
-    lease.map(|lease| (lease, pixels))
+    assert!(worker_owner.upgrade().is_none());
+    assert!(
+        high.borrow().is_none(),
+        "shutdown clears the retained frame"
+    );
+    assert!(low.borrow().is_none(), "every route loses its prior source");
 }
 
 #[tokio::test]
@@ -1776,7 +1910,7 @@ async fn missing_native_authority_reaches_source_alongside_passive_cpu_preview()
         .expect("screen demand source should register");
     manager.start_all().expect("screen source starts");
     let demands = InputPublicationDemandHandle::default();
-    let mut pump = InputPublicationPump::start(manager, demands.clone(), None)
+    let mut pump = start_pump(manager, demands.clone(), None)
         .await
         .expect("publication pump starts");
     let output_extent = extent(16, 9);
@@ -1835,7 +1969,7 @@ async fn failed_exact_replacement_preserves_retirement_barrier_across_demand_cha
     manager.start_all().expect("screen source starts");
     let manager = manager;
     let demands = InputPublicationDemandHandle::default();
-    let mut pump = InputPublicationPump::start(manager.clone(), demands.clone(), None)
+    let mut pump = start_pump(manager.clone(), demands.clone(), None)
         .await
         .expect("publication pump starts");
     let publications = pump.reader().screen_publications();
@@ -1895,7 +2029,7 @@ async fn persistent_exact_failure_uses_bounded_retry_cadence_after_retirement() 
     manager.start_all().expect("screen source starts");
     let manager = manager;
     let demands = InputPublicationDemandHandle::default();
-    let mut pump = InputPublicationPump::start(manager.clone(), demands.clone(), None)
+    let mut pump = start_pump(manager.clone(), demands.clone(), None)
         .await
         .expect("publication pump starts");
     let _registration = demands.register(
@@ -1938,7 +2072,7 @@ async fn pump_samples_unrelated_sources_while_exact_workers_prepare() {
     manager.start_all().expect("input sources start");
     let manager = manager;
     let demands = InputPublicationDemandHandle::default();
-    let mut pump = InputPublicationPump::start(manager.clone(), demands.clone(), None)
+    let mut pump = start_pump(manager.clone(), demands.clone(), None)
         .await
         .expect("publication pump starts");
     let publications = pump.reader().screen_publications();
@@ -2005,7 +2139,7 @@ async fn exact_screen_busy_commit_retains_one_preparation_until_lifecycle_releas
     manager.start_all().expect("input sources start");
     let demands = InputPublicationDemandHandle::default();
     let commit_pause = demands.pause_next_exact_screen_commit();
-    let mut pump = InputPublicationPump::start(manager.clone(), demands.clone(), None)
+    let mut pump = start_pump(manager.clone(), demands.clone(), None)
         .await
         .expect("publication pump starts");
     let publications = pump.reader().screen_publications();
@@ -2132,7 +2266,7 @@ async fn pump_rejects_a_superseded_demand_while_lifecycle_is_busy() {
         .recv_timeout(Duration::from_secs(1))
         .expect("startup should own lifecycle state");
     let demands = InputPublicationDemandHandle::default();
-    let mut pump = InputPublicationPump::start(manager.clone(), demands.clone(), None)
+    let mut pump = start_pump(manager.clone(), demands.clone(), None)
         .await
         .expect("publication pump starts");
     let stale_extent = extent(7_680, 4_320);
@@ -2205,7 +2339,7 @@ async fn pump_cancellation_while_lifecycle_is_busy_prevents_late_mutation() {
         InputPublicationConsumer::Authoritative,
         InputPublicationDemand::default().with_fixture_screen(60, extent(1_280, 720)),
     );
-    let mut pump = InputPublicationPump::start(manager, demands, None)
+    let mut pump = start_pump(manager, demands, None)
         .await
         .expect("publication pump should start without lifecycle ownership");
     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -2256,7 +2390,7 @@ async fn pump_shutdown_releases_active_capture_demand() {
             .with_fixture_screen(60, extent(1_280, 720))
             .with_source(SourceKind::Interaction, 120),
     );
-    let mut pump = InputPublicationPump::start(manager, demands, None)
+    let mut pump = start_pump(manager, demands, None)
         .await
         .expect("publication pump should start");
 
