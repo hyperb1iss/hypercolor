@@ -125,13 +125,14 @@ Without systemd, the first line fails. Stop the daemon yourself, and start with 
 If you copied the udev rules yourself:
 
 ```bash
-sudo rm -f /etc/udev/rules.d/99-hypercolor.rules \
+sudo rm -f /etc/udev/rules.d/70-hypercolor.rules \
+  /etc/udev/rules.d/99-hypercolor.rules \
   /etc/udev/rules.d/70-hypercolor-input.rules \
   /etc/modules-load.d/i2c-dev.conf
 sudo udevadm control --reload-rules
 ```
 
-Leave out the `i2c-dev.conf` line if another program, such as OpenRGB, needs that module.
+Hypercolor 0.11.0 and older used the `99` name. Leave out the `i2c-dev.conf` line if another program, such as OpenRGB, needs that module.
 
 ---
 

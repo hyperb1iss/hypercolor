@@ -59,8 +59,10 @@ When a device is listed but will not open, check in this order:
 
 1. The `competing_software` check. Two programs cannot drive one device. On macOS Hypercolor
    cannot detect them, so ask.
-2. Linux permissions: `99-hypercolor.rules` in `/etc/udev/rules.d` or `/usr/lib/udev/rules.d`,
-   the user in the group `users`, and the device replugged since.
+2. Linux permissions: `70-hypercolor.rules` in `/etc/udev/rules.d` or `/usr/lib/udev/rules.d`,
+   and the device replugged since. Someone logged in at the computer needs no group. Their user
+   must be in the group `users` if the daemon runs without a local login, or if the file is still
+   `99-hypercolor.rules` from 0.11.0 or older.
 3. The daemon log, for `lifecycle connect action failed`: `hypercolor service logs --lines 200`.
    With the desktop app, the tray menu has "Open Logs Folder".
 

@@ -31,27 +31,17 @@ Hypercolor recognizes the device but cannot open it. The cause is almost always 
 
 ### Linux: check permissions
 
-1. **Are the rules installed?** One of these files should exist:
+1. **Are the rules installed?** This should print a file:
 
    ```bash
-   ls /etc/udev/rules.d/99-hypercolor.rules /usr/lib/udev/rules.d/99-hypercolor.rules
+   find /etc/udev/rules.d/ /usr/lib/udev/rules.d/ -name '*-hypercolor.rules'
    ```
 
    The `.deb`, AUR, and NixOS packages install the rules. The release installer does not, so [copy them yourself](@/guide/installation.md#linux-udev-rules-usb-and-input-device-access). From a source checkout, run `just udev-install`.
 
-2. **Are you in the `users` group?** The rules give access to that group:
+2. **Is it the current file?** `70-hypercolor.rules` is. `99-hypercolor.rules` comes from Hypercolor 0.11.0 or older, and on systemd 258 and newer it lets in only members of the `users` group. [Check your access](@/hardware/usb-devices.md#check-your-access) covers both ways to fix that. It also covers a daemon that runs while nobody is logged in at the computer.
 
-   ```bash
-   id -nG
-   ```
-
-   If `users` is not in the list, add yourself, then log out and back in, or reboot. This is easy to miss, because some distributions do not put new accounts in it.
-
-   ```bash
-   sudo usermod -aG users $USER
-   ```
-
-3. **Did the device pick up the rules?** Replug it, then look for `crw-rw----` and `root users` on its node. `root root` is normal for hardware Hypercolor does not support.
+3. **Did the device pick up the rules?** Replug it, then look for `crw-rw----+` and `root users` on its node. The `+` means the person logged in has access. `root root` is normal for hardware Hypercolor does not support.
 
    ```bash
    ls -l /dev/hidraw* /dev/ttyACM* 2>/dev/null
