@@ -42,7 +42,7 @@ fn composed_preview(compositor: &mut GpuSparkleFlinger, plan: &CompositionPlan) 
 
 /// Read the compositor's current output texture straight from the GPU, so
 /// no cached CPU copy of a frame can stand in for what the texture holds.
-fn read_current_output(compositor: &mut GpuSparkleFlinger) -> Vec<u8> {
+pub(super) fn read_current_output(compositor: &mut GpuSparkleFlinger) -> Vec<u8> {
     let frame = compositor
         .current_output_frame()
         .expect("flushing the output submission should succeed")

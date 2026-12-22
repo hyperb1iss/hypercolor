@@ -346,8 +346,7 @@ impl GpuSparkleFlinger {
         };
         self.discard_pending_preview_map();
         self.clear_sampling_readback_latch();
-        drop(self.supersede_frame_in_flight("projected scene resources committed"));
-        self.discard_pending_uploads();
+        self.drop_frame_in_flight("projected scene resources committed");
         let mut installed_surfaces = std::mem::take(&mut self.compositor_surface_cache);
         let mut active_surface = self.surfaces.take();
         for (&extent, surface) in &mut compositor_surfaces {

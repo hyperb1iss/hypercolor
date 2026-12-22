@@ -36,11 +36,18 @@ impl GpuSparkleFlinger {
                 request,
             })
         {
+            // The cache serves the preview alone. The composition is still the
+            // output, so its encoder stays staged for whatever reads that.
             if let Some(encoder) = encoder {
-                self.stage_frame_in_flight(encoder, None);
+                self.stage_frame_in_flight_with_native_screen_leases(
+                    encoder,
+                    None,
+                    native_screen_leases,
+                );
+            } else {
+                self.submit_frame_in_flight();
+                self.drop_frame_in_flight("cached preview served instead");
             }
-            drop(self.supersede_frame_in_flight("cached preview served instead"));
-            self.discard_pending_uploads();
             return Ok(gpu_composed_with_preview_surface(cached));
         }
 
@@ -86,12 +93,9 @@ impl GpuSparkleFlinger {
             .map(|pending| match &pending.readback {
                 PendingPreviewReadback::PreviewBuffer { slot, .. } => *slot,
             });
-        if let Some(stashed) =
-            self.supersede_frame_in_flight("preview restaged over retained frame")
-        {
-            drop(stashed);
-            self.discard_pending_uploads();
-        }
+        // The retained frame draws the output this preview reads.
+        self.submit_frame_in_flight();
+        drop(self.supersede_frame_in_flight("preview restaged over retained frame"));
         let preview_surfaces = self
             .preview_surfaces
             .as_mut()

@@ -56,24 +56,7 @@ impl GpuSparkleFlinger {
         if self.pending_preview_readback().is_none() {
             return Ok(());
         }
-        let mut native_screen_leases = Vec::new();
-        let submission_index = {
-            let frame_in_flight = &mut self.frame_in_flight;
-            let submission_index = frame_in_flight
-                .as_mut()
-                .and_then(|frame| frame.submit(&self.queue));
-            if submission_index.is_some()
-                && let Some(frame) = frame_in_flight.as_mut()
-            {
-                native_screen_leases = frame.take_native_screen_leases();
-            }
-            submission_index
-        };
-        if let Some(submission_index) = submission_index {
-            self.finish_pending_uploads(submission_index.clone());
-            self.retire_native_screen_leases(submission_index, native_screen_leases);
-            self.release_retired_uniform_slots();
-        }
+        self.submit_frame_in_flight();
         if self.pending_preview_map.is_some() {
             return Ok(());
         }
@@ -94,9 +77,8 @@ impl GpuSparkleFlinger {
     pub(in crate::render_thread::sparkleflinger::gpu) fn clear_superseded_preview_outputs(
         &mut self,
     ) {
-        drop(self.supersede_frame_in_flight("preview outputs superseded"));
+        self.drop_frame_in_flight("preview outputs superseded");
         self.ready_preview_surface = None;
-        self.discard_pending_uploads();
     }
 
     pub(in crate::render_thread::sparkleflinger::gpu) fn discard_superseded_preview_work(
@@ -104,6 +86,16 @@ impl GpuSparkleFlinger {
     ) {
         self.clear_superseded_preview_outputs();
         self.discard_pending_preview_map();
+    }
+
+    /// Retire the preview work a cached surface of the current output
+    /// replaces. The output stays in use, so the frame that draws it runs.
+    pub(in crate::render_thread::sparkleflinger::gpu) fn retire_reused_output_preview_work(
+        &mut self,
+        plan: &CompositionPlan,
+    ) {
+        self.submit_frame_in_flight();
+        self.retire_superseded_preview_work(plan);
     }
 
     /// Retire the preview work `plan`'s composition supersedes when it
