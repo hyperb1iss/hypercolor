@@ -20,7 +20,7 @@ hypercolor server info    # the daemon it is talking to
 
 The two can differ, for example when the CLI on one machine talks to a daemon on another. When they do, upgrade the older one.
 
-For scripts, `GET /health` and `GET /api/v1/system` report the daemon's version as `version`. The `meta.api_version` field in REST responses is the version of the API contract and does not follow the release number.
+For scripts, `GET /health` reports the daemon's version as `version`, and `GET /api/v1/system` as `data.identity.version`. The `meta.api_version` field in REST responses is the version of the API contract and does not follow the release number.
 
 ## What a version number means
 

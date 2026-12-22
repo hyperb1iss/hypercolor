@@ -16,7 +16,8 @@ These answers are not wrapped:
 - **`GET /api/v1/openapi.json`** is the bare OpenAPI document, and `/api/v1/docs` is
   a web page.
 - **`GET /health`** is a plain JSON object that simple health checks can read, with
-  `200` when the daemon is healthy and with `503` when it is not.
+  `200` when the daemon is healthy and with `503` when it is not. While the daemon is
+  starting, a request from another machine gets a `503` error envelope instead.
 
 ## Success envelope
 

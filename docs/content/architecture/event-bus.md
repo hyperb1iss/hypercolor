@@ -107,7 +107,7 @@ Images for LCD screens use one watch channel per zone id, created the first time
 The render loop [stops rendering when nothing consumes its output](@/architecture/render-pipeline.md#rendering-only-what-someone-receives). A receiver on any output lane counts as a consumer, so subscribing wakes a parked loop and dropping the receiver lets it park again. Two things follow:
 
 - Do not keep a receiver you are not reading. It keeps the GPU busy.
-- If you read frames without a receiver, for example by borrowing a lane once, take `bus.hold_output_demand()` and keep the returned guard for as long as you need live frames. Otherwise you may read a frame from before the loop parked.
+- If you read frames without a receiver, for example by borrowing a lane once, take `bus.hold_output_demand()` and keep the returned guard for as long as you need live frames. Otherwise you may read a frame from before the loop parked. The guard only wakes the loop. The canvas and spectrum lanes publish nothing until they have a receiver, so keep one for those.
 
 Publishing any event also wakes a parked loop briefly so it can check whether there is something to render.
 

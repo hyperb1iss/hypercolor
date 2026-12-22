@@ -118,8 +118,9 @@ The tier a token grants is resolved against the configured keys:
 
 Over the network, a read-tier token that hits a mutating method
 (`POST`/`PUT`/`PATCH`/`DELETE`) gets `403 forbidden` with a detail body naming
-the required and current tiers. From the same machine a write needs no key at
-all, so a read key doesn't block it there.
+the required and current tiers. From the same machine an ordinary write
+needs no key, so a read key doesn't block it there. The
+[exceptions](#the-loopback-exemption) need the control key everywhere.
 
 ```json
 {

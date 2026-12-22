@@ -525,8 +525,9 @@ Sent when the daemon had to drop `frames`, `spectrum`, `metrics`, or
 }
 ```
 
-Subscribe to the topic again with a lower `fps`. The suggestion is half your
-current rate, so it can be a fraction for `metrics` and `device_metrics`.
+Subscribe to the topic again with `suggested_fps` as your `fps`. It is about half
+your current rate, never below the topic's minimum. For `metrics` and
+`device_metrics` it can be a fraction.
 
 ### error
 

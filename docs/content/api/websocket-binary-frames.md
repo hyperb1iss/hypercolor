@@ -421,4 +421,5 @@ refuse any other value.
 The `ws/` paths are under `crates/hypercolor-leptos-ext/src/`; the others start at
 the root of the repository. The manifest lists every tag, layout, and limit, is
 generated from the code, and is checked in CI, so it is the best starting point
-for generating a decoder.
+for generating a decoder. It names the repeated LED block in a color frame but not
+the fields inside it, so take those from this page.

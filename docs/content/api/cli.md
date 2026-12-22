@@ -67,7 +67,8 @@ brightness, and most settings all work with zero configuration.
 
 Pass a control key with `--api-key` or `HYPERCOLOR_API_KEY` in two cases:
 
-- You reach a daemon over the network with auth enabled.
+- You reach a daemon over the network with auth enabled. If you only read, the read
+  key is enough.
 - You run a command that starts or chooses a capture (screen, audio source, keyboard
   and mouse), or a full `config reset`. These need the key
   [even on the same machine](@/api/auth-and-security.md#the-loopback-exemption).
