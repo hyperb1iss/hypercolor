@@ -266,8 +266,15 @@ mod tests {
         assert_eq!(short.snapshot().reserved_bytes(), 0);
         assert!(!capture.active());
 
+        let resized = NegotiatedFormat {
+            width: 101,
+            height: 53,
+            ..format
+        };
+        let resized_bytes = 101 * 53 * 8;
+        let capacity = bytes + resized_bytes;
         let budget =
-            ScreenByteAdmissionCoordinator::new(ScreenAdmissionCapacity::new(bytes, bytes));
+            ScreenByteAdmissionCoordinator::new(ScreenAdmissionCapacity::new(capacity, capacity));
         capture.prepare(format, modifier, &budget)?;
         let slots = capture.slots.as_mut().context("two admitted textures")?;
         let first = Arc::clone(free_slot(slots).context("free first slot")?.1);
@@ -282,10 +289,17 @@ mod tests {
             &first,
             &capture.slots.as_ref().context("reused pair")?[0]
         ));
-        capture.prepare(format, None, &budget)?;
-        assert!(!capture.active());
-        assert_eq!(budget.snapshot().reserved_bytes(), bytes);
+        capture.prepare(resized, modifier, &budget)?;
+        let replacement = Arc::clone(&capture.slots.as_ref().context("replacement pair")?[0]);
+        assert_eq!(first.format, format);
+        assert_eq!(replacement.format, resized);
+        assert_eq!(budget.snapshot().reserved_bytes(), capacity);
         drop(first);
+        assert_eq!(budget.snapshot().reserved_bytes(), resized_bytes);
+        capture.prepare(resized, None, &budget)?;
+        assert!(!capture.active());
+        assert_eq!(budget.snapshot().reserved_bytes(), resized_bytes);
+        drop(replacement);
         assert_eq!(budget.snapshot().reserved_bytes(), 0);
         Ok(())
     }

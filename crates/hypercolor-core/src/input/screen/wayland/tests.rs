@@ -203,6 +203,7 @@ fn source(
         },
         session_generation,
         topology: None,
+        portal_scale: None,
     }
 }
 
@@ -303,7 +304,7 @@ fn physical_topology_advances_for_extent_transform_and_source_changes() {
     let physical_origin = PhysicalOrigin { x: -1920, y: 0 };
     let mut first_worker = WaylandAnalysisState::new(
         Arc::clone(&settings),
-        source(7, physical_origin, extent(1920, 1080)),
+        source(7, physical_origin, extent(2, 1)),
         CaptureConfig::default(),
         active_demand(),
     )
@@ -324,13 +325,14 @@ fn physical_topology_advances_for_extent_transform_and_source_changes() {
     assert_eq!(transformed.metadata().topology_generation, 3);
     assert_eq!(
         transformed.metadata().geometry.source_scale(),
-        SourceScale::new(1920, 1).expect("test source scale is valid")
+        SourceScale::ONE,
+        "half a logical pixel cannot describe the rotated width"
     );
 
     let next_session = settings.begin_session();
     let mut successor = WaylandAnalysisState::new(
         Arc::clone(&settings),
-        source(next_session, physical_origin, extent(1920, 1080)),
+        source(next_session, physical_origin, extent(2, 1)),
         CaptureConfig::default(),
         active_demand(),
     )
@@ -344,7 +346,7 @@ fn physical_topology_advances_for_extent_transform_and_source_changes() {
         source(
             next_session,
             PhysicalOrigin { x: 0, y: -1080 },
-            extent(1920, 1080),
+            extent(2, 1),
         ),
         CaptureConfig::default(),
         active_demand(),
@@ -366,7 +368,7 @@ fn exact_publication_source_is_stable_until_capture_identity_changes() {
     )
     .expect("test analysis extent allocates");
 
-    let first = capture_raw(&mut worker, 4, 2, 7);
+    let first = capture_raw(&mut worker, 16, 9, 7);
     let first_revision = settings.exact.resolution_revision();
     let publication = settings
         .exact
@@ -385,7 +387,10 @@ fn exact_publication_source_is_stable_until_capture_identity_changes() {
             "wayland:portal:other"
         )))
     );
-    assert_eq!(publication.config.geometry().storage_extent(), extent(4, 2));
+    assert_eq!(
+        publication.config.geometry().storage_extent(),
+        extent(16, 9)
+    );
     assert_eq!(publication.config.logical_extent(), extent(2560, 1440));
     assert_eq!(
         publication.config.resources().backend(),
@@ -396,7 +401,7 @@ fn exact_publication_source_is_stable_until_capture_identity_changes() {
         &ScreenResourceApi::Cpu
     );
 
-    capture_raw(&mut worker, 4, 2, 8);
+    capture_raw(&mut worker, 16, 9, 8);
     assert_eq!(
         settings.exact.resolution_revision(),
         first_revision,
@@ -1652,7 +1657,7 @@ fn negotiated_format_change_rebuilds_callback_planes_outside_decode() {
 
 #[test]
 fn initial_format_rejection_becomes_typed_unavailable() {
-    let state = PipeWireFormatState {
+    let mut state = PipeWireFormatState {
         current: format_request(640, 480, 30),
         current_offer: format_offer(format_request(640, 480, 30)),
         current_acknowledged: false,
@@ -1661,7 +1666,7 @@ fn initial_format_rejection_becomes_typed_unavailable() {
     };
 
     assert_eq!(
-        state.acknowledgment(negotiated_format(1280, 720, 30)),
+        state.acknowledge(negotiated_format(1280, 720, 30)),
         PipeWireFormatAcknowledgment::Rejected
     );
     assert!(!state.can_begin_adoption());
@@ -1672,10 +1677,61 @@ fn initial_format_rejection_becomes_typed_unavailable() {
 }
 
 #[test]
+fn live_resize_replaces_the_offer_without_a_settings_transaction() {
+    let current = format_request(1280, 720, 60);
+    let mut state = PipeWireFormatState {
+        current,
+        current_offer: format_offer(current),
+        current_acknowledged: true,
+        pending: None,
+        restoring: None,
+    };
+    let mut invalid = negotiated_format(1024, 768, 0);
+    invalid.framerate.denominator = 0;
+    for format in [invalid, negotiated_format(0, 768, 60)] {
+        assert_eq!(
+            state.acknowledge(format),
+            PipeWireFormatAcknowledgment::Rejected
+        );
+        assert_eq!(state.current, current);
+        assert_eq!(state.current_offer, format_offer(current));
+    }
+    for (width, height) in [(1024, 768), (900, 1600), (1920, 1080)] {
+        let live = negotiated_format(width, height, 0);
+        assert_eq!(
+            state.acknowledge(live),
+            PipeWireFormatAcknowledgment::Resized
+        );
+        let expected = format_request(width, height, 60);
+        assert_eq!(state.current, expected);
+        assert_eq!(state.current_offer, format_offer(expected));
+        let settings = CaptureConfig {
+            target_fps: 45,
+            ..CaptureConfig::default()
+        };
+        let prepared = state
+            .prepare_cadence(&settings)
+            .expect("valid rate")
+            .expect("changed");
+        assert_eq!(prepared.request, format_request(width, height, 45));
+        assert_eq!(prepared.offer, format_offer(prepared.request));
+        assert_eq!(
+            state.current, expected,
+            "preparation cannot publish the new rate"
+        );
+        assert_eq!(
+            state.acknowledge(live),
+            PipeWireFormatAcknowledgment::Current
+        );
+        assert!(state.can_begin_adoption());
+    }
+}
+
+#[test]
 fn delayed_current_ack_does_not_consume_pending_format_adoption() {
     let current = format_request(640, 480, 30);
     let requested = format_request(3840, 2160, 144);
-    let state = PipeWireFormatState {
+    let mut state = PipeWireFormatState {
         current,
         current_offer: format_offer(current),
         current_acknowledged: true,
@@ -1684,12 +1740,12 @@ fn delayed_current_ack_does_not_consume_pending_format_adoption() {
     };
 
     assert_eq!(
-        state.acknowledgment(negotiated_format(640, 480, 30)),
+        state.acknowledge(negotiated_format(640, 480, 30)),
         PipeWireFormatAcknowledgment::Current
     );
     assert_eq!(state.pending.as_ref().map(|pending| pending.id), Some(7));
     assert_eq!(
-        state.acknowledgment(negotiated_format(3840, 2160, 144)),
+        state.acknowledge(negotiated_format(3840, 2160, 144)),
         PipeWireFormatAcknowledgment::Pending
     );
 }
@@ -1708,15 +1764,15 @@ fn rejected_adoption_settles_only_after_prior_format_ack() {
     };
 
     assert_eq!(
-        state.acknowledgment(negotiated_format(1280, 720, 60)),
+        state.acknowledge(negotiated_format(1280, 720, 60)),
         PipeWireFormatAcknowledgment::Rejected
     );
     assert_eq!(
-        state.acknowledgment(negotiated_format(1920, 1088, 60)),
+        state.acknowledge(negotiated_format(1920, 1088, 60)),
         PipeWireFormatAcknowledgment::Rejected
     );
     assert_eq!(
-        state.acknowledgment(negotiated_format(1920, 1080, 59)),
+        state.acknowledge(negotiated_format(1920, 1080, 59)),
         PipeWireFormatAcknowledgment::Pending,
         "transport rate differences are advisory, not rejections"
     );
@@ -1732,18 +1788,18 @@ fn rejected_adoption_settles_only_after_prior_format_ack() {
     assert!(!state.can_begin_adoption());
     assert_eq!(state.restoring_id(), Some(11));
     assert_eq!(
-        state.acknowledgment(negotiated_format(1920, 1080, 60)),
+        state.acknowledge(negotiated_format(1920, 1080, 60)),
         PipeWireFormatAcknowledgment::Restoring
     );
     assert_eq!(
-        state.acknowledgment(negotiated_format(1280, 720, 60)),
+        state.acknowledge(negotiated_format(1280, 720, 60)),
         PipeWireFormatAcknowledgment::Restoring
     );
     assert!(state.cancel(12).is_none());
     assert_eq!(state.restoring_id(), Some(11));
     assert_eq!(done_rx.try_recv(), Err(mpsc::TryRecvError::Empty));
     assert_eq!(
-        state.acknowledgment(negotiated_format(640, 480, 30)),
+        state.acknowledge(negotiated_format(640, 480, 30)),
         PipeWireFormatAcknowledgment::Restored
     );
 
@@ -1778,7 +1834,7 @@ fn timed_out_adoption_cannot_consume_its_late_exact_ack() {
     let requested = format_request(1920, 1080, 60);
     let pending = pending_adoption(13, requested);
     assert!(pending.authority.cancel());
-    let state = PipeWireFormatState {
+    let mut state = PipeWireFormatState {
         current: format_request(640, 480, 30),
         current_offer: format_offer(format_request(640, 480, 30)),
         current_acknowledged: true,
@@ -1787,11 +1843,11 @@ fn timed_out_adoption_cannot_consume_its_late_exact_ack() {
     };
 
     assert_eq!(
-        state.acknowledgment(negotiated_format(1920, 1080, 60)),
+        state.acknowledge(negotiated_format(1920, 1080, 60)),
         PipeWireFormatAcknowledgment::Cancelled
     );
     assert_eq!(
-        state.acknowledgment(negotiated_format(640, 480, 30)),
+        state.acknowledge(negotiated_format(640, 480, 30)),
         PipeWireFormatAcknowledgment::CancelledCurrent
     );
 }
@@ -2050,7 +2106,7 @@ fn initial_extent_correction_only_fires_before_first_acknowledgment() {
     assert!(
         initial_native_extent_correction(&make_state(true), negotiated_format(3840, 2160, 0))
             .is_none(),
-        "post-acknowledgment renegotiation keeps the strict rejection path"
+        "live resizes stay on the current portal grant"
     );
 
     let pending_state = make_state(false);
@@ -2063,6 +2119,55 @@ fn initial_extent_correction_only_fires_before_first_acknowledgment() {
         initial_native_extent_correction(&pending_state, negotiated_format(3840, 2160, 0))
             .is_none(),
         "in-flight adoption keeps the transactional path"
+    );
+}
+
+#[test]
+fn the_original_portal_grant_tracks_visible_pixels_across_live_mode_changes() {
+    use crate::input::screen::CpuSamplingView;
+
+    let settings = settings(13);
+    let mut worker = WaylandAnalysisState::new(
+        Arc::clone(&settings),
+        source(13, PhysicalOrigin::default(), extent(8, 4)),
+        CaptureConfig::default(),
+        active_demand(),
+    )
+    .expect("worker");
+    let mut previous = None;
+    for (width, height, rotation, logical) in [
+        (16, 8, CaptureRotation::Identity, extent(8, 4)),
+        (8, 6, CaptureRotation::Identity, extent(4, 3)),
+        (8, 6, CaptureRotation::Clockwise90, extent(3, 4)),
+        (9, 7, CaptureRotation::Identity, extent(9, 7)),
+        (6, 10, CaptureRotation::Identity, extent(3, 5)),
+    ] {
+        let frame = capture_raw_with_transform(&mut worker, width, height, 7, rotation);
+        let publication = settings.exact.source().expect("resolved source");
+        let live = publication.resolved(ScreenSourceSelector::Configured);
+        assert_eq!(publication.epoch.session_generation, 13);
+        assert_eq!(publication.config.logical_extent(), logical);
+        CpuSamplingView::try_new(&frame, &live).expect("both axes must agree with the scale");
+        if let Some(old) = previous {
+            assert!(CpuSamplingView::try_new(&old, &live).is_err());
+            assert!(frame.metadata().topology_generation > old.metadata().topology_generation);
+        }
+        previous = Some(frame);
+    }
+}
+
+#[test]
+fn logical_crop_follows_the_oriented_visible_area() {
+    let mut metadata = source(1, PhysicalOrigin::default(), extent(8, 4));
+    let crop = PixelRect::new(1, 1, 4, 6).expect("crop");
+    let (logical, scale) =
+        metadata.logical_geometry(extent(8, 16), Some(crop), CaptureRotation::Clockwise90);
+    assert_eq!(logical, extent(3, 2));
+    assert_eq!(scale, SourceScale::new(8, 16).expect("scale"));
+    let mut rounded = source(1, PhysicalOrigin::default(), extent(11, 5));
+    assert_eq!(
+        rounded.logical_geometry(extent(16, 8), None, CaptureRotation::Identity),
+        (extent(16, 8), SourceScale::ONE)
     );
 }
 

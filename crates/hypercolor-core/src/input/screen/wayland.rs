@@ -661,13 +661,6 @@ struct CaptureRuntimeSettings {
     demand: ScreenCaptureDemand,
 }
 
-struct PreparedWaylandSettings {
-    config: CaptureConfig,
-    cadence: CaptureCadence,
-    demand: ScreenCaptureDemand,
-    pipewire_format: Option<PreparedPipeWireFormat>,
-}
-
 struct PreparedPipeWireFormat {
     offer: FormatOffer,
     request: PipeWireFormatRequest,
@@ -687,6 +680,14 @@ impl PipeWireFormatRequest {
         }
     }
 
+    fn offer(self) -> Result<FormatOffer, hypercolor_pipewire_interop::FormatOfferError> {
+        FormatOffer::new(CaptureFormatRequest {
+            width: self.extent.width(),
+            height: self.extent.height(),
+            target_fps: self.target_fps,
+        })
+    }
+
     fn matches(self, negotiated: NegotiatedVideoFormat) -> bool {
         // The transport tick rate is advisory: compositors negotiate 0/1
         // (variable) or their own display rate, and CapturePacer governs the
@@ -702,6 +703,7 @@ impl PipeWireFormatRequest {
 enum PipeWireFormatAcknowledgment {
     Pending,
     Current,
+    Resized,
     Restored,
     Restoring,
     CancelledCurrent,
@@ -732,7 +734,7 @@ struct PipeWireFormatState {
 }
 
 impl PipeWireFormatState {
-    fn acknowledgment(&self, negotiated: NegotiatedVideoFormat) -> PipeWireFormatAcknowledgment {
+    fn acknowledge(&mut self, negotiated: NegotiatedVideoFormat) -> PipeWireFormatAcknowledgment {
         if self.restoring.is_some() {
             return if self.current.matches(negotiated) {
                 PipeWireFormatAcknowledgment::Restored
@@ -759,6 +761,22 @@ impl PipeWireFormatState {
             PipeWireFormatAcknowledgment::Pending
         } else if self.current.matches(negotiated) {
             PipeWireFormatAcknowledgment::Current
+        } else if self.can_begin_adoption()
+            && negotiated.framerate.denominator != 0
+            && let Ok(extent) = PixelExtent::new(negotiated.width, negotiated.height)
+        {
+            let request = PipeWireFormatRequest {
+                extent,
+                ..self.current
+            };
+            let Ok(offer) = request.offer() else {
+                return PipeWireFormatAcknowledgment::Rejected;
+            };
+            // The producer replaced its buffer pool on the live grant. A
+            // shared-memory retry must use the new size even if import fails.
+            self.current = request;
+            self.current_offer = offer;
+            PipeWireFormatAcknowledgment::Resized
         } else {
             PipeWireFormatAcknowledgment::Rejected
         }
@@ -793,6 +811,28 @@ impl PipeWireFormatState {
 
     fn can_begin_adoption(&self) -> bool {
         self.current_acknowledged && self.pending.is_none() && self.restoring.is_none()
+    }
+
+    fn prepare_cadence(
+        &self,
+        config: &CaptureConfig,
+    ) -> Result<Option<PreparedPipeWireFormat>, String> {
+        if self.current.target_fps == config.target_fps {
+            return Ok(None);
+        }
+        if !self.current_acknowledged {
+            return Err("PipeWire has not acknowledged the initial exact format".to_owned());
+        }
+        if !self.can_begin_adoption() {
+            return Err("PipeWire already has an unsettled format adoption".to_owned());
+        }
+        // A resize can precede its first published frame. Only the stream
+        // knows the native dimensions to use for the new cadence.
+        let request = PipeWireFormatRequest::new(self.current.extent, config);
+        Ok(Some(PreparedPipeWireFormat {
+            offer: request.offer().map_err(|error| error.to_string())?,
+            request,
+        }))
     }
 
     fn settle_restoration(&mut self) -> Option<RestoringPipeWireAdoption> {
@@ -1598,40 +1638,7 @@ impl WaylandScreenCaptureInput {
         self
     }
 
-    fn prepare_active_settings(
-        &self,
-        config: CaptureConfig,
-        demand: ScreenCaptureDemand,
-        format_changed: bool,
-    ) -> anyhow::Result<PreparedWaylandSettings> {
-        let cadence = CaptureCadence::new(config.target_fps)?;
-        let source = self.shell.adapter.exact_source();
-        let acquisition_extent = source
-            .as_ref()
-            .map_or_else(default_acquisition_extent, |source| {
-                source.config.logical_extent()
-            });
-        let pipewire_format = if format_changed {
-            Some(PreparedPipeWireFormat {
-                offer: FormatOffer::new(CaptureFormatRequest {
-                    width: acquisition_extent.width(),
-                    height: acquisition_extent.height(),
-                    target_fps: config.target_fps,
-                })?,
-                request: PipeWireFormatRequest::new(acquisition_extent, &config),
-            })
-        } else {
-            None
-        };
-        Ok(PreparedWaylandSettings {
-            config,
-            cadence,
-            demand,
-            pipewire_format,
-        })
-    }
-
-    fn adopt_worker_settings(&mut self, prepared: PreparedWaylandSettings) -> anyhow::Result<()> {
+    fn adopt_worker_settings(&mut self, prepared: PreparedAnalysisSettings) -> anyhow::Result<()> {
         self.next_adoption_id = self.next_adoption_id.wrapping_add(1).max(1);
         let adoption_id = self.next_adoption_id;
         let worker =
@@ -1710,41 +1717,26 @@ impl WaylandScreenCaptureInput {
     /// Analysis settings and PipeWire format changes are prepared together,
     /// then adopted by both workers without interrupting the portal session.
     fn reconfigure(&mut self, config: CaptureConfig) -> anyhow::Result<()> {
-        CaptureCadence::new(config.target_fps)?;
+        let cadence = CaptureCadence::new(config.target_fps)?;
         config.exact_processing_profile(&ScreenProcessingProfile::default())?;
         let current = self.settings.config_snapshot();
         let processing_changed = current.processing_controls_differ(&config);
         let demand = self.settings.demand();
         let reconnecting =
             self.shell.running && demand.is_active() && self.request_active_worker_demand();
-        if reconnecting {
-            let prepared = self.prepare_active_settings(config, demand, false)?;
-            let next = PreparedAnalysisSettings {
-                config: prepared.config,
-                cadence: prepared.cadence,
-                demand: prepared.demand,
-            };
-            self.settings.commit_runtime(&next);
-            if processing_changed {
-                self.settings.exact.advance_resolution_revision();
-            }
-            return Ok(());
-        }
-        if current == config {
+        if !reconnecting && current == config {
             return Ok(());
         }
         if demand.is_active() {
-            let format_changed = current.target_fps != config.target_fps;
-            let prepared = self.prepare_active_settings(config, demand, format_changed)?;
-            if self.shell.running {
+            let prepared = PreparedAnalysisSettings {
+                config,
+                cadence,
+                demand,
+            };
+            if self.shell.running && !reconnecting {
                 self.adopt_worker_settings(prepared)?;
             } else {
-                let next = PreparedAnalysisSettings {
-                    config: prepared.config,
-                    cadence: prepared.cadence,
-                    demand: prepared.demand,
-                };
-                self.settings.commit_runtime(&next);
+                self.settings.commit_runtime(&prepared);
             }
             if processing_changed {
                 self.settings.exact.advance_resolution_revision();
@@ -1837,16 +1829,15 @@ impl WaylandScreenCaptureInput {
 
         if previous.is_active() && demand.is_active() {
             let config = self.settings.config_snapshot();
-            let prepared = self.prepare_active_settings(config, demand, false)?;
+            let prepared = PreparedAnalysisSettings {
+                cadence: CaptureCadence::new(config.target_fps)?,
+                config,
+                demand,
+            };
             if self.shell.running {
                 self.adopt_worker_settings(prepared)?;
             } else {
-                let next = PreparedAnalysisSettings {
-                    config: prepared.config,
-                    cadence: prepared.cadence,
-                    demand: prepared.demand,
-                };
-                self.settings.commit_runtime(&next);
+                self.settings.commit_runtime(&prepared);
             }
             return Ok(());
         }
@@ -2446,7 +2437,7 @@ enum BackendWorkerCommand {
     Reselect,
     AdoptSettings {
         adoption_id: u64,
-        adoption: CaptureSettingsAdoption<PreparedWaylandSettings, Result<(), String>>,
+        adoption: CaptureSettingsAdoption<PreparedAnalysisSettings, Result<(), String>>,
         authority: Arc<AdoptionAuthority>,
     },
     CancelAdoption {
@@ -2498,6 +2489,7 @@ struct WaylandSourceMetadata {
     signature: WaylandTopologySignature,
     session_generation: u64,
     topology: Option<ResolvedWaylandTopology>,
+    portal_scale: Option<SourceScale>,
 }
 
 impl WaylandSourceMetadata {
@@ -2522,22 +2514,48 @@ impl WaylandSourceMetadata {
             },
             session_generation,
             topology: None,
+            portal_scale: None,
         })
     }
 
-    fn source_scale(&self) -> SourceScale {
-        let physical_width = self
-            .signature
-            .native_extent
-            .map(|extent| self.signature.transform.apply_to_extent(extent).width())
-            .unwrap_or(1);
-        self.signature
-            .logical_extent
-            .and_then(|logical_extent| {
-                SourceScale::new(logical_extent.width(), physical_width).ok()
-            })
-            .unwrap_or(SourceScale::ONE)
+    fn logical_geometry(
+        &mut self,
+        native: PixelExtent,
+        crop: Option<PixelRect>,
+        transform: CaptureRotation,
+    ) -> (PixelExtent, SourceScale) {
+        // The portal describes the output once. Derive a uniform scale from
+        // the first oriented frame, then follow the producer's visible area.
+        let scale = *self.portal_scale.get_or_insert_with(|| {
+            let physical = transform.apply_to_extent(native);
+            self.signature
+                .logical_extent
+                .and_then(|logical| {
+                    let scale = SourceScale::new(logical.width(), physical.width()).ok()?;
+                    (scaled_extent(physical, scale) == Some(logical)).then_some(scale)
+                })
+                .unwrap_or(SourceScale::ONE)
+        });
+        let visible = transform.apply_to_extent(crop.map_or(native, PixelRect::extent));
+        // A fractional crop or a rounded portal size may have no exact pair
+        // of logical axes. Keep every visible pixel in that case.
+        scaled_extent(visible, scale).map_or((visible, SourceScale::ONE), |extent| (extent, scale))
     }
+}
+
+fn scaled_extent(extent: PixelExtent, scale: SourceScale) -> Option<PixelExtent> {
+    if scale.numerator() == scale.denominator() {
+        return Some(extent);
+    }
+    let axis = |value: u32| {
+        let product = u64::from(value) * u64::from(scale.numerator());
+        let divisor = u64::from(scale.denominator());
+        if !product.is_multiple_of(divisor) {
+            return None;
+        }
+        u32::try_from(product / divisor).ok()
+    };
+    PixelExtent::new(axis(extent.width())?, axis(extent.height())?).ok()
 }
 
 struct WaylandCaptureUserData {
@@ -2751,11 +2769,15 @@ impl StreamEventHandler for WaylandStreamEvents {
             .format_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .acknowledgment(negotiated);
+            .acknowledge(negotiated);
+        if acknowledgment == PipeWireFormatAcknowledgment::Resized {
+            self.callback.fence_decoding();
+        }
         #[cfg(feature = "screen-gpu-import")]
         if matches!(
             acknowledgment,
             PipeWireFormatAcknowledgment::Current
+                | PipeWireFormatAcknowledgment::Resized
                 | PipeWireFormatAcknowledgment::Pending
                 | PipeWireFormatAcknowledgment::Restored
                 | PipeWireFormatAcknowledgment::CancelledCurrent
@@ -2769,7 +2791,7 @@ impl StreamEventHandler for WaylandStreamEvents {
             return self.fallback(control, error);
         }
         match acknowledgment {
-            PipeWireFormatAcknowledgment::Current => {
+            PipeWireFormatAcknowledgment::Current | PipeWireFormatAcknowledgment::Resized => {
                 if let Err(error) = self.callback.activate_negotiated_format(frame) {
                     return terminate_pipewire_loop(
                         &self.loop_exit,
@@ -3819,13 +3841,16 @@ impl WaylandAnalysisState {
             ));
         }
         let freshness_deadline = self.cadence.freshness_deadline(captured_at)?;
+        let (logical_extent, scale) = self
+            .source
+            .logical_geometry(storage_extent, crop, transform);
         let geometry = CaptureGeometry::new(
             self.source.signature.origin,
             topology.native_extent,
             storage_extent,
             transform,
             crop,
-            self.source.source_scale(),
+            scale,
         )?;
         let epoch = CaptureEpoch {
             source_id: self.source.signature.source_id.clone(),
@@ -3836,10 +3861,7 @@ impl WaylandAnalysisState {
             epoch: epoch.clone(),
             config: ResolvedScreenSourceConfig::new(
                 geometry,
-                self.source
-                    .signature
-                    .logical_extent
-                    .unwrap_or(topology.native_extent),
+                logical_extent,
                 ScreenSourceReflection::None,
                 CapturePixelFormat::Rgba8,
                 colorimetry,
@@ -4342,9 +4364,8 @@ enum PipeWireLoopExit {
 
 /// Detect an initial-negotiation fixation whose only disagreement is extent.
 ///
-/// Only fires before the first acknowledgment with no adoption or restoration
-/// in flight; renegotiations after acknowledgment keep the strict rejection
-/// path so a mid-stream change cannot silently rewrite committed geometry.
+/// Before the first acknowledgment the worker can restart discovery. Live
+/// resizes keep the portal grant and advance the topology on the first frame.
 fn initial_native_extent_correction(
     format_state: &Mutex<PipeWireFormatState>,
     negotiated: NegotiatedVideoFormat,
@@ -4558,11 +4579,7 @@ fn run_pipewire_loop(
         .or(source.signature.logical_extent)
         .unwrap_or_else(default_acquisition_extent);
     let initial_request = PipeWireFormatRequest::new(requested_extent, config);
-    let offer = FormatOffer::new(CaptureFormatRequest {
-        width: requested_extent.width(),
-        height: requested_extent.height(),
-        target_fps: config.target_fps,
-    })?;
+    let offer = initial_request.offer()?;
     let callback_capacity = NegotiatedFormat {
         width: requested_extent.width(),
         height: requested_extent.height(),
@@ -4664,18 +4681,19 @@ fn run_pipewire_loop(
                         return CallbackAction::Continue;
                     }
                     let (prepared, done) = committed_adoption.into_parts();
-                    let PreparedWaylandSettings {
-                        config,
-                        cadence,
-                        demand,
-                        pipewire_format,
-                    } = prepared;
-                    let (analysis_adoption, analysis) =
-                        begin_capture_settings_adoption(PreparedAnalysisSettings {
-                            config,
-                            cadence,
-                            demand,
-                        });
+                    let pipewire_format = match command_format_state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .prepare_cadence(&prepared.config)
+                    {
+                        Ok(format) => format,
+                        Err(error) => {
+                            authority.cancel();
+                            let _ = done.send(Err(error));
+                            return CallbackAction::Continue;
+                        }
+                    };
+                    let (analysis_adoption, analysis) = begin_capture_settings_adoption(prepared);
                     let finalize_authority = pipewire_format.is_none();
                     let adoption = AnalysisAdoption {
                         adoption: analysis_adoption,
@@ -4706,27 +4724,6 @@ fn run_pipewire_loop(
                             authority: Arc::clone(&authority),
                         };
                         let update_offer = pending.offer;
-                        {
-                            let state = command_format_state
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            if !state.current_acknowledged {
-                                pending.authority.cancel();
-                                let _ = pending.done.send(Err(
-                                    "PipeWire has not acknowledged the initial exact format"
-                                        .to_owned(),
-                                ));
-                                return CallbackAction::Continue;
-                            }
-                            if !state.can_begin_adoption() {
-                                pending.authority.cancel();
-                                let _ = pending
-                                    .done
-                                    .send(Err("PipeWire already has an unsettled format adoption"
-                                        .to_owned()));
-                                return CallbackAction::Continue;
-                            }
-                        }
                         let armed = authority.prepare_if_open(|| {
                             command_decoding_enabled.store(false, Ordering::Release);
                             command_exchange.discard_latest_frame();
