@@ -920,6 +920,7 @@ pub(super) fn handle_json_message(
     backpressure_notice: ReadSignal<Option<BackpressureNotice>>,
     set_backpressure_notice: &WriteSignal<Option<BackpressureNotice>>,
     set_layout_generation: &WriteSignal<u64>,
+    set_canvas_config_generation: &WriteSignal<u64>,
     set_last_device_event: &WriteSignal<Option<DeviceEventHint>>,
     set_last_scene_event: &WriteSignal<Option<SceneEventHint>>,
     set_last_effect_error: &WriteSignal<Option<EffectErrorHint>>,
@@ -1116,6 +1117,10 @@ pub(super) fn handle_json_message(
                 } else if DEVICE_LIFECYCLE_EVENTS.contains(&event_type)
                     && let Some(hint) = extract_device_event_hint(event_type, msg.get("data"))
                 {
+                    if canvas_config_changed(event_type, &msg["data"]) {
+                        set_canvas_config_generation
+                            .update(|generation| *generation = generation.wrapping_add(1));
+                    }
                     set_last_device_event.set(Some(hint));
                 } else if LAYER_HEALTH_EVENTS.contains(&event_type)
                     && let Some((key, health)) =
@@ -1396,6 +1401,15 @@ pub fn scene_event_requires_effect_refresh(
         })
 }
 
+// A multi-key save names its deepest shared prefix, possibly the root.
+fn canvas_config_changed(event_type: &str, data: &serde_json::Value) -> bool {
+    event_type == "config_changed"
+        && matches!(
+            data.get("key").and_then(serde_json::Value::as_str),
+            Some("" | "daemon" | "daemon.canvas_width" | "daemon.canvas_height")
+        )
+}
+
 pub fn extract_device_event_hint(
     event_type: &str,
     data: Option<&serde_json::Value>,
@@ -1425,7 +1439,27 @@ pub fn extract_device_event_hint(
 mod tests {
     use serde_json::json;
 
-    use super::extract_input_source_status_event_hint;
+    use super::{canvas_config_changed, extract_input_source_status_event_hint};
+
+    #[test]
+    fn canvas_config_hints_include_bulk_changes_and_ignore_unrelated_edits() {
+        let changed = |key: &str| canvas_config_changed("config_changed", &json!({"key": key}));
+        for key in ["daemon.canvas_width", "daemon.canvas_height", "daemon", ""] {
+            assert!(changed(key));
+        }
+        for key in [
+            "daemon.target_fps",
+            "daemon.canvas_width_extra",
+            "audio.gain",
+        ] {
+            assert!(!changed(key));
+        }
+        assert!(!canvas_config_changed("config_changed", &json!({})));
+        assert!(!canvas_config_changed(
+            "device_connected",
+            &json!({"key": ""})
+        ));
+    }
 
     #[test]
     fn input_status_hint_defaults_a_missing_optional_consumer_count() {
