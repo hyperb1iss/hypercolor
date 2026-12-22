@@ -43,6 +43,8 @@ for (const clock of CLOCKS) {
         const context = await browser.newContext({
           viewport: { width: panel.width, height: panel.height },
         });
+        // A built face carries its fonts; nothing here may come from a network.
+        await context.route(/^https?:/, (route) => route.abort());
         const page = await context.newPage();
         await page.clock.install({ time: new Date(2026, 0, 1, 20, 5, 28) });
         await page.addInitScript(({ panel, key, font }) => {
@@ -57,7 +59,10 @@ for (const clock of CLOCKS) {
         await page.goto(face.href);
         const where = `${font} on a ${panel.shape} panel`;
         await expect.poll(
-          () => page.evaluate((name) => document.fonts.check(`20px "${name}"`), font),
+          // `document.fonts.check` would accept a copy installed on this machine.
+          () => page.evaluate((name) => [...document.fonts].some(
+            ({ family, status }) => family.replace(/["']/g, "") === name && status === "loaded",
+          ), font),
           { message: `${where} loads its font` },
         ).toBe(true);
         // Past the entrance, and past the measure that sees the loaded font.
