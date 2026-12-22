@@ -226,15 +226,18 @@ fn read_crop(metas: &[spa::sys::spa_meta]) -> Option<Result<PixelCrop, MetaFault
 fn read_transform(metas: &[spa::sys::spa_meta]) -> Option<Result<D4Transform, MetaFault>> {
     let native =
         read_meta::<spa::sys::spa_meta_videotransform>(metas, spa::sys::SPA_META_VideoTransform)?;
+    // SPA reports the counterclockwise transform already applied to the
+    // buffer. Undo a rotation clockwise. A reflection followed by a rotation
+    // is its own inverse, so express that same turn in clockwise degrees.
     Some(native.and_then(|native| match native.transform {
         spa::sys::SPA_META_TRANSFORMATION_None => Ok(D4Transform::Identity),
         spa::sys::SPA_META_TRANSFORMATION_90 => Ok(D4Transform::Clockwise90),
         spa::sys::SPA_META_TRANSFORMATION_180 => Ok(D4Transform::Clockwise180),
         spa::sys::SPA_META_TRANSFORMATION_270 => Ok(D4Transform::Clockwise270),
         spa::sys::SPA_META_TRANSFORMATION_Flipped => Ok(D4Transform::Flipped),
-        spa::sys::SPA_META_TRANSFORMATION_Flipped90 => Ok(D4Transform::Flipped90),
+        spa::sys::SPA_META_TRANSFORMATION_Flipped90 => Ok(D4Transform::Flipped270),
         spa::sys::SPA_META_TRANSFORMATION_Flipped180 => Ok(D4Transform::Flipped180),
-        spa::sys::SPA_META_TRANSFORMATION_Flipped270 => Ok(D4Transform::Flipped270),
+        spa::sys::SPA_META_TRANSFORMATION_Flipped270 => Ok(D4Transform::Flipped90),
         _ => Err(MetaFault::InvalidTransform),
     }))
 }
@@ -474,8 +477,37 @@ mod tests {
                 height: 19,
             }))
         );
-        assert_eq!(transform, Some(Ok(D4Transform::Flipped90)));
+        assert_eq!(transform, Some(Ok(D4Transform::Flipped270)));
         assert_eq!(queue.requeues.get(), 1);
+    }
+
+    #[test]
+    fn video_transforms_restore_the_display_orientation() {
+        use crate::D4Transform as D4;
+        use pipewire::spa::sys;
+
+        for (transform, correction) in [
+            (sys::SPA_META_TRANSFORMATION_None, D4::Identity),
+            (sys::SPA_META_TRANSFORMATION_90, D4::Clockwise90),
+            (sys::SPA_META_TRANSFORMATION_180, D4::Clockwise180),
+            (sys::SPA_META_TRANSFORMATION_270, D4::Clockwise270),
+            (sys::SPA_META_TRANSFORMATION_Flipped, D4::Flipped),
+            (sys::SPA_META_TRANSFORMATION_Flipped90, D4::Flipped270),
+            (sys::SPA_META_TRANSFORMATION_Flipped180, D4::Flipped180),
+            (sys::SPA_META_TRANSFORMATION_Flipped270, D4::Flipped90),
+        ] {
+            let mut value = sys::spa_meta_videotransform { transform };
+            let meta = sys::spa_meta {
+                type_: sys::SPA_META_VideoTransform,
+                size: size_of::<sys::spa_meta_videotransform>() as u32,
+                data: (&raw mut value).cast(),
+            };
+            assert_eq!(
+                super::read_transform(&[meta]),
+                Some(Ok(correction)),
+                "SPA transform {transform}"
+            );
+        }
     }
 
     #[test]
