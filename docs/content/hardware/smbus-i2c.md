@@ -4,9 +4,11 @@ description = "Set up ASUS Aura motherboard, graphics card, and memory lighting 
 weight = 30
 +++
 
-Motherboard headers, graphics cards, and RGB memory usually have no USB connection. Their lighting controllers sit on SMBus, a slow bus built into the chipset, which programs reach over a protocol called I²C.
+RGB memory, graphics cards, and many motherboards have no USB connection for their lighting. Their controllers sit on SMBus, a slow bus inside the PC, which programs reach over a protocol called I²C.
 
 Hypercolor drives **ASUS Aura** controllers on this bus: motherboards and memory on Linux and Windows, and graphics cards on Linux. macOS has no way to reach it. For another brand's memory or motherboard lighting, use the [OpenRGB fallback](@/hardware/openrgb-fallback.md).
+
+Some motherboards have a USB lighting controller instead, including many from ASUS. If yours is already in `hypercolor devices list`, it needs nothing from this page.
 
 Linux needs a kernel module and a permission rule before anything shows up. Windows needs a helper service. After that, discovery is automatic.
 
@@ -89,7 +91,7 @@ sudo fuser -v /dev/i2c-*
 
 **A memory stick is missing.** Close other RGB software, shut the PC down fully, wait ten seconds, and start it again. A restart is not enough, because the memory controllers keep their addresses while they have power. Then look in the debug log for `detected ASUS Aura DRAM remap hub`. Without that hub, Hypercolor can only see sticks that already have different addresses, so it cannot tell apart two that share one.
 
-**The controller answers but is not recognized.** Hypercolor only drives firmware it knows. Set `daemon.log_level` to `trace`, scan again, and look for `ASUS Aura SMBus firmware probe rejected candidate`. If you see it, [open an issue](https://github.com/hyperb1iss/hypercolor/issues) with your exact motherboard, memory, or graphics card model and that log line.
+**The controller answers but is not recognized.** Hypercolor only drives firmware it knows. Run the commands from step 4 above with `trace` in place of `debug`, and look for `ASUS Aura SMBus firmware probe rejected candidate`. If you see it, [open an issue](https://github.com/hyperb1iss/hypercolor/issues) with your exact motherboard, memory, or graphics card model and that log line.
 
 ## Reference for contributors
 

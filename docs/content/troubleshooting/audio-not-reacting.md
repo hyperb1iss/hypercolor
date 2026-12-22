@@ -8,7 +8,7 @@ Hypercolor listens to whatever your computer is playing and hands the levels to 
 
 ## Read the meter
 
-1. Apply an effect that reacts to sound, such as **Iris** or **Audio Pulse**. Hypercolor only listens while an audio effect is running, so the meter stays idle without one.
+1. Apply an effect that reacts to sound, such as **Iris** or **Audio Pulse**, so that Hypercolor has a reason to listen.
 2. Play some music.
 3. Open **Settings > Audio** and read the line under **Audio source**.
 
@@ -16,7 +16,7 @@ Hypercolor listens to whatever your computer is playing and hands the levels to 
 |---|---|---|
 | **Signal detected** | Capture works. The problem is the effect or its zone. | [The meter moves but the lights do not](#the-meter-moves-but-the-lights-do-not) |
 | **Quiet. Play music to check the levels.** | Hypercolor is listening to a source that has no sound in it. | [The meter stays quiet](#the-meter-stays-quiet) |
-| **Idle.** | No audio effect is running. | Apply one, then look again. |
+| **Idle.** | Nothing is asking for sound, so Hypercolor isn't listening. | Apply an audio effect in a zone that is on, then look again. |
 | **Audio capture is off.** | The switch is off. | Turn on **Audio capture**. |
 | **Choose an audio device to receive a signal.** | The source is set to **Disabled**. | Set **Audio source** to **System Monitor**. |
 | **Playback unavailable.** | There is no playback device Hypercolor can listen to. | [Playback is unavailable](#playback-is-unavailable) |

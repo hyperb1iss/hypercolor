@@ -77,7 +77,7 @@ One history holds your steps in the order you made them. **Undo** covers:
 
 A drag or a held arrow key counts as one step. These are not steps, so change them back by hand: a layer's blend, opacity, transform, and effect controls, the **Unassigned** menu, and **Copy to every scene**.
 
-The history goes on when you switch scenes. Zones, devices, and layouts can always be undone. A change to what a zone shows can be undone while the zone still shows the scene you made it in, and Studio says so when it cannot. Leaving Studio clears the history.
+The history holds your last 100 steps, and leaving Studio clears it. It goes on when you switch scenes: you can still undo changes to zones, devices, and layouts. A change to what a zone shows can be undone only while the zone still shows the scene you made it in, and Studio says so when it cannot. A deleted zone may not come back whole; [Deleting a zone](@/studio/zones.md#deleting-a-zone) says what is lost.
 
 Deleting a zone, or moving a device that takes layers with it, also shows a bar at the bottom of the Stage with its own **Undo** for a few seconds. It is the same step as `Ctrl+Z`.
 

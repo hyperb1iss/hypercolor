@@ -9,20 +9,36 @@ When Hypercolor has no driver for a device, it can drive that device through
 hardware. Hypercolor starts OpenRGB in the background, sends it colors, and keeps it away
 from the devices Hypercolor already drives itself.
 
+## Do you need it?
+
+Look for the one device that is dark. Whether your other devices work says nothing about it.
+
+```bash
+hypercolor devices list
+hypercolor devices unclaimed
+```
+
+- **It is in `devices list`.** Hypercolor drives it, so you do not need OpenRGB. If it stays
+  dark, see [Devices not found](@/troubleshooting/devices-not-found.md#listed-but-not-working).
+- **It is in `devices unclaimed` with `no native protocol`.** Hypercolor has no driver for it.
+  Try OpenRGB.
+- **It is in `devices unclaimed` with a driver named beside it.** That driver is turned off.
+  [Check whether turning it on will help](@/hardware/unsupported-devices.md#2-see-what-hypercolor-sees)
+  first.
+- **It is memory, a graphics card, or a motherboard, and it is in neither list.** Many of these
+  are not USB devices, so Hypercolor cannot tell you they are there. For ASUS Aura hardware, set
+  up [SMBus](@/hardware/smbus-i2c.md) first. For any other brand, try OpenRGB.
+
 ## Quick setup
 
-1. Check that you need this. A device with nothing in the **Native** column has no Hypercolor
-   driver, so OpenRGB is worth a try. If every device has one, stop here.
-
-   ```bash
-   hypercolor devices coverage
-   ```
-
-2. Install OpenRGB. This prints the command for your system:
+1. Install OpenRGB. This prints the command for your system:
 
    ```bash
    hypercolor openrgb hints
    ```
+
+2. Close any OpenRGB that is already running. One you started yourself looks for every device it
+   knows, including the ones Hypercolor is driving.
 
 3. Turn the bridge on, start OpenRGB, and scan:
 
@@ -48,11 +64,6 @@ see which check failed, then follow [Linux permissions](#linux-permissions). If 
 never appears, OpenRGB does not support it either, so
 [ask for a driver](@/hardware/unsupported-devices.md). For anything else, see
 [Troubleshooting](#troubleshooting).
-
-{% <callout type="info"> %}
-Close the OpenRGB window if you have one open. An OpenRGB you started yourself looks for
-every device it knows, including the ones Hypercolor is already driving.
-{% </callout> %}
 
 ## Install OpenRGB
 
@@ -113,8 +124,9 @@ hypercolor openrgb status
 hypercolor openrgb stop
 ```
 
-`start` waits up to 20 seconds while OpenRGB looks for hardware. If something is already
-answering on the OpenRGB port, Hypercolor uses that server instead of starting a second one.
+`start` waits up to 20 seconds while OpenRGB looks for hardware. If a server is
+already answering on the OpenRGB port, Hypercolor uses it as it is and does not tell it what to
+skip, so stop that one first unless you [set it up to skip](#run-openrgb-yourself).
 `stop` only stops a server Hypercolor started.
 
 If the desktop app is running, it owns the OpenRGB process and stops it when you quit the
@@ -136,8 +148,9 @@ openrgb --server --server-host 127.0.0.1 --noautoconnect \
         --config ~/.local/share/hypercolor/openrgb
 ```
 
-Hypercolor keeps this OpenRGB configuration in its own data folder and never reads or changes
-your personal one in `~/.config/OpenRGB`.
+The list covers the devices you have connected at that moment, so run `partition` again and
+restart OpenRGB after you add hardware. Hypercolor keeps this OpenRGB configuration in its own
+data folder and never reads or changes your personal one in `~/.config/OpenRGB`.
 
 {% <callout type="warning"> %}
 Always pass that `--config` folder. Without it, OpenRGB opens devices Hypercolor is driving.
@@ -156,18 +169,32 @@ that off:
 | Hypercolor supports it, but you disabled the device or its driver | OpenRGB, once you restart its server |
 | Only OpenRGB supports it | OpenRGB |
 
-Two things keep them apart. When Hypercolor starts OpenRGB, it switches off OpenRGB's
-detection for hardware your enabled drivers cover, including models you have not plugged in.
-If a device still shows up on both sides, Hypercolor stops sending to the OpenRGB copy and
-gives the reason `native driver owns this device`.
+### What OpenRGB skips
+
+Each time Hypercolor starts OpenRGB, it goes through its own drivers. If a driver is on and has
+found at least one device that you have not disabled, OpenRGB skips everything that driver
+supports, including models you have not plugged in. Everything else stays open to it, including
+hardware for a driver that is on but has found nothing yet.
+
+So connect your supported devices before you start OpenRGB. When you later plug in the first
+device for a driver, restart OpenRGB so it lets go of that hardware:
+
+```bash
+hypercolor openrgb stop
+hypercolor openrgb start
+```
 
 Some OpenRGB detectors, mostly for memory and motherboards, do not say which device they
 match. Those stay off for a whole brand while you use Hypercolor's driver for that brand.
 
+If a device still shows up on both sides, Hypercolor stops sending to the OpenRGB copy and
+gives the reason `native driver owns this device`.
+
 ### Read the coverage table
 
-`hypercolor devices coverage` shows one row per physical device. The **Active** column says
-who is sending it colors:
+`hypercolor devices coverage` shows one row for each device that Hypercolor, OpenRGB, or the USB
+scan has found. Hardware nobody has found yet is not in it. The **Active** column says who is
+sending a device colors:
 
 | Active | Meaning |
 |---|---|
@@ -175,9 +202,6 @@ who is sending it colors:
 | `bridge` | OpenRGB |
 | `none` | Nobody yet. A bridged device reads `none` until you add it to a layout |
 | `conflict` | Both. Run `hypercolor devices discover`, and [report it](https://github.com/hyperb1iss/hypercolor/issues) if it stays |
-
-A device in `hypercolor devices unclaimed` with a driver named beside it is supported, but
-that driver is turned off. Enable the driver instead of using OpenRGB.
 
 ### Hand a device to the bridge
 
@@ -188,11 +212,9 @@ Open the device on the **Devices** page and choose **Disable**, or turn off its 
 hypercolor config set drivers.corsair.enabled false
 ```
 
-Then restart OpenRGB so it looks for that hardware:
+Then stop and start OpenRGB as above so it looks for that hardware, and scan:
 
 ```bash
-hypercolor openrgb stop
-hypercolor openrgb start
 hypercolor devices discover --target openrgb
 ```
 

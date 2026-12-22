@@ -35,7 +35,7 @@ hypercolor devices discover --timeout 20
 hypercolor devices list
 ```
 
-The scan runs in the background, so wait until the timeout has passed before you list. A light listed as `known` was found. It needs [pairing](@/hardware/network-devices.md#pairing-and-credentials) (Hue, Nanoleaf) or has to be [added to a zone](@/hardware/network-devices.md#add-a-new-light-to-a-zone) before Hypercolor connects to it.
+The scan runs in the background, so wait until the timeout has passed before you list. A light listed as `known` was found. Before Hypercolor connects to it, it has to be [added to a zone](@/hardware/network-devices.md#add-a-new-light-to-a-zone). Hue and Nanoleaf need [pairing](@/hardware/network-devices.md#pairing-and-credentials) before that.
 
 If you get `Discovery target 'wled' is disabled by config (drivers.wled.enabled=false)`, the driver is turned off. Turn it on under **Settings > Connectivity > Device Discovery**, or run:
 
@@ -57,20 +57,54 @@ The `scanners` list shows each driver's `status`, how many devices it found, and
 
 ### A firewall on your machine
 
-Searches go out by multicast or broadcast, and each light replies from its own address. Many Linux firewalls treat those replies as unrequested traffic and drop them, so the scan finds nothing although the light answered.
+Searches go out by multicast or broadcast, and each light replies from its own address. Many Linux firewalls treat those replies as unrequested traffic and drop them, so the scan finds nothing although the light answered. What to do depends on the light.
 
-Allow UDP from your local network, replacing the range with your own:
+**LIFX, Twinkly, WiZ, and Yeelight** reply to a port that changes with every scan, so there is no narrow rule to write. List their [addresses](#fixed-addresses) instead. Hypercolor then contacts each light directly, and the firewall lets the answer in. If one still does not appear, [allow that light by its address](#allow-one-light-by-its-address).
+
+**Govee** lights reply to UDP port 4002. Open that port to your own network, replacing the range with yours:
 
 ```bash
 # ufw
-sudo ufw allow proto udp from 192.168.1.0/24
+sudo ufw allow proto udp from 192.168.1.0/24 to any port 4002
 
 # firewalld
-sudo firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source address="192.168.1.0/24" protocol value="udp" accept'
-sudo firewall-cmd --reload
+sudo firewall-cmd --add-rich-rule='rule family="ipv4" source address="192.168.1.0/24" port port="4002" protocol="udp" accept'
+```
+
+**Philips Hue, Nanoleaf, and WLED** announce themselves over mDNS, on UDP port 5353. ufw lets that in unless you changed its defaults. With firewalld, turn it on:
+
+```bash
+sudo firewall-cmd --add-service=mdns
+```
+
+A ufw rule stays until you delete it. A firewalld rule is gone after a reload or a restart, so scan first, and if your lights appear, run the same command again with `--permanent` added.
+
+To take the rules out again (add `--permanent` to the firewalld commands if you used it):
+
+```bash
+# ufw
+sudo ufw delete allow proto udp from 192.168.1.0/24 to any port 4002
+
+# firewalld
+sudo firewall-cmd --remove-rich-rule='rule family="ipv4" source address="192.168.1.0/24" port port="4002" protocol="udp" accept'
+sudo firewall-cmd --remove-service=mdns
 ```
 
 The Windows installer adds rules for Hypercolor itself. If you use another firewall there, allow `hypercolor-daemon.exe`.
+
+#### Allow one light by its address
+
+Yeelight [music mode](@/hardware/yeelight.md#music-mode) and Nanoleaf [touch](@/hardware/nanoleaf.md#touch-input) need the light to reach your machine on a port Linux picks each time, normally between 32768 and 60999. Open that range to the light's own address and nothing else. Music mode uses `tcp`, as shown. For touch, or for a search reply, write `udp` instead:
+
+```bash
+# ufw
+sudo ufw allow proto tcp from 192.168.1.60 to any port 32768:60999
+
+# firewalld
+sudo firewall-cmd --add-rich-rule='rule family="ipv4" source address="192.168.1.60" port port="32768-60999" protocol="tcp" accept'
+```
+
+To remove the rule, run the same command with `delete allow` in place of `allow`, or `--remove-rich-rule` in place of `--add-rich-rule`.
 
 To see whether replies reach the machine at all, watch the port while you scan from another terminal. [Ports and firewalls](@/hardware/network-devices.md#ports-and-firewalls) lists the port for each vendor:
 

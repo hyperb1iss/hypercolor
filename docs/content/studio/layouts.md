@@ -72,7 +72,9 @@ While **Main** is your only zone, its canvas is your rig's layout: the record of
 
 Once you have a second zone, every zone keeps its own canvas, and arranging one never moves anything on another. If you go back to Main alone, its canvas becomes the rig's layout again, just as it stands.
 
-You can keep several named layouts and switch between them from the command line; `hypercolor layouts --help` lists the commands. Applying one rearranges Main while it is your only zone.
+You can keep several named layouts and switch between them from the command line; `hypercolor layouts --help` lists the commands. Applying one rearranges Main while it is your only zone, and a device that is not in that layout goes to **Unassigned**.
+
+Scenes can do this too. When you save what Main shows now, with **Duplicate current** in the scene picker or with `hypercolor scenes snapshot`, the scene remembers the named layout in use. Putting that scene on applies the layout again.
 
 ## If an edit cannot be saved
 

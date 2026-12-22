@@ -96,9 +96,9 @@ sudo fuser -v /dev/hidraw* /dev/i2c-*
 
 ## OpenRGB
 
-OpenRGB is fine when Hypercolor runs it. `hypercolor openrgb start` launches a copy that skips every device Hypercolor drives, so the two never overlap. [OpenRGB fallback](@/hardware/openrgb-fallback.md) shows how to set it up.
+OpenRGB is fine when Hypercolor starts it. `hypercolor openrgb start` launches a copy that [skips the hardware Hypercolor is using](@/hardware/openrgb-fallback.md#what-openrgb-skips). [OpenRGB fallback](@/hardware/openrgb-fallback.md) shows how to set it up.
 
-An OpenRGB you open yourself does conflict, because it looks for every device it knows. Close its window, stop any OpenRGB service you set up, and let Hypercolor run it instead. If you have to run your own, [give it Hypercolor's configuration](@/hardware/openrgb-fallback.md#run-openrgb-yourself).
+An OpenRGB you open yourself does conflict, because it looks for every device it knows. If one is already running, `hypercolor openrgb start` uses it as it is instead of launching its own. Close its window and stop any OpenRGB service you set up, then let Hypercolor start it. If you have to run your own, [give it Hypercolor's configuration](@/hardware/openrgb-fallback.md#run-openrgb-yourself).
 
 If you would rather have OpenRGB drive something Hypercolor supports, [hand the device over](@/hardware/openrgb-fallback.md#hand-a-device-to-the-bridge).
 
@@ -108,7 +108,7 @@ Wootility and Hypercolor can run together. Wooting keyboards accept several prog
 
 ## Motherboard and memory lighting
 
-Motherboard, memory, and graphics card lighting shares one slow bus, and nothing stops two programs from writing to it at the same moment.
+Memory, graphics cards, and many motherboards have their lighting on a slow shared bus, and nothing stops two programs from writing to it at the same moment.
 
 {% <callout type="danger"> %}
 Do not let two programs write to motherboard or memory lighting at once. It can lock up the lighting controller, and you may have to switch the PC off at the power supply to recover it.

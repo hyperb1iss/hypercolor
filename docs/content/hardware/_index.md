@@ -6,7 +6,7 @@ template = "section.html"
 weight = 60
 +++
 
-Hypercolor drives lights over USB, SMBus (motherboards, graphics cards, and memory), serial ports, and your local network. Whatever the connection, every device ends up in the same scenes and plays the same effects.
+Hypercolor drives lights over USB, SMBus (memory, graphics cards, and many motherboards), serial ports, and your local network. Whatever the connection, every device ends up in the same scenes and plays the same effects.
 
 **Is my device supported?** Look it up in the [compatibility matrix](@/hardware/compatibility.md). If your device is not there, [My device isn't supported](@/hardware/unsupported-devices.md) shows what you can do.
 
@@ -28,8 +28,8 @@ Dygma keyboards are listed as **Blocked**, and their driver ships switched off, 
 
 | Connection | What it covers | Before it works | Guide |
 |---|---|---|---|
-| USB | Keyboards, mice, headsets, fan hubs, lighting controllers, cooler and fan screens, Ableton Push 2 | Linux needs udev rules | [USB devices](@/hardware/usb-devices.md) |
-| SMBus | ASUS Aura motherboards, graphics cards, and memory | Linux needs a kernel module, Windows needs a helper service, macOS cannot reach it | [SMBus / I²C](@/hardware/smbus-i2c.md) |
+| USB | Keyboards, mice, headsets, fan hubs, lighting controllers, some motherboards, cooler and fan screens, Ableton Push 2 | Linux needs udev rules | [USB devices](@/hardware/usb-devices.md) |
+| SMBus | ASUS Aura memory, graphics cards, and motherboards without a USB lighting controller | Linux needs a kernel module, Windows needs a helper service, macOS cannot reach it | [SMBus / I²C](@/hardware/smbus-i2c.md) |
 | Network | Philips Hue, Nanoleaf, WLED, Govee, LIFX, Twinkly, WiZ, Yeelight | Some need pairing or a setting in the maker's app | [Network devices](@/hardware/network-devices.md) |
 | Pixel controllers | Falcon, ESPixelStick, and other sACN, Art-Net, or DDP hardware | You list each controller in the config | [Pixel controllers](@/hardware/pixel-controllers.md) |
 | Serial | Arduino, ESP, and RP2040 boards running Adalight or HyperSerial | You list each board in the config | [Adalight serial](@/hardware/adalight.md) |

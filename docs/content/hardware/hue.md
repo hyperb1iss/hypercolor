@@ -53,11 +53,25 @@ The bridge only hands out a key right after someone presses its button, so the o
 If you see "Press the Hue bridge link button, then retry pairing", the button had not been
 pressed or the 30 seconds had passed. Press it again and retry; nothing is stuck.
 
-Pairing also connects the bridge. If its lights stay dark, add the bridge to a
-[zone in Studio](@/studio/device-assignment.md).
-
 Hypercolor stores an application key and a client key, encrypted, under the bridge's ID, so a
 new address from your router does not break the pairing.
+
+## Bring the lights in
+
+Pairing only stores the key. Two steps are left:
+
+1. Scan again, so Hypercolor can read the lights in your Entertainment area:
+
+   ```bash
+   hypercolor devices discover --target hue
+   ```
+
+2. The bridge now appears under **Unassigned** in Studio. Add it to a
+   [zone](@/studio/device-assignment.md). It connects, and the lights play whatever that zone is
+   playing.
+
+If the bridge is not in Studio after the scan, it has no Entertainment area yet. Create one in the
+Hue app and scan again.
 
 ## Choose an Entertainment area
 
@@ -124,8 +138,8 @@ time.
 `bridge_ips`. The Hue app shows the bridge's address in its bridge settings.
 
 **The bridge is paired but the lights do not follow.** Run
-`hypercolor devices list`. A bridge that stays at `known` still needs pairing, has no
-Entertainment area, or is not in a zone yet. If it is `active`, check that the area in use
+`hypercolor devices list`. If the bridge stays at `known`, go through
+[Bring the lights in](#bring-the-lights-in). If it is `active`, check that the area in use
 contains the lights you expect.
 
 **Another app keeps taking the lights.** Quit Hue Sync or any other Entertainment app, then

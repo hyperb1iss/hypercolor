@@ -113,7 +113,9 @@ and one that is sent has to be JSON with a JSON content type.
 
 {% <api_endpoint method="POST" path="/api/v1/scene/clear"> %}
 Clear every non-display zone's layer stack. Pass
-`{ "zone": "<zone_uuid>" }` to clear one non-display stack. Display zones stay
+`{ "zone": "<zone_uuid>" }` with `Content-Type: application/json` to clear one
+non-display stack; without that header the body is not read and every zone clears.
+Display zones stay
 owned by the display API, and a targeted display clear is rejected. A layer
 whose `scope` reaches only screens is a face and survives the clear. This is
 the canonical stop gesture and optionally accepts `If-Match`.
@@ -394,10 +396,10 @@ old run served. Revisions stay below 2^53, so they are exact in a JSON double.
 Nothing about revisions is persisted, and nothing near a commit touches the
 disk.
 
-Each run also has an opaque `run_epoch`. The live document carries it, every
-HTTP response repeats it in the `hypercolor-run-epoch` header (zone write
-replies, `412` refusals, and `401` refusals included), and the WebSocket
-`hello` reports it in `state.scene` beside the revision it read. A stored-scene
+Each run also has an opaque `run_epoch`. The live document carries it. Once
+startup is done, every HTTP response repeats it in the `hypercolor-run-epoch`
+header (zone write replies, `412` refusals, and `401` refusals included), and the
+WebSocket `hello` reports it in `state.scene` beside the revision it read. A stored-scene
 `PUT` checks the echoed field as part of its body fence (below). Compare epochs
 for equality only. A fence that names another run is always stale, whatever
 its revision, so a write fenced before a restart can never land after it. When

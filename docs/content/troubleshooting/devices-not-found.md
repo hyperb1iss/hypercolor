@@ -17,7 +17,7 @@ hypercolor devices unclaimed
 | The device is in `devices list`, but it stays dark or keeps reconnecting | [Listed but not working](#listed-but-not-working) |
 | The device is in `devices unclaimed` | [Seen, but no driver](#seen-but-no-driver) |
 | A USB device is in neither list | [Not seen at all](#not-seen-at-all) |
-| A motherboard, graphics card, or memory is missing | [Motherboard, graphics card, and memory](#motherboard-graphics-card-and-memory) |
+| A motherboard, graphics card, or memory is in neither list | [Motherboard, graphics card, and memory](#motherboard-graphics-card-and-memory) |
 | A network device is missing | [Network discovery](@/troubleshooting/network-discovery.md) |
 | A device you use through OpenRGB is missing | [OpenRGB troubleshooting](@/hardware/openrgb-fallback.md#troubleshooting) |
 
@@ -81,7 +81,7 @@ If the desktop app runs Hypercolor for you, choose **Open Logs Folder** in the t
 
 `hypercolor devices unclaimed` lists USB devices that no enabled driver recognizes. Look at the **Claimable By** column:
 
-- **It names a driver.** Hypercolor supports the device, but that driver is off. Turn it on and scan, using the driver name shown:
+- **It names a driver.** Hypercolor has a driver, but it is off. If the [compatibility matrix](@/hardware/compatibility.md) lists your device as **Blocked**, as it does Dygma keyboards, the driver cannot light it yet, so leave it off and [try OpenRGB](@/hardware/openrgb-fallback.md). Otherwise turn it on and scan, using the driver name shown:
 
   ```bash
   hypercolor config set drivers.corsair.enabled true
@@ -104,7 +104,9 @@ If the computer sees it but Hypercolor lists it nowhere, scan again with `hyperc
 
 ## Motherboard, graphics card, and memory
 
-These use SMBus instead of USB, so they never appear in `lsusb` or `devices unclaimed`. Hypercolor drives ASUS Aura hardware this way. For another brand, use the [OpenRGB fallback](@/hardware/openrgb-fallback.md).
+Some motherboards have a USB lighting controller, including many from ASUS and the NZXT N5 and N7. Those show up in `devices list` or `devices unclaimed` like any other USB device, so use the sections above and skip the setup below.
+
+Memory, graphics cards, and the other motherboards are not USB devices, so they never appear in `lsusb` or `devices unclaimed`. Hypercolor reaches ASUS Aura hardware of this kind over SMBus. For another brand, use the [OpenRGB fallback](@/hardware/openrgb-fallback.md).
 
 - **Linux** needs the `i2c-dev` module and the udev rules. Follow the [SMBus setup](@/hardware/smbus-i2c.md#linux-setup).
 - **Windows** needs the PawnIO driver and Hypercolor's SMBus service. `hypercolor diagnose` reports the service as **smbus broker**. That check fails when the service is installed but stopped, and says why. Start it from an administrator PowerShell with `Start-Service HypercolorSmBus`, or reinstall it from **Settings → Device Discovery → Windows SMBus Support**. Its logs are in `%ProgramData%\Hypercolor\logs`.

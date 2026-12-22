@@ -6,7 +6,7 @@ weight = 40
 
 A **zone** is a part of your rig. It has its own devices and its own canvas, and it plays its own layers, so one zone can mirror your screen while another breathes a slow gradient.
 
-A zone stays what it is under every scene: its name, its color, its devices, where they sit, and whether it reacts to audio. A [scene](@/studio/scenes.md) decides what it shows.
+A zone stays what it is under every scene: its name, its color, its devices, where they sit, and whether it reacts to audio. Only a scene that [brings back a named layout](@/studio/layouts.md#your-rig-s-layout) can move devices. Otherwise, a [scene](@/studio/scenes.md) just decides what the zone shows.
 
 {{< img path="img/ui/ui-studio-zones.webp" alt="Studio with a tab for each zone and a + button after them. The open zone, Theater, plays its own effect on its own canvas" />}}
 
@@ -61,12 +61,12 @@ hypercolor zones set Desk --brightness 40
 
 Choose **Delete zone** from the menu. An empty zone goes at once. One that holds devices, or that a saved scene has something for, asks first and tells you how many devices become unassigned and how many saved scenes lose what they show there.
 
-Its devices go to **Unassigned**. The zone, and everything your scenes showed in it, is removed from every scene.
+Its devices go to **Unassigned**. What your scenes played on the zone's lights is removed from every scene. The faces on its screens stay in the scenes that had them, so a scene can still have something to show after its last zone is gone.
 
-A bar at the bottom of the Stage then offers **Undo** for a few seconds, and `Ctrl+Z` works for as long as you stay in Studio. Undo brings back the zone, its name, color, place among the tabs, and its devices where they sat.
+A bar at the bottom of the Stage then offers **Undo** for a few seconds, and `Ctrl+Z` works until you leave Studio or make another 100 edits. Undo brings back the zone, its name, color, place among the tabs, and its devices where they sat, except any you have put in another zone since.
 
 {% <callout type="warning"> %}
-Undo cannot bring back everything. What your other saved scenes showed in the zone is gone for good. The zone also comes back showing the scene that is on in Main; if it showed a different one before, its layers, brightness, and power are not restored, and Studio tells you.
+Undo cannot bring back everything. What your other saved scenes played on the zone's lights is gone for good. The zone comes back showing the scene that is on in Main, or **Default** if that scene is locked. If it showed a different one before, its layers, brightness, and power are not restored, and Studio tells you.
 {% </callout> %}
 
 ## The Unassigned section

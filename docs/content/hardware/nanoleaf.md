@@ -36,8 +36,10 @@ mDNS announcement (`_nanoleafapi._tcp.local.`) and also contacts every address i
    hypercolor devices pair "<device name or ID>"
    ```
 
-3. Check that it connected. `hypercolor devices list` shows the controller as `connected` or
-   `active`. If it stays at `known`, add it to a [zone in Studio](@/studio/device-assignment.md).
+3. Give Hypercolor a few seconds to read the panels. The controller then appears under
+   **Unassigned** in Studio.
+4. Add it to a [zone](@/studio/device-assignment.md). It connects, and the panels light up with
+   whatever that zone is playing.
 
 If you see "Hold the Nanoleaf power button for 5-7 seconds, then retry pairing", the
 controller was not in pairing mode. Hold the button again and retry.
@@ -82,7 +84,8 @@ On controllers with touch panels, touches reach your effects as input at the tou
 position, so effects such as Touch Ripple respond where you tap. The controller reports which
 panel was touched and how firmly, not where on the panel. Hypercolor ignores Nanoleaf's own
 gestures, such as double taps and swipes. If a controller refuses to send touches, the
-lights keep working without them.
+lights keep working without them. If touches never arrive, a firewall on your machine may be
+[blocking them](@/troubleshooting/network-discovery.md#allow-one-light-by-its-address).
 
 Touch was built from
 [Nanoleaf's Open API reference](https://nanoleaf.atlassian.net/wiki/spaces/nlapid/pages/2789310530),

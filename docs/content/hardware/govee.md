@@ -77,7 +77,7 @@ With a Govee developer API key, Hypercolor can reach the lights on your Govee ac
 
 **1. Get a key.** In the Govee Home app, go to **Profile**, then **Settings**, then **Apply for API Key**. Govee sends it by email.
 
-**2. Give it to Hypercolor.** The key goes in through a Govee light Hypercolor has already found over LAN, and for now only through the API. Take the light's ID from `hypercolor devices list --json`:
+**2. Give it to Hypercolor.** The key goes in through a Govee light Hypercolor has already found over LAN, and for now only through the API. Without at least one light that has LAN Control, there is no way to enter a key yet. Take the light's ID from `hypercolor devices list --json`:
 
 ```bash
 curl -X POST http://localhost:9420/api/v1/devices/<device-id>/pair \
@@ -87,11 +87,19 @@ curl -X POST http://localhost:9420/api/v1/devices/<device-id>/pair \
 
 Hypercolor checks the key with Govee before it stores it, encrypted.
 
-**3. Connect the cloud lights.** Scan again and they appear in `hypercolor devices list`. They do not connect by themselves, so connect each one, and repeat this after the daemon restarts:
+**3. Add the cloud lights to a zone.** Scan again, and they appear under **Unassigned** in Studio. Add each one to a [zone](@/studio/device-assignment.md) before you go on, because a light that is in no zone cannot connect.
+
+```bash
+hypercolor devices discover --target govee
+```
+
+**4. Connect them.** Cloud lights never connect by themselves, so run this for each one, and again whenever Hypercolor restarts:
 
 ```bash
 hypercolor devices pair "<cloud light>"
 ```
+
+The light is connected when the reply says **the device was activated**. If it only says that the key is already configured, the light is probably not in a zone yet. Go back to step 3, then run the command again.
 
 To remove the key, open the light on the Devices page and choose **Forget**.
 
@@ -100,6 +108,8 @@ To remove the key, open the light on the Devices page and choose **Forget**.
 **A light is missing.** Check LAN Control first, then that the light and your machine share a subnet. If your router or access point filters multicast, list the light in `known_ips`.
 
 **A strip shows one color instead of a pattern.** That is what Govee's LAN protocol allows on most models. See [What your light can show](#what-your-light-can-show).
+
+**A cloud light stays dark, or went dark after a restart.** Connect it again with step 4 of [Models without LAN control](#models-without-lan-control).
 
 **A cloud light has stopped changing.** The daily request limit is probably used up. Requests open up again 24 hours after the first one was counted.
 

@@ -15,7 +15,7 @@ Most lights only need to be on your Wi-Fi. A few want something switched on firs
 | [Philips Hue](@/hardware/hue.md) | Create an Entertainment area in the Hue app | Press the bridge's link button, then pair within 30 seconds |
 | [Nanoleaf](@/hardware/nanoleaf.md) | Nothing | Hold the controller's power button for 5 to 7 seconds, then pair |
 | [WLED](@/hardware/wled.md) | Nothing on a stock install | None |
-| [Govee](@/hardware/govee.md) | Turn on **LAN Control** for each device in the Govee Home app | None for LAN devices; an API key for cloud-only models |
+| [Govee](@/hardware/govee.md) | Turn on **LAN Control** for each device in the Govee Home app | None for LAN devices; an [API key](@/hardware/govee.md#models-without-lan-control) for cloud-only models |
 | [LIFX](@/hardware/lifx.md) | Nothing | None |
 | [Twinkly](@/hardware/twinkly.md) | Close the Twinkly app while Hypercolor drives the lights | None |
 | [WiZ](@/hardware/wiz.md) | Allow local communication in the WiZ app | None, or a signing key if your home uses "Only verified controls" |
@@ -39,11 +39,11 @@ hypercolor devices list
 hypercolor devices discover --target wled --target hue --timeout 20
 ```
 
-`hypercolor drivers list --format plain` prints the driver IDs that `--target` accepts. `--timeout` is in seconds, defaults to 10, and tops out at 60.
+`--target` takes a network driver's name, such as `hue` or `wled`. For wired hardware use `usb` or `smbus`, not the brand. If a name is not a target, the error lists the ones that are. `--timeout` is in seconds, defaults to 10, and tops out at 60.
 
 ### Add a new light to a zone
 
-Finding a light does not start driving it. A new light shows up as `known` in `hypercolor devices list` and waits under **Unassigned** in Studio. Hypercolor connects to it once you [add it to a zone](@/studio/device-assignment.md), and reconnects by itself from then on.
+Finding a light does not start driving it. A new light shows up as `known` in `hypercolor devices list` and waits under **Unassigned** in Studio. Hypercolor connects to it once you [add it to a zone](@/studio/device-assignment.md), and reconnects by itself from then on. Hue and Nanoleaf appear in Studio only after you [pair them](#pairing-and-credentials).
 
 | Status | Meaning |
 |---|---|
@@ -115,11 +115,13 @@ Not sure which light is which? `hypercolor devices identify "Desk Strip"` flashe
 
 ## Pairing and credentials
 
-Hue and Nanoleaf need a button press on the device to prove you have it in front of you. Their pages have the exact steps. In the web UI, an unpaired device shows a **Pair required** badge; click it and follow the prompt. From the command line:
+Hue and Nanoleaf need a button press on the device to prove you have it in front of you. In the web UI, an unpaired device shows a **Pair required** badge; click it and follow the prompt. From the command line:
 
 ```bash
 hypercolor devices pair "Living Room Bridge"
 ```
+
+Pairing only stores the credentials. The lights follow once Hypercolor has read them from the device and you have added them to a zone. The [Hue](@/hardware/hue.md#pair-with-the-link-button) and [Nanoleaf](@/hardware/nanoleaf.md) pages have the exact steps.
 
 Hypercolor encrypts the credentials on disk and reuses them after a restart, so you pair once. You need to pair again only if you factory-reset the device or remove Hypercolor from it.
 
@@ -131,18 +133,18 @@ curl -X DELETE http://localhost:9420/api/v1/devices/<device-id>/pair
 
 ## Ports and firewalls
 
-"Out" is from the Hypercolor host to the device. A firewall that tracks connections lets the replies back in for direct traffic, but it usually drops replies to a multicast or broadcast search, because they come from an address the search was not sent to. If scans find nothing and the lights are on the same subnet, allow inbound UDP from your lights' addresses.
+"Out" is from the Hypercolor host to the device. A firewall that tracks connections lets the replies back in for direct traffic, but it usually drops replies to a multicast or broadcast search, because they come from an address the search was not sent to. If scans find nothing and the lights are on the same subnet, [A firewall on your machine](@/troubleshooting/network-discovery.md#a-firewall-on-your-machine) says what to allow for each vendor.
 
 | Vendor | Out | In |
 |---|---|---|
 | Philips Hue | TCP 443 (or 80), UDP 2100, UDP 5353 | UDP 5353 |
-| Nanoleaf | TCP 16021, UDP 60222, UDP 5353 | UDP 5353, and an ephemeral UDP port for touch |
+| Nanoleaf | TCP 16021, UDP 60222, UDP 5353 | UDP 5353, and a changing UDP port for touch |
 | WLED | TCP 80, UDP 4048 (or 5568 with E1.31), UDP 5353 | UDP 5353 |
 | Govee | UDP 4001 and 4003 | UDP 4002 |
-| LIFX | UDP 56700 | replies from UDP 56700 |
-| Twinkly | TCP 80, UDP 5555, UDP 7777 | replies from UDP 5555 |
-| WiZ | UDP 38899 | replies from UDP 38899 |
-| Yeelight | UDP 1982, TCP 55443 | an ephemeral TCP port for music mode |
+| LIFX | UDP 56700 | search replies to a changing UDP port |
+| Twinkly | TCP 80, UDP 5555, UDP 7777 | search replies to a changing UDP port |
+| WiZ | UDP 38899 | search replies to a changing UDP port |
+| Yeelight | UDP 1982, TCP 55443 | search replies to a changing UDP port, and a changing TCP port for music mode |
 | Pixel controllers | UDP 5568 (sACN), 6454 (Art-Net), or 4048 (DDP) | none |
 
 Only two things reach the internet, both over HTTPS: the Hue bridge lookup at `discovery.meethue.com`, and Govee's developer API once you have stored a key.

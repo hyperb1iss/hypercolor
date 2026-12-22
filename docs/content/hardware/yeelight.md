@@ -67,8 +67,9 @@ Hypercolor:
 If the light cannot connect back (a host firewall blocking incoming TCP, or a light on another
 VLAN that cannot route back), Hypercolor logs why and falls back to the slow path.
 `hypercolor devices controls "<light>"` shows **Stream Mode** as `music` or `normal`, and
-**Music Mode** as `failed` when the fallback happened. To fix it, allow incoming TCP from the
-lights to the Hypercolor host. Hypercolor accepts that connection only from the light it asked.
+**Music Mode** as `failed` when the fallback happened. To fix it, [allow the light
+through your firewall](@/troubleshooting/network-discovery.md#allow-one-light-by-its-address). Hypercolor
+accepts that connection only from the light it asked.
 Music mode works over IPv4.
 
 In music mode Hypercolor sends up to **25 color updates per second**, matching the most widely
@@ -149,8 +150,8 @@ Yeelight app. Then check that the host and light share a subnet, or add the ligh
 `device_ips`.
 
 **The light changes only every second or slower.** Music mode failed or is unsupported. Check
-**Stream Mode** in `hypercolor devices controls "<light>"` and allow incoming TCP connections
-from the light to the host.
+**Stream Mode** in `hypercolor devices controls "<light>"` and
+[allow the light through your firewall](@/troubleshooting/network-discovery.md#allow-one-light-by-its-address).
 
 **The light stops responding after weeks of uptime.** Power-cycle it to clear the firmware's
 quota bug.

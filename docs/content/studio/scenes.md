@@ -11,7 +11,7 @@ A scene is what your zones show, saved under a name. For each zone it covers, it
 
 A scene that covers the Main zone also holds what [unassigned hardware](@/studio/zones.md#the-unassigned-section) shows.
 
-Zones, their names and colors, the devices in them, and where those sit on the canvas belong to your rig, not to a scene. Rename a zone or move a device once, and it is true in every scene.
+Zones, their names and colors, the devices in them, and where those sit on the canvas belong to your rig, not to a scene. Rename a zone or move a device once, and it is true in every scene. The one exception is a scene that [brings back a named layout](@/studio/layouts.md#your-rig-s-layout).
 
 There is nothing to save as you go. A layer you add or a slider you move is part of the scene straight away.
 
@@ -21,7 +21,7 @@ A scene can cover your whole rig, or only some of your zones. Putting one on cha
 
 Where two scenes cover the same zone, the one you put on last is on top, and the zone shows that one. The other is still on underneath. Taking the top scene off a zone uncovers the next one that covers it, all the way down to **Default**, which is always on beneath the rest and covers every zone.
 
-A screen shows what its zone's scene gives it. A screen that no zone has placed goes with the Main zone.
+A screen follows the scene of the zone it is in, or of Main while it is in **Unassigned**. There is one exception. A scene keeps a face you gave the screen while it was unassigned, or before its zone was deleted. If you put that scene on last, the screen shows that face, even in a zone the scene does not cover. When a screen shows another scene than the one in the picker, select it, and the composition panel names the scene you are editing.
 
 {% <callout type="info"> %}
 Scenes also have a priority, and a higher priority goes on top whatever the order. Every scene you make in Hypercolor gets the same one, so in practice the latest wins. Only the REST API can set another.
@@ -42,7 +42,7 @@ Once you have a second zone, each row says more:
 - **This zone only** puts the scene on in the zone you have selected and leaves the others alone. On the **Default** row, it returns that one zone to Default.
 - **Take off** takes the scene off and uncovers what is beneath it. A scene that is on in several zones opens a checklist first, so you can keep it on in some of them.
 
-A scene whose zones have all been deleted stays in the list as **Has nothing to show on this rig**. You cannot put it on, but you can still delete it.
+A scene with nothing left to show, because its zones were deleted and it holds no face for any screen, stays in the list as **Has nothing to show on this rig**. You cannot put it on, but you can still delete it.
 
 The picker works from the keyboard: the arrow keys open it and move through the rows and their buttons, **Enter** chooses, and **Escape** closes it. On a phone, the player lists the same scenes under **Scene**.
 
@@ -82,10 +82,10 @@ Deleting asks first, and it cannot be undone. The scene's layers go with it. You
 
 A scene saved with `hypercolor scenes snapshot` is locked, so it stays exactly as you saved it. Scenes you create in the picker are not locked.
 
-A lock applies in the zones that show the scene. There, you cannot change its layers or its controls, and pointing at one says which scene is locked. What unassigned hardware shows is held too, while the Main zone shows the scene. Everything else still works:
+A lock applies in the zones and on the screens that show the scene. There, you cannot change its layers or its controls, and pointing at one says which scene is locked. What unassigned hardware shows is held too, while the Main zone shows the scene. Everything else still works:
 
 - **Power and brightness** change as usual. The saved scene does not take them over, so putting it on again brings back what you saved.
-- **Picking an effect or a preset** works. The scene comes off that zone, unchanged, and your effect plays there instead.
+- **Picking an effect or a preset** works. The scene comes off that zone, unchanged, and your effect plays there instead. **Default** in the preset menu is the exception: it resets the controls, so the lock blocks it.
 - **The zone itself** (its name, color, devices, canvas, and whether it reacts to audio) is never locked.
 
 When the selected zone shows a locked scene, the Effects page says so and offers to return the zone to Default, where you can edit everything. In Studio, the composition panel shows the lock beside the scene's name.

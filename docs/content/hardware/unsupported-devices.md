@@ -26,7 +26,7 @@ hypercolor devices unclaimed
 
 This lists USB devices that no enabled driver recognizes. The **Devices** page shows the same list under **Unclaimed hardware**. Look at **Claimable By**:
 
-- **It names a driver.** Your device is supported, but that driver is turned off. Turn it on, using the driver name shown, then scan:
+- **It names a driver.** Hypercolor has a driver, but it is turned off. If the matrix lists your device as **Blocked**, leave it off and [try OpenRGB](#3-try-openrgb), because the driver cannot light it yet. Otherwise turn it on, using the driver name shown, then scan:
 
   ```bash
   hypercolor config set drivers.corsair.enabled true
@@ -35,7 +35,7 @@ This lists USB devices that no enabled driver recognizes. The **Devices** page s
 
 - **It says `no native protocol`.** Hypercolor has no driver. Keep going.
 
-If a USB device is missing from this list, the computer may not see it at all. [Devices not found](@/troubleshooting/devices-not-found.md#not-seen-at-all) covers that. Motherboards, graphics cards, and memory are not USB devices, so they never appear here.
+If a USB device is missing from this list, the computer may not see it at all. [Devices not found](@/troubleshooting/devices-not-found.md#not-seen-at-all) covers that. Memory, graphics cards, and many motherboards are not USB devices, so they never appear here. For ASUS Aura hardware, [set up SMBus](@/hardware/smbus-i2c.md). For any other brand, keep going.
 
 ## 3. Try OpenRGB
 

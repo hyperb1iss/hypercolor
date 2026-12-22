@@ -129,7 +129,15 @@ A few products put lighting on the same interface as some input, so their rule e
 
 **Wooting** rules exist only where a published report confirms which interface is safe to open: the Two HE (ARM) at `31e3:1232` and the 60HE (ARM) at `31e3:1312`, both with gamepad emulation off. For any other Wooting keyboard or mode, install [Wooting's own udev rules](https://help.wooting.io/article/147-configuring-device-access-for-wootility-under-linux-udev-rules), which Wootility needs anyway.
 
-`70-hypercolor-input.rules` works differently. It covers only keyboards and mice from supported vendors, and it grants them to the person logged in at the computer instead of a group. There is also a file called `70-hypercolor-input-all.rules`, which opens **every** keyboard and mouse to every program you run. Nothing installs it by default. Copy it yourself only if you accept that any program could then log your keystrokes.
+`70-hypercolor-input.rules` works differently. It lets the person logged in at the computer read everything their Razer, Corsair, Dygma, ASUS, Keychron, ZSA, Drop/OLKB, and Glorious devices send as input: keys and mouse movement, and also things like the volume buttons on a headset. Any program you run gets the same access, so it could log what you type on those keyboards.
+
+If you do not use effects that react to input, switch this file off, then restart the computer. Do it again if you reinstall Hypercolor or its rules:
+
+```bash
+sudo ln -sf /dev/null /etc/udev/rules.d/70-hypercolor-input.rules
+```
+
+There is also a file called `70-hypercolor-input-all.rules`, which opens **every** keyboard and mouse, whatever the brand. Nothing installs it by default. Copy it yourself only if you accept the same risk for all of them.
 
 ## How Hypercolor reaches each device
 
