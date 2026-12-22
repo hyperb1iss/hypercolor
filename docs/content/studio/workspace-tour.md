@@ -1,144 +1,120 @@
 +++
 title = "Workspace tour"
-description = "Guided tour of every Studio surface: the scene picker, the zone tab strip, the device pane, the Stage, the composition slide-over, and the narrow-viewport drawer."
+description = "Every part of Studio: the scene picker, the zone tabs, the device pane, the Stage, the composition panel, undo, the keyboard shortcuts, and Studio on a phone."
 weight = 20
 template = "page.html"
 +++
 
-Studio shows one zone at a time. The page header carries the scene picker and a tab for every zone; below it, the device pane sits on the left and the Stage fills the center, and the composition panel slides in over the Stage when you summon it. There is no Save button anywhere: every edit commits as you make it. This page walks every surface in order, so you know what each control does before you start composing.
+Studio shows one zone at a time. The header carries the scene picker and a tab for every zone. Below it, the device pane sits on the left and the Stage fills the center, and a panel with the zone's layers opens beside the Stage when you ask for it.
 
-{{< img path="img/ui/studio.webp" alt="The Studio workspace: the scene picker and zone tabs in the header, the device pane on the left, the live Stage in the center" />}}
+{{< img path="img/ui/ui-studio-zones.webp" alt="Studio with the zone tabs and scene picker in the header, the open zone's devices in the left pane, and its live canvas on the Stage" />}}
 
-If you want the conceptual model first (what a scene, zone, layer, and layout are), read the [Studio overview](@/studio/overview.md). This page is the literal UI tour.
+For what a scene, zone, layer, and layout are, start at [Studio](@/studio/_index.md).
 
 ## The header
 
-The page header has two rows. The title row carries **Studio** and, at its trailing edge, the scene picker. The second row is the zone tab strip.
+The first row holds the page title and, at the right, the **scene picker**. It names the scene you put on last. Open it to switch scenes, start a new one, or rename and delete the ones you have. The same picker is on the Dashboard and the Effects page. See [Scenes](@/studio/scenes.md).
 
-### The scene picker
+The second row holds the **zone tabs**, one per zone of lights. Each shows the zone's color dot, its name, and at most one status mark:
 
-The scene picker names the scene you put on last: a **Scene** label, the scene's name, and a chevron. A lock glyph means the open zone shows that scene and the scene is locked, and a spinner turns while a switch is in flight.
+- A **warning triangle** means a layer on the zone failed to render, or the zone has no devices yet.
+- A **power-off mark** means the zone is off.
 
-Open it to see **Default** first, then every saved scene with a check on what is on, then **New scene**. New scene duplicates what is showing now unless you pick **Blank**. With more than one zone, rows also show which zones a scene covers and where it is on, and offer **This zone only** and **Take off**. The pencil on a saved scene's row renames or deletes it. The same picker sits in the same place on the Dashboard and the Effects page. See [Scenes](@/studio/scenes.md) for the full lifecycle.
+Hover the tab to read which. Click a tab to open its zone, drag it to reorder, double-click it to rename, and right-click it for the zone's menu. The open tab carries a **⋯** button for the same menu, described in [Zones](@/studio/zones.md#zone-settings).
 
-The active scene is shared app-wide and kept fresh over the WebSocket, so a scene change made from another page, another client, or the command line lands in Studio without a manual refresh.
+The **+** after the tabs makes a new zone. When there are more tabs than fit, the rest fold into a **more** menu, and the open tab stays in view. Screens have no tab of their own: each one lives in the zone that places it.
 
-### The zone tab strip
+## The device pane
 
-The second row holds one tab per LED zone, in the zone order. Each tab shows the zone's identity dot (its color, or a neutral dot when it has none), its name, and at most one status glyph:
+The pane answers what is in this zone, and what could be.
 
-- A **warning triangle** when a layer on the zone failed to render, or when the zone has no devices yet.
-- A **power-off glyph** when the zone is off.
+- **Search devices** filters the whole pane by device, channel, or component name. Counts then read like `3 of 19`.
+- **The open zone** comes first, with a card for each of its devices. Devices that are placed here but not connected gather under **Offline**.
+- **Other zones** lists the rest of your zones as rows. Click one to unfold its devices without leaving the tab you are on.
+- **Unassigned** holds hardware that is in no zone. Its header has a menu for what that hardware shows: **Off**, **Hold last colors**, or **Follow** one of your zones.
 
-Hover a tab with a glyph for the reason; screen readers hear it as the tab's description, so the tab's name stays the zone's name. The selected tab carries the purple underline and the workspace's surface color, so it reads as joined to the pane and Stage below. Zone colors stay on the dots and never tint the tabs themselves.
+Click a device to select its boxes on the canvas. To move devices around, see [Device assignment](@/studio/device-assignment.md).
 
-After the zone tabs comes the **+** button, which makes a new zone and opens its tab with the name ready to type over. It appears when the daemon supports zone creation. Screens have no tab of their own: each one lives in the zone that places it.
+Drag the edge between the pane and the Stage to change the pane's width. Your browser remembers it.
 
-The selected tab also carries a **⋯** button that opens the zone's menu: **Rename**, **Color**, **Power**, **Brightness** (once there is a second LED zone), **Move left**, **Move right**, and **Delete zone**. Right-clicking any tab opens the same menu, and double-clicking a tab renames it in place. Dragging a tab along the strip reorders the zones. See [Zones](@/studio/zones.md) for every zone action.
+## The Stage
 
-When the strip runs out of room, tabs shrink to a minimum width and then the tail folds into a **N more** menu. The open tab always stays visible.
+The Stage is the open zone's canvas, with the zone's layers playing under a box for each output. Drag, resize, and rotate the boxes there; the bar under the canvas edits the selected one with exact numbers. [Layouts](@/studio/layouts.md) covers the editor.
 
-{% <callout type="tip" title="Keyboard"> %}
-The strip is a standard tab list. With a tab focused, the arrow keys move between tabs and open them as they go, and **Home** and **End** jump to the ends. The preview's compact zone tabs on the Dashboard and Effects page share the same tab anatomy and key map. **F2** renames the focused zone, and **Shift+F10** or the context-menu key opens its menu. Anywhere on the page outside a text field, **[** and **]** step to the previous and next tab and move focus with them.
-{% </callout> %}
+The Stage header carries, from the left:
 
-## The device pane (left column)
+- The **now-playing chip**, which names the zone's top layer and opens the composition panel. When the zone shows a different scene from the one the picker names, the chip names that scene too.
+- **Undo** and **Redo**.
+- **Fit**, which scales and centers the zone's outputs to fill the canvas.
 
-The device pane answers one question about the open tab: what is in this zone, and what could be? It has a search field and up to three sections.
+A red **Degraded** banner across the Stage means a layer failed to render or its media file is missing. Open the panel to see which one.
 
-### Search
+### When a screen is selected
 
-The search field sits at the top of the pane, and **/** jumps to it from anywhere on the page. It filters every section at once. It matches device names, channel names (the hardware's and your own renames), and the names of components bound to channels. Other zones with hits expand, other zones and the Unassigned section hide when they have none, and each count reads like `3 of 19` while a search is active. **Escape** clears the search; a second **Escape** leaves the field.
+A screen's box shows the screen's live picture. Select it and the Stage turns to that screen:
 
-### This zone
+- The chip names its face and reads **Face settings**. If the screen shows nothing, it reads **+ Face**.
+- **Focus** fills the Stage with that one screen, which is the easy way to judge a round or very wide panel. Press **Escape** or click **Focus** again to go back.
+- The bar under the canvas gains the screen's **mounting**, for a panel installed sideways or upside down, and a **Preview** link that opens the live face full screen in a new tab.
 
-The first section belongs to the open zone. Its header shows the zone's dot, its name, and how many devices it holds, and it stays pinned while the pane scrolls. Device cards list connected devices first, by name. Devices that are placed in the zone but not connected gather in an **Offline** subsection at the bottom.
+See [A screen's layers](@/studio/layers.md#a-screen-s-layers).
 
-A device whose outputs are split across zones shows only the channels this zone claims, plus a quiet line such as `2 more outputs in Push 2`. Click that line to open the other zone's row in the next section.
+## The composition panel
 
-See [Device assignment](@/studio/device-assignment.md) for the device card, its menu, and every way to move a device.
+Click the now-playing chip and the panel opens with the zone's layers, or with the selected screen's. On a wide window it sits to the right of the Stage. On a narrower one it docks underneath, with a divider you can drag. Either way the canvas stays live and editable while the panel is open.
 
-### Other zones
+Close it with its **X**, with **Escape**, or with the chip. [Layers](@/studio/layers.md) covers what is inside.
 
-The **Other zones** section lists every other LED zone as one collapsed row: identity dot, name, and device count. Clicking a row expands it into compact device rows and never switches tabs; switching zones is the tab strip's job. The row of a zone that is off is dimmed.
+## Undo and redo
 
-### Unassigned
+One history holds your steps in the order you made them. **Undo** covers:
 
-The **Unassigned** section lists hardware that no zone claims. Each card has an **Identify** button (the lightning bolt) that flashes the hardware, and a **+** that adds the device to the open zone.
+- Device moves, including **+** from Unassigned and **Remove from this zone**.
+- Canvas edits, including **Fit**.
+- New, renamed, recolored, reordered, and deleted zones.
+- A zone's power, brightness, and **React to audio**.
+- Layers you added, removed, or reordered, and changes to what a layer applies to.
 
-The section header carries the scene's policy for unclaimed outputs as a compact select: **Off**, **Hold last colors**, or **Follow** one of your zones, each listed in full. The select is disabled while another Studio write runs. The policy is editable when the daemon advertises the `scene-unassigned-behavior-write` capability; otherwise it shows as a read-only label.
+A drag or a held arrow key counts as one step. These are not steps, so change them back by hand: a layer's blend, opacity, transform, and effect controls, the **Unassigned** menu, and **Copy to every scene**.
 
-With more than one LED zone the section is always there, as a place to move devices out to. With one it appears only when something is actually unassigned.
+The history goes on when you switch scenes. Zones, devices, and layouts can always be undone. A change to what a zone shows can be undone while the zone still shows the scene you made it in, and Studio says so when it cannot. Leaving Studio clears the history.
 
-### Resizing the pane
+Deleting a zone, or moving a device that takes layers with it, also shows a bar at the bottom of the Stage with its own **Undo** for a few seconds. It is the same step as `Ctrl+Z`.
 
-On wide viewports a drag handle sits between the pane and the Stage. Drag it to set the pane width, anywhere from 240 to 460 pixels. The width persists per browser, and the Stage takes the space that is left.
+## Keyboard shortcuts
 
-## The Stage (center column)
+On macOS, use **Cmd** where this table says **Ctrl**.
 
-The Stage is the workspace for whatever tab is open.
+| Keys | What they do |
+| --- | --- |
+| `Ctrl+Z` | Undo |
+| `Ctrl+Shift+Z` or `Ctrl+Y` | Redo |
+| `[` and `]` | Previous and next zone tab |
+| `/` | Jump to **Search devices** |
+| `Escape` | Clear the search, cancel a drag, leave **Focus**, step out of a selection, or close the panel |
+| Arrow keys, `Home`, `End` | Move between zone tabs, with a tab focused |
+| `F2` | Rename the zone, with its tab focused |
+| `Shift+F10` or the menu key | Open the menu of the focused tab, device card, or channel |
+| `Shift`-click a box | Add it to the selection, or take it out |
+| `Alt`-click a box | Reach the box underneath |
+| Double-click a box | Select the parts of that device one by one |
+| Arrow keys on a slider | Change it by one step; with `Shift`, by ten |
 
-### An LED zone: the live canvas
+Shortcuts stay out of the way while you type in a text field.
 
-For an LED zone, the Stage *is* the spatial layout editor. The live effect renders under the device boxes, always on, and only the open zone's outputs appear. Boxes name themselves when their name fits; smaller boxes show their name on hover or selection. A press on overlapping boxes picks the smallest one under the pointer, and **Alt**-click reaches the boxes stacked beneath it. Below the canvas, a properties panel edits the selected output. The full editor is documented in [Layouts](@/studio/layouts.md).
+## Narrow windows
 
-A zone with no devices shows **Drag devices here, or add them from Unassigned** over the canvas.
+On a narrow window the device pane tucks away behind a **Devices** button under the header. It slides in from the left; pick a tab or tap outside it to put it away.
 
-The Stage header carries the now-playing chip on the left and three canvas actions on the right:
+## Studio on a phone
 
-- **Undo** (`Ctrl+Z`) and **Redo** (`Ctrl+Shift+Z`, or `Ctrl+Y`) step through one history of device moves, canvas edits, and zone changes.
-- **Fit** scales and centers the zone's devices to fill the canvas, keeping their arrangement.
+{{< img path="img/ui/ui-phone.webp" alt="Hypercolor on a phone: the Dashboard, and beside it Studio's summary with a zone's power switch, its effect, and the face on each of its screens" />}}
 
-There is no Save or Revert. A canvas edit commits when you release the drag or the slider, or when you press Enter in a property field or leave it. A device move commits when you make it.
+On a phone, Studio opens on a summary with a card for each zone:
 
-### Screens on the canvas
+- The zone's name, how many outputs it has, and its power switch.
+- What it is playing, with **Change** to pick another effect. Your favorites come first.
+- **Screens** it places, each with its face. Tap one to edit its layers and mounting.
+- **Also playing**, for layers that apply to only some of the zone's outputs. Tap the target beside one to choose other outputs.
 
-A screen's box sits on the canvas of the zone that places it, among the lights, and shows the screen's live picture. Its card in the device pane names the face it shows under the screen's name. Screens with identical names are told apart by a number, such as `TL LCD 1` and `TL LCD 2`.
-
-Select a screen's box, or click its card, and three things change:
-
-- The chip at the left of the Stage header names the screen's face and reads **Face settings**. Click it to open the screen's layers, with the face's own settings first: a clock's hour format, a gauge's sensor.
-- A **Focus** button appears beside it. Focus fills the Stage with that one screen at full size, which is the easy way to see a round or very wide panel properly. Click it again to return to the canvas.
-- The properties bar under the canvas gains a **mounting** select that corrects a panel installed sideways or upside down, a **Preview** button that opens the live face full screen in a new tab, and its own **Face settings** button.
-
-Select several screens together and the same panel opens for all of them. A face they share is one row, and a change to it reaches every one of them.
-
-A screen that no zone has placed appears in the **Unassigned** section of the device pane. It still shows its face, with nothing behind it. Click its card to open that face and change its settings without placing the screen, or use **+** on the card, or **Place on canvas** in the panel, to add it to the open zone. The screen is selected where it lands, with the same face and the same settings.
-
-### The degraded banner
-
-When the open zone or screen has a layer that failed to render or is missing its asset, a red **Degraded** banner appears at the top of the Stage. It is the surface-level alarm; open the composition panel to see which layer is unhappy.
-
-## The now-playing chip
-
-The now-playing chip lives at the left of the Stage header for every zone and screen. It names the top layer of the stack (the effect's own name when the layer has no name of its own), or **No layers** when the stack is empty. With a screen selected the chip names that screen's face instead and reads **Face settings**, or **+ Face** when the screen shows none.
-
-Clicking the chip toggles the composition slide-over. It is the way layer editing opens, which is what keeps the Stage uncluttered.
-
-## The composition slide-over
-
-The composition panel slides in over the Stage from the right edge when you click the now-playing chip. It hosts the open zone's layer stack (the list of effects, faces, media, and other inputs), and it covers only the Stage, never the device pane or the tabs.
-
-Dismiss it three ways: click the scrim behind it, click the close button in its top-right corner, or press `Escape`.
-
-The panel is the same layer editor used everywhere layers are edited, so what you learn here transfers directly. Layer mechanics (adding a layer, blend modes, opacity, transforms, reordering, and per-layer health) are covered in [Layers](@/studio/layers.md), and live effect controls in [Effects and controls](@/studio/effects-and-controls.md).
-
-## The undo bar
-
-Deleting a zone shows a bar at the bottom of the Stage that reads **Deleted** and the zone's name, with an **Undo** button. It stays for eight seconds. Undo rebuilds the zone with its name, color, layers, brightness, whether it was on, position, and the devices it held. The bar and `Ctrl+Z` share one record, so a zone comes back once whichever you use. See [Zones](@/studio/zones.md#deleting-a-zone).
-
-## The narrow-viewport drawer
-
-On narrow viewports the device pane collapses into a slide-over drawer to free the Stage. A **Devices** button appears in a strip below the header (it is hidden on wide viewports, where the pane sits beside the Stage).
-
-Tapping **Devices** slides the pane in from the left over a dark scrim. Opening another tab closes the drawer and reveals the Stage behind it. Tapping the scrim dismisses the drawer, and focusing the search field opens it.
-
-## Where to go next
-
-- [Studio overview](@/studio/overview.md): the Scene to Zone to Layers plus Layout model.
-- [Scenes](@/studio/scenes.md): switch, create, rename, and delete scenes.
-- [Zones](@/studio/zones.md): add, rename, color, turn on or off, dim, reorder, and delete zones.
-- [Device assignment](@/studio/device-assignment.md): the device card, moves, and Unassigned.
-- [Layers](@/studio/layers.md): the layer stack, blend modes, and health.
-- [Layouts](@/studio/layouts.md): the zone canvas, rig placement, Fit, and undo.
-- [Multi-zone walkthrough](@/studio/multi-zone-walkthrough.md): split a rig into zones step by step.
+Screens that no zone has placed are listed under **Unassigned**. The scene picker is in the header as usual, and **Open the editor** takes you to the full workspace, where **Zone summary** brings you back.

@@ -1,107 +1,48 @@
 +++
 title = "Now playing & transport"
-description = "Select a zone, preview its effect, and control playback from the sidebar or Studio."
+description = "The player at the bottom of the sidebar and on your phone: change the effect, pause everything, and set the power and brightness of one zone or the whole rig."
 weight = 100
 +++
 
-The now-playing controls show what each zone is rendering and let you steer it. They live in three places: the **Now Playing panel** at the bottom of the sidebar, the **now-playing chip** in the Studio Stage header, and the **zone tabs** on the Dashboard and Effects preview. The sidebar selector and preview tabs share one selected zone.
+The player at the bottom of the sidebar shows what is playing and lets you steer it from any page. It appears as soon as something plays.
 
-{{< img path="img/ui/studio.webp" alt="Studio with the Now Playing panel in the sidebar and the now-playing chip on the Stage" />}}
+{{< img path="img/ui/dashboard.webp" alt="The Dashboard with the player at the bottom of the sidebar and the live preview in the center" />}}
 
-## The sidebar Now Playing panel
+## The buttons
 
-The Now Playing panel sits below the nav and above the collapse toggle. It appears whenever something is rendering, and it carries a live thumbnail of the running effect, an extracted color palette, transport controls, and a global brightness slider.
+- **Previous effect** and **Next effect** step through your effects in order, and start over at the end.
+- **Pause all output** stops everything on your rig, in every zone. The same button then reads **Resume all output**.
+- **Random effect** picks another one.
+- The **slider** sets the brightness of the whole rig.
 
-The panel's glow picks up the running effect's colors. In a single-zone rig, the header names the effect and its category. A multi-zone rig shows a compact zone selector with the selected zone's name, color swatch, and effect label.
+With one zone, the player also names the effect and shows a sound button, which turns audio capture on or off for the whole rig. While audio is off, the button is there only if the effect that is playing reacts to sound.
 
-### Transport controls
+On pages without a large preview of their own, the player shows a live thumbnail too.
 
-The control row carries five actions:
+## With several zones
 
-- **Previous** and **Next** step through the effect catalog. They walk the runnable effects in order and wrap around, so Next from the last effect returns to the first.
-- **Pause / Resume** is the center button. It is global: it pauses or resumes all device output at once, in every scene shape.
-- **Shuffle** jumps to a random runnable effect, skipping the one already playing when more than one exists.
-- The **brightness slider** sets global brightness from 0 to 100 percent. It pushes updates as you drag, throttled so a fast drag does not flood the daemon.
+Once you have a second zone, the player gets a menu that names the selected zone and what it is playing. If the zone shows a different scene from the one the scene picker names, the scene follows the effect, as in **Breathing · Evening**. A zone that is off is marked **(off)** in the menu.
 
-Previous, Next, and Shuffle act on the zone shown in the preview. Changing the selected zone updates both the preview and these controls on every page.
+Choosing a zone there selects it everywhere: in the preview, in Studio, and as the place where the next effect you pick will play. The previous, next, and random buttons act on that zone.
 
-{% <callout type="info"> %}
-Previous, Next, and Shuffle only consider effects flagged `runnable`. The full catalog is browsable from the [Effects](@/effects/_index.md) section; the transport is the quick way to cycle through it without leaving your current page.
-{% </callout> %}
+Under the menu are two controls for that zone alone:
 
-### The audio toggle
+- The **power button** turns it on or off, and leaves the others playing.
+- The **slider** dims it. The rig's slider is then labeled **All**, to tell the two apart. They multiply: a zone at 50% on a rig at 50% looks like a rig at 25%.
 
-A small audio button rides in the metadata row of a single-zone rig. Its behavior depends on the running effect:
+While Studio is open, changes you make here can be undone there with `Ctrl+Z`. On other pages there is no undo.
 
-- **Audio on:** a waveform icon that glows coral and pulses purple on the beat. Click to disable audio.
-- **Audio off, effect is audio-reactive:** a muted icon, dimmed. Click to enable audio.
-- **Audio off, effect is not reactive:** hidden entirely, since there is nothing to react to.
+The preview on the Dashboard and the Effects page has a tab for each zone, which selects the zone in the same way. A warning triangle on a tab means a layer failed or the zone has no devices, and a power-off mark means the zone is off.
 
-For the full audio pipeline and device setup, see [Audio setup](@/guide/audio-setup.md).
+## On a phone
 
-## Selecting a zone in a multi-zone rig
+On a phone, the player is a strip above the tab bar, with buttons to pause everything and to go to the next effect. Tap the strip to open the full player:
 
-When your rig has more than one LED zone, the sidebar shows one selected-zone card. The card stays the same height as you add zones. Click its name to open a dropdown containing every LED zone; the list scrolls within a bounded panel rather than growing the sidebar.
+- **Random effect**, **Previous effect**, pause, **Next effect**, and **Effect controls**, which takes you to the controls of what is playing.
+- The brightness of the whole rig.
+- **Zones**, when you have several, each with its own power switch. Tap one to select it.
+- **Scene**, to put scenes on and take them off.
 
-Selecting a zone moves the preview, transport, effect controls, and apply target together. The card shows that zone's color swatch, name, and current effect or layer label. An empty zone reads **No effect**. When the zone shows another scene than the one the scene picker names, that scene follows the effect, such as **Breathing · Evening**. Zones that are off are marked **(off)** in the dropdown.
+## In Studio
 
-Use the arrow keys to move through the open list, Home or End to jump, and Enter to select. Escape closes the dropdown.
-
-### One zone's power and brightness
-
-The card has a row of controls under the selector, and they act on the selected zone only. Like the card, the row appears with the second LED zone.
-
-- The **power button** turns the zone on or off. Its glyph is struck through while the zone is off, and its tooltip names the target, such as **Turn Keyboard off** or **Turn Desk on**. Other zones keep rendering.
-- The **brightness slider** dims the zone, and the percent beside it shows how far. The lights follow as you drag.
-
-Zone brightness multiplies with global brightness, so a zone at 50% while the whole rig is at 50% looks like a rig at 25%. To keep the two sliders apart, the global one below the transport buttons is labeled **All** whenever the zone row is there.
-
-The center transport button pauses or resumes all device output. Its tooltip reads **Pause all output** or **Resume all output**. Global brightness also applies to every zone.
-
-Under the hood, the power button flips that zone's `enabled` flag through a guarded zone PATCH, not the global stop. While Studio is open, power and brightness changes made here join Studio's history, so `Ctrl+Z` takes them back like changes from the tab menu, with a whole drag or held arrow key as one step; on other pages they are written with no undo step. A brightness drag carries no revision guard, so the newest value wins. If the daemon refuses it, a toast says so once and the slider returns to the zone's real brightness when you let go. For the power button, if the scene changed underneath you between read and write, the toast reads **"Scene changed, try again"** and the panel reloads rather than clobbering someone else's edit. That optimistic-concurrency contract is shared across Studio; see [Zone API and concurrency](@/studio/zone-api-and-concurrency.md) for how the revision guard works.
-
-## The Studio Stage now-playing chip
-
-The Stage header carries its own now-playing chip, and it does a different job from the sidebar's. It names the **top layer** of the open zone or screen: the layer's own name, else the name of the effect it runs, else its source kind. It reads **No layers** when the stack is empty, and a screen showing its display's stored default face adds a **Default** badge. When those layers belong to another scene than the one the scene picker names, the scene's name follows. Clicking the chip toggles the composition slide-over, the way layer editing opens in Studio, so the chip is your handle on the layer stack.
-
-The chip appears for every LED zone and every screen, because both carry a layer stack and both need a way to open the composition panel. For how the layer stack itself works, see [Layers](@/studio/layers.md).
-
-{{< img path="img/ui/ui-studio-zones.webp" alt="The Studio Stage header with the now-playing chip naming the open zone's top layer" />}}
-
-## The preview's zone tabs
-
-In a multi-zone rig, the preview on the Dashboard and the Effects page shows a row of compact zone tabs in its info overlay, one per LED zone: the zone's identity dot, its name, and one status glyph, the same ones the Studio tabs use (a warning for a failed layer or a zone with no devices, a power-off glyph for a zone that is off). Below the tabs, a caption names what the selected zone is showing. With a single zone the tabs are hidden and the preview shows the effect's own title instead.
-
-The tabs choose the app's **target zone**. Selecting one moves the preview, the controls, the presets, and the target for the next effect apply together, and Studio opens on that zone next time. The arrow keys move between the tabs and select as they go. Hovering a tab reads **Show and edit** and the zone's name.
-
-The tabs, preview caption, and sidebar selector share the same zone selection and scene data. Selecting a zone in either place updates the other.
-
-## Where the panel runs, and in what mode
-
-The sidebar canvas thumbnail behaves differently depending on the page you are on. On pages that already have their own large preview, the sidebar drops the redundant thumbnail and instead drives the ambient palette. On `/`, `/effects`, and `/studio`, the Now Playing canvas runs in **Palette** mode: it extracts colors from the live frame to tint the chrome rather than drawing a second copy of the effect. Every other page (`/media`, `/devices`, `/settings`) shows the live thumbnail instead.
-
-Both preview modes follow the selected zone. Navigating to another page keeps that selection.
-
-## How it all connects
-
-{% <mermaid> %}
-graph TD
-    Scene[Active scene] --> ZE[Per-zone effect state]
-    ZE --> Selector[Sidebar zone selector]
-    ZE --> Tabs[Preview zone tabs]
-    Tabs -->|select| Target[Target zone]
-    Selector -->|select| Target
-    Target --> Preview[Preview and transport]
-    Selector -->|power of selected zone| PATCH[Guarded zone PATCH]
-    PATCH -->|enabled flag| Scene
-    Selector -->|brightness of selected zone| Live[Live zone PATCH]
-    Live -->|brightness| Scene
-    Chip[Stage now-playing chip] -->|click| Comp[Composition slide-over]
-{% </mermaid> %}
-
-## Related pages
-
-- [Studio overview](@/studio/overview.md): the Scene, Zone, Layers, and Layout model.
-- [Zones](@/studio/zones.md): add, color, turn off, dim, and reorder the zones that partition your rig.
-- [Effects and controls](@/studio/effects-and-controls.md): applying effects to a zone and tuning them live.
-- [Multi-zone walkthrough](@/studio/multi-zone-walkthrough.md): split a rig into zones step by step.
+Studio's Stage has a now-playing chip of its own. It names the open zone's top layer, and clicking it opens the [layers](@/studio/layers.md).

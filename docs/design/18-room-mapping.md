@@ -16,7 +16,7 @@ the shipped variants are `Strip`, `Matrix`, `Ring`, `ConcentricRings`,
 `PerimeterLoop`, `Point`, and `Custom`
 (`crates/hypercolor-types/src/spatial.rs:156`).
 
-The vocabulary authority (`docs/content/studio/vocabulary-and-naming.md`) bans
+The vocabulary authority (`docs/content/studio/architecture.md`) bans
 "room" on every shipped surface: the hierarchy is Scene -> Zone -> {Layer,
 Layout -> Output}. This document predates that ruling and keeps its original
 vocabulary so its cited sections stay quotable; do not carry the naming forward.
