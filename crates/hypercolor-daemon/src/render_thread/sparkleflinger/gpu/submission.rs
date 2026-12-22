@@ -294,14 +294,6 @@ impl GpuSparkleFlinger {
         encoder
     }
 
-    pub(in crate::render_thread::sparkleflinger::gpu) fn stage_frame_in_flight(
-        &mut self,
-        encoder: wgpu::CommandEncoder,
-        preview_readback: Option<PendingPreviewReadback>,
-    ) {
-        self.stage_frame_in_flight_with_native_screen_leases(encoder, preview_readback, Vec::new());
-    }
-
     pub(in crate::render_thread::sparkleflinger::gpu) fn pending_preview_readback(
         &self,
     ) -> Option<&PendingPreviewReadback> {
@@ -333,8 +325,35 @@ impl GpuSparkleFlinger {
         }
     }
 
-    pub(in crate::render_thread::sparkleflinger) fn discard_pending_uploads(&mut self) {
-        if let Some(surfaces) = self.surfaces.as_mut() {
+    /// Submit the deferred frame if it has not run yet, and leave its
+    /// preview readback, if any, staged.
+    pub(in crate::render_thread::sparkleflinger::gpu) fn submit_frame_in_flight(&mut self) {
+        let Some(frame) = self.frame_in_flight.as_mut() else {
+            return;
+        };
+        let Some(submission_index) = frame.submit(&self.queue) else {
+            return;
+        };
+        let native_screen_leases = frame.take_native_screen_leases();
+        self.finish_pending_uploads(submission_index.clone());
+        self.retire_native_screen_leases(submission_index, native_screen_leases);
+        self.release_retired_uniform_slots();
+    }
+
+    /// Drop the deferred frame, along with the uploads staged for it. When
+    /// it was never submitted, its layers never reached the textures they
+    /// were recorded in, so those records go too.
+    pub(in crate::render_thread::sparkleflinger) fn drop_frame_in_flight(
+        &mut self,
+        reason: &'static str,
+    ) {
+        let never_ran = self.supersede_frame_in_flight(reason).is_some();
+        let Some(surfaces) = self.surfaces.as_mut() else {
+            return;
+        };
+        if never_ran {
+            surfaces.abandon_encoded_composition();
+        } else {
             surfaces.discard_pending_uploads();
         }
     }

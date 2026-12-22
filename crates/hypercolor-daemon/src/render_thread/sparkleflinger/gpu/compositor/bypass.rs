@@ -67,8 +67,7 @@ impl GpuSparkleFlinger {
             return;
         };
         self.clear_sampling_readback_latch();
-        drop(self.supersede_frame_in_flight("compositor surfaces resized"));
-        self.discard_pending_uploads();
+        self.drop_frame_in_flight("compositor surfaces resized");
         let incoming_generation = replacement.generation;
         let previous = self.surfaces.replace(replacement);
         if let Some(preview_surfaces) = self.preview_surfaces.as_mut() {
@@ -197,6 +196,7 @@ impl GpuSparkleFlinger {
                     request,
                 })
             {
+                self.submit_frame_in_flight();
                 self.discard_superseded_preview_work();
                 return Ok(gpu_composed_with_preview_surface(cached));
             }
@@ -208,7 +208,7 @@ impl GpuSparkleFlinger {
                 })
                 .map(|cached| cached.surface.clone())
             {
-                self.retire_superseded_preview_work(plan);
+                self.retire_reused_output_preview_work(plan);
                 return Ok(gpu_bypassed_surface_frame(
                     &surface,
                     requires_cpu_sampling_canvas,

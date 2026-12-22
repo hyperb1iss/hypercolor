@@ -847,7 +847,7 @@ fn gpu_discard_superseded_preview_work_clears_preview_state() {
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("stale cached preview test"),
         });
-    compositor.stage_frame_in_flight(
+    compositor.stage_frame_in_flight_with_native_screen_leases(
         encoder,
         Some(PendingPreviewReadback::PreviewBuffer {
             request: PreviewSurfaceRequest {
@@ -859,6 +859,7 @@ fn gpu_discard_superseded_preview_work_clears_preview_state() {
             slot: 0,
             lanes: crate::render_thread::sparkleflinger::ScenePreviewLanes::default(),
         }),
+        Vec::new(),
     );
     let (_sender, receiver) = mpsc::channel::<std::result::Result<(), wgpu::BufferAsyncError>>();
     compositor.pending_preview_map = Some(PendingPreviewMap {
