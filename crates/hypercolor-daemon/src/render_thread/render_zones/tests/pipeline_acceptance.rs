@@ -36,6 +36,7 @@ use crate::render_thread::failure_log::CapturedLogs;
 use crate::render_thread::frame_executor::execute_frame;
 use crate::render_thread::frame_policy::SkipDecision;
 use crate::render_thread::pipeline_runtime::PipelineRuntime;
+use crate::render_thread::scene_snapshot::RenderLoopSnapshot;
 use crate::render_thread::sparkleflinger::MediaTextureSourceKey;
 use crate::render_thread::{
     CanvasDims, InputPublicationConsumer, InputPublicationDemand, RenderThreadState,
@@ -171,14 +172,12 @@ impl SteppedPipeline {
     /// Run one frame under `skip_decision` and return the frame it
     /// published.
     async fn frame_with(&mut self, skip_decision: SkipDecision) -> FrameData {
-        let _ = self.state.render_loop.write().await.tick();
-        let _ = execute_frame(
-            &self.state,
-            &mut self.runtime,
-            Instant::now(),
-            skip_decision,
-        )
-        .await;
+        let timing = {
+            let mut render_loop = self.state.render_loop.write().await;
+            let _ = render_loop.tick();
+            RenderLoopSnapshot::capture(&render_loop, Instant::now())
+        };
+        let _ = execute_frame(&self.state, &mut self.runtime, timing, skip_decision).await;
         tokio::time::sleep(FRAME_PACING).await;
         self.state.event_bus.frame_lane().borrow().clone()
     }

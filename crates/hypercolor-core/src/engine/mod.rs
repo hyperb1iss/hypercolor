@@ -392,8 +392,9 @@ impl RenderLoop {
 
     /// Active time at a frame deadline in the current run interval.
     ///
-    /// Pauses and parking suspend this clock. A deadline before startup
-    /// has no active time.
+    /// Pauses and parking suspend this clock. Capture the deadline under
+    /// the tick lock and rebase it on resume. Completed holds are counted
+    /// in full, so deadlines from a previous run interval are invalid.
     #[must_use]
     pub fn elapsed_at(&self, deadline: Instant) -> Duration {
         self.start_time.map_or(Duration::ZERO, |started_at| {

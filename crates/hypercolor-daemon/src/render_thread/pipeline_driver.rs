@@ -9,6 +9,7 @@ use super::frame_executor::{execute_frame, service_scene_transactions};
 use super::frame_policy::SkipDecision;
 use super::output_gate::{RenderWakeReason, wait_for_output_demand};
 use super::pipeline_runtime::PipelineRuntime;
+use super::scene_snapshot::{RenderLoopSnapshot, retain_paused_zones};
 use super::supervision::RenderSupervision;
 use super::{RenderThreadState, u64_to_u32};
 
@@ -33,24 +34,29 @@ pub(crate) async fn run_pipeline(
             runtime.frame_loop.clock.rebase(deadline.at);
             skip_decision = SkipDecision::None;
         }
-        let scheduled_start = deadline.at;
-        wait_until_deadline(scheduled_start).await;
+        wait_until_deadline(deadline.at).await;
         #[cfg(feature = "persistence-test-hooks")]
         raise_injected_fault(&supervision, &mut runtime);
 
-        let tick = {
+        let (tick, timing) = {
             let mut render_loop = state.render_loop.write().await;
-            RenderTickSnapshot {
+            let tick = RenderTickSnapshot {
                 should_render: render_loop.tick(),
                 state: render_loop.state(),
                 pause_generation: render_loop.pause_generation(),
+            };
+            if observe_render_tick(
+                &mut rebase_clock_on_resume,
+                &mut observed_pause_generation,
+                tick,
+            ) {
+                // A pause can begin and end between two ticks. An old deadline
+                // would charge the completed pause against the previous run.
+                deadline = FrameDeadline::new(Instant::now());
+                runtime.frame_loop.clock.rebase(deadline.at);
             }
+            (tick, RenderLoopSnapshot::capture(&render_loop, deadline.at))
         };
-        let should_rebase_clock = observe_render_tick(
-            &mut rebase_clock_on_resume,
-            &mut observed_pause_generation,
-            tick,
-        );
 
         if !tick.should_render {
             if let Some(execution) =
@@ -66,10 +72,7 @@ pub(crate) async fn run_pipeline(
             break;
         }
 
-        if should_rebase_clock {
-            runtime.frame_loop.clock.rebase(scheduled_start);
-        }
-        let frame = execute_frame(&state, &mut runtime, scheduled_start, skip_decision).await;
+        let frame = execute_frame(&state, &mut runtime, timing, skip_decision).await;
         if frame.parks() {
             let reason =
                 wait_for_output_demand(&state, &mut runtime.frame_loop, &supervision).await;
@@ -248,27 +251,19 @@ async fn handle_inactive_render_loop(
         return runtime.frame_policy.inactive_loop_execution(loop_state);
     }
     runtime.frame_loop.clear_input_demands();
-    clear_inactive_render_zones(state, runtime).await;
+    clear_inactive_render_zones(state, runtime);
     runtime.frame_policy.inactive_loop_execution(loop_state)
 }
 
-async fn clear_inactive_render_zones(state: &RenderThreadState, runtime: &mut PipelineRuntime) {
+fn clear_inactive_render_zones(state: &RenderThreadState, runtime: &mut PipelineRuntime) {
     // Prepared zone resources remain tied to the live effect-pool generation
     // until activation commits or aborts on a later tick.
     if runtime.render.pending_layout_activation.is_some() {
         return;
     }
 
-    let active_zone_count = {
-        let manager = state.scene_manager.snapshot().await;
-        manager
-            .resolved_zones()
-            .iter()
-            .filter(|zone| zone.enabled && zone.effect_ids().next().is_some())
-            .count()
-    };
-
-    if active_zone_count == 0 {
+    runtime.render.render_zone_runtime.release_live_streams();
+    if !retain_paused_zones(*state.power_state.borrow(), &state.scene_plan.load().zones) {
         runtime.render.clear_inactive_zones();
     }
 }

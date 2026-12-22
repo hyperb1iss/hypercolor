@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use hypercolor_core::bus::{DisplayZoneOutputRoute, DisplayZoneViewport};
 use hypercolor_core::device::SceneFade;
+use hypercolor_core::engine::RenderLoop;
 use hypercolor_core::scene::{ScenePlanSnapshot, TransitionIdentity, TransitionScope};
 use hypercolor_core::spatial::SpatialEngine;
 use hypercolor_types::device::{DeviceId, DeviceInfo};
@@ -12,7 +13,7 @@ use hypercolor_types::layer::{BindingSource, LayerSource};
 use hypercolor_types::scene::{ColorInterpolation, SceneId, UnassignedBehavior, Zone, ZoneId};
 use hypercolor_types::spatial::{EdgeBehavior, NormalizedPosition, SpatialLayout};
 
-use crate::output_power::OutputPowerState;
+use crate::output_power::{OutputOverride, OutputPowerState};
 
 use super::RenderThreadState;
 use super::scene_dependency::SceneDependencyKey;
@@ -139,11 +140,28 @@ pub(crate) struct FrameSceneSnapshot {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RenderLoopSnapshot {
-    pub(crate) frame_token: u64,
-    pub(crate) elapsed_ms: u64,
-    pub(crate) elapsed_us: u64,
-    pub(crate) media_time: Duration,
-    pub(crate) budget_us: u32,
+    pub(crate) scheduled_start: Instant,
+    frame_token: u64,
+    elapsed_ms: u64,
+    elapsed_us: u64,
+    media_time: Duration,
+    budget_us: u32,
+}
+
+impl RenderLoopSnapshot {
+    /// Freeze both clocks under the tick lock. A pause during frame setup
+    /// must only affect subsequent ticks.
+    pub(crate) fn capture(render_loop: &RenderLoop, scheduled_start: Instant) -> Self {
+        let elapsed = render_loop.elapsed();
+        Self {
+            scheduled_start,
+            frame_token: render_loop.frame_number(),
+            elapsed_ms: super::millis_u64(elapsed),
+            elapsed_us: super::micros_u64(elapsed),
+            media_time: render_loop.elapsed_at(scheduled_start),
+            budget_us: super::micros_u32(render_loop.target_interval()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -231,7 +249,7 @@ pub(crate) async fn build_frame_scene_snapshot(
     state: &RenderThreadState,
     scene_snapshot_cache: &mut SceneSnapshotCache,
     render_scene_state: &mut RenderSceneState,
-    scheduled_start: Instant,
+    timing: RenderLoopSnapshot,
     delta_secs: f32,
 ) -> FrameSceneSnapshot {
     let scene_runtime =
@@ -244,13 +262,12 @@ pub(crate) async fn build_frame_scene_snapshot(
         render_scene_state.screen_capture_configured(),
     )
     .await;
-    let render_loop_snapshot = render_loop_snapshot(state, scheduled_start).await;
     FrameSceneSnapshot {
-        frame_token: render_loop_snapshot.frame_token,
-        elapsed_ms: render_loop_snapshot.elapsed_ms,
-        elapsed_us: render_loop_snapshot.elapsed_us,
-        media_time: render_loop_snapshot.media_time,
-        budget_us: render_loop_snapshot.budget_us,
+        frame_token: timing.frame_token,
+        elapsed_ms: timing.elapsed_ms,
+        elapsed_us: timing.elapsed_us,
+        media_time: timing.media_time,
+        budget_us: timing.budget_us,
         output_power: *state.power_state.borrow(),
         effect_demand: effect_scene.demand,
         effect_dependency_key: effect_scene.dependency_key,
@@ -658,19 +675,10 @@ fn zone_has_enabled_layer(zone: &Zone) -> bool {
     zone.enabled && zone.layers.iter().any(|layer| layer.enabled)
 }
 
-async fn render_loop_snapshot(
-    state: &RenderThreadState,
-    scheduled_start: Instant,
-) -> RenderLoopSnapshot {
-    let render_loop = state.render_loop.read().await;
-    let elapsed = render_loop.elapsed();
-    RenderLoopSnapshot {
-        frame_token: render_loop.frame_number(),
-        elapsed_ms: super::millis_u64(elapsed),
-        elapsed_us: super::micros_u64(elapsed),
-        media_time: render_loop.elapsed_at(scheduled_start),
-        budget_us: super::micros_u32(render_loop.target_interval()),
-    }
+/// A pause holds playback even in scenes with no effects. Dropping the
+/// zone runtime here would reopen the decoder at frame zero on resume.
+pub(super) fn retain_paused_zones(power: OutputPowerState, zones: &[Zone]) -> bool {
+    power.output_override != OutputOverride::Stopped && zones.iter().any(zone_has_enabled_layer)
 }
 
 #[cfg(test)]
@@ -719,10 +727,10 @@ mod tests {
     use hypercolor_types::display::DisplayPixelFormat;
 
     use super::{
-        EffectDemand, FrameSceneSnapshot, SceneDependencyKey, SceneRuntimeSnapshot,
-        SceneSnapshotCache, build_frame_scene_snapshot, current_effect_scene_snapshot,
-        refresh_effect_scene_snapshot, render_loop_snapshot, snapshot_display_zone_target_metadata,
-        snapshot_scene_runtime,
+        EffectDemand, FrameSceneSnapshot, RenderLoopSnapshot, SceneDependencyKey,
+        SceneRuntimeSnapshot, SceneSnapshotCache, build_frame_scene_snapshot,
+        current_effect_scene_snapshot, refresh_effect_scene_snapshot,
+        snapshot_display_zone_target_metadata, snapshot_scene_runtime,
     };
     use crate::render_thread::scene_state::RenderSceneState;
 
@@ -865,6 +873,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_pause_keeps_media_only_zones_until_they_stop_or_become_inactive() {
+        use crate::output_power::OutputOverride;
+        use hypercolor_types::asset::AssetId;
+        use hypercolor_types::layer::MediaPlayback;
+
+        let mut zone = sample_zone(EffectId::from(Uuid::now_v7()));
+        zone.layers[0].source = LayerSource::Media {
+            asset_id: AssetId::new(),
+            playback: MediaPlayback::default(),
+        };
+        let paused = OutputPowerState {
+            output_override: OutputOverride::Paused,
+            ..OutputPowerState::default()
+        };
+        let stopped = OutputPowerState {
+            output_override: OutputOverride::Stopped,
+            ..paused
+        };
+        let retained =
+            |power, zone: &Zone| super::retain_paused_zones(power, std::slice::from_ref(zone));
+        assert!(retained(paused, &zone));
+        assert!(!retained(stopped, &zone));
+        zone.enabled = false;
+        assert!(!retained(paused, &zone));
+        zone.enabled = true;
+        zone.layers[0].enabled = false;
+        assert!(!retained(paused, &zone));
+        assert!(!super::retain_paused_zones(paused, &[]));
+    }
+
     fn sample_control_binding() -> ControlBinding {
         ControlBinding {
             sensor: "cpu.temperature".into(),
@@ -996,14 +1035,14 @@ mod tests {
             }),
             false,
         );
-        let scheduled = Instant::now();
-        let expected_loop_snapshot = render_loop_snapshot(&state, scheduled).await;
+        let expected_loop_snapshot =
+            RenderLoopSnapshot::capture(&*state.render_loop.read().await, Instant::now());
 
         let snapshot = build_frame_scene_snapshot(
             &state,
             &mut scene_snapshot_cache,
             &mut render_scene_state,
-            scheduled,
+            expected_loop_snapshot,
             0.0,
         )
         .await;
@@ -1020,12 +1059,36 @@ mod tests {
     #[tokio::test]
     async fn media_tracks_scheduled_ticks_even_when_snapshots_are_taken_together() {
         let state = minimal_render_thread_state(EffectRegistry::default());
-        state.render_loop.write().await.start();
+        let mut render_loop = state.render_loop.write().await;
+        render_loop.start();
         let deadline = Instant::now();
         let interval = Duration::from_nanos(16_666_666);
-        let first = render_loop_snapshot(&state, deadline).await;
-        let next = render_loop_snapshot(&state, deadline + interval).await;
+        let first = RenderLoopSnapshot::capture(&render_loop, deadline);
+        let next = RenderLoopSnapshot::capture(&render_loop, deadline + interval);
         assert_eq!(next.media_time, first.media_time + interval);
+    }
+
+    #[tokio::test]
+    async fn pause_during_frame_setup_cannot_retime_an_in_flight_tick() {
+        let state = minimal_render_thread_state(EffectRegistry::default());
+        let timing = {
+            let mut render_loop = state.render_loop.write().await;
+            render_loop.start();
+            assert!(render_loop.tick());
+            RenderLoopSnapshot::capture(&render_loop, Instant::now())
+        };
+        state.render_loop.write().await.pause();
+        state.render_loop.write().await.resume();
+        let snapshot = build_frame_scene_snapshot(
+            &state,
+            &mut SceneSnapshotCache::new(),
+            &mut RenderSceneState::new(SpatialEngine::new(sample_layout()), true),
+            timing,
+            0.0,
+        )
+        .await;
+        assert_eq!(snapshot.media_time, timing.media_time);
+        assert_eq!(snapshot.elapsed_us, timing.elapsed_us);
     }
 
     #[tokio::test]
@@ -1035,11 +1098,12 @@ mod tests {
         let mut render_scene_state =
             RenderSceneState::new(SpatialEngine::new(sample_layout()), true);
 
+        let timing = RenderLoopSnapshot::capture(&*state.render_loop.read().await, Instant::now());
         let snapshot = build_frame_scene_snapshot(
             &state,
             &mut scene_snapshot_cache,
             &mut render_scene_state,
-            Instant::now(),
+            timing,
             0.0,
         )
         .await;
