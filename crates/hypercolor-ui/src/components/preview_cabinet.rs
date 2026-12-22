@@ -481,19 +481,13 @@ pub fn PreviewCabinet(
 
             // ── Bottom: preset strip — part of the cabinet, not its own box ─
             //
-            // Note: this strip deliberately has NO `overflow-hidden` so the
-            // preset dropdown can float down past the cabinet bottom and
-            // layer over whatever sits below. `rounded-b-xl` clips the
-            // gradient background to match the cabinet's bottom silhouette
-            // without clipping descendant elements.
-            //
             // The cabinet is black in both themes, so the strip takes the
             // dark theme's tokens. Tailwind's color aliases resolve at the
             // document root, so everything inside reads the semantic
             // variables directly to pick up this scope.
             <div
                 node_ref=strip_ref
-                class="shrink-0 relative z-50 rounded-b-xl"
+                class="shrink-0 rounded-b-xl"
                 data-theme="dark"
                 style=move || {
                     let rgb = accent_rgb.get();

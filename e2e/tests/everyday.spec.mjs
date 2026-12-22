@@ -160,6 +160,27 @@ test("Dashboard keeps Favorites beside or below the preview and preserves panel 
   await expect(performance).toBeVisible();
 });
 
+test("nothing on a phone draws over the open Dashboard menu", async ({ page }) => {
+  await page.routeWebSocket(/\/api\/v1\/ws(?:\?|$)/, () => {});
+  await page.setViewportSize({ width: 390, height: 660 });
+  await page.goto(getStack().appOrigin);
+  await page.getByTitle("Dashboard layout").click();
+  const menu = page.getByRole("group", { name: "Dashboard panels" });
+  await expect(menu.getByRole("button", { name: "Reset to default layout" })).toBeInViewport();
+  const strangers = () => menu.evaluate((element) => {
+    const { left, right, top, bottom } = element.getBoundingClientRect();
+    const found = new Set();
+    for (let y = top + 8; y < bottom - 8; y += 8) {
+      for (let x = left + 8; x < right - 8; x += 16) {
+        const hit = document.elementFromPoint(x, y);
+        if (!element.contains(hit)) found.add(hit?.textContent.trim().slice(0, 40));
+      }
+    }
+    return [...found];
+  });
+  await expect.poll(strangers).toEqual([]);
+});
+
 test("Favorites and phone Browse agree about paused assignments and the target", async ({ page }) => {
   const effect = {
     id: "44444444-4444-4444-8444-444444444444", name: "Test Pulse",
