@@ -6,6 +6,8 @@ weight = 160
 
 Use the section that matches how you installed. Unless a section says otherwise, your scenes, layouts, and settings stay on the computer, so a later install picks up where you left off. [Delete your data](#delete-your-data) removes those too.
 
+On macOS and Linux, if the desktop app starts when you sign in, first turn that off under **Settings → Behavior → Session & Power → Start at Sign In**. The Windows uninstaller does it for you.
+
 You do not need to uninstall to upgrade. See [Upgrade Hypercolor](@/guide/installation.md#upgrade-hypercolor).
 
 ---
@@ -19,13 +21,22 @@ This removes the app, its background service, its firewall rules, its shortcuts,
 - **Your scenes and settings.** The uninstaller's option to delete app data clears only the window's browser cache. [Delete your data](#delete-your-data) covers the rest.
 - **PawnIO**, the driver behind motherboard lighting, because other programs may use it. You can uninstall it from the same Windows list.
 
+If you once registered the daemon as a Windows service with `install-windows-service.ps1`, the uninstaller does not remove that service. Do it in PowerShell opened as administrator, before you uninstall:
+
+```powershell
+Stop-Service Hypercolor
+sc.exe delete Hypercolor
+```
+
+If a `Hypercolor` folder is still in Program Files after you uninstall, you can delete it. It holds only the program.
+
 ---
 
 ## macOS
 
-For the desktop app, turn off **Settings → Behavior → Session & Power → Start at Sign In** first, then quit Hypercolor from its menu. After that:
+For the desktop app, quit Hypercolor from its menu. After that:
 
-- If you installed it with Homebrew, run `brew uninstall --cask hypercolor-app`. Add `--zap` to delete your scenes and settings at the same time.
+- If you installed it with Homebrew, run `brew uninstall --cask hypercolor-app`. Add `--zap` to move your scenes and settings to the Trash at the same time.
 - If you installed it from the DMG, move Hypercolor from Applications to the Trash.
 
 If you installed the Homebrew formula:
@@ -35,10 +46,11 @@ brew services stop hypercolor
 brew uninstall hypercolor
 ```
 
-If you ran the release installer, run this from your checkout:
+If you ran the release installer, run this from your checkout. The second command deletes the copies of the program that the installer kept. There is nothing of yours in that folder.
 
 ```bash
 bash scripts/install-release.sh --uninstall
+rm -rf ~/.local/lib/hypercolor
 ```
 
 ---
@@ -88,25 +100,24 @@ If it stops because it found something it did not install, it has changed nothin
 
 ## Linux source install
 
-{% <callout type="danger"> %}
-**This script deletes your scenes and layouts.** It always removes `~/.local/share/hypercolor`, which also holds your effects and the saved logins for your network lights. Copy that folder somewhere else first if you want to keep any of it.
-{% </callout> %}
+The uninstall script deletes all of `~/.local/share/hypercolor`, and that folder also holds your scenes, layouts, effects, and the saved logins for your network lights. These commands move it out of the way first and put it back afterwards. Run them from your checkout:
 
 ```bash
-cp -a ~/.local/share/hypercolor ~/hypercolor-backup
-./scripts/uninstall.sh
+hypercolor service stop
+mkdir ~/hypercolor-data && mv ~/.local/share/hypercolor ~/hypercolor-data/ &&
+  ./scripts/uninstall.sh --system
+mv ~/hypercolor-data/hypercolor ~/.local/share/ && rmdir ~/hypercolor-data
 ```
 
-| Option | Also removes |
-|---|---|
-| `--system` | The udev rules and the `i2c-dev` setting, with `sudo` |
-| `--purge` | Everything `--system` does, plus `~/.config/hypercolor` and `~/.cache/hypercolor` |
+If it says that `hypercolor-data` already exists, nothing has been removed yet. Rename that folder, then run the commands again.
+
+`--system` also removes the udev rules and the `i2c-dev` setting, with `sudo`. Leave it out if another program, such as OpenRGB, needs `i2c-dev`.
 
 ---
 
 ## Linux device permissions
 
-If you copied the udev rules yourself, or a source install did it for you:
+If you copied the udev rules yourself:
 
 ```bash
 sudo rm -f /etc/udev/rules.d/99-hypercolor.rules \
@@ -129,6 +140,7 @@ These folders hold everything Hypercolor saved. Uninstall first, then delete the
 | Windows | `%LOCALAPPDATA%\hypercolor` | Scenes, layouts, your effects and media, saved logins, logs, cache |
 | macOS | `~/Library/Application Support/hypercolor` | Settings, scenes, layouts, your effects and media, saved logins, logs |
 | macOS | `~/Library/Logs/hypercolor` | Log of the background service |
+| macOS | `~/Library/Caches/hypercolor` | Cache |
 | Linux | `~/.config/hypercolor` | Settings |
 | Linux | `~/.local/share/hypercolor` | Scenes, layouts, your effects and media, saved logins, app logs |
 | Linux | `~/.local/state/hypercolor` | What was running last, and which device is which |
@@ -143,7 +155,8 @@ Remove-Item -Recurse -Force "$env:APPDATA\hypercolor", "$env:LOCALAPPDATA\hyperc
 macOS:
 
 ```bash
-rm -rf ~/Library/Application\ Support/hypercolor ~/Library/Logs/hypercolor
+rm -rf ~/Library/Application\ Support/hypercolor \
+  ~/Library/Logs/hypercolor ~/Library/Caches/hypercolor
 ```
 
 Linux:
@@ -153,13 +166,18 @@ rm -rf ~/.config/hypercolor ~/.local/share/hypercolor \
   ~/.local/state/hypercolor ~/.cache/hypercolor
 ```
 
+**If you ever set an API key,** it can be in two more places:
+
+- **A browser you typed it into** remembers it. Clear the site data for the address where you opened Hypercolor.
+- **On Linux, the service override** you made with `systemctl --user edit` is still there. Delete it with `rm -r ~/.config/systemd/user/hypercolor.service.d`, which also deletes any other changes you made to the service that way.
+
 ---
 
 ## Start over without uninstalling
 
 Stop Hypercolor before you delete anything here.
 
-**Settings only.** Delete `hypercolor.toml` from the settings folder in the table above. The daemon writes a new one with the defaults when it starts. Your scenes and layouts stay.
+**Settings only.** Delete `hypercolor.toml` from the settings folder in the table above. Hypercolor then starts with the defaults, and writes a new file the next time you change a setting. Your scenes and layouts stay.
 
 **The welcome screen.** Delete the file `first-run-complete`, and the desktop app shows the welcome screen again on its next start.
 

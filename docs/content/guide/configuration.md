@@ -67,7 +67,7 @@ In an ordinary browser tab these rows are locked, and `hypercolor config set` is
 
 ### Schema versions
 
-The `schema_version` line records which layout the file uses. The current one is `7`, and Hypercolor reads every version from `4` up. An older file is upgraded in memory when it loads and saved in the current layout the next time a setting changes. A file that is too old, or that comes from a newer Hypercolor, is refused with a message that says what to do, and is never changed. [Stability and versioning](@/api/stability.md#config-files) lists which releases wrote each version.
+The `schema_version` line records which layout the file uses. The current one is `7`, and Hypercolor reads every version from `4` up. An older file is upgraded in memory when it loads and saved in the current layout the next time a setting changes. One value changes along the way: `target_fps = 30`, the default before version 7, becomes `60`, so set it again if you chose 30 yourself. A file that is too old, or that comes from a newer Hypercolor, is refused with a message that says what to do, and is never changed. [Stability and versioning](@/api/stability.md#config-files) lists which releases wrote each version.
 
 Start a file you write by hand with the current number:
 
@@ -219,7 +219,7 @@ Livestreams from public addresses always work. A stream from your own network, s
 
 ```toml
 [audio]
-enabled          = true       # Listen when an effect needs sound
+enabled          = true       # Allow listening; false stops it for certain
 device           = "default"  # "default", "microphone", "none", or a device ID
 fft_size         = 1024       # 256, 512, 1024, 2048, or 4096
 smoothing        = 0.8        # 0.0 falls instantly, 1.0 never falls
@@ -235,7 +235,7 @@ beat_sensitivity = 1.2        # Higher means fewer, stronger beats
 
 ## `[capture]`
 
-Reads your screen for effects that mirror it. It is on by default on Windows, which shows no prompt, and off on Linux and macOS, where the system asks you first. X11 sessions on Linux are not supported. Hypercolor only captures while an effect or layer uses the screen. [Input and screen capture](@/guide/input-capture.md#screen-capture) explains the choices. Every key here is a [protected setting](#protected-settings).
+Reads your screen for effects that mirror it. It is on by default on Windows, which shows no prompt, and off on Linux and macOS, where the system asks you first. X11 sessions on Linux are not supported. [Input and screen capture](@/guide/input-capture.md#screen-capture) explains the choices, and [what starts and stops capture](@/guide/input-capture.md#when-capture-runs). Every key here is a [protected setting](#protected-settings).
 
 ```toml
 [capture]
@@ -346,13 +346,13 @@ access_mode = "lan_protected"
 | --------------- | ------------------------------------------------- | ----------------------------- |
 | `local_only`    | Programs on this machine                          | No other machine gets in      |
 | `lan_protected` | Machines in `client_scope` and `allowed_clients`  | Yes                           |
-| `lan_trusted`   | Machines in `client_scope` and `allowed_clients`  | No                            |
-| `custom`        | Machines in `allowed_clients`, or every machine if that list is empty | Yes, unless `allow_unauthenticated_remote_access` is on |
+| `lan_trusted`   | Machines in `client_scope` and `allowed_clients`  | Only if you have set one      |
+| `custom`        | Machines in `allowed_clients`, or every machine if that list is empty | Yes. With `allow_unauthenticated_remote_access` on, only if you have set one |
 
 `lan_protected` and `lan_trusted` listen on every network interface. To listen on one only, put its address in `daemon.listen_address`. `custom` ignores `client_scope` and listens on `daemon.listen_address`, so change that too, or set `remote_access = true`. In `local_only` mode, `remote_access = true` also opens every interface, so leave it off unless you mean to.
 
 {% <callout type="warning"> %}
-With `lan_trusted`, anyone on your network can control your lights and change your settings.
+With `lan_trusted` and no API key, anyone on your network can control your lights and change every setting that isn't [protected](#protected-settings).
 {% </callout> %}
 
 If a browser on another machine is refused with "not a name this daemon answers to", add the name you typed to `allowed_hosts`. [Auth and security](@/api/auth-and-security.md) covers the rules in full, including reverse proxies.
@@ -501,14 +501,15 @@ curl -X PUT http://localhost:9420/api/v1/config/keys/daemon.target_fps \
 # Reset a key to its default
 curl -X DELETE http://localhost:9420/api/v1/config/keys/audio.smoothing
 
-# Full config reset
-curl -X POST http://localhost:9420/api/v1/config/reset
+# Full config reset (protected, so it needs the API key even on this machine)
+curl -X POST http://localhost:9420/api/v1/config/reset \
+  -H "Authorization: Bearer <your-key>"
 
 # Ask how every key applies, renders, and validates
 curl http://localhost:9420/api/v1/config/schema | jq
 ```
 
-The response to a write says what happened: `live` when the running daemon applied it, `requires_restart` when it needs one, and `pending_restart` with the sections whose saved values differ from what the daemon started with. `persisted` is `false` when the file couldn't be written, for example because the disk is full. The change still applies, the daemon keeps trying, and `hypercolor diagnose --check config` warns until the file is saved.
+The response to a write says what happened: `live` when the running daemon applied it, `requires_restart` when it needs one, and `pending_restart` with the sections whose saved values differ from what the daemon started with. `persisted` is `false` when the file couldn't be written, for example because the disk is full. The change still applies, the daemon keeps trying, and `hypercolor diagnose --check config` warns until the file is saved. Changes in `[capture]` and full resets are stricter: if the file can't be written, they return an error and the old settings stay.
 
 Driver settings are hidden in `/api/v1/config`, because they can contain credentials. Read them from `GET /api/v1/drivers/{id}/config` and change them with `hypercolor drivers set-control`.
 

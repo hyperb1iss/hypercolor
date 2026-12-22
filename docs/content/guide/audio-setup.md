@@ -12,7 +12,7 @@ To try it, play some music and apply an effect that listens:
 hypercolor effects activate iris
 ```
 
-On Linux and Windows this usually works with no setup. On macOS the system asks for permission first. Hypercolor only listens while an effect that uses sound is running.
+On Linux and Windows this usually works with no setup. On macOS the system asks for permission first. Hypercolor listens only while something asks for sound, which is usually an effect but can also be [the terminal interface or another program](@/guide/input-capture.md#when-capture-runs). To stop it for certain, turn off **Audio capture** in Settings.
 
 ## Choose what to listen to
 
@@ -25,7 +25,7 @@ Open **Settings** in the web UI and find **Audio**. **Audio source** has these c
 | **Disabled** | Nothing. Audio effects get silence | `none` |
 | A named device | One specific input, such as a line-in, a virtual cable, or the monitor of a particular output | The device's ID |
 
-The line under the source is a live meter. It reads **Signal detected** when sound is arriving, and tells you what is wrong when it isn't.
+The line under the source is a live meter. It reads **Signal detected** when sound is arriving, **Idle** when Hypercolor isn't listening, and tells you what is wrong when there is a problem.
 
 System Monitor never opens a microphone. When there is nothing it can listen to, it stays silent and keeps trying, so your room is never recorded by surprise. If you want your lights to follow a conversation or a stereo across the desk, pick a microphone yourself.
 

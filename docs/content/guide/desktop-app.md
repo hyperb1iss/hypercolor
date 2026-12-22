@@ -137,9 +137,8 @@ hypercolor effects rescan
 |---|---|
 | `--minimized` or `--hidden` | Starts with only the tray icon |
 | `--show` | Brings the window of the running app to the front |
-| `--quit` | Quits the running app |
 
-Only one copy of the app runs at a time. Starting it again shows the window of the copy that is already open.
+Only one copy of the app runs at a time. Starting it again shows the window of the copy that is already open. To stop it, choose **Quit** in the tray menu.
 
 ---
 

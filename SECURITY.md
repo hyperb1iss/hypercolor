@@ -36,15 +36,18 @@ box the daemon binds to `127.0.0.1:9420` with `network.access_mode = "local_only
 `network.allow_unauthenticated_remote_access = false`. Under those defaults it refuses to bind a
 non-loopback address unless `HYPERCOLOR_API_KEY` is set.
 
-Two supported settings lift that requirement, and either one exposes an unauthenticated control
-API to whoever can reach the bound address:
+Two supported settings let the daemon listen on the network without an API key:
 
-- `network.access_mode = "lan_trusted"` drops the API key requirement unconditionally.
-- `network.allow_unauthenticated_remote_access = true` drops it under the `local_only` and
-  `custom` access modes.
+- `network.access_mode = "lan_trusted"`
+- `network.allow_unauthenticated_remote_access = true`, under the `local_only` and `custom`
+  access modes
 
-Anyone who reaches the daemon under either setting gets full control of devices, scenes, and
-effects, so treat both as a deliberate trust decision about the surrounding network.
+A configured key still counts under both. If `HYPERCOLOR_API_KEY` or `HYPERCOLOR_READ_API_KEY`
+is set, every API request from the network has to present one. With no key set, anyone who can
+reach the address controls devices, scenes, effects, and every setting that is not protected. The
+[protected settings](docs/content/guide/configuration.md#protected-settings), which decide when
+audio, the screen, and input are captured, always need a control credential. Treat either setting
+as a deliberate trust decision about the surrounding network.
 
 The primary attack surface includes:
 

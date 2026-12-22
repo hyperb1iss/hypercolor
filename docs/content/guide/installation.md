@@ -25,7 +25,7 @@ Already installed? Jump to [upgrading](#upgrade-hypercolor). Not sure which path
 
 SmartScreen warns because the installer is not code-signed yet. To be sure the file is genuine, [check its signature](@/download.md#check-a-download) before you run it.
 
-The installer puts Hypercolor in Program Files for every user on the PC, adds the firewall rules that let it find lights on your network, and installs Microsoft's WebView2 if it is missing. It also sets up lighting for ASUS motherboards and memory, through the PawnIO driver and a small background service called `HypercolorSmBus`. Windows may ask you to restart afterwards.
+The installer puts Hypercolor in Program Files for every user on the PC, adds the firewall rules that let it find lights on your network, and installs Microsoft's WebView2 if it is missing. It also installs the PawnIO driver and a small background service called `HypercolorSmBus`, which control the lighting on ASUS motherboards and memory. Windows may ask you to restart afterwards.
 
 If the motherboard part did not finish, USB and network lights still work. Run it again from **Settings → Connectivity → Device Discovery → Windows SMBus Support** in the desktop app.
 
@@ -195,13 +195,9 @@ Rules you copied yourself do not update with Hypercolor. [Copy them again after 
 
 ## Check that it runs
 
-Open [http://localhost:9420](http://localhost:9420). If the web UI loads, the daemon is up. From a terminal:
+Open [http://localhost:9420](http://localhost:9420). If the web UI loads, Hypercolor is running, and [First launch](@/guide/first-launch.md) walks you through the welcome screen and your first device.
 
-```bash
-hypercolor status
-```
-
-Next, [First launch](@/guide/first-launch.md) walks you through the welcome screen and your first device.
+In a terminal, `hypercolor status` tells you the same. Linux installs and the Homebrew formula put that command on your `PATH`. The Windows and macOS desktop apps keep it [inside the app](@/agents/cli-scripting.md#find-the-command), and you can do without it.
 
 ## The desktop app and autostart
 
@@ -209,7 +205,7 @@ On Windows and macOS, the desktop app starts the daemon for you and restarts it 
 
 On Linux the daemon normally runs as a user service, and the app connects to it. The menu entry named Hypercolor opens the web UI in your browser. Run `hypercolor-app` if you want the window and tray icon.
 
-The daemon answers only on your own computer unless you change **Settings → Connectivity → Network → Access Mode**. Choosing **LAN** there opens it to other devices on your network without a key, and **Protected** asks them for one. [Auth and security](@/api/auth-and-security.md#network-access-policy) has the details.
+The daemon answers only on your own computer unless you change **Settings → Connectivity → Network → Access Mode**. **LAN** opens it to every device on your network, and asks them for an API key only if you have set one. **Protected** always asks for the key, and stays closed to other devices until you set it. [Auth and security](@/api/auth-and-security.md#network-access-policy) has the details.
 
 [Desktop app](@/guide/desktop-app.md) covers the tray menu, logs, and diagnostics.
 
@@ -278,36 +274,56 @@ systemctl --user restart hypercolor.service
 
 If you copied the udev rules by hand, [copy them again](@/hardware/usb-devices.md#reinstall-the-rules-after-upgrading) after every upgrade, then replug your devices. This matters most when you come from 0.9 or older, because 0.10 narrowed which devices the rules open up.
 
+### From 0.6 or older
+
+Before you upgrade the desktop app, open **Settings → Connectivity → Network** and check **Access Mode**. Version 0.6 kept its daemon on your own computer whatever this said. Newer versions do what it says, so with **LAN** selected, every device on your network can control your lights after the upgrade. Choose **Local** unless you want that.
+
 ### From 0.10 to 0.11
 
-The first start of 0.11 rewrites two files, because zones now belong to your rig instead of to each scene. It keeps both originals next to the new ones:
-
-| | Scenes | Session |
-|---|---|---|
-| File | `scenes.json` | `runtime-state.json` |
-| Copy it keeps | `scenes.json.pre-durable-zones.bak` | `runtime-state.json.pre-durable-zones.bak` |
-| Linux folder | `~/.local/share/hypercolor` | `~/.local/state/hypercolor` |
-| macOS folder | `~/Library/Application Support/hypercolor` | The same folder |
-| Windows folder | `%LOCALAPPDATA%\hypercolor` | The same folder |
-
-Keep both copies until you are sure you are staying on 0.11. The [0.11.0 notes](https://github.com/hyperb1iss/hypercolor/releases/tag/v0.11.0) list everything else that changed.
+Zones now belong to your rig instead of to each scene, so the first start of 0.11 rewrites your scenes and the record of what was on. It keeps a copy of both files from before, which [going back](#go-back-to-0-10) needs. The [0.11.0 notes](https://github.com/hyperb1iss/hypercolor/releases/tag/v0.11.0) list everything else that changed.
 
 ### Go back to 0.10
 
-Release 0.10 cannot read the files 0.11 wrote, so put the copies back before you start it. Changes you made to your scenes since the upgrade are lost.
+Release 0.10 cannot read the files 0.11 wrote. These steps put your scenes back the way they were just before the upgrade, and keep your 0.11 files in a folder of their own.
 
 1. Stop Hypercolor. Quit the desktop app if you use it, and stop the service on Linux with `hypercolor service stop`.
-2. Put both copies back. On Linux:
+2. Swap the files. On Linux and macOS, paste this into a terminal:
 
    ```bash
-   cp ~/.local/share/hypercolor/scenes.json.pre-durable-zones.bak \
-     ~/.local/share/hypercolor/scenes.json
-   cp ~/.local/state/hypercolor/runtime-state.json.pre-durable-zones.bak \
-     ~/.local/state/hypercolor/runtime-state.json
+   scenes=~/.local/share/hypercolor
+   session=~/.local/state/hypercolor
+   if [ "$(uname)" = Darwin ]; then
+     scenes=~/"Library/Application Support/hypercolor"
+     session=$scenes
+   fi
+   keep=~/hypercolor-0.11
+
+   mkdir "$keep" && {
+     mv "$scenes"/scenes.json* "$session"/runtime-state.json* "$keep"/
+     cp "$(command ls -t "$keep"/scenes.json.pre-*.bak | head -n 1)" "$scenes/scenes.json"
+     cp "$(command ls -t "$keep"/runtime-state.json.pre-*.bak | head -n 1)" "$session/runtime-state.json"
+   }
    ```
 
-   On Windows and macOS, do the same with the two files in the folder above.
-3. Install 0.10 from its [release page](https://github.com/hyperb1iss/hypercolor/releases/tag/v0.10.0). With the release installer, run `bash scripts/install-release.sh --version v0.10.0`. With the `.deb`, add `--allow-downgrades` to the `apt install` command.
+   On Windows, paste this into PowerShell:
+
+   ```powershell
+   & {
+     $ErrorActionPreference = "Stop"
+     $data = "$env:LOCALAPPDATA\hypercolor"
+     $keep = "$HOME\hypercolor-0.11"
+     New-Item -ItemType Directory $keep | Out-Null
+     Move-Item "$data\scenes.json*", "$data\runtime-state.json*" $keep
+     foreach ($file in "scenes.json", "runtime-state.json") {
+       Get-ChildItem "$keep\$file.pre-*.bak" | Sort-Object LastWriteTime |
+         Select-Object -Last 1 | Copy-Item -Destination "$data\$file"
+     }
+   }
+   ```
+
+   If it says that `hypercolor-0.11` already exists, nothing has changed yet. Rename that folder, then paste the commands again.
+3. Install 0.10 from its [release page](https://github.com/hyperb1iss/hypercolor/releases/tag/v0.10.0). With the release installer, run `bash scripts/install-release.sh --version v0.10.0` in your checkout. With the `.deb`, add `--allow-downgrades` to the `apt install` command. On Windows, let the installer remove the newer version first when it offers to.
+4. Start Hypercolor again. On Linux, that is `hypercolor service start`.
 
 ## Build from source
 
@@ -319,18 +335,26 @@ cd hypercolor
 ./scripts/setup.sh --with-servo
 ```
 
-The script asks before it installs anything. It sets up the system libraries, Rust, `just`, Bun, and the web UI's dependencies on Debian, Ubuntu, Fedora, Arch, and macOS, and it is safe to run again. On Windows, run `scripts\setup.ps1 -WithServo` in PowerShell instead.
+The script works on Debian, Ubuntu, Fedora, Arch, and macOS, and it is safe to run again. It asks before it installs Rust, Homebrew, or your Linux distribution's packages. The rest it installs without asking: libraries from Homebrew on a Mac, `just`, Bun, Trunk, and other development tools, the WebAssembly target for your Rust toolchains, and the project's own dependencies. `--with-servo` includes the libraries for the renderer that draws effects.
+
+On Windows, run `scripts\setup.ps1` in PowerShell instead.
 
 | Linux and macOS | Windows | What it does |
 |---|---|---|
-| `--with-servo` | `-WithServo` | Adds the libraries for the HTML effect renderer, which the daemon builds by default |
 | `-y` | `-Yes` | Answers yes to every question. `sudo` can still ask for your password |
 | `--no-system` | `-NoSystem` | Skips the system libraries |
 | `--minimal` | `-Minimal` | Installs only Rust and its WebAssembly target |
 
 Open a new terminal afterwards so the tools are on your `PATH`.
 
-**To try it from the checkout,** run `just app` for the desktop app, or `just daemon` for the daemon alone. The first build takes a while, because it compiles the browser engine that renders effects.
+**To try it from the checkout,** build the web UI and the effects, then start the daemon and open [http://localhost:9420](http://localhost:9420):
+
+```bash
+just app-assets
+just daemon
+```
+
+The first build takes a while, because it compiles the browser engine that renders effects. For the desktop app window, leave the daemon running and run `just app` in a second terminal.
 
 **To install it on Linux,** run:
 

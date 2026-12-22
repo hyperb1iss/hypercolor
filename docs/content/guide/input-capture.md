@@ -12,7 +12,7 @@ Input capture is off until you turn it on. Before that, Hypercolor doesn't open 
 
 Apply an effect that reacts to input, such as **Keystrike** or **Overdrive**, and a banner above the preview offers **Enable input access**. You can also use **Settings**, **Input Access**, where **Keyboard** and **Mouse** are separate switches. Turn the mouse off and Hypercolor never reads your pointer, while key effects keep working.
 
-Even when capture is on, Hypercolor listens only while a running effect asks for input. Switch to an effect that doesn't, and the devices are closed again.
+Turning a switch on allows capture. It doesn't start it. [When capture runs](#when-capture-runs) says what opens your keyboard and mouse, and how to see whether they are open now.
 
 {% <callout type="info" title="The switches are locked?"> %}
 These are protected settings: a web page open in an ordinary browser tab can't change them. Use the desktop app, or see [Protected settings](@/guide/configuration.md#protected-settings) for how to change them without it.
@@ -36,7 +36,7 @@ Where a touch lands follows your layout, so place the device in [Studio](@/studi
 
 ## Screen capture
 
-**Ambilight** and **Screen Cast** mirror your display onto your lights. The switch is **Settings**, **Screen Capture**, and Hypercolor only reads the screen while an effect or a [screen layer](@/studio/layers.md) uses it.
+**Ambilight** and **Screen Cast** mirror your display onto your lights. A [screen layer](@/studio/layers.md) can do it too. The switch is **Settings**, **Screen Capture**.
 
 | System | Default | How you choose what to share |
 |---|---|---|
@@ -47,9 +47,41 @@ Where a touch lands follows your layout, so place the device in [Studio](@/studi
 
 Screen capture settings are protected in the same way as the input switches. The color, smoothing, and grid options are described in [Configuration](@/guide/configuration.md#capture).
 
+## When capture runs, and how to stop it {#when-capture-runs}
+
+Hypercolor opens your microphone, keyboard, mouse, or screen when something asks for it, and closes it again when nothing does. Any of these can ask:
+
+- an effect or a layer that uses it, in any zone that is on
+- an interactive effect preview that is open in a browser
+- the terminal interface, which listens to your audio source for as long as it is open
+- another program connected to Hypercolor, such as Home Assistant with its audio option on
+
+So changing one effect stops capture only if nothing else is asking. To see whether it is running, look at the status line in **Settings**:
+
+| Section | Not running | Running |
+|---|---|---|
+| **Audio** | "Idle" | "Signal detected" or "Quiet" |
+| **Input Access** | "Ready" | "Capturing input for the active effect" |
+| **Screen Capture** | "Ready" | "Capturing your screen" |
+
+**To be sure it stops, turn the switch off** in the same section: **Audio capture**, **Keyboard and mouse input**, or **Screen capture**. That takes effect immediately, and nothing can start capture again until you turn it back on.
+
+Without the web UI, turn them off in the config file and restart the daemon:
+
+```toml
+[audio]
+enabled = false
+
+[input]
+enabled = false
+
+[capture]
+enabled = false
+```
+
 ## Linux
 
-Reading keys and mouse movement needs permission to open `/dev/input/event*`. The `.deb`, the AUR package, and the NixOS module set that up for you. The one-line installer never asks for `sudo`, so after using it, [install the permission rules yourself](@/guide/installation.md#linux-udev-rules-usb-and-input-device-access). From a source checkout, run:
+Reading keys and mouse movement needs permission to open `/dev/input/event*`. The `.deb`, the AUR package, and the NixOS module set that up for you. The release installer doesn't, so after using it, [install the permission rules yourself](@/guide/installation.md#linux-udev-rules-usb-and-input-device-access). From a source checkout, run:
 
 ```bash
 just udev-install
@@ -100,18 +132,4 @@ Each accepts `host` (the machine Hypercolor runs on), `browser` (what you do in 
 hypercolor diagnose --check input
 ```
 
-This names the problem when input isn't arriving, such as missing permissions on Linux or a daemon running outside your desktop session on Windows. A capture source that is simply switched off, or waiting for an effect that needs it, isn't an error.
-
-## Turning it off
-
-Turn off **Keyboard and mouse input** or **Screen capture** in Settings, or edit the config file and restart the daemon:
-
-```toml
-[input]
-enabled = false
-
-[capture]
-enabled = false
-```
-
-Turning a switch off in Settings takes effect immediately. The devices are closed and any key an effect still thought was held is released.
+This names the problem when input isn't arriving, such as missing permissions on Linux or a daemon running outside your desktop session on Windows. A capture source that is simply switched off, or waiting for something to use it, isn't an error.

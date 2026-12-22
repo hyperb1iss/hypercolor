@@ -209,14 +209,7 @@ Scenes used to carry their own copies of your zones. The first start after the u
 
 The zones come from the scene that was on. If that scene kept every light in one zone and another scene divides them, the divided zones are used instead. A zone of another scene that matches none of these is dropped from that scene, and the daemon log names it.
 
-The files from before the upgrade are kept beside the new ones:
-
-| File | Copy |
-| --- | --- |
-| `scenes.json` in the data directory | `scenes.json.pre-durable-zones.bak` |
-| `runtime-state.json` in the state directory | `runtime-state.json.pre-durable-zones.bak` |
-
-Release 0.10 refuses to start with the new files. To go back to it, stop the daemon and put **both** copies back under their original names. Scene and zone changes made since the upgrade are not in them.
+Release 0.10 can't start with the new files. Hypercolor keeps a copy of the old ones, and [Go back to 0.10](@/guide/installation.md#go-back-to-0-10) has the steps to put them back.
 
 If you still have a `profiles.json` from an older release, the first start turns its profiles into scenes.
 

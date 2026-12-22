@@ -27,12 +27,11 @@ The card is part of the desktop app, so you won't see it when you open the web U
 
 ## Without the desktop app
 
-On a server, over SSH, or with a command-line install, start the daemon yourself:
+On a server, over SSH, or with a command-line install, start the daemon yourself. Both commands also bring it back every time you log in.
 
 ```bash
-hypercolor service start     # start it now (Linux and macOS)
-hypercolor service enable    # start it every time you log in
-hypercolor status            # check that it answers
+hypercolor service enable && hypercolor service start   # Linux
+brew services start hypercolor                          # Homebrew, on macOS or Linux
 ```
 
 Then open [http://localhost:9420](http://localhost:9420) in a browser on the same machine, or run `hypercolor tui` for the terminal interface. By default the daemon only accepts connections from the machine it runs on. To reach it from another device, see [Configuration](@/guide/configuration.md#network).

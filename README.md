@@ -356,17 +356,18 @@ Building from source instead, from the same checkout:
 just install
 ```
 
-The setup script installs the Rust toolchain, `just`, system packages, Bun, and Trunk, and asks
-before it changes anything. `just install` builds everything, installs it under `~/.local` with the
-bundled effects, starts a systemd user service, and adds the USB rules. Effects that react to your
-keyboard also need the input rules from `just udev-install`.
+The setup script asks before it installs Rust or system packages, then installs `just`, Bun, Trunk,
+and the other development tools without asking again. `just install` builds everything, installs it
+under `~/.local` with the bundled effects, starts a systemd user service, and adds the USB rules.
+Effects that react to your keyboard also need the input rules from `just udev-install`.
 
 ### Install on Windows
 
 Grab `Hypercolor_<version>_x64-setup.exe` from the releases page. The install is
-per-machine, so expect one UAC prompt. When it detects compatible hardware, that same
-elevated pass offers the optional [PawnIO](https://github.com/namazso/PawnIO) driver for
-motherboard and DRAM SMBus lighting. Native SMBus support covers ASUS Aura today, and other
+per-machine, so expect one UAC prompt. That same elevated pass installs the
+[PawnIO](https://github.com/namazso/PawnIO) driver, which motherboard and DRAM SMBus lighting
+needs. PawnIO stays if you uninstall Hypercolor, because other programs may use it, and has its own
+entry in the Windows app list. Native SMBus support covers ASUS Aura today, and other
 vendors may work through the [OpenRGB bridge](docs/content/hardware/openrgb-fallback.md).
 Needs 64-bit Windows 10 22H2 or Windows 11.
 
@@ -412,18 +413,20 @@ boundary; run it in your session for interactive effects.
 ### Run
 
 Installed the desktop app? Just launch **Hypercolor** and you're done: it starts the
-engine, sits in your tray, and opens the UI. The terminal route works everywhere too:
+engine, sits in your tray, and opens the UI. Linux installs and the Homebrew formula also give you
+the terminal route:
 
 ```bash
-# Start the engine (serves the UI at http://localhost:9420)
-hypercolor-daemon
+# Start the engine on Linux, now and at every login (it serves the UI at http://localhost:9420)
+# With Homebrew: brew services start hypercolor
+systemctl --user enable --now hypercolor.service
 
 # Control from the command line
 hypercolor effects list
 hypercolor effects activate "Neon City"
 hypercolor devices list
 
-# Or drop into the interactive terminal dashboard (auto-starts a local daemon)
+# Or drop into the interactive terminal dashboard
 hypercolor tui
 ```
 
@@ -461,7 +464,7 @@ workflows.
 just daemon          # Run daemon locally
 just tui             # Run the TUI
 just ui-dev          # Leptos UI dev server on :9430
-just sdk-dev         # SDK dev server with HMR
+just sdk-dev         # Rebuild the SDK packages on change
 just verify          # fmt + lint + test
 ```
 

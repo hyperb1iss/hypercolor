@@ -35,7 +35,7 @@ If you aren't sure, open the desktop app. It starts the daemon, sits in your tra
 
 You rarely start it by hand. The desktop app does it on Windows and macOS. On Linux it usually runs as a service in your user account, and the app connects to that one. Only one daemon runs at a time.
 
-With a command-line install on Linux or macOS, these commands manage it:
+If Homebrew runs your daemon, manage it with `brew services`. On any other Linux install, use these commands:
 
 ```bash
 hypercolor service status     # is it running?
@@ -67,16 +67,17 @@ hypercolor brightness set 75
 hypercolor scenes activate "Evening"
 ```
 
-It can control a daemon on another machine as well, if that daemon [accepts connections](@/guide/configuration.md#network):
+It can control a daemon on another machine as well, if that daemon [accepts connections](@/guide/configuration.md#network). Save the machine as a profile, then name the profile in any command:
 
 ```bash
-hypercolor --host 192.168.1.42 status
+hypercolor config profile add studio --host 192.168.1.42 --api-key <key-of-that-machine>
+hypercolor --profile studio status
 ```
 
 These commands have similar names and different jobs:
 
 - `hypercolor server` shows the version and health of the daemon you're connected to.
 - `hypercolor servers` finds other Hypercolor daemons on your network.
-- `hypercolor service` starts, stops, and restarts the daemon on this machine. It works on Linux and macOS; on Windows the desktop app does this.
+- `hypercolor service` starts, stops, and restarts the background service on this machine. It is mainly for Linux. On Windows and macOS the desktop app runs the daemon, or `brew services` does.
 
 The [CLI reference](@/api/cli.md) lists every command.

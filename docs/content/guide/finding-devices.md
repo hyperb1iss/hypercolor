@@ -48,7 +48,7 @@ hypercolor devices discover --target usb
 hypercolor devices discover --target wled --timeout 20
 ```
 
-A target is `usb` or a driver ID. `hypercolor drivers list --format plain` prints the IDs.
+Use `usb` or `smbus` for wired hardware, and the brand's driver name, such as `hue` or `wled`, for network lights. If a name isn't a target, the error lists the ones that are.
 
 ## USB devices
 
@@ -58,7 +58,7 @@ On Linux, your system has to allow Hypercolor to use the device first. That perm
 
 Another lighting program can also keep a device to itself. Close it, then scan again. [Conflicting software](@/hardware/conflicting-software.md) lists the ones to look for.
 
-Motherboard and memory lighting usually isn't on USB, and needs [its own setup](@/hardware/smbus-i2c.md).
+Memory, graphics cards, and many motherboards don't have their lighting on USB, and need [their own setup](@/hardware/smbus-i2c.md).
 
 ## Network lights
 

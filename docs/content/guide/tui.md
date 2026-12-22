@@ -14,25 +14,25 @@ Hypercolor has a full-screen terminal interface. It shows a live preview of your
 hypercolor tui
 ```
 
-It connects to a daemon that is already running. Quitting it leaves your lights as they are. Press `?` at any time to see the keys, and `q` to quit.
+It connects to a daemon that is already running. Quitting it leaves your lights as they are. Press `?` to see the keys, and `q` to quit.
 
-To control a daemon on another machine, name it on the command line or save it as a profile:
+### On another machine
+
+First [let that machine accept connections](@/guide/configuration.md#network). Then save its address and its API key together as a profile, and use the profile by name:
 
 ```bash
-hypercolor --host 192.168.1.10 tui
-
-hypercolor config profile add studio --host 192.168.1.10 --port 9420
+hypercolor config profile add studio --host 192.168.1.10 --api-key <key-of-that-machine>
 hypercolor --profile studio tui
 ```
 
-The other machine has to allow connections from your network, and may ask for an API key, which you pass with `--api-key` or save in the profile. See [Configuration](@/guide/configuration.md#network).
+Leave out `--api-key` if that machine has none. Each profile keeps its own key, so one machine's key is never sent to another. The exception is a key you set in your shell as `HYPERCOLOR_API_KEY`, which replaces the one in every profile. The connection isn't encrypted, so use it only on a network you trust.
 
 ## What's on screen
 
 Every screen shares the same frame:
 
-- **The top line** shows the screen you're on, the current frame rate, whether the effect hears audio, and how many devices are connected.
-- **The audio strip** near the bottom draws the live spectrum, with bass on the left, and below it the level, the beat, and the tempo when there is one. It reads "No audio" when nothing is being captured, which is normal while no effect is using sound.
+- **The top line** shows the screen you're on, the current frame rate, and how many devices are connected.
+- **The audio strip** near the bottom draws the live spectrum, with bass on the left, and below it the level, the beat, and the tempo when there is one. To draw it, Hypercolor [listens to your audio source](@/guide/input-capture.md#when-capture-runs) for as long as this interface is open, even when no effect uses sound.
 - **The bottom line** shows the running effect, the scene, and your device and LED totals. With more than one zone it also names the zone you're working on. The screen names on its right are clickable.
 
 The mouse works everywhere: click to focus or select, scroll lists and controls, and drag the lines between panels to resize them.
@@ -98,9 +98,9 @@ When your rig has more than one [zone](@/studio/zones.md), the terminal interfac
 | `{` / `}` | Dim or brighten that zone by 5% |
 | `x` | Turn that zone on or off (Dashboard) |
 
-Zone brightness sits on top of the brightness of the whole rig, which has no key here. Set it from the web UI, the tray, or with `hypercolor brightness set`. If a zone is showing a locked scene, the daemon turns the change down and the old value comes back.
+Zone brightness sits on top of the brightness of the whole rig, which has no key here. Set it from the web UI, the tray, or with `hypercolor brightness set`. If the zone is showing a locked scene, your change lasts until that scene goes on again, and the saved scene stays as it was.
 
-A screen, such as an LCD on a cooler, counts as a zone too. You can target it to change its face, and the preview stays on your main zone while you do.
+`[` and `]` also stop at screens, such as the LCD on a cooler. You can't put a face on a screen from here. Use [the web UI](@/effects/display-faces.md) for that.
 
 ## Scenes
 
@@ -116,7 +116,7 @@ Press `z` to fill the terminal with the preview, and `z` or `Esc` to come back.
 
 How sharp it looks depends on your terminal. Kitty gives the smoothest full-resolution picture. Other terminals with image support show a full picture at smaller sizes and may switch to colored blocks when it gets large. Terminals without image support always use colored blocks.
 
-## Keys that work everywhere
+## Keys on every screen
 
 | Key | What it does |
 |---|---|
@@ -131,7 +131,9 @@ How sharp it looks depends on your terminal. Kitty gives the smoothest full-reso
 | `$` | Open the project's sponsor page |
 | `Esc` | Close what's open, or go back to the previous screen |
 
-Except for `q`, these work with or without Shift. While you're typing in a search box, letters go to the search.
+Except for `q`, the letters work with or without Shift.
+
+Close the key list, a picker, or a search with `Esc` first, because while one is open it takes the keys you press. In the fullscreen preview, only `q`, `z`, `Esc`, and the zone keys work.
 
 ## Themes and motion
 
@@ -147,4 +149,4 @@ The interface animates screen changes, reacts to lost connections, and pulses wi
 
 - **It can't connect.** Check the daemon with `hypercolor status`. If you're working from a source checkout, `just tui` starts one for you when none is running, and stops it again when you quit.
 - **The preview is empty.** Apply an effect. If it stays empty, see [The preview is black](@/troubleshooting/common-issues.md#the-preview-is-black-but-the-lights-work).
-- **You need a log.** The interface writes `hypercolor-tui.log` in your system's temporary folder. Add detail with `hypercolor tui --log-level debug`.
+- **You need a log.** The interface writes `hypercolor-tui.log` in your system's temporary folder. Add detail with `hypercolor tui --log-level debug`. A debug log can contain your API key, after `token=`, so remove it before you share the file.

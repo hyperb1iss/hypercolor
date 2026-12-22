@@ -7,28 +7,13 @@ aliases = ["/guide/your-first-10-minutes/", "/guide/first-session/"]
 
 This walkthrough takes you from a fresh install to a lighting setup you can save and come back to. You need Hypercolor [installed](@/guide/installation.md). You don't need any RGB hardware to follow along, because the web UI shows a live preview of everything the engine draws.
 
-Most steps work in the web UI or from a terminal. Use whichever you like and switch whenever you want: both talk to the same **daemon**, the background program that finds your devices and renders the lighting.
+You can do nearly all of it in the web UI, and most steps have a terminal command too. Both talk to the same **daemon**, the background program that finds your devices and renders the lighting, so you can switch whenever you want. With the Windows or macOS desktop app, stay in the web UI or [find the command first](@/agents/cli-scripting.md#find-the-command), because the app doesn't add `hypercolor` to your terminal.
 
 ## Before you start
 
-**Make sure the daemon is running.** The desktop app starts it for you. If you installed without the app on Linux or macOS, start the service and have it come back at every login:
-
-```bash
-hypercolor service start
-hypercolor service enable
-```
-
-Then check it:
-
-```bash
-hypercolor status
-```
-
-You should see the version, the running effect, and how many devices it found. If you get a connection error, [Common issues](@/troubleshooting/common-issues.md) covers the usual causes.
-
 **Close other lighting software.** iCUE, Armoury Crate, Razer Synapse, SignalRGB, and the openrazer daemon can hold the same USB devices Hypercolor needs, and a device can only take orders from one of them. The Devices page warns you when it spots one, and so does `hypercolor diagnose`. OpenRGB is a special case that can run alongside Hypercolor. [Conflicting software](@/hardware/conflicting-software.md) has the details.
 
-**Open the web UI.** Use the desktop app window, or visit [http://localhost:9420](http://localhost:9420) in a browser on the same machine.
+**Open the web UI.** Use the desktop app window, or visit [http://localhost:9420](http://localhost:9420) in a browser on the same machine. If the page loads, the daemon is running and you're ready. If it doesn't, open the desktop app, which starts the daemon, or [start it yourself](@/guide/first-launch.md#without-the-desktop-app). [Common issues](@/troubleshooting/common-issues.md) covers what else can be wrong.
 
 {{< img path="img/ui/dashboard.webp" alt="The Hypercolor dashboard with the live preview of the running effect, the scene picker, and favorite effects" />}}
 
