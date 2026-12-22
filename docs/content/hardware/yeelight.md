@@ -12,8 +12,9 @@ lights and Govee bulbs do.
 {% <callout type="warning"> %}
 The Yeelight driver is **experimental**. It has been tested against a fake device that
 follows the official specification, but not yet on real Yeelight hardware. It is enabled by
-default like the other network drivers; if something looks wrong, please open an issue with
-the model and firmware from the device diagnostics panel.
+default like the other network drivers; if something looks wrong, please open an issue and
+include the output of `hypercolor devices controls "<light>"`, which has the model and
+firmware.
 {% </callout> %}
 
 ## Turn on LAN Control first
@@ -46,13 +47,14 @@ supports. Discovery never opens a connection to the light.
 hypercolor devices discover --target yeelight
 ```
 
-Lights connect automatically. The name you set on the light (if any) becomes its name in
+New lights wait until you add them to a [zone in Studio](@/studio/device-assignment.md), then
+connect by themselves from then on. The name you set on the light (if any) becomes its name in
 Hypercolor; otherwise it shows the model and the end of its id.
 
 ## Music mode
 
-Outside music mode, a Yeelight light accepts **60 commands per minute** on a connection,
-which is one color change per second. Music mode lifts that limit: Hypercolor asks the light
+Outside music mode, a Yeelight light accepts **60 commands per minute** on a connection, so
+Hypercolor can change its color about once a second. Music mode lifts that limit: Hypercolor asks the light
 to connect back to it, and colors then stream with no quota.
 
 Music mode is on by default for every light that supports it. When a light connects,
@@ -63,24 +65,31 @@ Hypercolor:
 3. streams colors over that connection.
 
 If the light cannot connect back (a host firewall blocking incoming TCP, or a light on another
-VLAN that cannot route back), Hypercolor logs why and falls back to one update per second.
-The diagnostics panel shows **Stream Mode** as `music` or `normal`, and **Music Mode** as
-`failed` when the fallback happened. Allow incoming TCP from the lights to the Hypercolor host
-to fix it.
+VLAN that cannot route back), Hypercolor logs why and falls back to the slow path.
+`hypercolor devices controls "<light>"` shows **Stream Mode** as `music` or `normal`, and
+**Music Mode** as `failed` when the fallback happened. To fix it, allow incoming TCP from the
+lights to the Hypercolor host. Hypercolor accepts that connection only from the light it asked.
+Music mode works over IPv4.
 
 In music mode Hypercolor sends up to **25 color updates per second**, matching the most widely
 used Yeelight streaming setup. Yeelight does not document a music-mode limit, and some lamps
 handle less; lower the rate if colors lag:
 
-```toml
-[drivers.yeelight]
-max_fps = 10
+```bash
+hypercolor config set drivers.yeelight.max_fps 10
 ```
 
 ## The command quota outside music mode
 
-Without music mode, Hypercolor paces itself at one command per second per light and pauses
-for 15 seconds if a light reports its quota exhausted. A known Yeelight firmware bug stops the
+Without music mode, how often a light updates depends on how many commands one change takes:
+
+| Light | Updates |
+|---|---|
+| Color | Once a second |
+| White | Every 2 seconds |
+| Color, on older models that cannot set color and brightness together | Every 3 seconds |
+
+If a light reports its quota exhausted, Hypercolor pauses for 15 seconds. A known Yeelight firmware bug stops the
 quota from resetting after about 50 days of uptime; if a light stops responding to everything
 after a long uptime, power-cycle it.
 
@@ -100,25 +109,21 @@ Hypercolor sends each frame's color at full strength plus a brightness percentag
 red becomes full red at a low brightness. Black turns the light off. White lights follow the
 frame's brightness and keep the color temperature you set in the Yeelight app.
 
-## Driver controls
+## Settings
 
-| Setting | Default | Effect |
+| Key under `[drivers.yeelight]` | Default | Effect |
 |---|---|---|
-| Device IPs | empty | Addresses searched directly during discovery |
-| Multicast Discovery | on | Send the search to the multicast group |
-| Music Mode | on | Stream without the quota on lights that support it |
-| Frame Rate | 25 | Music-mode color updates per second, 1 to 60 |
+| `device_ips` | `[]` | Addresses searched directly on every scan |
+| `multicast_discovery` | `true` | Look for lights with a multicast search; turn off to rely on `device_ips` only |
+| `music_mode` | `true` | Stream without the quota on lights that support it |
+| `max_fps` | `25` | Music-mode color updates per second, 1 to 60 |
 
-Per device, the diagnostics panel shows the IP address, Yeelight id, light class, music mode,
-stream mode, model, and firmware.
+[Change a driver setting](@/hardware/network-devices.md#change-a-driver-setting) shows both ways to set these.
 
 ## Manual IP configuration
 
-```toml
-# ~/.config/hypercolor/hypercolor.toml
-[drivers.yeelight]
-device_ips = ["192.168.1.60", "192.168.1.61"]
-multicast_discovery = true
+```bash
+hypercolor config set drivers.yeelight.device_ips '["192.168.1.60", "192.168.1.61"]'
 ```
 
 Each address is searched directly on UDP port 1982. Give your lights DHCP reservations; a
@@ -132,14 +137,20 @@ light that moves is still recognized by its Yeelight id.
 | 55443 | TCP | Control connection to the light |
 | ephemeral | TCP | Music mode: the light connects back to the Hypercolor host |
 
+## When Hypercolor disconnects
+
+Hypercolor ends music mode and the light holds the last color it received. Pick a scene in the
+Yeelight app, or run `hypercolor effects pause` before you stop Hypercolor to leave it dark.
+
 ## Troubleshooting
 
 **The light is not found.** LAN Control is almost always the reason: switch it on in the
 Yeelight app. Then check that the host and light share a subnet, or add the light to
 `device_ips`.
 
-**The light changes only once a second.** Music mode failed or is unsupported. Check Stream
-Mode in the diagnostics panel and allow incoming TCP connections from the light to the host.
+**The light changes only every second or slower.** Music mode failed or is unsupported. Check
+**Stream Mode** in `hypercolor devices controls "<light>"` and allow incoming TCP connections
+from the light to the host.
 
 **The light stops responding after weeks of uptime.** Power-cycle it to clear the firmware's
 quota bug.

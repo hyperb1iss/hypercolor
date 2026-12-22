@@ -1,191 +1,106 @@
 +++
 title = "Govee"
-description = "LAN UDP discovery and control for Govee LED strips, panels, and bulbs. Enable LAN control per-device in the Govee Home app; cloud API key is optional."
+description = "Drive Govee strips, bars, and bulbs over your local network: turn on LAN Control, find your lights, know which models show more than one color, and use a cloud API key for models without local control."
 weight = 80
 +++
 
-Govee devices connect over your local network using Govee's LAN UDP protocol. Discovery is automatic once you enable LAN control in the Govee Home app. A cloud API key is optional and only needed for inventory enrichment when LAN is unavailable for a device.
+Hypercolor talks to Govee lights over your local network with Govee's LAN protocol. No Govee account is involved for lights that support it. Models without local control can be reached through Govee's cloud instead, at a much slower pace.
 
 {% <callout type="warning"> %}
-LAN control must be enabled **per device** in the Govee Home app before Hypercolor can discover it. Every device you want Hypercolor to control needs its own activation; it is not a global setting. This is the most common reason Govee devices do not appear in `hypercolor devices list`.
+Turn on **LAN Control** for each light in the Govee Home app first. It is off by default, it is set per light, and a light with it off never answers Hypercolor. This is the usual reason a Govee light does not show up.
 {% </callout> %}
 
-## Prerequisites
+## Turn on LAN Control
 
-- Govee devices firmware-updated and connected to the same network as the machine running Hypercolor.
-- The Govee Home mobile app (Android or iOS) installed and the target devices already configured in it.
-- Hypercolor daemon running: see [first launch](@/guide/first-launch.md) if you have not started it yet.
+In the Govee Home app, for each light:
 
-## Step 1: Enable LAN control in the Govee Home app
+1. Open the light and tap its settings icon.
+2. Find **LAN Control** and turn it on.
 
-Open the Govee Home app on your phone and follow these steps for each device you want Hypercolor to control:
+If there is no LAN Control switch, first update the light's firmware in the app. If the switch still does not appear, that model has no local control. See [Models without LAN control](#models-without-lan-control).
 
-1. Tap the device to open its detail screen.
-2. Tap the settings icon (gear or three-dot menu, depending on app version).
-3. Scroll to find **LAN Control** and toggle it on.
-4. The device should confirm the change. Repeat for every Govee device.
-
-{% <callout type="info"> %}
-Not every Govee SKU supports LAN control. The absence of the LAN Control toggle is itself the answer: that model is cloud-only, and it can still be used if you configure a cloud API key. The [compatibility matrix](@/hardware/compatibility.md) lists Govee at the product-category level rather than per SKU, so it will not confirm an individual model number. The driver's own SKU tables in `crates/hypercolor-driver-govee/src/capabilities.rs` carry the per-model detail.
-{% </callout> %}
-
-## Step 2: Discover Govee devices
-
-With LAN control enabled, run a discovery scan. Hypercolor sends a UDP scan packet to the multicast address `239.255.255.250` on port **4001** and listens for replies on port **4002** (falling back to an ephemeral port if 4002 is already bound). Devices respond from port **4003**.
-
-Each response includes the device's IP address, MAC address, SKU model number, and firmware version. Hypercolor fingerprints devices on their MAC address, so a DHCP IP change will not break the association.
-
-**Via CLI:**
+## Find your lights
 
 ```bash
 hypercolor devices discover --target govee
-```
-
-**Via the REST API:**
-
-```bash
-curl -X POST http://localhost:9420/api/v1/devices/discover \
-  -H 'Content-Type: application/json' \
-  -d '{"targets": ["govee"]}'
-```
-
-**Via the web UI:**
-
-Open `http://localhost:9420`, navigate to **Devices**, and click **Discover**.
-
-{{< img path="img/ui/ui-devices.webp" alt="Device discovery in the Hypercolor web UI" />}}
-
-## Network requirements
-
-Govee LAN discovery uses UDP multicast. For it to reach your devices:
-
-- Hypercolor and your Govee devices must be on the **same Layer 2 segment** (same VLAN/subnet). Multicast does not cross VLANs.
-- Your router or access point must not have **AP isolation** or **multicast filtering** enabled. These are the most common reasons Govee devices do not appear.
-- Firewall rules must allow UDP on ports **4001**, **4002**, and **4003** between Hypercolor and the devices.
-
-If your devices are on a separate subnet or behind a managed switch that drops multicast, use the known-IP fallback below.
-
-### Known-IP fallback
-
-When multicast cannot reach your devices, add their static IP addresses directly:
-
-1. Open the web UI, go to **Drivers**, and select the **Govee** driver settings.
-2. Add each device's IP to the **Known IPs** list.
-
-Hypercolor sends the scan command directly to each known IP in addition to the multicast address. Devices behind multicast-blocking infrastructure will still respond.
-
-You can also set this in `hypercolor.toml`:
-
-```toml
-[drivers.govee]
-known_ips = ["192.168.1.42", "192.168.1.43"]
-```
-
-## Razer-streaming SKUs
-
-A small number of Govee models support Razer's LED streaming protocol in addition to the standard LAN protocol. Hypercolor detects this automatically from the device's SKU at discovery time and selects the higher-performance path.
-
-| Protocol | Max FPS | Max LEDs per frame |
-|----------|---------|-------------------|
-| LAN UDP (standard) | 10 fps | Per-device segment count |
-| Razer streaming | 25 fps | 255 LEDs |
-
-When a device supports Razer streaming, Hypercolor enables it automatically. Razer streaming frames are binary packets, base64-encoded and sent over the standard Govee LAN command channel. No separate socket or configuration is required.
-
-You can verify the detected capability in the device's **Diagnostics** panel in the web UI: look for the **Razer Streaming** field.
-
-Currently confirmed Razer-streaming SKUs in the capability database: **H619A** (RGBIC Pro Strip, 20 LEDs) and **H70B1** (20 LEDs). Other models may be added as the SKU database grows.
-
-## Optional: cloud API key
-
-The Govee Developer API key is optional. When configured, Hypercolor queries the Govee Developer API v1 during discovery to enrich device inventory, adding cloud device IDs, supported command lists, and model metadata. This is useful for devices that appear via cloud only (no LAN control) or to supplement capability data for unlisted SKUs.
-
-**LAN control works without a cloud key.** If all your Govee devices have LAN control enabled and are on the same network, you do not need this.
-
-### Getting a cloud API key
-
-1. Open the Govee Home app.
-2. Go to **Profile → Settings → Apply for API Key**.
-3. Submit the request. Govee typically emails the key within minutes. The key format is a UUID: `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`.
-
-### Configuring the key in Hypercolor
-
-In the web UI, open the **Govee** driver's pairing wizard (**Pair Govee Account**). Paste your key into the **Govee API Key** field and click **Validate API Key**. Hypercolor validates the key immediately against the Govee Developer API before storing it in the credential vault.
-
-Via CLI:
-
-```bash
-hypercolor devices pair <device-id>
-```
-
-### Cloud rate limits
-
-Govee's Developer API v1 enforces:
-
-- **10 requests per endpoint per device per minute**
-- **10,000 requests per account per day**
-
-Hypercolor tracks both budgets internally and will not exceed them. Under normal use you should not encounter rate limit errors.
-
-## Driver settings
-
-Available in **Drivers → Govee** in the web UI or via driver controls in the CLI.
-
-| Setting | Description | Applies via |
-|---------|-------------|-------------|
-| Known IPs | Static IP addresses to probe in addition to multicast scan | Discovery rescan |
-| Power Off On Disconnect | Send power-off command when Hypercolor disconnects | Backend rebind |
-| LAN State FPS | Polling rate for standard LAN devices (1-60 fps) | Backend rebind |
-| Razer FPS | Frame rate target for Razer-streaming devices (1-60 fps) | Backend rebind |
-
-Changing **Known IPs** triggers a discovery rescan automatically. The FPS and power settings take effect on the next backend rebind (discovery or restart).
-
-## Device diagnostics
-
-Select a Govee device in the web UI and open its details panel to see:
-
-- **IP Address**: current LAN address.
-- **SKU**: model number used for capability lookups.
-- **MAC**: stable hardware identifier used for fingerprinting.
-- **Firmware**: version string from the scan response.
-- **LED Count**: derived from the SKU profile.
-- **Max FPS**: 10 for standard LAN devices, 25 for Razer-streaming devices.
-- **Razer Streaming**: whether the SKU supports the higher-bandwidth protocol.
-- **Cloud Device ID / Cloud Controllable / Cloud Retrievable**: populated only if a cloud API key is configured.
-
-## Verifying the connection
-
-After discovery, check the device list:
-
-```bash
 hypercolor devices list
 ```
 
-Govee devices show `Network` as the connection type. Use `info` for detail:
+A new light waits at `known` until you add it to a [zone in Studio](@/studio/device-assignment.md). Hypercolor turns the light on when it connects.
+
+If the light and your machine are on different subnets, or your router filters multicast, list the light's address:
 
 ```bash
-hypercolor devices info <device-id>
+hypercolor config set drivers.govee.known_ips '["192.168.1.42", "192.168.1.43"]'
 ```
 
-To test that color output is reaching the device:
+## What your light can show
+
+Over the standard LAN protocol, a Govee light shows **one color at a time**. Hypercolor sends it the average color of the area it covers on the canvas, up to 10 times per second. That includes RGBIC strips and bars, whose segments cannot be set separately this way.
+
+A few models also accept the faster stream Govee built for Razer Chroma, which carries a color for every LED at up to 25 frames per second. Hypercolor uses it automatically on the models it knows, currently **H619A** and **H70B1**. To check a light:
 
 ```bash
-hypercolor effects activate breathing
+hypercolor devices controls "<light>"
 ```
 
-If the LEDs do not respond, see [Network device troubleshooting](@/troubleshooting/network-discovery.md).
+**Razer Streaming** reads `true` on lights that get a color per LED.
 
-## Removing the cloud key
+## Settings
 
-Open **Drivers → Govee** in the web UI and use the clear-credentials control. The key is removed from the credential vault and any cloud-only devices disconnect. LAN control continues to work normally.
+| Key under `[drivers.govee]` | Default | What it does |
+|---|---|---|
+| `known_ips` | `[]` | Light addresses to contact directly on every scan |
+| `power_off_on_disconnect` | `false` | Turn the light off when Hypercolor disconnects |
+| `lan_state_fps` | `10` | Most color updates per second for standard lights, 1 to 60 |
+| `razer_fps` | `25` | Most frames per second for lights with Razer streaming, 1 to 60 |
 
-## LAN versus cloud
+[Change a driver setting](@/hardware/network-devices.md#change-a-driver-setting) shows both ways to set these. Govee lights are slow receivers, so raising the rates can make them lag instead of making them smoother.
 
-Hypercolor uses the local LAN UDP protocol for high-rate frame output whenever a
-device has a LAN address. The cloud API key enriches discovery and also enables a
-coarse fallback for cloud-only SKUs: on/off, brightness, and solid color commands
-go through Govee's Developer API v1 when LAN control is unavailable. If your
-internet connection is unavailable, devices with LAN control enabled continue to
-work.
+## Ports
 
-For broader network device context (how mDNS and multicast work across drivers, VLAN configurations, and multi-vendor coordination), see [Network devices](@/hardware/network-devices.md).
+| Purpose | Protocol | Port |
+|---|---|---|
+| Scan, sent to `239.255.255.250` | UDP out | 4001 |
+| Scan replies to your machine | UDP in | 4002 |
+| Control, and direct scans of `known_ips` | UDP out | 4003 |
+
+If another program holds port 4002, Hypercolor listens on a different port instead. Some lights always reply to 4002, so close the other program if lights go missing.
+
+## When Hypercolor disconnects
+
+The light holds its last color. Set `power_off_on_disconnect` to `true` if you would rather have it turn off.
+
+## Models without LAN control
+
+With a Govee developer API key, Hypercolor can reach the lights on your Govee account through Govee's cloud. Govee allows few requests, so a cloud light changes color about once every 6 seconds and stops when the day's 10,000 requests are used up. That suits slow washes of color. It does not suit anything that moves. Lights with LAN Control on keep using the local network even with a key stored.
+
+**1. Get a key.** In the Govee Home app, go to **Profile**, then **Settings**, then **Apply for API Key**. Govee sends it by email.
+
+**2. Give it to Hypercolor.** The key goes in through a Govee light Hypercolor has already found over LAN, and for now only through the API. Take the light's ID from `hypercolor devices list --json`:
+
+```bash
+curl -X POST http://localhost:9420/api/v1/devices/<device-id>/pair \
+  -H 'Content-Type: application/json' \
+  -d '{"values": {"api_key": "<your key>"}}'
+```
+
+Hypercolor checks the key with Govee before it stores it, encrypted.
+
+**3. Connect the cloud lights.** Scan again and they appear in `hypercolor devices list`. They do not connect by themselves, so connect each one, and repeat this after the daemon restarts:
+
+```bash
+hypercolor devices pair "<cloud light>"
+```
+
+To remove the key, open the light on the Devices page and choose **Forget**.
+
+## Troubleshooting
+
+**A light is missing.** Check LAN Control first, then that the light and your machine share a subnet. If your router or access point filters multicast, list the light in `known_ips`.
+
+**A strip shows one color instead of a pattern.** That is what Govee's LAN protocol allows on most models. See [What your light can show](#what-your-light-can-show).
+
+**A cloud light has stopped changing.** The daily request limit is probably used up. Requests open up again 24 hours after the first one was counted.
+
+See also [Network devices](@/hardware/network-devices.md) and [Network device not discovered](@/troubleshooting/network-discovery.md).

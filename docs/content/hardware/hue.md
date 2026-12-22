@@ -1,191 +1,137 @@
 +++
 title = "Philips Hue"
-description = "Connect a Hue Bridge to Hypercolor: N-UPnP and mDNS discovery, link-button pairing, and low-latency DTLS streaming via the Entertainment API."
+description = "Connect a Hue Bridge to Hypercolor: create an Entertainment area, press the link button to pair, and stream to your lights over the Entertainment API."
 weight = 50
 +++
 
-{{< img path="img/vendors/philipshue.svg" alt="Philips Hue logo" />}}
-
-{{< img path="img/ui/ui-devices.webp" alt="Device discovery in the Hypercolor web UI" />}}
-
-Hypercolor controls Philips Hue lights through the **Entertainment API**, the same
-low-latency streaming path used by Hue Sync. Once paired, a DTLS session streams
-color data directly to the bridge at up to 25 fps. The connection is local-only:
-no cloud account is required once the bridge is on your LAN.
+Hypercolor drives Philips Hue lights through the bridge's **Entertainment API**, the same
+low-latency path Hue Sync uses. Pairing gives Hypercolor its own key to your bridge, and
+from then on colors stream straight to it over your local network. You do not need to sign
+in to a Hue account.
 
 ## What you need
 
-- A Hue Bridge (v2 or later) on the same local network as your machine
-- Physical access to the bridge (you will press the link button during pairing)
-- An **Entertainment area** configured in the Hue mobile app
+- A Hue Bridge that supports the Entertainment API (the square v2 bridge or newer) on the
+  same local network as your machine.
+- An **Entertainment area** in the Hue app. It tells the bridge which lights to stream to
+  and where they sit in the room. Open the Hue app, find **Entertainment areas** in its
+  settings, and create one with the lights you want to control. Without one, Hypercolor
+  finds and pairs the bridge but has nothing to stream to, so it does not connect.
+- Physical access to the bridge for pairing.
 
-Entertainment areas are the Hue concept that maps lights to spatial channels for
-streaming. Without one, Hypercolor has nothing to stream to. Open the Hue app,
-go to **Entertainment**, and create an area with the lights you want to control
-before continuing.
+An area can stream to at most **20 channels**. Hypercolor refuses to stream to a larger one
+instead of dropping some of its lights.
 
-## How discovery works
-
-Hypercolor finds bridges in two passes, run automatically on every scan:
-
-1. **mDNS** (`_hue._tcp.local.`): the scanner listens for bridge announcements on
-   the LAN. This is the preferred path and works without internet access. The
-   scanner waits up to 2 seconds for responses.
-
-2. **N-UPnP fallback** (`https://discovery.meethue.com`): used only when mDNS
-   returns nothing. The Signify cloud endpoint maps your bridge's serial to its
-   current IP. This requires outbound HTTPS access.
-
-Both paths are combined and deduplicated before probing; if mDNS already found your
-bridge you will not hit the cloud endpoint.
-
-If your bridge is on a different VLAN or mDNS is blocked by your router, discovery
-will fall back to N-UPnP. If that is also blocked you can add the bridge IP directly
-in your Hypercolor configuration:
-
-```toml
-[drivers.hue]
-bridge_ips = ["192.168.1.42"]
-```
-
-## Pairing
-
-Pairing is a **time-limited handshake** with the bridge link button.
-
-{% <callout type="warning"> %}
-You have **30 seconds** from the moment you start the pairing request to press the
-link button on the bridge. If you miss the window, the bridge returns error type 101
-("link button not pressed"). That is not a hard failure; it just means the button
-was not pressed in time. Run the command, walk to the bridge, press the button.
-{% </callout> %}
-
-### Via the CLI
+## Find the bridge
 
 ```bash
 hypercolor devices discover --target hue
-hypercolor devices pair <device>
+hypercolor devices list
 ```
 
-`discover` prints the bridges it found, listing each by name and ID. Pass the
-bridge's name or ID (the hex serial also shows in the Hue app under **Bridge
-settings**) to `pair`. Hypercolor presses through the link-button handshake and
-confirms once credentials are stored. Add `--no-activate` to store credentials
-without immediately starting a streaming session.
+Hypercolor listens for the bridge's mDNS announcement (`_hue._tcp.local.`). If that turns up
+nothing and no bridge is already known, it asks Hue's lookup service at
+`https://discovery.meethue.com`, which returns the local address of bridges on your internet
+connection. If both are blocked, give Hypercolor the address yourself:
 
-### Via the web UI
+```bash
+hypercolor config set drivers.hue.bridge_ips '["192.168.1.42"]'
+```
 
-Open the **Devices** panel, click **Discover**, and select your bridge from the list.
-The UI walks you through the link-button prompt.
+## Pair with the link button
 
-### What gets stored
+The bridge only hands out a key right after someone presses its button, so the order matters:
 
-A successful pairing writes two credentials to Hypercolor's credential store, keyed
-by bridge serial:
+1. Press the **link button** on top of the bridge.
+2. Within 30 seconds, pair. On the Devices page of the web UI, click the bridge's
+   **Pair required** badge, then **Pair Bridge**. Or run:
 
-| Key | Field | Purpose |
+   ```bash
+   hypercolor devices pair "<bridge name or ID>"
+   ```
+
+If you see "Press the Hue bridge link button, then retry pairing", the button had not been
+pressed or the 30 seconds had passed. Press it again and retry; nothing is stuck.
+
+Pairing also connects the bridge. If its lights stay dark, add the bridge to a
+[zone in Studio](@/studio/device-assignment.md).
+
+Hypercolor stores an application key and a client key, encrypted, under the bridge's ID, so a
+new address from your router does not break the pairing.
+
+## Choose an Entertainment area
+
+With several areas on one bridge, Hypercolor uses the first by name. To pick a specific one,
+set its name or its UUID:
+
+```bash
+hypercolor config set drivers.hue.entertainment_config "Living Room"
+```
+
+Case does not matter. If nothing matches, Hypercolor falls back to the first area, so check
+the spelling if the wrong lights respond. `hypercolor devices controls "<bridge>"` shows which
+area is in use.
+
+## Lights and layout
+
+The bridge appears as one device, and each channel of the Entertainment area becomes a
+segment of it, named after its lights where the bridge says so. A channel shows one color at a time. Place the
+segments on the canvas like any other LEDs; see [Layouts](@/studio/layouts.md).
+
+After you change the area in the Hue app, run a scan so Hypercolor picks up the new channels.
+
+## Settings
+
+| Key under `[drivers.hue]` | Default | What it does |
 |---|---|---|
-| `api_key` | `username` from the pairing response | DTLS PSK identity; sent in `hue-application-key` header for CLIP v2 requests |
-| `client_key` | `clientkey` from the pairing response | PSK secret; the actual key material for the DTLS handshake |
+| `bridge_ips` | `[]` | Bridge addresses to contact directly on every scan |
+| `use_cie_xy` | `true` | Send colors in the CIE xy space, matched to what each light can show. Turn it off to send plain RGB, which looks more vivid and less accurate |
+| `entertainment_config` | not set | Name or UUID of the Entertainment area to use |
 
-Both are required. If either is missing the streaming session will not open.
-Credentials survive bridge IP changes: discovery re-probes the stored bridge ID
-and updates the address automatically.
+[Change a driver setting](@/hardware/network-devices.md#change-a-driver-setting) shows both ways to set these.
 
-## DTLS streaming
+## Streaming details
 
-Once paired and an entertainment config is selected, Hypercolor activates streaming
-with a `PUT` to `/clip/v2/resource/entertainment_configuration/{id}` and then opens
-a UDP DTLS session:
+| Purpose | Protocol | Port |
+|---|---|---|
+| Discovery | UDP multicast (mDNS) | 5353 |
+| Pairing, area details, starting and stopping the stream | HTTPS, or HTTP if the bridge refuses HTTPS | 443, 80 |
+| Color stream | DTLS over UDP | 2100 |
 
-- **Port**: UDP 2100 on the bridge IP
-- **Protocol**: `TLS_PSK_WITH_AES_128_GCM_SHA256` (mandated by the Entertainment API)
-- **PSK identity**: the `api_key` (your application username)
-- **PSK secret**: the `client_key` (hex-decoded)
-- **Packet format**: `HueStream` v2, a 52-byte header followed by 7 bytes per channel
-  (channel ID + CIE xy chromaticity + brightness, each component quantized to u16)
+Hypercolor sends the bridge up to 50 frames per second and repeats the last frame every
+second while nothing changes, so the bridge keeps the stream open. The bridge passes colors on
+to the lights over Zigbee at its own, slower pace, so fast strobes soften on Hue bulbs.
 
-Colors are converted from sRGB to CIE 1931 xy + brightness before transmission.
-Hypercolor looks up each light's gamut type (A, B, or C) from CLIP v2 and clamps
-the chromaticity to that gamut so out-of-gamut values degrade gracefully rather
-than clipping hard.
+With `use_cie_xy` on, each color is converted to CIE xy and brightness and pulled inside the
+light's own gamut (Hue calls them A, B, and C). A light that does not report its gamut is
+treated as C.
 
 {% <callout type="info"> %}
-The DTLS connection uses `insecure_skip_verify`. Hue bridges ship self-signed
-certificates tied to the bridge serial, so there is no public CA to validate
-against, and the Entertainment API mandates a pure PSK handshake anyway.
-Authentication is enforced by the pre-shared key, not the certificate chain. This
-is by design, not a security gap.
+Hue bridges use self-signed certificates, so Hypercolor does not check the bridge's
+certificate. The color stream itself is authenticated and encrypted with the key you received
+when pairing.
 {% </callout> %}
 
-The streaming session enforces a cap of **20 channels** per packet. Standard
-entertainment areas have far fewer, so this limit is rarely reached in practice.
+## When Hypercolor disconnects
 
-## Entertainment configuration selection
-
-If your bridge has multiple entertainment areas, Hypercolor picks one automatically
-(alphabetically by name). To pin a specific area, set it in config:
-
-```toml
-[drivers.hue]
-entertainment_config = "Living room"  # name or UUID both work
-```
-
-The config name is matched case-insensitively. You can also pass a UUID if you have
-areas with identical names.
-
-## Channel layout in Hypercolor
-
-Each entertainment channel becomes a zone in Hypercolor's device view. Channel names
-come from the CLIP v2 response; when a channel has a generic name like "Channel 3",
-Hypercolor resolves it from the light names associated with that channel's members.
-Channel positions (x, y, z in Hue's normalized coordinate space) are stored and used
-for spatial layout sampling.
-
-See [Layouts](@/studio/layouts.md) for how to position the bridge's zones on the
-canvas.
-
-## Performance
-
-The Entertainment API supports up to 25 fps. Hypercolor's device capabilities record
-`max_fps = 25` for Hue. The render loop respects this when adapting frame cadence
-across your rig.
+Hypercolor tells the bridge to stop streaming, and the bridge takes the lights back. Hue Sync
+and other Entertainment apps can then use the area. Only one app can stream to an area at a
+time.
 
 ## Troubleshooting
 
-### Bridge not discovered
+**The bridge is not found.** Check that your machine and the bridge share a subnet, or set
+`bridge_ips`. The Hue app shows the bridge's address in its bridge settings.
 
-Check that your machine and bridge are on the same subnet and that mDNS (port 5353
-UDP multicast) is not blocked. Try the N-UPnP path by visiting
-`https://discovery.meethue.com` in a browser. If it returns no results your bridge's
-internet registration may have expired. Use `bridge_ips` in config as the reliable
-fallback.
+**The bridge is paired but the lights do not follow.** Run
+`hypercolor devices list`. A bridge that stays at `known` still needs pairing, has no
+Entertainment area, or is not in a zone yet. If it is `active`, check that the area in use
+contains the lights you expect.
 
-### Error 101 on pairing
+**Another app keeps taking the lights.** Quit Hue Sync or any other Entertainment app, then
+disable and enable the bridge in Hypercolor to reconnect.
 
-The bridge returned "link button not yet pressed." Press the physical link button on
-top of the bridge and retry the `hypercolor devices pair` command within 30 seconds.
-This is not a hard failure.
+**Colors look flat.** Try `hypercolor config set drivers.hue.use_cie_xy false`.
 
-### Streaming starts but lights don't change
-
-Verify an entertainment area is active in the Hue app and that the correct
-`entertainment_config` is set. Check `hypercolor devices list`: an `active` status
-means frames are flowing. A bridge sitting at `known` is missing credentials and
-needs a re-pair.
-
-### Wrong colors
-
-Hue lights use CIE xy color: sRGB colors are converted through a gamut-specific
-matrix. Gamut A covers older bulbs, B mid-generation, C modern entertainment-capable
-lights. If a light shows wrong hues, its gamut type may be absent from the CLIP v2
-metadata; Hypercolor falls back to Gamut C in that case.
-
-## Related pages
-
-- [Network devices overview](@/hardware/network-devices.md): discovery architecture
-  shared across Hue, Nanoleaf, WLED, and Govee
-- [Finding devices](@/guide/finding-devices.md): general device discovery workflow
-- [Layouts](@/studio/layouts.md): positioning Hue zones on the spatial canvas
-- [Compatibility matrix](@/hardware/compatibility.md): supported Hue Bridge entry;
-  attached lights are discovered through the bridge and its Entertainment areas
-- [Network discovery troubleshooting](@/troubleshooting/network-discovery.md)
+See also [Network devices](@/hardware/network-devices.md) and
+[Network device not discovered](@/troubleshooting/network-discovery.md).

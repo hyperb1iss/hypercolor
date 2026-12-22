@@ -13,8 +13,9 @@ on the spatial canvas, the way Hue lights and Govee bulbs do.
 {% <callout type="warning"> %}
 The WiZ driver is **experimental**. It has been tested against a fake device built from
 the community protocol documentation, but not yet on real WiZ hardware. It is enabled by
-default like the other network drivers; if something looks wrong, please open an issue
-with the module name and firmware version from the device diagnostics panel.
+default like the other network drivers; if something looks wrong, please open an issue and
+include the output of `hypercolor devices controls "<light>"`, which has the module name and
+firmware version.
 {% </callout> %}
 
 ## Prerequisites
@@ -38,8 +39,9 @@ too and are skipped.
 hypercolor devices discover --target wiz
 ```
 
-Lights connect automatically. The WiZ local API carries no light names, so lights appear as
-`WiZ Color 1A2B3C` (the end of the MAC address); rename them in Hypercolor.
+New lights wait until you add them to a [zone in Studio](@/studio/device-assignment.md), then
+connect by themselves from then on. The WiZ local API carries no light names, so lights appear
+as `WiZ Color 1A2B3C` (the end of the MAC address); rename them in Hypercolor.
 
 ## Verified controls and the signing key
 
@@ -51,16 +53,17 @@ warning that mentions the signing key. Either:
 - allow all local controls in the WiZ app's security settings, or
 - export your home's signing key from the WiZ app (Home settings, Integrations, Local
   integrations). The export is a small JSON file; copy its `udp_signing_key` value, 32
-  hexadecimal characters, into the config file:
+  hexadecimal characters, into the config file (`hypercolor config path` prints where it is):
 
 ```toml
-# ~/.config/hypercolor/hypercolor.toml
 [drivers.wiz]
 signing_key = "0123456789abcdef0123456789abcdef"
 ```
 
+Then restart the daemon with `hypercolor service restart`.
+
 One key covers every light in the home. Treat it as a secret: anyone with it can control
-your lights on the local network. Hypercolor keeps it out of the driver settings panel and
+your lights on the local network. Hypercolor keeps it out of `hypercolor drivers controls` and
 its logs. If you rotate the key in the WiZ app, update the config.
 
 ## Supported devices
@@ -81,9 +84,8 @@ to each light, the top of the range several independent tools report as reliable
 always sends the newest color. When an effect holds still, the last color is re-sent every
 2 seconds in case a packet was lost. To change the rate:
 
-```toml
-[drivers.wiz]
-max_fps = 10
+```bash
+hypercolor config set drivers.wiz.max_fps 10
 ```
 
 ## Colors
@@ -94,24 +96,21 @@ a low dimming level. WiZ lights cannot dim below their minimum (usually 10%), so
 colors show at that minimum and black turns the light off. The white LEDs inside color
 bulbs stay off for now, so whites are mixed from red, green, and blue.
 
-## Driver controls
+## Settings
 
-| Setting | Default | Effect |
+| Key under `[drivers.wiz]` | Default | Effect |
 |---|---|---|
-| Device IPs | empty | Addresses probed directly during discovery |
-| Broadcast Discovery | on | Send the registration broadcast |
-| Frame Rate | 20 | Color updates per second, 1 to 60 |
+| `device_ips` | `[]` | Addresses contacted directly on every scan |
+| `broadcast_discovery` | `true` | Look for lights with a UDP broadcast; turn off to rely on `device_ips` only |
+| `max_fps` | `20` | Color updates per second, 1 to 60 |
+| `signing_key` | not set | Your home's key for [verified controls](#verified-controls-and-the-signing-key) |
 
-`signing_key` is set only in the config file. Per device, the diagnostics panel shows the
-IP and MAC address, module name, light class, minimum dimming, and firmware.
+[Change a driver setting](@/hardware/network-devices.md#change-a-driver-setting) shows both ways to set these.
 
 ## Manual IP configuration
 
-```toml
-# ~/.config/hypercolor/hypercolor.toml
-[drivers.wiz]
-device_ips = ["192.168.1.50", "192.168.1.51"]
-broadcast_discovery = true
+```bash
+hypercolor config set drivers.wiz.device_ips '["192.168.1.50", "192.168.1.51"]'
 ```
 
 Give your lights DHCP reservations so their addresses stay put. A light that moves to a new
@@ -122,6 +121,11 @@ address is still recognized by its MAC address.
 | Port | Protocol | Purpose |
 |---|---|---|
 | 38899 | UDP | Discovery, configuration queries, and color updates |
+
+## When Hypercolor disconnects
+
+The light holds the last color it received. Pick a scene in the WiZ app, or run
+`hypercolor effects pause` before you stop Hypercolor to leave it dark.
 
 ## Troubleshooting
 
