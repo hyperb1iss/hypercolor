@@ -188,6 +188,27 @@ pub fn ZoneDot(#[prop(into)] color: Signal<Option<String>>) -> impl IntoView {
     }
 }
 
+/// The most zone dots one line shows; the rest are counted.
+const MAX_DOTS: usize = 5;
+
+/// Several zones as a run of dots: the first few, then "+2" for the rest.
+/// The line around it names every zone in words, and sets the gap and the
+/// count's color.
+#[component]
+pub fn ZoneDotRun(colors: Vec<Option<String>>) -> impl IntoView {
+    let more = colors.len().saturating_sub(MAX_DOTS);
+    view! {
+        {colors
+            .into_iter()
+            .take(MAX_DOTS)
+            .map(|color| view! { <ZoneDot color=Signal::stored(color) /> })
+            .collect_view()}
+        {(more > 0).then(|| view! {
+            <span class="tabular-nums" aria-hidden="true">{format!("+{more}")}</span>
+        })}
+    }
+}
+
 /// One zone as every zone picker draws it: its dot, its name, and one
 /// optional status glyph with words for screen readers, all dimmed by
 /// [`OFF_DIM`] while the zone is off. The zone color stays on the

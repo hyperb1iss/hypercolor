@@ -195,7 +195,7 @@ export default canvas.stateful(
         builtinId: 'ambilight',
         category: 'ambient',
         description:
-            'Projects screen edge colors outward — the classic glow-behind-the-monitor look for LEDs around a desk or wall.',
+            'Projects screen edge colors outward, the classic glow-behind-the-monitor look for LEDs around a desk or wall.',
         presets: [
             {
                 controls: {
@@ -227,7 +227,7 @@ export default canvas.stateful(
                     mode: 'Ring',
                     ring_depth: 0.5,
                 },
-                description: 'Deep, mellow ring that bleeds toward the center — cinema bias lighting.',
+                description: 'Deep, mellow ring that bleeds toward the center, like cinema bias lighting.',
                 name: 'Cinema Bias',
             },
         ],

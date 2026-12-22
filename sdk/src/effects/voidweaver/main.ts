@@ -28,18 +28,18 @@ export default effect(
             ],
             {
                 default: 'Sapphire',
-                tooltip: 'Color scheme — 16 palettes from deep ocean to neon fire.',
+                tooltip: 'Color scheme: 16 palettes from deep ocean to neon fire.',
                 group: 'Color',
             },
         ),
         intensity: num('Intensity', [0, 100], 50, {
             step: 1,
-            tooltip: 'Color brightness — crank past 50 for overdriven vibrancy.',
+            tooltip: 'Color brightness. Crank past 50 for overdriven vibrancy.',
             group: 'Color',
         }),
         saturation: num('Saturation', [0, 100], 50, {
             step: 1,
-            tooltip: 'Color richness — low for ghostly wash, high for neon punch.',
+            tooltip: 'Color richness: low for ghostly wash, high for neon punch.',
             group: 'Color',
         }),
         colorShift: toggle('Color Shift', true, {
@@ -48,28 +48,28 @@ export default effect(
         }),
         colorCycle: num('Color Cycle', [0, 100], 50, {
             step: 1,
-            tooltip: 'How fast the palette morphs — 0 freezes color, 100 is hyperdrive.',
+            tooltip: 'How fast the palette morphs. 0 freezes color, 100 is hyperdrive.',
             group: 'Color',
         }),
         pulse: num('Pulse', [0, 100], 0, {
             step: 1,
-            tooltip: 'Rhythmic color breathing — multi-frequency intensity waves.',
+            tooltip: 'Rhythmic color breathing in multi-frequency intensity waves.',
             group: 'Color',
         }),
 
         // ── Motion ───────────────────────────────────────────────
         speed: num('Speed', [1, 10], 5, {
             step: 0.5,
-            tooltip: 'Tunnel flight speed — how fast you fall into the void.',
+            tooltip: 'Tunnel flight speed: how fast you fall into the void.',
             group: 'Motion',
         }),
         reverse: toggle('Reverse', false, {
-            tooltip: 'Flip tunnel direction — ascend instead of descend.',
+            tooltip: 'Flip tunnel direction to ascend instead of descend.',
             group: 'Motion',
         }),
         wave: num('Wave', [0, 100], 0, {
             step: 1,
-            tooltip: 'Motion distortion — organic wave ripples along the tunnel path.',
+            tooltip: 'Motion distortion: organic wave ripples along the tunnel path.',
             group: 'Motion',
         }),
 
@@ -98,14 +98,14 @@ export default effect(
         }),
         tilt: num('Tilt', [0, 100], 50, {
             step: 1,
-            tooltip: 'Camera sway amount — 0 is locked, 100 is seasick.',
+            tooltip: 'Camera sway amount. 0 is locked, 100 is seasick.',
             group: 'Camera',
         }),
 
         // ── Style ────────────────────────────────────────────────
         style: combo('Style', ['Standard', 'Chromatic Shift', 'Phosphor'], {
             default: 'Standard',
-            tooltip: 'Visual post-processing — clean, light-splitting aberration, or retro CRT phosphor.',
+            tooltip: 'Visual post-processing: clean, light-splitting aberration, or retro CRT phosphor.',
             group: 'Style',
         }),
     },

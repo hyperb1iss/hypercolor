@@ -20,7 +20,7 @@ export default effect(
             group: 'Motion',
             step: 1,
             tooltip:
-                'Traveling discharge pulses that zip along arcs — higher values mean deeper, more frequent intensity ripples.',
+                'Traveling discharge pulses that zip along arcs. Higher values mean deeper, more frequent intensity ripples.',
         }),
         intensity: num('Core Heat', [0, 100], 72, {
             group: 'Atmosphere',
@@ -42,7 +42,7 @@ export default effect(
             group: 'Atmosphere',
             step: 1,
             tooltip:
-                'Chromatic refraction splitting along the arcs — rainbow fringing that slowly drifts around the tendrils.',
+                'Chromatic refraction splitting along the arcs, with rainbow fringing that slowly drifts around the tendrils.',
         }),
         speed: num('Charge Rate', [1, 10], 5, {
             group: 'Motion',

@@ -10,23 +10,23 @@ export default effect(
             ['Aurora', 'Crystal', 'Ember', 'Frozen', 'Midnight', 'Neon', 'Psychedelic', 'SilkCircuit'],
             {
                 default: 'SilkCircuit',
-                tooltip: 'Color palette — each transforms the light differently.',
+                tooltip: 'Color palette. Each transforms the light differently.',
                 group: 'Color',
             },
         ),
         brightness: num('Intensity', [0, 100], 70, {
             step: 1,
-            tooltip: 'Overall luminance — crank it to burn bright.',
+            tooltip: 'Overall luminance. Crank it to burn bright.',
             group: 'Color',
         }),
         saturation: num('Saturation', [0, 100], 75, {
             step: 1,
-            tooltip: 'Color vibrancy — higher values push toward neon.',
+            tooltip: 'Color vibrancy. Higher values push toward neon.',
             group: 'Color',
         }),
         motion: combo('Motion', ['Rotate', 'Breathe', 'Spiral', 'Drift', 'Hyperdrive'], {
             default: 'Rotate',
-            tooltip: 'Movement style — Hyperdrive combines everything.',
+            tooltip: 'Movement style. Hyperdrive combines everything.',
             group: 'Motion',
         }),
         speed: num('Speed', [1, 10], 5, {
@@ -36,27 +36,27 @@ export default effect(
         }),
         pulse: num('Pulse', [0, 100], 40, {
             step: 1,
-            tooltip: 'Breathing intensity — rhythmic zoom and brightness waves.',
+            tooltip: 'Breathing intensity: rhythmic zoom and brightness waves.',
             group: 'Motion',
         }),
         segments: num('Symmetry', [3, 12], 8, {
             step: 1,
-            tooltip: 'Kaleidoscope fold count — more segments, more fractal mirrors.',
+            tooltip: 'Kaleidoscope fold count: more segments, more fractal mirrors.',
             group: 'Geometry',
         }),
         zoom: num('Scale', [0, 100], 50, {
             step: 1,
-            tooltip: 'Pattern magnification — low zooms out, high zooms in.',
+            tooltip: 'Pattern magnification: low zooms out, high zooms in.',
             group: 'Geometry',
         }),
         complexity: num('Refraction', [0, 100], 72, {
             step: 1,
-            tooltip: 'Fractal detail depth — higher adds crystalline layers.',
+            tooltip: 'Fractal detail depth. Higher adds crystalline layers.',
             group: 'Geometry',
         }),
         warp: num('Distortion', [0, 100], 55, {
             step: 1,
-            tooltip: 'Domain warp intensity — bends space itself.',
+            tooltip: 'Domain warp intensity. Bends space itself.',
             group: 'Geometry',
         }),
     },

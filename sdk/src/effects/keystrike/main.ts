@@ -280,7 +280,7 @@ export default canvas(
                     idleGlow: 18,
                     brightness: 80,
                 },
-                description: 'Electric purple and cyan ripples on a slow violet breath — the house look.',
+                description: 'Electric purple and cyan ripples on a slow violet breath. The house look.',
                 name: 'SilkCircuit',
             },
             {

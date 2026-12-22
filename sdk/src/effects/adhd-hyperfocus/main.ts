@@ -22,7 +22,7 @@ export default effect(
             {
                 default: 'Hyperfocus',
                 group: 'Color',
-                tooltip: 'Color palette — each named for a neurotransmitter or mental state',
+                tooltip: 'Color palette, each named for a neurotransmitter or mental state',
             },
         ),
         energy: num('Energy', [10, 200], 140, {

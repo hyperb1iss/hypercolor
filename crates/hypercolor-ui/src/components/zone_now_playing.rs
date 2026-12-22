@@ -399,27 +399,50 @@ pub fn SidebarZoneLevel(#[prop(into)] pick: Signal<bool>) -> impl IntoView {
     }
 }
 
+/// A zone an effect is assigned to, as its card names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssignedZone {
+    /// The zone's name, and why the effect is not showing there when it
+    /// is not.
+    pub label: String,
+    pub color: Option<String>,
+}
+
+/// "Assigned to Desk, Shelf (paused)".
+#[must_use]
+pub fn assigned_to(zones: &[AssignedZone]) -> String {
+    let labels = zones
+        .iter()
+        .map(|zone| zone.label.as_str())
+        .collect::<Vec<_>>();
+    format!("Assigned to {}", labels.join(", "))
+}
+
 /// A scene assignment describes the stack, never device delivery.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Assignment {
     pub(crate) enabled: bool,
-    pub(crate) labels: Vec<String>,
+    pub(crate) zones: Vec<AssignedZone>,
 }
 
 impl Assignment {
-    fn record(&mut self, name: &str, paused: bool, enabled: bool) {
+    fn record(&mut self, name: &str, color: Option<&String>, paused: bool, enabled: bool) {
         self.enabled |= !paused && enabled;
-        self.labels.push(if !enabled {
+        let label = if !enabled {
             format!("{name} (layer off)")
         } else if paused {
             format!("{name} (paused)")
         } else {
             name.to_owned()
+        };
+        self.zones.push(AssignedZone {
+            label,
+            color: color.cloned(),
         });
     }
 
     pub(crate) fn label(&self) -> String {
-        format!("Assigned to {}", self.labels.join(", "))
+        assigned_to(&self.zones)
     }
 }
 
@@ -443,6 +466,7 @@ pub(crate) fn effect_assignments() -> Assignments {
                     let name = crate::zones::surface::zone_display_name(&zone.name, zone.role);
                     assignments.entry(id.to_string()).or_default().record(
                         &name,
+                        zone.color.as_ref(),
                         paused || !zone.enabled,
                         layer.enabled,
                     );

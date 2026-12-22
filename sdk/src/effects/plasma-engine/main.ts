@@ -126,7 +126,7 @@ export default effect(
                     theme: 'Custom',
                 },
                 description:
-                    'Manual override engaged — three raw color feeds spliced straight into the containment field. Repaint the plasma with any spectrum you dare.',
+                    'Manual override engaged: three raw color feeds spliced straight into the containment field. Repaint the plasma with any spectrum you dare.',
                 name: 'Chromatic Override',
             },
         ],

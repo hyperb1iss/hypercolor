@@ -1359,7 +1359,7 @@ pub fn CanvasPreview(
                                 px-2 py-0.5 rounded-full bg-black/70 backdrop-blur-sm \
                                 text-micro font-mono uppercase tracking-wider">
                         {move || if capture_focused.get() {
-                            view! { <span class="text-accent">"Input live — Esc releases"</span> }
+                            view! { <span class="text-accent">"Input live, Esc releases"</span> }
                                 .into_any()
                         } else {
                             view! { <span class="text-white/80">"Click canvas to capture input"</span> }

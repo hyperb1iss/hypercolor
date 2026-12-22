@@ -922,7 +922,7 @@ export default canvas.stateful(
                     speed: 2,
                 },
                 description:
-                    'The edge of a collapsing star. Broad glacial rings hang suspended as slow shockwaves radiate outward — every pulse a gravitational echo.',
+                    'The edge of a collapsing star. Broad glacial rings hang suspended as slow shockwaves radiate outward, every pulse a gravitational echo.',
                 name: 'Event Horizon',
             },
             {

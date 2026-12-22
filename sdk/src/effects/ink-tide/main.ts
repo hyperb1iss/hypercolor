@@ -8,7 +8,7 @@ export default effect(
         flow: num('Fold Depth', [0, 100], 70, {
             group: 'Motion',
             step: 1,
-            tooltip: 'How far the ink spreads — low values leave more dark water visible.',
+            tooltip: 'How far the ink spreads. Low values leave more dark water visible.',
         }),
         palette: combo('Theme', ['Abyss', 'Arctic', 'Molten', 'Phantom', 'Poison', 'Sakura'], {
             default: 'Sakura',
@@ -28,7 +28,7 @@ export default effect(
         turbulence: num('Detail', [0, 100], 60, {
             group: 'Motion',
             step: 1,
-            tooltip: 'Spatial complexity — higher values create finer ink structures.',
+            tooltip: 'Spatial complexity. Higher values create finer ink structures.',
         }),
     },
     {

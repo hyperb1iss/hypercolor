@@ -181,21 +181,52 @@ test("nothing on a phone draws over the open Dashboard menu", async ({ page }) =
   await expect.poll(strangers).toEqual([]);
 });
 
+const PULSE = {
+  id: "44444444-4444-4444-8444-444444444444", name: "Test Pulse",
+  description: "A test effect", author: "Tests", category: "ambient",
+  source: "native", runnable: true, tags: [], version: "1", audio_reactive: true,
+};
+
+/** A zone playing the test effect. */
+const pulsing = (id, name, role, enabled, color) => ({
+  id, name, role, enabled, color, brightness: 0.7, members: [], layout: { placements: [] },
+  layers: [{ ...layer(BASE, PULSE.name), source: { type: "effect", effect_id: PULSE.id } }],
+});
+
+const roomOf = (zones) => ({
+  id: "33333333-3333-4333-8333-333333333333", name: "Room", kind: "named",
+  is_default: false, revision: 8, run_epoch: "0b6f2b57-6e0c-4d7c-9a51-7c1d1f0e2a10", zones,
+});
+
+/** The dots in front of an effect card's "Assigned to" words. */
+const assignedDots = (assignment) => assignment.locator("xpath=preceding-sibling::*[1]/*");
+
+test("An effect card counts the zones it has no room to dot", async ({ page }) => {
+  const names = ["Desk", "Shelf", "Case", "Wall", "Floor", "Door"];
+  const scene = roomOf(names.map((name, index) => pulsing(
+    `22222222-2222-4222-8222-22222222222${index}`, name, index ? "custom" : "primary", true, "#80ffea",
+  )));
+  // The daemon's own pause state would add itself to the card's words.
+  await page.routeWebSocket(/\/api\/v1\/ws(?:\?|$)/, () => {});
+  await page.route("**/api/v1/scene", (route) => route.fulfill({
+    json: envelope(scene), headers: daemonHeaders(scene, { fence: true }),
+  }));
+  await page.route("**/api/v1/effects", (route) => route.fulfill({
+    json: envelope({ items: [PULSE], total: 1 }),
+  }));
+  await page.goto(getStack().appOrigin + "/effects");
+  const dots = assignedDots(page.getByText(`Assigned to ${names.join(", ")}`, { exact: true }));
+  await expect(dots).toHaveCount(6);
+  await expect(dots.nth(4)).toHaveCSS("background-color", "rgb(128, 255, 234)");
+  await expect(dots.nth(5)).toHaveText("+1");
+});
+
 test("Favorites and phone Browse agree about paused assignments and the target", async ({ page }) => {
-  const effect = {
-    id: "44444444-4444-4444-8444-444444444444", name: "Test Pulse",
-    description: "A test effect", author: "Tests", category: "ambient",
-    source: "native", runnable: true, tags: [], version: "1", audio_reactive: true,
-  };
-  const zone = (id, name, role, enabled) => ({
-    id, name, role, enabled, brightness: 0.7, members: [], layout: { placements: [] },
-    layers: [{ ...layer(BASE, effect.name), source: { type: "effect", effect_id: effect.id } }],
-  });
-  const scene = {
-    id: "33333333-3333-4333-8333-333333333333", name: "Room", kind: "named",
-    is_default: false, revision: 8, run_epoch: "0b6f2b57-6e0c-4d7c-9a51-7c1d1f0e2a10",
-    zones: [zone(FIRST, "Desk", "primary", true), zone(SECOND, "Theater", "custom", false)],
-  };
+  const effect = PULSE;
+  const scene = roomOf([
+    pulsing(FIRST, "Desk", "primary", true, "#80ffea"),
+    pulsing(SECOND, "Theater", "custom", false, "#ff6ac1"),
+  ]);
   let socket;
   await page.routeWebSocket(/\/api\/v1\/ws(?:\?|$)/, (route) => { socket = route; });
   await page.route("**/api/v1/scene", (route) => route.fulfill({
@@ -248,6 +279,12 @@ test("Favorites and phone Browse agree about paused assignments and the target",
     await expect(assignment).toBeVisible();
     // The active favorite pulses continuously. Hit its visible center as a finger would.
     const card = page.getByRole("button", { name: /Assigned to Desk, Theater/ });
+    if (path === "/effects") {
+      const dots = assignedDots(assignment);
+      await expect(dots).toHaveCount(2);
+      await expect(dots.nth(0)).toHaveCSS("background-color", "rgb(128, 255, 234)");
+      await expect(dots.nth(1)).toHaveCSS("background-color", "rgb(255, 106, 193)");
+    }
     const { x, y, width, height } = await card.boundingBox();
     await page.touchscreen.tap(x + width / 2, y + height / 2);
     await expect.poll(() => applies[index]).toBe(SECOND);

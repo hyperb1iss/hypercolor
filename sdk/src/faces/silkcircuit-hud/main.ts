@@ -31,6 +31,7 @@ import {
     SmoothedColor,
     UI_FONT_FAMILIES,
 } from '../shared/dom'
+import { createLineFit } from '../shared/typography'
 
 const STYLE_ID = 'hc-face-silkcircuit-hud'
 
@@ -49,6 +50,9 @@ function requireParentElement(element: Element, selector: string): HTMLElement {
     }
     return parent
 }
+
+/** The column the clock, readouts, and bars share. */
+const COLUMN = { maxWidth: 420, share: 0.78 }
 
 const STYLES = `
 .hc-silk-hud {
@@ -77,7 +81,7 @@ const STYLES = `
     gap: 18px;
     align-items: center;
     text-align: center;
-    width: min(78%, 420px);
+    width: min(${COLUMN.share * 100}%, ${COLUMN.maxWidth}px);
 }
 
 .hc-silk-hud__clock {
@@ -91,12 +95,11 @@ const STYLES = `
     display: inline-flex;
     align-items: baseline;
     justify-content: center;
-    gap: 8px;
+    gap: 0.095em;
     font-family: var(--hero-font);
     font-size: calc(var(--clock-size) * 1px);
     font-weight: 600;
     line-height: 0.86;
-    letter-spacing: 0.015em;
     color: var(--hero-ink);
     font-variant-numeric: tabular-nums lining-nums;
     font-feature-settings: 'tnum' 1, 'lnum' 1;
@@ -108,12 +111,14 @@ const STYLES = `
 .hc-silk-hud__slot {
     display: inline-flex;
     flex-direction: row;
+    gap: 0.015em;
     justify-content: center;
 }
 
 .hc-silk-hud__digit {
     display: inline-flex;
-    width: 0.66ch;
+    flex: none;
+    width: 1ch;
     justify-content: center;
 }
 
@@ -510,6 +515,7 @@ function buildHud(ctx: FaceContext, wide: boolean) {
         root.appendChild(background)
 
         const clockEl = requireElement<HTMLDivElement>(root, '.hc-silk-hud__clock')
+        const fitTime = createLineFit(requireElement<HTMLDivElement>(root, '.hc-silk-hud__time'))
         const hoursTensEl = requireElement<HTMLSpanElement>(root, '.hc-silk-hud__hours-tens')
         const hoursOnesEl = requireElement<HTMLSpanElement>(root, '.hc-silk-hud__hours-ones')
         const minutesTensEl = requireElement<HTMLSpanElement>(root, '.hc-silk-hud__minutes-tens')
@@ -568,7 +574,6 @@ function buildHud(ctx: FaceContext, wide: boolean) {
             root.style.setProperty('--ui-font', `"${controls.uiFont as string}", sans-serif`)
             // Wide strips size off the panel height so the row stays put.
             const sizeScale = wide ? (ctx.height / 480) * 1.55 : 1
-            root.style.setProperty('--clock-size', `${(controls.clockSize as number) * sizeScale}`)
             root.style.setProperty('--metric-size', `${(controls.metricSize as number) * sizeScale}`)
             root.style.setProperty(
                 '--detail-size',
@@ -606,6 +611,16 @@ function buildHud(ctx: FaceContext, wide: boolean) {
             const showBarLabels = controls.showBarLabels as boolean
 
             clockEl.classList.toggle('hc-silk-hud__hidden', !showClock)
+            // On a strip the clock shares a row with the readouts, and a third
+            // of the panel is its part.
+            const clockRoom = wide ? ctx.width / 3 : Math.min(ctx.width * COLUMN.share, COLUMN.maxWidth)
+            const clockSize = fitTime(
+                (controls.clockSize as number) * sizeScale,
+                clockRoom,
+                controls.heroFont as string,
+                time,
+            )
+            root.style.setProperty('--clock-size', `${clockSize}`)
             dateEl.classList.toggle('hc-silk-hud__hidden', !showDate)
             metricsEl.classList.toggle('hc-silk-hud__hidden', !showMetrics)
             cpuLabelEl.classList.toggle('hc-silk-hud__hidden', !showMetricLabels)

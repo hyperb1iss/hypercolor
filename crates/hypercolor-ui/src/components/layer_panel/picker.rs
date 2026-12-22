@@ -319,7 +319,7 @@ fn MediaTab(
         {move || {
             if filtered.get().is_empty() {
                 view! {
-                    <PickerEmpty detail="No matching media — upload from the Media library" />
+                    <PickerEmpty detail="No matching media. Upload some from the Media library." />
                 }.into_any()
             } else {
                 view! {

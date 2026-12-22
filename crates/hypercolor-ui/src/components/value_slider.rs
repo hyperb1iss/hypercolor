@@ -321,9 +321,11 @@ pub fn ValueSlider(
 
     // Stacked, the pieces sit on a grid rather than in a wrapper of their
     // own, so the label and its track stay siblings either way.
+    // The thumb is taller than the track's row, so the rows stand apart; a
+    // touch track is tall enough to hold its thumb.
     let (frame, track_class) = if stacked {
         (
-            "group grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-0.5 pb-2.5",
+            "group grid grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-0.5 gap-y-1 pb-2.5 pointer-coarse:gap-y-0",
             "slider-silk col-span-3 col-start-1 row-start-2 w-full cursor-pointer pointer-coarse:-my-2.5",
         )
     } else {

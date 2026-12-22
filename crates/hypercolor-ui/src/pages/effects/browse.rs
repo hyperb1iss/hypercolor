@@ -102,9 +102,9 @@ pub fn BrowsePane(
         });
         let is_favorite =
             Signal::derive(move || fx.favorite_ids.with(|ids| ids.contains(&favorite_id)));
-        let active_zone_names = Signal::derive(move || {
+        let active_zones = Signal::derive(move || {
             assignment.with(|item| match item {
-                Some(item) if zones_ctx.multi_zone.get() || !item.enabled => item.labels.clone(),
+                Some(item) if zones_ctx.multi_zone.get() || !item.enabled => item.zones.clone(),
                 _ => Vec::new(),
             })
         });
@@ -113,7 +113,7 @@ pub fn BrowsePane(
                 effect=effect
                 is_active=is_active
                 is_favorite=is_favorite
-                active_zone_names=active_zone_names
+                active_zones=active_zones
                 on_apply=on_apply
                 on_toggle_favorite=on_toggle_favorite
                 index=index
