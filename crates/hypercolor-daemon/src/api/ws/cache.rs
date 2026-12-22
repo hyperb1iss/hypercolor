@@ -623,6 +623,10 @@ fn cached_canvas_binary(
     requested_width: u32,
     requested_height: u32,
 ) -> Option<Bytes> {
+    // The watch starts with CanvasFrame::empty() until a producer publishes.
+    if canvas.width == 0 && canvas.height == 0 && canvas.rgba_bytes().is_empty() {
+        return None;
+    }
     let size = resolve_canvas_output_size(
         canvas.width,
         canvas.height,
