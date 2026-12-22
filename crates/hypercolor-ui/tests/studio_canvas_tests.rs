@@ -1,12 +1,20 @@
 //! Contract tests for the Studio canvas: which box a press means, and
-//! when a box shows its name.
+//! how the boxes are named.
 
-use hypercolor_types::spatial::{LedTopology, NormalizedPosition, Output, Winding};
-use hypercolor_ui::components::layout_canvas::labels::{
-    LabelBox, LabelMode, LabelRoom, Visibility, callout_offset, detail_line, group_caption,
-    label_extent, label_mode, label_rooms, union_bounds, visibility_class,
+use std::collections::HashSet;
+
+use hypercolor_types::spatial::{
+    EdgeBehavior, LedTopology, NormalizedPosition, Output, OutputComponent, SamplingMode,
+    SpatialLayout, Winding,
 };
-use hypercolor_ui::components::layout_canvas::picking::{HitBox, hit_stack, pick_hit};
+use hypercolor_ui::components::layout_canvas::labels::{
+    LabelBox, canvas_summary, caption_center, clear_labels, detail_line, group_caption,
+    label_extent, names_at_rest, output_caption, pile_label, union_bounds,
+};
+use hypercolor_ui::components::layout_canvas::picking::{
+    HitBox, held_hit, hit_stack, pick_hit, selection_depth, wears_handles,
+};
+use hypercolor_ui::compound_selection::CompoundDepth;
 
 fn hit(id: &str, center: (f32, f32), half: (f32, f32), order: usize) -> HitBox {
     HitBox {
@@ -137,6 +145,97 @@ fn alt_press_skips_boxes_that_select_the_same_device() {
     assert_eq!(next(Some("strip")).as_deref(), Some("pads"));
 }
 
+fn ids(names: &[&str]) -> HashSet<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+#[test]
+fn a_press_takes_hold_of_what_is_already_selected() {
+    let stack = ["fan".to_owned(), "strip".to_owned(), "case".to_owned()];
+    let held = |selected: &[&str], primary| held_hit(&stack, &ids(selected), primary);
+    assert_eq!(
+        held(&["case"], None).as_deref(),
+        Some("case"),
+        "a big box under two small ones is still the one picked"
+    );
+    assert_eq!(held(&["case", "strip"], None).as_deref(), Some("strip"));
+    assert_eq!(
+        held(&["case", "strip"], Some("case")).as_deref(),
+        Some("case"),
+        "the box pressed last keeps the grip"
+    );
+    assert_eq!(held(&["case"], Some("elsewhere")).as_deref(), Some("case"));
+    assert_eq!(held(&["elsewhere"], None), None);
+    assert_eq!(held(&[], None), None);
+}
+
+#[test]
+fn only_the_pressed_box_of_a_whole_device_wears_handles() {
+    assert!(wears_handles(false, 0), "alone from its device");
+    assert!(wears_handles(true, 15), "the box pressed last");
+    assert!(!wears_handles(false, 15), "one of a device selected whole");
+}
+
+fn member(id: &str, device: &str, slot: Option<&str>) -> Output {
+    let mut output = ring_output(id);
+    output.device_id = device.to_owned();
+    output.attachment = slot.map(|slot| OutputComponent {
+        template_id: String::new(),
+        slot_id: slot.to_owned(),
+        instance: 0,
+        led_start: None,
+        led_count: None,
+        led_mapping: None,
+    });
+    output
+}
+
+#[test]
+fn a_selection_made_off_the_canvas_sets_how_deep_the_next_click_reaches() {
+    let rig = SpatialLayout {
+        id: "zone".to_owned(),
+        name: "Zone".to_owned(),
+        description: None,
+        canvas_width: 640,
+        canvas_height: 480,
+        zones: vec![
+            member("key", "keyboard", None),
+            member("fan-1", "hub", Some("front")),
+            member("fan-2", "hub", Some("front")),
+            member("fan-3", "hub", Some("rear")),
+            member("fan-4", "hub", Some("rear")),
+        ],
+        default_sampling_mode: SamplingMode::Bilinear,
+        default_edge_behavior: EdgeBehavior::Clamp,
+        version: 1,
+    };
+    let depth = |names: &[&str]| selection_depth(&rig, &ids(names));
+    let hub = || "hub".to_owned();
+    assert_eq!(depth(&[]), CompoundDepth::Root);
+    assert_eq!(depth(&["key"]), CompoundDepth::Root, "all a device has");
+    assert_eq!(
+        depth(&["fan-1", "fan-2", "fan-3", "fan-4"]),
+        CompoundDepth::Root
+    );
+    assert_eq!(depth(&["key", "fan-1"]), CompoundDepth::Root, "two devices");
+    assert_eq!(
+        depth(&["fan-1"]),
+        CompoundDepth::Slot {
+            device_id: hub(),
+            slot_id: "front".to_owned(),
+        }
+    );
+    assert_eq!(
+        depth(&["fan-1", "fan-2"]),
+        CompoundDepth::Device { device_id: hub() },
+        "a whole slot is picked from the device's level"
+    );
+    assert_eq!(
+        depth(&["fan-1", "fan-3"]),
+        CompoundDepth::Device { device_id: hub() }
+    );
+}
+
 // ── Labels ──────────────────────────────────────────────────────────────
 
 fn label(id: &str, center: (f32, f32), size: (f32, f32), chars: usize, z: usize) -> LabelBox {
@@ -173,66 +272,32 @@ fn a_box_holds_its_name_when_the_name_and_led_count_fit() {
 
 #[test]
 fn a_box_painted_above_covers_the_name_beneath_it() {
-    let rooms = label_rooms(&[
+    let clear = clear_labels(&[
         label("case", (200.0, 150.0), (300.0, 200.0), 10, 10),
         label("fan", (200.0, 150.0), (30.0, 30.0), 10, 12),
         label("desk", (500.0, 150.0), (160.0, 80.0), 10, 11),
     ]);
-    assert_eq!(rooms["case"], LabelRoom::Covered);
-    assert_eq!(rooms["fan"], LabelRoom::TooSmall);
-    assert_eq!(rooms["desk"], LabelRoom::Clear);
+    assert_eq!(clear, ids(&["desk"]), "case is covered, fan too small");
 }
 
 #[test]
 fn a_box_painted_below_never_covers_the_name_above_it() {
-    let rooms = label_rooms(&[
-        label("lifted", (200.0, 150.0), (200.0, 100.0), 8, 10_000),
+    let clear = clear_labels(&[
+        label("upper", (200.0, 150.0), (200.0, 100.0), 8, 12),
         label("under", (200.0, 150.0), (400.0, 300.0), 8, 10),
     ]);
-    assert_eq!(rooms["lifted"], LabelRoom::Clear);
-    assert_eq!(rooms["under"], LabelRoom::Covered);
+    assert_eq!(clear, ids(&["upper"]));
 }
 
 #[test]
-fn names_show_at_rest_on_hover_or_on_selection() {
-    let shown = Visibility::Shown;
-    let hover = Visibility::OnHover;
-    let hidden = Visibility::Hidden;
-    let mode = |inside, callout| LabelMode { inside, callout };
-    assert_eq!(
-        label_mode(LabelRoom::Clear, false, false),
-        mode(shown, hidden)
+fn a_layout_names_itself_only_when_most_of_it_can() {
+    assert!(names_at_rest(1, 1));
+    assert!(names_at_rest(2, 4));
+    assert!(
+        !names_at_rest(5, 48),
+        "five names among 48 lights are noise"
     );
-    assert_eq!(
-        label_mode(LabelRoom::Covered, false, false),
-        mode(hover, hidden)
-    );
-    assert_eq!(
-        label_mode(LabelRoom::Covered, true, false),
-        mode(shown, hidden)
-    );
-    assert_eq!(
-        label_mode(LabelRoom::TooSmall, false, false),
-        mode(hidden, hover)
-    );
-    assert_eq!(
-        label_mode(LabelRoom::TooSmall, true, false),
-        mode(hidden, hover)
-    );
-    assert_eq!(
-        label_mode(LabelRoom::TooSmall, true, true),
-        mode(hidden, shown)
-    );
-}
-
-#[test]
-fn visibility_maps_to_hover_aware_classes() {
-    assert_eq!(visibility_class(Visibility::Shown), "opacity-100");
-    assert_eq!(
-        visibility_class(Visibility::OnHover),
-        "opacity-0 group-hover:opacity-100"
-    );
-    assert_eq!(visibility_class(Visibility::Hidden), "opacity-0");
+    assert!(!names_at_rest(0, 0));
 }
 
 #[test]
@@ -251,41 +316,41 @@ fn close(actual: (f32, f32), expected: (f32, f32)) -> bool {
 }
 
 #[test]
-fn a_callout_sits_centered_over_the_bounds_it_names() {
-    // Half the bounds, a 5 px gap, and half the callout's own 18 px.
-    let offset = callout_offset((320.0, 240.0), (20.0, 12.0), 18, CANVAS);
-    assert!(close(offset, (0.0, -26.0)), "{offset:?}");
+fn a_caption_sits_centered_over_the_bounds_it_names() {
+    // Half the bounds, a 5 px gap, and half the caption's own 18 px.
+    let center = caption_center((320.0, 240.0), (20.0, 12.0), 18, CANVAS);
+    assert!(close(center, (320.0, 214.0)), "{center:?}");
 }
 
 #[test]
-fn a_callout_the_canvas_clips_above_sits_below() {
-    let offset = callout_offset((320.0, 14.0), (20.0, 12.0), 18, CANVAS);
-    assert!(close(offset, (0.0, 26.0)), "{offset:?}");
+fn a_caption_the_canvas_clips_above_sits_below() {
+    let center = caption_center((320.0, 14.0), (20.0, 12.0), 18, CANVAS);
+    assert!(close(center, (320.0, 40.0)), "{center:?}");
 }
 
 #[test]
-fn a_callout_with_no_room_either_way_stays_inside_the_top_edge() {
-    // Bounds as tall as the canvas: the callout keeps its margin from the
+fn a_caption_with_no_room_either_way_stays_inside_the_top_edge() {
+    // Bounds as tall as the canvas: the caption keeps its margin from the
     // top edge instead of leaving the canvas.
-    let offset = callout_offset((320.0, 240.0), (40.0, 240.0), 18, CANVAS);
-    assert!(close(offset, (0.0, 13.0 - 240.0)), "{offset:?}");
+    let center = caption_center((320.0, 240.0), (40.0, 240.0), 18, CANVAS);
+    assert!(close(center, (320.0, 13.0)), "{center:?}");
 }
 
 #[test]
-fn a_callout_slides_sideways_to_keep_its_width_on_the_canvas() {
+fn a_caption_slides_sideways_to_keep_its_width_on_the_canvas() {
     // 20 characters draw 124 px wide, so the center stays 66 px in.
-    let left = callout_offset((10.0, 240.0), (8.0, 8.0), 20, CANVAS);
-    assert!(close(left, (56.0, -22.0)), "{left:?}");
-    let right = callout_offset((630.0, 240.0), (8.0, 8.0), 20, CANVAS);
-    assert!(close(right, (-56.0, -22.0)), "{right:?}");
-    let inside = callout_offset((300.0, 240.0), (8.0, 8.0), 20, CANVAS);
-    assert!(close(inside, (0.0, -22.0)), "{inside:?}");
+    let left = caption_center((10.0, 240.0), (8.0, 8.0), 20, CANVAS);
+    assert!(close(left, (66.0, 218.0)), "{left:?}");
+    let right = caption_center((630.0, 240.0), (8.0, 8.0), 20, CANVAS);
+    assert!(close(right, (574.0, 218.0)), "{right:?}");
+    let inside = caption_center((300.0, 240.0), (8.0, 8.0), 20, CANVAS);
+    assert!(close(inside, (300.0, 218.0)), "{inside:?}");
 }
 
 #[test]
-fn a_callout_wider_than_the_canvas_centers_on_it() {
-    let offset = callout_offset((100.0, 240.0), (8.0, 8.0), 200, CANVAS);
-    assert!(close(offset, (220.0, -22.0)), "{offset:?}");
+fn a_caption_wider_than_the_canvas_centers_on_it() {
+    let center = caption_center((100.0, 240.0), (8.0, 8.0), 200, CANVAS);
+    assert!(close(center, (320.0, 218.0)), "{center:?}");
 }
 
 #[test]
@@ -308,6 +373,19 @@ fn a_group_caption_names_its_device_and_counts_its_outputs() {
         "Canvas 449E \u{b7} 21 outputs"
     );
     assert_eq!(group_caption(None, 7), "7 outputs");
+}
+
+#[test]
+fn an_output_caption_leads_with_its_device_once() {
+    assert_eq!(
+        output_caption(Some("Prism S"), "Strimer", "120 LEDs"),
+        "Prism S \u{b7} Strimer \u{b7} 120 LEDs"
+    );
+    assert_eq!(
+        output_caption(Some("K70"), "K70", "104 LEDs"),
+        "K70 \u{b7} 104 LEDs"
+    );
+    assert_eq!(output_caption(None, "Desk", "1 LED"), "Desk \u{b7} 1 LED");
 }
 
 #[test]
@@ -370,4 +448,19 @@ fn polygon_boundaries_support_concave_shapes_and_reject_invalid_vertices() {
         vertices: vec![NormalizedPosition::new(f32::NAN, 0.0); 3],
     };
     assert!(polygons::svg_points(Some(&invalid)).is_none());
+}
+
+#[test]
+fn the_resting_bar_counts_devices_and_their_outputs() {
+    assert_eq!(canvas_summary(1, 1), "1 device");
+    assert_eq!(canvas_summary(4, 4), "4 devices", "one output each");
+    assert_eq!(canvas_summary(1, 6), "1 device, 6 outputs");
+    assert_eq!(canvas_summary(25, 48), "25 devices, 48 outputs");
+}
+
+#[test]
+fn a_pile_lists_each_output_under_its_device() {
+    assert_eq!(pile_label(Some("Case hub"), "Fan 2"), "Case hub · Fan 2");
+    assert_eq!(pile_label(Some("Desk strip"), "Desk strip"), "Desk strip");
+    assert_eq!(pile_label(None, "Fan 2"), "Fan 2");
 }

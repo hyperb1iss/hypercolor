@@ -32,6 +32,12 @@
     opacity: 1;
 }
 
+/* A name written straight on the live picture: whatever color is under it,
+   the edge of each letter stays dark. */
+.canvas-name {
+    text-shadow: 0 0 2px rgb(0 0 0 / 0.95), 0 1px 3px rgb(0 0 0 / 0.8);
+}
+
 .studio-composition-panel,
 .studio-device-drawer {
     transition: translate 240ms var(--ease-silk);

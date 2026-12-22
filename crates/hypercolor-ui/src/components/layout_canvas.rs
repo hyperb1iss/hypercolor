@@ -14,7 +14,7 @@
 //! the press-time geometry without touching the layout.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use leptos::ev;
@@ -38,7 +38,6 @@ use crate::pointer_gesture::{
     GestureEnd, PointerEnd, PointerGesture, Press, capture_pointer, holds_capture,
     listener_element, suppress_press_defaults,
 };
-use crate::style_utils::device_accent_colors;
 use hypercolor_types::spatial::{NormalizedPosition, Output};
 
 mod interaction;
@@ -50,11 +49,11 @@ mod render;
 pub(crate) mod stacking;
 
 use interaction::{DragRuntime, InteractionKind, collect_zone_elements, pointer_to_normalized};
-use labels::{LabelBox, LabelRoom, visibility_class};
-use overlays::{CanvasDepthBreadcrumb, CompoundBoundingBoxOutline};
+use labels::LabelBox;
+use overlays::CanvasDepthBreadcrumb;
 use picking::HitBox;
 use render::{
-    ZoneRenderData, level_callout_transform, ring_inner_style, rotated_cursor, upright_label_style,
+    BoxLook, ZoneRenderData, handle_inset, is_ring, rotated_cursor, upright_label_style,
     zone_position_style, zone_shape_style,
 };
 
@@ -62,7 +61,7 @@ use render::{
 /// lifted again for the box pressed last.
 fn paint_order(
     id: &str,
-    selected: &std::collections::HashSet<String>,
+    selected: &HashSet<String>,
     primary: Option<&str>,
     ranks: &HashMap<String, usize>,
 ) -> usize {
@@ -75,24 +74,44 @@ fn paint_order(
     )
 }
 
-/// The dark pill a name wears beside the box or the group it names.
-const CALLOUT_CLASS: &str = "absolute text-micro font-mono whitespace-nowrap pointer-events-none \
-                             px-2 py-0.5 rounded bg-black/80";
+/// The caption paints over every box, the pressed one included.
+const CAPTION_Z: usize = 40_000;
 
-/// The group caption paints over every box, the pressed one included.
-const GROUP_CAPTION_Z: usize = 40_000;
+/// The resize handles and the corner of the box each one sits on.
+const HANDLES: [(ResizeHandle, &str, &str); 4] = [
+    (ResizeHandle::NorthWest, "top", "left"),
+    (ResizeHandle::NorthEast, "top", "right"),
+    (ResizeHandle::SouthWest, "bottom", "left"),
+    (ResizeHandle::SouthEast, "bottom", "right"),
+];
 
-/// The one caption over the boxes the device pane points at together.
+/// The one name the canvas writes over its boxes.
 #[derive(Clone, Debug, PartialEq)]
-struct GroupCaption {
+struct Caption {
     text: String,
     /// The caption's center on the viewport, in pixels.
     position: (f32, f32),
-    /// The owning device's accent, when one device owns the whole group.
-    rgb: Option<String>,
 }
 
-/// What a box shows: its geometry style, accent, and identity.
+/// What an output is called beside its device's name: the device pane's own
+/// word for it when it has one.
+pub(crate) fn output_name(
+    output: &Output,
+    devices: &[api::DeviceSummary],
+    attachment_profiles: &HashMap<String, api::DeviceComponentsResponse>,
+) -> String {
+    layout_utils::rail_output_name(output, devices).map_or_else(
+        || layout_utils::effective_zone_display(output, devices, attachment_profiles).label,
+        |rail| rail.name,
+    )
+}
+
+/// The device an output belongs to, by name.
+fn output_device(output: &Output, devices: &[api::DeviceSummary]) -> Option<String> {
+    layout_utils::effective_device_name(&output.device_id, devices)
+}
+
+/// What a box shows: its geometry style and its identity.
 fn zone_render_data(
     zone: &Output,
     canvas_aspect: f32,
@@ -100,25 +119,26 @@ fn zone_render_data(
     attachment_profiles: &HashMap<String, api::DeviceComponentsResponse>,
 ) -> ZoneRenderData {
     let rotation = zone.rotation.to_degrees();
-    let (primary, secondary) = device_accent_colors(&zone.device_id);
     let display = layout_utils::effective_zone_display(zone, devices, attachment_profiles);
     let drawn = layout_geometry::DrawnBox::of(zone, canvas_aspect);
     let detail = labels::detail_line(
         zone.topology.led_count(),
         layout_utils::display_resolution(zone, devices),
     );
-    let callout_name = layout_utils::rail_output_name(zone, devices)
-        .map_or_else(|| display.label.clone(), |rail| rail.name);
+    let caption = labels::output_caption(
+        output_device(zone, devices).as_deref(),
+        &output_name(zone, devices, attachment_profiles),
+        &detail,
+    );
     ZoneRenderData {
         position_style: zone_position_style(zone),
         label_style: upright_label_style(rotation),
         center: drawn.center,
         reach: drawn.reach(),
+        half: drawn.half,
         rotation_deg: rotation,
-        scale: zone.scale,
-        primary_rgb: primary,
-        secondary_rgb: secondary,
-        callout: format!("{callout_name} · {detail}"),
+        device_id: zone.device_id.clone(),
+        caption,
         name: display.label,
         detail,
         shape: zone.shape.clone(),
@@ -158,13 +178,16 @@ pub fn LayoutCanvas() -> impl IntoView {
     let pick_blocked = editor.pick_blocked;
     let screen_tiles = editor.screen_tiles;
     let pick_mode = Memo::new(move |_| picking.with(Option::is_some));
-    // When anything is focused (selected or hovered), the rest of the canvas
-    // recedes so a dense layout reads clearly around the focus.
+    // When something is selected, or the page around the canvas points at
+    // something, the rest of the canvas recedes. The pointer on the canvas
+    // holds the rest back only a little: whoever is aiming needs to see
+    // every box.
     let has_focus = Memo::new(move |_| {
         selected_zone_ids.with(|ids| !ids.is_empty())
             || hovered_zone_ids.with(|ids| !ids.is_empty())
             || layer_focus.with(|ids| !ids.is_empty())
     });
+    let is_aiming = Memo::new(move |_| editor.pointer_zone_id.with(Option::is_some));
     let set_selected_zone_ids = editor.set_selected_zone_ids;
     let set_compound_depth = editor.set_compound_depth;
     let set_layout = editor.set_layout;
@@ -225,6 +248,11 @@ pub fn LayoutCanvas() -> impl IntoView {
     // Reactive flag exposing which zone (if any) is being interacted with.
     // Used purely to toggle a CSS class that disables zone transitions.
     let interacting_zone_id = RwSignal::new(None::<String>);
+    // Boxes are under way: the caption, placed by the saved layout, waits.
+    let moving = RwSignal::new(false);
+    // The box a press meant while it took hold of the selection instead. A
+    // release that never moved selects it after all.
+    let deferred_click: StoredValue<Option<String>, LocalStorage> = StoredValue::new_local(None);
 
     // RAF-driven step. Reads `pending_mouse` from the runtime, runs the
     // geometry math on the running zone copy, paints affected elements
@@ -239,6 +267,9 @@ pub fn LayoutCanvas() -> impl IntoView {
                 .unwrap_or(false);
             if !painted_change {
                 return;
+            }
+            if !moving.get_untracked() {
+                moving.set(true);
             }
 
             // Throttle daemon preview pushes — 75 ms matches the existing
@@ -312,13 +343,20 @@ pub fn LayoutCanvas() -> impl IntoView {
     // The zone the pointer last pressed on. It stays on top of the rest of
     // its compound until the selection moves on, so a click on a member of
     // a dense device always reveals the box that was clicked.
-    let primary_zone_id = RwSignal::new(None::<String>);
+    let primary_zone_id = editor.primary_zone_id;
+    let press_stack = editor.press_stack;
     Effect::new(move |_| {
         let selected = selected_zone_ids.get();
         let stale = primary_zone_id
             .with_untracked(|primary| primary.as_ref().is_some_and(|id| !selected.contains(id)));
         if stale {
             primary_zone_id.set(None);
+        }
+        let elsewhere = press_stack.with_untracked(|stack| {
+            !stack.is_empty() && !stack.iter().any(|id| selected.contains(id))
+        });
+        if elsewhere {
+            press_stack.set(Vec::new());
         }
     });
 
@@ -369,30 +407,30 @@ pub fn LayoutCanvas() -> impl IntoView {
         })
     });
 
-    // Which boxes can name themselves at rest, measured on the viewport as
-    // drawn. Selection lifts boxes in paint order, so it is an input too.
     let UseElementSizeReturn {
         width: viewport_width,
         height: viewport_height,
     } = use_element_size(viewport_ref);
-    let label_rooms: Memo<HashMap<String, LabelRoom>> = Memo::new(move |_| {
+    let viewport_px = Memo::new(move |_| {
         #[allow(clippy::cast_possible_truncation, reason = "viewport pixels")]
-        let (width, height) = (viewport_width.get() as f32, viewport_height.get() as f32);
+        let size = (viewport_width.get() as f32, viewport_height.get() as f32);
+        size
+    });
+
+    // The boxes that show their names at rest, measured on the viewport as
+    // drawn. None do on a layout too dense for most of them to.
+    let named_at_rest: Memo<HashSet<String>> = Memo::new(move |_| {
+        let (width, height) = viewport_px.get();
         if width <= 0.0 || height <= 0.0 {
-            return HashMap::new();
+            return HashSet::new();
         }
-        let selected = selected_zone_ids.get();
-        let primary = primary_zone_id.get();
         let hidden = hidden_zones.get();
-        stacking_rank.with(|ranks| {
+        let boxes: Vec<LabelBox> = stacking_rank.with(|ranks| {
             render_map.with(|drawn| {
                 layout.with(|current| {
-                    let Some(l) = current.as_ref() else {
-                        return HashMap::new();
-                    };
-                    let boxes: Vec<LabelBox> = l
-                        .zones
+                    current
                         .iter()
+                        .flat_map(|l| &l.zones)
                         .filter(|zone| !hidden.contains(&zone.id))
                         .filter_map(|zone| {
                             let data = drawn.get(&zone.id)?;
@@ -404,45 +442,55 @@ pub fn LayoutCanvas() -> impl IntoView {
                                 size: (hit.half.0 * 2.0 * height, hit.half.1 * 2.0 * height),
                                 rotation: zone.rotation,
                                 name_chars: data.name.chars().count(),
-                                z: paint_order(&zone.id, &selected, primary.as_deref(), ranks),
+                                z: ranks.get(&zone.id).copied().unwrap_or(0),
                             })
                         })
-                        .collect();
-                    labels::label_rooms(&boxes)
+                        .collect()
                 })
             })
-        })
+        });
+        let mut clear = labels::clear_labels(&boxes);
+        // A screen's picture leaves no room for a name on top of it.
+        screen_tiles.with(|tiles| clear.retain(|id| !tiles.contains_key(id)));
+        if labels::names_at_rest(clear.len(), boxes.len()) {
+            clear
+        } else {
+            HashSet::new()
+        }
     });
-    let selection_size = Memo::new(move |_| selected_zone_ids.with(std::collections::HashSet::len));
 
-    // How many drawn boxes the device pane points at, and how many a layer
-    // row or a pick does. One box pointed at names itself; several would
-    // bury the canvas in callouts, so the pane's group shares one caption
-    // when it has boxes too small to name themselves, and a layer's goes
-    // by the row that points at it.
-    let pane_pointed = Memo::new(move |_| {
-        render_map.with(|drawn| {
-            hovered_zone_ids.with(|ids| ids.iter().filter(|id| drawn.contains_key(*id)).count())
+    // What a click on the box under the pointer would take along with it.
+    let pointer_group: Memo<HashSet<String>> = Memo::new(move |_| {
+        let Some(under) = pointer_zone_id.get() else {
+            return HashSet::new();
+        };
+        let depth = compound_depth.get();
+        layout.with(|current| {
+            current
+                .as_ref()
+                .map(|l| compound_selection::resolve_click(l, &under, &depth))
+                .unwrap_or_default()
         })
     });
-    let accent_pointed = Memo::new(move |_| {
+
+    // How many boxes of each device are selected.
+    let selected_per_device: Memo<HashMap<String, usize>> = Memo::new(move |_| {
         render_map.with(|drawn| {
-            let count = |ids: &std::collections::HashSet<String>| {
-                ids.iter().filter(|id| drawn.contains_key(*id)).count()
-            };
-            picking.with(|picked| match picked {
-                Some(picked) => count(picked),
-                None => layer_focus.with(count),
+            selected_zone_ids.with(|ids| {
+                let mut counts = HashMap::new();
+                for data in ids.iter().filter_map(|id| drawn.get(id)) {
+                    *counts.entry(data.device_id.clone()).or_insert(0) += 1;
+                }
+                counts
             })
         })
     });
-    let viewport_px = Memo::new(move |_| {
-        #[allow(clippy::cast_possible_truncation, reason = "viewport pixels")]
-        let size = (viewport_width.get() as f32, viewport_height.get() as f32);
-        size
-    });
-    let group_caption: Memo<Option<GroupCaption>> = Memo::new(move |_| {
-        if pane_pointed.get() < 2 {
+
+    // The one caption: what the pointer is on, else what the page points
+    // at, else what is selected. Boxes that already show their names need
+    // none.
+    let caption: Memo<Option<Caption>> = Memo::new(move |_| {
+        if moving.get() {
             return None;
         }
         let (width, height) = viewport_px.get();
@@ -450,70 +498,68 @@ pub fn LayoutCanvas() -> impl IntoView {
             return None;
         }
         let pointed = hovered_zone_ids.get();
-        // The caption stands in for callouts. A group whose boxes all hold
-        // their own names has nothing left to say.
-        let unnamed = label_rooms.with(|rooms| {
-            screen_tiles.with(|tiles| {
-                pointed
-                    .iter()
-                    .any(|id| tiles.contains_key(id) || rooms.get(id) == Some(&LabelRoom::TooSmall))
-            })
-        });
-        if !unnamed {
+        let named: HashSet<String> = if let Some(under) = pointer_zone_id.get() {
+            HashSet::from([under])
+        } else if !pointed.is_empty() {
+            pointed
+        } else if pick_mode.get() {
             return None;
-        }
-        let (bounds, outputs) = render_map.with(|drawn| {
-            let boxes: Vec<_> = pointed
+        } else if layer_focus.with(|ids| !ids.is_empty()) {
+            layer_focus.get()
+        } else {
+            selected_zone_ids.get()
+        };
+        let hidden = hidden_zones.get();
+        let (bounds, text) = render_map.with(|drawn| {
+            let boxes: Vec<(&String, &ZoneRenderData)> = named
                 .iter()
-                .filter_map(|id| drawn.get(id))
-                .map(|data| (data.center, data.reach))
+                .filter(|id| !hidden.contains(*id))
+                .filter_map(|id| drawn.get_key_value(id))
                 .collect();
-            (labels::union_bounds(boxes.iter().copied()), boxes.len())
-        });
-        let (center, reach) = bounds?;
-        // One device owns the group when every box pointed at is its own.
-        let device_id = layout.with(|current| {
-            let mut owners = current
-                .as_ref()?
-                .zones
-                .iter()
-                .filter(|zone| pointed.contains(&zone.id))
-                .map(|zone| zone.device_id.as_str());
-            let first = owners.next()?;
-            owners.all(|owner| owner == first).then(|| first.to_owned())
-        });
-        let device_name = device_id.as_deref().and_then(|device_id| {
-            devices_ctx.devices_resource.with(|devices| {
-                let devices = devices.as_ref()?.as_ref().ok()?;
-                layout_utils::effective_device_name(device_id, devices)
-            })
-        });
-        let text = labels::group_caption(device_name.as_deref(), outputs);
-        let center = (center.0 * height, center.1 * height);
-        let offset = labels::callout_offset(
-            center,
+            let (_, first) = boxes.first()?;
+            if named_at_rest.with(|shown| boxes.iter().all(|(id, _)| shown.contains(*id))) {
+                return None;
+            }
+            let text = if boxes.len() == 1 {
+                first.caption.clone()
+            } else {
+                let one_device = boxes
+                    .iter()
+                    .all(|(_, data)| data.device_id == first.device_id);
+                let device_name = one_device.then_some(()).and_then(|()| {
+                    devices_ctx.devices_resource.with(|devices| {
+                        let devices = devices.as_ref()?.as_ref().ok()?;
+                        layout_utils::effective_device_name(&first.device_id, devices)
+                    })
+                });
+                labels::group_caption(device_name.as_deref(), boxes.len())
+            };
+            let bounds =
+                labels::union_bounds(boxes.iter().map(|(_, data)| (data.center, data.reach)))?;
+            Some((bounds, text))
+        })?;
+        let (center, reach) = bounds;
+        let position = labels::caption_center(
+            (center.0 * height, center.1 * height),
             (reach.0 * height, reach.1 * height),
             text.chars().count(),
             (width, height),
         );
-        Some(GroupCaption {
-            text,
-            position: (center.0 + offset.0, center.1 + offset.1),
-            rgb: device_id.as_deref().map(|id| device_accent_colors(id).0),
-        })
+        Some(Caption { text, position })
     });
 
-    // The box a press at `point` means: the smallest drawn box under it,
-    // whichever element caught the press. A cycling press steps from the
-    // box pressed last to the next selection down the stack.
-    let press_target = move |point: NormalizedPosition, cycle: bool, depth: &CompoundDepth| {
+    // Every drawn box under `point`, smallest first, whichever element
+    // caught the press.
+    let boxes_under = move |point: NormalizedPosition| -> Vec<String> {
         let selected = selected_zone_ids.get_untracked();
         let primary = primary_zone_id.get_untracked();
         let hidden = hidden_zones.get_untracked();
         stacking_rank.with_untracked(|ranks| {
             render_map.with_untracked(|drawn| {
                 layout.with_untracked(|current| {
-                    let l = current.as_ref()?;
+                    let Some(l) = current.as_ref() else {
+                        return Vec::new();
+                    };
                     let aspect =
                         layout_geometry::canvas_pixel_aspect(l.canvas_width, l.canvas_height);
                     let boxes: Vec<HitBox> = l
@@ -525,30 +571,63 @@ pub fn LayoutCanvas() -> impl IntoView {
                             HitBox::from_output(zone, aspect, order)
                         })
                         .collect();
-                    let stack = picking::hit_stack(&boxes, (point.x * aspect, point.y));
-                    picking::pick_hit(&stack, primary.as_deref(), cycle, |id| {
-                        compound_selection::resolve_click(l, id, depth)
-                    })
+                    picking::hit_stack(&boxes, (point.x * aspect, point.y))
                 })
             })
         })
     };
 
-    // Per-id zone lookup memo — lets every per-zone style closure resolve
-    // its zone in O(1). Replaces the O(N) `zones.iter().find(|z| z.id == zid)`
-    // scan that ran inside each `zone_style` derive.
-    let zones_by_id: Memo<HashMap<String, Output>> = Memo::new(move |_| {
-        layout
-            .with(|current| {
-                current.as_ref().map(|l| {
-                    l.zones
-                        .iter()
-                        .map(|z| (z.id.clone(), z.clone()))
-                        .collect::<HashMap<_, _>>()
-                })
-            })
-            .unwrap_or_default()
-    });
+    // Select what a plain click on `target` means at the depth the canvas
+    // is at. A click outside the device it is inside steps back out.
+    let select_box = move |target: &str| {
+        let depth = compound_depth.get_untracked();
+        let Some((ids, outside)) = layout.with_untracked(|current| {
+            let l = current.as_ref()?;
+            let ids = compound_selection::resolve_click(l, target, &depth);
+            let outside = match &depth {
+                CompoundDepth::Device { device_id } | CompoundDepth::Slot { device_id, .. } => l
+                    .zones
+                    .iter()
+                    .find(|zone| zone.id == target)
+                    .is_some_and(|zone| zone.device_id != *device_id),
+                CompoundDepth::Root => false,
+            };
+            Some((ids, outside))
+        }) else {
+            return;
+        };
+        if outside {
+            set_compound_depth.set(CompoundDepth::Root);
+        }
+        primary_zone_id.set(Some(target.to_owned()));
+        set_selected_zone_ids.set(ids);
+    };
+
+    // One step back out: from a component slot to its device, from inside
+    // a device to the whole of it, then to nothing.
+    let step_out = move || {
+        let device_id = match compound_depth.get_untracked() {
+            CompoundDepth::Slot { device_id, .. } => {
+                set_compound_depth.set(CompoundDepth::Device {
+                    device_id: device_id.clone(),
+                });
+                device_id
+            }
+            CompoundDepth::Device { device_id } => {
+                set_compound_depth.set(CompoundDepth::Root);
+                device_id
+            }
+            CompoundDepth::Root => {
+                set_selected_zone_ids.set(HashSet::new());
+                return;
+            }
+        };
+        layout.with_untracked(|l| {
+            if let Some(l) = l.as_ref() {
+                set_selected_zone_ids.set(compound_selection::device_compound_ids(l, &device_id));
+            }
+        });
+    };
 
     let layout_ratio = Signal::derive(move || {
         layout
@@ -562,6 +641,9 @@ pub fn LayoutCanvas() -> impl IntoView {
                 f64::from(w) / f64::from(h)
             })
     });
+    // A press on a box hands the canvas keyboard focus, which would ring it
+    // as if someone had tabbed there. The ring waits for a key.
+    let pressed_into_focus = RwSignal::new(false);
     let viewport_style = Signal::derive(move || {
         let ratio = layout_ratio.get();
         let (slot_width, slot_height) = canvas_slot_size.get();
@@ -596,6 +678,8 @@ pub fn LayoutCanvas() -> impl IntoView {
     // press-time geometry and leaves the layout and history untouched.
     let finish_interaction = move |outcome: GestureEnd, mut runtime: DragRuntime| {
         interacting_zone_id.set(None);
+        moving.set(false);
+        let deferred = deferred_click.try_update_value(Option::take).flatten();
 
         if outcome == GestureEnd::Cancel {
             pending_pointer.set_value(None);
@@ -618,6 +702,9 @@ pub fn LayoutCanvas() -> impl IntoView {
             // No actual movement happened — discard without touching
             // the signal or history stack.
             set_layout.finish_interaction();
+            if let Some(target) = deferred {
+                select_box(&target);
+            }
             return;
         }
 
@@ -800,7 +887,11 @@ pub fn LayoutCanvas() -> impl IntoView {
                     class="relative rounded-lg overflow-hidden bg-black"
                     data-studio-canvas=""
                     node_ref=viewport_ref
-                    style=move || viewport_style.get()
+                    style=move || {
+                        let ring = if pressed_into_focus.get() { " box-shadow: none;" } else { "" };
+                        format!("{}{ring}", viewport_style.get())
+                    }
+                    on:blur=move |_| pressed_into_focus.set(false)
                     on:click=move |_| {
                         // The browser dispatches `click` on the common ancestor of
                         // the press and release targets, so a drag released off
@@ -808,36 +899,17 @@ pub fn LayoutCanvas() -> impl IntoView {
                         if swallow_next_click.try_update_value(|flag| std::mem::replace(flag, false)).unwrap_or(false) {
                             return;
                         }
-                        set_selected_zone_ids.set(std::collections::HashSet::new());
+                        set_selected_zone_ids.set(HashSet::new());
                         set_compound_depth.set(CompoundDepth::Root);
                     }
                     on:keydown=move |ev| {
+                        // A modifier held for the next click is still the
+                        // pointer's turn.
+                        if !matches!(ev.key().as_str(), "Shift" | "Alt" | "Control" | "Meta") {
+                            pressed_into_focus.set(false);
+                        }
                         if ev.key() == "Escape" {
-                            let depth = compound_depth.get_untracked();
-                            match depth {
-                                CompoundDepth::Slot { device_id, .. } => {
-                                    // Exit slot → back to device level, select device compound
-                                    set_compound_depth.set(CompoundDepth::Device { device_id: device_id.clone() });
-                                    layout.with_untracked(|l| {
-                                        if let Some(l) = l.as_ref() {
-                                            set_selected_zone_ids.set(compound_selection::device_compound_ids(l, &device_id));
-                                        }
-                                    });
-                                }
-                                CompoundDepth::Device { device_id } => {
-                                    // Stepping out keeps the device you were inside as
-                                    // the selection, mirroring the slot → device step.
-                                    set_compound_depth.set(CompoundDepth::Root);
-                                    layout.with_untracked(|l| {
-                                        if let Some(l) = l.as_ref() {
-                                            set_selected_zone_ids.set(compound_selection::device_compound_ids(l, &device_id));
-                                        }
-                                    });
-                                }
-                                CompoundDepth::Root => {
-                                    set_selected_zone_ids.set(std::collections::HashSet::new());
-                                }
-                            }
+                            step_out();
                         }
                     }
                     tabindex="0"
@@ -865,10 +937,6 @@ pub fn LayoutCanvas() -> impl IntoView {
                             let zid = zone_id.clone();
                             let zid_select = zone_id.clone();
                             let zid_dblclick = zone_id.clone();
-                            let zid_resize_nw = zone_id.clone();
-                            let zid_resize_ne = zone_id.clone();
-                            let zid_resize_sw = zone_id.clone();
-                            let zid_resize_se = zone_id.clone();
 
                             let zone_style = Memo::new({
                                 let zid = zid.clone();
@@ -939,29 +1007,44 @@ pub fn LayoutCanvas() -> impl IntoView {
                                     screen_tiles.with(|tiles| tiles.get(&zid).cloned())
                                 })
                             };
-                            let label_mode = {
+                            let is_named = {
+                                let zid = zid.clone();
+                                Memo::new(move |_| named_at_rest.with(|ids| ids.contains(&zid)))
+                            };
+                            let look = {
                                 let zid = zid.clone();
                                 Memo::new(move |_| {
-                                    // A picture leaves no room for a name on
-                                    // top of it: the box names itself beside.
-                                    let room = if tile.with(Option::is_some) {
-                                        LabelRoom::TooSmall
+                                    if is_accented.get() {
+                                        BoxLook::Accented
+                                    } else if is_selected.get() && !pick_mode.get() {
+                                        // A pick has the canvas to itself: the
+                                        // selection stays, but does not draw over
+                                        // what is being picked.
+                                        BoxLook::Selected
+                                    } else if is_hovered.get()
+                                        || pointer_zone_id.with(|under| under.as_deref() == Some(&zid))
+                                    {
+                                        BoxLook::Pointed
+                                    } else if pointer_group.with(|group| group.contains(&zid)) {
+                                        BoxLook::Alongside
                                     } else {
-                                        label_rooms
-                                            .with(|rooms| rooms.get(&zid).copied())
-                                            .unwrap_or(LabelRoom::Clear)
-                                    };
-                                    let selected = is_selected.get() && !pick_mode.get();
-                                    let hovered = is_hovered.get() || is_accented.get();
-                                    // Pointed at alone, the box names itself;
-                                    // one of a group leaves that to the group.
-                                    let pointed = (is_hovered.get() && pane_pointed.get() == 1)
-                                        || (is_accented.get() && accent_pointed.get() == 1);
-                                    let pinned = pointed
-                                        || (selected && (is_primary.get() || selection_size.get() == 1));
-                                    labels::label_mode(room, selected || hovered, pinned)
+                                        BoxLook::Rest
+                                    }
                                 })
                             };
+                            let has_handles = Memo::new(move |_| {
+                                if !is_selected.get() || pick_mode.get() {
+                                    return false;
+                                }
+                                let siblings = zone_style.with(|data| {
+                                    let device_id = &data.as_ref()?.device_id;
+                                    selected_per_device.with(|counts| counts.get(device_id).copied())
+                                });
+                                picking::wears_handles(
+                                    is_primary.get(),
+                                    siblings.unwrap_or(1).saturating_sub(1),
+                                )
+                            });
                             let zid_enter = zid.clone();
                             let zid_leave = zid.clone();
                             let zid_style = zid.clone();
@@ -971,11 +1054,11 @@ pub fn LayoutCanvas() -> impl IntoView {
                                     data-zone-id=zid.clone()
                                     data-picked=move || is_accented.get().to_string()
                                     class=move || if is_interacting.get() {
-                                        "absolute rounded-md cursor-move group touch-none"
+                                        "absolute rounded-md cursor-move touch-none"
                                     } else if pick_mode.get() {
-                                        "absolute rounded-md cursor-pointer group touch-none transition-[border-color,box-shadow,background,opacity,filter] duration-300"
+                                        "absolute rounded-md cursor-pointer touch-none transition-[border-color,background-color,opacity] duration-150"
                                     } else {
-                                        "absolute rounded-md cursor-move group touch-none transition-[border-color,box-shadow,background,opacity,filter] duration-300"
+                                        "absolute rounded-md cursor-move touch-none transition-[border-color,background-color,opacity] duration-150"
                                     }
                                     style=move || {
                                         let Some(zd) = zone_style.get() else {
@@ -993,92 +1076,44 @@ pub fn LayoutCanvas() -> impl IntoView {
                                                 .find(|zone| zone.id == zid_style)
                                                 .map(zone_position_style)
                                         }).unwrap_or(zd.position_style);
-                                        let hidden = is_hidden.get();
-                                        let picking_now = pick_mode.get();
-                                        let accented = is_accented.get();
-                                        // A pick has the canvas to itself: the selection
-                                        // stays, but does not draw over what is being picked.
-                                        let selected = is_selected.get() && !picking_now && !accented;
-                                        // Selection reads stronger than the rail hover highlight.
-                                        let hovered = is_hovered.get() && !selected && !accented;
-                                        let border = if accented {
-                                            "border: 2px solid var(--color-accent)".to_owned()
-                                        } else if selected {
-                                            format!("border: 2px solid rgba({}, 0.85)", zd.primary_rgb)
-                                        } else if hovered {
-                                            format!("border: 2px solid rgba({}, 0.62)", zd.primary_rgb)
+                                        let look = look.get();
+                                        // A panel drawn as a polygon is its own
+                                        // outline; the box around it is not there.
+                                        let frame = if zd.polygon_points.is_some() {
+                                            "border: none; pointer-events: none"
                                         } else {
-                                            format!("border: 1.5px solid rgba({}, 0.35)", zd.primary_rgb)
+                                            look.frame_style()
                                         };
-                                        let bg = if accented {
-                                            "background: color-mix(in oklch, var(--color-accent) 14%, transparent)"
-                                                .to_owned()
-                                        } else if selected {
-                                            format!(
-                                                "background: linear-gradient(135deg, rgba({}, 0.14), rgba({}, 0.08))",
-                                                zd.primary_rgb, zd.secondary_rgb
-                                            )
-                                        } else if hovered {
-                                            format!(
-                                                "background: linear-gradient(135deg, rgba({}, 0.11), rgba({}, 0.05))",
-                                                zd.primary_rgb, zd.secondary_rgb
-                                            )
-                                        } else {
-                                            format!(
-                                                "background: linear-gradient(135deg, rgba({}, 0.08), rgba({}, 0.03))",
-                                                zd.primary_rgb, zd.secondary_rgb
-                                            )
-                                        };
-                                        let shadow = if accented {
-                                            "box-shadow: 0 0 22px color-mix(in oklch, var(--color-accent) 45%, transparent), \
-                                             0 0 6px color-mix(in oklch, var(--color-accent) 60%, transparent)"
-                                                .to_owned()
-                                        } else if selected {
-                                            format!(
-                                                "box-shadow: 0 0 28px rgba({}, 0.4), 0 0 8px rgba({}, 0.6), inset 0 1px 0 rgba(255,255,255,0.05)",
-                                                zd.primary_rgb, zd.secondary_rgb
-                                            )
-                                        } else if hovered {
-                                            format!(
-                                                "box-shadow: 0 0 16px rgba({}, 0.3), inset 0 1px 0 rgba(255,255,255,0.04)",
-                                                zd.primary_rgb
-                                            )
-                                        } else {
-                                            "box-shadow: 0 2px 8px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.03)"
-                                                .to_string()
-                                        };
-                                        let shape = zone_shape_style(&zd.shape);
-                                        let (border, bg, shadow) = if zd.polygon_points.is_some() {
-                                            ("border: none".to_owned(), "background: none".to_owned(), "box-shadow: none; pointer-events: none".to_owned())
-                                        } else {
-                                            (border, bg, shadow)
-                                        };
-                                        let z = stacking_z.get();
-                                        // A box not in focus while something else is recedes,
-                                        // so a dense canvas reads around the selection/hover.
-                                        let dimmed_by_focus =
-                                            has_focus.get() && !selected && !hovered && !accented;
-                                        let visibility = if hidden {
-                                            "opacity: 0.08; pointer-events: none; filter: grayscale(1)".to_string()
+                                        let visibility = if is_hidden.get() {
+                                            "opacity: 0.08; pointer-events: none"
                                         } else if is_blocked.get() {
                                             // Not for picking: out of the way, and it
                                             // lets a click through to nothing.
-                                            "opacity: 0.16; pointer-events: none".to_string()
-                                        } else if picking_now {
-                                            // Every other box is a candidate, so it
-                                            // stays readable.
-                                            if accented { "opacity: 1" } else { "opacity: 0.62" }.to_string()
-                                        } else if dimmed_by_focus {
-                                            "opacity: 0.26".to_string()
+                                            "opacity: 0.16; pointer-events: none"
+                                        } else if look == BoxLook::Rest && !pick_mode.get() && has_focus.get() {
+                                            // Not what the focus is on. A live
+                                            // picture is brighter than an outline,
+                                            // so it keeps more of itself.
+                                            if tile.with(Option::is_some) { "opacity: 0.5" } else { "opacity: 0.4" }
+                                        } else if look == BoxLook::Rest && !pick_mode.get() && is_aiming.get() && tile.with(Option::is_none) {
+                                            "opacity: 0.7"
                                         } else {
-                                            "opacity: 1".to_string()
+                                            "opacity: 1"
                                         };
                                         format!(
-                                            "{}; {}; {}; {}; {}; z-index: {z}; {}",
-                                            position_style, border, bg, shadow, shape, visibility
+                                            "{position_style}; {frame}; {}; z-index: {}; {visibility}",
+                                            zone_shape_style(&zd.shape),
+                                            stacking_z.get(),
                                         )
                                     }
-                                    on:mouseenter=move |_| pointer_zone_id.set(Some(zid_enter.clone()))
+                                    // Moves, not `mouseenter`: a menu closing over a
+                                    // still pointer enters the box beneath it, and
+                                    // nobody pointed at that.
+                                    on:mousemove=move |_| {
+                                        if pointer_zone_id.with_untracked(|under| under.as_deref() != Some(zid_enter.as_str())) {
+                                            pointer_zone_id.set(Some(zid_enter.clone()));
+                                        }
+                                    }
                                     on:mouseleave=move |_| {
                                         if pointer_zone_id.with_untracked(|under| under.as_deref() == Some(zid_leave.as_str())) {
                                             pointer_zone_id.set(None);
@@ -1102,6 +1137,7 @@ pub fn LayoutCanvas() -> impl IntoView {
                                             return;
                                         };
                                         let viewport_el: web_sys::HtmlElement = (*viewport).clone();
+                                        pressed_into_focus.set(true);
                                         let _ = viewport_el.focus();
                                         let mouse_norm = pointer_to_normalized(
                                             &viewport_el,
@@ -1110,8 +1146,15 @@ pub fn LayoutCanvas() -> impl IntoView {
                                         );
 
                                         let depth = compound_depth.get_untracked();
-                                        let target = mouse_norm
-                                            .and_then(|point| press_target(point, ev.alt_key(), &depth))
+                                        let stack = mouse_norm.map(boxes_under).unwrap_or_default();
+                                        let primary = primary_zone_id.get_untracked();
+                                        let clicked = layout
+                                            .with_untracked(|l| {
+                                                let l = l.as_ref()?;
+                                                picking::pick_hit(&stack, primary.as_deref(), ev.alt_key(), |id| {
+                                                    compound_selection::resolve_click(l, id, &depth)
+                                                })
+                                            })
                                             .unwrap_or_else(|| zid_select.clone());
 
                                         // A pick toggles what a click here would select,
@@ -1119,7 +1162,7 @@ pub fn LayoutCanvas() -> impl IntoView {
                                         // reaches, and neither selects nor drags.
                                         if picking.with_untracked(Option::is_some) {
                                             let ids = layout.with_untracked(|l| {
-                                                l.as_ref().map(|l| compound_selection::resolve_click(l, &target, &depth))
+                                                l.as_ref().map(|l| compound_selection::resolve_click(l, &clicked, &depth))
                                             }).unwrap_or_default();
                                             let blocked = pick_blocked.get_untracked();
                                             let ids: Vec<String> = ids
@@ -1142,46 +1185,47 @@ pub fn LayoutCanvas() -> impl IntoView {
                                             }
                                             return;
                                         }
-                                        primary_zone_id.set(Some(target.clone()));
-
-                                        // Compound-aware selection
-                                        let (ids, clicked_different_device) = layout.with_untracked(|l| {
-                                            let Some(l) = l.as_ref() else {
-                                                return (std::collections::HashSet::new(), false);
-                                            };
-                                            let ids = compound_selection::resolve_click(l, &target, &depth);
-                                            // Check if clicked zone is from a different device than entered
-                                            let different = match &depth {
-                                                CompoundDepth::Device { device_id } | CompoundDepth::Slot { device_id, .. } => {
-                                                    l.zones.iter()
-                                                        .find(|z| z.id == target)
-                                                        .is_some_and(|z| z.device_id != *device_id)
-                                                }
-                                                CompoundDepth::Root => false,
-                                            };
-                                            (ids, different)
-                                        });
-
-                                        let is_shift = ev.shift_key();
-                                        if is_shift {
+                                        if ev.shift_key() {
                                             // Shift+click: toggle compound in/out of selection (no
                                             // drag). Adding from another device keeps the depth you
                                             // are at; only a plain click on it steps out.
+                                            let ids = layout.with_untracked(|l| {
+                                                l.as_ref().map(|l| compound_selection::resolve_click(l, &clicked, &depth))
+                                            }).unwrap_or_default();
                                             let mut current = selected_zone_ids.get_untracked();
-                                            for id in &ids {
-                                                if !current.remove(id) {
-                                                    current.insert(id.clone());
+                                            for id in ids {
+                                                if !current.remove(&id) {
+                                                    current.insert(id);
                                                 }
                                             }
+                                            primary_zone_id.set(Some(clicked));
                                             set_selected_zone_ids.set(current);
                                             return; // Don't start drag on shift+click
                                         }
 
-                                        // Reset depth if clicked outside entered compound
-                                        if clicked_different_device {
-                                            set_compound_depth.set(CompoundDepth::Root);
-                                        }
-                                        set_selected_zone_ids.set(ids);
+                                        // A press inside the selection takes hold of it,
+                                        // whatever smaller box lies over it, and only a
+                                        // release that never moved picks the smaller one.
+                                        let held = if ev.alt_key() {
+                                            None
+                                        } else {
+                                            selected_zone_ids.with_untracked(|selected| {
+                                                picking::held_hit(&stack, selected, primary.as_deref())
+                                            })
+                                        };
+                                        press_stack.set(stack);
+                                        let target = match held {
+                                            Some(held) => {
+                                                primary_zone_id.set(Some(held.clone()));
+                                                deferred_click.set_value(Some(clicked));
+                                                held
+                                            }
+                                            None => {
+                                                deferred_click.set_value(None);
+                                                select_box(&clicked);
+                                                clicked
+                                            }
+                                        };
 
                                         let Some(mouse_norm) = mouse_norm else {
                                             return;
@@ -1209,8 +1253,7 @@ pub fn LayoutCanvas() -> impl IntoView {
                                         let zx = primary_zone.position.x;
                                         let zy = primary_zone.position.y;
 
-                                        let dragged_ids: std::collections::HashSet<String> =
-                                            selected_zone_ids.get_untracked();
+                                        let dragged_ids = selected_zone_ids.get_untracked();
                                         let initial_positions: Vec<(String, NormalizedPosition)> = snapshot
                                             .zones
                                             .iter()
@@ -1279,7 +1322,7 @@ pub fn LayoutCanvas() -> impl IntoView {
                                                             device_id: device_id.clone(),
                                                             slot_id,
                                                         });
-                                                        set_selected_zone_ids.set(std::collections::HashSet::from([target.clone()]));
+                                                        set_selected_zone_ids.set(HashSet::from([target.clone()]));
                                                     }
                                                     // No attachment → already at individual level, no-op
                                                 }
@@ -1319,83 +1362,25 @@ pub fn LayoutCanvas() -> impl IntoView {
                                                     vector-effect="non-scaling-stroke"
                                                     stroke-linejoin="round"
                                                     style=move || if is_hidden.get() { "pointer-events: none" } else { "pointer-events: all" }
-                                                    stroke=move || format!("rgba({}, {})", zd.primary_rgb, if is_selected.get() { 0.95 } else if is_hovered.get() { 0.75 } else { 0.55 })
-                                                    stroke-width=move || if is_selected.get() { "2" } else { "1.5" }
-                                                    fill=move || format!("rgba({}, {})", zd.secondary_rgb, if is_selected.get() { 0.14 } else { 0.07 })
+                                                    stroke=move || look.get().line()
+                                                    stroke-width=move || look.get().line_width()
+                                                    fill=move || look.get().fill()
                                                 />
                                             </svg>
                                         }
                                     }))}
-                                    {move || {
-                                        zone_style.get().and_then(|zd| {
-                                            ring_inner_style(
-                                                &zd.shape,
-                                                &zd.primary_rgb,
-                                                &zd.secondary_rgb,
-                                            )
-                                            .map(|style| {
-                                                view! {
-                                                    <div
-                                                        class="absolute inset-[20%] rounded-full pointer-events-none"
-                                                        style=style
-                                                    />
-                                                }
-                                                    .into_any()
-                                            })
-                                        })
-                                    }}
+                                    {move || zone_style.with(|zd| zd.as_ref().is_some_and(|zd| is_ring(&zd.shape))).then(|| view! {
+                                        <div class="absolute inset-[20%] rounded-full border border-white/20 pointer-events-none" />
+                                    })}
 
-                                    // Callout for a box too small to hold its name: on hover,
-                                    // or pinned while it is the one box the selection, the
-                                    // pane, or a layer points at. It reads level over the
-                                    // box's bounds however the box is turned or scaled.
-                                    // Dark in both themes, like the canvas under it: the
-                                    // name wears the device's color, which is picked to
-                                    // read on black and washes out on a light surface.
-                                    <div
-                                        class=move || format!(
-                                            "{CALLOUT_CLASS} left-1/2 top-1/2 transition-opacity {}",
-                                            visibility_class(label_mode.get().callout),
-                                        )
-                                        style=move || {
-                                            let Some(zd) = zone_style.get() else {
-                                                return String::new();
-                                            };
-                                            let (width, height) = viewport_px.get();
-                                            let offset = labels::callout_offset(
-                                                (zd.center.0 * height, zd.center.1 * height),
-                                                (zd.reach.0 * height, zd.reach.1 * height),
-                                                zd.callout.chars().count(),
-                                                (width, height),
-                                            );
-                                            format!(
-                                                "color: rgba({}, 0.9); {}",
-                                                zd.primary_rgb,
-                                                level_callout_transform(zd.rotation_deg, zd.scale, offset),
-                                            )
-                                        }
-                                    >
-                                        {move || zone_style.get().map(|zd| zd.callout).unwrap_or_default()}
-                                    </div>
-
-                                    // Resize handles (selected only) — small circles with accent glow.
-                                    // Counter-rotated so they stay axis-aligned, with dynamic cursors.
+                                    // Resize handles, counter to the box's rotation in
+                                    // cursor only. A box too small to hold them wears
+                                    // them outside, so its middle is still there to drag.
                                     {
-                                        let zid_for_resize = zid.clone();
-                                        let zid_resize_nw = zid_resize_nw.clone();
-                                        let _ = (&zid_resize_ne, &zid_resize_sw, &zid_resize_se);
-                                        move || (is_selected.get() && !pick_mode.get()).then(|| {
-                                        let zid_resize_nw = zid_resize_nw.clone();
-                                        let zid_for_rotation = zid_for_resize.clone();
-
-                                        let handle_class = "absolute w-3 h-3 rounded-full border-2 pointer-events-auto transition-[box-shadow,transform] duration-150 \
-                                                           hover:scale-125 touch-grab";
-
-                                        // Shared resize starter — builds a `DragRuntime` keyed to the
-                                        // requested handle and seeds it with the current zone snapshot.
-                                        let start_resize: Rc<dyn Fn(ResizeHandle, web_sys::PointerEvent)> = {
-                                            let zone_id_template = zid_resize_nw.clone();
-                                            Rc::new(move |handle, ev| {
+                                        let zid_resize = zid.clone();
+                                        move || has_handles.get().then(|| HANDLES.map(|(handle, vertical, horizontal)| {
+                                            let zone_id = zid_resize.clone();
+                                            let start_resize = move |ev: web_sys::PointerEvent| {
                                                 ev.stop_propagation();
                                                 suppress_press_defaults(&ev);
                                                 if !claim_interaction(ev.pointer_id()) {
@@ -1419,7 +1404,7 @@ pub fn LayoutCanvas() -> impl IntoView {
                                                 let Some(snapshot) = layout.get_untracked() else {
                                                     return;
                                                 };
-                                                let zone_id = zone_id_template.clone();
+                                                let zone_id = zone_id.clone();
                                                 let Some(zone) = snapshot.zones.iter().find(|z| z.id == zone_id) else {
                                                     return;
                                                 };
@@ -1427,8 +1412,7 @@ pub fn LayoutCanvas() -> impl IntoView {
                                                 let start_size = zone.size;
                                                 let rotation = zone.rotation;
 
-                                                set_selected_zone_ids
-                                                    .set(std::collections::HashSet::from([zone_id.clone()]));
+                                                set_selected_zone_ids.set(HashSet::from([zone_id.clone()]));
                                                 set_layout.begin_interaction();
                                                 interacting_zone_id.set(Some(zone_id.clone()));
 
@@ -1460,93 +1444,27 @@ pub fn LayoutCanvas() -> impl IntoView {
                                                 let pointer_id = ev.pointer_id();
                                                 let button = ev.button();
                                                 drag_runtime.update_value(|g| g.start(pointer_id, button, runtime));
-                                            })
-                                        };
-                                        let start_resize_nw = Rc::clone(&start_resize);
-                                        let start_resize_ne = Rc::clone(&start_resize);
-                                        let start_resize_sw = Rc::clone(&start_resize);
-                                        let start_resize_se = Rc::clone(&start_resize);
-
-                                        // Derive rotation for counter-rotate + cursor — O(1) via zones_by_id
-                                        let zone_rotation_deg = {
-                                            let zid = zid_for_rotation;
-                                            Signal::derive(move || {
-                                                zones_by_id.with(|map| {
-                                                    map.get(&zid)
-                                                        .map(|z| z.rotation.to_degrees())
-                                                        .unwrap_or(0.0)
-                                                })
-                                            })
-                                        };
-
-                                        let handle_style_nw = move || {
-                                            let rot = zone_rotation_deg.get();
-                                            let cursor = rotated_cursor(ResizeHandle::NorthWest, rot);
-                                            zone_style.get()
-                                                .map(|zd| format!(
-                                                    "background: rgba({}, 0.9); border-color: rgba(255,255,255,0.6); \
-                                                     box-shadow: 0 0 8px rgba({}, 0.4); cursor: {cursor}",
-                                                    zd.primary_rgb, zd.primary_rgb
-                                                ))
-                                                .unwrap_or_default()
-                                        };
-                                        let handle_style_ne = move || {
-                                            let rot = zone_rotation_deg.get();
-                                            let cursor = rotated_cursor(ResizeHandle::NorthEast, rot);
-                                            zone_style.get()
-                                                .map(|zd| format!(
-                                                    "background: rgba({}, 0.9); border-color: rgba(255,255,255,0.6); \
-                                                     box-shadow: 0 0 8px rgba({}, 0.4); cursor: {cursor}",
-                                                    zd.primary_rgb, zd.primary_rgb
-                                                ))
-                                                .unwrap_or_default()
-                                        };
-                                        let handle_style_sw = move || {
-                                            let rot = zone_rotation_deg.get();
-                                            let cursor = rotated_cursor(ResizeHandle::SouthWest, rot);
-                                            zone_style.get()
-                                                .map(|zd| format!(
-                                                    "background: rgba({}, 0.9); border-color: rgba(255,255,255,0.6); \
-                                                     box-shadow: 0 0 8px rgba({}, 0.4); cursor: {cursor}",
-                                                    zd.primary_rgb, zd.primary_rgb
-                                                ))
-                                                .unwrap_or_default()
-                                        };
-                                        let handle_style_se = move || {
-                                            let rot = zone_rotation_deg.get();
-                                            let cursor = rotated_cursor(ResizeHandle::SouthEast, rot);
-                                            zone_style.get()
-                                                .map(|zd| format!(
-                                                    "background: rgba({}, 0.9); border-color: rgba(255,255,255,0.6); \
-                                                     box-shadow: 0 0 8px rgba({}, 0.4); cursor: {cursor}",
-                                                    zd.primary_rgb, zd.primary_rgb
-                                                ))
-                                                .unwrap_or_default()
-                                        };
-
-                                        view! {
-                                            <div
-                                                class=format!("{handle_class} -top-1.5 -left-1.5")
-                                                style=handle_style_nw
-                                                on:pointerdown=move |ev| start_resize_nw(ResizeHandle::NorthWest, ev)
-                                            />
-                                            <div
-                                                class=format!("{handle_class} -top-1.5 -right-1.5")
-                                                style=handle_style_ne
-                                                on:pointerdown=move |ev| start_resize_ne(ResizeHandle::NorthEast, ev)
-                                            />
-                                            <div
-                                                class=format!("{handle_class} -bottom-1.5 -left-1.5")
-                                                style=handle_style_sw
-                                                on:pointerdown=move |ev| start_resize_sw(ResizeHandle::SouthWest, ev)
-                                            />
-                                            <div
-                                                class=format!("{handle_class} -bottom-1.5 -right-1.5")
-                                                style=handle_style_se
-                                                on:pointerdown=move |ev| start_resize_se(ResizeHandle::SouthEast, ev)
-                                            />
-                                        }
-                                    })}
+                                            };
+                                            let handle_style = move || {
+                                                let (rotation, inset) = zone_style.with(|zd| {
+                                                    zd.as_ref().map_or((0.0, 0), |zd| {
+                                                        (zd.rotation_deg, handle_inset(zd.half, viewport_px.get().1))
+                                                    })
+                                                });
+                                                format!(
+                                                    "{vertical}: {inset}px; {horizontal}: {inset}px; cursor: {}",
+                                                    rotated_cursor(handle, rotation),
+                                                )
+                                            };
+                                            view! {
+                                                <div
+                                                    class="absolute w-3 h-3 rounded-full border-2 border-black/60 bg-white pointer-events-auto transition-transform duration-150 hover:scale-125 touch-grab"
+                                                    style=handle_style
+                                                    on:pointerdown=start_resize
+                                                />
+                                            }
+                                        }))
+                                    }
 
                                     // A picked box says so with more than its color.
                                     <Show when=move || pick_mode.get() && is_accented.get()>
@@ -1558,88 +1476,50 @@ pub fn LayoutCanvas() -> impl IntoView {
                                         </span>
                                     </Show>
 
-                                    // Zone identity: a full-bleed radial vignette for
-                                    // contrast, which a picture has no use for.
-                                    <div
-                                        class="absolute inset-0 flex flex-col items-center justify-center pointer-events-none overflow-hidden p-1"
-                                        style=move || {
-                                            if tile.with(Option::is_some) {
-                                                ""
-                                            } else {
-                                                "background: radial-gradient(ellipse at center, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0.2) 60%, transparent 100%)"
-                                            }
-                                        }
-                                    >
-                                        <div
-                                            class=move || format!(
-                                                "flex flex-col items-center max-w-full transition-opacity {}",
-                                                visibility_class(label_mode.get().inside),
-                                            )
-                                            style=move || zone_style.get().map(|zd| zd.label_style).unwrap_or_default()
-                                        >
+                                    <Show when=move || is_named.get()>
+                                        <div class="absolute inset-0 flex flex-col items-center justify-center pointer-events-none overflow-hidden p-1">
                                             <div
-                                                class="text-caption font-semibold leading-tight tracking-tight text-center max-w-full select-none break-words line-clamp-2 shrink-0"
-                                                style=move || {
-                                                    zone_style.get()
-                                                        .map(|zd| format!(
-                                                            "color: rgba({}, 0.96); text-shadow: 0 1px 2px rgba(0,0,0,0.85), 0 0 10px rgba({}, 0.4)",
-                                                            zd.primary_rgb, zd.primary_rgb
-                                                        ))
-                                                        .unwrap_or_default()
-                                                }
+                                                class="canvas-name flex max-w-full flex-col items-center"
+                                                style=move || zone_style.get().map(|zd| zd.label_style).unwrap_or_default()
                                             >
-                                                {move || zone_style.get().map(|zd| zd.name.clone()).unwrap_or_default()}
-                                            </div>
-                                            <div
-                                                class="text-micro font-mono select-none tabular-nums mt-1 shrink min-h-0 overflow-hidden"
-                                                style="color: rgba(255, 255, 255, 0.68); text-shadow: 0 1px 2px rgba(0,0,0,0.7)"
-                                            >
-                                                {move || zone_style.get().map(|zd| zd.detail).unwrap_or_default()}
+                                                <div class="text-caption font-semibold leading-tight tracking-tight text-center max-w-full select-none break-words line-clamp-2 shrink-0 text-white">
+                                                    {move || zone_style.get().map(|zd| zd.name).unwrap_or_default()}
+                                                </div>
+                                                <div class="text-micro font-mono select-none tabular-nums mt-1 shrink min-h-0 overflow-hidden text-white/80">
+                                                    {move || zone_style.get().map(|zd| zd.detail).unwrap_or_default()}
+                                                </div>
                                             </div>
                                         </div>
-                                    </div>
+                                    </Show>
                                 </div>
                             }
                         }
                     />
 
-                    // One caption for the group the device pane points at, in
-                    // place of a callout on every box of it.
-                    {move || group_caption.get().map(|caption| {
-                        let color = caption.rgb.map_or_else(
-                            || "rgba(255, 255, 255, 0.82)".to_owned(),
-                            |rgb| format!("rgba({rgb}, 0.9)"),
-                        );
-                        view! {
-                            <div
-                                class=CALLOUT_CLASS
-                                data-group-caption=""
-                                style=format!(
-                                    "left: {:.1}px; top: {:.1}px; transform: translate(-50%, -50%); \
-                                     z-index: {GROUP_CAPTION_Z}; color: {color}",
-                                    caption.position.0, caption.position.1,
-                                )
-                            >
-                                {caption.text}
-                            </div>
-                        }
+                    // Dark in both themes, like the canvas under it.
+                    {move || caption.get().map(|caption| view! {
+                        <div
+                            class="absolute whitespace-nowrap rounded-md bg-black/80 px-2 py-0.5 text-caption font-medium text-white pointer-events-none select-none"
+                            data-canvas-caption=""
+                            style=format!(
+                                "left: {:.1}px; top: {:.1}px; transform: translate(-50%, -50%); z-index: {CAPTION_Z}",
+                                caption.position.0, caption.position.1,
+                            )
+                        >
+                            {caption.text}
+                        </div>
                     })}
-
-                    <CompoundBoundingBoxOutline
-                        layout=layout
-                        selected_zone_ids=selected_zone_ids
-                        compound_depth=compound_depth
-                    />
 
                     <CanvasDepthBreadcrumb
                         compound_depth=compound_depth
                         devices_resource=devices_ctx.devices_resource
+                        on_step_out=Callback::new(move |()| step_out())
                     />
 
                     // Empty canvas hint — shown over the live effect when no zones are placed
                     <Show when=move || !has_zones.get()>
                         <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
-                            <div class="px-4 py-3 rounded-xl bg-black/50 backdrop-blur-sm text-center text-sm font-medium text-white/40">
+                            <div class="px-4 py-3 rounded-lg bg-black/70 text-center text-sm font-medium text-white">
                                 "Drag devices here, or add them from Unassigned"
                             </div>
                         </div>

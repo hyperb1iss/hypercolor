@@ -22,6 +22,95 @@ pub(super) fn zone_position_style(zone: &Output) -> String {
     }
 }
 
+/// How a box is drawn over the light. White on the live picture, so an
+/// outline never argues with the color under it; the accent is kept for
+/// what a layer points at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BoxLook {
+    Rest,
+    /// A click on the box under the pointer would take this one too.
+    Alongside,
+    /// The pointer, or the page around the canvas, is on this box.
+    Pointed,
+    Selected,
+    /// A layer names this box, or a pick holds it.
+    Accented,
+}
+
+impl BoxLook {
+    /// The outline, its dark hairline that keeps it legible on a bright
+    /// picture, and the fill.
+    pub(super) fn frame_style(self) -> &'static str {
+        match self {
+            Self::Rest => {
+                "border: 1px solid rgba(255,255,255,0.32); background: transparent; \
+                 box-shadow: 0 0 0 1px rgba(0,0,0,0.22)"
+            }
+            Self::Alongside => {
+                "border: 1.5px solid rgba(255,255,255,0.7); background: transparent; \
+                 box-shadow: 0 0 0 1px rgba(0,0,0,0.4)"
+            }
+            Self::Pointed => {
+                "border: 1.5px solid #fff; background: rgba(255,255,255,0.1); \
+                 box-shadow: 0 0 0 1px rgba(0,0,0,0.55)"
+            }
+            Self::Selected => {
+                "border: 2px solid #fff; background: rgba(255,255,255,0.06); \
+                 box-shadow: 0 0 0 1px rgba(0,0,0,0.6)"
+            }
+            Self::Accented => {
+                "border: 2px solid var(--color-accent); \
+                 background: color-mix(in oklch, var(--color-accent) 16%, transparent); \
+                 box-shadow: 0 0 0 1px rgba(0,0,0,0.6)"
+            }
+        }
+    }
+
+    /// The outline's color, for a panel drawn as a polygon.
+    pub(super) fn line(self) -> &'static str {
+        match self {
+            Self::Rest => "rgba(255,255,255,0.28)",
+            Self::Alongside => "rgba(255,255,255,0.7)",
+            Self::Pointed | Self::Selected => "#fff",
+            Self::Accented => "var(--color-accent)",
+        }
+    }
+
+    pub(super) fn line_width(self) -> &'static str {
+        match self {
+            Self::Rest => "1",
+            Self::Alongside | Self::Pointed => "1.5",
+            Self::Selected | Self::Accented => "2",
+        }
+    }
+
+    /// The fill inside a polygon. Never fully absent, so the panel's face
+    /// takes the pointer as a box does.
+    pub(super) fn fill(self) -> &'static str {
+        match self {
+            Self::Rest | Self::Alongside => "rgba(255,255,255,0.01)",
+            Self::Pointed => "rgba(255,255,255,0.1)",
+            Self::Selected => "rgba(255,255,255,0.06)",
+            Self::Accented => "color-mix(in oklch, var(--color-accent) 16%, transparent)",
+        }
+    }
+}
+
+/// A box drawn smaller than this either way, in pixels, wears its resize
+/// handles outside its corners.
+const HANDLES_INSIDE_FROM: f32 = 36.0;
+
+/// How far in from the box's edge a resize handle starts, in pixels, for a
+/// box whose half size is `half` in units of a canvas `height` pixels
+/// tall. A handle straddles the corner of a box with room for it.
+pub(super) fn handle_inset(half: (f32, f32), height: f32) -> i32 {
+    if half.0.min(half.1) * 2.0 * height < HANDLES_INSIDE_FROM {
+        -14
+    } else {
+        -7
+    }
+}
+
 /// Per-zone render data extracted from layout signal.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct ZoneRenderData {
@@ -32,14 +121,13 @@ pub(super) struct ZoneRenderData {
     /// units of the canvas height.
     pub(super) center: (f32, f32),
     pub(super) reach: (f32, f32),
+    /// Half the drawn width and height in the box's own frame, same units.
+    pub(super) half: (f32, f32),
     pub(super) rotation_deg: f32,
-    pub(super) scale: f32,
-    pub(super) primary_rgb: String,
-    pub(super) secondary_rgb: String,
+    pub(super) device_id: String,
     pub(super) name: String,
-    /// What the callout says: the rail's short name when it has one, then
-    /// the detail line.
-    pub(super) callout: String,
+    /// What the caption says when it names this box alone.
+    pub(super) caption: String,
     /// The line under the name: LED count, or resolution for a display.
     pub(super) detail: String,
     pub(super) shape: Option<ZoneShape>,
@@ -59,22 +147,6 @@ pub(super) fn upright_label_style(rotation_deg: f32) -> String {
     }
 }
 
-/// Holds a callout level over the center of a box turned `rotation_deg`
-/// and scaled by `scale`, then moves it `offset` pixels on screen. The
-/// callout is a child of the box, so it undoes the box's turn and scale
-/// before it moves.
-pub(super) fn level_callout_transform(rotation_deg: f32, scale: f32, offset: (f32, f32)) -> String {
-    let unscale = if scale > f32::EPSILON {
-        scale.recip()
-    } else {
-        1.0
-    };
-    format!(
-        "transform: translate(-50%, -50%) rotate({:.1}deg) scale({unscale:.4}) translate({:.1}px, {:.1}px)",
-        -rotation_deg, offset.0, offset.1
-    )
-}
-
 pub(super) fn zone_shape_style(shape: &Option<ZoneShape>) -> String {
     match shape {
         Some(ZoneShape::Ring) | Some(ZoneShape::Arc { .. }) => "border-radius: 999px".to_owned(),
@@ -82,19 +154,8 @@ pub(super) fn zone_shape_style(shape: &Option<ZoneShape>) -> String {
     }
 }
 
-pub(super) fn ring_inner_style(
-    shape: &Option<ZoneShape>,
-    primary_rgb: &str,
-    secondary_rgb: &str,
-) -> Option<String> {
-    match shape {
-        Some(ZoneShape::Ring) => Some(format!(
-            "border: 1px solid rgba({primary_rgb}, 0.16); \
-             background: radial-gradient(circle, rgba(0, 0, 0, 0.5), rgba({secondary_rgb}, 0.04)); \
-             box-shadow: inset 0 0 18px rgba(0, 0, 0, 0.45)"
-        )),
-        _ => None,
-    }
+pub(super) fn is_ring(shape: &Option<ZoneShape>) -> bool {
+    matches!(shape, Some(ZoneShape::Ring))
 }
 
 /// Compute the CSS cursor for a resize handle, accounting for zone rotation.
@@ -125,19 +186,13 @@ pub(super) fn rotated_cursor(handle: ResizeHandle, rotation_deg: f32) -> &'stati
 
 #[cfg(test)]
 mod tests {
-    use super::{level_callout_transform, upright_label_style};
+    use super::{handle_inset, upright_label_style};
 
     #[test]
-    fn a_callout_undoes_its_box_before_it_moves() {
-        assert_eq!(
-            level_callout_transform(90.0, 2.0, (12.0, -30.5)),
-            "transform: translate(-50%, -50%) rotate(-90.0deg) scale(0.5000) translate(12.0px, -30.5px)"
-        );
-    }
-
-    #[test]
-    fn a_box_scaled_to_nothing_leaves_the_callout_its_size() {
-        assert!(level_callout_transform(0.0, 0.0, (0.0, 0.0)).contains("scale(1.0000)"));
+    fn a_small_box_wears_its_handles_outside_so_it_can_still_be_dragged() {
+        // Half sizes in canvas heights, on a canvas 600 px tall.
+        assert_eq!(handle_inset((0.1, 0.1), 600.0), -7);
+        assert_eq!(handle_inset((0.2, 0.01), 600.0), -14, "a thin strip");
     }
 
     #[test]

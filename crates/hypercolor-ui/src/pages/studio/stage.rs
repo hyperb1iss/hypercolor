@@ -27,6 +27,7 @@ use crate::components::layer_panel::scope::Target;
 use crate::components::layout_builder::{
     LayoutEditorContext, LayoutWorkspace, ScreenTile, ZoneCanvasActions,
 };
+use crate::components::layout_canvas::picking::selection_depth;
 use crate::components::mounting_select::MountingSelect;
 use crate::components::preview_box::contained_width;
 use crate::display_preview_state::{display_preview_frame, use_display_previews};
@@ -62,14 +63,22 @@ pub fn Stage() -> impl IntoView {
     // The device pane lives outside the ZoneLayoutProvider, so these
     // one-way effects push its highlight, hover, and hide state into the
     // editor context the canvas reads. Clicking a device or channel lights
-    // the matching boxes; the eye toggle dims them (it used to write a
-    // `hidden_outputs` signal nothing consumed — a no-op control).
+    // the matching boxes; the eye toggle dims them.
     Effect::new(move |_| {
         let next = studio.selected_output_ids.get();
         if editor
             .selected_zone_ids
             .with_untracked(|current| *current != next)
         {
+            // One output found by name is picked at its own level, so a
+            // click on its box does not widen to the whole device.
+            let depth = editor.layout.with_untracked(|layout| {
+                layout
+                    .as_ref()
+                    .map(|layout| selection_depth(layout, &next))
+                    .unwrap_or_default()
+            });
+            editor.set_compound_depth.set(depth);
             editor.set_selected_zone_ids.set(next);
         }
     });
