@@ -650,6 +650,23 @@ def warn_unsized_bridge_zones(api: Api, rig: dict, zones: list[dict]) -> None:
                   f"(hypercolor openrgb resize, or bridge.zone_sizes in this rig)")
 
 
+def warn_canvas_mismatch(api: Api, rig: dict) -> None:
+    """Say so when effects render at another size than the one the rig was drawn for.
+
+    The render size is one daemon setting shared by every layout, so changing it is the
+    owner's call. Zone positions are normalized and land right either way; a different
+    aspect only stretches what effects draw across the case."""
+    want = {side: rig["canvas"][side] for side in ("width", "height")}
+    have = {side: ((api.try_get(f"/config/keys/daemon.canvas_{side}") or {}).get("data") or {}).get("value")
+            for side in want}
+    if None in have.values() or have == want:
+        return
+    print(f"  ! the daemon renders at {have['width']}x{have['height']}, this rig is drawn for "
+          f"{want['width']}x{want['height']}: placement is unaffected, effects stretch to fit. To match it, "
+          f"`hypercolor config set daemon.canvas_width {want['width']}` and "
+          f"`hypercolor config set daemon.canvas_height {want['height']}`")
+
+
 def device_fingerprint(detail: dict) -> str | None:
     """The driver-minted fingerprint from a GET /devices/{id} document.
 
@@ -804,10 +821,10 @@ def main() -> None:
     zones += raw_zones(geo, rig)
     if not args.offline:
         warn_unsized_bridge_zones(api, rig, zones)
+        warn_canvas_mismatch(api, rig)
 
     description = rig.get("description") or f"{case['name']} in {rig.get('view', 'standard')} view, generated from case spec {case['id']}."
-    layout_body = {"name": rig["name"], "description": description,
-                   "canvas_width": rig["canvas"]["width"], "canvas_height": rig["canvas"]["height"], "zones": zones}
+    layout_body = {"name": rig["name"], "description": description, "zones": zones}
     (out / "layout.json").write_text(json.dumps(layout_body, indent=1))
     write_preview(geo, rig, zones, out / "preview.svg")
     addressable = sum(led_total(z["topology"]) for z in zones if z.get("shape_preset") != "lcd-display")
@@ -818,11 +835,9 @@ def main() -> None:
     # 3. layout (create or update by name), re-apply if it is live
     receipt = json.loads((out / "receipt.json").read_text()) if (out / "receipt.json").exists() else {}
     layout_id = resolve_by_name(api, "layouts", rig["name"], receipt.get("layout_id")) or api("POST", "/layouts", {
-        "name": rig["name"], "description": description,
-        "canvas_width": rig["canvas"]["width"], "canvas_height": rig["canvas"]["height"]})["data"]["id"]
-    summary = api("PUT", f"/layouts/{layout_id}", {"description": description, "canvas_width": rig["canvas"]["width"],
-                                                   "canvas_height": rig["canvas"]["height"], "zones": zones})["data"]
-    print(f"  layout {layout_id}: {summary['zone_count']} zones @ {summary['canvas_width']}x{summary['canvas_height']}")
+        "name": rig["name"], "description": description})["data"]["id"]
+    summary = api("PUT", f"/layouts/{layout_id}", {"description": description, "zones": zones})["data"]
+    print(f"  layout {layout_id}: {summary['zone_count']} zones")
     if summary.get("is_active"):
         applied = api("POST", f"/layouts/{layout_id}/apply", {})["data"]
         print(f"  re-applied active layout: applied={applied['applied']}")
@@ -851,7 +866,7 @@ def main() -> None:
     # 5. bridge zone sizes, so a daemon reinstall or OpenRGB restart keeps the hub's LED counts
     if rig.get("bridge", {}).get("zone_sizes") and not args.skip_zone_sizes:
         push_zone_sizes(api, rig, rig["bridge"]["zone_sizes"])
-    print("  activate with: POST /api/v1/scenes/{scene_id}/activate (or the activate_scene MCP tool)")
+    print(f"  activate with: hypercolor scenes activate {scene_id} (or the activate_scene MCP tool)")
 
 
 if __name__ == "__main__":
