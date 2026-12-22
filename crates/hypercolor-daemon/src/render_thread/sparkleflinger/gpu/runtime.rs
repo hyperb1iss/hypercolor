@@ -5,6 +5,8 @@ use std::collections::HashMap;
 use anyhow::Result;
 
 use crate::render_thread::gpu_device::{GpuBackendPreference, GpuRenderDevice};
+#[cfg(test)]
+use crate::render_thread::producer_queue::GpuTextureFrame;
 use crate::render_thread::producer_queue::ProducerFrame;
 use crate::render_thread::producer_queue::SubmissionRetirementQueue;
 use crate::render_thread::sparkleflinger::CompositionPlan;
@@ -319,6 +321,66 @@ impl GpuSparkleFlinger {
     #[cfg(test)]
     pub(in crate::render_thread::sparkleflinger) fn wait_for_gpu_idle(&self) {
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    /// The RGBA bytes `frame`'s texture holds, copied out through a buffer
+    /// of its own. The samplers' readback slots belong to the frames in
+    /// flight, so a check that borrowed one could find them all taken.
+    #[cfg(test)]
+    pub(in crate::render_thread::sparkleflinger) fn read_texture(
+        &self,
+        frame: &GpuTextureFrame,
+    ) -> Vec<u8> {
+        let row_bytes = frame.width * 4;
+        let padded_row_bytes = row_bytes.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("SparkleFlinger test texture readback"),
+            size: u64::from(padded_row_bytes) * u64::from(frame.height),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_texture_to_buffer(
+            frame.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_row_bytes),
+                    rows_per_image: Some(frame.height),
+                },
+            },
+            wgpu::Extent3d {
+                width: frame.width,
+                height: frame.height,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(Some(encoder.finish()));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+        self.wait_for_gpu_idle();
+        receiver
+            .recv()
+            .expect("the texture readback callback should run")
+            .expect("the texture readback should map");
+        let mapped = buffer
+            .slice(..)
+            .get_mapped_range()
+            .expect("the texture readback should be readable");
+        let pixels = mapped
+            .chunks_exact(padded_row_bytes as usize)
+            .flat_map(|row| row[..row_bytes as usize].iter().copied())
+            .collect();
+        drop(mapped);
+        buffer.unmap();
+        pixels
     }
 
     /// Lose this compositor's device the way a driver device loss does:
