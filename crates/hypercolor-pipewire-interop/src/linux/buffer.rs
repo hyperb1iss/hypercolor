@@ -1,13 +1,15 @@
 use std::mem::{MaybeUninit, align_of, offset_of, size_of};
+use std::os::fd::BorrowedFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
 use std::slice;
 
 use pipewire::{spa, stream::Stream};
 
+use super::format::DmaBufLayout;
 use crate::{
-    BufferFault, D4Transform, DequeueOutcome, DmaBufIdentity, MetaFault, PixelCrop, SpaBufferView,
-    SpaChunk,
+    BufferFault, D4Transform, DequeueOutcome, DmaBufIdentity, DmaBufPlane, MetaFault, PixelCrop,
+    SpaBufferView, SpaChunk, StreamControl,
 };
 
 const MAX_NATIVE_ENTRIES: u32 = 64;
@@ -25,17 +27,31 @@ const _: () = {
 
 /// One process callback's authority to dequeue and synchronously visit a buffer.
 pub struct ProcessBuffer<'a> {
-    stream: &'a Stream,
+    control: StreamControl<'a>,
 }
 
 impl<'a> ProcessBuffer<'a> {
-    pub(crate) const fn new(stream: &'a Stream) -> Self {
-        Self { stream }
+    pub(super) const fn new(control: StreamControl<'a>) -> Self {
+        Self { control }
     }
 
     /// Dequeues, validates, visits, and requeues one native buffer.
     pub fn visit<V>(self, visitor: impl FnOnce(SpaBufferView<'_>) -> V) -> DequeueOutcome<V> {
-        with_dequeued_buffer(&StreamQueue(self.stream), visitor)
+        self.visit_with_control(visitor).0
+    }
+
+    /// Makes stream control available only after the visit requeues its buffer,
+    /// so a failed import can renegotiate storage without invalidating a borrow.
+    pub fn visit_with_control<V>(
+        self,
+        visitor: impl FnOnce(SpaBufferView<'_>) -> V,
+    ) -> (DequeueOutcome<V>, StreamControl<'a>) {
+        let outcome = with_dequeued_buffer(
+            &StreamQueue(self.control.stream),
+            self.control.formats.dma_buf(),
+            visitor,
+        );
+        (outcome, self.control)
     }
 }
 
@@ -73,6 +89,7 @@ impl<Q: NativeQueue> Drop for RequeueGuard<'_, Q> {
 
 fn with_dequeued_buffer<Q, V>(
     queue: &Q,
+    layout: Option<DmaBufLayout>,
     visitor: impl FnOnce(SpaBufferView<'_>) -> V,
 ) -> DequeueOutcome<V>
 where
@@ -87,7 +104,7 @@ where
     let _guard = RequeueGuard { queue, buffer: raw };
     // SAFETY: the guard retains exclusive dequeue authority while validation
     // borrows the native buffer and all derived slices.
-    let view = match unsafe { validate_buffer(raw) } {
+    let view = match unsafe { validate_buffer(raw, layout) } {
         Ok(view) => view,
         Err(error) => return DequeueOutcome::Faulted(error),
     };
@@ -99,6 +116,7 @@ where
 
 unsafe fn validate_buffer<'a>(
     raw: *mut pipewire::sys::pw_buffer,
+    layout: Option<DmaBufLayout>,
 ) -> Result<SpaBufferView<'a>, BufferFault> {
     // SAFETY: the caller holds exclusive dequeue authority for `raw`.
     let native = unsafe { raw.as_ref() }.ok_or(BufferFault::MissingBuffer)?;
@@ -116,18 +134,41 @@ unsafe fn validate_buffer<'a>(
     let data = &datas[0];
     // SAFETY: a non-null chunk belongs to the first data plane for this dequeue.
     let chunk = unsafe { data.chunk.as_ref() }.ok_or(BufferFault::MissingChunk)?;
-    if data.data.is_null() {
-        return Err(BufferFault::UnmappedPlane);
+    if chunk.flags.cast_unsigned()
+        & (spa::sys::SPA_CHUNK_FLAG_CORRUPTED | spa::sys::SPA_CHUNK_FLAG_EMPTY)
+        != 0
+    {
+        return Err(BufferFault::InvalidChunkBounds);
     }
     let offset = usize::try_from(chunk.offset).map_err(|_| BufferFault::InvalidChunkBounds)?;
     let size = usize::try_from(chunk.size).map_err(|_| BufferFault::InvalidChunkBounds)?;
-    let max_size = usize::try_from(data.maxsize).map_err(|_| BufferFault::InvalidLayout)?;
-    if offset.checked_add(size).is_none_or(|end| end > max_size) {
-        return Err(BufferFault::InvalidChunkBounds);
-    }
-    // SAFETY: MAP_BUFFERS guarantees `data` addresses a readable mapping of
-    // `maxsize` bytes for the dequeue lifetime. Bounds were validated above.
-    let bytes = unsafe { slice::from_raw_parts(data.data.cast::<u8>(), max_size) };
+    let (bytes, dma_buf) = match (layout, data.type_) {
+        (Some(layout), spa::sys::SPA_DATA_DmaBuf) if datas.len() == 1 => {
+            // SPA permits both sizes to be zero for DMA-BUF. The GPU importer
+            // checks the actual allocation. Even a mapped plane can be tiled.
+            // SAFETY: the native queue keeps the descriptor open through
+            // the same guard that owns this borrow of the data plane.
+            let plane = unsafe { dma_buf_plane(data, chunk, layout)? };
+            (&[][..], Some(plane))
+        }
+        (Some(_), _) | (None, spa::sys::SPA_DATA_DmaBuf) => return Err(BufferFault::InvalidDmaBuf),
+        (None, spa::sys::SPA_DATA_MemFd | spa::sys::SPA_DATA_MemPtr) => {
+            if data.data.is_null() {
+                return Err(BufferFault::UnmappedPlane);
+            }
+            let max_size = usize::try_from(data.maxsize).map_err(|_| BufferFault::InvalidLayout)?;
+            if offset.checked_add(size).is_none_or(|end| end > max_size) {
+                return Err(BufferFault::InvalidChunkBounds);
+            }
+            // SAFETY: MAP_BUFFERS guarantees a readable mapping of maxsize bytes
+            // for shared memory until the guard requeues this buffer.
+            (
+                unsafe { slice::from_raw_parts(data.data.cast::<u8>(), max_size) },
+                None,
+            )
+        }
+        _ => return Err(BufferFault::InvalidLayout),
+    };
     // SAFETY: the dequeue guard retains the SPA buffer and its bounded metadata
     // array for the lifetime returned by this validator.
     let metas = unsafe { validated_metas(buffer)? };
@@ -140,7 +181,7 @@ unsafe fn validate_buffer<'a>(
         },
         crop: read_crop(metas),
         transform: read_transform(metas),
-        dma_buf_identity: dma_buf_identity(data),
+        dma_buf,
         _callback_thread: std::marker::PhantomData,
     })
 }
@@ -215,9 +256,14 @@ fn read_meta<T: Copy>(
     Some(Ok(unsafe { ptr::read(meta.data.cast::<T>()) }))
 }
 
-fn dma_buf_identity(data: &spa::sys::spa_data) -> Result<Option<DmaBufIdentity>, BufferFault> {
-    if data.type_ != spa::sys::SPA_DATA_DmaBuf {
-        return Ok(None);
+unsafe fn dma_buf_plane<'a>(
+    data: &'a spa::sys::spa_data,
+    chunk: &spa::sys::spa_chunk,
+    layout: DmaBufLayout,
+) -> Result<DmaBufPlane<'a>, BufferFault> {
+    let stride = u32::try_from(chunk.stride).map_err(|_| BufferFault::InvalidDmaBuf)?;
+    if stride == 0 {
+        return Err(BufferFault::InvalidDmaBuf);
     }
     let fd = i32::try_from(data.fd).map_err(|_| BufferFault::InvalidDmaBuf)?;
     if fd < 0 {
@@ -231,25 +277,52 @@ fn dma_buf_identity(data: &spa::sys::spa_data) -> Result<Option<DmaBufIdentity>,
     }
     // SAFETY: successful `fstat` initialized the entire result structure.
     let stat = unsafe { stat.assume_init() };
-    Ok(Some(DmaBufIdentity {
-        device: stat.st_dev,
-        inode: stat.st_ino,
-        plane_offset: data.mapoffset,
-        plane_size: data.maxsize,
-    }))
+    Ok(DmaBufPlane {
+        // SAFETY: fstat succeeded, and the producer keeps this fd open
+        // through the dequeue guard's borrow of the native data plane.
+        fd: unsafe { BorrowedFd::borrow_raw(fd) },
+        identity: DmaBufIdentity {
+            device: stat.st_dev,
+            inode: stat.st_ino,
+            plane_offset: data.mapoffset,
+            plane_size: data.maxsize,
+        },
+        format: layout.format,
+        modifier: layout.modifier,
+        offset: u64::from(data.mapoffset) + u64::from(chunk.offset),
+        stride,
+        _callback_thread: std::marker::PhantomData,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
     use std::fs::File;
-    use std::os::fd::AsRawFd;
+    use std::os::fd::{AsFd, AsRawFd};
+    use std::os::unix::fs::MetadataExt;
     use std::ptr;
 
     use pipewire::spa;
 
-    use super::{NativeQueue, with_dequeued_buffer};
-    use crate::{BufferFault, D4Transform, DequeueOutcome, MetaFault, PixelCrop};
+    use super::{DmaBufLayout, NativeQueue, with_dequeued_buffer};
+    use crate::{
+        BufferFault, D4Transform, DequeueOutcome, MetaFault, NegotiatedVideoFormat,
+        PackedVideoFormat, PixelCrop, VideoFraction,
+    };
+
+    const DMA: DmaBufLayout = DmaBufLayout {
+        format: NegotiatedVideoFormat {
+            width: 3,
+            height: 2,
+            format: PackedVideoFormat::Bgrx,
+            framerate: VideoFraction {
+                numerator: 60,
+                denominator: 1,
+            },
+        },
+        modifier: 0x0300_0000_0000_0010,
+    };
 
     struct FakeQueue {
         buffer: *mut pipewire::sys::pw_buffer,
@@ -339,14 +412,14 @@ mod tests {
     fn dequeue_requeues_exactly_once_on_return_fault_and_panic() {
         let mut fixture = BufferFixture::new();
         let queue = fixture.queue();
-        let outcome = with_dequeued_buffer(&queue, |view| view.chunk().size);
+        let outcome = with_dequeued_buffer(&queue, None, |view| view.chunk().size);
         assert!(matches!(outcome, DequeueOutcome::Visited(32)));
         assert_eq!(queue.requeues.get(), 1);
 
         fixture.buffer.n_datas = 0;
         let queue = fixture.queue();
         fixture.buffer.n_datas = 0;
-        let outcome = with_dequeued_buffer(&queue, |_| ());
+        let outcome = with_dequeued_buffer(&queue, None, |_| ());
         assert!(matches!(
             outcome,
             DequeueOutcome::Faulted(BufferFault::MissingPlane)
@@ -355,7 +428,7 @@ mod tests {
 
         fixture.buffer.n_datas = 1;
         let queue = fixture.queue();
-        let outcome = with_dequeued_buffer(&queue, |_| panic!("visitor boundary"));
+        let outcome = with_dequeued_buffer(&queue, None, |_| panic!("visitor boundary"));
         assert!(matches!(outcome, DequeueOutcome::VisitorPanicked));
         assert_eq!(queue.requeues.get(), 1);
     }
@@ -388,7 +461,7 @@ mod tests {
             },
         ]);
         let queue = fixture.queue();
-        let outcome = with_dequeued_buffer(&queue, |view| (view.crop(), view.transform()));
+        let outcome = with_dequeued_buffer(&queue, None, |view| (view.crop(), view.transform()));
         let DequeueOutcome::Visited((crop, transform)) = outcome else {
             panic!("valid metadata must be visited")
         };
@@ -415,7 +488,7 @@ mod tests {
             data: (&raw mut *transform).cast(),
         }]);
         let queue = fixture.queue();
-        let outcome = with_dequeued_buffer(&queue, |view| view.transform());
+        let outcome = with_dequeued_buffer(&queue, None, |view| view.transform());
         assert!(matches!(
             outcome,
             DequeueOutcome::Visited(Some(Err(MetaFault::InvalidTransform)))
@@ -441,7 +514,7 @@ mod tests {
             data: (&raw mut *crop).cast(),
         }]);
         let queue = fixture.queue();
-        let outcome = with_dequeued_buffer(&queue, |view| view.crop());
+        let outcome = with_dequeued_buffer(&queue, None, |view| view.crop());
         assert!(matches!(
             outcome,
             DequeueOutcome::Visited(Some(Err(MetaFault::InvalidCrop)))
@@ -450,20 +523,107 @@ mod tests {
     }
 
     #[test]
-    fn dma_buf_identity_is_stable_without_exposing_the_fd_number() {
+    fn dma_buf_borrows_unmapped_storage_and_preserves_identity_across_dup() {
         let file = File::open("/dev/null").expect("fixture fd");
         let mut fixture = BufferFixture::new();
         fixture.data.type_ = spa::sys::SPA_DATA_DmaBuf;
         fixture.data.fd = i64::from(file.as_raw_fd());
         fixture.data.mapoffset = 4096;
+        fixture.data.maxsize = 0;
+        fixture.chunk.size = 0;
         let queue = fixture.queue();
-        let first = with_dequeued_buffer(&queue, |view| view.dma_buf_identity());
+        fixture.data.data = ptr::null_mut();
+        let first = with_dequeued_buffer(&queue, Some(DMA), |view| {
+            assert_eq!(queue.requeues.get(), 0);
+            assert!(view.bytes().is_empty());
+            let plane = view.dma_buf().expect("an unmapped DMA-BUF is importable");
+            assert_eq!(plane.as_fd().as_raw_fd(), file.as_raw_fd());
+            assert_eq!((plane.width(), plane.height()), (3, 2));
+            assert_eq!(plane.format(), PackedVideoFormat::Bgrx);
+            assert_eq!(plane.offset(), 4100);
+            assert_eq!(plane.stride(), 16);
+            assert_eq!(plane.modifier(), DMA.modifier);
+            let stat = file.metadata().expect("fixture file metadata");
+            assert_eq!(plane.identity().allocation(), (stat.dev(), stat.ino()));
+            assert_eq!(view.dma_buf_identity(), Ok(Some(plane.identity())));
+            view.dma_buf_identity()
+        });
+        assert_eq!(queue.requeues.get(), 1);
         let DequeueOutcome::Visited(Ok(Some(first))) = first else {
             panic!("valid DMA-BUF identity must be visited")
         };
 
+        let duplicate = file.try_clone().expect("dup fixture fd");
+        fixture.data.fd = i64::from(duplicate.as_raw_fd());
         let queue = fixture.queue();
-        let second = with_dequeued_buffer(&queue, |view| view.dma_buf_identity());
+        let second = with_dequeued_buffer(&queue, Some(DMA), |view| {
+            assert!(
+                view.bytes().is_empty(),
+                "a tiled plane is never linear memory"
+            );
+            view.dma_buf_identity()
+        });
         assert!(matches!(second, DequeueOutcome::Visited(Ok(Some(id))) if id == first));
+        assert_eq!(queue.requeues.get(), 1);
+    }
+
+    #[test]
+    fn dma_buf_requeues_on_invalid_plane_mismatched_storage_or_import_panic() {
+        let file = File::open("/dev/null").expect("fixture fd");
+        let mut fixture = BufferFixture::new();
+        let queue = fixture.queue();
+        let reject = |layout| {
+            let before = queue.requeues.get();
+            assert!(matches!(
+                with_dequeued_buffer(&queue, layout, |_| panic!("invalid plane reached importer")),
+                DequeueOutcome::Faulted(BufferFault::InvalidDmaBuf)
+            ));
+            assert_eq!(queue.requeues.get(), before + 1);
+        };
+        reject(Some(DMA));
+        fixture.data.type_ = spa::sys::SPA_DATA_DmaBuf;
+        reject(Some(DMA)); // Negative fd.
+        fixture.data.fd = i64::from(file.as_raw_fd());
+        reject(None);
+        for stride in [0, -16] {
+            fixture.chunk.stride = stride;
+            reject(Some(DMA));
+        }
+        fixture.chunk.stride = 16;
+        let mut planes = [*fixture.data; 2];
+        fixture.buffer.n_datas = 2;
+        fixture.buffer.datas = planes.as_mut_ptr();
+        reject(Some(DMA));
+        fixture.buffer.n_datas = 1;
+        let queue = fixture.queue();
+        let result = with_dequeued_buffer(&queue, Some(DMA), |_| panic!("import failed"));
+        assert!(matches!(result, DequeueOutcome::VisitorPanicked));
+        assert_eq!(queue.requeues.get(), 1);
+    }
+
+    #[test]
+    fn shared_memory_still_requires_a_mapping_and_complete_chunk() {
+        let mut fixture = BufferFixture::new();
+        fixture.data.type_ = spa::sys::SPA_DATA_MemFd;
+        let queue = fixture.queue();
+        assert!(matches!(
+            with_dequeued_buffer(&queue, None, |view| (
+                view.bytes().len(),
+                view.dma_buf().is_none()
+            )),
+            DequeueOutcome::Visited((64, true)),
+        ));
+        fixture.chunk.size = 61;
+        assert!(matches!(
+            with_dequeued_buffer(&queue, None, |_| ()),
+            DequeueOutcome::Faulted(BufferFault::InvalidChunkBounds)
+        ));
+        fixture.chunk.size = 32;
+        fixture.data.data = ptr::null_mut();
+        assert!(matches!(
+            with_dequeued_buffer(&queue, None, |_| ()),
+            DequeueOutcome::Faulted(BufferFault::UnmappedPlane)
+        ));
+        assert_eq!(queue.requeues.get(), 3);
     }
 }

@@ -66,6 +66,15 @@ pub struct NegotiatedVideoFormat {
     pub framerate: VideoFraction,
 }
 
+/// A packed format and the explicit, single-plane DRM modifiers the importer supports.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DmaBufFormat {
+    /// Packed pixel order interpreted by the importer.
+    pub format: PackedVideoFormat,
+    /// Supported modifiers, in order of preference. Zero denotes linear storage.
+    pub modifiers: Vec<u64>,
+}
+
 /// Exact format requested from the native stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CaptureFormatRequest {
@@ -262,6 +271,97 @@ pub struct DmaBufIdentity {
     pub(crate) plane_size: u32,
 }
 
+impl DmaBufIdentity {
+    /// Returns the device and inode of the backing allocation. Retain a
+    /// descriptor while using this pair as an import cache key.
+    #[must_use]
+    pub const fn allocation(self) -> (u64, u64) {
+        (self.device, self.inode)
+    }
+}
+
+/// A DMA-BUF lent by PipeWire for one synchronous visit.
+///
+/// Finish GPU reads before returning the buffer. Duplicating the descriptor
+/// keeps the allocation alive but cannot prevent the producer rewriting it.
+/// An import cache must match both allocation identity and image layout.
+///
+/// ```compile_fail
+/// fn require_send<T: Send>() {}
+/// require_send::<hypercolor_pipewire_interop::DmaBufPlane<'static>>();
+/// ```
+///
+/// ```compile_fail
+/// use hypercolor_pipewire_interop::{DmaBufPlane, ProcessBuffer};
+/// fn keep_after_requeue(buffer: ProcessBuffer<'_>) -> DmaBufPlane<'static> {
+///     let mut saved = None;
+///     buffer.visit(|view| saved = view.dma_buf());
+///     saved.expect("DMA-BUF")
+/// }
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct DmaBufPlane<'a> {
+    #[cfg(target_os = "linux")]
+    pub(crate) fd: std::os::fd::BorrowedFd<'a>,
+    pub(crate) identity: DmaBufIdentity,
+    pub(crate) format: NegotiatedVideoFormat,
+    pub(crate) modifier: u64,
+    pub(crate) offset: u64,
+    pub(crate) stride: u32,
+    pub(crate) _callback_thread: PhantomData<&'a Rc<()>>,
+}
+
+impl DmaBufPlane<'_> {
+    /// Returns the kernel allocation identity, independent of the fd number.
+    #[must_use]
+    pub const fn identity(&self) -> DmaBufIdentity {
+        self.identity
+    }
+
+    /// Returns the fixated storage width in pixels.
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.format.width
+    }
+
+    /// Returns the fixated storage height in pixels.
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.format.height
+    }
+
+    /// Returns the packed pixel order before crop and transform.
+    #[must_use]
+    pub const fn format(&self) -> PackedVideoFormat {
+        self.format.format
+    }
+
+    /// Returns the explicit DRM modifier chosen by the producer.
+    #[must_use]
+    pub const fn modifier(&self) -> u64 {
+        self.modifier
+    }
+
+    /// Returns the byte offset of the first row from the start of the fd.
+    #[must_use]
+    pub const fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    /// Returns the positive row pitch in bytes.
+    #[must_use]
+    pub const fn stride(&self) -> u32 {
+        self.stride
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl std::os::fd::AsFd for DmaBufPlane<'_> {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.fd
+    }
+}
+
 /// Validated borrowed frame presented during one native dequeue.
 ///
 /// ```compile_fail
@@ -279,15 +379,21 @@ pub struct SpaBufferView<'a> {
     pub(crate) chunk: SpaChunk,
     pub(crate) crop: Option<Result<PixelCrop, MetaFault>>,
     pub(crate) transform: Option<Result<D4Transform, MetaFault>>,
-    pub(crate) dma_buf_identity: Result<Option<DmaBufIdentity>, BufferFault>,
+    pub(crate) dma_buf: Option<DmaBufPlane<'a>>,
     pub(crate) _callback_thread: PhantomData<Rc<()>>,
 }
 
 impl<'a> SpaBufferView<'a> {
-    /// Returns the complete mapped plane containing the validated chunk.
+    /// Returns the mapped plane, or an empty slice for DMA-BUF storage.
     #[must_use]
     pub const fn bytes(&self) -> &'a [u8] {
         self.data
+    }
+
+    /// Returns the borrowed DMA-BUF plane for a modifier-aware negotiation.
+    #[must_use]
+    pub const fn dma_buf(&self) -> Option<DmaBufPlane<'a>> {
+        self.dma_buf
     }
 
     /// Returns the validated chunk coordinates.
@@ -310,7 +416,10 @@ impl<'a> SpaBufferView<'a> {
 
     /// Returns stable DMA-BUF allocation identity when the plane is DMA-backed.
     pub const fn dma_buf_identity(&self) -> Result<Option<DmaBufIdentity>, BufferFault> {
-        self.dma_buf_identity
+        Ok(match self.dma_buf {
+            Some(plane) => Some(plane.identity()),
+            None => None,
+        })
     }
 }
 

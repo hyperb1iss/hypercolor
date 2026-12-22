@@ -11,11 +11,15 @@ mod model;
 
 pub use channel::{LoopReceiver, LoopSendError, LoopSender, loop_channel};
 pub use model::{
-    BufferFault, CallbackAction, CaptureFormatRequest, D4Transform, DequeueOutcome, DmaBufIdentity,
-    FormatEvent, FormatFault, FormatOffer, FormatOfferError, MetaFault, NegotiatedVideoFormat,
-    PackedVideoFormat, PixelCrop, SpaBufferView, SpaChunk, StateChange, StreamError, StreamState,
-    VideoFraction,
+    BufferFault, CallbackAction, CaptureFormatRequest, D4Transform, DequeueOutcome, DmaBufFormat,
+    DmaBufIdentity, DmaBufPlane, FormatEvent, FormatFault, FormatOffer, FormatOfferError,
+    MetaFault, NegotiatedVideoFormat, PackedVideoFormat, PixelCrop, SpaBufferView, SpaChunk,
+    StateChange, StreamError, StreamState, VideoFraction,
 };
+
+/// Upper bound offered for one pool of video buffers. A stream can replace
+/// its pool, so import caches must also handle new allocations after this many.
+pub const MAX_VIDEO_BUFFERS: usize = 32;
 
 /// One source selected through the XDG ScreenCast portal.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +117,12 @@ pub use stubs::{StreamControl, StreamSession, connect_stream};
 
 /// Synchronous policy handler invoked by the native stream callbacks.
 pub trait StreamEventHandler: 'static {
+    /// Returns GPU-importable formats in preference order at stream creation.
+    /// An empty list negotiates shared memory only.
+    fn dma_buf_formats(&self) -> &[DmaBufFormat] {
+        &[]
+    }
+
     /// Handles one translated format event.
     fn format_changed(&mut self, control: &StreamControl<'_>, event: FormatEvent)
     -> CallbackAction;

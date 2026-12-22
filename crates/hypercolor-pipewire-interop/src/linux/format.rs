@@ -1,28 +1,145 @@
+use std::cell::Cell;
 use std::io::Cursor;
 use std::mem::size_of;
 
 use pipewire::spa;
 
 use crate::{
-    FormatEvent, FormatFault, FormatOffer, NegotiatedVideoFormat, PackedVideoFormat, StreamError,
-    VideoFraction,
+    DmaBufFormat, FormatEvent, FormatFault, FormatOffer, NegotiatedVideoFormat, PackedVideoFormat,
+    StreamError, VideoFraction,
 };
 
-pub(crate) fn serialize_offer(offer: &FormatOffer) -> Result<Vec<u8>, StreamError> {
+#[cfg(test)]
+mod dma_buf_tests;
+
+// The modifier-less API is distinct from an explicit linear modifier (zero).
+const DRM_FORMAT_MOD_INVALID: u64 = (1 << 56) - 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct DmaBufLayout {
+    pub format: NegotiatedVideoFormat,
+    pub modifier: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Storage {
+    Automatic,
+    DmaBuf(DmaBufLayout),
+    SwitchingToSharedMemory,
+    SharedMemoryOnly,
+}
+
+/// Shared by the process, command and format callbacks on the PipeWire loop.
+pub(super) struct StreamFormats {
+    supported: Vec<DmaBufFormat>,
+    storage: Cell<Storage>,
+}
+
+impl StreamFormats {
+    pub fn new(formats: &[DmaBufFormat]) -> Self {
+        let mut supported = formats.to_vec();
+        supported.retain_mut(|format| {
+            format
+                .modifiers
+                .retain(|modifier| *modifier != DRM_FORMAT_MOD_INVALID);
+            !format.modifiers.is_empty()
+        });
+        Self {
+            supported,
+            storage: Cell::new(Storage::Automatic),
+        }
+    }
+
+    pub fn dma_buf(&self) -> Option<DmaBufLayout> {
+        match self.storage.get() {
+            Storage::DmaBuf(layout) => Some(layout),
+            _ => None,
+        }
+    }
+
+    fn available(&self) -> &[DmaBufFormat] {
+        match self.storage.get() {
+            Storage::Automatic | Storage::DmaBuf(_) => &self.supported,
+            Storage::SwitchingToSharedMemory | Storage::SharedMemoryOnly => &[],
+        }
+    }
+
+    pub fn request_shared_memory(&self) -> bool {
+        if self.available().is_empty() {
+            return false;
+        }
+        self.storage.set(Storage::SwitchingToSharedMemory);
+        true
+    }
+
+    pub fn offers(&self, offer: &FormatOffer) -> Result<Vec<Vec<u8>>, StreamError> {
+        // Keep the modifier list paired with its exact pixel format. The
+        // unmodified offer last lets a shared-memory producer intersect.
+        self.available()
+            .iter()
+            .map(Some)
+            .chain([None])
+            .map(|dma| serialize_offer(offer, dma))
+            .collect()
+    }
+
+    pub fn receive(&self, param: Option<&spa::pod::Pod>) -> Option<FormatEvent> {
+        if self.dma_buf().is_some() {
+            self.storage.set(Storage::Automatic);
+        }
+        let Some(param) = param else {
+            // The producer can remove its failed format before it fixes the replacement.
+            return (self.storage.get() != Storage::SwitchingToSharedMemory)
+                .then_some(FormatEvent::Removed);
+        };
+        let property = param.as_object().ok().and_then(|object| {
+            object.find_prop(spa::utils::Id(spa::sys::SPA_FORMAT_VIDEO_modifier))
+        });
+        if property.is_some_and(|property| {
+            property
+                .flags()
+                .contains(spa::pod::PodPropFlags::DONT_FIXATE)
+        }) {
+            // Only the producer allocates buffers and fixes the intersection.
+            return None;
+        }
+        let (format, modifier) = match parse_format(param) {
+            Ok(result) => result,
+            Err(error) => return Some(FormatEvent::Invalid(error)),
+        };
+        if property.is_some() {
+            if self.storage.get() == Storage::SwitchingToSharedMemory {
+                // A format fixed before the producer saw the new offer is stale.
+                return None;
+            }
+            if !self
+                .available()
+                .iter()
+                .any(|entry| entry.format == format.format && entry.modifiers.contains(&modifier))
+            {
+                return Some(FormatEvent::Invalid(FormatFault::InvalidRawVideo));
+            }
+            self.storage
+                .set(Storage::DmaBuf(DmaBufLayout { format, modifier }));
+        } else if self.storage.get() == Storage::SwitchingToSharedMemory {
+            self.storage.set(Storage::SharedMemoryOnly);
+        }
+        Some(FormatEvent::Negotiated(format))
+    }
+}
+
+fn serialize_offer(
+    offer: &FormatOffer,
+    dma_buf: Option<&DmaBufFormat>,
+) -> Result<Vec<u8>, StreamError> {
     let request = offer.request;
-    let object = spa::pod::object!(
-        spa::utils::SpaTypes::ObjectParamFormat,
-        spa::param::ParamType::EnumFormat,
+    let format = if let Some(dma_buf) = dma_buf {
         spa::pod::property!(
-            spa::param::format::FormatProperties::MediaType,
+            spa::param::format::FormatProperties::VideoFormat,
             Id,
-            spa::param::format::MediaType::Video
-        ),
-        spa::pod::property!(
-            spa::param::format::FormatProperties::MediaSubtype,
-            Id,
-            spa::param::format::MediaSubtype::Raw
-        ),
+            native_format(dma_buf.format)
+        )
+    } else {
         spa::pod::property!(
             spa::param::format::FormatProperties::VideoFormat,
             Choice,
@@ -37,7 +154,22 @@ pub(crate) fn serialize_offer(offer: &FormatOffer) -> Result<Vec<u8>, StreamErro
             spa::param::video::VideoFormat::ABGR,
             spa::param::video::VideoFormat::xRGB,
             spa::param::video::VideoFormat::xBGR,
+        )
+    };
+    let mut object = spa::pod::object!(
+        spa::utils::SpaTypes::ObjectParamFormat,
+        spa::param::ParamType::EnumFormat,
+        spa::pod::property!(
+            spa::param::format::FormatProperties::MediaType,
+            Id,
+            spa::param::format::MediaType::Video
         ),
+        spa::pod::property!(
+            spa::param::format::FormatProperties::MediaSubtype,
+            Id,
+            spa::param::format::MediaSubtype::Raw
+        ),
+        format,
         spa::pod::property!(
             spa::param::format::FormatProperties::VideoSize,
             Choice,
@@ -73,11 +205,33 @@ pub(crate) fn serialize_offer(offer: &FormatOffer) -> Result<Vec<u8>, StreamErro
         ),
     );
 
+    if let Some(dma) = dma_buf {
+        let modifiers = spa::utils::ChoiceEnum::Enum {
+            default: dma.modifiers[0].cast_signed(),
+            alternatives: dma
+                .modifiers
+                .iter()
+                .map(|value| value.cast_signed())
+                .collect(),
+        };
+        object.properties.push(spa::pod::Property {
+            key: spa::sys::SPA_FORMAT_VIDEO_modifier,
+            flags: spa::pod::PropertyFlags::MANDATORY
+                | spa::pod::PropertyFlags::from_bits_retain(
+                    spa::sys::SPA_POD_PROP_FLAG_DONT_FIXATE,
+                ),
+            value: spa::pod::Value::Choice(spa::pod::ChoiceValue::Long(spa::utils::Choice(
+                spa::utils::ChoiceFlags::empty(),
+                modifiers,
+            ))),
+        });
+    }
     serialize_object(object, "failed to serialize PipeWire format offer")
 }
 
 pub(crate) fn serialize_buffer_contract(
     format: NegotiatedVideoFormat,
+    dma_buf: bool,
 ) -> Result<Vec<Vec<u8>>, StreamError> {
     let stride = format
         .width
@@ -91,12 +245,14 @@ pub(crate) fn serialize_buffer_contract(
         .ok_or_else(|| contract_overflow("buffer size"))?;
     let stride = i32::try_from(stride).map_err(|_| contract_overflow("row stride"))?;
     let size = i32::try_from(size).map_err(|_| contract_overflow("buffer size"))?;
-    let data_types = (1_u32 << spa::sys::SPA_DATA_MemPtr)
-        | (1_u32 << spa::sys::SPA_DATA_MemFd)
-        | (1_u32 << spa::sys::SPA_DATA_DmaBuf);
+    let data_types = if dma_buf {
+        1_u32 << spa::sys::SPA_DATA_DmaBuf
+    } else {
+        (1_u32 << spa::sys::SPA_DATA_MemPtr) | (1_u32 << spa::sys::SPA_DATA_MemFd)
+    };
     let data_types = i32::try_from(data_types).map_err(|_| contract_overflow("data types"))?;
 
-    let buffers = spa::pod::Object {
+    let mut buffers = spa::pod::Object {
         type_: spa::utils::SpaTypes::ObjectParamBuffers.as_raw(),
         id: spa::param::ParamType::Buffers.as_raw(),
         properties: vec![
@@ -107,23 +263,36 @@ pub(crate) fn serialize_buffer_contract(
                     spa::utils::ChoiceEnum::Range {
                         default: 8,
                         min: 2,
-                        max: 32,
+                        max: i32::try_from(crate::MAX_VIDEO_BUFFERS)
+                            .expect("video buffer count fits a SPA integer"),
                     },
                 ))),
             ),
             spa::pod::Property::new(spa::sys::SPA_PARAM_BUFFERS_blocks, spa::pod::Value::Int(1)),
+            spa::pod::Property::new(
+                spa::sys::SPA_PARAM_BUFFERS_dataType,
+                spa::pod::Value::Choice(spa::pod::ChoiceValue::Int(spa::utils::Choice(
+                    spa::utils::ChoiceFlags::empty(),
+                    spa::utils::ChoiceEnum::Flags {
+                        default: data_types,
+                        flags: vec![],
+                    },
+                ))),
+            ),
+        ],
+    };
+    // For DMA-BUF the allocator determines pitch and padding from the
+    // modifier. Requiring a tightly packed linear layout rejects tiled memory.
+    if !dma_buf {
+        buffers.properties.extend([
             spa::pod::Property::new(spa::sys::SPA_PARAM_BUFFERS_size, spa::pod::Value::Int(size)),
             spa::pod::Property::new(
                 spa::sys::SPA_PARAM_BUFFERS_stride,
                 spa::pod::Value::Int(stride),
             ),
             spa::pod::Property::new(spa::sys::SPA_PARAM_BUFFERS_align, spa::pod::Value::Int(16)),
-            spa::pod::Property::new(
-                spa::sys::SPA_PARAM_BUFFERS_dataType,
-                spa::pod::Value::Int(data_types),
-            ),
-        ],
-    };
+        ]);
+    }
     let crop = meta_object(
         spa::sys::SPA_META_VideoCrop,
         size_of::<spa::sys::spa_meta_region>(),
@@ -183,37 +352,40 @@ fn contract_overflow(field: &'static str) -> StreamError {
     }
 }
 
-pub(crate) fn parse_event(param: Option<&spa::pod::Pod>) -> FormatEvent {
-    let Some(param) = param else {
-        return FormatEvent::Removed;
-    };
+fn parse_format(param: &spa::pod::Pod) -> Result<(NegotiatedVideoFormat, u64), FormatFault> {
     let Ok((media_type, media_subtype)) = spa::param::format_utils::parse_format(param) else {
-        return FormatEvent::Invalid(FormatFault::Unreadable);
+        return Err(FormatFault::Unreadable);
     };
     if media_type != spa::param::format::MediaType::Video
         || media_subtype != spa::param::format::MediaSubtype::Raw
     {
-        return FormatEvent::Invalid(FormatFault::NonRawVideo);
+        return Err(FormatFault::NonRawVideo);
     }
 
     let mut info = spa::param::video::VideoInfoRaw::new();
+    // SPA skips malformed optional properties. Do not let a failed read of
+    // the modifier silently select the default-initialized linear layout.
+    info.set_modifier(DRM_FORMAT_MOD_INVALID);
     if info.parse(param).is_err() {
-        return FormatEvent::Invalid(FormatFault::InvalidRawVideo);
+        return Err(FormatFault::InvalidRawVideo);
     }
     let Some(format) = packed_video_format(info.format()) else {
-        return FormatEvent::Invalid(FormatFault::UnsupportedPixelFormat);
+        return Err(FormatFault::UnsupportedPixelFormat);
     };
     let size = info.size();
     let frame_rate = info.framerate();
-    FormatEvent::Negotiated(NegotiatedVideoFormat {
-        width: size.width,
-        height: size.height,
-        format,
-        framerate: VideoFraction {
-            numerator: frame_rate.num,
-            denominator: frame_rate.denom,
+    Ok((
+        NegotiatedVideoFormat {
+            width: size.width,
+            height: size.height,
+            format,
+            framerate: VideoFraction {
+                numerator: frame_rate.num,
+                denominator: frame_rate.denom,
+            },
         },
-    })
+        info.modifier(),
+    ))
 }
 
 fn packed_video_format(format: spa::param::video::VideoFormat) -> Option<PackedVideoFormat> {
@@ -229,6 +401,23 @@ fn packed_video_format(format: spa::param::video::VideoFormat) -> Option<PackedV
         spa::param::video::VideoFormat::RGB => Some(PackedVideoFormat::Rgb),
         spa::param::video::VideoFormat::BGR => Some(PackedVideoFormat::Bgr),
         _ => None,
+    }
+}
+
+fn native_format(format: PackedVideoFormat) -> spa::param::video::VideoFormat {
+    use spa::param::video::VideoFormat;
+
+    match format {
+        PackedVideoFormat::Rgba => VideoFormat::RGBA,
+        PackedVideoFormat::Bgra => VideoFormat::BGRA,
+        PackedVideoFormat::Rgbx => VideoFormat::RGBx,
+        PackedVideoFormat::Bgrx => VideoFormat::BGRx,
+        PackedVideoFormat::Argb => VideoFormat::ARGB,
+        PackedVideoFormat::Abgr => VideoFormat::ABGR,
+        PackedVideoFormat::Xrgb => VideoFormat::xRGB,
+        PackedVideoFormat::Xbgr => VideoFormat::xBGR,
+        PackedVideoFormat::Rgb => VideoFormat::RGB,
+        PackedVideoFormat::Bgr => VideoFormat::BGR,
     }
 }
 
@@ -249,7 +438,7 @@ mod tests {
             target_fps: 10_000,
         })
         .expect("representable high cadence and extent build");
-        let bytes = serialize_offer(&offer).expect("format offer serializes");
+        let bytes = serialize_offer(&offer, None).expect("format offer serializes");
         let (_, value) = spa::pod::deserialize::PodDeserializer::deserialize_any_from(&bytes)
             .expect("format pod deserializes to a value");
         let spa::pod::Value::Object(object) = value else {
@@ -296,15 +485,18 @@ mod tests {
 
     #[test]
     fn fixed_format_advertises_buffers_crop_and_transform() {
-        let params = serialize_buffer_contract(NegotiatedVideoFormat {
-            width: 1920,
-            height: 1080,
-            format: PackedVideoFormat::Bgra,
-            framerate: VideoFraction {
-                numerator: 60,
-                denominator: 1,
+        let params = serialize_buffer_contract(
+            NegotiatedVideoFormat {
+                width: 1920,
+                height: 1080,
+                format: PackedVideoFormat::Bgra,
+                framerate: VideoFraction {
+                    numerator: 60,
+                    denominator: 1,
+                },
             },
-        })
+            false,
+        )
         .expect("buffer contract serializes");
         let objects = params
             .iter()
