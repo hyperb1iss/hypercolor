@@ -1064,25 +1064,10 @@ async fn only_a_restart_accepts_retirement_of_the_previous_publication_plan() {
         manager
             .set_screen_capacity_plan(total, total, total)
             .expect("capacity enforcement should be installed");
-        let publish = async |snapshot: ScreenPublicationDemandSnapshot| {
-            let revision = snapshot.revision();
-            let prepared = manager
-                .begin_screen_publication_transition(snapshot)
-                .expect("exact plan resolves")
-                .expect("the branches changed")
-                .await_workers()
-                .await
-                .expect("workers acknowledge the plan");
-            let committed = manager
-                .commit_screen_publication_transition(prepared, revision)
-                .expect("exact plan commits");
-            finish_retirements(committed).await
-        };
-        let active = publish(demand(
+        let active = commit_demand(
             &manager,
-            5,
-            [branch(ScreenPublicationKind::Surface)],
-        ))
+            &demand(&manager, 5, [branch(ScreenPublicationKind::Surface)]),
+        )
         .await;
         let lease = hub
             .lease(active.plan().branches()[0].descriptor())
@@ -1117,7 +1102,9 @@ async fn only_a_restart_accepts_retirement_of_the_previous_publication_plan() {
             .prepare(&mut replacement)
             .expect("the new worker is running");
 
-        let (_, retirement) = publish(demand(&manager, 6, [])).await.into_parts();
+        let (_, retirement) = commit_demand(&manager, &demand(&manager, 6, []))
+            .await
+            .into_parts();
         assert_eq!(hub.committed_state().branch_count(), 0);
         assert!(matches!(
             manager.validate_screen_capacity(&capacity),
