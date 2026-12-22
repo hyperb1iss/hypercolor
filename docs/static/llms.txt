@@ -1,0 +1,37 @@
+# Hypercolor
+
+> Open-source RGB lighting engine for Linux, Windows, and macOS. A local daemon on port 9420 drives keyboards, fans, strips, bulbs, and screens, and is controlled through a web UI, the `hypercolor` command, a REST API, or MCP.
+
+To control someone's lights, install the skills or read "Skills" and "Agent workflows" first. Read the current state before you change it, name the zone you mean, and leave a way back. Hypercolor has no scheduler of its own. The API contract of the running version is at `http://localhost:9420/api/v1/openapi.json`.
+
+## Driving Hypercolor
+
+- [Agents and MCP](https://hyperb1iss.github.io/hypercolor/agents/): when to use the command line, MCP, or REST
+- [Skills](https://hyperb1iss.github.io/hypercolor/agents/skills/): install the agent skills
+- [MCP setup](https://hyperb1iss.github.io/hypercolor/agents/mcp-setup/): turn the server on and connect a client
+- [Agent workflows](https://hyperb1iss.github.io/hypercolor/agents/workflows/): complete exchanges, including undo
+- [CLI scripting](https://hyperb1iss.github.io/hypercolor/agents/cli-scripting/): JSON, exit codes, schedules
+- [Tools reference](https://hyperb1iss.github.io/hypercolor/agents/tools-reference/): every MCP tool
+- [Scenes and snapshots](https://hyperb1iss.github.io/hypercolor/guide/scenes-and-snapshots/): how zones and scenes behave
+
+## Reference
+
+- [CLI](https://hyperb1iss.github.io/hypercolor/api/cli/): every command and flag
+- [REST API](https://hyperb1iss.github.io/hypercolor/api/rest/): every route
+- [WebSocket](https://hyperb1iss.github.io/hypercolor/api/websocket/): live events and frames
+- [Authentication and security](https://hyperb1iss.github.io/hypercolor/api/auth-and-security/): keys and network access
+- [Configuration](https://hyperb1iss.github.io/hypercolor/guide/configuration/): every config key
+- [Effect catalog](https://hyperb1iss.github.io/hypercolor/effects/catalog/): the bundled effects
+
+## Setting up and fixing
+
+- [Installation](https://hyperb1iss.github.io/hypercolor/guide/installation/)
+- [Rig setup with an agent](https://hyperb1iss.github.io/hypercolor/agents/rig-setup/): map a PC build
+- [Hardware](https://hyperb1iss.github.io/hypercolor/hardware/): supported devices and their setup
+- [Troubleshooting](https://hyperb1iss.github.io/hypercolor/troubleshooting/): from symptom to fix
+
+## Writing effects
+
+- [Creating effects](https://hyperb1iss.github.io/hypercolor/effects/creating-effects/): the TypeScript SDK
+- [Raw HTML effects](https://hyperb1iss.github.io/hypercolor/effects/raw-html/): a single page without a build
+- [Color science for LEDs](https://hyperb1iss.github.io/hypercolor/effects/color-science/): why screen colors fail on hardware

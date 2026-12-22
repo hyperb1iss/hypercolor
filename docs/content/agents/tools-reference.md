@@ -1,342 +1,43 @@
 +++
 title = "Tools reference"
-description = "All 22 Hypercolor MCP tools: arguments, defaults, enums, read-only and idempotency flags, and a worked call for each."
-weight = 20
+description = "Every Hypercolor MCP tool: its arguments, defaults, and limits, what it returns, and what it changes."
+weight = 30
 template = "page.html"
 +++
 
-The Hypercolor MCP server exposes **22 tools**, the verbs an agent uses to read and reshape the lighting state. This page is the authoritative reference: every tool's arguments, defaults, enums, annotations, and a worked call. All facts here are pulled from the daemon source in `crates/hypercolor-daemon/src/mcp/tools/`, not paraphrased.
+Tools are what an assistant calls over [MCP](@/agents/mcp-setup.md). All of them are there as soon as the server is on. This page lists each one with its arguments. Your client can show you the same list with the full schemas.
 
-{% <callout type="warning"> %}
-The MCP server is **off by default**. Until you enable it in config, `http://127.0.0.1:9420/mcp` returns 404. Turn it on first in [MCP setup](@/agents/mcp-setup.md), then come back here.
-{% </callout> %}
+| To | Use |
+|---|---|
+| See what is going on | [`get_status`](#get-status), [`get_devices`](#get-devices), [`list_scenes`](#list-scenes), [`capture_canvas`](#capture-canvas) |
+| Change what a zone shows | [`list_effects`](#list-effects), [`set_effect`](#set-effect), [`adjust_controls`](#adjust-controls), [`add_layer`](#add-layer), [`set_color`](#set-color), [`clear_zone`](#clear-zone) |
+| Dim or switch off | [`set_brightness`](#set-brightness), [`set_output_power`](#set-output-power) |
+| Work with scenes | [`create_scene`](#create-scene), [`activate_scene`](#activate-scene) |
+| Put a face on a screen | [`set_display_face`](#set-display-face) |
+| Write an effect | [`install_effect`](#install-effect), [`get_effect_console`](#get-effect-console), [`capture_canvas`](#capture-canvas) |
+| Find a fault | [`diagnose`](#diagnose), [`openrgb_status`](#openrgb-status), [`get_audio_state`](#get-audio-state), [`get_sensor_data`](#get-sensor-data), [`get_layout`](#get-layout) |
 
-If you have not met the three-primitive model yet, start at the [Agents & MCP overview](@/agents/_index.md). Tools are one of the three primitives; the others are [resources](@/agents/resources-reference.md) (browsable state) and [prompt templates](@/agents/prompt-templates.md) (guided flows).
+Some things have no tool: taking a scene off, saving a snapshot, deleting a scene, creating or renaming zones, editing the layout, scanning for devices, and pairing. Use the [command line](@/agents/cli-scripting.md) or [REST](@/api/rest.md) for those.
 
-## How tools are annotated 🎯
+## Before you call
 
-Every tool carries four annotations the daemon reports to MCP clients.
+**Zones.** A zone is a part of the rig with its own content, brightness, and power. Without a `zone`, effects and colors go to the primary zone, while brightness and power apply to the whole rig.
 
-| Annotation    | Meaning                                                                                                        |
-| ------------- | -------------------------------------------------------------------------------------------------------------- |
-| `read_only`   | The tool only reads state and never mutates it. Most clients skip the confirmation dialog for read-only tools. |
-| `idempotent`  | Repeating the call with the same arguments lands on the same state. Safe to retry.                             |
-| `destructive` | The tool overwrites state you cannot get back. Reported per tool, not as a blanket value.                      |
-| `open_world`  | Always `false`; the tool set is closed and known.                                                              |
+**Names.** `zone` in `set_effect`, `set_color`, `set_brightness`, and `set_output_power`, and each entry of `zones`, must be an ID or the complete name, in any case. A part of a name is refused with a suggestion. Everything else that names a thing also accepts a part of its name, as long as only one thing matches. If several do, the call fails, lists them, and changes nothing. IDs survive a rename, so store IDs in anything automated.
 
-Of the 22 tools, **11 are read-only**: `get_status`, `list_effects`, `get_devices`, `get_audio_state`, `get_sensor_data`, `list_scenes`, `get_layout`, `diagnose`, `openrgb_status`, `get_effect_console`, and `capture_canvas`. The other 11 mutate state. Seven tools are non-idempotent: `set_effect`, `set_color`, and `add_layer` mint fresh layer identities, `create_scene` mints a scene, `set_display_face` replaces an assignment, `install_effect` restarts the running page and returns a new console cursor, and `capture_canvas` returns a new frame on every call even though it changes nothing.
+**Control values** come in two forms. [`adjust_controls`](#adjust-controls) needs a type with each value: `{"speed": {"kind": "float", "value": 3}}`. The tools that take `controls` need plain JSON: `{"speed": 3}`.
 
-Six of the eleven mutating tools are destructive: `set_effect`, `set_color`, `clear_zone`, `activate_scene`, and `set_display_face` each discard state the caller did not supply and cannot recover, and `install_effect` overwrites any installed page that shares its file name. The other five are not: `set_brightness` and `set_output_power` are reversible value writes, `adjust_controls` patches named values and bindings, and `create_scene` and `add_layer` only add.
+**What a call changes.** Each tool tells the client whether it only reads, whether it replaces something, and whether it is safe to repeat. Those marks appear below as **Reads**, **Changes**, or **Replaces**. *Replaces* means that something is discarded which the tool cannot bring back. A call that is *not safe to repeat* does something new each time, so check the state before you retry one that timed out.
 
-{% <callout type="tip"> %}
-Read-then-act is the through-line. The server's own instructions tell every client to call `get_status` or read `hypercolor://state` before making changes, to call `list_effects` before applying visuals, and to call `capture_canvas` after a change instead of assuming it looks right. Follow that order and your calls land predictably.
-{% </callout> %}
-
-## Errors and the call envelope
-
-Tool calls return a structured JSON payload on success. On failure they return a structured error object with a JSON-RPC code, message, and details when the caller can act on them:
-
-```json
-{
-  "code": -32602,
-  "message": "invalid parameter 'query': selector 'aur' is ambiguous",
-  "details": {
-    "kind": "ambiguous",
-    "parameter": "query",
-    "query": "aur",
-    "candidates": [
-      { "id": "aurora", "name": "Aurora" },
-      { "id": "aurora-rain", "name": "Aurora Rain" }
-    ]
-  }
-}
-```
-
-The code maps from the daemon's `ToolError` type:
-
-| Code     | Condition                                               |
-| -------- | ------------------------------------------------------- |
-| `-32601` | Tool name not found                                     |
-| `-32602` | Missing or invalid parameter                            |
-| `-32000` | State conflict (the current state rejects the mutation) |
-| `-32603` | Internal execution error                                |
-
-{% <callout type="info"> %}
-Every tool declares a typed output schema, and the daemon validates each result against it before answering. A handler that produced anything else would return an internal error rather than an unexpected shape, so the shapes below are the contract.
-{% </callout> %}
-
-Named resources use one deterministic selector policy: exact serialized ID, exact case-insensitive name, then a unique case-insensitive name substring. No match and ambiguous substrings return structured candidate details. Candidates are sorted by lowercase name, original name, then ID. Unnamed layers resolve by ID only. The color parser is separate and still accepts CSS forms and natural-language color descriptions.
+**Errors** come back as a result with a code, a message, and details. See [Errors](@/api/mcp.md#errors).
 
 ---
 
-## Effects
-
-### set_effect
-
-Replace one zone's whole-zone layers with one lighting effect: the zone named by `zone`, or the primary zone when it is omitted. Like turning a light on with an effect, it switches that zone on and resumes paused output. Layers limited to some of the zone's outputs (see [`add_layer`](#add-layer)) stay above the new layer, so changing the base effect keeps a keyboard's own layer. The `query` argument resolves by exact effect ID, exact case-insensitive name, or a unique case-insensitive name substring. Use [`list_effects`](#list-effects) before applying when the catalog name is unknown.
-
-- **Mutates state.** `read_only: false`, `destructive: true`, `idempotent: false`.
-- **Required:** `query` (string): effect ID, exact name, or unique name substring.
-- **Optional:** `zone` (string): zone ID, or its exact name in any case, as [`hypercolor://zones`](@/agents/resources-reference.md) lists it. A part of a name is refused with a suggestion, and automations should store the ID; `controls` (object): parameter overrides keyed by control ID; `transition` (closed object): `{ "type": "cut" }`.
-
-The schema is closed. The `transition` object accepts exactly one field and one value: `{ "type": "cut" }`. Omitting it also performs a cut. Any extra field or aspirational transition type is rejected instead of ignored.
-
-A display-face effect cannot be applied through `set_effect`; it returns an invalid-parameter error pointing you at [`set_display_face`](#set-display-face).
-
-```json
-{
-  "name": "set_effect",
-  "arguments": {
-    "query": "Borealis",
-    "controls": { "speed": 0.2 },
-    "transition": { "type": "cut" }
-  }
-}
-```
-
-Response (abridged):
-
-```json
-{
-  "zone": {
-    "id": "...",
-    "name": "Primary",
-    "layers": [
-      {
-        "id": "...",
-        "source": { "type": "effect", "effect_id": "...", "controls": {} }
-      }
-    ]
-  },
-  "transition": { "type": "cut" },
-  "output": { "applied": true }
-}
-```
-
-The returned zone carries the freshly minted layer ID. Use that zone and layer identity with [`adjust_controls`](#adjust-controls) for later tuning. Reapplying the effect would replace the stack and mint another layer, so it is not a retry-safe adjustment path.
-
-### add_layer
-
-Stack one effect on top of a zone's layers without replacing anything. Name outputs to limit the layer to part of the zone, such as one keyboard; leave them out and the layer covers the whole zone. Mutates state, non-destructive, and non-idempotent: every call adds another layer with a fresh ID.
-
-- **Required:** `effect` (string): effect ID, exact name, or unique name substring.
-- **Optional:** `zone` (string): zone ID, exact name, or unique name substring, defaulting to the primary zone; `outputs` (string array, at least one entry): the outputs the layer is limited to; `blend` (enum, default `alpha`): one of `replace`, `alpha`, `add`, `screen`, `multiply`, `overlay`, `soft_light`, `color_dodge`, `difference`, `tint`, `luma_reveal`; `opacity` (number, default `1.0`, range 0-1); `controls` (object): parameter overrides keyed by control ID.
-
-A display-face effect is accepted only when `outputs` names screens and nothing else: a face is a layer scoped to the screens it shows on, and one call can put the same face on several. Without `outputs`, or with an LED output among them, a face would be drawn into the lighting canvas, so the call is refused as [`set_effect`](#set-effect) refuses it. A screen's own `display` zone is refused as a `zone`; name the zone that places the screen, or use [`set_display_face`](#set-display-face).
-
-Each `outputs` entry names either one output of the zone or one device. An output resolves by its member ID or name, as the zone's `members` list them. A device resolves by the ID or name [`get_devices`](#get-devices) reports, or by the `device_id` its members carry, and stands for every output of that device the zone holds. Entries use the shared selector policy, and a query that matches several candidates is ambiguous only when they select different outputs: a one-output strip and its device are the same target. An output that belongs to another zone does not resolve; move it first or name its zone.
-
-```json
-{
-  "name": "add_layer",
-  "arguments": {
-    "effect": "Touch Ripple",
-    "outputs": ["Huntsman"],
-    "blend": "screen",
-    "opacity": 0.8
-  }
-}
-```
-
-Response (abridged):
-
-```json
-{
-  "id": "...",
-  "name": "Primary",
-  "members": [
-    { "id": "keyboard-left", "device_id": "razer:huntsman-v3", "segment": "left", "name": "Keyboard left" }
-  ],
-  "layers": [
-    { "id": "...", "source": { "type": "effect", "effect_id": "...", "controls": {} } },
-    {
-      "id": "...",
-      "source": { "type": "effect", "effect_id": "...", "controls": {} },
-      "blend": "screen",
-      "opacity": 0.8,
-      "scope": { "outputs": ["keyboard-left"] }
-    }
-  ]
-}
-```
-
-The response is the updated zone resource, with the new layer on top. Its `scope` lists the member IDs the selectors resolved to; a whole-zone layer has no `scope` key. A scoped layer survives [`set_effect`](#set-effect) and [`set_color`](#set-color), which replace only the whole-zone layers beneath it, and goes dark with the rest of the zone on [`clear_zone`](#clear-zone). To change the layer's controls afterwards, use [`adjust_controls`](#adjust-controls) with the returned layer ID.
-
-### list_effects
-
-Browse the effect catalog with optional filters. Read-only, idempotent. Returns effect names, descriptions, categories, tags, and each effect's control schema.
-
-- **Optional:** `category` (enum): one of `ambient`, `audio`, `generative`, `particle`, `scenic`, `interactive`, `fun`, `source`, `utility`, `display`; `audio_reactive` (boolean): filter to audio-reactive effects; `query` (string): full-text search across names, descriptions, and tags; `limit` (integer, default `20`, range 1-100); `offset` (integer, default `0`).
-
-```json
-{ "name": "list_effects", "arguments": { "category": "audio", "limit": 10 } }
-```
-
-The response carries `effects`, `total`, `has_more`, `limit`, and `offset`. The catalog is large and growing, so always page rather than hardcoding a count; browse [the effects gallery](@/effects/_index.md) for the visual side.
-
-{{< img path="img/ui/effects.webp" alt="Effect gallery in the Hypercolor UI" />}}
-
-### set_color
-
-Set a solid color on one zone: the zone named by `zone`, or the primary zone when it is omitted. Like `set_effect`, it switches that zone on and resumes paused output. Under the hood this replaces that zone's whole-zone layers with the `solid_color` effect, keeping scoped layers above it as [`set_effect`](#set-effect) does; it is not a separate device mode. Mutates state, destructive, and non-idempotent.
-
-The `color` argument accepts CSS color names (`coral`, `dodgerblue`), hex (`#ff6ac1`), `rgb()`, `hsl()`, and natural-language descriptions (`warm sunset orange`, `deep ocean blue`), all resolved by the daemon's fuzzy color resolver.
-
-- **Required:** `color` (string).
-- **Optional:** `zone` (string): zone ID or exact name; `brightness` (integer, range 0-100): an override on the new solid-color layer.
-
-```json
-{ "name": "set_color", "arguments": { "color": "#e135ff", "brightness": 70 } }
-```
-
-The response has the same canonical `{ zone, transition, output }` shape as `set_effect`. The transition is always `{ "type": "cut" }`, and the returned zone carries the new layer identity for later tuning.
-
-### set_output_power
-
-Pause or resume all output without discarding the active scene, layers, or controls. Mutates state, idempotent, and **not** destructive. Use it for a reversible blackout. Use [`clear_zone`](#clear-zone) only when the layer stack itself should be discarded.
-
-- **Required:** `state` (enum): `running` or `paused`.
-- **Optional:** `zone` (string): zone ID or exact name. With it, `paused` switches only that zone off and `running` switches it back on, through the zone's `enabled` flag; global output is untouched, and a zone stays dark while global output is paused.
-
-```json
-{ "name": "set_output_power", "arguments": { "state": "paused" } }
-```
-
-The response echoes the resulting `state`. When the call named a zone it adds the `zone` (`id`, `name`) and `global_state`, global output power, since a zone that is on stays dark while that is `paused`. Pausing blacks out the rig while the render pipeline keeps its place, so resuming picks up exactly where it left off.
-
----
-
-## Devices
-
-### get_devices
-
-Enumerate known RGB devices with connection status, driver origin, presentation, transport, LED count, and segment count. Read-only and idempotent. An unfiltered call uses the same payload builder as `hypercolor://devices`, so the two are exact equals.
-
-- **Optional:** `status` (enum, default `all`): one of `all`, `connected`, `disconnected`; `driver_id` (string): filter by driver module id; `backend_id` (string): filter by output backend id.
-
-```json
-{ "name": "get_devices", "arguments": { "status": "disconnected" } }
-```
-
-The response carries a `devices` array plus a `summary` with `total`, `connected`, and `total_leds`.
-
-{{< img path="img/ui/ui-devices.webp" alt="Connected devices in the Hypercolor UI" />}}
-
-### set_brightness
-
-Set global brightness, or one zone's. Brightness is a **percentage from 0 to 100** (not a 0.0-1.0 float); the daemon normalizes it internally. Mutates state, idempotent.
-
-- **Required:** `brightness` (integer, range 0-100).
-- **Optional:** `zone` (string): zone ID or exact name. With it, the tool sets that zone's own brightness, which sits beneath the global level; without it, global brightness. The change is immediate, and there is no device target or fade duration.
-
-```json
-{ "name": "set_brightness", "arguments": { "brightness": 35 } }
-```
-
-The response reports the applied `brightness`, its `scope` (`global`, or `zone` with the `zone`'s `id` and `name`), and the previous brightness of that scope.
-
----
-
-## Scenes
-
-[Zones](@/studio/_index.md) are partitions of the rig and stay the same under every scene. A scene is what they show: effects, brightness, and power for each zone it covers, which may be all of them or one. Several scenes can be on at once, each in its own zones.
-
-### activate_scene
-
-Activate a scene by exact ID, exact case-insensitive name, or unique case-insensitive name substring. Mutates state, destructive, and idempotent.
-
-- **Required:** `name` (string).
-- **Optional:** `transition_ms` (integer, default `1000`, range 0-10000); `zones` (string array, at least one entry): activate the scene for these of the zones it covers, each a zone ID or exact name. Omitted, it changes every zone it covers.
-
-```json
-{ "name": "activate_scene", "arguments": { "name": "Evening Calm", "zones": ["Theater"] } }
-```
-
-Zones the scene does not cover, or that `zones` leaves out, stay as they are, including zones the scene is already on in. Activate `Default` to take saved scenes off every zone, or off the ones in `zones`. A part of a zone's name is refused with a suggestion, as it is for `zone` on [`set_effect`](#set-effect).
-
-No match or an ambiguous substring returns the structured selector error described above. A scene that exceeds current media limits returns a structured conflict without changing the active scene.
-
-{{< img path="img/ui/ui-scenes.webp" alt="Scenes in the Hypercolor UI" />}}
-
-### list_scenes
-
-List available scenes with names, descriptions, mutation modes, and activation state. Read-only, idempotent. Ephemeral scenes are excluded.
-
-- **Optional:** `enabled_only` (boolean, default `false`).
-
-```json
-{ "name": "list_scenes", "arguments": { "enabled_only": true } }
-```
-
-Each entry includes `id`, `name`, `description`, `enabled`, `mutation_mode`, `covers` (the IDs of the zones it has a look for), `active_zones` (the IDs of the zones that show it now), and an `active` flag, which is true for the scene activated last.
-
-### create_scene
-
-Create a new scene. The tool is non-idempotent: `read_only: false`, `destructive: false`, `idempotent: false`. It creates a reusable scene with nothing in the zones it covers; activate it, then set effects to build it up. It does not capture the current runtime state and it does not configure automation.
-
-- **Required:** `name` (string).
-- **Optional:** `description` (string); `enabled` (boolean, default `true`); `mutation_mode` (enum, default `live`): `live` saves what you change while the scene is on into it, `snapshot` freezes it; `zones` (string array, at least one entry): the zones it covers, each a zone ID or exact name, defaulting to every zone. There is no transition argument: creating a scene renders nothing.
-
-```json
-{
-  "name": "create_scene",
-  "arguments": {
-    "name": "Sunset Warmth",
-    "description": "Warm lighting for an external sunset automation"
-  }
-}
-```
-
-The response returns `scene_id`, `name`, `enabled`, and `mutation_mode`.
-
-### clear_zone
-
-Clear one zone's layer stack, or every zone's when `zone` is omitted. Whole-zone and scoped layers both go; the one exception is a layer scoped only to screens, which is a face and stays. Mutates state, destructive, and idempotent. Clearing the whole scene also quiesces output. A screen's `display` zone is refused because display assignments have their own tool.
-
-- **Optional:** `zone` (string): zone ID, exact name, or unique name substring.
-
-```json
-{ "name": "clear_zone", "arguments": { "zone": "Primary" } }
-```
-
-The response is the complete canonical scene document after the clear. Omit `zone` only when the intent is to discard every non-display layer stack and quiesce the rig. For a reversible blackout that preserves every layer, use [`set_output_power`](#set-output-power).
-
-### adjust_controls
-
-Atomically patch typed values and remove bindings on one live scene layer. Mutates state, non-destructive, and idempotent. Zones and named layers use the shared deterministic selector. Unnamed layers require their ID.
-
-- **Required:** `zone` (string); `layer` (string).
-- **Optional:** `values` (object, default `{}`): canonical `ControlValue` entries keyed by control ID; `clear_bindings` (string array, default `[]`): bindings removed in the same commit.
-
-```json
-{
-  "name": "adjust_controls",
-  "arguments": {
-    "zone": "Primary",
-    "layer": "0199...",
-    "values": { "speed": { "kind": "float", "value": 0.2 } },
-    "clear_bindings": ["speed"]
-  }
-}
-```
-
-At least one value or binding must be present. Writing a still-bound control returns a conflict; clear that binding in the same call to take ownership atomically. A layer replaced after it was read returns not found instead of applying values to a different effect. The response contains the updated `zone` and its scene `revision`.
-
----
-
-## System
+## State
 
 ### get_status
 
-Get the current daemon state: active effect, global brightness, the lighting `zones` (as [`hypercolor://zones`](@/agents/resources-reference.md) lists them), connected device count, effect and scene counts, FPS metrics, input health, and uptime. Read-only, idempotent. Takes no arguments. The same payload builder serves `hypercolor://state`, so an empty call and the resource are exact equals.
-
-This is the tool to call first. The reported `fps.target` is the current adaptive tier (the render loop shifts between 10/20/30/45/60 Hz). `fps.capacity` is a capacity estimate: the theoretical throughput derived from smoothed frame time, capped at the tier. `fps.actual` mirrors `fps.capacity`, so it is **not** measured delivery; the real delivery rate is the separate `fps.delivered` field. Never read any of them as a fixed ceiling.
-
-```json
-{ "name": "get_status", "arguments": {} }
-```
-
-Response (abridged):
+Reads. The best first call: power, brightness, frame rate, what every zone shows, counts, and input health. No arguments.
 
 ```json
 {
@@ -344,155 +45,289 @@ Response (abridged):
   "paused": false,
   "brightness": 70,
   "fps": { "target": 60, "capacity": 59.4, "delivered": 58.7, "actual": 59.4 },
-  "effect": { "id": "...", "name": "Borealis" },
-  "effect_count": 59,
-  "scene_count": 4,
+  "effect": { "id": "08d75535-1bd9-48e1-a970-2ef5406bf561", "name": "Color Wave" },
   "devices": { "connected": 3, "total": 4, "total_leds": 412 },
-  "inputs": {
-    "audio": "enabled",
-    "screen": "disabled",
-    "input": "enabled",
-    "input_devices_opened": 2,
-    "input_devices_denied": 0,
-    "input_degraded": null,
-    "source_graph_generation": 7,
-    "sources": []
-  },
-  "uptime_seconds": 8123,
-  "version": "..."
+  "zones": [
+    {
+      "id": "01a24a7f-3c5e-7b10-9d42-6f0a1b2c3d4e",
+      "name": "Desk",
+      "role": "primary",
+      "enabled": true,
+      "brightness": 100,
+      "effect": { "id": "08d75535-1bd9-48e1-a970-2ef5406bf561", "name": "Color Wave" },
+      "member_count": 5,
+      "scene": { "id": "01a24f2e-05b4-7449-819b-822b9d2393e4", "name": "Default", "mutation_mode": "live" }
+    }
+  ]
 }
 ```
 
-### get_audio_state
+The example is shortened. The answer is the same as [`hypercolor://state`](@/agents/resources-reference.md#hypercolor-state), which explains the fields. `effect` is the one in the primary zone; look at `zones` for the rest of the rig.
 
-Get the current audio analysis: overall level, bass/mid/treble energy, beat detection, beat confidence, and a BPM estimate. Read-only, idempotent. Takes no arguments.
+### get_devices
 
-```json
-{ "name": "get_audio_state", "arguments": {} }
-```
+Reads. Every known device with its state, LED count, and driver.
 
-The response carries `enabled`, a `levels` object (`overall`, `bass`, `mid`, `treble`), a `beat` object (`detected`, `confidence`, `bpm_estimate`), and `spectrum_bins`. For a streaming view of the same data, read the [`hypercolor://audio` resource](@/agents/resources-reference.md), which updates at roughly 10 Hz.
+| Argument | Type | Default | |
+|---|---|---|---|
+| `status` | string | `all` | `all`, `connected`, or `disconnected` |
+| `driver_id` | string | | Only devices of this driver, such as `wled` |
+| `backend_id` | string | | Only devices that this output backend drives |
+
+Returns `devices` and a `summary` with `total`, `connected`, and `total_leds`. Without arguments it equals [`hypercolor://devices`](@/agents/resources-reference.md#hypercolor-devices).
 
 ### get_layout
 
-Get the current spatial layout: device positions, zones, and topology. Read-only, idempotent. Takes no arguments.
+Reads. A summary of the active layout. No arguments.
 
-```json
-{ "name": "get_layout", "arguments": {} }
-```
+Returns `layout` (`id`, `name`, `canvas_width`, `canvas_height`, `zone_count`), `zones`, `total_devices`, and `total_leds`. These `zones` are not the zones of your rig. Each is one light in the layout, with an `id`, `name`, `device_id`, and `led_count`. Positions are not included; [`GET /api/v1/layouts/active`](@/api/rest.md) has them.
 
-The response carries a `layout` object (`id`, `name`, `description`, `canvas_width`, `canvas_height`, `zone_count`), a `zones` array, and `total_devices` plus `total_leds`. The canvas defaults to 640×480 but is configurable, so read the reported dimensions rather than assuming them.
+### get_audio_state
+
+Reads. The sound Hypercolor hears now. No arguments.
+
+Returns `enabled`, `levels` (`overall`, `bass`, `mid`, `treble`), `beat` (`detected`, `confidence`, `bpm_estimate`), and `spectrum_bins`. Hypercolor listens only while an effect that uses sound is running, so silence can mean that none is.
 
 ### get_sensor_data
 
-Get the latest system telemetry snapshot, or one named sensor reading: CPU, GPU, memory, and raw component temperatures. Read-only, idempotent.
+Reads. Processor, graphics card, memory, and temperatures of the computer.
 
-- **Optional:** `label` (string): a sensor label such as `cpu_temp`, `gpu_load`, `ram_used`, or a normalized raw component label. Omit for the full snapshot.
+| Argument | Type | Default | |
+|---|---|---|---|
+| `label` | string | | One sensor, such as `cpu_temp`, `gpu_load`, or `ram_used` |
 
-```json
-{ "name": "get_sensor_data", "arguments": { "label": "gpu_load" } }
-```
-
-The response returns a `snapshot` object and a `reading` field (populated only when a matching `label` was requested).
+Returns the whole `snapshot`, and `reading` when you asked for one sensor.
 
 ### diagnose
 
-Run the canonical safe system diagnostic pass. Read-only and idempotent. The tool calls the same collector as REST instead of maintaining a second diagnostic engine.
+Reads. The same health check as `hypercolor diagnose`. No arguments.
 
-- **Arguments:** none. The input schema is an empty closed object. `checks`, `device_id`, `system`, and every other undeclared field are rejected.
+Returns `checks`, each with a `category`, `name`, `status` (`pass`, `warning`, or `fail`), and `detail`; a `summary` that counts them; and a `snapshot` with measurements for rendering, USB, and every device. [Diagnose a dark or slow device](@/agents/workflows.md#workflow-d-diagnose-a-dark-or-slow-device) shows how to read it.
 
-```json
-{ "name": "diagnose", "arguments": {} }
-```
+### openrgb_status
 
-The response is the canonical REST data object: `checks[]` entries carry `category`, `name`, `status`, and `detail`; `summary` counts passed, warning, and failed checks; `snapshot` carries `input`, `render`, `usb`, `display_output`, and `device_output`. MCP always runs the safe default checks: `daemon`, `render`, `devices`, `conflicts`, `config`, `input`, `memory`, and `openrgb`. It does not expose the protected `macos_screen_parity` check. This is the backbone of the diagnose flow in [agent workflows](@/agents/workflows.md).
+Reads. Everything about the [OpenRGB fallback](@/hardware/openrgb-fallback.md): whether it is built in and enabled, what is installed, whether its server answers, missing permissions with remedies, install hints for this system, and which driver covers which device. No arguments.
 
 ---
 
-### OpenRGB setup status (`openrgb_status`)
+## Effects and layers
 
-Inspect OpenRGB on the daemon host before recommending fallback hardware support.
-Read-only and idempotent; takes no arguments.
+### list_effects
+
+Reads. Search the catalog. Each effect comes with its controls and their ranges, and its presets, so this is also how to find out what [`adjust_controls`](#adjust-controls) can change.
+
+| Argument | Type | Default | |
+|---|---|---|---|
+| `query` | string | | Words to look for in names, descriptions, and tags |
+| `category` | string | | `ambient`, `audio`, `generative`, `particle`, `scenic`, `interactive`, `fun`, `source`, `utility`, or `display` |
+| `audio_reactive` | boolean | | Only effects that react to sound, or only those that don't |
+| `limit` | integer | `20` | 1 to 100 |
+| `offset` | integer | `0` | Skip this many |
+
+Returns `effects`, `total`, `has_more`, `limit`, and `offset`. Effects in the `display` category are faces for screens. People can browse the same effects in the [catalog](@/effects/catalog.md).
+
+### set_effect
+
+Replaces. Not safe to repeat. Play an effect in a zone. The zone is switched on, and paused output resumes, as if you had turned on a light.
+
+| Argument | Type | Default | |
+|---|---|---|---|
+| `query` | string, required | | Effect ID, name, or a part of a name that only one effect has |
+| `zone` | string | primary zone | Zone ID or complete name |
+| `controls` | object | | Starting values as plain JSON. Out-of-range numbers are brought to the nearest limit |
+| `transition` | object | cut | Only `{"type": "cut"}` exists |
 
 ```json
-{ "name": "openrgb_status", "arguments": {} }
+{ "query": "Borealis", "zone": "Desk", "controls": { "speed": 3, "palette": "Ice" } }
 ```
 
-The response includes the compiled and enabled bridge state, ownership settings,
-host platform, installation path and version, SDK endpoint probes, permission
-checks and remedies, install hints, coverage rows, and output-disabled count.
-Endpoint probes run even when bridge output is disabled. The CLI command
-`hypercolor openrgb status` and `GET /api/v1/system/openrgb` use the same typed
-payload. The `openrgb_setup` prompt guides the next steps.
+Returns `zone`, with its `layers` and their IDs, `transition`, and `output`. Keep the layer ID for `adjust_controls`. Calling `set_effect` again to tune the effect would put every other control back to its default.
 
-## Displays
+It replaces the layers that cover the whole zone. A layer limited to some of the zone's lights stays on top. When the zone shows a live scene, the new effect is saved into that scene. When it shows a locked one, that scene comes off the zone and stays as it was saved. Faces are refused: use [`set_display_face`](#set-display-face).
+
+### adjust_controls
+
+Changes. Safe to repeat. Tune a running layer without restarting it.
+
+| Argument | Type | Default | |
+|---|---|---|---|
+| `zone` | string, required | | |
+| `layer` | string, required | | A layer from `set_effect` has no name, so use its ID |
+| `values` | object | `{}` | New values by control ID, each with a `kind` |
+| `clear_bindings` | list | `[]` | Controls to detach from the sensor or audio signal that drives them |
+
+```json
+{
+  "zone": "Desk",
+  "layer": "01a24f31-7b9d-7c02-8e55-1f2a3b4c5d6e",
+  "values": {
+    "speed": { "kind": "float", "value": 2 },
+    "palette": { "kind": "enum", "value": "Ice" }
+  }
+}
+```
+
+Give at least one value or binding. The kinds that effects use are `float` for numbers, `bool`, `enum` for a choice from a list, and `text` for text and for colors written as `#1e90ff`. A control that a sensor or sound drives is refused until its binding is cleared, which the same call may do. In a zone that shows a locked scene the call is refused.
+
+Returns the updated `zone` and the `revision`.
+
+### add_layer
+
+Changes. Not safe to repeat: every call adds another layer. Put an effect on top of a zone's layers, over the whole zone or only some of its lights.
+
+| Argument | Type | Default | |
+|---|---|---|---|
+| `effect` | string, required | | Effect ID, name, or unique part of a name |
+| `zone` | string | primary zone | |
+| `outputs` | list | the whole zone | The lights it is limited to. A device stands for all of its lights in the zone |
+| `blend` | string | `alpha` | `replace`, `alpha`, `add`, `screen`, `multiply`, `overlay`, `soft_light`, `color_dodge`, `difference`, `tint`, or `luma_reveal` |
+| `opacity` | number | `1.0` | 0 to 1 |
+| `controls` | object | | Starting values as plain JSON |
+
+```json
+{ "effect": "Touch Ripple", "zone": "Desk", "outputs": ["Keyboard"], "blend": "screen" }
+```
+
+Returns the zone with the new layer last in `layers`, which means on top. A face is accepted only when every output is a screen.
+
+### set_color
+
+Replaces. Not safe to repeat. One plain color for a zone. It applies the Solid Color effect, so everything said about [`set_effect`](#set-effect) holds here too.
+
+| Argument | Type | Default | |
+|---|---|---|---|
+| `color` | string, required | | A name such as `coral`, `#ff6ac1`, `rgb(…)`, `hsl(…)`, or a description such as `warm sunset orange` |
+| `zone` | string | primary zone | Zone ID or complete name |
+| `brightness` | integer | | 0 to 100, for this color's layer only |
+
+Returns the same as `set_effect`.
+
+### clear_zone
+
+Replaces. Safe to repeat. Remove every layer of a zone, so that it goes dark. Faces on screens stay.
+
+| Argument | Type | Default | |
+|---|---|---|---|
+| `zone` | string | every zone | |
+
+Returns the complete live scene. Without `zone` it clears the whole rig and stops output. To turn lights off and keep what they show, use [`set_output_power`](#set-output-power).
+
+---
+
+## Brightness and power
+
+### set_brightness
+
+Changes. Safe to repeat.
+
+| Argument | Type | Default | |
+|---|---|---|---|
+| `brightness` | integer, required | | 0 to 100 percent |
+| `zone` | string | the whole rig | Zone ID or complete name |
+
+Returns the new `brightness`, the `scope` (`global` or `zone`), and `previous_brightness`, which is what you need to undo it. The two levels multiply: a zone at 50 under a global 50 shines at a quarter.
+
+### set_output_power
+
+Changes. Safe to repeat. Turn lights off without losing what they show, and on again.
+
+| Argument | Type | Default | |
+|---|---|---|---|
+| `state` | string, required | | `paused` or `running` |
+| `zone` | string | the whole rig | Zone ID or complete name |
+
+Returns the `state`. For a zone it also returns `global_state`, because a zone that is on stays dark while the whole rig is paused.
+
+---
+
+## Scenes
+
+A scene says what the zones it covers show. Several can be on at once, and each zone shows the topmost one that covers it. [Scenes and snapshots](@/guide/scenes-and-snapshots.md) explains the model.
+
+### list_scenes
+
+Reads.
+
+| Argument | Type | Default | |
+|---|---|---|---|
+| `enabled_only` | boolean | `false` | Leave out scenes that are disabled |
+
+Returns `scenes`. `covers` holds the zones a scene has a look for, `active_zones` the zones that show it now, and `active` marks the one put on last.
+
+### activate_scene
+
+Replaces. Safe to repeat. Put a scene on.
+
+| Argument | Type | Default | |
+|---|---|---|---|
+| `name` | string, required | | Scene ID, name, or unique part of a name |
+| `transition_ms` | integer | `1000` | Fade, 0 to 10000 milliseconds |
+| `zones` | list | every zone it covers | Only these of the zones it covers |
+
+```json
+{ "name": "Movie Night", "zones": ["Theater"], "transition_ms": 3000 }
+```
+
+Returns `activated`, `scene`, and `transition_ms`. All other zones stay as they are. Activating `Default` takes saved scenes off the zones you list, or, without `zones`, **every** saved scene off the whole rig.
+
+### create_scene
+
+Changes. Not safe to repeat. Create an empty scene. It does not save what your lights show now; for that, use `hypercolor scenes snapshot`.
+
+| Argument | Type | Default | |
+|---|---|---|---|
+| `name` | string, required | | |
+| `description` | string | | |
+| `zones` | list | every zone | The zones it covers |
+| `mutation_mode` | string | `live` | `live` saves changes made while the scene is on. `snapshot` locks it |
+| `enabled` | boolean | `true` | |
+
+Returns `scene_id`, `name`, `enabled`, and `mutation_mode`. Activate it, then fill it with `set_effect`. The zones it covers are dark until you do, so name only the ones you mean to fill.
+
+---
+
+## Screens
 
 ### set_display_face
 
-Assign or clear an HTML display-face effect on a display device (an LCD or similar). Mutates state, destructive, and non-idempotent.
+Replaces. Not safe to repeat. Show a face, such as a clock or a sensor gauge, on a device's screen, or take it off.
 
-The target effect must be in the `Display` category **and** be an HTML source; anything else returns an invalid-parameter error. `set_effect` will refuse a display effect; [`add_layer`](#add-layer) takes one when its `outputs` are screens.
-
-- **Required:** `device` (string): display device ID, exact name, or unique name substring.
-- **Optional:** `effect_id` (string): display-face effect ID, exact name, or unique name substring; omit when clearing. `clear` (boolean): when true, removes the assignment on the chosen scope. `scope` (enum): `scene` makes the face the screen's one layer in the active scene, in the zone that places the screen; `default` (the default, deprecated in favor of screen layers and kept through 1.x) stores a kept face that shows in every scene that leaves the screen alone. `controls` (object): control overrides stored with the face.
-
-The result names the `effect`, the screen's `zone`, `live_scope` (where the assignment lives), and `rendering`: `scene`, `default`, or `none`, for what is on the panel now.
+| Argument | Type | Default | |
+|---|---|---|---|
+| `device` | string, required | | The device with the screen |
+| `effect_id` | string | | A face from the `display` category, by ID or name. Leave it out when clearing |
+| `clear` | boolean | `false` | Remove the face of the chosen scope |
+| `scope` | string | `default` | `scene` for a face that belongs to the active scene. `default` is a face the screen keeps under every scene that has none for it; it is deprecated and stays through 1.x |
+| `controls` | object | | The face's settings as plain JSON |
 
 ```json
-{
-  "name": "set_display_face",
-  "arguments": {
-    "device": "AX Display",
-    "effect_id": "clock-face",
-    "scope": "default"
-  }
-}
+{ "device": "AIO Screen", "effect_id": "Pulse Temp", "scope": "scene" }
 ```
 
-To clear a face, pass `"clear": true` and the same `scope`. See [display faces](@/effects/display-faces.md) for authoring the HTML side.
+Returns the `device`, the `effect`, and `rendering`: whether the screen now shows the face of the `scene`, the `default` one, or `none`. See [Display faces](@/effects/display-faces.md) for writing one.
 
 ---
 
-## Effect authoring
+## Writing effects
 
-These three tools let an agent write an HTML effect against a running daemon without leaving MCP: install the page, read what it printed, and look at what it drew. The [live authoring workflow](@/agents/workflows.md#workflow-c-write-an-effect-live) strings them into a loop.
+[Write an effect live](@/agents/workflows.md#workflow-c-write-an-effect-live) shows these working together.
 
 ### install_effect
 
-Install or update an HTML effect from its complete page source. Mutates state, destructive, and non-idempotent, since every call restarts the running page and returns a new console cursor. The page lands in the user effects directory and joins the catalog immediately, so no rescan is needed.
+Replaces. Not safe to repeat. Install an HTML effect, or replace one with the same file name.
 
-- **Required:** `html` (string, at most 1 MiB): the complete HTML document.
-- **Optional:** `file_name` (string, 1-128 characters): the installed file name, such as `ember.html`. Defaults to a slug of the page `<title>`.
+| Argument | Type | Default | |
+|---|---|---|---|
+| `html` | string, required | | The complete page, up to 1 MiB |
+| `file_name` | string | from the title | Such as `ember.html`, up to 128 characters |
 
-The page needs a `<title>`, a render surface (`<canvas id="exCanvas">`, or `<div id="faceContainer">` for a display face), and a `<script>`. Controls are declared with `<meta property=...>` tags, and validation checks those declarations and any bundled presets too. Nothing is written until the page passes, and every failure comes back at once in one invalid-parameter error (`-32602`):
-
-```json
-{
-  "code": -32602,
-  "message": "invalid parameter 'html': effect failed validation: Missing <title> tag; Missing required render surface; Missing <script> tag",
-  "details": { "parameter": "html" }
-}
-```
-
-Reusing a `file_name` replaces that effect in place and keeps its ID, so a layer already running the effect reloads the new page on its own. That reload is why the tool is not idempotent: repeating an identical call restarts the running page and returns a new console cursor, so do not retry it blindly. A first install only adds the effect to the catalog, so call [`set_effect`](#set-effect) once to put it on a layer. The tool is destructive because a reused file name overwrites the page that was installed under it.
-
-```json
-{
-  "name": "install_effect",
-  "arguments": {
-    "html": "<!DOCTYPE html><html><head><title>Livecode Probe</title>...</html>",
-    "file_name": "probe.html"
-  }
-}
-```
-
-Response:
+The page needs a `<title>`, a `<script>`, and something to draw on: `<canvas id="exCanvas">`, or `<div id="faceContainer">` for a face. If anything is wrong, nothing is installed, and one error lists all the problems.
 
 ```json
 {
   "id": "e77d0339-0967-495f-bf5c-b57fcfbc5faf",
-  "name": "Livecode Probe",
-  "path": "/home/you/.local/share/hypercolor/effects/user/probe.html",
+  "name": "Ember Rise",
+  "path": "/home/you/.local/share/hypercolor/effects/user/ember.html",
   "controls": 2,
   "presets": 0,
   "replaced_existing": false,
@@ -500,21 +335,18 @@ Response:
 }
 ```
 
-The `controls` and `presets` fields count what the page declares. The `console_after` field is the effect console cursor taken just before the install; pass it to [`get_effect_console`](#get-effect-console) as `after` to read only what the new page printed.
+A new effect is only added to the catalog, so apply it with `set_effect` once. After that, installing under the same `file_name` keeps the ID, and every layer that runs the effect loads the new version by itself.
 
 ### get_effect_console
 
-Read what HTML effect pages printed: `console.log` output, warnings, and uncaught script errors, oldest first. Read-only, idempotent.
+Reads. What effects printed, and the errors their scripts threw, oldest first.
 
-- **Optional:** `after` (integer, default `0`, minimum 0): return only messages recorded after this cursor, where `0` reads everything retained; `limit` (integer, default `100`, range 1-500); `effect` (string): effect ID or name to narrow to; `level` (enum, default `debug`): one of `debug`, `log`, `warn`, `error`.
-
-The `level` argument is a severity floor, not an exact match: `warn` returns warnings and errors, and `error` returns errors only, including uncaught exceptions. The `log` floor covers `console.log`, `info`, and `dir` output, while `debug` adds debug and trace output on top.
-
-```json
-{ "name": "get_effect_console", "arguments": { "after": 6, "level": "warn" } }
-```
-
-Response:
+| Argument | Type | Default | |
+|---|---|---|---|
+| `after` | integer | `0` | Only messages after this cursor. Pass `console_after` from an install, or `next_seq` from the last read |
+| `level` | string | `debug` | The lowest level to include: `debug`, `log`, `warn`, or `error` |
+| `effect` | string | | Only this effect |
+| `limit` | integer | `100` | 1 to 500 |
 
 ```json
 {
@@ -523,10 +355,10 @@ Response:
       "seq": 7,
       "timestamp_ms": 1791817200123,
       "level": "error",
-      "message": "Error at file:///home/you/.local/share/hypercolor/effects/user/probe.html:19:5 undefinedFunctionCall is not defined",
-      "effect_name": "Livecode Probe",
+      "message": "Error at file:///home/you/.local/share/hypercolor/effects/user/ember.html:19:5 drawEmbr is not defined",
+      "effect_name": "Ember Rise",
       "effect_id": "e77d0339-0967-495f-bf5c-b57fcfbc5faf",
-      "source_file": "probe.html",
+      "source_file": "ember.html",
       "line": 19
     }
   ],
@@ -535,54 +367,24 @@ Response:
 }
 ```
 
-The engine loads each effect from a runtime copy with an injected preamble, so raw script locations would point at the wrong file and line. Locations in an effect's own page are mapped back to the author's file, both in the message text and in `source_file` and `line`. The `effect_id` and `line` fields are omitted when the message has no catalog effect or no location. The `timestamp_ms` field is milliseconds since the Unix epoch.
-
-Pass `next_seq` back as `after` to read only newer output. The journal keeps the latest 512 messages process-wide, so a reader that falls behind loses the oldest ones; `truncated: true` reports that output after your cursor was evicted. Web viewport pages are not effects and stay out of the journal.
+Lines point into your own file. Hypercolor keeps the last 512 messages of all effects together. `truncated` is true when some after your cursor are already gone.
 
 ### capture_canvas
 
-Look at what the engine is rendering right now. Read-only, not destructive, and **not** idempotent: every call samples whatever is on the canvas at that moment, so two identical calls return different images.
+Reads. A picture of what Hypercolor is drawing, or a short series to judge motion.
 
-- **Optional:** `frames` (integer, default `1`, range 1-8); `interval_ms` (integer, default `250`, range 0-2000): pause between frames in a burst; `width` (integer, default `320`, range 16-4096): output width in pixels; `format` (enum, default `jpeg`): `jpeg` or `png`.
+| Argument | Type | Default | |
+|---|---|---|---|
+| `frames` | integer | `1` | 1 to 8 |
+| `interval_ms` | integer | `250` | Pause between frames, 0 to 2000 milliseconds |
+| `width` | integer | `320` | 16 to 4096 pixels. Never enlarged beyond the canvas |
+| `format` | string | `jpeg` | `png` for exact colors |
 
-The height follows the canvas aspect ratio, and the capture never upscales: a `width` at or past the canvas width returns the canvas at its own size. JPEG keeps a burst small; PNG keeps exact pixel values for color checks. Use `frames` above 1 with `interval_ms` to judge motion and speed.
+Returns the images, plus `frames` with each one's size, time, and `fresh`, and the canvas size as `source_width` and `source_height`.
 
-The canvas is the composed image effects draw at full brightness, before the spatial sampler maps it onto LEDs. The physical LEDs show a sampled, brightness-scaled version of it, so a capture shows what the effect draws rather than what any one LED emits.
+Keep in mind when looking at one:
 
-```json
-{ "name": "capture_canvas", "arguments": { "width": 64 } }
-```
-
-Response (structured content):
-
-```json
-{
-  "frames": [
-    {
-      "frame_number": 258,
-      "timestamp_ms": 9036,
-      "width": 64,
-      "height": 48,
-      "fresh": true,
-      "mime_type": "image/jpeg"
-    }
-  ],
-  "source_width": 640,
-  "source_height": 480
-}
-```
-
-The images themselves arrive as MCP `image` content blocks, one per frame, in the same order as `frames`. A frame's `timestamp_ms` counts milliseconds since the daemon started, unlike the console's epoch timestamps. Each frame waits up to 1.5 seconds for a newly rendered canvas. If no new full-size frame arrives, the burst ends with the latest available preview marked `fresh: false`. The preview can be smaller than the canvas and the burst can be shorter than requested. When no canvas has been rendered at all, the call returns a state conflict (`-32000`) asking you to apply an effect first.
-
----
-
-## A note on rescanning effects
-
-There is no MCP tool to rescan the effects directory, and the MCP authoring loop does not need one: `install_effect` registers the page as it writes it. Files that reach the effects directory some other way need `hypercolor effects rescan` before `set_effect` can find them. That cross-transport pattern is covered in [CLI scripting for agents](@/agents/cli-scripting.md).
-
-## Where to go next
-
-- **[Resources reference](@/agents/resources-reference.md)**: The 6 `hypercolor://` resources an agent reads to orient itself.
-- **[Prompt templates](@/agents/prompt-templates.md)**: The 4 guided flows that compose these tools.
-- **[Agent workflows](@/agents/workflows.md)**: Worked playbooks with real call-and-response pairs.
-- **[MCP server reference](@/api/mcp.md)**: Transport, config keys, and the raw protocol surface.
+- It is the picture before it is reduced to one color per LED, at full brightness. It shows what the effect draws, and cannot tell you whether a light is on.
+- With several zones, each zone is drawn only where its lights sit in the layout, and the rest is black. To see the whole picture of one zone, use [`GET /api/v1/scene/zones/{zone}/frame`](@/api/rest.md).
+- `fresh: false` means that no new frame came within 1.5 seconds. The series ends there with the last picture available, which can be smaller.
+- With nothing drawn yet, the call fails and asks you to apply an effect.
