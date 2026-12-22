@@ -737,6 +737,15 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
     }
     drop(mixed_plan);
 
+    let cancel = AtomicBool::new(false);
+    let active_error = crate::input::screen::CpuPublicationFanoutError::Publisher(
+        crate::input::screen::ScreenPublicationHubError::PublisherStale {
+            expected: mixed_generation,
+            observed: initial_generation,
+        },
+    );
+    assert!(!worker.is_retired_publication(&active_error.into(), &cancel));
+    let last_frame = capture_raw(&mut worker, 4, 2, 33);
     let owned_source_id = source.epoch.source_id.clone();
     settings.exact.replace_source_if_current(
         CaptureSessionAuthority::new(source.epoch.session_generation),
@@ -779,6 +788,27 @@ fn exact_runtime_publishes_surface_and_zones_from_one_captured_frame() {
         .commit(armed, retirement_revision, graph_generation)
         .unwrap_or_else(|failure| panic!("empty successor plan commits: {}", failure.error()));
     let (_, retirement) = committed.into_parts();
+    // The empty plan can commit before the detached worker receives cancellation.
+    let fanout = worker
+        .exact_runtimes
+        .iter_mut()
+        .next()
+        .and_then(|runtime| runtime.fanout.as_mut())
+        .expect("the worker still holds the mixed plan");
+    let now = Instant::now() + Duration::from_secs(1);
+    let health = super::ScreenPublicationHealth::Healthy;
+    let rejected = fanout
+        .publish_due(&hub, Some(&last_frame), now, health)
+        .expect_err("the hub rejects a late frame");
+    let reduced = fanout
+        .publish_prereduced_physical(&hub, 0, &[0; 4 * 2 * 4], 4, now, now, health)
+        .expect_err("the hub rejects a late reduction");
+    let malformed = fanout
+        .publish_prereduced_physical(&hub, 0, &[], 4, now, now, health)
+        .expect_err("invalid pixels still fail validation");
+    assert!(worker.is_retired_publication(&rejected.into(), &cancel));
+    assert!(worker.is_retired_publication(&reduced.into(), &cancel));
+    assert!(!worker.is_retired_publication(&malformed.into(), &cancel));
     reap_capture_exact_runtimes(
         CaptureSessionAuthority::new(source.epoch.session_generation),
         &mut worker.exact_runtimes,

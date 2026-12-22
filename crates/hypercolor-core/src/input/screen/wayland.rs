@@ -3510,6 +3510,22 @@ impl WaylandAnalysisState {
         );
     }
 
+    fn is_retired_publication(&self, error: &anyhow::Error, cancel: &AtomicBool) -> bool {
+        let Some(super::CpuPublicationFanoutError::Publisher(
+            super::ScreenPublicationHubError::PublisherStale { .. },
+        )) = error.downcast_ref()
+        else {
+            return false;
+        };
+        // The hub can drop this source before the detached worker sees cancellation.
+        cancel.load(Ordering::Acquire)
+            || self.settings.exact.hub().is_some_and(|hub| {
+                hub.committed_state()
+                    .runtime_binding(&self.source.signature.source_id)
+                    .is_none()
+            })
+    }
+
     fn handle_exact_command(&mut self, command: CaptureExactCommand) {
         execute_capture_exact_command(
             command,
@@ -3782,18 +3798,8 @@ fn run_analysis_worker(
                     let _ = status.record_sample(captured_at, fresh_until, 1);
                 }
             }
-            Err(error)
-                if cancel.load(Ordering::Acquire)
-                    && matches!(
-                        error.downcast_ref::<super::CpuPublicationFanoutError>(),
-                        Some(super::CpuPublicationFanoutError::Publisher(
-                            super::ScreenPublicationHubError::PublisherStale { .. }
-                        ))
-                    ) =>
-            {
-                // The old publisher lost its plan while the last frame was in flight.
-                debug!(%error, "Stopped Wayland publisher discarded its last frame");
-                return;
+            Err(error) if state.is_retired_publication(&error, cancel) => {
+                debug!(%error, "Discarded a Wayland frame after publisher retirement");
             }
             Err(error) => {
                 if !exact_failure_latched {
