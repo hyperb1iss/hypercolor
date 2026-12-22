@@ -79,21 +79,19 @@ impl StaticLayerSurfaceCache {
     }
 }
 
-pub(super) fn passthrough_effect_layer(zone: &Zone) -> Option<SceneLayer> {
+pub(super) fn single_unscoped_layer(zone: &Zone) -> Option<&SceneLayer> {
     if !zone.enabled {
         return None;
     }
 
     let mut layers = zone.layers.iter().filter(|layer| layer.enabled);
     let layer = layers.next()?;
-    if layers.next().is_some() {
-        return None;
-    }
+    (layer.scope.is_none() && layers.next().is_none()).then_some(layer)
+}
+
+pub(super) fn passthrough_effect_layer(zone: &Zone) -> Option<SceneLayer> {
+    let layer = single_unscoped_layer(zone)?;
     if !matches!(&layer.source, LayerSource::Effect { .. }) {
-        return None;
-    }
-    // A scoped layer is framed, or dormant: never the zone's own frame.
-    if layer.scope.is_some() {
         return None;
     }
     if layer.blend != BlendMode::Replace {
