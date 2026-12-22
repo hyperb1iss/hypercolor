@@ -2092,6 +2092,64 @@ fn failed_format_negotiation_retains_last_good_metadata_and_planes() {
 }
 
 #[test]
+fn queued_retirement_waits_for_a_clean_analysis_shutdown() {
+    use tokio::sync::oneshot::{self, error::TryRecvError};
+
+    for (exit, panic, succeeds) in [
+        (Ok(PipeWireLoopExit::Stopped), false, true),
+        (Ok(PipeWireLoopExit::Stopped), true, false),
+        (Ok(PipeWireLoopExit::Reselect), false, false),
+        (Err(anyhow::anyhow!("disconnect failed")), false, false),
+    ] {
+        let exchange = AnalysisExchange::default();
+        let (completion, mut receipt) = oneshot::channel();
+        assert!(
+            exchange
+                .send_exact(CaptureExactCommand::Reap {
+                    authority: CaptureSessionAuthority::new(1),
+                    completion: Some(completion),
+                })
+                .is_ok()
+        );
+        let pending = exchange.stop();
+        assert_eq!(
+            receipt
+                .try_recv()
+                .expect_err("worker still owns the runtime"),
+            TryRecvError::Empty
+        );
+        let (send, receive) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            assert_eq!(
+                receipt
+                    .try_recv()
+                    .expect_err("join must precede acknowledgment"),
+                TryRecvError::Empty
+            );
+            send.send(receipt).expect("test keeps the receiver");
+            assert!(!panic, "analysis worker panic");
+        });
+        let result = super::finish_analysis_worker(worker, pending, exit);
+        assert_eq!(
+            result.is_ok_and(|exit| exit == PipeWireLoopExit::Stopped),
+            succeeds
+        );
+        let mut receipt = receive.recv().expect("worker returned receipt");
+        if succeeds {
+            receipt
+                .try_recv()
+                .expect("retirement acknowledged")
+                .expect("worker released resources");
+        } else {
+            assert_eq!(
+                receipt.try_recv().expect_err("no false acknowledgment"),
+                TryRecvError::Closed
+            );
+        }
+    }
+}
+
+#[test]
 fn stopped_analysis_wait_wakes_and_discards_queued_pixels() {
     let mapped = [7_u8; 16];
     let mut buffers =

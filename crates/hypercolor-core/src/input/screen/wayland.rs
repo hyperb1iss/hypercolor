@@ -3147,8 +3147,8 @@ impl AnalysisExchange {
         }
     }
 
-    fn stop(&self) {
-        let (discarded_frame, discarded_adoption, discarded_exact) = {
+    fn stop(&self) -> VecDeque<CaptureExactCommand> {
+        let (discarded_frame, discarded_adoption, mut pending) = {
             let mut state = self
                 .state
                 .lock()
@@ -3162,8 +3162,9 @@ impl AnalysisExchange {
         };
         drop(discarded_frame);
         drop(discarded_adoption);
-        drop(discarded_exact);
+        pending.retain(|command| matches!(command, CaptureExactCommand::Reap { .. }));
         self.wake.notify_all();
+        pending
     }
 }
 
@@ -3780,6 +3781,19 @@ fn run_analysis_worker(
                 if let Some(status) = status_writer.as_ref() {
                     let _ = status.record_sample(captured_at, fresh_until, 1);
                 }
+            }
+            Err(error)
+                if cancel.load(Ordering::Acquire)
+                    && matches!(
+                        error.downcast_ref::<super::CpuPublicationFanoutError>(),
+                        Some(super::CpuPublicationFanoutError::Publisher(
+                            super::ScreenPublicationHubError::PublisherStale { .. }
+                        ))
+                    ) =>
+            {
+                // The old publisher lost its plan while the last frame was in flight.
+                debug!(%error, "Stopped Wayland publisher discarded its last frame");
+                return;
             }
             Err(error) => {
                 if !exact_failure_latched {
@@ -4657,9 +4671,10 @@ fn run_pipewire_loop(
                     &analysis_metrics,
                 );
             }));
-            if result.is_err() {
+            if let Err(panic) = result {
                 let _ =
                     command_tx.send(WorkerCommand::Backend(BackendWorkerCommand::AnalysisExited));
+                std::panic::resume_unwind(panic);
             }
         },
     );
@@ -4682,15 +4697,22 @@ fn run_pipewire_loop(
     };
 
     let run_result = session.run();
-    exchange.stop();
+    let pending = exchange.stop();
     let (receiver, disconnect_result) = session.disconnect();
     *command_rx = Some(receiver);
-    analysis_handle
-        .join()
-        .map_err(|panic| anyhow!("Wayland analysis worker join failed: {panic:?}"))?;
-    run_result
+    let exit = run_result
         .and(disconnect_result)
-        .context("PipeWire stream session failed")?;
+        .context("PipeWire stream session failed")
+        .map(|()| {
+            loop_exit
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+                .unwrap_or_else(|| {
+                    PipeWireLoopExit::Terminal("PipeWire main loop exited unexpectedly".to_owned())
+                })
+        });
+    let exit = finish_analysis_worker(analysis_handle, pending, exit)?;
     let metrics = callback_metrics.snapshot();
     debug!(
         copied_frames = metrics.copied_frames,
@@ -4698,13 +4720,31 @@ fn run_pipewire_loop(
         copied_bytes = metrics.copied_bytes,
         "Wayland capture callback totals"
     );
-    Ok(loop_exit
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take()
-        .unwrap_or_else(|| {
-            PipeWireLoopExit::Terminal("PipeWire main loop exited unexpectedly".to_owned())
-        }))
+    Ok(exit)
+}
+
+fn finish_analysis_worker(
+    worker: thread::JoinHandle<()>,
+    pending: VecDeque<CaptureExactCommand>,
+    exit: anyhow::Result<PipeWireLoopExit>,
+) -> anyhow::Result<PipeWireLoopExit> {
+    worker
+        .join()
+        .map_err(|panic| anyhow!("Wayland analysis worker join failed: {panic:?}"))?;
+    // A stop can overtake an accepted retirement. The worker owns the
+    // runtimes, so a clean join also finishes those pending retirements.
+    if matches!(exit, Ok(PipeWireLoopExit::Stopped)) {
+        for command in pending {
+            if let CaptureExactCommand::Reap {
+                completion: Some(completion),
+                ..
+            } = command
+            {
+                let _ = completion.send(Ok(()));
+            }
+        }
+    }
+    exit
 }
 
 fn convert_packed_to_rgba(decoded: &DecodedChunk, rgba: &mut [u8]) {
