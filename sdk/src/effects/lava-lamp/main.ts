@@ -480,7 +480,7 @@ export default canvas.stateful(
                     theme: 'Custom',
                 },
                 description:
-                    'Neon anemones pulse in a moonless tide pool. Hot magenta and electric cyan wash over ultraviolet dark — a reef mixed from your own three colors.',
+                    'Neon anemones pulse in a moonless tide pool. Hot magenta and electric cyan wash over ultraviolet dark, a reef mixed from your own three colors.',
                 name: 'Ultraviolet Tide Pool',
             },
         ],

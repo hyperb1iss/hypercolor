@@ -236,7 +236,7 @@ export default face(
                     secondaryAccent: palette.neonCyan,
                     showClock: false,
                 },
-                description: 'Metrics and throughput, no clock — pure telemetry.',
+                description: 'Metrics and throughput, no clock. Pure telemetry.',
                 name: 'Ops Deck',
             },
         ],

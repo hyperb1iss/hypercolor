@@ -100,7 +100,7 @@ export default effect(
         }),
         speed: num('Speed', [10, 200], 100, {
             normalize: 'none',
-            tooltip: 'Overall motion tempo — scales flight, sway, and curve rate',
+            tooltip: 'Overall motion tempo: scales flight, sway, and curve rate',
             group: 'Motion',
         }),
         curvature: num('Curve', [0, 150], 55, {

@@ -11,7 +11,7 @@ export default canvas(
         speed: num('Speed', [2, 60], 15, {
             group: 'Motion',
             normalize: 'none',
-            tooltip: 'Breaths per minute — 2 is a 30-second ambient swell, 60 a one-second alert pulse.',
+            tooltip: 'Breaths per minute: 2 is a 30-second ambient swell, 60 a one-second alert pulse.',
         }),
         minBrightness: num('Minimum Brightness', [0, 100], 10, { group: 'Output' }),
         maxBrightness: num('Maximum Brightness', [0, 100], 100, { group: 'Output' }),

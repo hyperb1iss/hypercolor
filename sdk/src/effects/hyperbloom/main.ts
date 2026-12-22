@@ -446,7 +446,7 @@ canvas(
                     spin: 12,
                 },
                 description:
-                    'The balanced brand statement — the mark turning in a soft bloom with embers drifting up, lively the moment sound arrives.',
+                    'The balanced brand statement: the mark turning in a soft bloom with embers drifting up, lively the moment sound arrives.',
                 name: 'Signature',
             },
             {
@@ -465,7 +465,7 @@ canvas(
                     spin: 4,
                 },
                 description:
-                    'Barely moving. A small, quiet mark glowing in the dark — calm enough to live behind everything.',
+                    'Barely moving. A small, quiet mark glowing in the dark, calm enough to live behind everything.',
                 name: 'Still',
             },
             {
@@ -484,7 +484,7 @@ canvas(
                     spin: 18,
                 },
                 description:
-                    'Vast and dreamy. The mark floats large in a wide aurora haze, god-rays drifting behind it — slow and atmospheric.',
+                    'Vast and dreamy. The mark floats large in a wide aurora haze, god-rays drifting behind it. Slow and atmospheric.',
                 name: 'Nebula',
             },
             {
@@ -503,7 +503,7 @@ canvas(
                     spin: 10,
                 },
                 description:
-                    'Tuned for music. Lively at rest and explosive with sound — bass swells the bloom, beats split the mark, embers scatter.',
+                    'Tuned for music. Lively at rest and explosive with sound: bass swells the bloom, beats split the mark, embers scatter.',
                 name: 'Pulse',
             },
             {
@@ -541,7 +541,7 @@ canvas(
                     spin: 7,
                 },
                 description:
-                    "Pure chrome. A heavy, steady halo wrapping the mark's liquid-metal rim — molten, minimal, elegant.",
+                    "Pure chrome. A heavy, steady halo wrapping the mark's liquid-metal rim. Molten, minimal, elegant.",
                 name: 'Halo',
             },
         ],
