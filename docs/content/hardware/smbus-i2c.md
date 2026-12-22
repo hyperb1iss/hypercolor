@@ -1,259 +1,148 @@
 +++
 title = "SMBus / I²C"
-description = "ASUS Aura lighting over SMBus on Linux and Windows: /dev/i2c-* access, the i2c-dev kernel module, the DRAM remap hub at 0x77, and the permission story."
+description = "Set up ASUS Aura motherboard, graphics card, and memory lighting on Linux and Windows: kernel modules, permissions, PawnIO, and what to do when a stick is missing."
 weight = 30
 +++
 
-ASUS Aura motherboard headers, GPU lighting zones, and RGB DRAM all communicate over SMBus, a low-speed I²C-compatible serial bus built into the platform chipset. Linux exposes each adapter as a `/dev/i2c-*` character device. Hypercolor opens those nodes directly and speaks the ENE indirect-register protocol that ASUS Aura controllers expect.
+Motherboard headers, graphics cards, and RGB memory usually have no USB connection. Their lighting controllers sit on SMBus, a slow bus built into the chipset, which programs reach over a protocol called I²C.
 
-On Linux the setup requires two things that USB devices do not: the `i2c-dev` kernel module must be loaded, and the udev rules must be installed. Once those are in place, discovery is automatic. Both prerequisites are Linux-only; the [Windows section](#windows-and-macos) below covers the PawnIO path.
+Hypercolor drives **ASUS Aura** controllers on this bus: motherboards and memory on Linux and Windows, and graphics cards on Linux. macOS has no way to reach it. For another brand's memory or motherboard lighting, use the [OpenRGB fallback](@/hardware/openrgb-fallback.md).
 
-{{< img path="img/ui/ui-devices.webp" alt="Device discovery in the Hypercolor web UI" />}}
+Linux needs a kernel module and a permission rule before anything shows up. Windows needs a helper service. After that, discovery is automatic.
 
----
+## Linux setup
 
-## What devices use this path
+### Load the kernel modules
 
-Three classes of ASUS Aura controller are discovered over SMBus:
-
-| Controller kind | Probed addresses | Bus selection |
-|---|---|---|
-| Motherboard | `0x40`, `0x4E`, `0x4F` | Intel and AMD chipset SMBus adapters |
-| GPU (Linux only) | `0x29`, `0x2A`, `0x67` | AMD (`0x1002`) and NVIDIA (`0x10DE`) GPU adapters |
-| DRAM | Address pool via remap hub | Chipset SMBus adapters (see [DRAM section](#dram-lighting-and-the-remap-hub)) |
-
-Bus selection is automatic: Hypercolor resolves the PCI vendor and device ID of each adapter from `/sys/class/i2c-dev` and probes only the address classes that belong on that bus type. Display DDC buses, sensor hubs, and other I²C adapters are skipped.
-
----
-
-## Prerequisites
-
-### 1. Load the i2c-dev kernel module
-
-The `/dev/i2c-*` nodes only exist when `i2c-dev` is loaded. Most distributions do not load it by default.
+The `i2c-dev` module creates the `/dev/i2c-*` nodes that Hypercolor opens:
 
 ```bash
-# Load immediately (until next boot)
 sudo modprobe i2c-dev
 
-# Persist across reboots
+# Load it at every boot
 echo "i2c-dev" | sudo tee /etc/modules-load.d/i2c-dev.conf
-```
 
-Verify the module is active and nodes are present:
-
-```bash
-lsmod | grep i2c_dev
+# Check that the nodes exist
 ls /dev/i2c-*
 ```
 
-A typical Intel or AMD desktop board exposes two to five adapters. If no `/dev/i2c-*` nodes appear after loading the module, the chipset driver may need loading too: for AMD platforms this is `i2c-piix4`, for Intel it is `i2c-i801`.
+If there are still no nodes, load your chipset's driver too: `sudo modprobe i2c-i801` on Intel, or `sudo modprobe i2c-piix4` on AMD. Add that name to the same file to keep it.
 
-### 2. Install the udev rules
+### Install the udev rules
 
-Hypercolor ships a udev rule in `udev/99-hypercolor.rules` that grants non-root access to all I²C bus nodes:
+The rule for SMBus is in `99-hypercolor.rules`, the same file USB devices use. The `.deb`, AUR, and NixOS packages install it. After the release installer, [copy it yourself](@/guide/installation.md#linux-udev-rules-usb-and-input-device-access).
 
-```
-SUBSYSTEM=="i2c-dev", KERNEL=="i2c-[0-9]*", MODE="0660", GROUP="users", TAG+="uaccess"
-```
-
-Install it with:
+The rule gives the `users` group access to every `/dev/i2c-*` node. Check that you are in that group with `id -nG`. If you are not, add yourself, then log out and back in. Logging out without joining the group does not help.
 
 ```bash
-just udev-install
+sudo usermod -aG users $USER
 ```
 
-This copies the rules file to `/etc/udev/rules.d/`, reloads udev, and triggers a re-evaluation for existing nodes. If you have already run `just udev-install` for USB device access, the SMBus rule is already installed; both USB and SMBus rules live in the same file.
+### If the bus is blocked
 
-{% <callout type="info"> %}
-I²C bus nodes are on-chip and cannot be replugged, so a udev trigger is sufficient, no reboot required. If permissions are still denied after running `just udev-install`, log out and back in so `systemd-logind` can replay the session ACL.
-{% </callout> %}
-
-### 3. ACPI resource override (some boards)
-
-On certain Intel and AMD platforms, the ACPI resource manager claims the chipset SMBus adapter and blocks direct access from userspace. The symptom is `/dev/i2c-*` nodes that exist but return errors on any access attempt.
-
-Add this kernel parameter to your bootloader:
+On some boards the firmware reserves the SMBus controller, so the nodes exist but every access fails. Add this to your kernel command line and reboot:
 
 ```
 acpi_enforce_resources=lax
 ```
 
-For Grub, edit `/etc/default/grub`, add the parameter to `GRUB_CMDLINE_LINUX_DEFAULT`, and run `sudo grub-mkconfig -o /boot/grub/grub.cfg`. This is the same override documented by OpenRGB for ASUS and ASRock boards.
+With GRUB, add it to `GRUB_CMDLINE_LINUX_DEFAULT` in `/etc/default/grub`, then run `sudo update-grub` on Debian and Ubuntu, or `sudo grub-mkconfig -o /boot/grub/grub.cfg` on Arch.
 
----
-
-## How discovery works
-
-At startup and during each discovery scan, Hypercolor calls `probe_smbus_devices_system()`, which iterates every path matching `/dev/i2c-*` and selects probe targets based on PCI ID:
-
-- **Chipset adapters** (recognized Intel and AMD SMBus PCI IDs) get motherboard and DRAM probes.
-- **GPU adapters** (AMD GPU or NVIDIA vendor IDs) get GPU controller probes.
-- **Everything else** is skipped with a trace-level log entry.
-
-For each selected address, the probe sequence is:
-
-1. Open the bus node at the candidate address.
-2. Read 16 bytes from ENE register `0x1000` (the firmware name string, e.g. `AUMA0-E6K5-0106`).
-3. Look up the firmware string in the known variant table. Reject the address if no variant matches.
-4. Read 64 bytes from register `0x1C00` (the configuration table). Extract the LED count from the variant-specific offset.
-5. Reject the address if the LED count is zero.
-6. Accept the controller and register it as a device with firmware version, zone layout, and connection identity `SmBus { bus_path, address }`.
-
-A discovered controller appears in the device list as:
-
-```
-ASUS Aura Motherboard (SMBus 0x40)
-ASUS Aura GPU (SMBus 0x29)
-ASUS Aura DRAM (SMBus 0x71)
-```
-
-with the firmware string (e.g. `AUMA0-E6K5-0106`) reported as the firmware version.
-
----
-
-## DRAM lighting and the remap hub
-
-RGB DRAM is the most complex part of the SMBus path. Aura DIMM controllers share the I²C bus with system memory SPD EEPROMs at `0x50`-`0x57`, and multiple DIMMs may collide at the same default address. Probing the pool directly risks missing sticks or getting garbage responses.
-
-ASUS solves this with a **remap hub at address `0x77`**. When the hub is present, Hypercolor programs it slot by slot before probing, exposing each DIMM at a distinct address:
-
-1. Probe whether `0x77` responds on the chipset bus.
-2. Snapshot which addresses in the DRAM pool are already occupied (quick-write probe).
-3. For each DIMM slot (up to 8): write the slot index to ENE register `0x80F8` and a free target address to `0x80F9` via the hub. The target address is shifted left by one bit on the wire.
-4. Probe the occupied and remapped addresses for ENE controllers.
-
-If the hub is absent, Hypercolor falls back to probing the known address pool directly (`0x70`-`0x76`, `0x78`-`0x7F`, `0x4F`, `0x66`, `0x67`, `0x39`-`0x3D`) and discovers whatever is already reachable.
-
-{% <callout type="warning"> %}
-DRAM lighting requires the remap hub at `0x77`. If another tool holds the hub or the bus during startup, Hypercolor cannot program the slot mappings and may miss some or all DRAM sticks. Stop Aura Sync and OpenRGB before starting the Hypercolor daemon.
-{% </callout> %}
-
----
-
-## The ENE protocol
-
-The ENE indirect-register protocol is the same across motherboard, GPU, and DRAM controllers. All register access goes through a pair of SMBus registers on the controller's I²C address:
-
-| SMBus register | Role |
-|---|---|
-| `0x00` | Address port: write the 16-bit ENE register here, byte-swapped |
-| `0x01` | Write-data port: single byte |
-| `0x03` | Block-write port: up to 3 bytes per transaction |
-| `0x81` | Read-data port |
-
-A 1ms delay between operations is required and observed. Color data is delivered in **RBG wire order** (red, blue, green, not RGB) to the firmware's direct-color register base, which varies by firmware variant:
-
-| Firmware string(s) | Direct-color register | Notes |
-|---|---|---|
-| `LED-0116`, `AUMA0-E8K4-0101` | `0x8000` | Gen 1 Aura |
-| `AUMA0-E6K5-0104`/`-0105`/`-0106`/`-0107`/`-1107`/`-1110`/`-1111`/`-1113` | `0x8100` | Gen 2 motherboards |
-| `AUMA0-E6K5-0008` | `0x8100` | Gen 2 variant |
-| `DIMM_LED-0102` | `0x8000` | DRAM, requires frame-apply write to `0x802F` |
-| `AUDA0-E6K5-0101` | `0x8100` | DRAM with mode-14 |
-
-Controllers are set to direct mode (register `0x8020`, value `0x01`) during the init sequence. Color frames are pushed at up to 60 FPS. DRAM controllers with a `frame_apply_register` (currently `0x802F`) also require an apply write after each frame.
-
----
-
-## Conflicting software
-
-The SMBus is not multiplexed. If Aura Sync, OpenRGB, or any other RGB tool is actively communicating with a controller at the same time as Hypercolor, the transactions interleave at the byte level. The result ranges from wrong colors to controller lock-up requiring a power cycle.
-
-Before starting the Hypercolor daemon with SMBus devices active, stop all other tools that touch the ASUS Aura controllers:
+### Scan
 
 ```bash
-# Check for other processes holding bus nodes
-sudo fuser /dev/i2c-*
-
-# Stop OpenRGB if it is running as a user service
-systemctl --user stop openrgb
-
-# Or kill by name
-pkill openrgb
-pkill AuraSyncService
+hypercolor devices discover --target smbus
+hypercolor devices list
 ```
 
-See [@/hardware/conflicting-software.md](@/hardware/conflicting-software.md) for the full conflict list and isolation steps.
+Controllers appear with their bus address, such as `ASUS Aura Motherboard (SMBus 0x40)` or `ASUS Aura DRAM (SMBus 0x71)`. Each memory stick is its own device.
 
----
+## Windows setup
 
-## Windows and macOS
+Windows needs the PawnIO driver and Hypercolor's SMBus service. Open **Settings → Device Discovery → Windows SMBus Support** in the desktop app to install or repair both, and approve the administrator prompt. Then scan as above.
 
-On Windows, SMBus access uses the **PawnIO kernel driver** and a broker service (`hypercolor-windows-pawnio`) instead of `/dev/i2c-*` nodes. Hypercolor calls `enumerate_smbus_buses()` via PawnIO to list available buses, then runs the same ASUS ENE probe sequence. GPU SMBus probing is not available on Windows. The udev and `i2c-dev` steps on this page are Linux-only; the [installation guide](@/guide/installation.md) covers installing the PawnIO helper in its Windows section.
-
-macOS has no SMBus path; the transport stub errors there.
-
----
+If nothing shows up, run `hypercolor diagnose --check devices`. Its **smbus broker** line fails when the service is installed but not running.
 
 ## Troubleshooting
 
-**No SMBus devices discovered**
-
-Check that nodes exist:
+**Close other RGB software first.** SMBus has no locking between programs. If Armoury Crate, OpenRGB, or another tool writes to a controller while Hypercolor does, colors go wrong and the controller can lock up until you switch the power off. [Conflicting software](@/hardware/conflicting-software.md) covers how to stop each one. On Linux, this shows who has the bus open:
 
 ```bash
-ls /dev/i2c-*
+sudo fuser -v /dev/i2c-*
 ```
 
-If nothing appears, load the module (`sudo modprobe i2c-dev`) and restart the daemon. If nodes exist but discovery finds nothing, enable debug logging:
+**Nothing is found (Linux).** Work down this list:
 
-```bash
-RUST_LOG=hypercolor_hal=debug just daemon
-```
+1. `ls /dev/i2c-*` lists nothing: [load the kernel modules](#load-the-kernel-modules).
+2. `ls -l /dev/i2c-*` does not show `crw-rw----` and `users`: the rule is missing or has not run. Install it, then run `sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=i2c-dev`.
+3. `id -nG` does not include `users`: add yourself as shown [above](#install-the-udev-rules).
+4. All of that is right: turn on debug logging, scan again, and read the log.
 
-Look for `discovered ASUS Aura SMBus controller` (success) or `skipping ASUS Aura … probe on incompatible i2c adapter` (PCI ID not matched). To see the per-bus skip lines, use `trace` level:
+   ```bash
+   hypercolor config set daemon.log_level debug
+   hypercolor service restart
+   hypercolor devices discover --target smbus
+   hypercolor service logs --lines 200
+   ```
 
-```bash
-RUST_LOG=hypercolor_hal=trace just daemon
-```
+   `discovered ASUS Aura SMBus controller` means a controller answered. Set `daemon.log_level` back to `info` when you are done.
 
-**Permission denied**
+**A memory stick is missing.** Close other RGB software, shut the PC down fully, wait ten seconds, and start it again. A restart is not enough, because the memory controllers keep their addresses while they have power. Then look in the debug log for `detected ASUS Aura DRAM remap hub`. Without that hub, Hypercolor can only see sticks that already have different addresses, so it cannot tell apart two that share one.
 
-Verify the rules file is installed:
+**The controller answers but is not recognized.** Hypercolor only drives firmware it knows. Set `daemon.log_level` to `trace`, scan again, and look for `ASUS Aura SMBus firmware probe rejected candidate`. If you see it, [open an issue](https://github.com/hyperb1iss/hypercolor/issues) with your exact motherboard, memory, or graphics card model and that log line.
 
-```bash
-ls /etc/udev/rules.d/99-hypercolor.rules
-```
+## Reference for contributors
 
-If missing, run `just udev-install`. If present, trigger a re-evaluation:
+This section describes how the driver works. You do not need it to use your lighting. The code is in `crates/hypercolor-hal/src/drivers/asus/smbus.rs` and `crates/hypercolor-hal/src/smbus_probe.rs`.
 
-```bash
-sudo udevadm control --reload-rules
-sudo udevadm trigger --subsystem-match=i2c-dev
-```
+### Which addresses are probed
 
-Then restart the daemon and check that your user is in the `users` group (`groups`). On headless systems without an active logind session, the `uaccess` tag has no effect; use the `GROUP="users"` fallback instead and ensure your user belongs to that group.
+Hypercolor reads the PCI identity of each adapter and probes only addresses that belong on that kind of bus. Display cables, sensor hubs, and other I²C adapters are skipped.
 
-**DRAM sticks missing or incomplete**
+| Controller | Addresses | Adapters |
+|---|---|---|
+| Motherboard | `0x40`, `0x4E`, `0x4F` | Intel and AMD chipset SMBus |
+| Graphics card (Linux only) | `0x29`, `0x2A`, `0x67` | AMD (`0x1002`) and NVIDIA (`0x10DE`) graphics cards |
+| Memory | The pool below, after the remap hub is programmed | Intel and AMD chipset SMBus |
 
-- Run with `RUST_LOG=hypercolor_hal=debug` and look for `detected ASUS Aura DRAM remap hub` at address `0x77`. If absent, the hub did not respond and Hypercolor fell back to direct probing.
-- Check for conflicting tools holding the bus (`sudo fuser /dev/i2c-*`).
-- If the hub is absent and some sticks still collide, a physical slot swap to separate DIMMs onto different buses (where the board supports it) may help.
-- On some boards, a full power cycle (not a warm reboot) resets the DIMM controllers to their initial state. Try power-off, wait 10 seconds, then power on.
+At each address the probe reads the firmware name from register `0x1000`, looks it up in the table of known variants, then reads the configuration table at `0x1C00` for the LED count. An unknown name or a zero LED count rejects the address.
 
-**Firmware string not recognized**
+### The memory remap hub
 
-If discovery logs `ASUS Aura SMBus firmware probe rejected candidate` and shows a firmware string that does not match any variant in the table above, file an issue with the string. The variant table in `crates/hypercolor-hal/src/drivers/asus/smbus.rs` needs a new entry for Hypercolor to drive that controller.
+Memory sticks can power up at the same address. ASUS puts a remap hub at `0x77` to separate them:
 
----
+1. Check whether `0x77` answers.
+2. Find which addresses in the pool are taken.
+3. For each of 8 possible slots, write the slot number to register `0x80F8` and a free address, shifted left one bit, to `0x80F9`.
+4. Probe the addresses that are now in use.
 
-## Quick reference
+Without a hub, the driver probes the pool directly: `0x70` to `0x76`, `0x78` to `0x7F`, `0x4F`, `0x66`, `0x67`, and `0x39` to `0x3D`.
 
-| Step | Command |
+### The ENE protocol
+
+Every ASUS Aura controller on SMBus uses the same indirect register access:
+
+| SMBus register | Role |
 |---|---|
-| Load module now | `sudo modprobe i2c-dev` |
-| Persist module | `echo "i2c-dev" \| sudo tee /etc/modules-load.d/i2c-dev.conf` |
-| Install udev rules | `just udev-install` |
-| Reload udev | `sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=i2c-dev` |
-| Discover devices | `hypercolor devices discover --target smbus` |
-| List all devices | `hypercolor devices list` |
-| Debug logging | `RUST_LOG=hypercolor_hal=debug just daemon` |
+| `0x00` | Address port: the 16-bit ENE register, byte-swapped |
+| `0x01` | Write one byte |
+| `0x03` | Write a block of up to 3 bytes |
+| `0x81` | Read one byte |
 
----
+The driver leaves 1 ms between operations and sends up to 60 frames per second. Colors go out in red, blue, green order, to a register that depends on the firmware:
 
-See also:
-- [@/hardware/usb-devices.md](@/hardware/usb-devices.md): USB/HID device access and udev rules overview
-- [@/hardware/compatibility.md](@/hardware/compatibility.md): full device support matrix including ASUS motherboard, GPU, and DRAM SKUs
-- [@/hardware/conflicting-software.md](@/hardware/conflicting-software.md): stopping Aura Sync, OpenRGB, and other tools before using Hypercolor
-- [@/troubleshooting/devices-not-found.md](@/troubleshooting/devices-not-found.md): systematic diagnosis when a device does not appear after discovery
+| Firmware name | Color register | Notes |
+|---|---|---|
+| `LED-0116`, `AUMA0-E8K4-0101` | `0x8000` | First generation |
+| `AUMA0-E6K5-0104`, `-0105`, `-0106`, `-0107`, `-1107`, `-1110`, `-1111`, `-1113` | `0x8100` | Second generation motherboards |
+| `AUMA0-E6K5-0008` | `0x8100` | Second generation variant |
+| `DIMM_LED-0102` | `0x8000` | Memory. Each frame ends with a write to `0x802F` |
+| `AUDA0-E6K5-0101` | `0x8100` | Memory. Each frame ends with a write to `0x802F` |
+
+Writing `0x01` to register `0x8020` puts a controller in direct mode, where it shows the colors it is sent.
+
+## See also
+
+- [USB devices](@/hardware/usb-devices.md): permissions for everything on USB
+- [Compatibility matrix](@/hardware/compatibility.md): supported ASUS products
+- [Devices not found](@/troubleshooting/devices-not-found.md): when nothing shows up
