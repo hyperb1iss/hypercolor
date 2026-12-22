@@ -844,7 +844,7 @@ pub(super) fn ShowingStrip() -> impl IntoView {
                 </div>
                 <button
                     type="button"
-                    class="btn-press shrink-0 rounded-md border border-edge-subtle px-2 py-0.5 text-caption font-medium text-fg-secondary transition-colors hover:border-accent-muted hover:text-fg-primary"
+                    class="btn-press min-h-6 shrink-0 rounded-md border border-edge-subtle px-2 text-caption font-medium text-fg-secondary transition-colors hover:border-accent-muted hover:text-fg-primary"
                     title="Bring every layer of this zone back to the front"
                     aria-label="Show every layer"
                     on:click=move |_| targets.emphasis_off.set(true)

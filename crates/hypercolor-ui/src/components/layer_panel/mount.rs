@@ -5,6 +5,9 @@
 //! color value is written. A row is keyed by the id it first mounted under
 //! instead, and a layer that takes a vanished layer's place in the list
 //! inherits that layer's row.
+//!
+//! A long list mounts its rows folded to their names, so the whole stack
+//! can be read at once.
 
 /// A row to mount: the zone whose stack holds its layer, and what keeps
 /// it mounted.
@@ -91,4 +94,27 @@ pub fn inherit_mounts(previous: &[MountedRow], next: &[RowSlot]) -> Vec<MountedR
             })
         })
         .collect()
+}
+
+/// A list of more layers than this folds its rows to one line each.
+pub const FOLD_LAYERS_ABOVE: usize = 3;
+
+/// Whether the rows of a list of `rows` layers fold.
+#[must_use]
+pub fn rows_fold(rows: usize) -> bool {
+    rows > FOLD_LAYERS_ABOVE
+}
+
+/// The one row a change of the list brought in, when it only added to a
+/// list already shown: the layer someone just made, which opens. A list
+/// shown for the first time, or one that lost a row too, has none.
+#[must_use]
+pub fn arrived_row(previous: &[MountedRow], next: &[MountedRow]) -> Option<RowKey> {
+    let shown = |rows: &[MountedRow], key: &RowKey| rows.iter().any(|row| row.key == *key);
+    if previous.is_empty() || previous.iter().any(|row| !shown(next, &row.key)) {
+        return None;
+    }
+    let mut new = next.iter().filter(|row| !shown(previous, &row.key));
+    let first = new.next()?;
+    new.next().is_none().then(|| first.key.clone())
 }

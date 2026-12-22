@@ -593,6 +593,16 @@ fn NowPlayingChip(#[prop(into)] surface: Signal<Option<Surface>>) -> impl IntoVi
         None => Some(playing.get()),
     };
     let action = move || chip.get().map_or("Layers", |chip| chip.action());
+    // How many layers the click opens onto. A zone playing eight says so
+    // before anyone has to look.
+    let layer_count = Memo::new(move |_| {
+        if on_screens.get() {
+            return None;
+        }
+        surface
+            .with(|surface| surface.as_ref().map(|surface| surface.layer_ids.len()))
+            .filter(|count| *count > 0)
+    });
     // The scene its layers belong to, when the picker names another.
     let scene_name = Memo::new(move |_| {
         studio.active_scene.with(|live| {
@@ -611,7 +621,7 @@ fn NowPlayingChip(#[prop(into)] surface: Signal<Option<Surface>>) -> impl IntoVi
             id=COMPOSITION_TRIGGER_ID
             aria-controls=COMPOSITION_PANEL_ID
             aria-expanded=move || studio.composition_open.get().to_string()
-            class="group flex min-w-0 items-center gap-2 rounded-lg border border-edge-subtle/60 bg-surface-overlay/40 px-3 py-1.5 transition-colors hover:border-accent-muted hover:bg-surface-overlay/70 disabled:cursor-not-allowed disabled:opacity-60"
+            class="group flex h-8 min-w-0 items-center gap-2 rounded-lg border border-edge-default bg-surface-overlay/60 px-2.5 text-xs transition-colors hover:border-accent-muted hover:bg-surface-hover aria-expanded:border-accent-muted disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:h-11"
             disabled=move || no_face.with(Option::is_some)
             title=move || {
                 no_face.get().unwrap_or_else(|| {
@@ -643,8 +653,19 @@ fn NowPlayingChip(#[prop(into)] surface: Signal<Option<Surface>>) -> impl IntoVi
                     }
                 }}
             </span>
+            // What a click opens comes first and never gives way; the name
+            // of what is playing is what a narrow Stage cuts short.
+            <span class="shrink-0 whitespace-nowrap font-medium text-fg-primary">{action}</span>
+            {move || layer_count.get().map(|count| view! {
+                <span
+                    class="flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded bg-accent/15 px-1 text-caption font-semibold tabular-nums text-accent"
+                    data-layer-count=""
+                >
+                    {count}
+                </span>
+            })}
             {move || label().map(|label| view! {
-                <span class="min-w-0 max-w-[200px] truncate text-[12px] font-medium text-fg-secondary group-hover:text-fg-primary">
+                <span class="min-w-0 max-w-[220px] truncate border-l border-edge-subtle pl-2 text-fg-secondary group-hover:text-fg-primary">
                     {label}
                 </span>
                 {move || scene_name.get().map(|name| view! {
@@ -657,23 +678,9 @@ fn NowPlayingChip(#[prop(into)] surface: Signal<Option<Surface>>) -> impl IntoVi
                     </span>
                 })}
             })}
-            <span
-                class="shrink-0 text-caption group-hover:text-fg-secondary"
-                class=("border-l", move || !offers_face.get())
-                class=("border-edge-subtle", move || !offers_face.get())
-                class=("pl-2", move || !offers_face.get())
-                class=("text-fg-tertiary", move || !offers_face.get())
-                class=("font-medium", move || offers_face.get())
-                class=("text-fg-secondary", move || offers_face.get())
-                // A phone has room for the name or for what a tap opens,
-                // not both beside the toolbar; the name says more.
-                class=("max-sm:hidden", move || !offers_face.get())
-            >
-                {action}
-            </span>
             <Show when=move || !offers_face.get()>
                 <span
-                    class="flex shrink-0 text-fg-tertiary transition-transform duration-200"
+                    class="flex shrink-0 text-fg-tertiary transition-transform duration-200 group-hover:text-fg-primary"
                     class=("rotate-180", move || studio.composition_open.get())
                 >
                     <Icon icon=LuChevronRight width="12px" height="12px" />
@@ -691,15 +698,12 @@ fn NowPlayingChip(#[prop(into)] surface: Signal<Option<Surface>>) -> impl IntoVi
 fn DegradedBanner() -> impl IntoView {
     view! {
         <div class="px-6 pt-4">
-            <div class="flex items-start gap-2.5 rounded-xl border border-[rgba(255,99,99,0.28)] bg-[rgba(255,99,99,0.1)] px-4 py-3">
-                <span class="mt-0.5 shrink-0 text-[rgba(255,99,99,0.94)]">
+            <div class="flex items-start gap-2.5 rounded-lg border border-status-error/30 bg-status-error/10 px-4 py-3">
+                <span class="mt-0.5 shrink-0 text-status-error">
                     <Icon icon=LuTriangleAlert width="14px" height="14px" />
                 </span>
                 <div class="min-w-0">
-                    <div class="text-caption font-semibold uppercase tracking-[0.16em] text-[rgba(255,99,99,0.84)]">
-                        "Degraded"
-                    </div>
-                    <div class="mt-1 text-sm leading-5 text-fg-secondary">
+                    <div class="text-sm leading-5 text-fg-secondary">
                         "A layer in this zone failed to render or is missing its asset. Open its layers to see which."
                     </div>
                 </div>

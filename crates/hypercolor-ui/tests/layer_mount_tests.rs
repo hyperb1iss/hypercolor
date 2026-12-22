@@ -1,6 +1,8 @@
 //! A layer row stays mounted across a replace of its layer.
 
-use hypercolor_ui::components::layer_panel::mount::{MountedRow, RowKey, RowSlot, inherit_mounts};
+use hypercolor_ui::components::layer_panel::mount::{
+    FOLD_LAYERS_ABOVE, MountedRow, RowKey, RowSlot, arrived_row, inherit_mounts, rows_fold,
+};
 
 const SCENE: &str = "scene";
 const ZONE: &str = "zone";
@@ -123,4 +125,36 @@ fn rows_do_not_cross_zones_scenes_or_the_screen_list() {
     let mut on_screen = slot("z", Some(FACE));
     on_screen.on_screen = true;
     assert_eq!(mounts(&inherit_mounts(&first, &[on_screen])), [("z", "z")]);
+}
+
+#[test]
+fn a_long_stack_folds_and_a_short_one_does_not() {
+    assert!(!rows_fold(1));
+    assert!(!rows_fold(FOLD_LAYERS_ABOVE));
+    assert!(rows_fold(FOLD_LAYERS_ABOVE + 1));
+}
+
+#[test]
+fn a_layer_added_to_a_list_already_shown_is_the_one_that_arrived() {
+    let first = inherit_mounts(&[], &[slot("a", Some(FACE)), slot("b", Some(WASH))]);
+    assert_eq!(arrived_row(&[], &first), None, "the list just opened");
+
+    let added = inherit_mounts(
+        &first,
+        &[
+            slot("c", Some("media:clip")),
+            slot("a", Some(FACE)),
+            slot("b", Some(WASH)),
+        ],
+    );
+    assert_eq!(
+        arrived_row(&first, &added).map(|key| key.mount.0),
+        Some("c".to_owned())
+    );
+
+    let removed = inherit_mounts(&first, &[slot("b", Some(WASH))]);
+    assert_eq!(arrived_row(&first, &removed), None);
+
+    let elsewhere = inherit_mounts(&first, &[slot("x", Some("media:clip"))]);
+    assert_eq!(arrived_row(&first, &elsewhere), None, "another stack");
 }
