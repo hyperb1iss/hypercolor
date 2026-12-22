@@ -26,6 +26,7 @@ pub mod input;
 pub mod midi;
 pub mod serial;
 pub mod smbus;
+pub(crate) mod usb;
 pub mod vendor;
 
 /// Operating system used to resolve platform-free transport intent.
@@ -276,21 +277,6 @@ pub(crate) fn format_hex_preview(bytes: &[u8], max_bytes: usize) -> String {
     }
 }
 
-pub(crate) async fn spawn_blocking_transport_io<F, T>(
-    operation_name: &'static str,
-    operation: F,
-) -> Result<T, TransportError>
-where
-    F: FnOnce() -> Result<T, TransportError> + Send + 'static,
-    T: Send + 'static,
-{
-    tokio::task::spawn_blocking(operation)
-        .await
-        .map_err(|error| TransportError::IoError {
-            detail: format!("{operation_name} task failed: {error}"),
-        })?
-}
-
 /// Assemble one logical reply from a packet source.
 ///
 /// `read_packet` is called with the timeout budget for that packet: the first
@@ -317,36 +303,61 @@ pub fn accumulate_logical_reply<F>(
 where
     F: FnMut(Duration) -> Result<Vec<u8>, TransportError>,
 {
-    if capacity == 0 || max_packet_size == 0 {
-        return Ok(Vec::new());
+    let mut reply = LogicalReply::new(max_packet_size, capacity, first_timeout, gap_timeout);
+    while let Some(limit) = reply.next_timeout() {
+        reply.append(read_packet(limit))?;
     }
+    Ok(reply.bytes)
+}
 
-    let mut accumulated: Vec<u8> = Vec::with_capacity(capacity.min(MAX_LOGICAL_PREALLOC));
-    let mut packet_timeout = first_timeout;
+struct LogicalReply {
+    bytes: Vec<u8>,
+    max_packet_size: usize,
+    capacity: usize,
+    next: Option<Duration>,
+    gap_timeout: Duration,
+}
 
-    while accumulated.len() < capacity {
-        let packet = match read_packet(packet_timeout) {
-            Ok(packet) => packet,
-            Err(error) => {
-                // A quiet endpoint ends a reply already in hand; before that,
-                // the caller asked for a reply and got none.
-                if accumulated.is_empty() || !matches!(error, TransportError::Timeout { .. }) {
-                    return Err(error);
-                }
-                break;
-            }
-        };
-
-        let is_short = packet.len() < max_packet_size;
-        accumulated.extend_from_slice(&packet);
-        if is_short {
-            break;
+impl LogicalReply {
+    fn new(
+        max_packet_size: usize,
+        capacity: usize,
+        first: Duration,
+        gap_timeout: Duration,
+    ) -> Self {
+        Self {
+            bytes: Vec::with_capacity(capacity.min(MAX_LOGICAL_PREALLOC)),
+            max_packet_size,
+            capacity,
+            next: (max_packet_size != 0 && capacity != 0).then_some(first),
+            gap_timeout,
         }
-        packet_timeout = gap_timeout;
     }
 
-    accumulated.truncate(capacity);
-    Ok(accumulated)
+    fn next_timeout(&self) -> Option<Duration> {
+        self.next
+    }
+
+    fn append(
+        &mut self,
+        packet: Result<impl AsRef<[u8]>, TransportError>,
+    ) -> Result<(), TransportError> {
+        self.next = None;
+        match packet {
+            Ok(packet) => {
+                let packet = packet.as_ref();
+                let remaining = self.capacity - self.bytes.len();
+                self.bytes
+                    .extend_from_slice(&packet[..remaining.min(packet.len())]);
+                if packet.len() >= self.max_packet_size && self.bytes.len() < self.capacity {
+                    self.next = Some(self.gap_timeout);
+                }
+                Ok(())
+            }
+            Err(TransportError::Timeout { .. }) if !self.bytes.is_empty() => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 /// Upper bound on the buffer reserved up front for a logical reply, so a

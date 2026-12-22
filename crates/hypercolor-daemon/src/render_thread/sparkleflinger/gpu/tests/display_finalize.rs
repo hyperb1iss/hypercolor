@@ -1,4 +1,5 @@
 use super::*;
+use crate::render_thread::sparkleflinger::DisplayFinalizeRequest;
 use crate::render_thread::sparkleflinger::gpu::display_finalize::DisplayFinalizeRoute;
 
 #[test]
@@ -961,4 +962,147 @@ fn a_faced_screen_reads_the_backdrop_a_faceless_screen_uploaded() {
     assert_eq!(shown.rgba_bytes(), expected.rgba_bytes());
     assert_eq!(backdrop_uploads_of(&compositor, faceless), 1);
     assert_eq!(backdrop_uploads_of(&compositor, faced), 0);
+}
+
+fn finish_panel(
+    compositor: &mut GpuSparkleFlinger,
+    dispatch: anyhow::Result<GpuDisplayFinalizeDispatch>,
+) -> Vec<u8> {
+    let GpuDisplayFinalizeDispatch::Pending(pending) = dispatch.expect("panel should dispatch")
+    else {
+        panic!("the panel should have a readback");
+    };
+    match compositor
+        .finish_pending_display_finalization_blocking(pending)
+        .expect("panel should resolve")
+        .expect("the submission should be complete")
+    {
+        GpuDisplayFinalizeFrame::Rgba(surface) => surface.rgba_bytes().to_vec(),
+        GpuDisplayFinalizeFrame::Yuv420(frame) => {
+            [frame.y_plane(), frame.u_plane(), frame.v_plane()].concat()
+        }
+    }
+}
+
+#[test]
+fn display_batch_matches_individual_rgb_and_yuv_routes_when_a_shared_upload_changes() {
+    let Some(mut compositor) = gpu_test_compositor() else {
+        return;
+    };
+    let routes = zone_screen_routes();
+    let first = zone_frame_pixels(7);
+    let second = zone_frame_pixels(103);
+    let Some([left, _, _]) = separately_uploaded_backdrops(&first, &routes) else {
+        return;
+    };
+    let Some([_, middle, right]) = separately_uploaded_backdrops(&second, &routes) else {
+        return;
+    };
+    let first = ProducerFrame::Surface(PublishedSurface::from_owned_canvas(first, 1, 0));
+    let second = ProducerFrame::Surface(PublishedSurface::from_owned_canvas(second, 2, 0));
+    // The first route could borrow the second route's previous upload, but
+    // the queue will overwrite that texture before either command runs.
+    finalized_backdrop_bytes(&mut compositor, &first, routes[1]);
+    let requests = routes
+        .iter()
+        .zip([&first, &second, &second])
+        .map(|(&params, scene)| DisplayFinalizeRequest {
+            scene,
+            face: None,
+            params,
+        });
+    let before = super::super::thread_submissions();
+    let results = compositor.begin_display_finalizations(requests);
+    assert_eq!(super::super::thread_submissions() - before, 1);
+    assert_eq!(backdrop_uploads(&compositor, &routes), [1, 2, 0]);
+    compositor.wait_for_gpu_idle();
+    let panels: Vec<_> = results
+        .into_iter()
+        .map(|result| finish_panel(&mut compositor, result))
+        .collect();
+    assert_eq!(panels, [left, middle, right]);
+    assert_eq!(compositor.display_finalize_readback_slots_in_use(), 0);
+}
+
+#[test]
+fn display_batch_keeps_uniforms_until_submit_including_overflow() {
+    let Some(mut compositor) = gpu_test_compositor() else {
+        return;
+    };
+    let scene = ProducerFrame::Surface(PublishedSurface::from_owned_canvas(
+        solid_canvas_with_size(2, 2, Rgba::new(255, 0, 0, 255)),
+        1,
+        0,
+    ));
+    let routes: Vec<_> = (1..=34_u8)
+        .map(|brightness| {
+            let mut params = display_finalize_params(2, 2, BlendMode::Replace);
+            params.brightness = f32::from(brightness) / 255.0;
+            params.opacity = 0.0;
+            DisplayFinalizeRequest {
+                scene: &scene,
+                face: None,
+                params,
+            }
+        })
+        .collect();
+    let before = super::super::thread_submissions();
+    let results = compositor.begin_display_finalizations(routes.iter().copied());
+    assert_eq!(super::super::thread_submissions() - before, 1);
+    assert!(
+        compositor
+            .pipeline
+            .display_finalize_params
+            .fallback_write_count
+            >= 2
+    );
+    compositor.wait_for_gpu_idle();
+    assert_eq!(results.len(), routes.len());
+    for (result, brightness) in results.into_iter().zip(1..=34_u8) {
+        assert_eq!(
+            &finish_panel(&mut compositor, result)[..4],
+            &[brightness, 0, 0, 255]
+        );
+    }
+    assert_eq!(compositor.display_finalize_readback_slots_in_use(), 0);
+}
+
+#[test]
+fn display_batch_abandons_only_the_route_that_failed_admission() {
+    let Some(mut compositor) = gpu_test_compositor() else {
+        return;
+    };
+    let scene = ProducerFrame::Canvas(solid_canvas_with_size(2, 2, Rgba::new(0, 0, 0, 255)));
+    let red = ProducerFrame::Canvas(solid_canvas_with_size(2, 2, Rgba::new(255, 0, 0, 255)));
+    let blue = ProducerFrame::Canvas(solid_canvas_with_size(2, 2, Rgba::new(0, 0, 255, 255)));
+    let large = ProducerFrame::Canvas(solid_canvas_with_size(4, 4, Rgba::new(0, 255, 0, 255)));
+    let routes = [(); 3].map(|()| display_finalize_params(2, 2, BlendMode::Replace));
+    for route in routes {
+        finalize_display_face_blocking(&mut compositor, &scene, &red, route);
+    }
+
+    super::super::fail_next_scoped_gpu_allocation_for_test();
+    let before = super::super::thread_submissions();
+    let mut results = compositor
+        .begin_display_finalizations(routes.iter().zip([&blue, &large, &red]).map(
+            |(&params, face)| DisplayFinalizeRequest {
+                scene: &scene,
+                face: Some(face),
+                params,
+            },
+        ))
+        .into_iter();
+    assert_eq!(super::super::thread_submissions() - before, 1);
+    assert_eq!(compositor.display_finalize_readback_slots_in_use(), 2);
+    compositor.wait_for_gpu_idle();
+    assert_eq!(
+        &finish_panel(&mut compositor, results.next().expect("first route"))[..4],
+        &[0, 0, 255, 255]
+    );
+    assert!(results.next().expect("second route").is_err());
+    assert_eq!(
+        &finish_panel(&mut compositor, results.next().expect("third route"))[..4],
+        &[255, 0, 0, 255]
+    );
+    assert_eq!(compositor.display_finalize_readback_slots_in_use(), 0);
 }

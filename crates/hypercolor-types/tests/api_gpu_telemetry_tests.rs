@@ -23,6 +23,8 @@ fn gpu_measurements_preserve_units_coverage_and_transfer_payloads_on_the_wire() 
             }],
         },
         gpu_transfers: GpuTransferStatus {
+            queue_submissions: 23,
+            rgba_upload_bytes: 72,
             preview_readback_count: 1,
             preview_readback_bytes: 640 * 480 * 4,
             display_readback_count: 2,
@@ -37,6 +39,8 @@ fn gpu_measurements_preserve_units_coverage_and_transfer_payloads_on_the_wire() 
     let wire = serde_json::to_value(&health).expect("GPU telemetry should serialize");
     assert_eq!(wire["gpu_pass_timings"]["stages"][0]["total_ns"], 250_000);
     assert_eq!(wire["gpu_pass_timings"]["stages"][0]["skipped"], 1);
+    assert_eq!(wire["gpu_transfers"]["queue_submissions"], 23);
+    assert_eq!(wire["gpu_transfers"]["rgba_upload_bytes"], 72);
     assert_eq!(wire["gpu_transfers"]["led_readback_bytes"], 1200);
     assert_eq!(
         wire["gpu_transfers"]["sampling_canvas_readback_bytes"],
@@ -59,4 +63,19 @@ fn older_effect_health_snapshots_leave_gpu_measurements_unavailable() {
     assert!(!decoded.gpu_pass_timings.enabled);
     assert!(decoded.gpu_pass_timings.stages.is_empty());
     assert_eq!(decoded.gpu_transfers, GpuTransferStatus::default());
+}
+
+#[test]
+fn older_transfer_snapshots_keep_readback_counts() {
+    let mut wire = serde_json::to_value(GpuTransferStatus {
+        preview_readback_count: 17,
+        ..Default::default()
+    })
+    .expect("transfer counters serialize");
+    let fields = wire.as_object_mut().expect("transfer status is an object");
+    fields.remove("queue_submissions");
+    fields.remove("rgba_upload_bytes");
+    let status: GpuTransferStatus = serde_json::from_value(wire).expect("old counters decode");
+    assert_eq!(status.preview_readback_count, 17);
+    assert_eq!((status.queue_submissions, status.rgba_upload_bytes), (0, 0));
 }

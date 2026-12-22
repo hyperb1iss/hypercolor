@@ -1,5 +1,6 @@
 struct PreviewScaleParams {
     size: vec4<u32>,
+    hardware_srgb: u32,
 };
 
 @group(0) @binding(0)
@@ -10,6 +11,9 @@ var<storage, read_write> output_pixels: array<u32>;
 
 @group(0) @binding(2)
 var<uniform> params: PreviewScaleParams;
+
+@group(0) @binding(3)
+var srgb_texture: texture_2d<f32>;
 
 fn srgb_to_linear(channel: f32) -> f32 {
     if (channel <= 0.04045) {
@@ -43,8 +47,14 @@ fn encode_srgb(color: vec4<f32>) -> vec4<f32> {
     );
 }
 
+// Hardware decodes sRGB, but keep the weights in f32. Sampler subtexel
+// quantization can shift alpha and the darkest RGB values at fractional scales.
 fn sample_source(x: u32, y: u32) -> vec4<f32> {
-    return decode_srgb(textureLoad(source_texture, vec2<i32>(i32(x), i32(y)), 0));
+    let coord = vec2<i32>(i32(x), i32(y));
+    if (params.hardware_srgb != 0u) {
+        return textureLoad(srgb_texture, coord, 0);
+    }
+    return decode_srgb(textureLoad(source_texture, coord, 0));
 }
 
 fn pack_srgba8(color: vec4<f32>) -> u32 {
@@ -66,6 +76,13 @@ fn scale_preview(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
+    let pixel_index = gid.y * preview_width + gid.x;
+    // Rows that can't be copied directly still need tightly packed output.
+    if (all(params.size.xy == params.size.zw)) {
+        output_pixels[pixel_index] = pack4x8unorm(textureLoad(source_texture, vec2<i32>(gid.xy), 0));
+        return;
+    }
+
     let source_width = params.size.x;
     let source_height = params.size.y;
 
@@ -84,6 +101,5 @@ fn scale_preview(@builtin(global_invocation_id) gid: vec3<u32>) {
     let top = mix(sample_source(x0, y0), sample_source(x1, y0), tx);
     let bottom = mix(sample_source(x0, y1), sample_source(x1, y1), tx);
     let color = mix(top, bottom, ty);
-    let pixel_index = gid.y * preview_width + gid.x;
     output_pixels[pixel_index] = pack_srgba8(color);
 }

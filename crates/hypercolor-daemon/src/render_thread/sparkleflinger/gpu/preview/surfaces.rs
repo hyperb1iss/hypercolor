@@ -279,6 +279,7 @@ impl GpuPreviewScaleBindGroups {
                 pipeline,
                 front_view,
                 preview_buffer,
+                None,
                 "SparkleFlinger GPU preview scale bind group front->preview",
             ),
             back_to_preview: create_preview_scale_bind_group(
@@ -286,6 +287,7 @@ impl GpuPreviewScaleBindGroups {
                 pipeline,
                 back_view,
                 preview_buffer,
+                None,
                 "SparkleFlinger GPU preview scale bind group back->preview",
             ),
         }
@@ -325,13 +327,24 @@ pub(in crate::render_thread::sparkleflinger::gpu) fn preview_requires_scale(
             .is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
 }
 
-fn create_preview_scale_bind_group(
+pub(in crate::render_thread::sparkleflinger::gpu) fn create_preview_scale_bind_group(
     device: &wgpu::Device,
     pipeline: &GpuCompositorPipeline,
     source: &wgpu::TextureView,
     output: &wgpu::Buffer,
+    zone_params: Option<&wgpu::Buffer>,
     label: &'static str,
 ) -> wgpu::BindGroup {
+    // Only the compositor's own ping-pong targets opt in to sRGB views.
+    // A zone may bind a native or imported texture with no alternate formats.
+    let srgb = (zone_params.is_none() && pipeline.hardware_srgb).then(|| {
+        source.texture().create_view(&wgpu::TextureViewDescriptor {
+            label: Some("SparkleFlinger preview sRGB view"),
+            format: Some(wgpu::TextureFormat::Rgba8UnormSrgb),
+            usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
+            ..Default::default()
+        })
+    });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(label),
         layout: &pipeline.preview_scale_bind_group_layout,
@@ -346,7 +359,14 @@ fn create_preview_scale_bind_group(
             },
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: pipeline.preview_scale_params.binding(),
+                resource: zone_params.map_or_else(
+                    || pipeline.preview_scale_params.binding(),
+                    wgpu::Buffer::as_entire_binding,
+                ),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(srgb.as_ref().unwrap_or(source)),
             },
         ],
     })
@@ -357,11 +377,13 @@ pub(in crate::render_thread::sparkleflinger::gpu) fn encode_preview_scale_params
     source_height: u32,
     preview_width: u32,
     preview_height: u32,
+    hardware_srgb: bool,
 ) -> [u8; PREVIEW_SCALE_PARAM_BYTES] {
     let mut bytes = [0u8; PREVIEW_SCALE_PARAM_BYTES];
     bytes[0..4].copy_from_slice(&source_width.to_le_bytes());
     bytes[4..8].copy_from_slice(&source_height.to_le_bytes());
     bytes[8..12].copy_from_slice(&preview_width.to_le_bytes());
     bytes[12..16].copy_from_slice(&preview_height.to_le_bytes());
+    bytes[16..20].copy_from_slice(&u32::from(hardware_srgb).to_le_bytes());
     bytes
 }

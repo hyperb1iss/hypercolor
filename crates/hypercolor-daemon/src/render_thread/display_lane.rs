@@ -29,6 +29,7 @@ use super::sparkleflinger::DisplayFinalizeFade;
 #[cfg(feature = "wgpu")]
 use super::sparkleflinger::{
     DisplayFinalizeCacheKey, DisplayFinalizeDispatch, DisplayFinalizeFrame, DisplayFinalizeParams,
+    DisplayFinalizeRequest,
 };
 use crate::display_output::screen_placement;
 
@@ -220,6 +221,7 @@ impl<'a> ScreenBackdrops<'a> {
 
     /// The backdrop of the screen on `device_id`. A screen no zone places,
     /// or one whose zone renders nothing, shows black.
+    #[cfg(any(test, feature = "wgpu"))]
     fn frame_for_screen(&self, device_id: DeviceId) -> &'a ProducerFrame {
         self.screen(device_id)
             .and_then(|screen| self.zone_frame(screen))
@@ -258,6 +260,29 @@ pub(super) struct MaterializedDisplayLanes {
 pub(super) struct DisplayLaneMaterializer<'a, 'runtime> {
     compose: &'a mut ComposeRuntime<'runtime>,
     context: DisplayLaneContext<'a>,
+    #[cfg(feature = "wgpu")]
+    jobs: Vec<DisplayJob<'a>>,
+}
+
+#[cfg(feature = "wgpu")]
+enum DisplayDestination<'a> {
+    Face { empty_direct_shell: bool },
+    Backdrop(&'a PlacedScreen),
+}
+
+#[cfg(feature = "wgpu")]
+struct DisplayJob<'a> {
+    /// Number of immediate frames before this lane in publication order.
+    position: usize,
+    zone_id: ZoneId,
+    destination: DisplayDestination<'a>,
+    backdrop: &'a ProducerFrame,
+    face: Option<ProducerFrame>,
+    display_target: DisplayFaceTarget,
+    display_route: DisplayZoneOutputRoute,
+    content: Option<ZoneContentRevision>,
+    fade: Option<DisplayFinalizeFade>,
+    completed: Option<FinalizedDisplayFrame>,
 }
 
 impl<'a, 'runtime> DisplayLaneMaterializer<'a, 'runtime> {
@@ -265,7 +290,12 @@ impl<'a, 'runtime> DisplayLaneMaterializer<'a, 'runtime> {
         compose: &'a mut ComposeRuntime<'runtime>,
         context: DisplayLaneContext<'a>,
     ) -> Self {
-        Self { compose, context }
+        Self {
+            compose,
+            context,
+            #[cfg(feature = "wgpu")]
+            jobs: Vec::new(),
+        }
     }
 
     /// Materialize the frame's display lanes: each face over its screen's
@@ -328,10 +358,12 @@ impl<'a, 'runtime> DisplayLaneMaterializer<'a, 'runtime> {
 
         let mut frames = self.materialize_zone_canvases(zone_canvases, finalizes);
         for screen in backdrop_screens {
-            if let Some(frame) = self.materialize_backdrop_lane(screen, finalizes) {
+            if let Some(frame) = self.materialize_backdrop_lane(screen, finalizes, frames.len()) {
                 frames.push((screen_backdrop_lane_id(screen.device_id), frame));
             }
         }
+        #[cfg(feature = "wgpu")]
+        self.submit_displays(&mut frames);
         MaterializedDisplayLanes {
             frames,
             active_lane_ids,
@@ -343,137 +375,87 @@ impl<'a, 'runtime> DisplayLaneMaterializer<'a, 'runtime> {
         zone_canvases: Vec<(ZoneId, PendingDisplayZoneFrame)>,
         finalizes: bool,
     ) -> Vec<(ZoneId, DisplayZoneCanvasFrame)> {
-        zone_canvases
-            .into_iter()
-            .filter_map(|(zone_id, frame)| {
-                let display_target = frame.display_target.clone();
-                // The face's route says what its panel is. Where the scene
-                // places the screen is this frame's to say.
-                let placed = self.context.backdrops.screen(display_target.device_id);
-                let display_route =
-                    self.context
-                        .routes
-                        .route_for_zone(&zone_id)
-                        .cloned()
-                        .map(|mut route| {
-                            if let Some(screen) =
-                                placed.filter(|screen| screen.device_id == route.device_id)
-                            {
-                                route.viewport = screen.output.viewport;
-                            }
-                            route
-                        });
-                let empty_direct_shell = frame.empty_direct_shell;
-                if let Some(route) = display_route.as_ref()
-                    && let Some(frame) = self
-                        .compose
-                        .render_zone_runtime
-                        .reuse_retained_materialized_zone_frame(
-                            zone_id,
-                            self.context.elapsed_ms,
-                            self.context.target_fps.get(&zone_id).copied(),
-                            self.context.dependency_key,
-                            &display_target,
-                            route,
-                            empty_direct_shell,
+        let mut frames = Vec::with_capacity(zone_canvases.len());
+        for (zone_id, frame) in zone_canvases {
+            let display_target = frame.display_target;
+            // The face's route says what its panel is. Where the scene
+            // places the screen is this frame's to say.
+            let placed = self.context.backdrops.screen(display_target.device_id);
+            let display_route =
+                self.context
+                    .routes
+                    .route_for_zone(&zone_id)
+                    .cloned()
+                    .map(|mut route| {
+                        if let Some(screen) =
+                            placed.filter(|screen| screen.device_id == route.device_id)
+                        {
+                            route.viewport = screen.output.viewport;
+                        }
+                        route
+                    });
+            if let Some(route) = display_route.as_ref()
+                && let Some(retained) = self
+                    .compose
+                    .render_zone_runtime
+                    .reuse_retained_materialized_zone_frame(
+                        zone_id,
+                        self.context.elapsed_ms,
+                        self.context.target_fps.get(&zone_id).copied(),
+                        self.context.dependency_key,
+                        &display_target,
+                        route,
+                        frame.empty_direct_shell,
+                    )
+            {
+                frames.push((zone_id, retained));
+                continue;
+            }
+            if finalizes && display_route_matches_target(display_route.as_ref(), &display_target) {
+                #[cfg(feature = "wgpu")]
+                {
+                    let route = display_route.expect("a matched face has a route");
+                    let backdrops = self.context.backdrops;
+                    let (backdrop, fade) = if display_target.blends_with_effect() {
+                        (
+                            backdrops.frame_for_screen(display_target.device_id),
+                            self.finalize_fade(&route),
                         )
-                {
-                    return Some((zone_id, frame));
+                    } else {
+                        (backdrops.black, None)
+                    };
+                    let job = DisplayJob {
+                        position: frames.len(),
+                        zone_id,
+                        destination: DisplayDestination::Face {
+                            empty_direct_shell: frame.empty_direct_shell,
+                        },
+                        backdrop,
+                        face: Some(frame.frame),
+                        display_target,
+                        display_route: route,
+                        content: None,
+                        fade,
+                        completed: None,
+                    };
+                    if let Some(ready) = self.stage_display(job) {
+                        frames.push((zone_id, ready));
+                    }
                 }
+                continue;
+            }
 
-                let (materialized, fresh_materialization) = if let Some(materialized) =
-                    self.materialize_zone_canvas(zone_id, frame, display_route.as_ref(), finalizes)
-                {
-                    (materialized, true)
-                } else {
-                    let retained = display_route.as_ref().and_then(|route| {
-                        self.compose
-                            .render_zone_runtime
-                            .reuse_latest_materialized_zone_frame(
-                                zone_id,
-                                &display_target,
-                                route,
-                                empty_direct_shell,
-                            )
-                    })?;
-                    #[cfg(feature = "wgpu")]
-                    crate::render_thread::sparkleflinger::gpu::record_gpu_display_finalize_latch();
-                    (retained, false)
-                };
-                if fresh_materialization && let Some(route) = display_route.as_ref() {
-                    self.compose
-                        .render_zone_runtime
-                        .retain_materialized_zone_frame(
-                            zone_id,
-                            self.context.elapsed_ms,
-                            self.context.target_fps.get(&zone_id).copied(),
-                            self.context.dependency_key,
-                            &display_target,
-                            route,
-                            empty_direct_shell,
-                            &materialized,
-                        );
-                }
-
-                Some((zone_id, materialized))
-            })
-            .collect()
-    }
-
-    fn materialize_zone_canvas(
-        &mut self,
-        zone_id: ZoneId,
-        zone_canvas: PendingDisplayZoneFrame,
-        display_route: Option<&DisplayZoneOutputRoute>,
-        finalizes: bool,
-    ) -> Option<DisplayZoneCanvasFrame> {
-        let PendingDisplayZoneFrame {
-            frame,
-            display_target,
-            ..
-        } = zone_canvas;
-        // A face that replaces its backdrop never shows it, so it is
-        // finalized over black instead of reading the zone's frame.
-        let backdrops = self.context.backdrops;
-        let (backdrop, fade) = if display_target.blends_with_effect() {
-            (
-                backdrops.frame_for_screen(display_target.device_id),
-                display_route.and_then(|route| self.finalize_fade(route)),
-            )
-        } else {
-            (backdrops.black, None)
-        };
-        if let Some(finalized) = self.finalize_display_zone_canvas(
-            zone_id,
-            backdrop,
-            Some(&frame),
-            &display_target,
-            display_route,
-            None,
-            fade,
-        ) {
-            self.note_fade_shown(display_target.device_id, &finalized);
-            return Some(DisplayZoneCanvasFrame {
-                frame: finalized.frame,
-                display_target: DisplayZoneTarget {
-                    device_id: display_target.device_id,
-                    blend_mode: display_target.blend_mode,
-                    opacity: display_target.opacity,
-                    finalized: true,
-                },
-            });
+            if let Some(surface) = self.cpu_surface(frame.frame) {
+                frames.push((
+                    zone_id,
+                    DisplayZoneCanvasFrame {
+                        frame: DisplayZoneFrame::from_surface(surface),
+                        display_target: (&display_target).into(),
+                    },
+                ));
+            }
         }
-        // A routed face on a compositor that finalizes is published
-        // finalized or not at all: a missed frame holds the last finalized
-        // one rather than handing the workers a raw face to blend.
-        if finalizes && display_route_matches_target(display_route, &display_target) {
-            return None;
-        }
-
-        Some(DisplayZoneCanvasFrame {
-            frame: DisplayZoneFrame::from_surface(self.cpu_surface(frame)?),
-            display_target: (&display_target).into(),
-        })
+        frames
     }
 
     /// The fade a finalize pass for `route`'s screen runs this frame: the
@@ -500,16 +482,14 @@ impl<'a, 'runtime> DisplayLaneMaterializer<'a, 'runtime> {
     /// Record how far into the fade the picture a screen is about to
     /// publish is, for a transition that interrupts this one to start the
     /// screen from.
+    #[cfg(feature = "wgpu")]
     fn note_fade_shown(&mut self, device_id: DeviceId, finalized: &FinalizedDisplayFrame) {
-        #[cfg(feature = "wgpu")]
         if let Some(step) = finalized.fade {
             self.compose
                 .render_zone_runtime
                 .screen_fades
                 .note_shown(device_id, step);
         }
-        #[cfg(not(feature = "wgpu"))]
-        let _ = (device_id, finalized);
     }
 
     /// Materialize the backdrop lane of a placed screen: its backdrop
@@ -519,8 +499,9 @@ impl<'a, 'runtime> DisplayLaneMaterializer<'a, 'runtime> {
     /// way in over the one it showed before.
     fn materialize_backdrop_lane(
         &mut self,
-        screen: &PlacedScreen,
+        screen: &'a PlacedScreen,
         finalizes: bool,
+        #[cfg_attr(not(feature = "wgpu"), allow(unused_variables))] position: usize,
     ) -> Option<DisplayZoneCanvasFrame> {
         let device_id = screen.device_id;
         let lane_id = screen_backdrop_lane_id(device_id);
@@ -621,37 +602,21 @@ impl<'a, 'runtime> DisplayLaneMaterializer<'a, 'runtime> {
             None => {}
         }
 
-        let finalized = self.finalize_display_zone_canvas(
-            lane_id,
-            backdrop.unwrap_or(backdrops.black),
-            None,
-            &backdrop_finalize_target(device_id),
-            Some(&screen.output),
+        #[cfg(feature = "wgpu")]
+        return self.stage_display(DisplayJob {
+            position,
+            zone_id: lane_id,
+            destination: DisplayDestination::Backdrop(screen),
+            backdrop: backdrop.unwrap_or(backdrops.black),
+            face: None,
+            display_target: backdrop_finalize_target(device_id),
+            display_route: screen.output.clone(),
             content,
-            finalize_fade,
-        );
-        let Some(finalized) = finalized else {
-            let retained = self
-                .compose
-                .render_zone_runtime
-                .reuse_latest_backdrop_frame(screen)
-                .filter(|frame| frame.display_target.finalized)?;
-            #[cfg(feature = "wgpu")]
-            crate::render_thread::sparkleflinger::gpu::record_gpu_display_finalize_latch();
-            return Some(retained);
-        };
-        self.note_fade_shown(device_id, &finalized);
-        let frame = DisplayZoneCanvasFrame {
-            frame: finalized.frame,
-            display_target: backdrop_lane_target(device_id, true),
-        };
-        self.compose.render_zone_runtime.retain_backdrop_frame(
-            self.context.elapsed_ms,
-            screen,
-            finalized.content,
-            &frame,
-        );
-        Some(frame)
+            fade: finalize_fade,
+            completed: None,
+        });
+        #[cfg(not(feature = "wgpu"))]
+        None
     }
 
     /// The CPU pixels of a frame the display workers finish themselves.
@@ -677,130 +642,126 @@ impl<'a, 'runtime> DisplayLaneMaterializer<'a, 'runtime> {
         })
     }
 
-    fn finalize_display_zone_canvas(
-        &mut self,
-        zone_id: ZoneId,
-        backdrop_frame: &ProducerFrame,
-        face_frame: Option<&ProducerFrame>,
-        display_target: &DisplayFaceTarget,
-        display_route: Option<&DisplayZoneOutputRoute>,
-        content: Option<ZoneContentRevision>,
-        fade: Option<DisplayFinalizeFade>,
-    ) -> Option<FinalizedDisplayFrame> {
-        let Some(display_route) =
-            display_route.filter(|route| route.device_id == display_target.device_id)
-        else {
-            return None;
-        };
-
-        self.finalize_display_zone_canvas_with_route(
-            zone_id,
-            backdrop_frame,
-            face_frame,
-            display_target,
-            display_route,
-            content,
-            fade,
-        )
-    }
-
-    #[cfg(not(feature = "wgpu"))]
-    fn finalize_display_zone_canvas_with_route(
-        &mut self,
-        zone_id: ZoneId,
-        backdrop_frame: &ProducerFrame,
-        face_frame: Option<&ProducerFrame>,
-        display_target: &DisplayFaceTarget,
-        display_route: &DisplayZoneOutputRoute,
-        content: Option<ZoneContentRevision>,
-        fade: Option<DisplayFinalizeFade>,
-    ) -> Option<FinalizedDisplayFrame> {
-        let _ = fade;
-        let _ = content;
-        let _ = zone_id;
-        let _ = backdrop_frame;
-        let _ = face_frame;
-        let _ = display_target;
-        let _ = display_route;
-        None
-    }
-
     #[cfg(not(feature = "wgpu"))]
     fn discard_pending_display_finalize_work(&mut self, zone_id: ZoneId) {
         let _ = zone_id;
     }
 
-    /// Finalize a display lane's frame: `face_frame` over `backdrop_frame`
-    /// seen through the route's viewport, or the backdrop alone when the
-    /// lane has no face. `content` is what a lane with no face shows, and
-    /// `fade` mixes the backdrop over the screen's base under the face.
+    /// Poll old work first. Only lanes that can accept another readback
+    /// enter the batch, retaining a completed frame until its replacement lands.
     #[cfg(feature = "wgpu")]
-    fn finalize_display_zone_canvas_with_route(
-        &mut self,
-        zone_id: ZoneId,
-        backdrop_frame: &ProducerFrame,
-        face_frame: Option<&ProducerFrame>,
-        display_target: &DisplayFaceTarget,
-        display_route: &DisplayZoneOutputRoute,
-        content: Option<ZoneContentRevision>,
-        fade: Option<DisplayFinalizeFade>,
-    ) -> Option<FinalizedDisplayFrame> {
-        let params = DisplayFinalizeParams {
-            cache_key: DisplayFinalizeCacheKey {
-                zone_id,
-                device_id: display_route.device_id,
-                width: display_route.width,
-                height: display_route.height,
-                circular: display_route.circular,
-                frame_format: display_route.frame_format,
-            },
-            width: display_route.width,
-            height: display_route.height,
-            circular: display_route.circular,
-            brightness: display_route.brightness,
-            viewport_position: display_route.viewport.position,
-            viewport_size: display_route.viewport.size,
-            viewport_rotation: display_route.viewport.rotation,
-            viewport_scale: display_route.viewport.scale,
-            viewport_edge_behavior: display_route.viewport.edge_behavior,
-            blend_mode: display_target.blend_mode,
-            opacity: display_target.opacity,
-            fade,
-        };
-
-        let completed =
-            match self.finish_pending_display_finalize_work(zone_id, display_target, display_route)
+    fn stage_display(&mut self, mut job: DisplayJob<'a>) -> Option<DisplayZoneCanvasFrame> {
+        match self.finish_pending_display_finalize_work(
+            job.zone_id,
+            &job.display_target,
+            &job.display_route,
+        ) {
+            DisplayFinalizeProgress::Pending => return self.display_result(&job, None),
+            DisplayFinalizeProgress::Ready(frame)
+                if job.content.is_some() && frame.content == job.content =>
             {
-                DisplayFinalizeProgress::Ready(frame) => Some(frame),
-                DisplayFinalizeProgress::Pending => return None,
-                DisplayFinalizeProgress::Idle => None,
-            };
-        // A finalization that just landed for the content the zone still
-        // shows is this lane's frame. Asking again would submit a pass and
-        // a readback for the same picture.
-        if content.is_some()
-            && completed
-                .as_ref()
-                .is_some_and(|completed| completed.content == content)
-        {
-            return completed;
+                return self.display_result(&job, Some(frame));
+            }
+            DisplayFinalizeProgress::Ready(frame) => job.completed = Some(frame),
+            DisplayFinalizeProgress::Idle => {}
         }
+        self.jobs.push(job);
+        None
+    }
 
-        let dispatch = match face_frame {
-            Some(face_frame) if display_route.frame_format == DisplayFrameFormat::Jpeg => self
-                .compose
-                .display_sparkleflinger
-                .begin_finalize_display_face_yuv420(backdrop_frame, face_frame, params),
-            Some(face_frame) => self
-                .compose
-                .display_sparkleflinger
-                .begin_finalize_display_face(backdrop_frame, face_frame, params),
-            None => self
-                .compose
-                .display_sparkleflinger
-                .begin_finalize_display_backdrop(backdrop_frame, params),
+    #[cfg(feature = "wgpu")]
+    fn submit_displays(&mut self, frames: &mut Vec<(ZoneId, DisplayZoneCanvasFrame)>) {
+        if self.jobs.is_empty() {
+            return;
+        }
+        let jobs = std::mem::take(&mut self.jobs);
+        let results = self
+            .compose
+            .display_sparkleflinger
+            .begin_display_finalizations(jobs.iter().map(DisplayJob::request));
+        let mut inserted = 0;
+        for (mut job, dispatch) in jobs.into_iter().zip(results) {
+            // Poll even the work just submitted. A fast adapter can publish
+            // it this frame, otherwise the lane shows its previous picture.
+            let result = self.poll_dispatch(&job, dispatch).or(job.completed.take());
+            if let Some(frame) = self.display_result(&job, result) {
+                frames.insert(job.position + inserted, (job.zone_id, frame));
+                inserted += 1;
+            }
+        }
+    }
+
+    #[cfg(feature = "wgpu")]
+    fn display_result(
+        &mut self,
+        job: &DisplayJob<'_>,
+        finalized: Option<FinalizedDisplayFrame>,
+    ) -> Option<DisplayZoneCanvasFrame> {
+        let Some(finalized) = finalized else {
+            let retained = match job.destination {
+                DisplayDestination::Face { empty_direct_shell } => self
+                    .compose
+                    .render_zone_runtime
+                    .reuse_latest_materialized_zone_frame(
+                        job.zone_id,
+                        &job.display_target,
+                        &job.display_route,
+                        empty_direct_shell,
+                    ),
+                DisplayDestination::Backdrop(screen) => self
+                    .compose
+                    .render_zone_runtime
+                    .reuse_latest_backdrop_frame(screen)
+                    .filter(|frame| frame.display_target.finalized),
+            }?;
+            crate::render_thread::sparkleflinger::gpu::record_gpu_display_finalize_latch();
+            return Some(retained);
         };
+        self.note_fade_shown(job.display_target.device_id, &finalized);
+        let mut target = DisplayZoneTarget::from(&job.display_target);
+        target.finalized = true;
+        let mut frame = DisplayZoneCanvasFrame {
+            frame: finalized.frame,
+            display_target: target,
+        };
+        match job.destination {
+            DisplayDestination::Face { empty_direct_shell } => self
+                .compose
+                .render_zone_runtime
+                .retain_materialized_zone_frame(
+                    job.zone_id,
+                    self.context.elapsed_ms,
+                    self.context.target_fps.get(&job.zone_id).copied(),
+                    self.context.dependency_key,
+                    &job.display_target,
+                    &job.display_route,
+                    empty_direct_shell,
+                    &frame,
+                ),
+            DisplayDestination::Backdrop(screen) => {
+                frame.display_target = backdrop_lane_target(screen.device_id, true);
+                self.compose.render_zone_runtime.retain_backdrop_frame(
+                    self.context.elapsed_ms,
+                    screen,
+                    finalized.content,
+                    &frame,
+                );
+            }
+        }
+        Some(frame)
+    }
 
+    #[cfg(feature = "wgpu")]
+    fn poll_dispatch(
+        &mut self,
+        job: &DisplayJob<'_>,
+        dispatch: anyhow::Result<DisplayFinalizeDispatch>,
+    ) -> Option<FinalizedDisplayFrame> {
+        let DisplayJob {
+            display_target,
+            display_route,
+            ..
+        } = job;
         match dispatch {
             Ok(DisplayFinalizeDispatch::Pending(pending)) => {
                 #[cfg(test)]
@@ -810,8 +771,8 @@ impl<'a, 'runtime> DisplayLaneMaterializer<'a, 'runtime> {
                     display_target: display_target.clone(),
                     display_route: display_route.clone(),
                     frame_format: display_route.frame_format,
-                    content,
-                    fade: fade.and_then(|fade| {
+                    content: job.content,
+                    fade: job.fade.and_then(|fade| {
                         self.compose
                             .render_zone_runtime
                             .screen_fades
@@ -823,7 +784,9 @@ impl<'a, 'runtime> DisplayLaneMaterializer<'a, 'runtime> {
                     DisplayFinalizeAttempt::Finished(Some(frame)) => return Some(frame),
                     DisplayFinalizeAttempt::Finished(None) | DisplayFinalizeAttempt::Failed => {}
                     DisplayFinalizeAttempt::InFlight => {
-                        self.compose.display_finalize_runtime.insert(zone_id, work);
+                        self.compose
+                            .display_finalize_runtime
+                            .insert(job.zone_id, work);
                     }
                 }
                 None
@@ -840,7 +803,6 @@ impl<'a, 'runtime> DisplayLaneMaterializer<'a, 'runtime> {
                 None
             }
         }
-        .or(completed)
     }
 
     #[cfg(feature = "wgpu")]
@@ -916,12 +878,49 @@ impl<'a, 'runtime> DisplayLaneMaterializer<'a, 'runtime> {
     }
 }
 
+#[cfg(feature = "wgpu")]
+impl DisplayJob<'_> {
+    fn request(&self) -> DisplayFinalizeRequest<'_> {
+        let zone_id = self.zone_id;
+        let display_route = &self.display_route;
+        let display_target = &self.display_target;
+        let params = DisplayFinalizeParams {
+            cache_key: DisplayFinalizeCacheKey {
+                zone_id,
+                device_id: display_route.device_id,
+                width: display_route.width,
+                height: display_route.height,
+                circular: display_route.circular,
+                frame_format: display_route.frame_format,
+            },
+            width: display_route.width,
+            height: display_route.height,
+            circular: display_route.circular,
+            brightness: display_route.brightness,
+            viewport_position: display_route.viewport.position,
+            viewport_size: display_route.viewport.size,
+            viewport_rotation: display_route.viewport.rotation,
+            viewport_scale: display_route.viewport.scale,
+            viewport_edge_behavior: display_route.viewport.edge_behavior,
+            blend_mode: display_target.blend_mode,
+            opacity: display_target.opacity,
+            fade: self.fade,
+        };
+
+        DisplayFinalizeRequest {
+            scene: self.backdrop,
+            face: self.face.as_ref(),
+            params,
+        }
+    }
+}
+
+#[cfg(feature = "wgpu")]
 /// A frame finalized for a screen, with what its zone showed when the
 /// finalization was dispatched. A finalization can land a frame later than
 /// it was asked for, so this is not always what the zone shows now.
 struct FinalizedDisplayFrame {
     frame: DisplayZoneFrame,
-    #[cfg_attr(not(feature = "wgpu"), allow(dead_code))]
     content: Option<ZoneContentRevision>,
     /// The step of the screen's fade the frame shows, if it shows one.
     #[cfg(feature = "wgpu")]
@@ -966,6 +965,7 @@ fn backdrop_lane_target(device_id: DeviceId, finalized: bool) -> DisplayZoneTarg
 
 /// The finalize parameters of a lane with no face: nothing is laid over the
 /// backdrop.
+#[cfg(feature = "wgpu")]
 fn backdrop_finalize_target(device_id: DeviceId) -> DisplayFaceTarget {
     DisplayFaceTarget {
         device_id,
@@ -1345,13 +1345,19 @@ mod tests {
             (right_screen, placed_screen(right_screen, right_zone, 15)),
         ]);
         let zone_frames = [
-            (left_zone, solid_frame([255, 0, 0])),
-            (right_zone, solid_frame([0, 0, 255])),
+            (left_zone, surface_frame([255, 0, 0])),
+            (right_zone, surface_frame([0, 0, 255])),
         ];
 
+        let before = crate::render_thread::sparkleflinger::gpu::thread_submissions();
         let lanes = harness.materialize_until(&screens, &zone_frames, Vec::new, |lanes| {
             lanes.frames.len() == 2
         });
+        assert_eq!(
+            crate::render_thread::sparkleflinger::gpu::thread_submissions() - before,
+            1,
+            "the two screens share one submission until both backdrops land"
+        );
         for (screen, expected) in [
             (left_screen, [255, 0, 0, 255]),
             (right_screen, [0, 0, 255, 255]),

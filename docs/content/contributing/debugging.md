@@ -75,11 +75,17 @@ Host render-loop timings therefore measure a different part of the pipeline.
 
 For each stage, divide the change in `total_ns` by the change in `completed` to obtain the
 mean time per measured pass. Divide by one million to convert nanoseconds to milliseconds.
-Use snapshots with the same `instance_id`. Check `skipped`, `failed`, and `cancelled`
-before interpreting coverage; missing observations do not represent zero-cost passes.
+The scene and display compositors share one timing session on the render device.
+Independent preview devices have their own sessions. Compare snapshots with the same
+`instance_id`. Check `skipped`, `failed`, and `cancelled` to see how many passes lack timings.
 
-Transfer counters remain available with timestamps off. They count completed mappings
-consumed by CPU code, excluding RGBA row padding:
+Transfer counters remain available with timestamps off. The `queue_submissions` count
+includes SparkleFlinger frame fences. The `rgba_upload_bytes` count includes CPU pixel
+data staged for upload and excludes row padding and uniforms. Divide each counter's
+change by the number of rendered frames to measure work per frame. These totals cover
+all compositors in the process, so keep independent preview activity consistent.
+
+The readback counters measure completed mappings consumed by CPU code, excluding RGBA row padding.
 
 | Counter prefix | Consumer |
 |---|---|
@@ -89,8 +95,8 @@ consumed by CPU code, excluding RGBA row padding:
 | `sampling_canvas_readback_` | Full canvases read for CPU sampling or scene/display assembly |
 
 Each prefix has `count` and `bytes` fields. Divide the byte-counter delta by elapsed seconds
-for payload bytes per second. Transfer totals reset on daemon restart; timing totals reset
-when the compositor is rebuilt.
+for payload bytes per second. Transfer totals reset on daemon restart. A new timing session
+starts when the render device replaces both compositors.
 
 The mapped pixels are copied into owned storage so asynchronous readers can retain a frame
 while the GPU reuses its staging buffers. Shared CPU frame ownership avoids an additional

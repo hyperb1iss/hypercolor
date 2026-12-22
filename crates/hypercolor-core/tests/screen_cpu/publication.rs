@@ -1030,6 +1030,73 @@ fn unbound_fanout_survives_an_unrelated_source_commit() {
 }
 
 #[test]
+fn shared_reduction_replays_the_final_frame_once_per_logical_cadence() {
+    let executor = executor();
+    let source = source(extent(17, 11));
+    let request = |kind, hz| {
+        demand_for_kind_at_hz(
+            &source,
+            extent(17, 11),
+            kind,
+            ScreenProcessingProfileConfig::default(),
+            &executor,
+            hz,
+        )
+    };
+    let surface = request(ScreenPublicationKind::Surface, 60);
+    let zones = request(
+        ScreenPublicationKind::Zones {
+            columns: non_zero(5),
+            rows: non_zero(3),
+        },
+        15,
+    );
+    let mut builder = ScreenPlanBuilder::new();
+    let hub = builder.publication_hub();
+    let (plan, binding) = commit(&mut builder, [surface, zones]);
+    let batch = executor
+        .prepare_batch(&source, &plan)
+        .expect("shared reduction");
+    let workspace = batch
+        .prepare_materialization_workspace(&plan)
+        .expect("workspace");
+    let mut fanout = PreparedCpuPublicationFanout::prepare_executable_candidate(
+        &executor, &batch, workspace, &plan,
+    )
+    .expect("shared fanout prepares")
+    .bind(&builder.committed_state(), &binding)
+    .expect("shared fanout binds");
+    assert_eq!(fanout.len(), 1);
+    assert_eq!(fanout.branch_count(), 2);
+
+    let start = Instant::now();
+    let last_update = start + Duration::from_millis(17);
+    let first = [0x21; 17 * 11 * 4];
+    let last = [0x42; 17 * 11 * 4];
+    let health = ScreenPublicationHealth::Healthy;
+    let mut publish = |elapsed, pixels: &[u8], sequence, captured_at| {
+        let now = start + Duration::from_millis(elapsed);
+        fanout
+            .publish_due_masked(&hub, None, now, health, &[false])
+            .expect("observe logical deadlines without native readback");
+        assert!(fanout.physical_pending(0));
+        fanout
+            .publish_prereduced_physical(&hub, 0, pixels, sequence, captured_at, now, health)
+            .expect("publish due branches from the same readback")
+            .published()
+    };
+    assert_eq!(publish(0, &first, 41, start), 2);
+    assert_eq!(publish(17, &last, 42, last_update), 1);
+    assert_eq!(publish(67, &last, 42, last_update), 1);
+    assert_eq!(publish(134, &last, 42, last_update), 0);
+    for branch in fanout.physical()[0].branches() {
+        let lease = hub.lease(branch.descriptor()).expect("branch lease");
+        let frame = lease.read().expect("final frame available");
+        assert_eq!(frame.native_sequence().get(), 42);
+    }
+}
+
+#[test]
 fn masked_native_and_prereduced_routes_share_one_sequence_without_duplicates() {
     let executor = executor();
     let source = source(extent(17, 11));

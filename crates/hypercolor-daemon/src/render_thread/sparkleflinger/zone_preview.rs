@@ -1,79 +1,39 @@
 //! Transport-sized Studio zone previews for GPU-resident zone frames
 //! (Spec 86 §5.2). The CPU compositor has no GPU frames to preview.
 
-use anyhow::Result;
 use hypercolor_types::canvas::PublishedSurface;
 use hypercolor_types::scene::ZoneId;
 
 use super::{SparkleFlinger, SparkleFlingerBackend};
 use crate::render_thread::producer_queue::ProducerFrame;
 
-/// What staging a zone preview did this frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(feature = "wgpu"),
-    allow(dead_code, reason = "only the GPU compositor stages zone previews")
-)]
-pub(crate) enum ZonePreviewStage {
-    /// A scale and readback were submitted.
-    Staged,
-    /// The latched preview already shows this content at this size.
-    Current,
-    /// The zone's previous readback is still in flight.
-    Busy,
-    /// The frame is not GPU-resident or has no pixels.
-    Unsupported,
-}
-
 impl SparkleFlinger {
-    /// Scale a GPU zone frame to `width` x `height` on the GPU and start an
-    /// asynchronous readback of just that payload.
-    #[cfg_attr(
-        not(feature = "wgpu"),
-        allow(
-            clippy::unnecessary_wraps,
-            reason = "keeps the fallible GPU preview contract in CPU-only builds"
-        )
-    )]
-    pub(crate) fn stage_zone_preview(
+    /// Scale selected zones in one submission. Each lane keeps its own readback.
+    pub(crate) fn stage_zone_previews<'a>(
         &mut self,
-        zone_id: ZoneId,
-        frame: &ProducerFrame,
-        width: u32,
-        height: u32,
-    ) -> Result<ZonePreviewStage> {
+        requests: impl Iterator<Item = (ZoneId, &'a ProducerFrame, u32, u32)> + Clone,
+    ) {
         match &mut self.backend {
             SparkleFlingerBackend::Cpu(_) => {
-                let _ = (zone_id, frame, width, height);
-                Ok(ZonePreviewStage::Unsupported)
+                let _ = requests;
             }
             #[cfg(feature = "wgpu")]
-            SparkleFlingerBackend::Gpu { gpu, .. } => {
-                gpu.stage_zone_preview(zone_id, frame, width, height)
-            }
+            SparkleFlingerBackend::Gpu { gpu, .. } => gpu.stage_zone_previews(requests),
         }
     }
 
-    /// The newest finished preview for `zone_id`, polling its readback
-    /// without blocking.
-    #[cfg_attr(
-        not(feature = "wgpu"),
-        allow(
-            clippy::unnecessary_wraps,
-            reason = "keeps the fallible GPU preview contract in CPU-only builds"
-        )
-    )]
-    pub(crate) fn zone_preview_surface(
+    /// The newest finished previews in selection order, without waiting on the GPU.
+    pub(crate) fn collect_zone_previews(
         &mut self,
-        zone_id: ZoneId,
-    ) -> Result<Option<PublishedSurface>> {
+        zones: impl Iterator<Item = ZoneId>,
+    ) -> Vec<(ZoneId, PublishedSurface)> {
         match &mut self.backend {
             SparkleFlingerBackend::Cpu(_) => {
-                let _ = zone_id;
-                Ok(None)
+                let _ = zones;
+                Vec::new()
             }
             #[cfg(feature = "wgpu")]
-            SparkleFlingerBackend::Gpu { gpu, .. } => gpu.zone_preview_surface(zone_id),
+            SparkleFlingerBackend::Gpu { gpu, .. } => gpu.collect_zone_previews(zones),
         }
     }
 

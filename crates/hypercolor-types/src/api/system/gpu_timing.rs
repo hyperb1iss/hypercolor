@@ -5,11 +5,11 @@ use serde::{Deserialize, Serialize};
 /// GPU timestamp coverage for SparkleFlinger's compute passes.
 ///
 /// Durations exclude Servo's separate GPU context, uploads, transfer commands,
-/// and queue latency. Counters belong to the current compositor instance.
+/// and queue latency. Compositors on the render device share one timing session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 pub struct GpuPassTimingsStatus {
-    /// Changes when the compositor is recreated; zero means no compositor.
+    /// Changes with each render timing session. Zero means no compositor.
     #[serde(default)]
     pub instance_id: u64,
     pub supported: bool,
@@ -36,12 +36,18 @@ pub struct GpuPassTimingStatus {
     pub max_ns: u64,
 }
 
-/// Successful GPU mappings consumed by CPU publications or LED decoding.
-/// Bytes count the mapped payload consumed, excluding RGBA row padding.
+/// SparkleFlinger queue submissions, CPU uploads and consumed GPU mappings.
+/// Readback bytes count the mapped payload consumed, excluding RGBA row padding.
 /// Counters are process totals and reset when the daemon restarts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[cfg_attr(feature = "schema", derive(utoipa::ToSchema))]
 pub struct GpuTransferStatus {
+    /// Queue submissions across compositors, including frame fences.
+    #[serde(default)]
+    pub queue_submissions: u64,
+    /// CPU RGBA payload bytes staged for upload, excluding row padding and uniforms.
+    #[serde(default)]
+    pub rgba_upload_bytes: u64,
     pub preview_readback_count: u64,
     pub preview_readback_bytes: u64,
     pub display_readback_count: u64,

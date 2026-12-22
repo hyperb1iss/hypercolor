@@ -67,8 +67,6 @@ use crate::render_thread::sparkleflinger::gpu::{
 use crate::startup::StartupProgress;
 #[cfg(feature = "wgpu")]
 pub(crate) use gpu::ZoneTextureSample;
-#[cfg(feature = "wgpu")]
-pub(crate) use zone_preview::ZonePreviewStage;
 
 use super::producer_queue::ProducerFrame;
 use super::render_zones::ZoneClassKey;
@@ -77,6 +75,7 @@ use super::render_zones::ZoneClassKey;
 /// class, which is one per zone for a zone with no scoped layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ProjectedZoneTextureRequirement {
+    pub(crate) direct_face: bool,
     pub(crate) key: ZoneClassKey,
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -847,6 +846,14 @@ pub(crate) enum ZoneSamplingRequest<'a> {
     /// Retained zone textures, each sampled with its own prepared plan.
     #[cfg(feature = "wgpu")]
     ZoneTextures(&'a [ZoneTextureSample]),
+}
+
+#[cfg(feature = "wgpu")]
+#[derive(Clone, Copy)]
+pub(crate) struct DisplayFinalizeRequest<'a> {
+    pub scene: &'a ProducerFrame,
+    pub face: Option<&'a ProducerFrame>,
+    pub params: DisplayFinalizeParams,
 }
 
 #[cfg(feature = "wgpu")]
@@ -1724,34 +1731,22 @@ impl SparkleFlinger {
         face_overlay::blend_face_overlay_rgba(scene_rgba, face_rgba, blend_mode, opacity);
     }
 
+    /// Submit the display lanes together, preserving one result per request.
     #[cfg(feature = "wgpu")]
-    pub(crate) fn begin_finalize_display_face(
+    pub(crate) fn begin_display_finalizations<'a>(
         &mut self,
-        scene: &ProducerFrame,
-        face: &ProducerFrame,
-        params: DisplayFinalizeParams,
-    ) -> Result<DisplayFinalizeDispatch> {
-        match &mut self.backend {
-            SparkleFlingerBackend::Cpu(_) => Ok(DisplayFinalizeDispatch::Unsupported),
-            SparkleFlingerBackend::Gpu { gpu, .. } => Ok(map_gpu_display_finalize_dispatch(
-                gpu.begin_finalize_display_face(scene, face, params)?,
-            )),
-        }
-    }
-
-    #[cfg(feature = "wgpu")]
-    pub(crate) fn begin_finalize_display_face_yuv420(
-        &mut self,
-        scene: &ProducerFrame,
-        face: &ProducerFrame,
-        params: DisplayFinalizeParams,
-    ) -> Result<DisplayFinalizeDispatch> {
-        match &mut self.backend {
-            SparkleFlingerBackend::Cpu(_) => Ok(DisplayFinalizeDispatch::Unsupported),
-            SparkleFlingerBackend::Gpu { gpu, .. } => Ok(map_gpu_display_finalize_dispatch(
-                gpu.begin_finalize_display_face_yuv420(scene, face, params)?,
-            )),
-        }
+        requests: impl ExactSizeIterator<Item = DisplayFinalizeRequest<'a>> + Clone,
+    ) -> Vec<Result<DisplayFinalizeDispatch>> {
+        let results = match &mut self.backend {
+            SparkleFlingerBackend::Cpu(_) => requests
+                .map(|_| Ok(GpuDisplayFinalizeDispatch::Unsupported))
+                .collect(),
+            SparkleFlingerBackend::Gpu { gpu, .. } => gpu.begin_display_finalizations(requests),
+        };
+        results
+            .into_iter()
+            .map(|result| result.map(map_gpu_display_finalize_dispatch))
+            .collect()
     }
 
     /// Finalize a screen's backdrop alone, in the route's frame format.
@@ -2147,6 +2142,14 @@ impl SparkleFlinger {
             SparkleFlingerBackend::Cpu(_) => Ok(None),
             #[cfg(feature = "wgpu")]
             SparkleFlingerBackend::Gpu { gpu, .. } => gpu.resolve_preview_surface(),
+        }
+    }
+
+    #[cfg(feature = "wgpu")]
+    pub(crate) fn output_for_snapshot(&self) -> Option<GpuTextureFrame> {
+        match &self.backend {
+            SparkleFlingerBackend::Cpu(_) => None,
+            SparkleFlingerBackend::Gpu { gpu, .. } => gpu.output_for_snapshot(),
         }
     }
 

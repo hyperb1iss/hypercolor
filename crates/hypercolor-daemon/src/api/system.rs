@@ -240,7 +240,7 @@ async fn system_status_with_privacy(
             bytes: performance.full_frame_copy_bytes_total,
         },
     };
-    let effect_health = effect_health_status(performance.effect_health);
+    let effect_health = effect_health_status(performance.effect_health, &state.render_acceleration);
     let preview_runtime = preview_runtime_status(&state.preview_runtime);
 
     let input_status =

@@ -105,3 +105,24 @@ machine and same scene:
 If GPU only wins no-readback microbenches but loses end-to-end readback or LED
 sampling, keep it explicit and report the fallback reason through status and
 metrics.
+
+## Multi-zone submissions
+
+Run the fixture alone on a machine with a GPU. Transfer counters span every
+compositor in the test process.
+
+```bash
+./scripts/cargo-cache-build.sh cargo test -p hypercolor-daemon \
+  --no-default-features --features wgpu,persistence-test-hooks --lib \
+  measured_multi_zone_submissions -- --ignored --nocapture --test-threads=1
+```
+
+The fixture uploads six layers per frame across two LED zones and one LCD
+face. After 12 warmup frames it measures 120 frames. Check the number of
+scene previews, zone previews and LED bytes alongside queue submissions.
+The total includes the end-of-frame fence. The render subtotal stops before
+zone previews and LED sampling.
+
+The fixture waits for the GPU after every frame. Its wall times include
+painting the source canvases, uploading them and waiting for completion.
+Use the whole-daemon run above for frame pacing and physical display output.

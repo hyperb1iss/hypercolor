@@ -12,10 +12,10 @@ pub(super) use readback_runtime::PreviewStagingFailed;
 mod runtime;
 mod surfaces;
 
-pub(super) use surfaces::encode_preview_scale_params;
 pub(super) use surfaces::{
     bypass_preview_surface, preview_request_matches_plan, preview_requires_scale,
 };
+pub(super) use surfaces::{create_preview_scale_bind_group, encode_preview_scale_params};
 
 const MAX_CACHED_PREVIEW_READBACK_POOLS: usize = 3;
 const PREVIEW_READBACK_SLOT_COUNT: usize = 2;

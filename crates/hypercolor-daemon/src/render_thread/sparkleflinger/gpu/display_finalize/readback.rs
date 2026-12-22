@@ -15,15 +15,16 @@ use super::PendingGpuDisplayFinalize;
 const GPU_READBACK_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(super) fn begin_display_finalize_readback(
-    mut pending: PendingGpuDisplayFinalize,
-) -> PendingGpuDisplayFinalize {
+    pending: &mut PendingGpuDisplayFinalize,
+    submission_index: wgpu::SubmissionIndex,
+) {
     let slice = pending.buffer.slice(..pending.mapped_bytes);
     let (sender, receiver) = mpsc::channel::<std::result::Result<(), wgpu::BufferAsyncError>>();
     slice.map_async(wgpu::MapMode::Read, move |result| {
         let _ = sender.send(result);
     });
     pending.receiver = Some(receiver);
-    pending
+    pending.submission_index = Some(submission_index);
 }
 
 pub(super) fn poll_display_finalize_readback_ready(
@@ -42,7 +43,7 @@ pub(super) fn poll_display_finalize_readback_ready(
     }
 
     match device.poll(wgpu::PollType::Wait {
-        submission_index: Some(pending.submission_index.clone()),
+        submission_index: pending.submission_index.clone(),
         timeout: Some(Duration::ZERO),
     }) {
         Ok(_) | Err(wgpu::PollError::Timeout) => {}
@@ -67,7 +68,7 @@ pub(super) fn wait_for_display_finalize_readback(
     }
 
     match device.poll(wgpu::PollType::Wait {
-        submission_index: Some(pending.submission_index.clone()),
+        submission_index: pending.submission_index.clone(),
         timeout: Some(GPU_READBACK_WAIT_TIMEOUT),
     }) {
         Ok(_) => {}

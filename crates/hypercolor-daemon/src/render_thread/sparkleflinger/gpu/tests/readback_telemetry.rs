@@ -58,6 +58,14 @@ fn gpu_readback_accounting_excludes_padding_and_cached_publications() {
     assert_eq!(preview.rgba_bytes().len(), 24);
     let after_preview = gpu_transfer_telemetry_snapshot();
     assert_eq!(
+        after_preview.queue_submissions - before_preview.queue_submissions,
+        1
+    );
+    assert_eq!(
+        after_preview.rgba_upload_bytes - before_preview.rgba_upload_bytes,
+        2 * 4 * 4 * 4
+    );
+    assert_eq!(
         after_preview.preview_readback_count - before_preview.preview_readback_count,
         1
     );
@@ -93,4 +101,34 @@ fn gpu_readback_accounting_excludes_padding_and_cached_publications() {
         after_sample.sampling_canvas_readback_count,
         after_preview.sampling_canvas_readback_count
     );
+}
+
+#[test]
+fn scene_snapshot_shares_the_pending_composition_submission() {
+    let Ok(mut compositor) = GpuSparkleFlinger::new() else {
+        assert!(std::env::var_os("HYPERCOLOR_REQUIRE_GPU_TESTS").is_none());
+        return;
+    };
+    let preparation = compositor.prepare_canvas_resize(4, 4, None);
+    assert!(preparation.is_admitted());
+    compositor.apply_canvas_resize(preparation);
+    let plan = CompositionPlan::with_layers(
+        4,
+        4,
+        vec![
+            CompositionLayer::replace(ProducerFrame::Canvas(patterned_canvas(7))),
+            CompositionLayer::alpha(ProducerFrame::Canvas(patterned_canvas(29)), 0.5),
+        ],
+    );
+    let before = super::super::thread_submissions();
+    compositor
+        .compose(&plan, false, None)
+        .expect("compose layers");
+    assert_eq!(super::super::thread_submissions(), before);
+    let frame = compositor
+        .snapshot_current_output_frame()
+        .expect("snapshot should submit")
+        .expect("composed scene should exist");
+    assert_eq!(frame.origin, GpuTextureFrameOrigin::ImmutableSnapshot);
+    assert_eq!(super::super::thread_submissions() - before, 1);
 }

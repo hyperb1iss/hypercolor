@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use super::gpu_errors::{
     DeviceLossSignal, GpuDeviceRole, GpuErrorKind, record_device_lost, record_uncaptured_error,
 };
+use super::sparkleflinger::gpu::timing::{DeviceTimings, GpuTimings};
 
 #[derive(Debug, Clone)]
 pub struct GpuRenderDevice {
@@ -19,6 +20,7 @@ struct GpuRenderDeviceInner {
     queue: wgpu::Queue,
     info: GpuRenderDeviceInfo,
     loss: DeviceLossSignal,
+    timings: DeviceTimings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,6 +143,7 @@ impl GpuRenderDevice {
                 queue,
                 info,
                 loss,
+                timings: DeviceTimings::default(),
             }),
         })
     }
@@ -212,6 +215,7 @@ impl GpuRenderDevice {
                 queue,
                 info,
                 loss,
+                timings: DeviceTimings::default(),
             }),
         })
     }
@@ -228,8 +232,28 @@ impl GpuRenderDevice {
         self.inner.device.clone()
     }
 
+    pub(crate) fn supports_view_formats(&self) -> bool {
+        self.inner
+            .adapter
+            .get_downlevel_capabilities()
+            .flags
+            .contains(wgpu::DownlevelFlags::VIEW_FORMATS)
+    }
+
     pub(crate) fn queue(&self) -> &wgpu::Queue {
         &self.inner.queue
+    }
+
+    pub(super) fn compositor_timings(&self, enabled: bool) -> GpuTimings {
+        self.inner
+            .timings
+            .acquire(self.device(), self.queue(), enabled)
+    }
+
+    pub(crate) fn gpu_pass_timings(
+        &self,
+    ) -> Option<hypercolor_types::api::system::GpuPassTimingsStatus> {
+        self.inner.timings.snapshot()
     }
 
     #[cfg(test)]
