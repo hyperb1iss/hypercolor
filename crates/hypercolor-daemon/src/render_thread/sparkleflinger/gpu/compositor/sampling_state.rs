@@ -1,3 +1,4 @@
+use crate::render_thread::sparkleflinger::gpu::submit;
 use std::sync::mpsc::{self, TryRecvError};
 use std::time::Duration;
 
@@ -340,7 +341,7 @@ impl GpuSparkleFlinger {
             (Some(encoder), Some(stashed)) => {
                 // Submit the stashed encoder first so its work stays ordered
                 // ahead of the compose encoder we are extending.
-                let submission_index = self.queue.submit(Some(stashed.encoder.finish()));
+                let submission_index = submit(&self.queue, Some(stashed.encoder.finish()));
                 self.retire_native_screen_leases(submission_index, stashed.native_screen_leases);
                 Some(encoder)
             }
@@ -436,7 +437,7 @@ impl SamplingReadbackLatch {
         );
         let used_bytes = u64::from(buffers.padded_bytes_per_row).saturating_mul(u64::from(height));
         let readback = buffers.readbacks[slot].clone();
-        let submission_index = queue.submit(Some(encoder.finish()));
+        let submission_index = submit(queue, Some(encoder.finish()));
         let (sender, receiver) = mpsc::channel::<std::result::Result<(), wgpu::BufferAsyncError>>();
         readback
             .slice(..used_bytes)
@@ -463,7 +464,7 @@ impl GpuSparkleFlinger {
         native_screen_leases: Vec<NativeScreenTextureLease>,
     ) {
         if let Some(encoder) = encoder {
-            let submission_index = self.queue.submit(Some(encoder.finish()));
+            let submission_index = submit(&self.queue, Some(encoder.finish()));
             self.finish_pending_uploads(submission_index.clone());
             self.retire_native_screen_leases(submission_index, native_screen_leases);
             self.release_retired_uniform_slots();

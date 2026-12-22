@@ -21,13 +21,13 @@ class GpuPassTimingsStatus:
     """GPU timestamp coverage for SparkleFlinger's compute passes.
 
     Durations exclude Servo's separate GPU context, uploads, transfer commands,
-    and queue latency. Counters belong to the current compositor instance.
+    and queue latency. Compositors on the render device share one timing session.
 
         Attributes:
             enabled (bool):
             stages (list[GpuPassTimingStatus]):
             supported (bool):
-            instance_id (int | Unset): Changes when the compositor is recreated; zero means no compositor.
+            instance_id (int | Unset): Changes with each render timing session. Zero means no compositor.
             unavailable_reason (None | str | Unset):
     """
 

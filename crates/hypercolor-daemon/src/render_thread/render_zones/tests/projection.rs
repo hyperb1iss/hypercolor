@@ -2323,6 +2323,7 @@ fn projected_zone_requirements(
         .iter()
         .map(
             |zone| super::super::super::sparkleflinger::ProjectedZoneTextureRequirement {
+                direct_face: false,
                 key: zone.id.into(),
                 width: zone.layout.canvas_width,
                 height: zone.layout.canvas_height,

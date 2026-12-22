@@ -269,13 +269,20 @@ pub(super) fn media_mime_prefers_gpu_texture(mime_type: &str) -> bool {
     )
 }
 
+pub(super) enum OutputUse {
+    #[cfg(feature = "wgpu")]
+    ImmutableScene,
+    Stabilize,
+    Publish,
+}
+
 pub(super) fn composed_frame_to_producer_frame(
     composed: ComposedFrameSet,
     sparkleflinger: &mut SparkleFlinger,
-    immutable_gpu_output: bool,
+    output: OutputUse,
 ) -> Option<ProducerFrame> {
     #[cfg(not(feature = "wgpu"))]
-    let _ = immutable_gpu_output;
+    let _ = output;
 
     let frame = composed
         .sampling_surface
@@ -286,17 +293,20 @@ pub(super) fn composed_frame_to_producer_frame(
     #[cfg(feature = "wgpu")]
     let frame = frame.or_else(|| {
         if composed.backend == CompositorBackendKind::Gpu && !composed.gpu_readback_failed {
-            if immutable_gpu_output {
-                return sparkleflinger
+            return match output {
+                OutputUse::ImmutableScene => sparkleflinger
                     .immutable_current_output_frame()
                     .ok()
-                    .flatten();
-            }
-            return sparkleflinger
-                .current_output_frame()
-                .ok()
-                .flatten()
-                .map(ProducerFrame::GpuTexture);
+                    .flatten(),
+                OutputUse::Stabilize => sparkleflinger
+                    .output_for_snapshot()
+                    .map(ProducerFrame::GpuTexture),
+                OutputUse::Publish => sparkleflinger
+                    .current_output_frame()
+                    .ok()
+                    .flatten()
+                    .map(ProducerFrame::GpuTexture),
+            };
         }
 
         None

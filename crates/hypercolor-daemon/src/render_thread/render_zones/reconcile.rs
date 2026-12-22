@@ -11,6 +11,7 @@ use hypercolor_types::scene::{SceneId, Zone, ZoneId};
 use super::super::layer_runtime::PreparedLayerRuntimeRegistry;
 use super::ZoneRuntime;
 use super::effect_starts::EffectStarts;
+use super::frame_helpers::passthrough_effect_layer;
 use super::projection::build_zone_projection;
 use super::scope_classes::{ZoneClassKey, ZoneScopeClasses, multi_class, zone_class_keys};
 use super::zone_state::{
@@ -359,6 +360,7 @@ impl ZoneRuntime {
                 // for a zone with no scoped layer.
                 scene_canvas_requirements.extend(spatial.class_keys(zone).map(|key| {
                     ProjectedZoneTextureRequirement {
+                        direct_face: false,
                         key,
                         width: zone.layout.canvas_width,
                         height: zone.layout.canvas_height,
@@ -414,30 +416,43 @@ impl ZoneRuntime {
         // Every scene zone gets a retained GPU texture: zone textures are the
         // LED sampling source for multi-zone scenes whatever the layouts'
         // sampling modes (Spec 86 §2).
-        let projected_zone_texture_requirements = if scene_canvas_requirements.is_empty() {
-            projected_scene_layer_capacity = 0;
-            Vec::new()
-        } else {
-            // A zone with several classes also keeps a texture for its
-            // picture, which a preview of the zone shows.
-            let pictured = zones
-                .iter()
-                .filter(|zone| zone_contributes_to_scene_canvas(zone))
-                .filter(|zone| multi_class(&spatial.scope_classes, zone.id).is_some());
-            let mut requirements = Vec::new();
-            requirements.try_reserve_exact(
-                scene_canvas_requirements
-                    .len()
-                    .saturating_add(pictured.clone().count()),
-            )?;
-            requirements.extend(scene_canvas_requirements.iter().copied());
-            requirements.extend(pictured.map(|zone| ProjectedZoneTextureRequirement {
+        // A scoped zone needs its own preview picture. A composed display
+        // face must also survive subsequent zone renders until finalization.
+        let pictured = zones
+            .iter()
+            .filter(|zone| zone_contributes_to_scene_canvas(zone))
+            .filter(|zone| multi_class(&spatial.scope_classes, zone.id).is_some());
+        let faces = zones
+            .iter()
+            .filter(|zone| zone_publishes_direct_canvas(zone))
+            .filter(|zone| passthrough_effect_layer(zone).is_none());
+        let mut projected_zone_texture_requirements = Vec::new();
+        projected_zone_texture_requirements.try_reserve_exact(
+            scene_canvas_requirements
+                .len()
+                .saturating_add(pictured.clone().count())
+                .saturating_add(faces.clone().count()),
+        )?;
+        projected_zone_texture_requirements.extend(scene_canvas_requirements.iter().copied());
+        projected_zone_texture_requirements.extend(pictured.map(|zone| {
+            ProjectedZoneTextureRequirement {
+                direct_face: false,
                 key: ZoneClassKey::picture(zone.id),
                 width: zone.layout.canvas_width,
                 height: zone.layout.canvas_height,
-            }));
-            requirements
-        };
+            }
+        }));
+        projected_zone_texture_requirements.extend(faces.map(|zone| {
+            ProjectedZoneTextureRequirement {
+                direct_face: true,
+                key: ZoneClassKey::base(zone.id),
+                width: zone.layout.canvas_width,
+                height: zone.layout.canvas_height,
+            }
+        }));
+        if projected_zone_texture_requirements.is_empty() {
+            projected_scene_layer_capacity = 0;
+        }
 
         Ok(PreparedZoneReconcile {
             effect_pool,

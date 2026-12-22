@@ -7,6 +7,37 @@ use std::time::Duration;
 use hypercolor_types::api::system::GpuTransferStatus;
 use hypercolor_types::canvas::BYTES_PER_PIXEL;
 
+static QUEUE_SUBMISSIONS: AtomicU64 = AtomicU64::new(0);
+static RGBA_UPLOAD_BYTES: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(test)]
+thread_local! {
+    static THREAD_SUBMISSIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn thread_submissions() -> u64 {
+    THREAD_SUBMISSIONS.get()
+}
+
+pub(crate) fn submit(
+    queue: &wgpu::Queue,
+    commands: impl IntoIterator<Item = wgpu::CommandBuffer>,
+) -> wgpu::SubmissionIndex {
+    let index = queue.submit(commands);
+    QUEUE_SUBMISSIONS.fetch_add(1, Ordering::Relaxed);
+    #[cfg(test)]
+    THREAD_SUBMISSIONS.set(THREAD_SUBMISSIONS.get() + 1);
+    index
+}
+
+pub(super) fn record_rgba_upload(width: u32, height: u32) {
+    RGBA_UPLOAD_BYTES.fetch_add(
+        u64::from(width) * u64::from(height) * BYTES_PER_PIXEL as u64,
+        Ordering::Relaxed,
+    );
+}
+
 /// Completed GPU mappings consumed by CPU readers, classified by their purpose.
 pub(crate) enum GpuReadbackKind {
     Preview,
@@ -51,6 +82,8 @@ pub(crate) fn record_gpu_readback(kind: GpuReadbackKind, bytes: u64) {
 
 pub(crate) fn gpu_transfer_telemetry_snapshot() -> GpuTransferStatus {
     GpuTransferStatus {
+        queue_submissions: QUEUE_SUBMISSIONS.load(Ordering::Relaxed),
+        rgba_upload_bytes: RGBA_UPLOAD_BYTES.load(Ordering::Relaxed),
         preview_readback_count: PREVIEW_READBACK.count.load(Ordering::Relaxed),
         preview_readback_bytes: PREVIEW_READBACK.bytes.load(Ordering::Relaxed),
         display_readback_count: DISPLAY_READBACK.count.load(Ordering::Relaxed),

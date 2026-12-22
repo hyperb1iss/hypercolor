@@ -14,9 +14,10 @@ use super::effect_errors::render_layer_effect_error;
 #[cfg(feature = "wgpu")]
 use super::frame_helpers::upload_off_extent_canvas;
 use super::frame_helpers::{
-    color_fill_frame, composed_frame_to_producer_frame, composition_layer_for_scene_layer,
-    media_layer_producer_frame, opaque_black_frame, passthrough_effect_layer,
-    producer_frame_is_gpu, screen_region_layer_frame, transparent_black_frame,
+    OutputUse, color_fill_frame, composed_frame_to_producer_frame,
+    composition_layer_for_scene_layer, media_layer_producer_frame, opaque_black_frame,
+    passthrough_effect_layer, producer_frame_is_gpu, screen_region_layer_frame,
+    transparent_black_frame,
 };
 use super::model::{
     CachedMediaProducer, MediaLayerFrame, ZoneCompositionIdentity, ZoneContentKey,
@@ -428,7 +429,16 @@ impl ZoneRuntime {
                 );
             }
         }
-        let frame = composed_frame_to_producer_frame(composed, sparkleflinger, false);
+        let frame = composed_frame_to_producer_frame(
+            composed,
+            sparkleflinger,
+            if requirements.requires_cpu_sampling_canvas || requirements.requires_published_surface
+            {
+                OutputUse::Publish
+            } else {
+                OutputUse::Stabilize
+            },
+        );
         if requirements.reuse_unchanged_composition {
             match (&frame, composition_identity) {
                 (Some(_), Some(identity)) => {

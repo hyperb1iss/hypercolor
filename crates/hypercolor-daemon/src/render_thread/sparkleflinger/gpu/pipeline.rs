@@ -227,6 +227,7 @@ pub(super) struct GpuCompositorPipeline {
     pub(super) display_finalize_yuv_pipeline: wgpu::ComputePipeline,
     pub(super) display_finalize_params: UniformParamsRing,
     pub(super) preview_scale_bind_group_layout: wgpu::BindGroupLayout,
+    pub(super) hardware_srgb: bool,
     pub(super) preview_scale_pipeline: wgpu::ComputePipeline,
     pub(super) preview_scale_params: UniformParamsRing,
     /// Compose passes dispatched, one full-target compute pass each.
@@ -239,6 +240,7 @@ impl GpuCompositorPipeline {
         device: &wgpu::Device,
         progress: Option<&StartupProgress>,
         timings: super::timing::GpuTimings,
+        hardware_srgb: bool,
     ) -> Self {
         let compose_bind_group_layout =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -530,6 +532,16 @@ impl GpuCompositorPipeline {
                         },
                         count: None,
                     },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
                 ],
             });
         let preview_scale_pipeline_layout =
@@ -574,6 +586,7 @@ impl GpuCompositorPipeline {
             display_finalize_yuv_pipeline,
             display_finalize_params,
             preview_scale_bind_group_layout,
+            hardware_srgb,
             preview_scale_pipeline,
             preview_scale_params,
             #[cfg(test)]

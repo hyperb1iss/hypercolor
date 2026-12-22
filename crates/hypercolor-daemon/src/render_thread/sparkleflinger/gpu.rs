@@ -83,6 +83,9 @@ use screen_upload::{
 };
 use source::{CachedSourceUpload, SourceCopyBindGroupCache};
 use submission::FrameInFlight;
+pub(crate) use telemetry::submit;
+#[cfg(test)]
+pub(crate) use telemetry::thread_submissions;
 pub(crate) use telemetry::{GpuReadbackKind, gpu_transfer_telemetry_snapshot, record_gpu_readback};
 pub(crate) use telemetry::{GpuSparkleFlingerTelemetrySnapshot, record_gpu_display_finalize_latch};
 use zone_preview::GpuZonePreviewLane;
@@ -97,7 +100,7 @@ const COMPOSE_WORKGROUP_HEIGHT: u32 = 8;
 const COMPOSE_PARAM_BYTES: usize = 176;
 const SOURCE_COPY_PARAM_BYTES: usize = 16;
 const DISPLAY_FINALIZE_PARAM_BYTES: usize = 112;
-const PREVIEW_SCALE_PARAM_BYTES: usize = 16;
+const PREVIEW_SCALE_PARAM_BYTES: usize = 32;
 const MAX_CACHED_PREVIEW_SURFACES: usize = 3;
 // A render owns the previous retained generation until the replacement frame
 // is snapshotted, then retention atomically drops it, and a scene transition
@@ -348,13 +351,28 @@ pub(crate) struct GpuCompositorSurfaceSet {
     screen_layer_host_allocation_count: usize,
 }
 
-/// One-shot staging buffers that must stay alive until the encoder that
-/// references them is submitted.
+/// Uniform spills live until submission. Source uploads return to this
+/// surface set only after their copy has completed and the buffer remaps.
 #[derive(Default)]
 struct PendingUploadBuffers {
     buffers: Vec<wgpu::Buffer>,
+    source_pool: Option<SourceUploadPool>,
     #[cfg(test)]
     creation_count: usize,
+}
+
+struct SourceUploadPool {
+    recycle: std::sync::mpsc::SyncSender<wgpu::Buffer>,
+    ready: std::sync::mpsc::Receiver<wgpu::Buffer>,
+}
+
+impl Default for SourceUploadPool {
+    fn default() -> Self {
+        // Retain two overlays for each of two frames in flight. Bursts can
+        // use more uploads without waiting or growing the idle pool.
+        let (recycle, ready) = std::sync::mpsc::sync_channel(4);
+        Self { recycle, ready }
+    }
 }
 
 impl PendingUploadBuffers {
@@ -506,8 +524,25 @@ impl GpuCompositorSurfaceSet {
         let out_of_memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let internal_scope = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let validation_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let front = GpuCompositorTexture::new(device, width, height, "SparkleFlinger Front");
-        let back = GpuCompositorTexture::new(device, width, height, "SparkleFlinger Back");
+        let view_formats: &[wgpu::TextureFormat] = if pipeline.hardware_srgb {
+            &[wgpu::TextureFormat::Rgba8UnormSrgb]
+        } else {
+            &[]
+        };
+        let front = GpuCompositorTexture::new_with_views(
+            device,
+            width,
+            height,
+            "SparkleFlinger Front",
+            view_formats,
+        );
+        let back = GpuCompositorTexture::new_with_views(
+            device,
+            width,
+            height,
+            "SparkleFlinger Back",
+            view_formats,
+        );
         let source = GpuCompositorTexture::new(device, width, height, "SparkleFlinger Source");
 
         let surfaces = Self {
@@ -580,6 +615,16 @@ impl GpuCompositorTexture {
     }
 
     fn new(device: &wgpu::Device, width: u32, height: u32, label: &'static str) -> Self {
+        Self::new_with_views(device, width, height, label, &[])
+    }
+
+    fn new_with_views(
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        label: &'static str,
+        view_formats: &[wgpu::TextureFormat],
+    ) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
             size: texture_extent(width, height),
@@ -591,7 +636,7 @@ impl GpuCompositorTexture {
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::STORAGE_BINDING,
-            view_formats: &[],
+            view_formats,
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Self {

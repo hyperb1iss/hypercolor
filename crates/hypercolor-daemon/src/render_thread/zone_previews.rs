@@ -11,7 +11,6 @@ use std::borrow::Cow;
 
 use hypercolor_types::canvas::PublishedSurface;
 use hypercolor_types::scene::{SceneId, Zone, ZoneId};
-use tracing::debug;
 
 use super::RenderThreadState;
 use super::pipeline_runtime::PublicationCadenceState;
@@ -157,12 +156,11 @@ pub(crate) fn stage_gpu_zone_previews(
     if !demand.due {
         return;
     }
-    for (zone_id, frame) in gpu_preview_zones(zone_canvases, display_zone_ids, &demand.selection) {
+    let zones = gpu_preview_zones(zone_canvases, display_zone_ids, &demand.selection);
+    sparkleflinger.stage_zone_previews(zones.map(|(zone_id, frame)| {
         let (width, height) = demand.extent(frame.width(), frame.height());
-        if let Err(error) = sparkleflinger.stage_zone_preview(*zone_id, frame, width, height) {
-            debug!(%error, %zone_id, "GPU zone preview staging failed; keeping the latched preview");
-        }
-    }
+        (*zone_id, frame, width, height)
+    }));
 }
 
 /// The newest finished preview of each selected GPU zone frame, polled
@@ -176,17 +174,8 @@ pub(crate) fn collect_gpu_zone_previews(
     if !demand.due {
         return Vec::new();
     }
-    let mut previews = Vec::new();
-    for (zone_id, _) in gpu_preview_zones(zone_canvases, display_zone_ids, &demand.selection) {
-        match sparkleflinger.zone_preview_surface(*zone_id) {
-            Ok(Some(surface)) => previews.push((*zone_id, surface)),
-            Ok(None) => {}
-            Err(error) => {
-                debug!(%error, %zone_id, "GPU zone preview readback failed; keeping the latched preview");
-            }
-        }
-    }
-    previews
+    let zones = gpu_preview_zones(zone_canvases, display_zone_ids, &demand.selection);
+    sparkleflinger.collect_zone_previews(zones.map(|(zone_id, _)| *zone_id))
 }
 
 /// The frames zone-preview publication reads. On a due frame each GPU zone
@@ -268,7 +257,7 @@ fn gpu_preview_zones<'a>(
     zone_canvases: &'a [(ZoneId, ProducerFrame)],
     display_zone_ids: &'a [ZoneId],
     selection: &'a ZonePreviewSelection,
-) -> impl Iterator<Item = &'a (ZoneId, ProducerFrame)> {
+) -> impl Iterator<Item = &'a (ZoneId, ProducerFrame)> + Clone {
     zone_canvases.iter().filter(|(zone_id, frame)| {
         frame.is_gpu_resident()
             && !display_zone_ids.contains(zone_id)

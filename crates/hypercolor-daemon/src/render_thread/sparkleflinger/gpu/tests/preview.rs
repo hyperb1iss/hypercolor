@@ -980,3 +980,144 @@ fn gpu_scaled_previews_survive_more_surface_sets_than_parking_holds() {
         }
     }
 }
+
+fn preview_pixels(
+    compositor: &mut GpuSparkleFlinger,
+    plan: &CompositionPlan,
+    width: u32,
+    height: u32,
+) -> PublishedSurface {
+    let request = PreviewSurfaceRequest { width, height };
+    compositor
+        .compose(plan, false, Some(request))
+        .expect("GPU preview")
+        .preview_surface
+        .unwrap_or_else(|| resolve_preview_surface_blocking(compositor))
+}
+
+#[test]
+fn gpu_scaled_preview_filters_linear_rgb_and_straight_alpha_at_edges() {
+    let Some(mut compositor) = gpu_test_compositor() else {
+        return;
+    };
+    let mut frame = Canvas::new(2, 1);
+    frame
+        .as_rgba_bytes_mut()
+        .copy_from_slice(&[255, 0, 0, 64, 0, 0, 255, 192]);
+    let plan = CompositionPlan::single(
+        2,
+        1,
+        CompositionLayer::replace(ProducerFrame::Canvas(frame)),
+    );
+    for width in [1, 3] {
+        let preview = preview_pixels(&mut compositor, &plan, width, 1);
+        let pixels = preview.rgba_bytes();
+        let middle = (width as usize / 2) * 4;
+        assert_eq!(pixels[middle + 3], 128);
+        for (&actual, expected) in pixels[middle..middle + 3].iter().zip([188, 0, 188]) {
+            assert!(
+                actual.abs_diff(expected) <= 1,
+                "linear midpoint: {pixels:?}"
+            );
+        }
+        if width == 3 {
+            assert_eq!(&pixels[..4], &[255, 0, 0, 64]);
+            assert_eq!(&pixels[8..], &[0, 0, 255, 192]);
+        }
+    }
+}
+
+#[test]
+fn gpu_unaligned_preview_preserves_transformed_replace_bytes() {
+    use crate::render_thread::sparkleflinger::CompositionTransform;
+
+    let Some(mut compositor) = gpu_test_compositor() else {
+        return;
+    };
+    let mut frame = Canvas::new(257, 1);
+    for (value, pixel) in (0..=u8::MAX)
+        .cycle()
+        .zip(frame.as_rgba_bytes_mut().as_chunks_mut::<4>().0)
+    {
+        *pixel = [
+            value,
+            255 - value,
+            value.rotate_left(3),
+            value.rotate_right(2),
+        ];
+    }
+    let expected = frame.as_rgba_bytes().to_vec();
+    // Contain covers an equal-aspect target exactly while exercising the transform shader.
+    let layer = CompositionLayer::replace(ProducerFrame::Canvas(frame)).with_transform(
+        CompositionTransform {
+            fit: FitMode::Contain,
+            ..Default::default()
+        },
+    );
+    let plan = CompositionPlan::single(257, 1, layer);
+    let preview = preview_pixels(&mut compositor, &plan, 257, 1);
+    assert_eq!(preview.rgba_bytes(), expected);
+}
+
+#[test]
+fn gpu_scaled_preview_matches_manual_filter_on_patterned_translucent_frames() {
+    let Some(mut compositor) = gpu_test_compositor() else {
+        return;
+    };
+    let mut frame = Canvas::new(32, 20);
+    for (value, pixel) in (0..=u8::MAX)
+        .cycle()
+        .zip(frame.as_rgba_bytes_mut().as_chunks_mut::<4>().0)
+    {
+        *pixel = [
+            value.wrapping_mul(131),
+            value.wrapping_mul(17),
+            value.wrapping_mul(11),
+            value.wrapping_mul(93),
+        ];
+    }
+    let plan = CompositionPlan::single(
+        32,
+        20,
+        CompositionLayer::replace(ProducerFrame::Canvas(frame)),
+    );
+    let previews = |compositor: &mut GpuSparkleFlinger| {
+        [(16, 10), (17, 9), (49, 31)]
+            .map(|(width, height)| preview_pixels(compositor, &plan, width, height))
+    };
+    let filtered = previews(&mut compositor);
+    compositor.pipeline.hardware_srgb = false;
+    for (actual, reference) in filtered.iter().zip(previews(&mut compositor)) {
+        for (offset, (&a, &b)) in actual
+            .rgba_bytes()
+            .iter()
+            .zip(reference.rgba_bytes())
+            .enumerate()
+        {
+            let tolerance = u8::from(offset % 4 != 3);
+            assert!(
+                a.abs_diff(b) <= tolerance,
+                "preview width {} byte {offset}: {a} vs {b}",
+                actual.width()
+            );
+        }
+    }
+}
+
+#[test]
+fn gpu_adjusted_replace_applies_brightness_in_linear_light() {
+    use crate::render_thread::sparkleflinger::CompositionAdjust;
+
+    let Some(mut compositor) = gpu_test_compositor() else {
+        return;
+    };
+    let frame = solid_canvas(Rgba::new(255, 0, 0, 173));
+    let layer =
+        CompositionLayer::replace(ProducerFrame::Canvas(frame)).with_adjust(CompositionAdjust {
+            brightness: 0.5,
+            ..Default::default()
+        });
+    let plan = CompositionPlan::single(4, 4, layer);
+    let preview = preview_pixels(&mut compositor, &plan, 4, 4);
+    assert_eq!(&preview.rgba_bytes()[..4], &[188, 0, 0, 173]);
+}
