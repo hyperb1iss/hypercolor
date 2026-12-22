@@ -2,155 +2,101 @@
 name: protocol-research
 version: 1.0.0
 description: >-
-  This skill should be used when researching device protocols before implementing
-  drivers. Triggers on "reverse engineer protocol", "research device", "find
-  protocol docs", "USB capture", "Wireshark USB", "how does this device work",
-  "capture USB traffic", "document wire format", "write a protocol spec",
-  "what protocol does this use", "add support for new device", "new device
-  driver", or any pre-implementation research for crates/hypercolor-hal/ drivers.
+  This skill should be used when researching a device protocol before writing a
+  Hypercolor driver for it. Triggers on "reverse engineer protocol", "research
+  device", "find protocol docs", "USB capture", "Wireshark USB", "how does this
+  device work", "capture USB traffic", "document wire format", "write a protocol
+  spec", "what protocol does this use", "can we support this device", "add
+  support for new device", or any research that precedes work in
+  crates/hypercolor-hal/.
 ---
 
-# Protocol Research for Hypercolor Drivers
+# Protocol Research
 
-Research methodology for understanding device protocols before implementation. Every driver starts here — implementation without research produces broken, incomplete drivers.
+The output is a spec in `docs/specs/` that someone who never saw your sources
+can implement from, with the evidence behind each claim and a list of what is
+still unknown.
 
-## Research Phase Output
+## Before you start
 
-A completed research phase produces a **spec document** in `docs/specs/` containing:
+1. **Is it already here?** Search `data/drivers/vendors/*.toml` for the VID and
+   PID. The row may say `researched` or `blocked` with a reason. Then search
+   `docs/specs/` and `crates/hypercolor-hal/src/drivers/` for the vendor and the
+   silicon. A new product often speaks an existing family's protocol, and the
+   job becomes a descriptor and a topology.
+2. **HAL or a driver crate?** A HAL descriptor gives wire encoding on the shared
+   USB and SMBus backends. If the device needs an address, pairing, credentials,
+   discovery, or control surfaces, it is a standalone driver. Stop here and use
+   the `network-driver-development` skill.
+3. **Could a mistake hurt?** Ask the question from Spec 89 section 5: if this
+   encoder is wrong, can the device or the host end up worse than "the lights
+   look wrong"? Look for firmware update commands, EEPROM saves, fan and pump
+   duty, shared input interfaces, and SMBus writes. Write what you find into the
+   spec before anyone implements.
 
-1. Device identification (VID/PID, firmware versions, variants)
-2. Transport type (HID, bulk, control, SMBus)
-3. Packet layout diagrams (byte-by-byte with field names)
-4. Command vocabulary (init, color, commit, firmware query)
-5. Timing requirements (inter-packet delays, frame intervals)
-6. Color byte ordering (RGB? RBG? BGR?)
-7. Checksum/CRC algorithms
-8. Topology (LED counts, zones, addressing)
-9. Variant matrix (which models use which protocol version)
-10. Known quirks and platform-specific behavior
-11. Which integration surface the device needs (see below)
+## What to establish
 
-## HAL Descriptor or Driver Module?
+| Topic | The question that bites if skipped |
+| --- | --- |
+| Identity | VID and PID, product string, `bcdDevice`, whether the serial is unique per unit |
+| Interfaces | Which interface and HID collection carries lighting, and is it also a keyboard or mouse? |
+| Transport | Interrupt, feature report, bulk, control, CDC, MIDI? Is there a report ID, and how long are the reports? |
+| Session | What must be sent before frames, and what returns the device to its own lighting? |
+| Replies | What answers, how long it takes, and what the device sends unasked |
+| Frames | Byte order, LEDs per packet, chunk index, commit, checksum |
+| Color | Does the firmware apply gamma or brightness of its own? |
+| Timing | Gaps between packets, highest stable frame rate, what happens when frames stop |
+| Topology | LED count, order, and shape. Reported by firmware or fixed per model? |
+| Variants | What tells one protocol from another **before the device is opened** |
+| Danger | Commands that write flash, change fan duty, or reset the device |
 
-Decide this during research, not after the encoder is written. A device registered through a `hypercolor-hal` `DeviceDescriptor` lands in a driver module whose capability set is `protocol_catalog: true` and everything else `false`. That buys wire-format encoding on the shared USB output backend and nothing more.
+The variants row decides the design. A descriptor can only branch on what the
+USB scan sees: VID, PID, the product string (`firmware_predicate`), and
+`bcdDevice` (`release_predicate`). A version you have to ask for cannot select a
+protocol. It has to be handled inside one protocol, in `parse_response`.
 
-If the research turns up any of the following, the device needs a real `DriverModule` in `hypercolor-driver-api` rather than a HAL descriptor, and the spec should say so:
+## How much to trust a source
 
-- Driver-scoped configuration the user has to set (a bridge address, an API host)
-- A pairing, authorization, or button-press handshake
-- Active discovery (mDNS, SSDP, a vendor broadcast) rather than VID/PID enumeration
-- Stored credentials or tokens
-- Presentation metadata or dynamic control surfaces
+1. A capture you made of the vendor software driving the device
+2. Vendor SDK source or published documentation
+3. A maintained open-source driver whose issues show people using it
+4. A capture or descriptor dump someone posted
+5. A forum write-up, or a decompile summary
 
-See `docs/specs/51-unified-driver-module-api.md` and `docs/specs/52-dynamic-driver-control-surfaces.md`. The network drivers (`hypercolor-driver-hue`, `-nanoleaf`, `-wled`, `-govee`) are the worked examples; every USB/HID/SMBus family in `hypercolor-hal` is the other case.
+Two projects that agree are often one project copied twice. Check the history
+before you count them separately. Cite the file and commit for each fact, and
+mark each table with where it came from.
 
-Separately, note that a supported device also needs an entry in `data/drivers/vendors/<vendor>.toml` (VID, PID, type, status, driver, transport) so `just compat` can regenerate the public compatibility matrix. That file is hand-maintained, not derived from the HAL database.
+Take facts, never code. Many reference projects are GPL and Hypercolor is
+Apache-2.0. Read the source, write the wire facts in your own words and tables,
+and implement from the spec. Record the project, commit, and license in
+References, as spec 90 does.
 
-## Research Sources
+Sources disagree about details more often than you expect. When they do, record
+both readings and which one the implementation takes.
 
-**USB traffic captures are the primary source of truth.** Capture the vendor's own software communicating with the device — this is the definitive reference for packet layouts, timing, and byte ordering.
+## If you cannot capture
 
-Community protocol documentation (wikis, blog posts, forum threads) and open-source RGB projects (liquidctl, openrazer, etc.) can provide additional context and save time, but always verify against captures. Write clean Hypercolor implementations using our own architecture — never copy code from other projects.
+An agent usually has no device. Do not describe a capture you did not make.
+Instead:
 
-| Source                                            | Value                   | Notes                                                                |
-| ------------------------------------------------- | ----------------------- | -------------------------------------------------------------------- |
-| **Vendor's Windows/macOS software** (USB capture) | Ground truth            | Use Wireshark + USBPcap or usbmon                                    |
-| **Community protocol docs**                       | Context                 | Wikis, blogs, forum RE threads                                       |
-| **Open-source RGB ecosystem**                     | Reference               | liquidctl, openrazer, and others document protocol details           |
-| **Reddit/Discord**                                | Firmware tables         | Community-maintained compatibility lists                             |
-| **FCC filings**                                   | Hardware identification | VID/PID, chipset info                                                |
-| **Vendor firmware changelogs**                    | Protocol changes        | "Fixed LED control" = protocol change                                |
-| **Existing Hypercolor drivers**                   | Best starting point     | If a similar device family already has a driver, start from our code |
+- Build the spec from sources ranked above and label it "unverified on
+  hardware".
+- List every assumption in Open Questions, with the symptom a user would see if
+  it is wrong.
+- Write a field test plan someone with the device can run, one step at a time.
+- Ask the person who requested the device for `lsusb -v`, the interface list,
+  and one or two specific captures.
 
-## USB Traffic Capture Workflow
+## Then
 
-1. **Set solid red, capture, then set solid green** — diffing these two captures isolates exactly which bytes carry color data and reveals byte ordering (RGB vs RBG vs BGR)
-2. **Identify checksum bytes** — bytes that change between the two captures but aren't in color positions. XOR the full packets to spotlight them
-3. **Verify color byte ordering** — red capture should show `0xFF` in R positions and `0x00` in G/B; green capture inverts this. If R and B swap, the device uses RBG or BGR
-4. **Note inter-packet timing** — capture timestamps reveal required `post_delay` values between commands
+Write the spec from `references/spec-conventions.md`. Implementation is the
+`hal-driver-development` skill. The device also needs a row in
+`data/drivers/vendors/<vendor>.toml`; a device you researched and did not
+implement still earns one with `status = "researched"` and a note.
 
-### Windows USBPcap + CDC ACM Notes
+## References
 
-When sniffing USB serial devices on Windows, prefer Wireshark's `usbcom`
-dissector fields over raw `usb.capdata` once the capture is decoded:
-
-```powershell
-tshark -r capture.pcapng `
-  -Y "usb.device_address == <addr> && (usbcom.data.out_payload || usbcom.data.in_payload)" `
-  -T fields `
-  -e frame.number -e frame.time_relative -e usb.src -e usb.dst `
-  -e usb.endpoint_address -e usbcom.data.out_payload -e usbcom.data.in_payload
-```
-
-Decode the hex payloads to ASCII for a clean bidirectional serial transcript.
-This avoids parsing USBPcap headers by hand and filters out noisy unrelated USB
-traffic. If `dumpcap -D` omits USB interfaces, `tshark -D` may still show
-`\\.\USBPcap1`; USBPcap extcap config requires the literal interface path:
-
-```powershell
-& "C:\Program Files\Wireshark\extcap\USBPcapCMD.exe" `
-  --extcap-config --extcap-interface "\\.\USBPcap1"
-```
-
-All-device USBPcap captures can become hundreds of MB in under a minute on RGB
-systems. Capture raw pcaps locally, but commit decoded transcripts and SHA256
-receipts instead of large `.pcapng` files. For Cinder/OpenGL-style vendor apps
-with poor UI Automation support, start the capture first and let the human drive
-the UI slowly with 2-3 second gaps; UAC/focus changes can close transient tool
-windows and ruin automated click sequences.
-
-## Transport vs Transfer Types
-
-When studying any protocol implementation, note that a single transport call maps to TWO things in Hypercolor:
-
-- **`TransportType`** (registry.rs) — device-level transport binding, resolved once per `DeviceDescriptor`. Determines how the backend opens and talks to the device (e.g., `UsbControl`, `UsbHidApi`, `UsbHidRaw`, `UsbBulk`, `I2cSmBus`). HID descriptors do not name one directly: they declare a platform-free `TransportIntent` and let `resolve_current_transport` pick per target OS.
-- **`TransferType`** (protocol.rs) — per-command path hint on `ProtocolCommand`. Allows a single protocol to mix transfer paths within one device session (e.g., HID feature reports for init, bulk for frame data). Variants: `Primary`, `Bulk`, `HidReport`.
-
-| Protocol Pattern                           | Hypercolor Equivalent                                                            |
-| ------------------------------------------ | -------------------------------------------------------------------------------- |
-| Fixed-size byte buffer with manual offsets | Zerocopy struct; whether it carries a `report_id` field depends on the transport (see below) |
-| HID feature report send                    | `TransportIntent::Hid(HidTransportIntent { report_mode: FeatureReport, .. })` + `TransferType::HidReport` |
-| USB control transfer                       | `TransportType::UsbControl` + `TransferType::Primary`                            |
-| HID interrupt write                        | `HidAccessMode::Direct` (resolves to `UsbHid` on Linux) + `TransferType::Primary` |
-| Per-LED color loop with count mismatch     | a private per-driver `normalize_colors(&self, ..) -> Cow<'a, [[u8; 3]]>` method  |
-| Sleep/delay between commands               | `post_delay: Duration::from_millis(N)`                                           |
-| Read response after command                | `expects_response: true` + `parse_response()`                                    |
-
-Note the report ID row. "The capture shows a leading report ID byte" never by itself decides whether the packet struct carries one; the transport the descriptor resolves to decides it. Only `UsbHidApi` and `UsbHidRaw` have a `report_mode` field, and only those two prepend `report_id` (in `encode_hidapi_packet` and `encode_hidraw_packet` respectively), and only when the mode is not `FeatureReportWithReportId` or `OutputReportWithReportId`. Every other transport sends the payload verbatim. `UsbControl` and `UsbBulk` pass the report ID in the control-transfer `wValue` instead, so their structs stay clean; `UsbHid`, `UsbMidi`, `UsbSerial`, `I2cSmBus`, and `UsbVendor` add nothing, so there the struct must carry the byte itself. Lian Li ENE is the case to check yourself against: `UsbHid` descriptors, and every ENE packet struct starts with `report_id`.
-
-## Spec Document Format
-
-Follow the conventions and required sections defined in **`references/spec-conventions.md`**. Use existing specs as templates:
-
-| Spec                              | Best Template For                                                    |
-| --------------------------------- | -------------------------------------------------------------------- |
-| `17-razer-protocol-driver.md`     | Multi-version protocols, CRC algorithms                              |
-| `19-lian-li-uni-hub-driver.md`    | Multi-variant devices, dual transport types, firmware disambiguation |
-| `24-asus-aura-protocol-driver.md` | Runtime topology discovery, large device databases                   |
-
-## Firmware Disambiguation
-
-Some devices share a PID but use different protocols based on firmware version. This requires a **firmware predicate** — a function on `DeviceDescriptor` that inspects the device's firmware string before committing to a protocol.
-
-**Methodology** (see spec 19 section 11 for a worked example):
-
-1. **Query firmware** — send a firmware-read command during init. Parse the version from the response.
-2. **Define predicate** — set `firmware_predicate: Some(named_predicate)` on the `DeviceDescriptor`, where `named_predicate` is a local `fn(&str) -> bool`.
-3. **Register multiple descriptors per PID** — one per firmware range, each binding a different `ProtocolFactory`.
-4. **Leave one descriptor predicate-free** — this is the part that is easy to miss. `ProtocolDatabase::lookup_with_firmware_for_driver_ids` only consults predicates when a firmware string is already known. With no firmware in hand it picks the first candidate that has **no** predicate, and only falls back to the first candidate overall if every one carries a predicate. A PID whose descriptors all have predicates will bind arbitrarily on first discovery.
-5. **Expect the enabled-driver filter** — when the caller passes `enabled_driver_ids`, descriptors whose `driver_id()` is absent from that set are skipped at every stage. A device can therefore go unmatched purely because its driver module is disabled in config.
-6. **Document the matrix** — the spec must include a variant table showing PID + firmware range + protocol mapping.
-
-## Topology Documentation
-
-For each device variant, document:
-
-- Total LED count per zone
-- Zone addressing scheme (linear, matrix, ring)
-- Physical layout (fan ring inner/outer, strip segments, matrix rows/cols)
-- Whether zone count is firmware-reported or hardcoded
-
-## Detailed References
-
-- **`references/research-methodology.md`** — Full protocol research workflow: sources, USB capture techniques, C++ to Rust translation patterns, common pitfalls
-- **`references/spec-conventions.md`** — Our spec numbering, section format, and documentation standards
+- `references/research-methodology.md`: capture recipes, reading a capture,
+  mapping other projects' code onto HAL types
+- `references/spec-conventions.md`: numbering, header, sections, templates

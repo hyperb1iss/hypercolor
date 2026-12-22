@@ -1,85 +1,125 @@
-# Protocol Research Methodology
+# Capturing and Reading a Protocol
 
-How to research and document device protocols for Hypercolor driver development. The vendor's own software + USB captures are the ground truth. Community protocol documentation, wikis, and open-source projects in the RGB ecosystem can provide additional context.
+## Contents
 
-## Research Sources (Priority Order)
+- [Read the descriptors first](#read-the-descriptors-first)
+- [What to capture](#what-to-capture)
+- [Capturing on Windows](#capturing-on-windows)
+- [Capturing on Linux](#capturing-on-linux)
+- [Reading the capture](#reading-the-capture)
+- [Translating another project's code](#translating-another-projects-code)
 
-1. **USB traffic captures** — Capture the vendor's Windows/macOS software communicating with the device. This is ground truth. See the capture workflow below.
-2. **Vendor documentation** — Some vendors publish SDK docs or protocol specs (rare but invaluable when available).
-3. **Community protocol documentation** — Wikis, blog posts, forum threads where people have documented wire formats. Search for the device name + "protocol" or "reverse engineer."
-4. **Open-source RGB projects** — Projects like liquidctl, openrazer, and others in the RGB ecosystem may have documented protocol details for specific device families. Study their docs and protocol descriptions to understand how the device communicates. Always write clean Hypercolor implementations using our own architecture.
-5. **Existing Hypercolor drivers** — If a similar device family already has a driver (e.g., adding a new Razer variant when `razer/protocol.rs` exists), start from our own code.
+## Read the descriptors first
 
-## USB Traffic Capture Workflow
+```bash
+lsusb -v -d <vid>:<pid>
+sudo usbhid-dump -d <vid>:<pid> -e descriptor
+```
 
-1. **Set solid red, capture, then set solid green** — diffing these two captures isolates exactly which bytes carry color data and reveals byte ordering (RGB vs RBG vs BGR)
-2. **Identify checksum bytes** — bytes that change between the two captures but aren't in color positions. XOR the full packets to spotlight them
-3. **Verify color byte ordering** — red capture should show `0xFF` in R positions and `0x00` in G/B; green capture inverts this. If R and B swap, the device uses RBG or BGR
-4. **Note inter-packet timing** — capture timestamps reveal required `post_delay` values between commands
-5. **Capture the init sequence** — record what happens when the vendor software first opens the device (before setting any colors). This reveals firmware queries, mode switches, and topology discovery
-6. **Capture shutdown** — what the software sends when it exits (restores hardware control mode)
+`/sys/class/hidraw/hidrawN/device/report_descriptor` has the same report
+descriptor without root.
 
-## What to Document
+From these you get the interface numbers and classes, endpoint types and
+packet sizes, `bcdDevice`, `iProduct`, `iSerial`, usage pages, report lengths,
+and whether reports are numbered (a `0x85` item). On a multi-function device they also tell you which interface is the
+keyboard. Paste the relevant part into the spec. For a device you do not own,
+search for a posted `lsusb` dump or the Linux Hardware Database.
 
-For each protocol, produce a spec in `docs/specs/` covering:
+`iSerial` that reads like a constant or a model name is probably the same on
+every unit. Flag it.
 
-- **Packet layouts** — byte-by-byte diagrams for each command type
-- **Command vocabulary** — init, firmware query, color data, commit, brightness, shutdown
-- **Color encoding** — byte order (RGB/RBG/BGR), max LEDs per packet, packing format
-- **Checksums** — algorithm, which bytes are covered, verification examples
-- **Timing** — inter-packet delays, frame intervals, response timeouts
-- **Topology** — LED counts per zone, addressing scheme (linear/matrix/ring), variant differences
-- **Firmware variants** — which firmware versions use which protocol, how to detect
+## What to capture
 
-## C++ → Rust Translation Patterns
+One change per capture, starting before the vendor software opens:
 
-When studying open-source protocol implementations (in any language), these patterns map to Hypercolor's architecture:
+1. Software start with the device plugged in: handshake, firmware query, mode
+   switch, topology
+2. Solid red, then solid green, then solid blue
+3. One LED lit at each end of the device, to get order and addressing
+4. A dim gray, to see whether the software sends linear or sRGB values
+5. Brightness slider at 0, 50, and 100 percent
+6. An animation, for frame cadence and how dropped frames look
+7. A static color left alone for a minute, for keepalives
+8. Software exit: how control returns to the device
 
-**Transport vs Transfer:** A protocol reference's transport call determines TWO things in Hypercolor:
+Stop other RGB software first. Two programs writing to one device make a
+capture you cannot read.
 
-- **`TransportType`** (registry.rs) — device-level transport binding, resolved once per `DeviceDescriptor`. Determines how the backend opens and talks to the device (e.g., `UsbControl`, `UsbHidApi`, `UsbHidRaw`, `UsbBulk`, `I2cSmBus`). HID descriptors declare a platform-free `TransportIntent` and let `resolve_current_transport` map it per target OS, because hidraw exists only on Linux.
-- **`TransferType`** (protocol.rs) — per-command path hint on `ProtocolCommand`. Allows a single protocol to mix transfer paths within one device session (e.g., HID feature reports for init, bulk for frame data). Variants: `Primary`, `Bulk`, `HidReport`.
+## Capturing on Windows
 
-| Source Pattern                             | Hypercolor Equivalent                                                                                     |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| Fixed-size byte buffer with manual offsets | Zerocopy struct; whether it carries a `report_id` field depends on the resolved transport (see Common Pitfalls) |
-| HID feature report send                    | `TransportIntent::Hid(HidTransportIntent { report_mode: FeatureReport, .. })` + `TransferType::HidReport`  |
-| USB control transfer                       | `TransportType::UsbControl` + `TransferType::Primary`                                                     |
-| HID interrupt write                        | `HidAccessMode::Direct` (resolves to `UsbHid` on Linux, `UsbHidApi` elsewhere) + `TransferType::Primary`   |
-| Per-LED color loop with count mismatch     | a private per-driver `normalize_colors(&self, ..) -> Cow<'a, [[u8; 3]]>` method — borrow when the LED count matches, allocate only when padding |
-| Sleep/delay between commands               | `post_delay: Duration::from_millis(N)`                                                                    |
-| Read response after command                | `expects_response: true` + `parse_response()`                                                             |
+Wireshark with USBPcap. If `dumpcap -D` lists no USB interface, `tshark -D` may
+still show `\\.\USBPcap1`. The extcap needs that literal path:
 
-## Common Pitfalls
+```powershell
+& "C:\Program Files\Wireshark\extcap\USBPcapCMD.exe" `
+  --extcap-config --extcap-interface "\\.\USBPcap1"
+```
 
-| Pattern                       | Pitfall                      | Correct Hypercolor Translation                    |
-| ----------------------------- | ---------------------------- | ------------------------------------------------- |
-| `RGBGetRValue(color)`         | Assumes RGB ordering         | Check actual byte positions — may be RBG or BGR                                    |
-| HID write with `len+1`        | +1 is the report ID          | Under `UsbHidApi` or `UsbHidRaw`, pick the `report_mode` to match: a `*WithReportId` mode means the struct carries the byte, a plain mode means the transport prepends it. Under every other transport there is no prepend step, so the struct carries it |
-| `usleep(1000)`                | Units are microseconds       | `Duration::from_micros(1000)` (= 1ms)                                              |
-| HID get feature report        | Blocks until response        | `expects_response: true` on preceding command                                      |
-| `sizeof(buf)`                 | May include the report ID    | The size assertion must match the struct, which is the wire size minus any byte the transport prepends, and only `UsbHidApi` and `UsbHidRaw` prepend anything |
-| Magic numbers at byte offsets | Undocumented, easy to mismap | Define named constants for every offset                                            |
+For CDC serial devices, the `usbcom` dissector fields beat raw `usb.capdata`.
+This gives a transcript of both directions:
 
-**The report ID rule is per transport, not global.** `report_mode` exists on
-exactly two of the nine `TransportType` variants, `UsbHidApi` and `UsbHidRaw`,
-and the prepend lives only in their encoders. Every other transport sends the
-payload verbatim; `UsbControl` and `UsbBulk` pass the report ID in the
-control-transfer `wValue`, and `UsbHid`, `UsbMidi`, `UsbSerial`, `I2cSmBus`,
-and `UsbVendor` add nothing at all, so there the packet struct owns the byte.
-Lian Li ENE is the counterexample worth remembering: its descriptors declare
-`TransportType::UsbHid`, which has no `report_mode` at all, and every ENE
-packet struct starts with a `report_id` field. `HidAccessMode::Direct` resolves
-to `UsbHid` on Linux, so an intent that names a `report_mode` can still land on
-a transport that ignores it.
+```powershell
+tshark -r capture.pcapng `
+  -Y "usb.device_address == <addr> && (usbcom.data.out_payload || usbcom.data.in_payload)" `
+  -T fields `
+  -e frame.number -e frame.time_relative -e usb.src -e usb.dst `
+  -e usb.endpoint_address -e usbcom.data.out_payload -e usbcom.data.in_payload
+```
 
-## Verifying Your Understanding
+Capturing every device on an RGB machine can reach hundreds of megabytes in a
+minute. Filter by device address. Commit a decoded transcript and the SHA-256 of
+the capture, not the `.pcapng`. Check it for serial numbers first.
 
-Always verify your protocol understanding against actual USB traffic from the vendor's software:
+Vendor apps drawn with OpenGL have little UI Automation support, and a UAC prompt
+can close transient windows. Start the capture, then let a person click slowly
+with two or three seconds between actions.
 
-1. Run the vendor's Windows/macOS software
-2. Capture with Wireshark + USBPcap (Windows) or usbmon (Linux)
-3. Compare captured packets byte-by-byte with your spec
-4. Pay special attention to: byte ordering, checksum algorithms, timing between packets
+## Capturing on Linux
 
-The vendor's software is always ground truth. Community documentation and open-source implementations may have bugs, be incomplete, or cover different firmware versions.
+```bash
+sudo modprobe usbmon
+lsusb                       # note the bus and device number
+sudo wireshark              # interface usbmon<bus>, filter usb.device_address == <dev>
+```
+
+Useful for comparing what Hypercolor sends against a vendor capture, or for
+vendor software in a VM with the device passed through. Hypercolor's own packets
+are also visible with `RUST_LOG=hypercolor_hal=trace just daemon`, which prints
+the first 32 bytes.
+
+## Reading the capture
+
+1. **Color bytes.** Diff red against green. Bytes that go `FF 00` and `00 FF` are
+   color; their positions give the order.
+2. **Checksum.** Bytes that change and are not color. Try XOR and sum over ranges
+   before CRC variants. Verify on at least three different packets.
+3. **Chunking.** Look for a counter, a start index, a count, and a final flag.
+   Note whether a short last packet still declares full length: Corsair LCD does.
+4. **Commit.** A short identical packet after every frame.
+5. **Delays.** Take the smallest gap the vendor ever uses at each step. Averages
+   mix in host scheduling.
+6. **Replies.** Match each IN report to the OUT that caused it. What is left over
+   is volunteered, and the driver has to answer it with
+   `ResponseStatus::Unsolicited`.
+7. **Unknown bytes.** Record the value and "unknown", and send what the vendor
+   sends.
+
+## Translating another project's code
+
+| In the source | In HAL |
+| --- | --- |
+| `hid_write(buf, len + 1)` | The extra byte is the report ID. Either `report_mode` ends in `WithReportId` and the packet carries it, or the transport adds it |
+| `hid_send_feature_report` | A feature `report_mode` on `UsbHidApi`, sent as `TransferType::Primary`; or `TransferType::HidReport` when the session mostly uses output reports |
+| `hid_get_feature_report` after a write | `expects_response: true` on the write |
+| `libusb_control_transfer` | Class request `0x09`/`0x01` is a HID report, so prefer a HID transport. A vendor request is `UsbVendor` |
+| `libusb_claim_interface` or `detach_kernel_driver` | Check that the interface carries no input before you copy the approach |
+| `usleep(1000)` | Microseconds: `Duration::from_millis(1)`, as `post_delay` or `response_delay` |
+| A gamma table, or brightness multiplied into colors | Leave it out. Bytes arrive dimmed. If the firmware applies gamma itself, declare `DeviceColorSpace::Srgb` |
+| `RGBGetRValue(color)` and friends | Channel names tell you nothing about the wire. Follow the byte positions |
+| A sleep loop that resends the last frame | `keepalive` or `pump_frame_into` |
+
+How each transport treats the report ID byte is in
+`hal-driver-development/references/transports.md`.
+
+Other projects often fail silently where HAL must not. Note every ignored return
+value: it may hide an answer the device gives.
