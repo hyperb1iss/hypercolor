@@ -248,7 +248,9 @@ pub fn CategoryRow(
             >
                 {move || {
                     let (shown, total) = shown.get();
-                    if shown == total {
+                    if total == 0 {
+                        "Loading effects".to_owned()
+                    } else if shown == total {
                         format!("{total} effects")
                     } else {
                         format!("{shown} of {total} effects")
