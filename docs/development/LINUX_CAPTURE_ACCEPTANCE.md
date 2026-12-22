@@ -16,11 +16,11 @@ of modifiers, the portal picker, grant restoration and monitor changes.
 - The analysis worker reduces the due planes on the GPU. Only the packed
   reduction results cross to the CPU for smoothing, surface and zone
   publication. A full-size request still needs a full-size readback.
-- Shared memory remains available when the producer and device have no
-  compatible layout. An import or GPU reduction failure requests shared
-  memory on the same stream. The callback copies into a preallocated host
-  double buffer and the CPU handles reduction. The compositor keeps its
-  own device selection.
+- Shared memory supports packed 24-bit RGB and BGR as well as 32-bit
+  formats. If the layouts don't match or GPU processing fails, the daemon
+  requests shared memory on the same stream. The producer must offer it.
+  The callback copies into a preallocated host double buffer and the CPU
+  handles reduction. The compositor keeps its own device selection.
 - A source's committed-plan generation, runtime-owner identity, and branch
   worker generation are distinct. An unrelated source commit must not fence an
   unchanged source.

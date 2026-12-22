@@ -88,6 +88,34 @@ fn fixate(offer: &[u8], producer: &[u8]) -> Option<Vec<u8>> {
 }
 
 #[test]
+fn shared_memory_intersects_a_producer_offering_only_three_byte_pixels() {
+    let state = StreamFormats::new(&[]);
+    let offers = state.offers(&request()).expect("shared memory offer");
+    let [shm] = offers.as_slice() else {
+        panic!("expected a single shared memory offer")
+    };
+    for (id, expected) in [
+        (spa::sys::SPA_VIDEO_FORMAT_RGB, PackedVideoFormat::Rgb),
+        (spa::sys::SPA_VIDEO_FORMAT_BGR, PackedVideoFormat::Bgr),
+    ] {
+        let mut source = object(shm);
+        source
+            .properties
+            .iter_mut()
+            .find(|property| property.key == spa::sys::SPA_FORMAT_VIDEO_format)
+            .expect("video format property")
+            .value = Value::Id(spa::utils::Id(id));
+        let source = serialize_object(source, "producer format").expect("producer pod");
+        let fixed = fixate(shm, &source).expect("packed shared memory intersection");
+        let Some(FormatEvent::Negotiated(format)) = state.receive(Pod::from_bytes(&fixed)) else {
+            panic!("shared memory format rejected")
+        };
+        assert_eq!(format.format, expected);
+        assert_eq!(state.dma_buf(), None);
+    }
+}
+
+#[test]
 fn modifier_offers_stay_paired_with_their_format_and_wait_for_the_allocator() {
     let state = formats();
     let offers = state.offers(&request()).expect("offers serialize");

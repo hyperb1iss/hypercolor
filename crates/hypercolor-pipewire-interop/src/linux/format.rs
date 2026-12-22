@@ -154,6 +154,8 @@ fn serialize_offer(
             spa::param::video::VideoFormat::ABGR,
             spa::param::video::VideoFormat::xRGB,
             spa::param::video::VideoFormat::xBGR,
+            spa::param::video::VideoFormat::RGB,
+            spa::param::video::VideoFormat::BGR,
         )
     };
     let mut object = spa::pod::object!(
