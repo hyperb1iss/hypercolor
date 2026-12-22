@@ -10,12 +10,12 @@ use leptos::prelude::*;
 use leptos_icons::Icon;
 
 use super::channels::{Channel, component_name};
-use super::{rebind, sync_channel_name_to_active_layout, sync_wiring_to_layout};
+use super::{WIRING_WRITES, rebind, sync_channel_name_to_active_layout, sync_wiring_to_layout};
 use crate::api::{self, ApiResult};
 use crate::async_helpers::spawn_identify;
 use crate::channel_names;
 use crate::components::attachment_editor::{
-    ComponentDraft, DraftRow, PersistedAttachmentTarget, expand_bindings_to_drafts,
+    ComponentDraft, DraftRow, expand_bindings_to_drafts, persisted_targets, readdress_rows,
     summarize_channel,
 };
 use crate::components::component_picker::ComponentPicker;
@@ -89,6 +89,8 @@ fn custom_template(row: &DraftRow, index: usize) -> Option<ComponentTemplate> {
 }
 
 /// Write one channel's components, leaving every other channel as it is.
+/// The device takes its whole list at once, so the caller holds
+/// [`WIRING_WRITES`] from the read to the write.
 async fn save_channel(
     device_id: &str,
     slot_id: &str,
@@ -134,22 +136,6 @@ async fn save_channel(
     .await
 }
 
-/// Point freshly saved rows at their bindings, so they can be flashed.
-fn adopt_saved(rows: &mut [DraftRow], slot_id: &str, saved: &[api::ComponentBindingSummary]) {
-    let mut on_slot = saved
-        .iter()
-        .enumerate()
-        .filter(|(_, binding)| binding.slot_id == slot_id)
-        .collect::<Vec<_>>();
-    on_slot.sort_by_key(|(_, binding)| binding.led_offset);
-    for (row, (binding_index, _)) in rows.iter_mut().zip(on_slot) {
-        row.persisted_target = Some(PersistedAttachmentTarget {
-            binding_index,
-            instance: 0,
-        });
-    }
-}
-
 fn plural(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
@@ -157,8 +143,13 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 #[component]
 pub(super) fn ChannelRow(
     channel: Channel,
-    name: String,
-    bindings: Vec<api::ComponentBindingSummary>,
+    /// The name its owner gave it in this browser.
+    given_name: Option<String>,
+    /// The name it has in the layout, which anybody may have given it.
+    #[prop(into)]
+    layout_name: Signal<Option<String>>,
+    /// Everything saved on the device, after the last save of any channel.
+    bindings: RwSignal<Vec<api::ComponentBindingSummary>>,
     templates: Templates,
     device: Signal<Option<api::DeviceSummary>>,
     layouts: LocalResource<ApiResult<Vec<api::LayoutSummary>>>,
@@ -175,14 +166,23 @@ pub(super) fn ChannelRow(
     let body_id_attr = StoredValue::new(body_id.clone());
     let led_count = slot.led_count;
     let slot = StoredValue::new(slot);
-    let name = RwSignal::new(name);
+    let given_name = RwSignal::new(given_name);
+    let name = Memo::new({
+        let default_name = default_name.clone();
+        move |_| {
+            given_name
+                .get()
+                .or_else(|| layout_name.get())
+                .unwrap_or_else(|| default_name.clone())
+        }
+    });
     let renaming = RwSignal::new(false);
     let expanded = RwSignal::new(false);
 
     let saved = RwSignal::new(templates.with_value(|templates| {
         expand_bindings_to_drafts(
             &slot.with_value(|slot| slot.id.clone()),
-            &bindings,
+            &bindings.get_untracked(),
             templates,
         )
     }));
@@ -200,7 +200,7 @@ pub(super) fn ChannelRow(
         };
         let slot_id = slot.with_value(|slot| slot.id.clone());
         channel_names::save_channel_name(&device.id, &slot_id, &default_name, &next);
-        name.set(next.clone());
+        given_name.set(Some(next.clone()));
         sync_channel_name_to_active_layout(device, slot_id, default_name.clone(), previous, next);
     });
 
@@ -288,7 +288,15 @@ pub(super) fn ChannelRow(
         </div>
         {takes_components.then(|| view! {
             <div id=body_id class="pb-3 pl-10 pr-3" class=("hidden", move || !expanded.get())>
-                <ComponentList port=slot saved=saved drafts=drafts templates=templates device=device layouts=layouts />
+                <ComponentList
+                    port=slot
+                    saved=saved
+                    drafts=drafts
+                    bindings=bindings
+                    templates=templates
+                    device=device
+                    layouts=layouts
+                />
             </div>
         })}
     }
@@ -357,10 +365,25 @@ fn ComponentList(
     port: StoredValue<hypercolor_types::attachment::ComponentSlot>,
     saved: RwSignal<Vec<DraftRow>>,
     drafts: RwSignal<Vec<DraftRow>>,
+    bindings: RwSignal<Vec<api::ComponentBindingSummary>>,
     templates: Templates,
     device: Signal<Option<api::DeviceSummary>>,
     layouts: LocalResource<ApiResult<Vec<api::LayoutSummary>>>,
 ) -> impl IntoView {
+    // A component is flashed by its place in the device's whole list, and
+    // saving any channel changes the places of the rest.
+    Effect::new(move |first: Option<()>| {
+        let targets =
+            bindings.with(|bindings| port.with_value(|slot| persisted_targets(&slot.id, bindings)));
+        if first.is_none() {
+            return;
+        }
+        let mut rows = saved.get_untracked();
+        let mut edited = drafts.get_untracked();
+        readdress_rows(&mut rows, &mut edited, &targets);
+        saved.set(rows);
+        drafts.set(edited);
+    });
     let saving = RwSignal::new(false);
     let edited = Memo::new(move |_| drafts.with(|drafts| saved.with(|saved| drafts != saved)));
     let fit = Memo::new(move |_| {
@@ -380,21 +403,17 @@ fn ComponentList(
         let templates = templates.get_value();
         saving.set(true);
         leptos::task::spawn_local(async move {
+            let _turn = WIRING_WRITES.lock().await;
             let result = save_channel(&device.id, &slot_id, &rows, &templates).await;
             let _ = saving.try_set(false);
             match result {
                 Ok(updated) => {
-                    // The rows stay where they are, so focus and scroll do
-                    // too; they only learn which binding they became.
-                    let _ =
-                        drafts.try_update(|rows| adopt_saved(rows, &slot_id, &updated.bindings));
-                    if let Some(rows) = drafts.try_get_untracked() {
-                        let _ = saved.try_set(rows);
-                    }
+                    // What was sent is what is saved. Anything changed since
+                    // is still an edit, and the rows stay where they are.
+                    let _ = saved.try_set(rows);
+                    let _ = bindings.try_set(updated.bindings);
                     toasts::toast_success("Channel saved");
-                    if !updated.suggested_zones.is_empty() {
-                        sync_wiring_to_layout(device, updated.suggested_zones, layouts);
-                    }
+                    sync_wiring_to_layout(device, updated.suggested_zones, layouts).await;
                 }
                 Err(error) => {
                     toasts::toast_error(&format!("Could not save the channel: {error}"));

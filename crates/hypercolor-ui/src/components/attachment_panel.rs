@@ -7,18 +7,27 @@
 mod channel_row;
 pub mod channels;
 
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+use futures_util::lock::Mutex;
 use hypercolor_types::attachment::ComponentSuggestedZone;
 use leptos::prelude::*;
 
 use self::channel_row::ChannelRow;
 use self::channels::{device_channels, layout_channel_names, shown_first};
 use crate::api;
-use crate::app::DevicesContext;
+use crate::app::{DevicesContext, WsContext};
 use crate::channel_names;
 use crate::components::device_card::{ACTION_BUTTON, DANGER_BUTTON};
 use crate::components::device_detail::SectionTitle;
 use crate::layout_geometry;
 use crate::toasts;
+
+/// Held while a device's components or the layout that follows them are read,
+/// changed, and written back. Both are written whole, so two at once would
+/// each put back what the other had just replaced.
+static WIRING_WRITES: LazyLock<Mutex<()>> = LazyLock::new(Mutex::default);
 
 fn binding_fits_slot(
     binding: &api::ComponentBindingSummary,
@@ -51,24 +60,12 @@ fn rebind(binding: &api::ComponentBindingSummary) -> api::ComponentBinding {
 struct Wiring {
     profile: api::DeviceComponentsResponse,
     templates: Vec<api::TemplateSummary>,
-    layout_names: std::collections::HashMap<String, String>,
 }
 
-async fn fetch_wiring(id: String, device: Option<api::DeviceSummary>) -> api::ApiResult<Wiring> {
+async fn fetch_wiring(id: String) -> api::ApiResult<Wiring> {
     let profile = api::fetch_device_attachments(&id).await?;
     let templates = api::fetch_attachment_templates(None).await?;
-    // Names are a nicety; without them the channels keep the driver's.
-    let layout_names = match (device, api::fetch_active_layout().await) {
-        (Some(device), Ok(layout)) => {
-            layout_channel_names(&layout.zones, &device.layout_device_id, &device.name)
-        }
-        _ => std::collections::HashMap::new(),
-    };
-    Ok(Wiring {
-        profile,
-        templates,
-        layout_names,
-    })
+    Ok(Wiring { profile, templates })
 }
 
 /// The channels of one device. Renders nothing for a device that has none
@@ -85,12 +82,41 @@ pub fn WiringPanel(
     let wiring = api::daemon_resource(move || {
         let id = device_id.get();
         parts.track();
-        fetch_wiring(id, device.get_untracked())
+        fetch_wiring(id)
+    });
+    // The layout names channels too, and changes often, by this panel's own
+    // saves among others. So its names come in beside the list and never
+    // rebuild it. They are a nicety: without them the channels keep the
+    // driver's.
+    let named = Memo::new(move |_| {
+        device.with(|device| {
+            device
+                .as_ref()
+                .map(|device| (device.layout_device_id.clone(), device.name.clone()))
+        })
+    });
+    let layout_generation = expect_context::<WsContext>().layout_generation;
+    let layout_names = api::daemon_resource(move || {
+        layout_generation.track();
+        let named = named.get();
+        async move {
+            match (named, api::fetch_active_layout().await) {
+                (Some((id, name)), Ok(layout)) => layout_channel_names(&layout.zones, &id, &name),
+                _ => HashMap::new(),
+            }
+        }
+    });
+    let names_read = Memo::new(move |read: Option<&bool>| {
+        read == Some(&true) || layout_names.with(Option::is_some)
     });
     let show_all = RwSignal::new(false);
 
     move || {
-        match wiring.get() {
+        let read = match wiring.get() {
+            Some(Ok(_)) if !names_read.get() => None,
+            read => read,
+        };
+        match read {
         None => view! {
             <section class="px-4 py-4 text-xs text-fg-tertiary" role="status">"Loading channels"</section>
         }
@@ -111,7 +137,7 @@ pub fn WiringPanel(
             let Some(current) = device.get_untracked() else {
                 return ().into_any();
             };
-            let Wiring { profile, templates, layout_names } = loaded;
+            let Wiring { profile, templates } = loaded;
             let stranded = profile
                 .bindings
                 .iter()
@@ -126,7 +152,7 @@ pub fn WiringPanel(
             let first = shown_first(&channels);
             let hidden = first.iter().filter(|shown| !**shown).count();
             let templates = StoredValue::new(templates);
-            let bindings = profile.bindings;
+            let bindings = RwSignal::new(profile.bindings);
             view! {
                 <section class="py-4">
                     <div class="space-y-1 px-4 pb-2">
@@ -144,15 +170,19 @@ pub fn WiringPanel(
                     })}
                     <ul>
                         {channels.into_iter().zip(first).map(|(channel, first)| {
-                            let name = channel_names::load_channel_name(&current.id, &channel.slot.id)
-                                .or_else(|| layout_names.get(&channel.slot.id).cloned())
-                                .unwrap_or_else(|| channel.name.clone());
+                            let given_name =
+                                channel_names::load_channel_name(&current.id, &channel.slot.id);
+                            let slot_id = channel.slot.id.clone();
+                            let layout_name = Signal::derive(move || {
+                                layout_names.with(|names| names.as_ref()?.get(&slot_id).cloned())
+                            });
                             view! {
                                 <li class=("hidden", move || !first && !show_all.get())>
                                     <ChannelRow
                                         channel=channel
-                                        name=name
-                                        bindings=bindings.clone()
+                                        given_name=given_name
+                                        layout_name=layout_name
+                                        bindings=bindings
                                         templates=templates
                                         device=device
                                         layouts=ctx.layouts_resource
@@ -208,6 +238,7 @@ fn StrandedComponents(
         };
         busy.set(true);
         leptos::task::spawn_local(async move {
+            let _turn = WIRING_WRITES.lock().await;
             let result = async {
                 let current = api::fetch_device_attachments(&device.id).await?;
                 let bindings = current
@@ -231,8 +262,8 @@ fn StrandedComponents(
             .await;
             match result {
                 Ok(updated) => {
-                    sync_wiring_to_layout(device, updated.suggested_zones, layouts);
                     let _ = on_done.try_run(());
+                    sync_wiring_to_layout(device, updated.suggested_zones, layouts).await;
                 }
                 Err(error) => {
                     toasts::toast_error(&format!("Could not remove the components: {error}"));
@@ -256,57 +287,55 @@ fn StrandedComponents(
 
 // ── Auto-sync wiring to layout ──────────────────────────────────────────────
 
-pub fn sync_wiring_to_layout(
+async fn sync_wiring_to_layout(
     device: api::DeviceSummary,
     suggested_zones: Vec<ComponentSuggestedZone>,
     layouts_resource: LocalResource<api::ApiResult<Vec<api::LayoutSummary>>>,
 ) {
-    leptos::task::spawn_local(async move {
-        let result: api::ApiResult<()> = async {
-            let mut layout = api::fetch_active_layout().await?;
-            let layout_id = layout.id.clone();
-            let mut seeded = layout_geometry::seeded_attachment_layout(
-                &device.layout_device_id,
-                &device.name,
-                &suggested_zones,
-                0,
-                layout_geometry::canvas_pixel_aspect(layout.canvas_width, layout.canvas_height),
-            );
-            let slot_display_names = suggested_zones
-                .iter()
-                .filter_map(|zone| {
-                    channel_names::load_channel_name(&device.id, &zone.slot_id)
-                        .map(|display_name| (zone.slot_id.clone(), display_name))
-                })
-                .collect::<std::collections::HashMap<_, _>>();
-            crate::layout_utils::apply_slot_display_names_to_seeded_attachment_layout(
-                &mut seeded,
-                &device.name,
-                &slot_display_names,
-            );
-            crate::layout_utils::replace_attachment_layout(
-                &mut layout,
-                &device.layout_device_id,
-                seeded,
-            );
-            let req = api::UpdateLayoutRequest {
-                name: None,
-                description: None,
-                zones: Some(layout.zones),
-            };
-            api::update_layout(&layout_id, &req).await?;
-            api::apply_layout(&layout_id).await?;
-            Ok(())
-        }
-        .await;
+    let result: api::ApiResult<()> = async {
+        let mut layout = api::fetch_active_layout().await?;
+        let layout_id = layout.id.clone();
+        let mut seeded = layout_geometry::seeded_attachment_layout(
+            &device.layout_device_id,
+            &device.name,
+            &suggested_zones,
+            0,
+            layout_geometry::canvas_pixel_aspect(layout.canvas_width, layout.canvas_height),
+        );
+        let slot_display_names = suggested_zones
+            .iter()
+            .filter_map(|zone| {
+                channel_names::load_channel_name(&device.id, &zone.slot_id)
+                    .map(|display_name| (zone.slot_id.clone(), display_name))
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        crate::layout_utils::apply_slot_display_names_to_seeded_attachment_layout(
+            &mut seeded,
+            &device.name,
+            &slot_display_names,
+        );
+        crate::layout_utils::replace_attachment_layout(
+            &mut layout,
+            &device.layout_device_id,
+            seeded,
+        );
+        let req = api::UpdateLayoutRequest {
+            name: None,
+            description: None,
+            zones: Some(layout.zones),
+        };
+        api::update_layout(&layout_id, &req).await?;
+        api::apply_layout(&layout_id).await?;
+        Ok(())
+    }
+    .await;
 
-        match result {
-            Ok(()) => layouts_resource.refetch(),
-            Err(error) => toasts::toast_error(&format!(
-                "Saved on the device, but the layout did not change: {error}"
-            )),
-        }
-    });
+    match result {
+        Ok(()) => layouts_resource.refetch(),
+        Err(error) => toasts::toast_error(&format!(
+            "Saved on the device, but the layout did not change: {error}"
+        )),
+    }
 }
 
 fn sync_channel_name_to_active_layout(
@@ -321,6 +350,7 @@ fn sync_channel_name_to_active_layout(
     }
 
     leptos::task::spawn_local(async move {
+        let _turn = WIRING_WRITES.lock().await;
         let result: api::ApiResult<bool> = async {
             let mut layout = api::fetch_active_layout().await?;
             let layout_id = layout.id.clone();

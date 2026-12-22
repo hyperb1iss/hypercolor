@@ -170,11 +170,14 @@ pub fn layout_channel_names(
         .filter(|output| output.device_id == layout_device_id && output.attachment.is_none())
         .filter_map(|output| {
             let slot = output.zone_name.clone()?;
-            // A placed output starts out as "Device · Channel".
-            let own = output.name.strip_prefix(device_name).map(|rest| {
+            // A placed output starts out as "Device · Channel". Without the
+            // separator the device's name is part of a longer one.
+            let own = output.name.strip_prefix(device_name).and_then(|rest| {
+                if rest.is_empty() {
+                    return Some(rest);
+                }
                 rest.strip_prefix(" \u{b7} ")
                     .or_else(|| rest.strip_prefix(": "))
-                    .unwrap_or(rest)
             });
             let name = tidy_channel_name(own.unwrap_or(&output.name));
             (!name.is_empty()).then_some((slot, name))

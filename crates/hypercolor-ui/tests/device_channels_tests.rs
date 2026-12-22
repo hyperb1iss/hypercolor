@@ -144,6 +144,8 @@ fn channels_take_the_names_the_layout_gives_them() {
             "three",
             json!({ "template_id": "fan", "slot_id": "three", "instance": 0 })
         ),
+        output("Hubcap ring", "four", serde_json::Value::Null),
+        output("Hub", "five", serde_json::Value::Null),
     ]))
     .expect("valid outputs");
     let names = layout_channel_names(&outputs, "usb:hub", "Hub");
@@ -151,4 +153,7 @@ fn channels_take_the_names_the_layout_gives_them() {
     assert_eq!(names.get("two").map(String::as_str), Some("Radiator"));
     // Named for the fan on the channel, not for the channel.
     assert!(!names.contains_key("three"));
+    // Only a separator says that the device's name was put in front.
+    assert_eq!(names.get("four").map(String::as_str), Some("Hubcap ring"));
+    assert!(!names.contains_key("five"));
 }
