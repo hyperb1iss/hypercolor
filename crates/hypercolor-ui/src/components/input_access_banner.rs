@@ -134,7 +134,7 @@ pub fn InputAccessBanner() -> impl IntoView {
                                 view! {
                                     <span>
                                         "This effect reacts to your keyboard and mouse. \
-                                         Turn on Input Access to let it respond."
+                                         Turn on keyboard and mouse access to let it respond."
                                     </span>
                                 }.into_any()
                             } else if is_session {

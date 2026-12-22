@@ -9,6 +9,7 @@ use leptos::prelude::*;
 use leptos_icons::Icon;
 
 use crate::api::EffectSummary;
+use crate::app::CatalogState;
 use crate::components::section_label::{LabelSize, LabelTone, label_class};
 use crate::icons::*;
 use crate::style_utils::category_accent_rgb;
@@ -184,6 +185,7 @@ pub fn CategoryRow(
     present: Memo<Vec<EffectCategory>>,
     /// How many effects show, and how many there are.
     shown: Memo<(usize, usize)>,
+    catalog_state: Memo<CatalogState>,
     #[prop(into)] phone: Signal<bool>,
 ) -> impl IntoView {
     let offered = Memo::new(move |_| {
@@ -249,7 +251,11 @@ pub fn CategoryRow(
                 {move || {
                     let (shown, total) = shown.get();
                     if total == 0 {
-                        "Loading effects".to_owned()
+                        match catalog_state.get() {
+                            CatalogState::Loading => "Loading effects".to_owned(),
+                            CatalogState::Ready => "0 effects".to_owned(),
+                            CatalogState::Failed => String::new(),
+                        }
                     } else if shown == total {
                         format!("{total} effects")
                     } else {

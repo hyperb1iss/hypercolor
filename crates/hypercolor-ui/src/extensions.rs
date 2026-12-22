@@ -78,9 +78,9 @@ pub struct UiNavItem {
     /// sidebar order. Items that set this to `false` are reachable only by
     /// click, leaving the core shortcut numbering undisturbed.
     pub shortcut: bool,
-    /// Render only in the mobile bottom bar, not the desktop sidebar. For
-    /// destinations whose desktop entry point is other chrome (a sidebar
-    /// widget, a menu) that the mobile shell does not render.
+    /// Render only in the mobile bottom bar and the collapsed sidebar rail,
+    /// not the full sidebar. For destinations whose desktop entry point is
+    /// other chrome (a sidebar widget, a menu) that neither of those renders.
     pub mobile_only: bool,
 }
 
@@ -113,9 +113,9 @@ impl UiNavItem {
         self
     }
 
-    /// Render this item only in the mobile bottom bar. Implies no
-    /// shortcut slot: the desktop shell that owns shortcuts never shows
-    /// the entry.
+    /// Render this item only in the mobile bottom bar and the collapsed
+    /// sidebar rail. Implies no shortcut slot: the full sidebar that shows
+    /// shortcuts never shows the entry.
     #[must_use]
     pub fn mobile_only(mut self) -> Self {
         self.mobile_only = true;

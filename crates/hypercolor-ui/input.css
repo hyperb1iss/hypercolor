@@ -974,6 +974,16 @@ input[type="range"].slider-silk::-moz-range-track {
     }
 }
 
+/* The page's icon wears the accent its title starts from. */
+.page-icon {
+    color: rgb(var(--glow-rgb));
+    filter: drop-shadow(0 0 10px rgba(var(--glow-rgb), 0.55));
+}
+[data-theme="light"] .page-icon {
+    color: color-mix(in oklch, rgb(var(--glow-rgb)) 55%, black);
+    filter: none;
+}
+
 .page-title-purple {
     background-image: linear-gradient(100deg,
         color-mix(in oklch, var(--color-accent) 30%, white) 0%,
@@ -1416,6 +1426,10 @@ body.resizing * {
     position: relative;
 }
 .logo-container:active { transform: scale(0.97); }
+/* The wordmark is drawn for dark. In light mode the logo keeps its stage. */
+[data-theme="light"] .logo-container {
+    background: var(--gradient-brand-stage);
+}
 
 /* Per-mode ambient background glow — sits behind the text */
 .logo-bg {

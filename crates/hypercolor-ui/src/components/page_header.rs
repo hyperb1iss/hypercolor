@@ -84,9 +84,6 @@ pub fn PageHeader(
     #[prop(optional)] header_trailing: Option<HeaderTrailing>,
     #[prop(optional)] header_toolbar: Option<HeaderToolbar>,
 ) -> impl IntoView {
-    let icon_rgb = accent.icon_rgb();
-    let icon_style =
-        format!("color: rgb({icon_rgb}); filter: drop-shadow(0 0 10px rgba({icon_rgb}, 0.55))");
     let title_class = format!("page-title {}", accent.title_class());
 
     view! {
@@ -105,7 +102,7 @@ pub fn PageHeader(
                         class="md:hidden w-6 h-6 select-none shrink-0"
                         draggable="false"
                     />
-                    <span class="shrink-0" style=icon_style>
+                    <span class="page-icon shrink-0" style:--glow-rgb=accent.icon_rgb()>
                         <Icon icon=icon width="20px" height="20px" />
                     </span>
                     <div class="min-w-0 flex flex-col">

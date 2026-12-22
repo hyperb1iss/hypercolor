@@ -5,11 +5,11 @@ use leptos::prelude::*;
 
 use super::filters::{CategoryRow, EffectFilter};
 use crate::api::EffectSummary;
-use crate::app::{EffectsContext, WsContext};
+use crate::app::{CatalogState, EffectsContext, WsContext};
 use crate::components::effect_card::EffectCard;
 use crate::components::empty_state::EmptyState;
 use crate::components::zone_now_playing::{ApplyTarget, Assignments};
-use crate::icons::LuSearchX;
+use crate::icons::{LuSearchX, LuTriangleAlert};
 use crate::zones::ZonesContext;
 
 /// The grid's columns: at least two, then as many as fit at `--card-min`.
@@ -77,9 +77,8 @@ pub fn BrowsePane(
         });
         (shown_effects.with(Vec::len), total)
     });
-    // The daemon always has effects of its own, so an empty catalog is one
-    // that has not arrived.
-    let loading = Memo::new(move |_| shown.get().1 == 0);
+    let loading = Memo::new(move |_| fx.catalog_state.get() == CatalogState::Loading);
+    let failed = Memo::new(move |_| fx.catalog_state.get() == CatalogState::Failed);
     let nothing_matches = Memo::new(move |_| {
         let (shown, total) = shown.get();
         shown == 0 && total > 0
@@ -140,7 +139,7 @@ pub fn BrowsePane(
                 </div>
             </Show>
             <div class="shrink-0" class=("-my-2", phone)>
-                <CategoryRow filter=filter present=present shown=shown phone=phone />
+                <CategoryRow filter=filter present=present shown=shown catalog_state=fx.catalog_state phone=phone />
             </div>
             <div
                 class=move || if narrow.get() {
@@ -162,6 +161,23 @@ pub fn BrowsePane(
                         children=move |(index, effect)| card(index, effect)
                     />
                 </div>
+                <Show when=move || failed.get()>
+                    <EmptyState
+                        icon=LuTriangleAlert
+                        title="Effects didn't load"
+                        hint="Hypercolor didn't send its effect list. Your lights keep playing."
+                    >
+                        <button
+                            type="button"
+                            class="rounded-lg border border-edge-subtle bg-surface-overlay px-3 py-2 text-xs \
+                                   font-medium text-fg-primary transition-colors hover:bg-surface-hover \
+                                   btn-press glow-ring pointer-coarse:min-h-[44px]"
+                            on:click=move |_| fx.refresh_effects.run(())
+                        >
+                            "Try again"
+                        </button>
+                    </EmptyState>
+                </Show>
                 <Show when=move || nothing_matches.get()>
                     <EmptyState
                         icon=LuSearchX

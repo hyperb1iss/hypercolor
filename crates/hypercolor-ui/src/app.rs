@@ -189,10 +189,19 @@ pub struct DaemonStatusContext {
     pub received_at_ms: ReadSignal<f64>,
 }
 
+/// Where the effect catalog stands, so an empty list can say why it is empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatalogState {
+    Loading,
+    Ready,
+    Failed,
+}
+
 /// Shared active-effect state — accessible from sidebar, effects page, etc.
 #[derive(Clone, Copy)]
 pub struct EffectsContext {
     pub effects_index: Memo<Vec<IndexedEffect>>,
+    pub catalog_state: Memo<CatalogState>,
     pub refresh_effects: Callback<()>,
     pub active_effect_id: ReadSignal<Option<String>>,
     pub set_active_effect_id: WriteSignal<Option<String>>,
@@ -791,6 +800,13 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
             .map(|effects| effects.into_iter().map(IndexedEffect::new).collect())
             .unwrap_or_default()
     });
+    let catalog_state = Memo::new(move |_| {
+        effects_resource.with(|result| match result {
+            None => CatalogState::Loading,
+            Some(Ok(_)) => CatalogState::Ready,
+            Some(Err(_)) => CatalogState::Failed,
+        })
+    });
     // Per-zone effect state — what each LED zone is playing, derived
     // from the shared scene (zip preserves surfaces_from_zones' 1:1
     // scene ordering) plus the effects index for display names.
@@ -864,6 +880,7 @@ pub fn app_view(ext: UiExtensions) -> impl IntoView {
 
     let effects_ctx = EffectsContext {
         effects_index,
+        catalog_state,
         refresh_effects: Callback::new(move |()| effects_resource.refetch()),
         active_effect_id,
         set_active_effect_id,

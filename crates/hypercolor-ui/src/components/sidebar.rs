@@ -191,7 +191,7 @@ pub fn Sidebar(#[prop(into)] on_search: Callback<()>) -> impl IntoView {
 
             // Nav items (§5.1).
             <div class="flex-1 min-h-0 overflow-x-hidden overflow-y-auto py-3 [@media(height<48rem)]:py-1.5 space-y-0.5 px-2">
-                {move || nav_model(&extension_nav.0).into_iter().filter(|item| !item.mobile_only).map(|item| {
+                {move || nav_model(&extension_nav.0).into_iter().map(|item| {
                     let is_active = {
                         let path = item.path;
                         Memo::new(move |_| {
@@ -205,6 +205,11 @@ pub fn Sidebar(#[prop(into)] on_search: Callback<()>) -> impl IntoView {
                             href=crate::route_ui::route_href(item.path)
                             attr:title=move || collapsed.get().then_some(item.label)
                             attr:class=move || {
+                                // The rail has no footer widgets, so it links to
+                                // the pages they lead to.
+                                if item.mobile_only && !collapsed.get() {
+                                    return "hidden".to_owned();
+                                }
                                 let base = "flex items-center h-10 [@media(height<52rem)]:h-9 [@media(height<48rem)]:h-8! px-3 rounded-lg nav-item-hover group relative";
                                 if is_active.get() {
                                     format!("{base} text-fg-primary")

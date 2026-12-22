@@ -3,7 +3,7 @@
 //!
 //! Layout: a rounded cabinet containing the canvas on top (scrim, top
 //! accent wash, bottom info overlay with title / author / description /
-//! category dot / source+audio badges) and a preset row at the bottom
+//! category dot / audio badge) and a preset row at the bottom
 //! separated only by a thin accent-tinted divider. Category accent is
 //! palette-aware — it prefers the active effect's thumbnail palette
 //! primary so overlay text harmonises with the rendered frame.
@@ -359,7 +359,7 @@ pub fn PreviewCabinet(
                     )
                 />
 
-                // Info overlay — title + author, description, category + source/audio badges.
+                // Info overlay — title + author, description, category + audio badge.
                 // A multi-zone scene swaps the singular metadata for the zone
                 // tabs, which pick the one zone on screen, and a caption
                 // naming what that zone shows.
@@ -396,16 +396,10 @@ pub fn PreviewCabinet(
                             let category = meta.as_ref().map(|m| m.category.as_str().to_owned()).unwrap_or_default();
                             let author = meta.as_ref().map(|m| m.author.clone()).unwrap_or_default();
                             let audio_reactive = meta.as_ref().is_some_and(|m| m.audio_reactive);
-                            let source = meta.as_ref().map(|m| m.source);
                             let is_calibration = meta.as_ref().is_some_and(|m| {
                                 m.name.eq_ignore_ascii_case("Calibration")
                                     || m.tags.iter().any(|tag| tag.eq_ignore_ascii_case("calibration"))
                             });
-                            let is_html = source == Some(hypercolor_types::api::effects::EffectSourceKind::Html);
-                            let show_source = source.is_some_and(|source| {
-                                source != hypercolor_types::api::effects::EffectSourceKind::Native
-                            });
-
                             view! {
                                 <div
                                     class="flex items-baseline justify-between gap-3 mb-1"
@@ -467,18 +461,6 @@ pub fn PreviewCabinet(
                                                 <Icon icon=LuRadar width="11px" height="11px" />
                                                 <span>"Setup"</span>
                                             </span>
-                                        })}
-                                        {show_source.then(|| {
-                                            let icon = if is_html { LuGlobe } else { LuCode };
-                                            view! {
-                                                <span
-                                                    class="inline-flex items-center text-micro font-mono px-1.5 py-0.5 \
-                                                           rounded-full bg-white/5 backdrop-blur-sm"
-                                                    style:color=move || format!("rgba({}, 0.85)", meta_tint.get())
-                                                >
-                                                    <Icon icon=icon width="11px" height="11px" />
-                                                </span>
-                                            }
                                         })}
                                         {audio_reactive.then(|| view! {
                                             <span
