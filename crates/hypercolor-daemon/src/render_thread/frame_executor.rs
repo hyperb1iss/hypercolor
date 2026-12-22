@@ -461,7 +461,7 @@ pub(crate) async fn execute_frame(
     };
     // Only frames that render count toward preview cadence: sleep and idle
     // polls returned above.
-    let elapsed_us = scene_snapshot.elapsed_us;
+    let elapsed_us = super::micros_u64(scene_snapshot.presentation_time);
     // A stepped pipeline advances previews on the same clock as its effects.
     #[cfg(test)]
     let elapsed_us = frame_loop.clock.step_for_test.map_or(elapsed_us, |_| {

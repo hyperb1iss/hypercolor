@@ -125,11 +125,8 @@ pub(crate) struct EffectSceneSnapshot {
 pub(crate) struct FrameSceneSnapshot {
     pub frame_token: u64,
     pub elapsed_ms: u64,
-    /// The same render-loop elapsed time, in microseconds, for cadences
-    /// that whole milliseconds would alias.
-    pub elapsed_us: u64,
-    /// Media follows the scheduled frame, independent of jitter while waking or preparing it.
-    pub media_time: Duration,
+    /// Media and preview cadence follow the scheduled frame, even after a late wake.
+    pub presentation_time: Duration,
     pub budget_us: u32,
     pub output_power: OutputPowerState,
     pub effect_demand: EffectDemand,
@@ -143,8 +140,7 @@ pub(crate) struct RenderLoopSnapshot {
     pub(crate) scheduled_start: Instant,
     frame_token: u64,
     elapsed_ms: u64,
-    elapsed_us: u64,
-    media_time: Duration,
+    presentation_time: Duration,
     budget_us: u32,
 }
 
@@ -157,8 +153,7 @@ impl RenderLoopSnapshot {
             scheduled_start,
             frame_token: render_loop.frame_number(),
             elapsed_ms: super::millis_u64(elapsed),
-            elapsed_us: super::micros_u64(elapsed),
-            media_time: render_loop.elapsed_at(scheduled_start),
+            presentation_time: render_loop.elapsed_at(scheduled_start),
             budget_us: super::micros_u32(render_loop.target_interval()),
         }
     }
@@ -265,8 +260,7 @@ pub(crate) async fn build_frame_scene_snapshot(
     FrameSceneSnapshot {
         frame_token: timing.frame_token,
         elapsed_ms: timing.elapsed_ms,
-        elapsed_us: timing.elapsed_us,
-        media_time: timing.media_time,
+        presentation_time: timing.presentation_time,
         budget_us: timing.budget_us,
         output_power: *state.power_state.borrow(),
         effect_demand: effect_scene.demand,
@@ -1065,7 +1059,7 @@ mod tests {
         let interval = Duration::from_nanos(16_666_666);
         let first = RenderLoopSnapshot::capture(&render_loop, deadline);
         let next = RenderLoopSnapshot::capture(&render_loop, deadline + interval);
-        assert_eq!(next.media_time, first.media_time + interval);
+        assert_eq!(next.presentation_time, first.presentation_time + interval);
     }
 
     #[tokio::test]
@@ -1087,8 +1081,8 @@ mod tests {
             0.0,
         )
         .await;
-        assert_eq!(snapshot.media_time, timing.media_time);
-        assert_eq!(snapshot.elapsed_us, timing.elapsed_us);
+        assert_eq!(snapshot.presentation_time, timing.presentation_time);
+        assert_eq!(snapshot.elapsed_ms, timing.elapsed_ms);
     }
 
     #[tokio::test]
@@ -1501,8 +1495,7 @@ mod tests {
         let mut scene_snapshot = FrameSceneSnapshot {
             frame_token: 42,
             elapsed_ms: 123,
-            elapsed_us: 123_456,
-            media_time: Duration::from_micros(123_456),
+            presentation_time: Duration::from_micros(123_456),
             budget_us: 16_666,
             output_power: OutputPowerState::default(),
             effect_demand: effect_scene.demand,

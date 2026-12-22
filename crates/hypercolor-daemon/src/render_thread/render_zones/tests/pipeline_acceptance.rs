@@ -457,6 +457,52 @@ fn preview_demand(fps: u32, width: u32, height: u32) -> PreviewStreamDemand {
     }
 }
 
+#[tokio::test]
+async fn preview_cadence_follows_the_deadlines_of_back_to_back_frames() {
+    let solid = builtin_effect_id(&builtin_registry(), "solid_color");
+    let mut scene = make_scene("Scheduled previews");
+    scene.transition.duration_ms = 0;
+    scene.zones = overlapping_zones(solid, [255, 0, 0], [0, 0, 255]);
+    let mut pipeline = SteppedPipeline::start(
+        RenderAccelerationMode::Cpu,
+        vec![scene.clone()],
+        scene.id,
+        BackendManager::new(),
+    )
+    .await
+    .expect("CPU pipeline");
+    let mut full = pipeline.state.preview_runtime.canvas_receiver();
+    let mut half = pipeline.state.preview_runtime.scene_canvas_receiver();
+    full.update_demand(preview_demand(60, 0, 0));
+    half.update_demand(preview_demand(30, 0, 0));
+
+    // Dispatch without sleeping, as when the loop catches up after a late wake.
+    let start = Instant::now();
+    for frame in 0..12 {
+        let deadline = start + Duration::from_nanos(frame * 1_000_000_000 / 60);
+        let timing = {
+            let mut render_loop = pipeline.state.render_loop.write().await;
+            assert!(render_loop.tick());
+            RenderLoopSnapshot::capture(&render_loop, deadline)
+        };
+        drop(full.borrow_and_update());
+        drop(half.borrow_and_update());
+        let _ = execute_frame(
+            &pipeline.state,
+            &mut pipeline.runtime,
+            timing,
+            SkipDecision::None,
+        )
+        .await;
+        assert!(full.has_changed().expect("canvas"), "60 fps frame {frame}");
+        assert_eq!(
+            half.has_changed().expect("scene canvas"),
+            frame % 2 == 0,
+            "30 fps frame {frame}"
+        );
+    }
+}
+
 /// Step until `lane` publishes, so a case starts from a running cadence.
 async fn first_preview(pipeline: &mut SteppedPipeline, lane: &mut PreviewFrameReceiver) {
     for _ in 0..MAX_WAIT_FRAMES {

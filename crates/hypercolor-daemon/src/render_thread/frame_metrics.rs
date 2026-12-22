@@ -474,8 +474,7 @@ mod tests {
         FrameSceneSnapshot {
             frame_token: 42,
             elapsed_ms: 1_234,
-            elapsed_us: 1_234_000,
-            media_time: std::time::Duration::from_millis(1_234),
+            presentation_time: std::time::Duration::from_millis(1_234),
             budget_us: 16_666,
             output_power: OutputPowerState::default(),
             effect_demand: EffectDemand {
