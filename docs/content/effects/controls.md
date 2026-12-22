@@ -55,7 +55,7 @@ The keys (`repeat`, `palette`, `mirror`) are the names your code uses, and the n
 
 In shader effects each control arrives as a uniform instead. See [controls in shaders](#controls-in-shaders).
 
-## Shorthand {#shorthand-inference}
+## Shorthand { #shorthand-inference }
 
 For a quick draft, write the value and let the SDK work out the control:
 
@@ -255,7 +255,7 @@ Read them inside your draw function. A change in the app reaches your next frame
 
 Position that depends on `time * speed` jumps when someone moves the speed slider, because the whole elapsed time is multiplied by the new value. To avoid that, add up the movement frame by frame. [TypeScript effects](@/effects/typescript-effects.md#motion-that-does-not-jump) shows how.
 
-## Speed and percentages {#auto-normalized-speed}
+## Speed and percentages { #auto-normalized-speed }
 
 A slider with the key `speed` is converted before you see it. The value becomes a multiplier: 5 on the slider arrives as 1, 1 as 0.2, and 10 as about 2.8. The conversion assumes a slider from 1 to 10, and the build warns if yours has another range.
 

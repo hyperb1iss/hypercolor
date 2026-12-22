@@ -35,11 +35,11 @@ Start with your system. If the first table gives you one answer, take it and go 
 
 ## Where the choice matters
 
-### Release installer {% raw %}{#prebuilt-linux}{% endraw %}
+### Release installer { #prebuilt-linux }
 
 It installs for your user only and never asks for `sudo`, so it works on a machine you do not administer, for network lights at least. It watches a new version before keeping it, and [goes back to the old one](@/guide/linux-release-installs.md) if the daemon fails. In exchange, USB and motherboard lighting need a manual permissions step, and the installer needs OpenSSL 3.5 or newer to check what it downloads. Prefer a package when your distribution has one.
 
-### Homebrew {% raw %}{#homebrew}{% endraw %}
+### Homebrew { #homebrew }
 
 There are two packages:
 
@@ -50,7 +50,7 @@ There are two packages:
 
 The container sees the network and nothing else on the host. It drives WLED and other network lights well, but it cannot reach USB devices, motherboard lighting, system audio, or your screen.
 
-### Source build {% raw %}{#build-from-source}{% endraw %}
+### Source build { #build-from-source }
 
 Every release already includes the full renderer and all the bundled effects, so building it yourself gains you nothing unless you want to change the code or run something newer than the latest release.
 

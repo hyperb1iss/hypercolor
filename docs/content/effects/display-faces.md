@@ -187,7 +187,7 @@ The engine's test suite checks this table against real pixels. For sizes, use `c
 
 Canvas gradients throw when given a color they cannot parse. `withAlpha()` and `parseHex()` accept hex colors only, so convert `hsl()` values before you pass them in.
 
-## Try it without an LCD {#the-dev-loop}
+## Try it without an LCD { #the-dev-loop }
 
 Hypercolor can create a simulated screen of any size, and a face cannot tell the difference. In a source checkout, `just face-dev` runs the whole loop. It builds your face, installs it, puts it on a round 480×480 screen and a 960×160 strip, and does it again each time you save.
 

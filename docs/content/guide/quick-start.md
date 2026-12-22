@@ -156,7 +156,7 @@ hypercolor effects pause       # turn the output off and keep the effects
 hypercolor effects resume      # turn the output back on
 ```
 
-## No hardware yet? {#no-hardware-use-the-simulator}
+## No hardware yet? { #no-hardware-use-the-simulator }
 
 Everything above works without a single light, because the previews in the web UI and the terminal interface come straight from the engine. If you want a device to point at, such as a small screen for trying [display faces](@/effects/display-faces.md), create a simulated one:
 

@@ -15,7 +15,7 @@ import { canvas, num, scaleContext } from "hypercolor";
 
 Some option types below are marked "not exported". You can pass those objects, but you cannot import the name.
 
-## Defining an effect {#declarative-api}
+## Defining an effect { #declarative-api }
 
 Call one of these once per `main.ts` and export the result as the default export. The call registers the effect with the build and returns nothing.
 
@@ -546,7 +546,7 @@ type MouseScrollPhase =
   | "none" | "may_begin" | "began" | "changed" | "stationary" | "ended" | "cancelled";
 ```
 
-### Touches {#touch-surfaces}
+### Touches { #touch-surfaces }
 
 ```typescript
 interface TouchInputState {
@@ -669,7 +669,7 @@ export default canvas.stateful(
 );
 ```
 
-## The `engine` object {#engine}
+## The `engine` object { #engine }
 
 Hypercolor puts a global `engine` object into the page. The functions above read from it, and importing anything from `hypercolor` gives TypeScript its type. In a plain browser it does not exist, so guard direct reads with `globalThis.engine?.`.
 
@@ -788,7 +788,7 @@ function smoothAsymmetric(
 ): number;
 ```
 
-### Scaling {#scaling}
+### Scaling { #scaling }
 
 ```typescript
 function scaleContext(source: CanvasSize, designBasis?: DesignBasis): ScaleContext;

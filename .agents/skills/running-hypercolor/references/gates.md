@@ -38,7 +38,7 @@ It does not cover:
 | `cd sdk && bun test` | CI runs it, and no recipe does |
 | `just python-verify` | Does not check the generated client. `just python-generate-check` does, and it builds the daemon |
 | `just compat-check` | Fails until you run `just compat` after a change to a vendor file |
-| `just docs-build` | Checks internal links. `cd docs && zola check` also fetches external ones |
+| `just docs-build` | Checks internal links. `cd docs && zola check` also fetches external ones. CI pins its Zola version in `ci.yml`, and an older one can refuse a page yours accepts. Write heading IDs as `{ #id }`: without the spaces, CI reads a comment that never ends |
 | `just e2e-build-cpu` | Leaves Servo out, so it proves nothing about HTML effects. `just e2e-build` includes it |
 | `just e2e` | Needs `just e2e-build` first. It does not rebuild, so a stale binary passes |
 | `just test-one PATTERN` | Matches test function names. A pattern that matches nothing passes |

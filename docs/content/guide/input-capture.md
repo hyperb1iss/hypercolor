@@ -47,7 +47,7 @@ Where a touch lands follows your layout, so place the device in [Studio](@/studi
 
 Screen capture settings are protected in the same way as the input switches. The color, smoothing, and grid options are described in [Configuration](@/guide/configuration.md#capture).
 
-## When capture runs, and how to stop it {#when-capture-runs}
+## When capture runs, and how to stop it { #when-capture-runs }
 
 Hypercolor opens your microphone, keyboard, mouse, or screen when something asks for it, and closes it again when nothing does. Any of these can ask:
 

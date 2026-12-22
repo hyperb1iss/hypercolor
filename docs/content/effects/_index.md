@@ -26,7 +26,7 @@ The canvas is 640×480 unless someone changed it, and it is redrawn up to 60 tim
 
 The third habit is about the lights. LEDs sit far apart and look brighter and paler than a monitor, so big shapes, saturated colors, and real darkness work best. [Color science](@/effects/color-science.md) explains why.
 
-## Pick a way to write it 🎯 {#pick-an-authoring-path}
+## Pick a way to write it 🎯 { #pick-an-authoring-path }
 
 | You want to | Write | Start at |
 |---|---|---|

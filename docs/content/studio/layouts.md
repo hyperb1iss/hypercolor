@@ -22,7 +22,7 @@ In Studio, the Stage is the layout editor. Each zone has its own canvas, and onl
 
 The preview and your lights follow as you drag.
 
-## Say what is plugged into a controller {#controller-channels}
+## Say what is plugged into a controller { #controller-channels }
 
 A fan or strip controller cannot tell what hangs on each channel, so you tell it once, before you place anything. Each box then has the right shape and number of lights.
 
