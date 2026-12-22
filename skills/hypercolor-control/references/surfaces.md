@@ -49,7 +49,7 @@ expected.
 
 ### Turning it on
 
-MCP is off until the owner enables it, in the web UI under Settings, Network, Advanced, or
+MCP is off until the owner enables it, in the web UI (Settings, Connectivity, then Advanced under Network) or
 with the first command here. The change takes effect at the next start:
 
 ```bash
@@ -64,7 +64,7 @@ With the desktop app, quit it from the tray menu and open it again instead. The 
 
 | Symptom | Cause |
 |---|---|
-| 404, 405, or the web UI's HTML from `/mcp` | MCP is off, or the daemon has not restarted since |
+| A client gets 404 or 405, or `curl localhost:9420/mcp` returns the web UI's HTML | MCP is off, or the daemon has not restarted since. An enabled server answers that `curl` with 406 |
 | `Forbidden: Host header is not allowed` | You reached the daemon by a name or address other than `localhost` or `127.0.0.1`. Use a tunnel (below) |
 | 401 or 403 with a key set | MCP needs the control key. A read-only key cannot use it at all |
 

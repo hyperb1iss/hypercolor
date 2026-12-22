@@ -13,7 +13,9 @@ An agent that has a terminal, such as Claude Code or Codex, can use the [command
 
 The server is off until you enable it.
 
-**In the web UI:** open **Settings → Network → Advanced** and turn on **MCP Server**.
+**In the web UI:** open **Settings → Connectivity**. Under **Network**, open **Advanced** and turn on **MCP Server**.
+
+{{< img path="img/ui/ui-settings-mcp.webp" alt="Settings, Connectivity tab: the Network section with Advanced open and the MCP Server switch turned on" />}}
 
 **In a terminal:**
 
@@ -42,7 +44,7 @@ Then restart Hypercolor. The setting is read only at startup.
 curl -i http://localhost:9420/mcp
 ```
 
-An answer about a session ID or `text/event-stream` means the server is there: `curl` is not an MCP client, so it is told so. If you get a web page or a `404` or `405` instead, the server is still off. Check the setting and restart again.
+`406 Not Acceptable`, with a line about `text/event-stream`, means the server is there: `curl` is not an MCP client, so it is told so. If you get a web page or a `404` instead, the server is still off. Check the setting and restart again.
 
 ## 3. Connect your client
 
@@ -201,7 +203,7 @@ A read-only key does not work with MCP, not even for reading. [Authentication an
 
 | You see | Why | What to do |
 |---|---|---|
-| `404`, `405`, or a web page from `/mcp` | The server is off, or Hypercolor has not restarted since | [Turn it on](#1-turn-it-on), then restart |
+| The client reports `404` or `405`, or `curl` shows a web page | The server is off, or Hypercolor has not restarted since | [Turn it on](#1-turn-it-on), then restart |
 | `Forbidden: Host header is not allowed` | The client uses an address other than `localhost` or `127.0.0.1` | [Use a tunnel](#agent-on-another-computer) |
 | `401` or `403` with a key | A wrong key, or a read-only one | Use the control key |
 | Connected, but no tools | The client loaded its tools before Hypercolor was up | Start a new session, or reconnect the server in the client |

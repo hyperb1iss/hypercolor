@@ -85,7 +85,8 @@ Read a control's real range before you set it: `list_effects` over MCP, or
 
 The same two calls return the effect's **presets**, which are looks its author tuned and
 often the quickest good answer. Pass a preset's `controls` to `set_effect` as plain values, or
-apply it by ID: `POST /api/v1/effects/{effect}/presets/{preset}/apply` `{"zone":"Desk"}`.
+apply it with `POST /api/v1/effects/{effect}/presets/{preset}/apply`, a JSON content type, and
+`{"zone":"<zone ID>"}`. The preset and the zone are IDs here; a name is refused.
 
 ## Leave a way back
 

@@ -186,7 +186,7 @@ It is long. An assistant with a small context does better with the `list_effects
 ```
 
 - `enabled`, `source`, and `fft_size` come from the [`[audio]` settings](@/guide/audio-setup.md). They say what is configured, not that sound is arriving.
-- `levels` run from 0 to 1. Hypercolor listens only while an effect that uses sound is running, so zeros can simply mean that none is.
+- `levels` run from 0 to 1. Hypercolor listens only [while something asks for sound](@/guide/input-capture.md#when-capture-runs), so zeros can simply mean that nothing does.
 - `bpm_estimate` is `null` until a tempo is found.
 
 One reading says little about music. For a continuous signal, subscribe to the `spectrum` channel of the [WebSocket](@/api/websocket.md).

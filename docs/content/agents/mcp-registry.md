@@ -17,7 +17,7 @@ What the registry does accept is an entry with only a website, which would help 
 
 ## What a listing would contain
 
-A `server.json` without `packages` and without `remotes`:
+A `server.json` without `packages` and without `remotes`, with the version of the release:
 
 ```json
 {
@@ -25,7 +25,7 @@ A `server.json` without `packages` and without `remotes`:
   "name": "io.github.hyperb1iss/hypercolor",
   "title": "Hypercolor",
   "description": "See and control RGB lighting through a local Hypercolor daemon",
-  "version": "0.11.0",
+  "version": "1.2.3",
   "websiteUrl": "https://hyperb1iss.github.io/hypercolor/agents/mcp-setup/",
   "repository": {
     "url": "https://github.com/hyperb1iss/hypercolor",

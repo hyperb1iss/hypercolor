@@ -121,8 +121,9 @@ different effect.
 
 ## No reaction to audio, keys, or the screen
 
-Capture is off until its owner allows it, and only runs while an effect needs it. Apply an
-effect that uses the input before you judge. `hypercolor diagnose --check input` reports the
+Screen and input capture stay off until the owner allows them, and any capture runs only
+while something asks for it. Apply an effect that uses the input, in a zone that is on,
+before you judge. `hypercolor diagnose --check input` reports the
 state.
 
 - **Audio.** Test with Audio Pulse. `hypercolor audio devices` stars the active source, which

@@ -86,7 +86,7 @@ Returns `layout` (`id`, `name`, `canvas_width`, `canvas_height`, `zone_count`), 
 
 Reads. The sound Hypercolor hears now. No arguments.
 
-Returns `enabled`, `levels` (`overall`, `bass`, `mid`, `treble`), `beat` (`detected`, `confidence`, `bpm_estimate`), and `spectrum_bins`. Hypercolor listens only while an effect that uses sound is running, so silence can mean that none is.
+Returns `enabled`, `levels` (`overall`, `bass`, `mid`, `treble`), `beat` (`detected`, `confidence`, `bpm_estimate`), and `spectrum_bins`. Hypercolor listens only [while something asks for sound](@/guide/input-capture.md#when-capture-runs), so silence can mean that nothing does.
 
 ### get_sensor_data
 
