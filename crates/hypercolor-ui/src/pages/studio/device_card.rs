@@ -1,13 +1,15 @@
 //! The device card for the Studio device pane.
 //!
-//! Each physical device renders as a card carrying its brand identity: a
-//! duotone accent strip, the vendor mark, the LED count, and a
-//! per-channel breakdown with live component data. In the active zone
-//! the card body lights the device's outputs on the canvas, and two
-//! trailing icons hide every output and open the operations menu. A
-//! device split across zones lists only this zone's channels, plus a
-//! quiet line naming where the rest live. An Unassigned card offers
-//! identify and a one-tap add into the active zone instead.
+//! Each physical device renders as a card on a neutral surface. Its brand
+//! is a thin duotone strip and the vendor mark, no more: the canvas beside
+//! it is where the color is. A device with several outputs lists them
+//! under a line that counts them, with live component data. In the active
+//! zone the card body lights the device's outputs on the canvas, and two
+//! trailing icons hide every output and open the operations menu. A screen
+//! names the face it shows, on a button that opens the face's settings. A
+//! device split across zones lists only this zone's channels, plus a quiet
+//! line naming where the rest live. An Unassigned card offers identify and
+//! a one-tap add into the active zone instead.
 
 use std::collections::HashSet;
 
@@ -39,7 +41,7 @@ use super::drag_model::{DropAction, MovePayload, Origin};
 use super::layer_target::{add_layer_to_outputs, offers_layer};
 use super::move_menu::{MoveMenuAnchor, is_menu_key};
 use super::moves::{assignable_segment_count, light_segment_count, perform, zone_name_in};
-use super::pane_model::{elsewhere_label, fold_label, output_list_folds, selects_part_of};
+use super::pane_model::{elsewhere_label, fold_label, found_outputs, selects_part_of};
 use super::screen_model::UnplacedDisplay;
 use super::{StudioContext, hidden_outputs_storage_key, zone_id_from_storage_key};
 
@@ -125,10 +127,14 @@ pub fn StudioDeviceCard(
     /// Other zones holding the rest of a split device's outputs.
     #[prop(optional)]
     elsewhere: Vec<Elsewhere>,
-    /// Whether a search is filtering the pane. A search can match one of
-    /// the device's outputs, so a folded list opens while it runs.
+    /// The normalized search filtering the pane; empty when none is. It
+    /// can match some of the device's outputs, and while it does the card
+    /// lists those alone.
     #[prop(optional)]
-    searching: bool,
+    query: String,
+    /// Whether the card's output list starts folded.
+    #[prop(optional)]
+    folds: bool,
 ) -> impl IntoView {
     let studio = expect_context::<StudioContext>();
     let drag = expect_context::<DragController>();
@@ -167,7 +173,6 @@ pub fn StudioDeviceCard(
             driver_identifier_label(id).unwrap_or_else(|| id.to_owned())
         })
     });
-    let transport = transport_label(&device.connection.transport);
     let device_name = device.name.clone();
     let name_title = device.name.clone();
     // A screen has no addressable LED tally: its layout topology is a
@@ -176,6 +181,7 @@ pub fn StudioDeviceCard(
         Some((width, height)) => format!("{width} \u{d7} {height}"),
         None => led_label(row.led_count),
     };
+    let has_screen = resolution.is_some();
     // A screen's card carries a screen glyph and names the face it shows,
     // whether a zone places it or not: a screen no zone places goes on
     // showing its face. `None` for a device with no screen.
@@ -183,7 +189,7 @@ pub fn StudioDeviceCard(
         let layout_id = device.layout_device_id.clone();
         let physical_id = device.id.clone();
         let zone_id = select.clone();
-        let is_screen = resolution.is_some();
+        let is_screen = has_screen;
         let is_placed = mode == CardMode::Placed;
         let effects = use_context::<crate::app::EffectsContext>();
         Memo::new(move |_| {
@@ -333,25 +339,64 @@ pub fn StudioDeviceCard(
     // A row that is a device's screen alone has no channels to list.
     let show_components = part.is_empty() && layout_utils::card_lists_channels(total_components);
     let channels_id = format!("studio-channels-{zone_key}-{row_device_id}");
-    // A placed card lists its outputs unless there are many; an Unassigned
-    // card folds them until asked. The pane rebuilds its cards on scene
-    // events, so what the user opened is remembered on the page.
-    let folds = output_list_folds(placed, component_rows.len());
-    let fold_key = StoredValue::new(channels_id.clone());
+    // The outputs a search found, once it found any of them.
+    let search_keys: Vec<(String, Option<String>, String)> = component_rows
+        .iter()
+        .map(|row| {
+            (
+                row.slot_id.clone(),
+                row.zone_name.clone(),
+                row.display_name.clone(),
+            )
+        })
+        .collect();
+    let physical_id_for_search = device.id.clone();
+    let found = Memo::new(move |_| {
+        if query.is_empty() {
+            return None;
+        }
+        let names: Vec<Vec<String>> = studio.attachment_cache.with(|cache| {
+            let bindings = cache
+                .get(&physical_id_for_search)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            search_keys
+                .iter()
+                .map(|(slot_id, zone_name, display_name)| {
+                    let mut names = vec![display_name.clone()];
+                    names.extend(zone_name.clone());
+                    for binding in bindings.iter().filter(|binding| {
+                        layout_utils::attachment_binding_matches_slot_alias(
+                            &binding.slot_id,
+                            Some(slot_id),
+                            zone_name.as_deref(),
+                            display_name,
+                        )
+                    }) {
+                        names.push(binding.template_name.clone());
+                        names.extend(binding.name.clone());
+                    }
+                    names
+                })
+                .collect()
+        });
+        found_outputs(&query, &names)
+    });
+    // The pane rebuilds its cards on scene events, so what the user opened
+    // or shut is remembered on the page.
+    let list_key = StoredValue::new(channels_id.clone());
     let channels_open = Signal::derive(move || {
-        !folds
-            || searching
-            || studio
-                .open_output_lists
-                .with(|open| fold_key.with_value(|key| open.contains(key)))
+        found.with(Option::is_some)
+            || studio.output_lists.with(|lists| {
+                list_key
+                    .with_value(|key| lists.get(key).copied())
+                    .unwrap_or(!folds)
+            })
     });
     let toggle_channels = move || {
-        studio.open_output_lists.update(|open| {
-            fold_key.with_value(|key| {
-                if !open.remove(key) {
-                    open.insert(key.clone());
-                }
-            });
+        let open = !channels_open.get_untracked();
+        studio.output_lists.update(|lists| {
+            lists.insert(list_key.get_value(), open);
         });
     };
 
@@ -412,21 +457,8 @@ pub fn StudioDeviceCard(
     });
     let physical_id_for_rows = device.id.clone();
 
-    // A single smooth diagonal brand wash; the duotone left strip carries
-    // the hardware identity. Low-alpha radial gradients banded and
-    // pixelated against the dark surface, so the card stays linear.
-    let card_style = format!(
-        "border: 1px solid rgba({primary}, 0.20); \
-         background: linear-gradient(135deg, rgba({primary}, 0.11), \
-         rgba({secondary}, 0.045) 58%, transparent 90%); \
-         box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22)"
-    );
     let strip_style =
         format!("background: linear-gradient(180deg, rgb({primary}), rgb({secondary}))");
-    let icon_style = format!("color: rgba({primary}, 0.9)");
-    let list_style = format!("border-color: rgba({primary}, 0.12)");
-    let hint_style = list_style.clone();
-    let shape_style = format!("color: rgba({primary}, 0.7)");
 
     let select_body = select.clone();
     let physical_id = device.id.clone();
@@ -459,24 +491,24 @@ pub fn StudioDeviceCard(
     // selects them, hovering previews them. Empty for an Unassigned device,
     // which owns no box on the spatial canvas.
     let click_outputs = device_output_ids.clone();
-    let enter_outputs = device_output_ids.clone();
-    let sel_check_ids = device_output_ids.clone();
+    let card_outputs = StoredValue::new(device_output_ids.clone());
     release_hover_on_unmount(studio, device_output_ids.clone());
-    // Picking one output on the canvas opens the folded list it sits in,
-    // so the row that lights up is on screen.
-    if folds && placed {
-        let outputs = device_output_ids.clone();
-        Effect::new(move |_| {
-            let picked = studio
-                .selected_output_ids
-                .with(|selected| selects_part_of(&outputs, selected));
-            if picked {
-                studio.open_output_lists.update(|open| {
-                    fold_key.with_value(|key| {
-                        open.insert(key.clone());
-                    });
+    // Picking one output on the canvas opens the list it sits in, so the
+    // row that lights up is on screen. A list shut again while its output
+    // stays picked stays shut.
+    if placed && show_components {
+        Effect::new(move |seen: Option<HashSet<String>>| {
+            let selected = studio.selected_output_ids.get();
+            let picked = card_outputs.with_value(|outputs| selects_part_of(outputs, &selected));
+            let untouched = studio
+                .output_lists
+                .with_untracked(|lists| list_key.with_value(|key| !lists.contains_key(key)));
+            if picked && seen.map_or(untouched, |seen| seen != selected) {
+                studio.output_lists.update(|lists| {
+                    lists.insert(list_key.get_value(), true);
                 });
             }
+            selected
         });
     }
     // A screen no zone places has no box to select, so its card opens its
@@ -495,8 +527,9 @@ pub fn StudioDeviceCard(
         name: device.name.clone(),
     });
     let open_display = unplaced_display.clone();
+    let open_face_display = unplaced_display.clone();
     let unplaced_id = unplaced_display.map(|display| display.device_id);
-    let is_card_selected = Signal::derive(move || {
+    let is_card_selected = Memo::new(move |_| {
         if let Some(device_id) = &unplaced_id {
             return studio.screens.selected.with(|selected| {
                 selected.iter().any(|screen| {
@@ -504,50 +537,101 @@ pub fn StudioDeviceCard(
                 })
             });
         }
-        !sel_check_ids.is_empty()
-            && studio
+        card_outputs.with_value(|outputs| {
+            !outputs.is_empty()
+                && studio
+                    .selected_output_ids
+                    .with(|selected| outputs.iter().all(|id| selected.contains(id)))
+        })
+    });
+    let is_part_selected = Memo::new(move |_| {
+        card_outputs.with_value(|outputs| {
+            studio
                 .selected_output_ids
-                .with(|sel| sel_check_ids.iter().all(|id| sel.contains(id)))
+                .with(|selected| selects_part_of(outputs, selected))
+        })
     });
     // Canvas hover, mirrored back: the pointer resting on one of this
     // device's boxes softly lights the card, the counterpart of rail
     // hover lifting the box.
-    let pointer_check_ids = device_output_ids.clone();
     let is_under_canvas_pointer = Memo::new(move |_| {
         studio.pointer_output_id.with(|under| {
             under
                 .as_ref()
-                .is_some_and(|id| pointer_check_ids.contains(id))
+                .is_some_and(|id| card_outputs.with_value(|outputs| outputs.contains(id)))
         })
     });
-    let card_outline_style = move || {
+    let look = move || {
         if is_card_selected.get() {
-            format!(
-                "{card_style}; outline: 1.5px solid rgba(225, 53, 255, 0.55); outline-offset: -1px"
-            )
+            "border-accent bg-accent/10"
+        } else if is_part_selected.get() {
+            "border-accent-muted bg-surface-overlay/60"
+        } else if is_under_canvas_pointer.get() {
+            "border-edge-strong bg-surface-hover/70"
         } else {
-            card_style.clone()
+            "border-edge-subtle/60 bg-surface-overlay/40 hover:bg-surface-hover/50"
+        }
+    };
+
+    // Opens the screen's layers: the face it shows and that face's
+    // settings, or the picker when it shows none. Selecting the screen is
+    // what points the panel at it.
+    let face_layout_id = device.layout_device_id.clone();
+    let face_zone_id = select.clone();
+    let face_device_name = device.name.clone();
+    let open_face = move |add: bool| {
+        if let Some(display) = open_face_display.clone() {
+            studio.screens.open_unplaced(studio, display);
+        } else {
+            let output_id = studio.screens.placed.with_untracked(|placed| {
+                placed
+                    .iter()
+                    .find(|screen| {
+                        screen.layout_id == face_layout_id && screen.zone_id == face_zone_id
+                    })
+                    .map(|screen| screen.output_id.clone())
+            });
+            let Some(output_id) = output_id else {
+                return;
+            };
+            studio.selected_output_ids.set(HashSet::from([output_id]));
+        }
+        studio.screens.open(studio, add);
+    };
+    let open_face = StoredValue::new_local(open_face);
+    let list_summary = {
+        let outputs = fold_label(placed, component_rows.len());
+        // A screen among them has a resolution, which counts none of the
+        // lights beside it.
+        if has_screen {
+            outputs
+        } else {
+            format!("{outputs} \u{b7} {leds}")
         }
     };
 
     view! {
         <div
-            class="group/card relative w-full overflow-hidden rounded-lg transition-[border-color,box-shadow,outline-color] duration-150"
-            style=card_outline_style
+            class=move || format!(
+                "group/card relative w-full overflow-hidden rounded-lg border transition-colors duration-150 {}",
+                look(),
+            )
+            on:mouseenter=move |_| {
+                studio.hovered_output_ids.set(card_outputs.with_value(|ids| ids.iter().cloned().collect()));
+            }
+            on:mouseleave=move |_| studio.hovered_output_ids.set(HashSet::new())
         >
-            // A flat low-alpha hover wash: clean and bandless, no scale,
-            // no brightness pump. Replaces card-hover, which squished the
-            // whole card on click and pumped a janky radial glow. The same
-            // wash answers the canvas: pointing at a box lights its card.
-            <div
-                class="pointer-events-none absolute inset-0 bg-white/0 transition-colors duration-150 group-hover/card:bg-white/[0.03]"
-                class=("bg-white/[0.04]", move || is_under_canvas_pointer.get())
+            <span
+                class="pointer-events-none absolute inset-y-2 left-0 w-[3px] rounded-r-full"
+                style=strip_style
+                aria-hidden="true"
             />
             <div class="flex items-stretch">
                 <button
                     type="button"
                     id=body_dom_id
-                    class="flex min-w-0 flex-1 touch-pan-y select-none items-stretch gap-2.5 px-2.5 py-2 text-left [-webkit-touch-callout:none]"
+                    class="flex min-w-0 flex-1 touch-pan-y select-none flex-col justify-center gap-1 py-2 pl-3 pr-1 text-left [-webkit-touch-callout:none]"
+                    class=("pb-1", show_components || has_screen)
                     on:pointerdown=move |ev: web_sys::PointerEvent| {
                         if draggable {
                             drag.press(&ev, whole.clone());
@@ -590,89 +674,40 @@ pub fn StudioDeviceCard(
                         }
                         studio.selected_output_ids.set(click_outputs.iter().cloned().collect());
                     }
-                    on:mouseenter=move |_| {
-                        studio.hovered_output_ids.set(enter_outputs.iter().cloned().collect());
-                    }
-                    on:mouseleave=move |_| studio.hovered_output_ids.set(HashSet::new())
                 >
-                    <div class="w-1 shrink-0 self-stretch rounded-full" style=strip_style />
-                    <div class="min-w-0 flex-1 space-y-1">
-                        // Names wrap to a second line before they truncate:
-                        // the pane is narrow and model suffixes matter.
-                        <div class="flex items-start gap-1.5">
-                            <span class="mt-0.5 flex shrink-0">
-                                {match vendor {
-                                    Some(v) => {
-                                        view! { <VendorMark vendor=v size=VendorMarkSize::Xs /> }
-                                            .into_any()
-                                    }
-                                    None => {
-                                        view! {
-                                            <Icon
-                                                icon=class_icon
-                                                width="13px"
-                                                height="13px"
-                                                style=icon_style
-                                            />
-                                        }
-                                            .into_any()
-                                    }
-                                }}
-                            </span>
-                            <span
-                                class="line-clamp-2 min-w-0 flex-1 break-words text-[12px] font-medium leading-4 text-fg-primary"
-                                title=name_title
-                            >
-                                {device_name}
-                            </span>
-                        </div>
-                        // The count and its unit stay on one line, and so does
-                        // the transport: a long driver label is what gives
-                        // way, by truncating.
-                        // A screen leads with the face it shows, under a
-                        // screen glyph; the face's name is what gives way.
-                        {move || screen_face.get().map(|face| {
-                            let named = face.is_some();
-                            let words = face.unwrap_or_else(|| "No face".to_owned());
-                            view! {
-                                <div class="flex min-w-0 items-center gap-1 text-caption" data-card-face="">
-                                    <span class="flex shrink-0 text-accent/75">
-                                        <Icon icon=LuMonitor width="11px" height="11px" />
-                                    </span>
-                                    <span
-                                        class="min-w-0 truncate"
-                                        class=("text-fg-secondary", named)
-                                        class=("text-fg-tertiary", !named)
-                                    >
-                                        {words}
-                                    </span>
-                                </div>
-                            }
-                        })}
-                        <div class="flex min-w-0 items-center gap-1.5 font-mono text-caption text-fg-tertiary">
-                            <span class="shrink-0 whitespace-nowrap tabular-nums">{leds}</span>
-                            {transport
-                                .map(|t| {
-                                    view! {
-                                        <>
-                                            <span class="shrink-0 text-edge-strong">"\u{b7}"</span>
-                                            <span class="shrink-0 whitespace-nowrap">{t}</span>
-                                        </>
-                                    }
-                                })}
-                            {driver_label
-                                .map(|label| {
-                                    view! {
-                                        <>
-                                            <span class="shrink-0 text-edge-strong">"\u{b7}"</span>
-                                            <span class="min-w-0 truncate uppercase tracking-wide">
-                                                {label}
-                                            </span>
-                                        </>
-                                    }
-                                })}
-                        </div>
+                    // Names wrap to a second line before they truncate:
+                    // the pane is narrow and model suffixes matter.
+                    <div class="flex items-start gap-1.5">
+                        <span class="mt-0.5 flex shrink-0 text-fg-tertiary">
+                            {match vendor {
+                                Some(v) => {
+                                    view! { <VendorMark vendor=v size=VendorMarkSize::Xs /> }
+                                        .into_any()
+                                }
+                                None => {
+                                    view! { <Icon icon=class_icon width="13px" height="13px" /> }
+                                        .into_any()
+                                }
+                            }}
+                        </span>
+                        <span
+                            class="line-clamp-2 min-w-0 flex-1 break-words text-xs font-medium leading-4 text-fg-primary"
+                            title=name_title
+                        >
+                            {device_name}
+                        </span>
                     </div>
+                    // A card that lists its outputs counts them, LEDs and
+                    // all, on the line that opens the list.
+                    {(!show_components).then(|| view! {
+                        <div class="flex min-w-0 items-center gap-1.5 text-caption text-fg-tertiary">
+                            <span class="shrink-0 whitespace-nowrap tabular-nums">{leds}</span>
+                            {driver_label.map(|label| view! {
+                                <span class="shrink-0">"\u{b7}"</span>
+                                <span class="min-w-0 truncate">{label}</span>
+                            })}
+                        </div>
+                    })}
                 </button>
                 {card_actions(CardActionsArgs {
                     studio,
@@ -704,34 +739,58 @@ pub fn StudioDeviceCard(
                         </div>
                     }
                 })}
+            // The face a screen shows, and the way to its settings.
+            {has_screen.then(|| view! {
+                <button
+                    type="button"
+                    class="flex min-h-6 w-full items-center gap-1.5 pb-0.5 pl-3 pr-2.5 text-left text-caption text-fg-secondary transition-colors hover:text-fg-primary pointer-coarse:min-h-11"
+                    title=move || if screen_face.with(|face| matches!(face, Some(Some(_)))) {
+                        "Open this screen's face and its settings"
+                    } else {
+                        "Give this screen a face"
+                    }
+                    aria-label=move || match screen_face.get().flatten() {
+                        Some(face) => format!("{face}: face settings for {face_device_name}"),
+                        None => format!("Choose a face for {face_device_name}"),
+                    }
+                    data-card-face=""
+                    on:click=move |_| {
+                        let add = screen_face.with_untracked(|face| matches!(face, Some(None)));
+                        open_face.with_value(|open| open(add));
+                    }
+                >
+                    <span class="flex shrink-0 text-accent">
+                        <Icon icon=LuMonitor width="12px" height="12px" />
+                    </span>
+                    <span class="min-w-0 flex-1 truncate">
+                        {move || screen_face.get().flatten().unwrap_or_else(|| "Choose a face".to_owned())}
+                    </span>
+                    <span class="flex shrink-0 text-fg-tertiary">
+                        <Icon icon=LuSlidersHorizontal width="12px" height="12px" />
+                    </span>
+                </button>
+            })}
             {show_components
                 .then(move || {
                     let scene_key = scene_key.clone();
-                    let channel_count = component_rows.len();
                     view! {
-                        {folds
-                            .then(|| {
-                                view! {
-                                    <button
-                                        type="button"
-                                        class="flex w-full items-center gap-1.5 border-t px-2.5 py-1 text-left text-caption text-fg-tertiary transition-colors hover:text-fg-secondary"
-                                        style=list_style.clone()
-                                        aria-expanded=move || channels_open.get().to_string()
-                                        aria-controls=channels_id.clone()
-                                        on:click=move |_| toggle_channels()
-                                    >
-                                        <Icon
-                                            icon=LuChevronRight
-                                            width="10px"
-                                            height="10px"
-                                            {..}
-                                            class="transition-transform duration-200"
-                                            class=("rotate-90", move || channels_open.get())
-                                        />
-                                        {fold_label(placed, channel_count)}
-                                    </button>
-                                }
-                            })}
+                        <button
+                            type="button"
+                            class="flex min-h-6 w-full items-center gap-1 pb-1 pl-2.5 pr-2.5 text-left text-caption tabular-nums text-fg-tertiary transition-colors hover:text-fg-primary pointer-coarse:min-h-11"
+                            aria-expanded=move || channels_open.get().to_string()
+                            aria-controls=channels_id.clone()
+                            on:click=move |_| toggle_channels()
+                        >
+                            <Icon
+                                icon=LuChevronRight
+                                width="12px"
+                                height="12px"
+                                {..}
+                                class="shrink-0 transition-transform duration-200"
+                                class=("rotate-90", move || channels_open.get())
+                            />
+                            <span class="min-w-0 truncate">{list_summary}</span>
+                        </button>
                         <div
                             id=channels_id.clone()
                             class="studio-disclosure"
@@ -740,21 +799,29 @@ pub fn StudioDeviceCard(
                             aria-hidden=move || (!channels_open.get()).to_string()
                         >
                             <div class="min-h-0 overflow-hidden">
-                                <div class="space-y-0.5 border-t px-1.5 py-1.5" style=list_style.clone()>
-                            {component_rows
-                                .into_iter()
-                                .map(|row| {
-                                    component_row_view(
-                                        studio,
-                                        drag,
-                                        scene_key.clone(),
-                                        physical_id_for_rows.clone(),
-                                        row,
-                                        shape_style.clone(),
-                                        scopes,
-                                    )
-                                })
-                                .collect_view()}
+                                <div class="space-y-px border-t border-edge-subtle/45 px-1.5 py-1">
+                                    {component_rows
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(|(index, row)| {
+                                            let row = component_row_view(
+                                                studio,
+                                                drag,
+                                                scene_key.clone(),
+                                                physical_id_for_rows.clone(),
+                                                row,
+                                                scopes,
+                                                card_outputs,
+                                            );
+                                            view! {
+                                                <div class:hidden=move || found.with(|found| {
+                                                    found.as_ref().is_some_and(|found| !found[index])
+                                                })>
+                                                    {row}
+                                                </div>
+                                            }
+                                        })
+                                        .collect_view()}
                                 </div>
                             </div>
                         </div>
@@ -763,7 +830,7 @@ pub fn StudioDeviceCard(
             {(!elsewhere.is_empty())
                 .then(move || {
                     view! {
-                        <div class="space-y-0.5 border-t px-2.5 py-1" style=hint_style>
+                        <div class="border-t border-edge-subtle/45 px-3 py-0.5">
                             {elsewhere
                                 .into_iter()
                                 .map(|hint| {
@@ -771,7 +838,7 @@ pub fn StudioDeviceCard(
                                     view! {
                                         <button
                                             type="button"
-                                            class="flex w-full items-center gap-1 text-left text-caption text-fg-tertiary transition-colors hover:text-fg-secondary"
+                                            class="flex min-h-6 w-full items-center gap-1 text-left text-caption text-fg-tertiary transition-colors hover:text-fg-primary pointer-coarse:min-h-11"
                                             on:click=move |_| reveal_pane_zone(studio, &zone_id)
                                         >
                                             <span class="min-w-0 truncate">
@@ -788,6 +855,20 @@ pub fn StudioDeviceCard(
         </div>
     }
     .into_any()
+}
+
+/// A trailing icon button on a card.
+const CARD_ACTION: &str = "btn-press flex h-7 w-7 items-center justify-center rounded-md \
+                           transition-[color,background-color,opacity] pointer-coarse:h-11 pointer-coarse:w-9";
+
+/// Classes for a control a card shows once it is pointed at, focused, or
+/// touched, or at all times while `held`: a state worth seeing.
+fn quiet_until_hover(held: bool) -> &'static str {
+    if held {
+        "opacity-100"
+    } else {
+        "opacity-0 focus-visible:opacity-100 group-hover/card:opacity-100 pointer-coarse:opacity-100"
+    }
 }
 
 struct CardActionsArgs {
@@ -837,7 +918,7 @@ fn card_actions(args: CardActionsArgs) -> impl IntoView {
         .filter(|_| !output_ids.is_empty())
         .map(|key| (key, output_ids));
     view! {
-        <div class="flex shrink-0 items-center gap-0.5 self-center pr-1.5">
+        <div class="flex shrink-0 items-center self-start pr-1 pt-0.5">
             {hide_all_pair
                 .map(|(key, ids)| {
                     let probe_key = key.clone();
@@ -854,7 +935,12 @@ fn card_actions(args: CardActionsArgs) -> impl IntoView {
                     view! {
                         <button
                             type="button"
-                            class="btn-press flex h-6 w-6 items-center justify-center rounded-md text-fg-tertiary transition-colors hover:text-fg-secondary"
+                            // At rest the eye waits for the pointer, the
+                            // keyboard, or a finger; shut, it says so.
+                            class=move || format!(
+                                "{CARD_ACTION} text-fg-tertiary hover:text-fg-primary {}",
+                                quiet_until_hover(all_hidden.get()),
+                            )
                             title=move || {
                                 if all_hidden.get() {
                                     "Show every output for this device"
@@ -883,10 +969,10 @@ fn card_actions(args: CardActionsArgs) -> impl IntoView {
                         >
                             {move || {
                                 if all_hidden.get() {
-                                    view! { <Icon icon=LuEyeOff width="12px" height="12px" /> }
+                                    view! { <Icon icon=LuEyeOff width="14px" height="14px" /> }
                                         .into_any()
                                 } else {
-                                    view! { <Icon icon=LuEye width="12px" height="12px" /> }
+                                    view! { <Icon icon=LuEye width="14px" height="14px" /> }
                                         .into_any()
                                 }
                             }}
@@ -900,7 +986,7 @@ fn card_actions(args: CardActionsArgs) -> impl IntoView {
                     view! {
                         <button
                             type="button"
-                            class="btn-press flex h-6 w-6 items-center justify-center rounded-md text-fg-tertiary transition-colors hover:text-fg-secondary disabled:cursor-wait disabled:opacity-60"
+                            class=format!("{CARD_ACTION} text-fg-tertiary hover:text-fg-primary disabled:cursor-wait disabled:opacity-60")
                             title="Identify (flash the hardware)"
                             aria-label=identify_label.clone()
                             disabled=move || identifying.get()
@@ -913,7 +999,7 @@ fn card_actions(args: CardActionsArgs) -> impl IntoView {
                             }
                         >
                             <span class=move || if identifying.get() { "animate-pulse" } else { "" }>
-                                <Icon icon=LuZap width="12px" height="12px" />
+                                <Icon icon=LuZap width="14px" height="14px" />
                             </span>
                         </button>
                     }
@@ -924,8 +1010,7 @@ fn card_actions(args: CardActionsArgs) -> impl IntoView {
                         <button
                             type="button"
                             id=kebab_id
-                            class="btn-press flex h-6 w-6 items-center justify-center rounded-md text-fg-tertiary transition-colors hover:text-fg-secondary"
-                            class=("text-fg-secondary", move || ops_open.get())
+                            class=format!("{CARD_ACTION} text-fg-tertiary hover:text-fg-primary aria-expanded:text-fg-primary")
                             aria-expanded=move || ops_open.get().to_string()
                             title="Device options"
                             on:click=move |ev: web_sys::MouseEvent| {
@@ -963,7 +1048,7 @@ fn card_actions(args: CardActionsArgs) -> impl IntoView {
                     view! {
                         <button
                             type="button"
-                            class="btn-press flex h-6 w-6 items-center justify-center rounded-md text-accent transition-colors hover:bg-accent-subtle disabled:opacity-40"
+                            class=format!("{CARD_ACTION} text-accent hover:bg-accent-subtle disabled:opacity-40")
                             title=move || format!("Add to {}", target.get())
                             aria-label=move || format!("Add {device_name} to {}", target.get())
                             disabled=move || studio.history.busy.get()
@@ -980,7 +1065,7 @@ fn card_actions(args: CardActionsArgs) -> impl IntoView {
                                 }
                             }
                         >
-                            <Icon icon=LuPlus width="13px" height="13px" />
+                            <Icon icon=LuPlus width="14px" height="14px" />
                         </button>
                     }
                     .into_any()
@@ -1014,10 +1099,10 @@ fn card_ops_menu(
     });
 
     let row = "btn-press flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left \
-               text-caption transition-colors";
+               text-caption transition-colors pointer-coarse:min-h-11";
 
     view! {
-        <div class="space-y-0.5 border-t border-edge-subtle/45 bg-surface-sunken/60 px-1.5 py-1.5">
+        <div class="space-y-0.5 border-y border-edge-subtle/45 bg-surface-sunken/60 px-1.5 py-1.5">
             <button
                 type="button"
                 class=format!("{row} text-fg-secondary hover:bg-surface-hover/40 disabled:opacity-60")
@@ -1150,8 +1235,10 @@ fn component_row_view(
     scene_key: Option<String>,
     physical_device_id: String,
     row: ComponentRow,
-    shape_style: String,
     scopes: StoredValue<Vec<(String, MovePayload)>>,
+    // Every output of the row's card: what the pointer is on again once it
+    // leaves the row for the rest of the card.
+    card_outputs: StoredValue<Vec<String>>,
 ) -> impl IntoView {
     let ComponentRow {
         name,
@@ -1207,6 +1294,9 @@ fn component_row_view(
         (Some(key), Some(id)) => Some((key.clone(), id.clone())),
         _ => None,
     };
+    // A channel with nothing to hide keeps the toggle's place, so the
+    // counts line up down the card.
+    let holds_toggle_place = scene_key.is_some() && output_id.is_none();
     let row_probe_pair = hide_pair.clone();
     let is_hidden = Signal::derive(move || {
         let Some((key, id)) = row_probe_pair.as_ref() else {
@@ -1229,7 +1319,7 @@ fn component_row_view(
     // expanded under another zone brings that zone onto the Stage first.
     let row_zone_id = scene_key.as_deref().and_then(zone_id_from_storage_key);
     let key_zone_id = row_zone_id.clone();
-    release_hover_on_unmount(studio, output_id.iter().cloned().collect());
+    let row_output_id = output_id.clone();
     let pointer_row_id = output_id.clone();
     let is_row_under_canvas_pointer = Memo::new(move |_| {
         pointer_row_id.as_ref().is_some_and(|id| {
@@ -1247,11 +1337,20 @@ fn component_row_view(
     view! {
         <div
             id=dom_id
-            class="flex touch-pan-y select-none items-center gap-2 rounded px-1 py-1 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent/60 [-webkit-touch-callout:none]"
-            class=("cursor-pointer", move || interactive)
-            class=("bg-accent/12", move || is_row_selected.get())
-            class=("bg-surface-hover/30", move || is_row_under_canvas_pointer.get())
-            class=("hover:bg-surface-hover/30", move || interactive)
+            data-output-id=row_output_id
+            class=move || format!(
+                "group/row flex min-h-7 touch-pan-y select-none items-center gap-2 rounded-md pl-1.5 pr-0.5 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent [-webkit-touch-callout:none] pointer-coarse:min-h-11 {}",
+                if is_row_selected.get() {
+                    "cursor-pointer bg-accent/15 text-fg-primary"
+                } else if is_row_under_canvas_pointer.get() {
+                    "cursor-pointer bg-surface-hover text-fg-primary"
+                } else if interactive {
+                    "cursor-pointer text-fg-secondary hover:bg-surface-hover"
+                } else {
+                    "text-fg-tertiary"
+                },
+            )
+            aria-pressed=move || interactive.then(|| is_row_selected.get().to_string())
             role=interactive.then_some("button")
             tabindex=interactive.then_some("0")
             on:click=move |_| {
@@ -1304,13 +1403,15 @@ fn component_row_view(
                     studio.hovered_output_ids.set(HashSet::from([id]));
                 }
             }
-            on:mouseleave=move |_| studio.hovered_output_ids.set(HashSet::new())
+            on:mouseleave=move |_| {
+                studio.hovered_output_ids.set(card_outputs.with_value(|ids| ids.iter().cloned().collect()));
+            }
         >
-            <div class="h-3 w-3 shrink-0" style=shape_style>
+            <div class="h-3 w-3 shrink-0 text-fg-tertiary">
                 <TopologyShape kind=shape size=12 />
             </div>
             <div class="min-w-0 flex-1">
-                <div class="truncate text-caption text-fg-tertiary">{name}</div>
+                <div class="truncate text-caption">{name}</div>
                 {move || {
                     let bindings = bindings.get();
                     if bindings.is_empty() {
@@ -1345,27 +1446,33 @@ fn component_row_view(
                         .join(", ");
                     Some(
                         view! {
-                            <span
-                                class="mt-0.5 inline-flex max-w-[140px] items-center gap-1 truncate rounded px-1 py-0.5 font-mono text-micro"
-                                style="color: rgb(128, 255, 234); background: rgba(128, 255, 234, 0.08); border: 1px solid rgba(128, 255, 234, 0.12)"
-                                title=title
-                            >
-                                <Icon icon=LuCable width="8px" height="8px" />
-                                <span class="truncate">{label}</span>
-                            </span>
+                            <div class="truncate pb-0.5 text-micro text-fg-tertiary" title=title>{label}</div>
                         },
                     )
                 }}
             </div>
-            <span class="shrink-0 font-mono text-micro tabular-nums text-fg-tertiary">
-                {led_count}
-            </span>
+            // An empty channel has no count to give.
+            {(led_count > 0).then(|| view! {
+                <span class="shrink-0 text-micro tabular-nums text-fg-tertiary" title=led_label(u32::try_from(led_count).unwrap_or(u32::MAX))>
+                    {led_count}
+                </span>
+            })}
+            {holds_toggle_place.then(|| view! {
+                <span class="w-6 shrink-0 pointer-coarse:w-9" aria-hidden="true" />
+            })}
             {hide_pair
                 .map(|(key, id)| {
                     view! {
                         <button
                             type="button"
-                            class="btn-press flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-tertiary transition-colors hover:text-fg-secondary"
+                            class=move || format!(
+                                "btn-press flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-fg-tertiary transition-[color,opacity] hover:text-fg-primary pointer-coarse:h-11 pointer-coarse:w-9 {}",
+                                if is_hidden.get() {
+                                    "opacity-100"
+                                } else {
+                                    "opacity-0 focus-visible:opacity-100 group-hover/row:opacity-100 pointer-coarse:opacity-100"
+                                },
+                            )
                             title=move || {
                                 if is_hidden.get() { "Show output" } else { "Hide output" }
                             }
@@ -1385,10 +1492,10 @@ fn component_row_view(
                         >
                             {move || {
                                 if is_hidden.get() {
-                                    view! { <Icon icon=LuEyeOff width="10px" height="10px" /> }
+                                    view! { <Icon icon=LuEyeOff width="12px" height="12px" /> }
                                         .into_any()
                                 } else {
-                                    view! { <Icon icon=LuEye width="10px" height="10px" /> }
+                                    view! { <Icon icon=LuEye width="12px" height="12px" /> }
                                         .into_any()
                                 }
                             }}
@@ -1496,19 +1603,6 @@ fn led_label(count: u32) -> String {
         "1 LED".to_owned()
     } else {
         format!("{} LEDs", group_digits(u64::from(count)))
-    }
-}
-
-/// Short transport name for the card's meta line, or `None` to omit it.
-fn transport_label(transport: &str) -> Option<&'static str> {
-    match transport.trim() {
-        "network" => Some("Network"),
-        "usb" => Some("USB"),
-        "smbus" => Some("SMBus"),
-        "bridge" => Some("Bridge"),
-        "midi" => Some("MIDI"),
-        "serial" => Some("Serial"),
-        _ => None,
     }
 }
 

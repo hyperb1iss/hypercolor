@@ -95,9 +95,13 @@ pub fn Stage() -> impl IntoView {
         }
     });
     Effect::new(move |_| {
-        editor
-            .set_hovered_zone_ids
-            .set(studio.hovered_output_ids.get());
+        // What the rail points at, else what its search finds.
+        let pointed = studio.hovered_output_ids.get();
+        editor.set_hovered_zone_ids.set(if pointed.is_empty() {
+            studio.found_output_ids.get()
+        } else {
+            pointed
+        });
     });
     // Mirror the canvas's box-under-pointer out to the rail, so hovering
     // a box softly highlights the card that owns it.

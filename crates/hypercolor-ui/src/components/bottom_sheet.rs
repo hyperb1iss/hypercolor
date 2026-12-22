@@ -89,7 +89,7 @@ struct Drag {
     velocity: f64,
 }
 
-fn prefers_reduced_motion() -> bool {
+pub(crate) fn prefers_reduced_motion() -> bool {
     web_sys::window()
         .and_then(|window| {
             window

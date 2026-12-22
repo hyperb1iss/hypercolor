@@ -94,12 +94,12 @@ pub(super) fn OfflineDeviceCard(row: ZoneDeviceRow, select: String, placed: bool
                     <span class="shrink-0 rounded bg-surface-sunken/70 px-1 text-micro font-medium">
                         {registry_status}
                     </span>
-                    <span class="shrink-0 font-mono text-micro">{format!("{} LEDs", row.led_count)}</span>
+                    <span class="shrink-0 text-micro tabular-nums">{format!("{} LEDs", row.led_count)}</span>
                 </div>
                 <Show when=move || has_actions.get()>
                     <button
                         type="button"
-                        class="btn-press mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-fg-tertiary transition-colors hover:text-fg-secondary"
+                        class="btn-press mr-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-fg-tertiary transition-colors hover:text-fg-primary pointer-coarse:h-11 pointer-coarse:w-9"
                         title="Offline device options"
                         aria-label="Offline device options"
                         aria-expanded=move || menu_open.get().to_string()

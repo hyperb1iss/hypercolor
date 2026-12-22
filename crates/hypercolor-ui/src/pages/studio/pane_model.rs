@@ -12,6 +12,7 @@
 use std::collections::{HashMap, HashSet};
 
 use hypercolor_types::scene::{UnassignedBehavior, ZoneId, ZoneRole};
+use hypercolor_types::spatial::Output;
 
 use crate::api::ZoneResource;
 
@@ -286,15 +287,31 @@ pub fn unassigned_policy_options(zone_names: &[(String, String)]) -> Vec<(String
     options
 }
 
-/// A placed card with more outputs than this folds its list, so one
-/// device with a row per panel does not bury the rest of the zone.
+/// A zone whose cards would list more outputs than this between them folds
+/// every list, so its devices fit in view and one with a row per panel does
+/// not bury the rest.
 pub const FOLD_OUTPUTS_ABOVE: usize = 8;
 
-/// Whether a device card's output list starts folded behind a toggle. An
-/// unassigned device always folds: its channels matter once it is placed.
+/// Whether the output lists of a zone's cards start folded, when its cards
+/// have `listed` outputs to list between them.
 #[must_use]
-pub fn output_list_folds(placed: bool, outputs: usize) -> bool {
-    !placed || outputs > FOLD_OUTPUTS_ABOVE
+pub fn output_lists_fold(listed: usize) -> bool {
+    listed > FOLD_OUTPUTS_ABOVE
+}
+
+/// Which of a card's outputs a search found, one flag per output, given
+/// each output's names. `None` when it found none of them: the card is
+/// there for its own name, and its list has nothing to add.
+#[must_use]
+pub fn found_outputs(query: &str, outputs: &[Vec<String>]) -> Option<Vec<bool>> {
+    if query.is_empty() {
+        return None;
+    }
+    let found: Vec<bool> = outputs
+        .iter()
+        .map(|names| names.iter().any(|name| name.to_lowercase().contains(query)))
+        .collect();
+    found.contains(&true).then_some(found)
 }
 
 /// The fold toggle's text: an unassigned device has channels to claim, a
@@ -318,4 +335,31 @@ pub fn selects_part_of(device_outputs: &[String], selected: &HashSet<String>) ->
         .filter(|id| selected.contains(*id))
         .count();
     hits > 0 && hits < device_outputs.len()
+}
+
+/// Where a selection is found in the pane: the one device it falls in,
+/// and the first output it picks out when it holds only part of that
+/// device. `None` when it spans devices or holds nothing here: no one
+/// place in the pane answers for it.
+#[must_use]
+pub fn selection_home(
+    outputs: &[Output],
+    selected: &HashSet<String>,
+) -> Option<(String, Option<String>)> {
+    let mut picked = outputs
+        .iter()
+        .filter(|output| selected.contains(&output.id));
+    let first = picked.next()?;
+    if picked.any(|output| output.device_id != first.device_id) {
+        return None;
+    }
+    let siblings: Vec<String> = outputs
+        .iter()
+        .filter(|output| output.device_id == first.device_id)
+        .map(|output| output.id.clone())
+        .collect();
+    Some((
+        first.device_id.clone(),
+        selects_part_of(&siblings, selected).then(|| first.id.clone()),
+    ))
 }
