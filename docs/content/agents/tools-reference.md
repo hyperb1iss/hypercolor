@@ -83,7 +83,7 @@ Reads. One zone in full: its lights, its layers with their control values, the s
 - `selected_outputs` lists the lights that your `outputs` matched.
 - `delivery` counts what each device was sent, failed to take, or declined. Compare two calls to see whether frames are flowing. The counts are for the whole device, and lights without one are in `unobserved_outputs`. They cannot tell you that a lamp lit up.
 - `released_devices` and `pending_devices` belong to [`set_zone_control`](#set-zone-control).
-- `revision` and `run_epoch` identify this exact state. Pass both to [`activate_scene`](#activate-scene) or [`deactivate_scene`](#deactivate-scene), and the call is refused if anything has changed since.
+- `revision` and `run_epoch` identify the scenes and zones as they are now. Pass both to [`activate_scene`](#activate-scene) or [`deactivate_scene`](#deactivate-scene), and the call is refused if a scene or a zone has changed since. They do not cover `global_output`.
 
 ### get_devices
 
@@ -282,7 +282,7 @@ Changes. Safe to repeat. Let go of a zone's network devices so that their own ap
 
 A whole controller is released at a time. If one also has lights in another zone, or in none, the call is refused. USB devices and disabled devices stay as they are.
 
-Returns `changed_devices`, `released_devices`, and `global_output`. If a device does not disconnect in time, the call fails and names it. [`inspect_zone`](#inspect-zone) then lists it in `pending_devices`, and repeating the call finishes the job. To take devices back, name the same zone you released them from.
+Returns `changed_devices`, `released_devices`, and `global_output`. If a device does not disconnect in time, the call fails and names it. [`inspect_zone`](#inspect-zone) then lists it in `pending_devices`, and repeating the call with the same zone finishes the job. To take devices back, name the zone you released them from, even if they have moved to another one since.
 
 A release says only that Hypercolor has stepped aside. The other app may still have to reconnect.
 
@@ -311,7 +311,7 @@ Replaces. Safe to repeat. Put a scene on.
 | `name` | string, required | | Scene ID, name, or unique part of a name |
 | `transition_ms` | integer | `1000` | Fade, 0 to 10000 milliseconds |
 | `zones` | list | every zone it covers | Only these of the zones it covers |
-| `revision`, `run_epoch` | integer, string | | Refuse if anything changed since you read them. Pass both, from [`inspect_zone`](#inspect-zone) or from saving with [`compose_scene`](#compose-scene) |
+| `revision`, `run_epoch` | integer, string | | Refuse if a scene or a zone changed since you read them. Pass both, from [`inspect_zone`](#inspect-zone) or from saving with [`compose_scene`](#compose-scene) |
 
 ```json
 { "name": "Movie Night", "zones": ["Theater"], "transition_ms": 3000 }
@@ -327,7 +327,7 @@ Changes. Safe to repeat. Take one scene off. Its zones go back to the scene bene
 |---|---|---|---|
 | `name` | string, required | | Scene ID or complete name |
 | `zones` | list | everywhere it is on | Take it off only in these zones |
-| `revision`, `run_epoch` | integer, string | | Refuse if anything changed since you read them. Pass both, from [`inspect_zone`](#inspect-zone) |
+| `revision`, `run_epoch` | integer, string | | Refuse if a scene or a zone changed since you read them. Pass both, from [`inspect_zone`](#inspect-zone) |
 
 ```json
 { "name": "01a24f2e-05b4-7449-819b-822b9d2393e4", "zones": ["Kitchen"] }
@@ -363,7 +363,7 @@ Changes. Not safe to repeat once you save. Design a look for several zones witho
 | `zones` | list, required | | One entry for each zone, as below |
 | `palette` | object | | Colors by a name you choose, such as `{"reading": "#ffaa65"}` |
 | `preview` | boolean | `true` | `false` saves the scene |
-| `revision`, `run_epoch` | integer, string | | From the preview. Refuses to save if anything changed since |
+| `revision`, `run_epoch` | integer, string | | From the preview. Refuses to save if a scene or a zone changed since |
 
 Each zone takes a `zone` (ID or complete name) and at most one of `color` (`#rrggbb`), `effect` (ID or complete name), or `role` (a name from `palette`). With none of them it keeps its layers. `brightness` (0 to 100) and `enabled` are optional.
 
