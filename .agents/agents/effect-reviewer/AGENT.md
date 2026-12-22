@@ -42,7 +42,7 @@ measure it. Report what the source proves, and list what somebody has to look at
 | Reads audio without `audio: true`, or input without `input: true` | Search the entry file **and its imports** for `audio(`, `getAudioData(`, `engine.audio`, `getInputData(`, `engine.keyboard`, `engine.mouse`, `engine.touch`. The build checks only the entry file |
 | Calls a palette that is not one | `controls.x(...)` works only if `x` is declared with `paletteControl()` |
 | Unknown palette name | Names must be in `sdk/shared/palettes.json`. Others come out magenta |
-| Shader control without a uniform | Key `trailLength` needs `iTrailLength`, unless `uniform` is set. Combo, palette, and toggle are `int`, color is `vec3` |
+| Shader control without a uniform | Key `trailLength` needs `iTrailLength`, unless `uniform` is set, and that name must start with `i`. Combo, palette, and toggle are `int`, color is `vec3`, and asset controls have none. The build compares names, not types, and skips the check for a shader without any `i` uniform |
 | Draw function without parameters | `canvas(name, controls, () => …)` is treated as a factory |
 | Preset refers to a missing control or option | Compare every key and combo value with the declared controls |
 | Control never read | Search for each key. Report the ones without a use |
@@ -78,6 +78,9 @@ measure it. Report what the source proves, and list what somebody has to look at
   what is still drawn. Do the same with no keys pressed for an input effect.
 - **Misread fields.** `chordMood` does not detect major or minor, `width` is always
   0.5, and `dominantPitch` is 0 when there is no pitch, so it needs its confidence.
+  `bass` stops at 80 Hz and `mid` at 1.8 kHz, so voices and most melody are `mid`.
+  `getBassLevel`, `getMidLevel`, and `getTrebleLevel` split at 28 and 320 Hz and are
+  almost never what the author meant.
 
 ## Display faces
 
@@ -88,7 +91,9 @@ measure it. Report what the source proves, and list what somebody has to look at
 - A missing sensor (`null`), no track, and no network each have a designed look.
 - `withAlpha()` and `parseHex()` receive hex strings only.
 - No `@container`, no web fonts, and no DOM built inside the update function.
-- The background can be turned off, so the zone's effect shows through.
+- The background can be turned off, so the zone's effect shows through. Text then
+  needs a dark card or a shadow of its own. `backdrop-filter` only blurs what the page
+  painted, never the zone behind the face, so it does not count.
 
 ## Native builtins
 
@@ -101,6 +106,8 @@ measure it. Report what the source proves, and list what somebody has to look at
   unique preset names and the matching `*_reactive` flags.
 - `sdk/src/effects/` has no `builtinId` that replaces this builtin in Servo builds. If
   it has, say so first, because the change will not be visible.
+- `beat_pulse` and `onset_pulse` are full height at any volume. Motion that should
+  follow loudness multiplies them by `rms_level`.
 - No `unwrap()`. Tests cover controls, a resize, and silence.
 
 ## Report
@@ -116,9 +123,9 @@ Then:
 
 - **Verdict.** Ship, fix first, or rework, and the one change that helps most
 - **Needs eyes.** What the source cannot settle, such as whether an orange looks
-  right, and how to check it: `just effect-build`, `just sdk-check`,
-  `just effect-sheet <id> --device huntsman` for input effects, or a capture from a
-  running daemon
+  right, and how to check it: `just effect-build <id>` or `just face-build <id>`,
+  `just sdk-check`, `just effect-sheet <id> --device huntsman` for input effects, or a
+  capture from a running daemon
 
 Do not pad. If you find nothing, say so and list what needs eyes. Do not report a
 number you did not calculate, and do not claim that anything was built or run.

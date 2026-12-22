@@ -34,8 +34,8 @@ effects/screenshots/
 ## Make a cover
 
 You need a running daemon with the effect installed. Capturing drives that daemon,
-and with it any lights that are connected. It applies each effect in turn and turns
-the last one off when it finishes.
+and with it any lights that are connected. It applies each effect in turn, then
+clears every zone. It does not bring back what was playing.
 
 ```bash
 just capture-screenshots --effect color-wave   # one effect and its presets
@@ -64,7 +64,8 @@ Leave out `--effect` to do them all. Then commit the `cover.webp` files.
 
 Faces have their own command. It captures on two simulated displays, which
 `just face-dev <name>` creates the first time you use it, and puts back the faces
-they had:
+they were showing. If a scene had changed a face, the one saved underneath it is
+lost:
 
 ```bash
 just capture-faces --face system-pulse

@@ -11,7 +11,7 @@ This page is for people writing effects. If your lights stutter and you want the
 
 ## How the frame rate changes {#how-tiers-shift}
 
-The engine renders at 60, 45, 30, 20, or 10 FPS. After two slow frames in a row it drops one step. It climbs back one step after five seconds in which frames took less than 70% of the time they had. The **Target FPS** setting is the most it will use. [Adaptive FPS](@/architecture/render-pipeline.md#adaptive-fps) has the exact budgets.
+The engine renders at 60, 45, 30, 20, or 10 FPS. After two slow frames in a row it drops one step. It climbs back one step after five seconds in which frames took no more than 70% of the time they have now and would also have fit into the shorter time of the next step. The **Target FPS** setting is the most it will use. [Adaptive FPS](@/architecture/render-pipeline.md#adaptive-fps) has the exact budgets.
 
 ## Move with time, not with frames
 

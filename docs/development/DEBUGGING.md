@@ -33,7 +33,7 @@ recognizes, with its vendor and product ID. Look for that ID in the driver
 descriptors:
 
 ```bash
-rg -i '0x1532' crates/hypercolor-hal/src/drivers -g devices.rs
+rg -i '0x1532' crates/hypercolor-hal/src/drivers
 ```
 
 `hypercolor devices coverage` also shows devices another stack owns, such as
@@ -140,8 +140,12 @@ Three lines are worth searching for first:
 
 - `protocol response parse failed` carries the bytes the driver rejected.
 - `usb first frame diagnostics` shows how many LEDs the first frame lit and a
-  sample of its colors. If it says none, the device is fine and the scene is
-  drawing black.
+  sample of its colors. If it says none, the scene started black. Wait for
+  `usb first non-black frame observed`. Both lines are logged before the write,
+  so they show what Hypercolor meant to send, not what arrived. If a lit frame
+  was logged and the device stays dark, look for
+  `transient USB frame write failed` or `device output worker write failed`, then
+  read the bytes that went out.
 - `USB post-connect diagnostic probe failed` means a device that never answers
   color writes did not answer a direct question either.
 

@@ -4,8 +4,12 @@ How to look at the web UI, the canvas, an effect, or a display face while you
 work on Hypercolor from a checkout.
 
 If Hypercolor is already running on this machine, everything here that talks to
-port 9420 talks to that one, and changes its lights. Only one daemon runs at a
-time, so stop the installed one before you start your own.
+port 9420 talks to that one, and changes its lights. Two daemons cannot share the
+port or the devices, so stop the installed one before you start your own with
+`just dev`. On Linux you can also start a
+[private daemon](../../.agents/skills/running-hypercolor/references/private-daemon.md)
+beside it, which drives no lights. That is the best place for the face and artwork
+commands below.
 
 ## Pick a view
 
@@ -59,15 +63,31 @@ and the loop for running an effect on real lights.
 
 ## A display face
 
-`just face-dev system-pulse` builds a face, puts it on a simulated round screen
-and a simulated strip, and does it again on every save. Watch one at:
+`just face-dev` builds a face, puts it on a simulated round screen and a simulated
+strip, and does it again on every save. It takes those screens over: a simulated
+display you already have with the same size and shape (480x480 round, or 960x160)
+is used as it is, and each build replaces the face and settings saved on it. If you
+want to keep those, run it against a private daemon.
 
-```text
-http://127.0.0.1:9430/preview?display=<device-id>
+```bash
+just face-dev system-pulse
 ```
 
-Without `?display=`, the page picks the first display. `hypercolor devices list`
-prints the IDs.
+It uses the daemon on `http://127.0.0.1:9420`, unless `HYPERCOLOR_URL` names another.
+
+To watch a screen, find its ID and open its preview. Without `?display=`, the page
+picks the first display:
+
+```bash
+curl -s http://127.0.0.1:9420/api/v1/displays | jq '.data.items[] | {id, name}'
+```
+
+```text
+http://127.0.0.1:9430/preview?display=<id>
+```
+
+Your browser cannot reach a private daemon. Use `just capture-faces` there, as
+described below.
 
 A simulated display draws only while someone is watching. If you ask
 `GET /api/v1/displays/{id}/frame` for a picture with no preview open, it answers
@@ -75,7 +95,10 @@ A simulated display draws only while someone is watching. If you ask
 
 ## Card artwork
 
-The pictures on effect cards come from a running daemon:
+The pictures on effect cards come from a running daemon, and taking them disturbs
+it. `just capture-screenshots` applies each effect in turn to the primary zone, then
+clears the lighting of every zone, and does not put back what was playing. Run it on
+a private daemon, or in a scene you made for it and delete afterwards.
 
 ```bash
 just capture-screenshots --effect borealis  # leave the flag off to do them all
@@ -83,10 +106,12 @@ just browse-drafts                          # a page for comparing the drafts
 just sync-covers --effect borealis --force  # save the draft as the effect's cover
 ```
 
-`just capture-screenshots` applies each effect in turn to the daemon's primary
-zone and clears the scene when it finishes. It does not put back what was
-playing. `just capture-faces` does the same job for faces, on the simulated
-displays that `just face-dev` creates, and does restore them.
+`just capture-faces --face system-pulse` does the same job for faces. It needs the two
+displays that `just face-dev` creates, so run that first. Afterwards it saves the face
+each display was showing as that display's own face. If a scene was covering a different
+one, that one is lost.
+
+Both capture commands take `--daemon URL` to work on another daemon.
 
 [Adding an effect](../content/contributing/adding-an-effect.md) covers what the
 cover has to look like.

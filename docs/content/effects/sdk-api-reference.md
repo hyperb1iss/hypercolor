@@ -349,9 +349,9 @@ interface AudioData {
   levelDb: number; // the same in decibels, -100 to 0
   levelShort: number; // smoothed quickly
   levelLong: number; // smoothed slowly
-  bass: number; // 20 to 250 Hz
-  mid: number; // 250 Hz to 4 kHz
-  treble: number; // 4 to 20 kHz
+  bass: number; // 20 to 80 Hz
+  mid: number; // 80 Hz to 1.8 kHz
+  treble: number; // 1.8 to 20 kHz
   bassEnv: number; // the bands with a fast rise and a slow fall
   midEnv: number;
   trebleEnv: number;
@@ -425,7 +425,7 @@ function smoothValue(currentValue: number, previousValue: number, smoothing?: nu
 ```
 
 - **For bass, mid, and treble, read the fields** `bass`, `mid`, and `treble`. `getBassLevel` and its two siblings average fixed groups of bins, and in this logarithmic spectrum the first ten bins only reach about 28 Hz.
-- `getHarmonicColor` and `getMoodColor` return red, green, and blue from 0 to 1. `getMoodColor` mixes by `chordMood`, so bass-heavy sound leans toward the second color. It does not detect major or minor.
+- `getHarmonicColor` returns red, green, and blue from 0 to 1. `getMoodColor` returns whatever units you pass in. It mixes by `chordMood`, so bass-heavy sound leans toward the second color. It does not detect major or minor.
 - `smoothValue` depends on the frame rate. Use [`smoothed`](#motion) or [`smoothApproach`](#math) in new effects.
 
 ## Screen colors

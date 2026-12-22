@@ -87,17 +87,26 @@ For an effect that reacts to keys or touch, `just effect-sheet your-effect --dev
 
 ### Cover art
 
-The image beside `main.ts` is the card people see when they browse. The build embeds it in the effect file. With a daemon running:
+The image beside `main.ts` is the card people see when they browse. The build embeds it in the effect file.
+
+Taking the pictures disturbs the daemon you take them on. `just capture-screenshots` puts your effect on the primary zone, then clears the lighting of **every** zone, and it does not put anything back. Give it something you can lose:
+
+- **On Linux, a private daemon.** The [private daemon recipe](https://github.com/hyperb1iss/hypercolor/blob/main/.agents/skills/running-hypercolor/references/private-daemon.md) starts one beside your own that drives no lights. Put its `nsenter` prefix in front of the capture command below.
+- **Anywhere else, a scene of your own.** Your lights still change while it runs, but the scene takes the changes, and deleting it brings back what was there. Run `hypercolor scenes create "Covers"` and `hypercolor scenes activate "Covers"` before the capture, and `hypercolor scenes delete "Covers" --yes` after it.
+
+Then capture, save, and rebuild:
 
 ```bash
-just capture-screenshots --effect your-effect
+just capture-screenshots --effect slow-tide
 just sync-covers --effect your-effect
 just effect-build your-effect
 ```
 
-The first command applies your effect to the running daemon while it takes pictures, so your lights change, and turns it off afterwards. It leaves its best frames in `effects/screenshots/drafts/`. The second shrinks the top pick and saves it as `cover.webp`. Commit that file. If the effect already has a cover, add `--force` to the second command to replace it. The [screenshots README](https://github.com/hyperb1iss/hypercolor/blob/main/effects/screenshots/README.md) covers effects that need sound or key presses, and faces.
+The first command wants the effect's display name in lowercase with hyphens, so "Slow Tide" becomes `slow-tide`. The other two want the folder name.
 
-Covers are at most 960 pixels wide. The build warns when one is over 256 KB, and the daemon ignores a cover over 1 MB. For an effect without one, the daemon takes its own picture the first time the effect has had the scene to itself for a few seconds.
+The capture leaves its best frames in `effects/screenshots/drafts/slow-tide/`. Look at them before you go on. `just sync-covers` shrinks the top pick and saves it as `cover.webp`, which you commit. If the effect already has a cover, add `--force` to replace it. The [screenshots README](https://github.com/hyperb1iss/hypercolor/blob/main/effects/screenshots/README.md) covers effects that need sound or key presses, and faces.
+
+Covers are at most 960 pixels wide. The build warns when one is over 256 KB, and the daemon ignores one over about 750 KB. It also ignores a cover given as a web address, so that showing a card never contacts another server. For an effect without one, the daemon takes its own picture the first time the effect has had the scene to itself for a few seconds.
 
 ## Native Rust effects
 

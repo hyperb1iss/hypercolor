@@ -17,7 +17,7 @@ import { audio, canvas } from "hypercolor";
 export default canvas(
   "Kick Glow",
   { color: "#80ffea" },
-  (ctx, time, controls) => {
+  (ctx, _time, controls) => {
     const { width, height } = ctx.canvas;
     const a = audio();
     const glow = 0.15 + a.bassEnv * 0.5;
@@ -62,16 +62,20 @@ If capture stalls for a quarter of a second, the analysis is treated as silence.
 | `levelDb` | -100 to 0 | `levelLinear` in decibels |
 | `levelShort` | 0 to 1 | `levelLinear` smoothed quickly |
 | `levelLong` | 0 to 1 | `levelLinear` smoothed slowly |
-| `bass` | 0 to 1 | 20 to 250 Hz, with a lift on beats |
-| `mid` | 0 to 1 | 250 Hz to 4 kHz |
-| `treble` | 0 to 1 | 4 to 20 kHz |
+| `bass` | 0 to 1 | 20 to 80 Hz, with a lift on beats |
+| `mid` | 0 to 1 | 80 Hz to 1.8 kHz |
+| `treble` | 0 to 1 | 1.8 to 20 kHz |
 | `bassEnv`, `midEnv`, `trebleEnv` | 0 to 1 | The bands with a fast rise and a slow fall |
+
+`bass` is narrower than you may expect. It holds the weight of a kick drum and sub-bass. `mid` holds most of the music: bass guitar above its lowest notes, voices, snares, and nearly every melody. `treble` is hats, cymbals, and the edge of a voice or a snare.
+
+The line at 80 Hz is soft. With the default settings the analysis can only tell low frequencies apart in steps of about 47 Hz, so a kick also raises `mid`, and a low bass line also raises `bass`. To follow the kick, use `beatPulse`. It answers to sudden low hits, not to a low note that is held.
 
 ### Beats and attacks
 
 | Field | Range | What it is |
 |---|---|---|
-| `beat` | 0 or 1 | 1 on the frame after a bass attack |
+| `beat` | 0 or 1 | 1 on the frame after an attack below 250 Hz: a kick, or a hard bass note |
 | `beatPulse` | 0 to 1 | Jumps up on a beat and falls to 0 within 200 ms |
 | `beatPhase` | 0 to 1 | Position between one beat and the next |
 | `beatConfidence` | 0 to 1 | How steady the tempo is |
@@ -79,7 +83,7 @@ If capture stalls for a quarter of a second, the analysis is treated as silence.
 | `onset` | 0 or 1 | 1 on the frame after an attack in any band: a snare, a hat, a plucked note |
 | `onsetPulse` | 0 to 1 | Like `beatPulse`, for onsets |
 | `spectralFlux` | 0 to 1 | How much the spectrum is changing |
-| `spectralFluxBands` | 3 values | Rising energy in bass, mid, and treble |
+| `spectralFluxBands` | 3 values | Rising energy in `bass`, `mid`, and `treble` |
 
 The pulses and `spectralFlux` scale with loudness, so a quiet track gives a smaller `beatPulse` than a loud one.
 
@@ -96,6 +100,8 @@ The tempo needs a few regular beats before it settles. When the beat stops, the 
 | `melBandsNormalized` | 24 | `melBands` with more contrast: each band is scaled down the further it sits below its own recent peak |
 
 The SDK exports the sizes as `FFT_SIZE`, `MEL_BANDS`, and `PITCH_CLASSES`.
+
+Bin `i` of `frequency` starts at `20 * 1000 ** (i / 200)` Hz, so `bass` is bins 0-39, `mid` is 40-129, and `treble` is 130-199. The lowest bins are finer than the analysis: by default, bins 0-24 all show one value, and 25-44 the next. If you draw one bar per bin, those bars move as blocks.
 
 ### Pitch
 
@@ -197,14 +203,14 @@ Your effect needs no code for this, but it is one more reason to look good in si
 
 | Function | What it does |
 |---|---|
-| `getBassLevel(frequency)`, `getMidLevel(frequency)`, `getTrebleLevel(frequency)` | Average bins 0-9, 10-79, and 80-199. These split the spectrum differently from `bass`, `mid`, and `treble` |
-| `getFrequencyRange(frequency, start, end)` | Average of any range of bins |
+| `getBassLevel(frequency)`, `getMidLevel(frequency)`, `getTrebleLevel(frequency)` | Average 20 to 28 Hz, 28 to 320 Hz, and 320 Hz to 20 kHz. Use the fields `bass`, `mid`, and `treble` instead: here a voice counts as treble |
+| `getFrequencyRange(frequency, start, end)` | Average of bins `start` up to, but not including, `end`. Use it for a split of your own |
 | `getMelRange(audio, start, end)` | Average of a range of `melBandsNormalized` |
 | `getPitchEnergy(audio, note)` | Chromagram value for a note number or a name such as `"F#"` |
 | `getPitchClassName(index)`, `getPitchClassIndex(name)` | Convert between 0-11 and note names |
 | `pitchClassToHue(index)` | Hue for a note, around the circle of fifths |
 | `getHarmonicColor(audio, saturation?, lightness?)` | `harmonicHue` as `[r, g, b]`, each 0 to 1 |
-| `getMoodColor(a, b, audio)` | Blend from color `b` to color `a` as `chordMood` rises |
+| `getMoodColor(a, b, audio)` | Blend from color `b` to color `a` as `chordMood` rises, in the same units you passed in |
 | `getBeatAnticipation(audio, lead?)` | Rises over the last part of the beat, 20 percent by default, so motion can land on the next one |
 | `isOnBeat(audio, division?, tolerance?)` | True close to a beat, or to a fraction of one |
 | `smoothValue(current, previous, smoothing?)` | Fixed step per call, so its speed depends on the frame rate |
@@ -227,4 +233,4 @@ Effects compiled into the daemon read `input.audio`, a `hypercolor_types::audio:
 | `spectral_centroid` | none | `brightness` is not this value |
 | `spectral_flux` | `spectralFlux` | Not scaled by loudness |
 
-`AudioData` also has `bass()`, `mid()`, and `treble()`, which average the same bands listed above, and `AudioData::silence()`. The `audio_pulse` builtin shows them in use. See [native Rust effects](@/effects/native-rust-effects.md).
+`AudioData` also has `bass()`, `mid()`, and `treble()`, which average the same bands listed above, and `AudioData::silence()`. The `audio_pulse` builtin is a short effect to learn from. It spawns rings on `beat_detected` and sets its glow from `rms_level`. See [native Rust effects](@/effects/native-rust-effects.md).

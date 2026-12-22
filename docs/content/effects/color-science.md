@@ -13,7 +13,9 @@ Draw ordinary sRGB colors, the same hex values you would use in CSS. The engine 
 
 1. **Blending.** Layers are converted to linear light, blended, and converted back, so overlapping light adds up the way real light does.
 2. **Sampling.** Each LED reads the canvas at its position in the layout, blending the pixels around that point by default.
-3. **Output.** Each LED's color is converted to linear light, dim saturated colors get a small lift, and zone, output, device, and master brightness are applied. The result is then encoded the way that device expects.
+3. **Output.** Each LED's color is converted to linear light, dim saturated colors get a small lift, and zone, device, and master brightness are applied. The result is then encoded the way that device expects.
+
+Brightness set on a single output is the exception. It scales the color before the conversion, so it bites harder: 50% on an output leaves about a fifth of the light, while 50% on a zone leaves half.
 
 Most LED hardware lights up in proportion to the number it receives, so the output step sends linear values. Halfway on the canvas is far below halfway at the LED:
 
@@ -26,13 +28,13 @@ Most LED hardware lights up in proportion to the number it receives, so the outp
 | 32 | 4 |
 | 6 and below | 0 (off) |
 
-Those numbers are for grays. Dim, saturated colors land slightly higher. Devices that apply a curve of their own, such as Nanoleaf panels, receive sRGB values instead, so the correction still happens exactly once.
+Those numbers are for grays. Dim, saturated colors land slightly higher. Devices that apply a curve of their own, such as Nanoleaf panels, receive sRGB values instead, so the correction still happens exactly once. On those, a dark gray can keep a faint glow where other lights are off.
 
 {% <callout type="warning"> %}
 Do not gamma-correct colors in your effect. The engine already does it, and a second pass crushes everything but the brightest parts into darkness.
 {% </callout> %}
 
-The bottom of the table matters when you design. A background of `rgb(6, 6, 6)` that looks almost black on screen is fully off on the rig, and turning the brightness down raises that cutoff. If a glow must survive at low brightness, keep it well above the floor.
+The bottom of the table matters when you design. A background of `rgb(6, 6, 6)` that looks almost black on screen is fully off on most lights, and turning the brightness down raises that cutoff. If a glow must survive at low brightness, keep it well above the floor. If something must be off everywhere, make it pure black.
 
 ## Saturated colors win
 

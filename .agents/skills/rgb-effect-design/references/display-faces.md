@@ -45,9 +45,9 @@ canvas drawing in the update. Rebuilding DOM every frame costs a full layout.
 - **`withAlpha()` and `parseHex()` take hex only.** An `hsl()` string gives you a
   color the canvas refuses, and `addColorStop` throws. That error repeats every frame.
 - **`@container` is ignored.** Flexbox `gap`, grid, `clip-path: circle()`,
-  aspect-ratio media queries, and `backdrop-filter` work. The list is tested in
-  `crates/hypercolor-core/tests/servo_css_probe_tests.rs`. Add a probe before you
-  rely on something new.
+  aspect-ratio media queries, and `backdrop-filter` (within your own page) work. The
+  list is tested in `crates/hypercolor-core/tests/servo_css_probe_tests.rs`. Add a
+  probe before you rely on something new.
 - **No fonts are downloaded.** The build embeds the options of combo controls whose
   id or label contains "font", from `sdk/assets/fonts/`. A family named only in CSS
   falls back without an error.
@@ -62,9 +62,23 @@ The zone's live effect shows through wherever the page is transparent. Offer
 your background and particles when it is on (`atmosphereVisible()` tells you, if the
 control's key is `transparentBackground`).
 
-`backdrop-filter: blur()` works on that live backdrop, so a frosted card needs a
-translucent background color, not a solid one. Text over an arbitrary effect needs a
-card, a shadow, or a scrim behind it.
+**CSS cannot touch that effect.** Servo renders your page by itself, and the
+compositor puts the finished picture over the zone afterwards
+(`sparkleflinger/display_finalize.wgsl` in the daemon's `render_thread/`).
+`backdrop-filter`, `mix-blend-mode`, and the like only see what your own page painted,
+so a frosted card blurs your nebula and leaves the zone sharp.
+
+What keeps text readable over a zone you cannot predict is alpha, because the zone
+shows through in proportion to it:
+
+- Put text on a dark card. The blend happens in linear light, so it takes more alpha
+  than it looks like in a browser: about 0.82 for small text over a white zone (4.5:1),
+  0.7 for large digits (3:1). At 0.45, white text over a bright zone is lost.
+- Where a card would be heavy, use near-white text with a tight dark `text-shadow`.
+- Judge it over a bright, busy effect, not over black.
+
+A card darkens the zone only with the Alpha blend, which is what a face gets unless
+someone changes it. With Add or Screen, dark pixels add nothing and the card is gone.
 
 ## Look
 
@@ -87,16 +101,39 @@ gauges and motion helpers. `system-pulse` is a good model for several shapes,
 
 ## Build and look
 
+Run the loop against a private daemon, not the user's. `face-dev` takes over any
+simulated screen named `Face Dev Round` or `Face Dev Strip`, or of the same size and
+shape, and replaces its saved face and settings on every build. Launch the daemon as in
+`.agents/skills/running-hypercolor/references/private-daemon.md`. `PID` is the number
+in its `pid` file:
+
 ```bash
-just face-build <name>
-just face-dev <name>        # live loop on two simulated screens
-just capture-faces --face <name>
+just face-build <name>      # build only, touches no daemon
+nsenter --preserve-credentials -U -n -t PID just face-dev <name>
+nsenter --preserve-credentials -U -n -t PID just capture-faces --face <name>
 ```
 
-`face-dev` and `capture-faces` change a running daemon: they create two simulated
-screens and assign the face to them. Run them only when that is welcome. To see what a
-screen shows, `GET /api/v1/displays/{id}/frame`. `capture_canvas` shows the LED
-canvas and never a face.
+- `face-dev` keeps running and rebuilds on every save, so start it in the background.
+  The page it opens in a browser is outside the namespace and shows the user's daemon.
+  Ignore it.
+- `capture-faces` writes `effects/screenshots/drafts/<slug>/default/rank-1.png` (round)
+  and `strip/rank-1.png`. Open them. It finds its two screens by those names only and
+  creates none, so run `face-dev` first, and do not make a 480x480 round or 960x160
+  screen under another name before that.
+- It captures with Replace, so a transparent background comes out black. For that
+  state, assign the face again with `"blend_mode": "alpha"` and look at it over a zone
+  that contains the screen.
+- To reach a daemon at another address, set `HYPERCOLOR_URL` for `face-dev` and pass
+  `--daemon URL` to `capture-faces`.
+- **A simulated screen draws only while a client subscribes to its `display_preview`
+  topic.** `capture-faces` does. A plain `GET /api/v1/displays/{id}/frame` answers 404
+  until something has. The `/preview?display=<id>` page subscribes too, and
+  `running-hypercolor/references/looking.md` shows how to screenshot it.
+- `capture_canvas` shows the LED canvas and never a face.
+
+On macOS and Windows there is no private daemon. Ask before you run either command on
+the user's. `capture-faces` puts back the face it found showing, as the screen's saved
+face. If a scene was covering another saved face, that one is lost.
 
 Check four states on both shapes: live data, no data, transparent background, and
 the longest text you can expect.

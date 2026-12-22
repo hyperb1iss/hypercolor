@@ -247,9 +247,9 @@ hypercolor diagnose --check memory
 
 ## Display faces
 
-A face draws to an LCD, and a simulated display stands in for the hardware. `just face-dev NAME` builds a face, creates a round and a wide simulator, puts the face on both, and rebuilds on every save. It does that on the daemon at `HYPERCOLOR_URL` (`http://127.0.0.1:9420` by default), so point it at one whose displays you are free to change.
+A face draws to an LCD, and a simulated display stands in for the hardware. `just face-dev NAME` builds a face, creates a round and a wide simulator, puts the face on both, and rebuilds on every save. If a simulator of the same size and shape already exists, it uses that one and replaces its face. It does all this on the daemon at `HYPERCOLOR_URL` (`http://127.0.0.1:9420` by default), so point it at one whose displays you are free to change.
 
-**A simulator only draws while someone is watching.** Its frame route answers `404` until something subscribes to its preview, so a script that only polls the route never gets a picture. Open the display on the **Displays** page, or at `/preview?display=<id>`, and then:
+**A simulator only draws while someone is watching.** Its frame route answers `404` until something subscribes to its preview, so a script that only polls the route never gets a picture. Open `http://localhost:9420/preview?display=<id>` in a browser, and then:
 
 ```bash
 curl -s http://localhost:9420/api/v1/displays/<id>/frame -o /tmp/face.jpg

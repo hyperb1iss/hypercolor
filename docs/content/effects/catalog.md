@@ -120,7 +120,7 @@ Effects that show something from outside, or help you set up a rig. **Media Play
 | Effect | Category | Reacts to | What it does |
 |---|---|---|---|
 | Media Player | `source` | none | Plays an image, animation, or video from your [media library](@/studio/layers.md#media-layers) |
-| Web Viewport | `source` | none | Shows a crop of any web page |
+| Web Viewport | `source` | none | Shows a crop of a public web page. Addresses on your own computer or network are refused |
 | Calibration | `utility` | none | Sweeps, quadrants, rings, and corner markers for checking a layout |
 | Screen Cast | `utility` | Screen | Shows a crop of your screen |
 | Screen Cast Canvas2D | `utility` | Screen | A coarser screen projection built with the SDK |
@@ -151,8 +151,11 @@ hypercolor effects list --category interactive
 hypercolor effects list --source native
 hypercolor effects list --search aurora
 
-# One effect's controls and presets
+# One effect's description, author, and category
 hypercolor effects info borealis
+
+# The same, with its controls and presets
+hypercolor effects info borealis --json
 
 # Names only, one per line
 hypercolor effects list --format plain
@@ -192,7 +195,7 @@ Each entry in `items` is a summary:
 }
 ```
 
-- **`id`** is a UUID. A bundled effect's id comes from its file name, so it is the same on every install and safe to store.
+- **`id`** is a UUID. A bundled effect has the same one on every install, so it is safe to store. Read it from this list instead of working it out from the name.
 - **`source`** is `html` for SDK and raw HTML effects, or `native` for effects compiled into the daemon.
 - **`runnable`** is `false` when the daemon knows an effect but cannot render it. Check it before offering an effect to someone.
 - **`cover_image_url`** is missing when the effect has no cover image.

@@ -66,11 +66,17 @@ Names differ from the ones scripts see. In Rust they are `rms_level`, `peak_leve
 `beat_detected`, `beat_confidence`, `beat_phase`, `beat_pulse`, `bpm` (0 when
 unknown), `onset_detected`, `onset_pulse`, `spectral_centroid`, `spectral_flux`,
 `spectrum` (200 log-spaced bins), `mel_bands` (24), and `chromagram` (12, C first).
-`bass()`, `mid()`, and `treble()` average ranges of the spectrum.
+`bass()`, `mid()`, and `treble()` average bins 0-39, 40-129, and 130-199, which is
+20 to 80 Hz, 80 Hz to 1.8 kHz, and 1.8 to 20 kHz. The comments in `audio.rs` give
+other frequencies. Go by the bins.
 
 - `beat_pulse` falls in a straight line and reaches 0 within 200 ms. For a longer
   tail, keep your own envelope with an exponential decay.
-- Pulses scale with loudness, so a quiet track never reaches 1.0.
+- `beat_pulse` and `onset_pulse` jump to 1.0 at any volume. Scripts see them scaled by
+  loudness, and you do not, so a quiet passage triggers full motion unless you scale it
+  yourself. `(rms_level * 2.8).clamp(0.0, 1.0)` is the factor `effect/lightscript.rs`
+  uses for scripts.
+- `beat_detected` fires on attacks below 250 Hz, a wider range than `bass()`.
 - `chromagram` fades to zero for drums and noise. Hold your last hue.
 
 ## Control values

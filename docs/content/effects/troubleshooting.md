@@ -34,7 +34,7 @@ import { audio, canvas } from "hypercolor";
 export default canvas(
   "Pulse",
   { tint: "#ff2d95" },
-  (ctx, time, controls) => {
+  (ctx, _time, controls) => {
     const { width, height } = ctx.canvas;
     ctx.fillStyle = "#000";
     ctx.fillRect(0, 0, width, height);
@@ -56,13 +56,17 @@ The check reads the text of `main.ts`, so two things can fool it:
 Shader binding validation failed for <path>: missing control uniforms iTrailLength
 ```
 
-Every control of a shader effect needs a uniform to land in. The name is `i` plus the control's key with a capital first letter, so `trailLength` needs this in `fragment.glsl`:
+Every control of a shader effect needs a uniform to land in, except `asset` controls. The name is `i` plus the control's key with a capital first letter, so `trailLength` needs this in `fragment.glsl`:
 
 ```glsl
 uniform float iTrailLength;
 ```
 
-If you want another name, set the control's `uniform` option. [GLSL effects](@/effects/glsl-effects.md#controls-become-uniforms) lists the type for each kind of control.
+If the line is there and you still get the error, look at how it is written. The build only finds one uniform per line, with no qualifier such as `highp`.
+
+If you want another name, set the control's `uniform` option to one that starts with `i`. Any other name fails with this same error. [GLSL effects](@/effects/glsl-effects.md#controls-become-uniforms) lists the type for each kind of control.
+
+The build compares names only. It does not notice a wrong type, and it skips the check for a shader that declares no `i…` uniform at all. If a control does nothing, look there first.
 
 ### "Cannot infer control type"
 
@@ -74,7 +78,7 @@ A control written as a bare value has a shape the SDK does not recognize, such a
 |---|---|
 | `shader exposes uniforms with no controls` | The shader has an `i…` uniform that no control feeds, so it stays 0. Usually a typo in either name |
 | `declares range … but its name triggers the magic speed normalization` | A control called `speed` is converted for you, and the conversion expects a range of 1 to 10. Use that range, or pass `normalize: 'none'` ([details](@/effects/controls.md#auto-normalized-speed)) |
-| `cover.webp … keep them under 256KB` | Shrink the image. A cover over 1 MB is ignored |
+| `cover.webp … keep them under 256KB` | Shrink the image. The daemon ignores a cover over about 750 KB |
 | `font embed: …` | The font could not be put into the file, so the face uses a system font |
 
 The build does not check your TypeScript types and does not compile shaders. Run `bunx tsc --noEmit` for the first. Shader errors show up when the effect runs, in the [console](#the-effect-is-black-or-frozen).

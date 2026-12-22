@@ -146,9 +146,9 @@ Set `audio: true` and declare the ones you need:
 
 ```glsl
 uniform float iAudioLevel;          // overall level, 0 to 1
-uniform float iAudioBass;           // 20 to 250 Hz, 0 to 1
-uniform float iAudioMid;            // 250 Hz to 4 kHz, 0 to 1
-uniform float iAudioTreble;         // 4 to 20 kHz, 0 to 1
+uniform float iAudioBass;           // 20 to 80 Hz, 0 to 1
+uniform float iAudioMid;            // 80 Hz to 1.8 kHz, 0 to 1
+uniform float iAudioTreble;         // 1.8 to 20 kHz, 0 to 1
 
 uniform float iAudioBeat;           // 1 for one frame after a bass attack
 uniform float iAudioBeatPulse;      // jumps up on a beat, falls to 0 within 200 ms

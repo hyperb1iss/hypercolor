@@ -77,8 +77,11 @@ canvas, `iris` for audio, `fracture` for input.
   named `palette` gives you the selected string. Values are names from the
   registry, never hex stops.
 - **A shader control must have its uniform.** `trailLength` needs
-  `uniform float iTrailLength;` or the build fails. Combo and palette controls are
-  `uniform int`.
+  `uniform float iTrailLength;`. Combo and palette controls are `uniform int`, asset
+  controls get none, and a name you set with `uniform` has to start with `i`. The
+  build stops on a missing name, and that is all it checks: not the type, and nothing
+  at all when the shader declares no `i` uniform. It does not see a declaration with a
+  qualifier, such as `uniform highp float iSpeed;`.
 - **Common color helpers are injected into shaders** when you call them and do not
   define them: `hsv2rgb`, `rgb2hsv`, `softClip`, `blendOverlay`, `blendSoftLight`,
   `saturateColor`, `limitWhiteness` (`sdk/shared/glsl/color.glsl`). The other files
@@ -96,8 +99,9 @@ canvas, `iris` for audio, `fracture` for input.
 - **Saturation 85 to 100 percent, or 0 for a deliberate white.** Keep
   `min(r,g,b) / max(r,g,b)` under 0.3 wherever the color should read as a color.
 - **Pull green down in yellows.** `rgb(255, 190, 0)` is a good gold.
-- **Keep part of the frame dark.** Canvas grays of 6 and below are fully off on
-  hardware, and dimming raises that cutoff.
+- **Keep part of the frame dark.** On most devices canvas grays of 6 and below are
+  fully off, and dimming raises that cutoff. Devices that apply their own curve, such
+  as Nanoleaf, still show a trace of them, so use 0 where you mean off.
 - **Features span at least three LEDs, and waves ten or more.** Hairlines, grain,
   small text, and bloom vanish.
 - **Animate from `dt`.** The render loop moves between 10 and 60 FPS. A fixed

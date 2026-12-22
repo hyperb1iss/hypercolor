@@ -57,7 +57,7 @@ canvas.stateful('Comet', { trail: [0.1, 2, 0.6] }, () => {
   every frame rate. A constant such as `0.15` makes trails longer when the engine
   slows down.
 - **A fade never quite reaches black.** Eight-bit alpha rounds, so very long trails
-  leave a gray floor. The output stage turns levels of 6 and below off, which hides
+  leave a gray floor. Most devices show levels of 6 and below as off, which hides
   most of it. If a haze stays, clear fully now and then or subtract a constant.
 - **Decay with `value *= exp(-dt / tau)`**, never `value *= 0.95`.
 - **Use the motion primitives** in `sdk/packages/core/src/motion/`: `smoothed`
@@ -79,6 +79,12 @@ fifths (`pitchClassToHue` does), and `width` is always 0.5.
   The effect still has to look finished.
 - Use `beatPulse` and `onsetPulse` for hits, `bassEnv`, `midEnv`, and `trebleEnv` for
   bodies, and `melBandsNormalized` for spectra.
+- **The bands sit lower than their names suggest.** `bass` is 20 to 80 Hz, `mid` is
+  80 Hz to 1.8 kHz, and `treble` is everything above. Bass guitar and voices are
+  mostly in `mid`. The 80 Hz edge is soft, so a kick lifts `mid` too. `beat` does not
+  use these bands: it fires on attacks below 250 Hz.
+- Do not call `getBassLevel`, `getMidLevel`, or `getTrebleLevel`. They split at 28 and
+  320 Hz, so a voice counts as treble.
 - Smooth in your own state from `dt`. Hold a pitch color for a moment before letting
   it move, or it will jitter between notes.
 - Let hits change speed, scale, or spawn rate. Keep brightness changes local.
@@ -92,9 +98,12 @@ buttons.
 - **Use `sdk/src/effects/_shared/contacts.ts`** when a press can come from anywhere.
   It turns touches, keys, and clicks into strikes, holds, and lifts, and drops the
   duplicate when a keyboard reports the same press as a key and as a touch.
-- **Draw at `contact.canvas`**, which is where the LED under the finger samples the
-  canvas. It is `null` when the device is not placed in the layout, or is placed
-  more than once. Decide what to do then.
+- **Draw at the `x` and `y` it gives you.** They are canvas pixels, and `nx` and `ny`
+  are the same point from 0 to 1. For a touch, that is where the LED under the finger
+  samples the canvas. Touches with no such point are dropped.
+- **If you read `getInputData().touch` yourself, draw at `touch.canvas`**, not at
+  `touch.x` and `touch.y`, which are positions on the device. `canvas` is `null` when
+  that part of the device is not placed in the layout, or is placed more than once.
 - **`keyToGridPosition` is an approximation** of a QWERTY board, for keyboards that
   do not report where their keys are.
 - **Time animations on the render clock.** Event timestamps only arrive on frames

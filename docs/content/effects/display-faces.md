@@ -136,14 +136,28 @@ Design the empty state too. Nothing playing, no sensor, and the first second aft
 
 A face is a layer on the screen. The zone that contains the screen is drawn behind it, so a transparent face floats over your lighting effect. Leave the background unpainted, or offer a control for it, and let people choose. Opacity and blend mode belong to the layer, and people set them in Studio.
 
-`backdrop-filter` works, which gives you frosted cards over the live effect:
+CSS cannot reach that effect. Your page is drawn by itself, and Hypercolor lays the finished picture over the zone afterwards. `backdrop-filter: blur()` blurs what your own page painted behind an element, and the zone behind the face stays sharp.
+
+### Keep text readable
+
+You cannot know what will move behind your text, so bring your own darkness. Put text on a dark card, and make the card more solid than you would on a web page:
 
 ```css
 .card {
-  background: rgba(10, 10, 18, 0.45);
-  backdrop-filter: blur(14px);
+  background: rgba(10, 10, 18, 0.82);
+  color: #fff;
+}
+.loose-label {
+  color: #fff;
+  text-shadow: 0 0 3px #000, 0 1px 6px #000;
 }
 ```
+
+- **0.82 keeps small white text readable** even over a zone that is fully white. Large digits get by with 0.7. At 0.45, white text over a bright effect is lost.
+- **Text without a card** needs to be large, near white, and have a tight dark shadow.
+- **Check it over a bright, busy effect**, not over black.
+- **Dark cards depend on the blend mode.** They work with **Alpha**, which a face starts with. If someone switches the face to **Add** or **Screen**, dark areas add nothing and the card disappears.
+- **Offer a background control too**, so people can make the whole face solid.
 
 ## Motion
 
@@ -167,7 +181,7 @@ Faces are rendered by Servo, not by Chrome. Test there, because a feature Servo 
 
 | Works | Ignored |
 |---|---|
-| Flexbox with `gap`, CSS grid, transforms, `clip-path: circle()`, aspect-ratio media queries, `backdrop-filter`, WebGL2 | Container queries (`@container`) |
+| Flexbox with `gap`, CSS grid, transforms, `clip-path: circle()`, aspect-ratio media queries, `backdrop-filter` within your own page, WebGL2 | Container queries (`@container`) |
 
 The engine's test suite checks this table against real pixels. For sizes, use `ctx.scale` and `ctx.display` in place of container queries.
 
@@ -175,13 +189,19 @@ Canvas gradients throw when given a color they cannot parse. `withAlpha()` and `
 
 ## Try it without an LCD {#the-dev-loop}
 
-Hypercolor can create a simulated screen of any size, and a face cannot tell the difference. In a source checkout, one command runs the whole loop:
+Hypercolor can create a simulated screen of any size, and a face cannot tell the difference. In a source checkout, `just face-dev` runs the whole loop. It builds your face, installs it, puts it on a round 480×480 screen and a 960×160 strip, and does it again each time you save.
+
+It takes those two screens over. If the daemon already has a simulated screen of the same size and shape, `face-dev` uses it instead of creating one, and every build replaces the face and settings saved on it. Your lights are left alone. On Linux, you can keep all of this away from your setup by running it against a [private daemon](https://github.com/hyperb1iss/hypercolor/blob/main/.agents/skills/running-hypercolor/references/private-daemon.md). Otherwise, use a daemon whose simulated screens you can spare:
 
 ```bash
 just face-dev system-pulse
 ```
 
-It builds the face, installs it on your running daemon, creates a round 480×480 screen and a 960×160 strip, puts the face on both, and rebuilds each time you save. Those two shapes catch most layout mistakes. A face is ready when it looks deliberate on both, with live data and without.
+It talks to `http://127.0.0.1:9420`, or to the address in `HYPERCOLOR_URL`. Leave it running while you work, and stop it with `Ctrl+C`.
+
+To watch a screen, open `http://127.0.0.1:9420/preview?display=<id>` in your browser. `GET /api/v1/displays` lists the ids. To save a picture of both shapes, run `just capture-faces --face system-pulse` in a second terminal. The pictures go to `effects/screenshots/drafts/` and show the face without the zone behind it. They are also the way to look at a face on a private daemon, which your browser cannot reach.
+
+Those two shapes catch most layout mistakes. A face is ready when it looks deliberate on both, with live data and without.
 
 In your own workspace, build and install as you would an effect:
 
@@ -200,7 +220,7 @@ Use Studio, or the API if you are scripting:
 Puts a face on a screen. Send `effect_id`, and optionally `controls`, `opacity`, and `blend_mode`. With `"scope": "scene"` the face becomes a layer in the active scene, in the zone that contains the screen. Without a scope it is saved with the screen and shows in every scene that leaves that screen alone. That older form is deprecated and keeps working through 1.x.
 {% </api_endpoint> %}
 
-`GET /api/v1/displays` lists the screens, and `GET /api/v1/displays/{id}/frame` returns what one is showing. Agents can use the `set_display_face` tool, described in the [tools reference](@/agents/tools-reference.md).
+`GET /api/v1/displays` lists the screens, and `GET /api/v1/displays/{id}/frame` returns what one is showing. A simulated screen draws only while someone has its preview open, so that route answers `404` until then. Agents can use the `set_display_face` tool, described in the [tools reference](@/agents/tools-reference.md).
 
 ## Controls and presets
 

@@ -41,8 +41,9 @@ Two details surprise people:
   control. The code notes this as a deliberate approximation, because people set
   that slider by eye.
 - **Quantization happens after dimming.** At full brightness a gray of 6 or less
-  leaves the output stage as 0, and dimming raises that cutoff. Dark detail
-  disappears earlier than a canvas preview suggests.
+  reaches an `Rgb` or `CieXy` device as 0, and dimming raises that cutoff. Dark
+  detail disappears earlier than a canvas preview suggests. `Srgb` devices get the
+  value encoded back, so the same grays reach them as small numbers.
 
 ## Declare the device's color space
 

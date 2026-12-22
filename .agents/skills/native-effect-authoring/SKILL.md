@@ -66,7 +66,9 @@ What the signatures do not tell you:
 ## Beats become motion
 
 Use `beat_pulse`, not `beat_detected`, for anything you can see, and send it into
-size, speed, or spawning. A canvas-wide brightness jump on a beat is a defect here:
+size, speed, or spawning. It jumps to 1.0 however quiet the music is, so scale it by
+`rms_level` if soft passages should move less. A canvas-wide brightness jump on a beat
+is a defect here:
 `audio_pulse_beat_does_not_brighten_far_field` guards against it for Audio Pulse.
 Copy that test for a new audio effect. `docs/content/effects/audio.md` explains every
 field.

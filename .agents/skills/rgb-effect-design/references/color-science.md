@@ -26,9 +26,11 @@ What follows for an author:
 
 - **Never gamma-correct in an effect.** The engine applies the sRGB curve
   (IEC 61966-2-1) once. A second pass crushes midtones.
-- **Canvas midtones become small numbers.** At full brightness, gray 192 reaches
-  the LED as 135, 128 as 57, 64 as 14, 32 as 4, and 6 or less as 0. Dimming
-  happens before rounding, so a low master brightness swallows more of the bottom.
+- **Canvas midtones become small numbers.** At full brightness, a device that takes
+  linear bytes gets gray 192 as 135, 128 as 57, 64 as 14, 32 as 4, and 6 or less
+  as 0. Dimming happens before rounding, so a low master brightness swallows more of
+  the bottom. Devices declared `DeviceColorSpace::Srgb` (Nanoleaf, ROLI Blocks) get
+  the value encoded back to sRGB, so dark grays reach them as small numbers, not 0.
 - **A capture or preview is taken before this stage.** It shows shape and hue. It
   overstates how visible dark detail is.
 - **Shader math is up to you.** A fragment shader's output is read as sRGB. If you
@@ -77,10 +79,20 @@ lightness and chroma.
 | Fade to black | Lower value, or alpha over black |
 | Two saturated stops in a small area | Hard steps between exact stops. A blend passes through gray, and gray on an LED is dim white. See `sdk/src/effects/_shared/tones.ts` |
 
-SDK helpers, all in `sdk/packages/core/src/color/index.ts`: `hexToRgb`,
-`hsvToRgb`, `hslToRgb`, `rgbToLinear`, `linearToOklab`, `oklabToLinear`,
-`linearToRgba`. `getHarmonicColor` and `getMoodColor` return 0 to 1 floats, while
-the others work in bytes.
+The SDK helpers do not share one unit. Mixing them up clips colors or turns them
+black:
+
+| Helper | Gives you |
+|---|---|
+| `hexToRgb`, `hsvToRgb`, `hslToRgb` | sRGB bytes, 0 to 255 |
+| `rgbToLinear` | Linear light, 0 to 1. It takes bytes and does the division itself |
+| `linearToOklab`, `oklabToLinear` | Oklab from linear 0 to 1, and back |
+| `linearToRgba` | sRGB bytes again, alpha included. CSS `rgba()` wants alpha from 0 to 1 |
+| `hslToRgbUnit`, `getHarmonicColor` | An sRGB `[r, g, b]`, 0 to 1. Multiply by 255 for CSS |
+| `getMoodColor` | A plain mix of the two colors you pass, in whatever unit they had |
+
+All but the audio ones are in `sdk/packages/core/src/color/index.ts`. Those are in
+`audio/helpers.ts`.
 
 ## Composition
 

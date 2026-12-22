@@ -40,7 +40,7 @@ You need [just](https://github.com/casey/just) first. The [setup guide](https://
 | `just dev` | The daemon and the web UI's dev server together |
 | `just ui-dev` | The web UI's dev server on `:9430`, using the daemon on `:9420` |
 | `just tui` | The terminal UI. Starts a daemon if none is running |
-| `just app` | The desktop app |
+| `just app` | The desktop app. On Windows, start `just daemon` first |
 | `just cli` | The `hypercolor` command |
 | `just sdk-dev` | A rebuild of the SDK packages whenever you save |
 
