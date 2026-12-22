@@ -1,7 +1,6 @@
 //! One channel: its name, how to find it, and the components on it.
 
 use hypercolor_leptos_ext::events::Input;
-use hypercolor_leptos_ext::prelude::now_ms;
 use hypercolor_types::attachment::{
     ComponentCanvasSize, ComponentCategory, ComponentOrigin, ComponentTemplate,
 };
@@ -41,7 +40,7 @@ type Templates = StoredValue<Vec<api::TemplateSummary>>;
 
 /// A template for a strip or matrix described by hand, or `None` for a row
 /// that already names one from the library.
-fn custom_template(row: &DraftRow, index: usize) -> Option<ComponentTemplate> {
+fn custom_template(row: &DraftRow) -> Option<ComponentTemplate> {
     let (name, category, topology, description) = match row.kind {
         ComponentDraft::Strip { led_count } => (
             format!("Custom Strip - {led_count} LEDs"),
@@ -65,10 +64,8 @@ fn custom_template(row: &DraftRow, index: usize) -> Option<ComponentTemplate> {
         ),
         ComponentDraft::Component { .. } => return None,
     };
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let stamp = now_ms() as u64;
     Some(ComponentTemplate {
-        id: format!("custom-{}-{stamp}-{index}", category.as_str()),
+        id: format!("custom-{}-{}", category.as_str(), uuid::Uuid::new_v4()),
         name: if row.name.is_empty() {
             name
         } else {
@@ -101,8 +98,8 @@ async fn place_rows(
 ) -> ApiResult<Vec<api::ComponentBinding>> {
     let mut placed = Vec::with_capacity(rows.len());
     let mut led_offset = 0_u32;
-    for (index, row) in rows.iter().enumerate() {
-        let template_id = match (&row.kind, custom_template(row, index)) {
+    for row in rows {
+        let template_id = match (&row.kind, custom_template(row)) {
             (_, Some(template)) => {
                 api::create_attachment_template(&template).await?;
                 template.id
@@ -724,5 +721,18 @@ fn ComponentRow(
                 <Icon icon=LuX width="14px" height="14px" />
             </button>
         </li>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DraftRow, custom_template};
+
+    /// Two channels can be saved at once, and the daemon refuses an id it has.
+    #[test]
+    fn parts_described_in_the_same_moment_get_ids_of_their_own() {
+        let id = || custom_template(&DraftRow::new_strip(8)).map(|template| template.id);
+        assert!(id().is_some());
+        assert_ne!(id(), id());
     }
 }
