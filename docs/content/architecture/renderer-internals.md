@@ -1,517 +1,164 @@
 +++
 title = "Renderer internals"
-description = "The EffectRenderer trait, EffectSource variants, factory dispatch, the Servo session model, and the GPU compositor lane."
+description = "The EffectRenderer trait, how an effect becomes a running renderer, Servo sessions, media decoding, and the GPU compositor."
 weight = 30
 +++
 
-This page is a reference map of how effect rendering works from metadata discovery
-through pixel output. It covers the `EffectRenderer` trait contract, the three
-`EffectSource` variants and what each one actually does at runtime, how the factory
-resolves a renderer instance, how `EffectPool` manages per-zone slots, and where the
-Servo session lifecycle fits in.
-
-The [render pipeline](@/architecture/render-pipeline.md) covers the broader compositor
-loop. This page goes one level deeper into the renderers themselves.
-
----
-
-## The two runnable paths
-
-Before diving into types, the most important thing to establish: there are exactly
-**two runnable rendering paths today**.
-
-- **Compiled-in Rust renderers**: pure CPU canvas effects registered in
-  `crates/hypercolor-core/src/effect/builtin/`. Selected by `EffectSource::Native`.
-- **Servo HTML/WebGL2 renderers**: HTML files executed inside a headless Servo
-  browser engine. Covers TypeScript canvas effects and GLSL shaders bundled as
-  WebGL2 by the SDK. Selected by `EffectSource::Html`.
-
-There is no wgpu native **shader-effect** lane available at runtime (the
-compositor's GPU lane is a separate, shipped path; see
-[GPU compositor lane](#gpu-compositor-lane)). `EffectSource::Shader`
-exists in the type system as a reserved variant, but the factory bails immediately:
-
-```rust
-// crates/hypercolor-core/src/effect/factory.rs
-EffectSource::Shader { path } => bail!(
-    "shader effect '{}' is not runnable yet (source: {})",
-    metadata.name,
-    path.display()
-),
-```
-
-For the effect-renderer resolver specifically, `RenderAccelerationMode::Gpu`
-returns an error and `Auto` silently falls back to CPU with
-`fallback_reason = "gpu effect renderer acceleration is not available yet"`.
-The wgpu compute/fragment shader lane is planned future work. GLSL effects work
-today because they run as **WebGL2 inside Servo** as `EffectSource::Html`, not
-through any wgpu path. None of this constrains the compositor, whose own
-`compositor_acceleration_mode` key can and does resolve to GPU.
-
-The doc-comments on `EffectSource::Native` used to claim it was "rendered by
-`WgpuRenderer`", a type that was never built. They now describe the real behavior:
-`Native` resolves a compiled-in CPU builtin by path stem.
-
----
-
-## The three `EffectSource` variants
-
-`EffectSource` is the discriminant that routes effect metadata to a renderer. Defined
-in `crates/hypercolor-types/src/effect.rs`:
-
-```rust
-pub enum EffectSource {
-    /// "Native": dispatches to a compiled-in CPU renderer keyed by path stem.
-    Native { path: PathBuf },
-    /// HTML/Canvas/WebGL effect executed by ServoRenderer.
-    Html { path: PathBuf },
-    /// GPU shader lane, not runnable yet. Factory returns Err.
-    Shader { path: PathBuf },
-}
-```
-
-What each variant **actually does** at runtime:
-
-| Variant  | Renderer                          | GPU | `servo` feature required |
-|----------|-----------------------------------|-----|--------------------------|
-| `Native` | Rust struct from `builtin/`       | No, CPU only | No |
-| `Html`   | `ServoRenderer`                   | GPU framebuffer import when available (default `auto`); CPU readback is the fallback path | Yes |
-| `Shader` | None; factory returns `Err`       | N/A | N/A |
-
-The `source_stem()` helper extracts the file stem of the source path as
-`Option<&str>`. The factory uses it as the lookup key for native effects, falling
-back to the effect's display name when the stem is unavailable.
-
-`EffectState` (also in `hypercolor-types`) tracks the registry lifecycle:
-
-```
-Loading → Initializing → Running → Paused → Destroying
-```
-
-- `Loading`: source files discovered, metadata parsed and validated.
-- `Initializing`: `init_with_canvas_size` called; HTML load or resource
-  allocation in progress.
-- `Running`: `render_into` called every render tick.
-- `Paused`: renderer alive, not producing frames (crossfade transitions).
-- `Destroying`: `destroy()` called; Servo session or other resources released.
-
----
-
-## `EffectRenderer` trait
-
-The full trait surface is in `crates/hypercolor-core/src/effect/traits.rs`. Every
-renderer (built-in Rust or Servo-backed HTML) implements it.
-
-```rust
-pub trait EffectRenderer: Send {
-    // Lifecycle
-    fn init(&mut self, metadata: &EffectMetadata) -> anyhow::Result<()>;
-    fn init_with_canvas_size(
-        &mut self,
-        metadata: &EffectMetadata,
-        canvas_width: u32,
-        canvas_height: u32,
-    ) -> anyhow::Result<()>;         // default delegates to init()
-    fn destroy(&mut self);
-
-    // Frame production
-    fn render_into(
-        &mut self,
-        input: &FrameInput<'_>,
-        target: &mut Canvas,
-    ) -> anyhow::Result<()>;
-    fn render_output(
-        &mut self,
-        input: &FrameInput<'_>,
-    ) -> anyhow::Result<EffectRenderOutput>;  // default wraps render_into
-    fn advance_output(&mut self, input: &FrameInput<'_>) -> anyhow::Result<()>;
-
-    // Control and asset binding
-    fn initialize_controls(&mut self, controls: &ControlSet)
-        -> anyhow::Result<()>;  // default projects one full delta
-    fn apply_controls(&mut self, batch: &ControlDeltaBatch<'_>)
-        -> anyhow::Result<()>;
-    fn bind_asset_library(&mut self, _library: Arc<RwLock<AssetLibrary>>) {}
-    fn set_display_descriptor(&mut self, _descriptor: Option<DisplayDescriptor>) {}
-
-    // Optional secondary preview stream
-    fn preview_canvas(&self) -> Option<Canvas> { None }
-}
-```
-
-The trait is `Send` but **not `Sync`**. Renderers are therefore held behind a `Mutex`,
-never an `RwLock`. Servo's renderer is pinned to one OS thread, which makes `Sync`
-impossible. The per-zone renderer slots live in `EffectPool`
-(`crates/hypercolor-core/src/effect/pool.rs`), keyed by `EffectSlotKey`.
-
-`render_into` is the canonical CPU path. The engine passes a reusable canvas,
-which avoids allocating a new target for every frame. `render_output` adds the
-GPU-resident path without weakening that contract.
-
-### `FrameInput` fields
-
-`FrameInput` is passed by reference on every tick:
-
-```rust
-pub struct FrameInput<'a> {
-    pub time_secs: f64,            // seconds since effect activation
-    pub delta_secs: f32,           // time since previous frame
-    pub frame_number: u64,         // monotonic counter starting at 0
-    pub audio: &'a AudioData,      // always present; AudioData::silence() when no source
-    pub interaction: &'a InteractionData,
-    pub screen: Option<&'a Arc<ScreenBranchPublication>>,
-    pub sensors: &'a SystemSnapshot,
-    pub sources: FrameDataSources<'a>,  // media / net / lighting for display faces
-    pub canvas_width: u32,
-    pub canvas_height: u32,
-}
-```
-
-The screen publication is shared by reference count, so renderers that queue frames
-retain it without copying pixels. GPU-resident publications carry no CPU pixels and
-therefore read as absent screen content to CPU renderers.
-
-The default canvas dimensions are **640×480** (`DEFAULT_CANVAS_WIDTH` /
-`DEFAULT_CANVAS_HEIGHT` in `hypercolor-types::canvas`). Both values are configurable
-and can change live at a frame boundary. Never hardcode them.
-
-Animate against `delta_secs` or `time_secs`, not `frame_number`: the render loop
-runs at adaptive FPS across five tiers (10 / 20 / 30 / 45 / 60). The integer frame
-counter is monotonic but not wall-clock proportional.
-
-`FrameDataSources` bundles optional typed data beyond audio:
-
-```rust
-pub struct FrameDataSources<'a> {
-    pub input_availability: InputSourceAvailability, // routed interaction source lifecycle
-    pub media: Option<&'a MediaState>,    // MPRIS now-playing
-    pub net: Option<&'a NetStats>,        // 1 Hz network throughput
-    pub lighting: Option<&'a LightingState>, // active scene, dominant colors
-}
-```
-
-Display faces use these; standard canvas effects can ignore them.
-
-### `EffectRenderOutput`
-
-The richer `render_output` path returns an enum allowing GPU-resident frames when the
-`servo-gpu-import` feature is enabled:
-
-```rust
-pub enum EffectRenderOutput {
-    Cpu(Canvas),
-    Gpu(ImportedEffectFrame),  // only with servo-gpu-import feature
-    Pending,                   // no completed frame available yet
-}
-```
-
-Most native effects use `render_into` (always CPU). The default `render_output`
-implementation delegates to `render_cpu_output`, which allocates a `Canvas` and
-delegates to `render_into`. Servo can return
-`Gpu` frames when zero-copy GPU import is available, bypassing the CPU readback.
-
----
-
-## Factory dispatch
-
-`crates/hypercolor-core/src/effect/factory.rs` is the single point where an
-`EffectSource` variant is resolved to a `Box<dyn EffectRenderer>`.
-
-```
-EffectSource::Native { path }
-  └── stem = path.file_stem().to_str()
-      └── create_builtin_renderer(stem)    // match arm in builtin/mod.rs
-          └── Ok(Box<dyn EffectRenderer>)
-
-EffectSource::Html { path }
-  ├── #[cfg(feature = "servo")]
-  │   ├── category == Display  →  ServoRenderer::new_display_face()
-  │   └── otherwise            →  ServoRenderer::new()
-  └── #[cfg(not(feature = "servo"))]
-      └── Err("html effect '...' requires the `servo` feature")
-
-EffectSource::Shader { path }
-  └── bail!("shader effect '...' is not runnable yet")
-```
-
-Before dispatch, the factory resolves the requested `RenderAccelerationMode` for
-the effect-renderer lane (this resolver is separate from the compositor's
-startup resolution of `compositor_acceleration_mode`):
-
-| Requested mode | Effective mode | Outcome |
-|----------------|----------------|---------|
-| `Cpu`          | `Cpu`          | Proceeds normally |
-| `Auto`         | `Cpu`          | Falls back silently; `fallback_reason` set |
-| `Gpu`          | —              | Returns `Err` immediately |
-
-To register a new built-in Rust effect, add a match arm in
-`crates/hypercolor-core/src/effect/builtin/mod.rs` keyed on the source stem string
-and add the corresponding entry to `builtin_metadata()` for registry discovery. The
-factory wires the rest automatically. See [adding an effect](@/contributing/adding-an-effect.md)
-for the full native built-in walkthrough.
-
----
-
-## `EffectPool` and slot management
-
-`crates/hypercolor-core/src/effect/pool.rs` manages the live set of renderer
-instances. Each active (zone, layer) pair gets one `EffectSlot`.
-
-```
-EffectPool
-  └── slots: HashMap<EffectSlotKey, EffectSlot>
-              ├── key: (ZoneId, SceneLayerId)
-              └── slot
-                    effect_id
-                    registry_metadata / registry_source_path / registry_modified
-                    metadata              (with live control bindings applied)
-                    display_descriptor    (set for Display-category zones)
-                    renderer: Box<dyn EffectRenderer>
-                    controls: ControlSet
-                    binding_state         (sensor→control smoothing state)
-                    elapsed_secs / frame_number
-```
-
-`EffectPool::reconcile` is called each render tick with the current zone list. It
-diffs the desired set against the live slots and:
-
-- Drops slots for zones or layers that are no longer active. `destroy()` is called
-  via the slot's `Drop` implementation.
-- Builds new `EffectSlot` instances when the active effect changes, when the
-  registry entry is modified (hot-reload), or when the display descriptor changes.
-- Calls `sync_layer_state` on existing slots to push updated control values without
-  a full rebuild.
-
-Sensor bindings (`ControlBinding`) are evaluated each frame in `apply_sensor_bindings`
-and delivered through one ordered `apply_controls` batch when mapped values change.
-The mapping supports configurable deadband and temporal smoothing. A renderer that
-rejects a delta receives one authoritative snapshot replay through
-`initialize_controls`.
-
-There are two frame production paths on the pool:
-
-- `render_zone_into` / `render_layer_into`: writes pixels into a caller-owned
-  `Canvas`. Standard path.
-- `render_zone_output` / `render_layer_output`: returns an `EffectRenderOutput`,
-  enabling GPU-resident frames. Used by the compositor when the `servo-gpu-import`
-  feature is active.
-- `advance_layer_output`: ticks a renderer forward without requiring the caller to
-  consume a frame immediately. Used for prefetch/pipeline staging.
-
----
-
-## `EffectRegistry`
-
-`crates/hypercolor-core/src/effect/registry.rs` is the central index of all
-discovered effects, keyed by `EffectId` (UUID v7).
-
-Key operations:
-
-- `register(entry)`: add or replace an entry; bumps the monotonic generation counter
-  when metadata, source path, or modification time changes.
-- `rescan()`: full filesystem rescan that re-registers all HTML effects and prunes
-  deleted files. Called at startup and when the file watcher detects bulk changes.
-- `reload_single(path)`: fast-path single-file hot-reload triggered by the watcher
-  on a single `.html` change.
-- `prune_missing()`: removes entries whose source file no longer exists on disk.
-  Native effects are exempt since they have no on-disk source to check.
-
-Each entry's `EffectId` is a UUID v7 minted when the entry is first registered, and
-`register()` replaces by that id, so a renamed effect file keeps the id it already
-holds and existing scene references stay valid.
-
-The `generation` counter increments on any structural change. The engine compares
-generations to decide whether an `EffectPool` reconcile is needed.
-
----
-
-## Servo renderer and session model
-
-For `EffectSource::Html` effects, the factory creates a `ServoRenderer`
-(`crates/hypercolor-core/src/effect/servo/renderer.rs`). The renderer is a facade
-over a shared Servo worker thread. Servo's runtime is pinned to one OS thread, but
-`ServoRenderer` is `Send` so it can be stored in the pool and driven from the render
-loop on any thread.
-
-### Worker architecture
-
-The Servo subsystem is split into focused modules:
-
-- `worker`: OS thread spawn and teardown, `ServoWorkerRuntime`, the shared
-  `SERVO_WORKER` global.
-- `worker_client`: client-side `Idle → Loading → Running` state machine and the
-  command channel.
-- `session`: `ServoSessionHandle` per effect, bridging a `ServoWorkerClient` to the
-  renderer.
-- `renderer`: the `EffectRenderer` facade that drives the worker from the render loop.
-- `delegate`: `WebViewDelegate` implementation handling frame readiness, console
-  messages, and page-load state.
-- `circuit_breaker`: consecutive-failure tracker with exponential cooldown.
-- `gpu_import` and `gpu_import_backend`: the zero-copy GPU frame import lane and its
-  per-platform backends.
-- `memory`: Servo memory accounting.
-- `telemetry`: the counters and timings surfaced as `status.effect_health`.
-
-### Session lifecycle
-
-A `ServoSessionHandle` wraps the per-effect browser session:
-
-```
-ServoSessionHandle
-  ├── worker: ServoWorkerClient       // channel to the shared Servo OS thread
-  ├── session_id: ServoSessionId
-  ├── render_width / render_height
-  ├── pending_render: Option<PendingServoFrame>
-  └── last_canvas: Option<Canvas>     // most recently completed CPU frame
-```
-
-The session is created via `ServoSessionHandle::new_shared`, which acquires a client
-handle to the shared `SERVO_WORKER` global. When the renderer is destroyed,
-`recycle_servo_session` queues the teardown on the worker thread rather than blocking
-the render loop, so a slow Servo close never stalls output to devices. Despite the name,
-this is a detached close; sessions are not pooled or reused across effect activations.
-
-### Per-frame flow
-
-Each `render_into` call drives four steps in sequence:
-
-1. `poll_load_task`: check whether the HTML file has finished loading and advance
-   the session state if so.
-2. `queue_frame`: capture the current `FrameInput` for injection. Data sources
-   included (audio, interaction, sensor, media, lighting, net) are gated per-effect
-   by metadata tags to avoid injecting unnecessary payload.
-3. `poll_in_flight_render`: check whether the previous render request has returned
-   a completed frame. If so, latch it into `last_canvas`.
-4. `try_submit_queued_frame`: if the worker is idle, submit the queued frame input
-   as a new render request.
-
-The output is the **most recently completed frame**, not a synchronous per-tick
-render. Servo renders on its own thread; the completed frame (GPU-imported, or CPU
-pixel readback on the fallback path) arrives one or more ticks later. While a frame is in flight, `render_into` returns the previous canvas. During
-initial load before any frame is ready, the page has nothing to draw:
-`render_output` and `render_cpu_output` return `Pending`, and `render_into` leaves
-its target transparent. A page whose load fails draws nothing from then on.
-
-### Animation cadence
-
-By default, HTML canvas effects and WebGL2 shader effects run with
-`AnimationCadence::MatchRenderLoop`: the host submits a new render request each
-tick. Display-category effects instead take a fixed cadence cap.
-
-Separately from cadence, HTML effects that declare neither a `webgl` nor a `canvas2d`
-renderer tag run in `host_driven_animation` mode. In that mode the per-tick frame
-payload calls the page's render entry point directly, so the host drives every painted
-frame. Tagging an effect `webgl` or `canvas2d` turns the mode off, leaving the page's
-own `requestAnimationFrame` loop to drive its animation inside Servo while the host
-reads back whatever the page has most recently painted. On macOS host-driven animation
-is always on regardless of tags. The meta parser inserts both tags automatically from
-the effect's `renderer=` meta.
-
-### Display face sessions
-
-When `metadata.category == EffectCategory::Display`, the factory calls
-`ServoRenderer::new_display_face()` instead of `ServoRenderer::new()`. This sets the
-`ServoProducerRole` to `DisplayFaceHtml`, affecting telemetry tracking and frame
-payload assembly. The daemon calls `set_display_descriptor` before
-`init_with_canvas_size` so the face can adapt its layout to device truth (shape, safe
-area, FPS policy) before the first frame. See [display faces](@/effects/display-faces.md)
-for the full face authoring contract.
-
-### GPU framebuffer import
-
-Servo GPU framebuffer import ships on all three platforms and is governed by the
-`rendering.servo_gpu_import.mode` config key (`ServoGpuImportMode`, default
-`auto`): `auto` attempts import when startup capabilities indicate it can work
-and falls back to CPU readback otherwise, `on` requires import and reports frame
-errors instead of silently reading back, and `off` disables it. When import is
-active the renderer submits with a GPU preference via
-`try_submit_queued_frame_with_gpu_preference`, and
-the `render_output` override returns `EffectRenderOutput::Gpu(ImportedEffectFrame)`,
-bypassing the CPU readback entirely (on Linux the zero-copy path goes through the
-`hypercolor-linux-gpu-interop` crate). CPU readback remains the fallback path,
-not the only path. This import lane is entirely separate from the unimplemented
-`EffectSource::Shader` lane.
-
-### Circuit breaker
-
-`circuit_breaker.rs` tracks consecutive Servo render failures per session. After a
-configurable threshold, the session enters an exponential-backoff cooldown before new
-renders are submitted. This prevents a single broken HTML effect from poisoning the
-shared Servo worker process.
-
----
-
-## GPU compositor lane
-
-The scene compositor (SparkleFlinger, in
-`crates/hypercolor-daemon/src/render_thread/sparkleflinger/`) has a shipped GPU
-lane alongside its CPU path. The `compositor_acceleration_mode` config key
-selects it (`RenderAccelerationMode`, default `auto`). At daemon startup the
-mode is resolved against a wgpu adapter probe: `auto` takes the GPU lane when a
-compatible non-software adapter passes the probe and falls back to CPU with a
-recorded reason otherwise; `gpu` requires the lane and refuses software
-adapters; `cpu` forces the CPU path. SparkleFlinger is then constructed with the
-resolved mode, and a runtime GPU failure downgrades the compositor back to the
-CPU path rather than dropping frames.
-
-On the GPU lane, per-producer surfaces upload to textures and the blend,
-transform, and preview passes run as wgpu compute shaders. Spatial sampling runs
-on the GPU too (`gpu_sampling.rs`, `sample.wgsl`): the prepared zone plan
-becomes a buffer of per-LED sample points (nearest, bilinear, area, or
-Gaussian, whose kernel weights ride in their own buffer), and sampled
-`ZoneColors` return through triple-buffered async readback slots so the render
-thread never blocks on the GPU. A multi-zone scene samples each zone's own
-texture with that zone's plan in one dispatch rather than the composed canvas
-(Spec 86).
-
-Area sampling is where the GPU lane changes the algorithm, not just the venue.
-Instead of the CPU path's `(2r+1)²` reads per LED, the compositor builds a
-summed-area table over the composed canvas (`gpu_area_sat.rs`, `area_sat.wgsl`):
-workgroup prefix scans accumulate 64-bit-wide per-channel sums in 256-wide
-tiles, and a hierarchical scan (`area_hierarchy.wgsl`) stitches the tiles into
-full-canvas prefix sums. Any-radius area samples then cost four table lookups.
-
-Resource management on this lane is transactional. Zone sampling plans and
-projected-scene resources are prepared first (`prepare_zone_sampling_plan`,
-`prepare_projected_scene_resources`, `prepare_canvas_resize`), producing a
-preparation object that is either applied atomically (`apply_zone_sampling_plan`
-activates the new layout's sample-point buffers, keyed by plan generation) or
-discarded with a fallback, so a failed allocation never leaves the compositor
-holding half-built state. Display finalize also runs on the GPU
-(`display_finalize.wgsl`): scene and face textures blend per display (replace,
-alpha, tint, luma-reveal, add, screen modes) with brightness, edge, and viewport
-transforms, writing both RGBA output and YUV420 planes through its own
-triple-buffered readback set.
-
-## Native shader lane status ⚡
-
-There is no runnable wgpu compute or fragment **shader-effect** lane in the
-current release; the GPU compositor lane above is what runs on the GPU today.
-
-The planned architecture has `EffectSource::Shader` dispatching to a `WgpuRenderer`
-with the effect-renderer acceleration resolver enabling it. Neither exists as
-callable code today. The factory returns an error for `Shader` sources, and the
-effect-renderer resolver returns an error for `Gpu` mode. When this path lands it
-will be documented in a dedicated page and the resolver will return a real GPU
-resolution.
-
-If you need GLSL today, the correct path is **GLSL-as-WebGL2 via the TypeScript SDK**:
-see [GLSL effects](@/effects/glsl-effects.md).
-
----
-
-## Cross-links
-
-- [Render pipeline](@/architecture/render-pipeline.md): the compositor and
-  FPS controller that call into `EffectPool`.
-- [Event bus](@/architecture/event-bus.md): how completed canvas frames are published
-  downstream to devices and the preview WebSocket channel.
-- [Adding an effect](@/contributing/adding-an-effect.md): how to implement and
-  register a compiled-in `EffectRenderer` in `builtin/`.
-- [GLSL effects](@/effects/glsl-effects.md): GLSL fragment shaders running as WebGL2
-  inside Servo.
-- [Display faces](@/effects/display-faces.md): full-screen HTML faces for LCD devices,
-  the `Display` category, and the `set_display_descriptor` contract.
-- [Native Rust effects](@/effects/native-rust-effects.md): authoring compiled-in Rust
-  `EffectRenderer` implementations: `FrameInput`, `Canvas` API, controls, registration,
-  and testing.
+This page covers the code that draws a layer: how the daemon picks a renderer for an effect, what that renderer receives each frame, how HTML pages run inside Servo, how media is decoded, and how the GPU compositor puts the results together. For where these steps sit in a frame, read [Render pipeline](@/architecture/render-pipeline.md) first.
+
+If you want to write an effect, start with [Creating effects](@/effects/creating-effects.md) instead. This page is for people changing the engine.
+
+## How an effect gets a renderer
+
+An effect's metadata has an `EffectSource`, defined in `crates/hypercolor-types/src/effect.rs`. The factory in `crates/hypercolor-core/src/effect/factory.rs` turns it into a renderer:
+
+| Source | Renderer | Notes |
+|---|---|---|
+| `Html { path }` | `ServoRenderer` | Runs the page in Servo. Covers TypeScript canvas effects, raw HTML, and GLSL effects, which the SDK ships as WebGL2. Needs the `servo` build feature |
+| `Native { path }` | A Rust type in `effect/builtin/` | Compiled in and drawn on the CPU. The path is not a file on disk; its stem (`solid_color`, for example) is the name looked up by `create_builtin_renderer` |
+| `Shader { path }` | None | Reserved. The factory returns an error: `shader effect '<name>' is not runnable yet` |
+
+There is no native GPU shader renderer. If you have a fragment shader, ship it through the SDK as described in [GLSL effects](@/effects/glsl-effects.md). The compositor does run on the GPU, but that is a separate piece of code with its own setting, covered [below](#gpu-compositor).
+
+An HTML effect in the `Display` category is a face for an LCD screen. The factory builds it with `ServoRenderer::new_display_face()`, which runs at a fixed cadence and is told the screen's shape and safe area before the page loads. See [Display faces](@/effects/display-faces.md).
+
+## The renderer trait
+
+Every renderer implements `EffectRenderer` from `crates/hypercolor-core/src/effect/traits.rs`. Three methods do the work, and the rest have defaults:
+
+| Method | When it is called |
+|---|---|
+| `init_with_canvas_size` (defaults to `init`) | Once, before the first frame |
+| `apply_controls` | When control values change, with one ordered batch |
+| `render_into` | Every frame, with a canvas to draw into |
+
+The optional ones matter when a renderer does work outside those calls:
+
+| Method | Override it when |
+|---|---|
+| `render_output`, `render_cpu_output`, `advance_output` | Frames can stay on the GPU, or may not be ready yet |
+| `initialize_controls` | Loading a full set of controls differs from applying a change |
+| `set_display_descriptor`, `bind_asset_library` | The renderer needs to know its screen, or reads uploaded assets |
+| `is_warming` | It has nothing real to show yet, such as a page that is still loading. The render loop will not park while anything is warming |
+| `park` | It keeps working between frames. Called when the loop stops asking for frames; the next render call resumes it |
+| `has_failed` | It has given up on its content and only a rebuild will help |
+| `preview_canvas` | It has a second picture worth previewing |
+| `destroy` | It holds resources to release. This one is required, even if empty |
+
+`render_output` returns an `EffectRenderOutput`: a CPU canvas, a GPU texture (`Gpu`, with the `servo-gpu-import` feature), or `Pending` when no finished frame exists yet. A renderer that returns `Pending` contributes nothing to that frame.
+
+The trait is `Send` but not `Sync`, because Servo is tied to one thread. A renderer belongs to exactly one owner at a time, and in the daemon that owner is the render thread.
+
+### What a renderer receives
+
+`render_into` gets a `FrameInput`:
+
+| Field | Contents |
+|---|---|
+| `time_secs`, `delta_secs` | Seconds since the effect started, and since the previous frame |
+| `frame_number` | A counter from 0 |
+| `canvas_width`, `canvas_height` | The current canvas size, which can change while running |
+| `audio` | The latest audio analysis; silence when no source is active |
+| `interaction` | Keyboard, pointer, MIDI, and device touch state |
+| `screen` | The latest screen capture, if any. A capture that lives on the GPU has no pixels for a CPU renderer to read |
+| `sensors` | System sensor readings |
+| `sources` | Now-playing media, network throughput, what the rig is showing, and where device touch surfaces sit on the canvas |
+
+Animate from `time_secs` or `delta_secs`. The frame rate adapts, so `frame_number` does not advance at a steady pace. [Native Rust effects](@/effects/native-rust-effects.md) works through a complete renderer.
+
+## The effect pool
+
+`EffectPool` (`effect/pool.rs`) keeps the live renderers, one per layer per zone. When the scene plan, the canvas, or the effect catalog changes, the pool is reconciled with what the scene now needs:
+
+1. **Prepare.** Controls are checked first, then replacement renderers are built. If anything fails, the live pool has not been touched.
+2. **Commit.** The new renderers go live, and the ones no longer needed are destroyed.
+
+Layers whose effect did not change keep their renderer and receive only the control values that differ. When a layer is replaced by another one with the same effect and controls in the same zone, the new layer takes over the existing renderer, so the page, its clock, and its last frame survive and nothing flashes. A renderer that has failed is never handed on this way, which is why applying an effect again is enough to restart a broken page.
+
+A layer can point at an effect that is not installed. The pool marks it unavailable, and it starts drawing once the effect appears in the catalog.
+
+Controls bound to a sensor are evaluated every frame, smoothed, and sent to the renderer only when the mapped value has moved.
+
+## The effect catalog
+
+`EffectRegistry` (`effect/registry.rs`) holds the metadata of every known effect. It scans the effect directories at startup, watches them for changes, and reloads a single file when that is all that changed. Each structural change advances a generation number, which tells the render loop to reconcile its pool.
+
+Effect ids are derived, not random, so they are the same after a restart:
+
+- a bundled HTML effect's id comes from its file name without the extension, so it is the same on every install;
+- any other HTML file's id comes from its path;
+- a built-in Rust effect's id is fixed in code.
+
+Renaming or moving your own HTML effect therefore gives it a new id, and scenes that used the old id no longer find it.
+
+## Servo
+
+HTML effects run in [Servo](https://servo.org), a browser engine built into the daemon. All pages share one Servo worker thread. Each layer has its own session with that worker: its own page, its own size, and at most one frame being drawn at a time.
+
+### A frame from a page
+
+`ServoRenderer` never waits for the browser. On each call it:
+
+1. checks whether the page has finished loading;
+2. records this frame's inputs, merging them with any that have not been sent yet;
+3. collects the previous request if the worker has finished it;
+4. sends the recorded inputs as a new request if the page is free;
+5. returns the most recent finished frame.
+
+A page's picture is therefore always slightly behind its input, by a frame or more. A slow page shows older frames without delaying anyone else's.
+
+Pages are given only the data they ask for. Media, network, lighting, and sensor data are sent when the effect's metadata calls for them, so a plain canvas effect does not pay for a stream it never reads.
+
+### Who drives the animation
+
+A page tagged `canvas2d` or `webgl` animates itself with `requestAnimationFrame`, and the daemon reads back what it has painted. The metadata parser adds those tags automatically from what the page uses. A page with neither tag is driven by the host, which calls its render function once per frame. On macOS every page is host-driven.
+
+### Getting the pixels out
+
+With the `servo-gpu-import` feature, a finished page stays on the GPU and the compositor reads it as a texture. The mechanism differs by platform (shared GL and Vulkan memory on Linux, IOSurface on macOS, shared D3D11 textures on Windows), and each lives in its own interop crate. `rendering.servo_gpu_import.mode` controls it:
+
+| Mode | Behavior |
+|---|---|
+| `auto` (default) | Uses import when the startup check says it will work, otherwise copies pixels through the CPU |
+| `on` | Requires import, and reports an error for a frame that cannot use it |
+| `off` | Always copies through the CPU |
+
+### When a page misbehaves
+
+- **It fails to load, or stops responding.** The renderer marks itself failed and draws nothing more. Reapplying the effect builds a new session. The error reaches the API as an `EffectError` event, and `GET /api/v1/effects/console` shows what the page logged.
+- **The Servo worker cannot be reached.** A circuit breaker guards access to the shared worker. After three failures in a row it refuses new attempts for 30 seconds, and doubles that wait up to five minutes while failures continue.
+- **It is removed.** Closing a page is queued on the worker, so a slow close never holds up the lights.
+
+Servo's timings and failure counts are in the system status under `status.effect_health`.
+
+## Media layers
+
+Images, animations, and video are decoded on a worker thread and never on the render thread (`effect/media/`). A clip that fits the decode budget is decoded once and kept in memory. A longer one is streamed, with a few frames ready ahead of the playback position, so memory use depends on the window and not on the length of the clip.
+
+Video goes through `hypercolor-video-decode`, which uses what the platform already has: Media Foundation on Windows, AVFoundation on macOS, and an `ffmpeg` process on Linux. Nothing is linked in. On a machine without a decoder, the layer reports an error and the daemon keeps running. Lottie animations need the `media-lottie` build feature.
+
+## GPU compositor
+
+SparkleFlinger lives in `crates/hypercolor-daemon/src/render_thread/sparkleflinger/` and has a CPU version and a wgpu version. `effect_engine.compositor_acceleration_mode` picks one when the daemon starts:
+
+| Mode | Behavior |
+|---|---|
+| `auto` (default) | Uses the GPU if an adapter passes a startup probe and is not a software renderer. Otherwise uses the CPU and records why |
+| `gpu` | Requires the GPU, and refuses to start without a suitable one |
+| `cpu` | Always uses the CPU |
+
+On the GPU, blending, transforms, LED sampling, preview scaling, and the final pass for LCD screens are all compute shaders, stored as `.wgsl` files beside the Rust code. Four things about it are worth knowing before you change it:
+
+- **Readback is asynchronous.** Sampled LED colors come back through a small ring of buffers. The render thread asks whether a result is ready and carries on if it is not.
+- **Area sampling uses a summed-area table.** The CPU version reads every pixel under each LED's rectangle. The GPU version first builds a table of running totals (`gpu_area_sat.rs`), after which a rectangle of any size costs four lookups.
+- **Resources are prepared, then applied.** Methods come in pairs, such as `prepare_canvas_resize` and `apply_canvas_resize`. All allocation happens in the first half, so running out of memory leaves the current state intact.
+- **It does not quietly copy GPU frames back to the CPU.** If a composition fails and every source is in CPU memory, that frame is composed on the CPU and reported with a fallback backend. If any source is a GPU texture, nothing is composed for that frame and a warning is logged, because reading the texture back would stall the loop.
+
+Set `HYPERCOLOR_GPU_TIMING=1` when starting the daemon to measure each pass.
+
+## Related pages
+
+- [Render pipeline](@/architecture/render-pipeline.md): the frame these renderers run inside.
+- [Native Rust effects](@/effects/native-rust-effects.md) and [Adding an effect](@/contributing/adding-an-effect.md): writing and registering a renderer.
+- [Display faces](@/effects/display-faces.md): HTML pages for LCD screens.
+- [Effect performance](@/effects/performance.md): what makes a page slow.
