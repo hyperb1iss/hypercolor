@@ -1,11 +1,8 @@
 //! Shared status banner — the tokenized warning/error strip shown under a
 //! page header (named-scene warnings, degraded-effect notices).
 //!
-//! Replaces the hand-painted `rgba(241, 250, 140, …)` / `rgba(255, 99, 99, …)`
-//! banners that Effects and Displays duplicated wholesale. Color rides the
-//! `--status-warning` / `--status-error` semantic tokens plus the `.accent-*`
-//! `--glow-rgb` mechanism for the soft outer glow, so both themes stay
-//! correct without raw triplets in component source.
+//! Color rides the `--status-warning` / `--status-error` semantic tokens, so
+//! both themes stay correct without raw triplets in component source.
 
 use leptos::prelude::*;
 use leptos_icons::Icon;
@@ -23,19 +20,14 @@ pub enum StatusBannerTone {
 }
 
 impl StatusBannerTone {
-    /// Container classes: tokenized border/background plus the `--glow-rgb`
-    /// accent class driving the outer glow.
+    /// Container classes: tokenized border and background.
     #[must_use]
     pub fn container_class(self) -> &'static str {
         match self {
             Self::Warning => {
-                "accent-yellow rounded-xl border border-status-warning/24 bg-status-warning/8 \
-                 px-4 py-3 shadow-[0_0_24px_rgba(var(--glow-rgb),0.08)]"
+                "rounded-xl border border-status-warning/30 bg-status-warning/8 px-4 py-3"
             }
-            Self::Error => {
-                "accent-red rounded-xl border border-status-error/28 bg-status-error/10 \
-                 px-4 py-3 shadow-[0_0_24px_rgba(var(--glow-rgb),0.10)]"
-            }
+            Self::Error => "rounded-xl border border-status-error/30 bg-status-error/10 px-4 py-3",
         }
     }
 
@@ -43,32 +35,28 @@ impl StatusBannerTone {
     #[must_use]
     pub fn icon_class(self) -> &'static str {
         match self {
-            Self::Warning => "mt-0.5 shrink-0 text-status-warning/90",
-            Self::Error => "mt-0.5 shrink-0 text-status-error/95",
+            Self::Warning => "mt-0.5 shrink-0 text-status-warning",
+            Self::Error => "mt-0.5 shrink-0 text-status-error",
         }
     }
 
-    /// Uppercase kicker color class.
+    /// Title color class.
     #[must_use]
     pub fn title_class(self) -> &'static str {
         match self {
-            Self::Warning => {
-                "text-caption font-semibold uppercase tracking-[0.16em] text-status-warning/82"
-            }
-            Self::Error => {
-                "text-caption font-semibold uppercase tracking-[0.16em] text-status-error/85"
-            }
+            Self::Warning => "text-xs font-semibold text-status-warning",
+            Self::Error => "text-xs font-semibold text-status-error",
         }
     }
 }
 
-/// Tokenized warning/info banner: icon, uppercase kicker, emphasized subject
+/// Tokenized warning/error banner: icon, title, emphasized subject
 /// + detail body, and an optional trailing action passed as children.
 #[component]
 pub fn StatusBanner(
     /// Visual tone (warning yellow / error red).
     tone: StatusBannerTone,
-    /// Short uppercase kicker line.
+    /// Short title line, in sentence case.
     #[prop(into)]
     title: String,
     /// Emphasized subject opening the body line.

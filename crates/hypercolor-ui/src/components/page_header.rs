@@ -93,10 +93,10 @@ pub fn PageHeader(
         <header class="page-header sticky top-0 z-30 shrink-0 glass-subtle page-header-elevation">
             // Phone rows are 48px + 40px (88px total) versus the desktop
             // 60px + 44px; both are fixed so content never shifts Y on
-            // navigation at either size. The title is shrink-proof on
-            // phones; trailing content shrinks and pages diet it instead.
+            // navigation at either size. The title never shrinks;
+            // trailing content does, and pages diet it instead.
             <div class="h-12 md:h-[60px] px-4 md:px-6 flex items-center justify-between gap-3 md:gap-4">
-                <div class="min-w-0 max-md:shrink-0 flex items-center gap-3 max-md:gap-2.5">
+                <div class="shrink-0 flex items-center gap-3 max-md:gap-2.5">
                     // The sidebar carries the brand on desktop; with it
                     // hidden below md, the mark anchors every page header.
                     <img
@@ -114,7 +114,7 @@ pub fn PageHeader(
                         </h1>
                     </div>
                 </div>
-                <div class="flex items-center gap-3 shrink-0 max-md:gap-2 max-md:min-w-0 max-md:shrink">
+                <div class="flex min-w-0 items-center gap-3 max-md:gap-2">
                     {header_trailing.map(|t| (t.children)())}
                 </div>
             </div>

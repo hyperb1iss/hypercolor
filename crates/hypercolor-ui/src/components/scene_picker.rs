@@ -912,7 +912,7 @@ fn NameForm(
                 {on_delete.map(|on_delete| view! {
                     <button
                         type="button"
-                        class="mr-auto rounded-lg px-2.5 py-1.5 text-xs text-status-error/80 transition-colors \
+                        class="mr-auto rounded-lg px-2.5 py-1.5 text-xs text-status-error transition-colors \
                                hover:bg-status-error/10 hover:text-status-error btn-press max-md:min-h-11"
                         on:click=move |_| on_delete.run(())
                     >
