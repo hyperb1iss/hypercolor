@@ -10,7 +10,7 @@ device-support request.
 
 ## Reading the report
 
-`python3 scripts/coverage.py` prints four groups. It asks `GET /devices/coverage` first
+`python3 scripts/coverage.py` prints every device under its owner. It asks `GET /devices/coverage` first
 and rebuilds the same picture from `GET /devices`, `GET /devices/unclaimed`, and the
 host's USB inventory diffed against `GET /drivers` when the daemon predates those routes
 (they answer 404 with the code `device_not_found`, because the path falls into
@@ -55,7 +55,7 @@ wireless, application-specific); a pure HID device or a vendor-specific one stay
 visible because RGB controllers live there. `--all` shows everything. When in doubt, the
 owner knows what the thing is.
 
-The fallback also has a fifth group, **known to a native driver, not adopted**: the
+The fallback also has a group of its own, **known to a native driver, not adopted**: the
 VID:PID is in an enabled driver's protocol table, yet the daemon has no device for it.
 That is a permissions story (udev rules, hidraw access) or another program holding the
 handle, never a coverage decision; fix the access and rescan before reading further.

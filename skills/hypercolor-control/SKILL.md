@@ -1,444 +1,172 @@
 ---
 name: hypercolor-control
 description: >-
-  Use this skill when an agent needs to inspect or control a running
-  Hypercolor daemon, browse or activate effects, patch live controls, adjust
-  brightness, manage scenes and snapshots, or install built HTML effects from an
-  authoring workspace. Triggers on "hypercolor", "list effects", "apply
-  effect", "patch controls", "install effect", "rescan effects", "brightness",
-  "scene", "snapshot scene", or any request to control the daemon from Claude Code.
+  Control RGB lighting through a running Hypercolor daemon, over its MCP tools, the
+  `hypercolor` CLI, or REST. Use it whenever someone wants something done to their lights:
+  "turn off the lights", "make my keyboard blue", "dim the case", "something calm for
+  tonight", "party mode", "only the desk", "put it back how it was", "save this look", "switch
+  to Movie Night", "put a clock on my AIO screen", "turn it red when the build fails", "dim
+  at 11pm". Use it too when lights misbehave: a dark or missing device, wrong colors, stutter
+  or low fps, no reaction to music, keys, or the screen. Covers effects, colors, brightness,
+  power, zones, layers, scenes, screens (LCD faces), presets, devices, diagnosis, and undoing
+  a change. For writing a new effect use effect-livecoding; for mapping a PC build use
+  rig-setup.
 ---
 
-# Hypercolor Control
+# Hypercolor control
 
-Hypercolor exposes three control surfaces. Choose the right one before acting.
+These are somebody's real lights, and they are looking at them. Read what is on, change the
+smallest thing that does the job, look at the result, and leave a way back.
 
-- **MCP tools** are the canonical agent surface: twenty-two typed tools the daemon serves directly, reachable in Claude Code as `mcp__hypercolor__<tool>`. Prefer them when they are connected.
-- **Bare `hypercolor`** is the Rust system CLI for the daemon on `localhost:9420`. It covers everything MCP does not: devices, driver and device control surfaces, layouts, library, audio, permissions, config, and daemon lifecycle.
-- **`bunx hypercolor`** inside an effect workspace is the Bun authoring CLI for building, validating, and installing HTML effects.
+## Pick a surface
 
-## MCP tools
+| Use | When |
+|---|---|
+| **MCP tools**, such as `set_effect` | They are connected. Typed, and the only surface that hands you images directly |
+| **`hypercolor` CLI** | You have a shell. Also needed for what MCP lacks: taking a scene off, snapshots, deleting scenes, layouts, pairing, config, the service |
+| **REST** on `http://localhost:9420/api/v1` | You have HTTP and nothing else, or the CLI is not on `PATH` |
 
-The daemon mounts its MCP server over Streamable HTTP at `/mcp`, and only when the
-daemon config carries `[mcp] enabled = true`. Until that flag is set the endpoint 404s
-and the CLI is the only route in.
+All of them act on the same live state, so mixing them is fine. `references/surfaces.md` has
+JSON shapes, REST equivalents, where the CLI binary hides on Windows and macOS, API keys,
+remote daemons, and how to turn MCP on.
 
-Twenty-two tools, six resources, four prompt templates. Selector arguments (`query`,
-`name`, `zone`, `layer`, `device`, `effect`, `effect_id`, and each entry of `outputs`)
-all resolve in one fixed order: exact serialized ID, then exact case-insensitive name,
-then a unique case-insensitive name substring. An ambiguous substring fails with the
-candidate list instead of guessing. The exception is `zone` on `set_effect`,
-`set_color`, `set_brightness`, and `set_output_power`: ID or exact name only.
+`bunx hypercolor` is a different program: the effect authoring tool of an SDK workspace.
 
-Read-only:
+## The loop
 
-- `get_status` (no arguments): active effect, brightness, the lighting `zones`, connected device count, FPS metrics, audio and screen input status, uptime
-- `get_devices` (`status` one of `all`, `connected`, `disconnected`; `driver_id`; `backend_id`)
-- `list_effects` (`category`, `audio_reactive`, `query`, `limit` default 20, `offset` default 0)
-- `list_scenes` (`enabled_only`)
-- `get_layout` (no arguments): device positions, zones, topology
-- `get_audio_state` (no arguments): levels, beat detection, spectrum
-- `get_sensor_data` (`label` optional): CPU, GPU, memory, raw component temperatures
-- `diagnose` (no arguments): canonical checks, summary counts, captured status snapshot
-- `openrgb_status` (no arguments): host installation, SDK probes, permissions, ownership, and native-first coverage
-- `capture_canvas` (`frames` 1-8 default 1, `interval_ms` default 250, `width` default 320, `format` one of `jpeg`, `png`): the composed canvas as image content blocks, one per frame, plus frame metadata. `fresh: false` means no new full-size frame arrived during the wait
-- `get_effect_console` (`after`, `limit` default 100, `effect`, `level` one of `debug`, `log`, `warn`, `error`): what HTML effect pages printed, including uncaught script errors with lines in the author's file, after a cursor
+1. **Read.** `get_status`, or `hypercolor status` and `hypercolor zones list`. Note each
+   zone's name, power, brightness, effect, and which scene it shows.
+2. **Pick a way back** before you replace anything (below).
+3. **Change one thing, once.** Search the catalog, choose, apply. Do not audition five
+   effects on lights someone is sitting next to.
+4. **Look.** `capture_canvas`, or `hypercolor effects capture -o look.png` and view the file.
+   Then read the state back.
+5. **Say what changed** and the command that undoes it.
 
-Mutating, not destructive:
+## What you are changing
 
-- `set_brightness` (`brightness` 0-100, required, plus `zone`) sets global brightness, or one zone's with `zone`
-- `set_output_power` (`state` one of `running`, `paused`, required, plus `zone`) pauses or resumes all output without discarding the active effect, controls, preset provenance, or scene state. With `zone` it switches only that zone on or off, and the result's `global_state` shows whether output is running at all
-- `adjust_controls` (`zone` and `layer` required, plus `values` and `clear_bindings`) atomically patches one live layer
-- `create_scene` (`name` required, plus `description`, `enabled`, `mutation_mode` one of `live`, `snapshot`, and `zones`, the zones it covers by ID or exact name, every zone when omitted) creates a scene with nothing in its zones yet
-- `add_layer` (`effect` required, plus `zone`, `outputs`, `blend`, `opacity`, `controls`) stacks one effect on top of a zone's layers without replacing anything. `zone` defaults to the primary zone. `outputs` limits the layer to part of the zone: each entry names one output, or a device for every output of it the zone holds. Leave it out for the whole zone. Every call adds another layer
+- A **zone** is a part of the rig with its own effect, brightness, and power. Zones belong to
+  the rig and stay the same under every scene. The one with role `primary` always exists.
+- A **scene** is a saved look for some or all zones. Several can be on at once, and each zone
+  shows the topmost scene that covers it. **Default** lies under everything.
+- A **layer** is one effect (or image, or screen capture) in a zone's stack.
+- A **face** is what a screen such as a pump LCD shows. Screens are not lighting zones.
 
-Destructive. These six are the ones the tool definitions flag `destructive`, because
-each replaces or clears state that no single-field undo restores. Read current state
-before calling them:
+There is no single "current effect" once a rig has several zones. "Make the theater blue" is
+one zone; "turn the lights off" is the rig. When a request could be either, the zone list
+usually settles it.
 
-- `set_effect` (`query` required, plus `zone`, `controls`, and `transition`) replaces one zone's whole-zone layers with one effect, the primary zone's when `zone` is omitted. It also switches that zone on and resumes paused output, as turning on a light with an effect would. Layers that `add_layer` limited to some outputs stay on top. `transition` is an object, `{"type": "cut"}`, never the bare string.
-- `set_color` (`color` required, plus `zone` and `brightness`) sets a solid color on one zone, the primary zone when `zone` is omitted, switching it on and resuming output as `set_effect` does. `color` accepts CSS names, hex, `rgb()`, `hsl()`, or a natural-language description.
-- `clear_zone` (`zone` optional) clears one non-display zone's layer stack, scoped layers included, except a layer scoped only to screens. Omitting `zone` clears every non-display zone and quiesces output.
-- `activate_scene` (`name` required, plus `transition_ms` default 1000 and `zones`, to put it on in some of the zones it covers; `Default` takes saved scenes off)
-- `set_display_face` (`device` required, plus `effect_id`, `clear`, `scope` one of `default`, `scene`, and `controls`)
-- `install_effect` (`html` required, plus `file_name`) validates and installs one HTML page, replacing an installed effect with the same file name in place. It returns `console_after`, the console cursor to read the new page's output from. Writing or debugging an effect is its own loop: follow the `effect-livecoding` skill
+**What happens when you leave the zone out differs by action.** Effects, colors, `patch`, and
+`reset` go to the primary zone. Brightness, power, and `effects stop` cover the whole rig.
 
-Resources: `hypercolor://state`, `hypercolor://zones`, `hypercolor://devices`,
-`hypercolor://effects`, `hypercolor://scenes`, `hypercolor://audio`. Prompt templates:
-`mood_lighting`, `troubleshoot`, `setup_automation`, `openrgb_setup`.
+## Common requests
 
-### Control values have two wire forms
+Leave out the zone for the default described above. CLI commands start with `hypercolor`.
 
-They are not interchangeable, and sending the wrong one is a hard parse failure.
+| Ask | MCP | CLI |
+|---|---|---|
+| Lights off, keep the look | `set_output_power {state:"paused"}` | `effects pause` |
+| Back on | `set_output_power {state:"running"}` | `effects resume` |
+| One zone off or on | `set_output_power {state, zone}` | `zones off Desk`, `zones on Desk` |
+| Dim | `set_brightness {brightness:40, zone?}` | `brightness set 40 [--zone Desk]` |
+| A plain color | `set_color {color:"dodgerblue", zone?}` | `effects activate "Solid Color" --param color=#1e90ff [--zone Desk]` |
+| Find an effect | `list_effects {query, category, audio_reactive}` | `effects list --search wave`, `--category ambient`, `--audio` |
+| Apply an effect | `set_effect {query:"Borealis", zone?, controls?}` | `effects activate borealis --param speed=3 [--zone Desk]` |
+| Tune it | `adjust_controls {zone, layer, values}` | `effects patch --param speed=2 [--zone Desk]` |
+| Add on top, keep the rest | `add_layer {effect, zone?, outputs?, blend?, opacity?}` | none; use MCP or REST |
+| Put a scene on | `activate_scene {name, zones?}` | `scenes activate "Movie Night" [--zone Theater]` |
+| Take that scene off | none; use the CLI or REST | `scenes deactivate "Movie Night"` |
+| Save the current look | none; use the CLI or REST | `scenes snapshot "Evening" [--zone Desk]` |
+| Put a face on a screen | `set_display_face {device, effect_id}` | none; use MCP, REST, or Studio |
 
-`adjust_controls` takes canonical typed control values, adjacently tagged as
-`{"kind": ..., "value": ...}`. Its own arguments wrap them alongside the two
-selectors it needs:
+Read a control's real range before you set it: `list_effects` over MCP, or
+`effects info borealis -j`. Ranges are per effect. One `speed` runs 1 to 10, another 0 to
+100, so avoid the CLI's `--speed` and `--intensity` shorthands and pass `--param`.
 
-```json
-{
-  "zone": "Desk",
-  "layer": "1f0a7c2e-4b91-4f0e-9a6d-2c8f5b31d7e4",
-  "values": { "speed": { "kind": "float", "value": 0.5 }, "trails": { "kind": "bool", "value": true } },
-  "clear_bindings": ["speed"]
-}
-```
+The same two calls return the effect's **presets**, which are looks its author tuned and
+often the quickest good answer. Pass a preset's `controls` to `set_effect` as plain values, or
+apply it by ID: `POST /api/v1/effects/{effect}/presets/{preset}/apply` `{"zone":"Desk"}`.
 
-`layer` resolves by ID, exact name, or unique name substring, but layers that
-`set_effect`, `hypercolor effects activate`, and `POST /effects/{id}/apply`
-create carry no name at all, and the selector admits unnamed candidates only at
-the ID stage. So in practice you read `GET /api/v1/scene` and pass the layer's
-UUID. A name works only for a layer somebody explicitly named.
+## Leave a way back
 
-The REST route `PATCH /api/v1/scene/zones/{zone}/layers/{layer}/controls` takes
-the same control values but a **different body**. `PatchControlsRequest` is
-`deny_unknown_fields` over exactly `values` and `clear_bindings`; the zone and
-layer live in the path, so including them in the body is a hard parse failure,
-not an ignored extra:
+`set_effect`, `set_color`, and `clear_zone` replace a zone's layers, and there is no undo
+command. Worse, when the zone shows a saved scene whose `mutation_mode` is `live`, your edit
+is **saved into that scene**. Choose one of these first.
 
-```json
-{
-  "values": { "speed": { "kind": "float", "value": 0.5 } },
-  "clear_bindings": ["speed"]
-}
-```
-
-Kinds are `null`, `bool`, `int`, `float`, `text`, `secret_ref`, `ip`, `mac`, `duration`,
-`color_rgb`, `color_rgba`, `color_linear`, `gradient`, `rect`, `enum`, `flags`, `list`,
-`map`, and `unknown`. The deserializer denies unknown fields, so a bare number where a
-tagged object belongs fails outright rather than falling back.
-
-`set_effect` and `set_display_face` take the other form: raw effect JSON, bare values
-admitted against the addressed control's own schema.
-
-```json
-{ "query": "Aurora", "controls": { "speed": 0.5, "palette": "Ocean" } }
-```
-
-## Scene and zone model
-
-There is no single global "active effect". Zones are partitions of the rig: each has an
-ID, a name, a role (`primary`, `display`, or `custom`), the device segments assigned to
-it, and a layout, and all of that stays the same under every scene. A scene is what zones
-show: an ordered bottom-to-top layer stack, a brightness, and an enabled flag for each
-zone it covers, which may be one zone or all of them. A layer is the addressable unit: it
-has a stable ID, an optional name, a source (an effect with its controls and control
-bindings, among others), blend mode, opacity, transform, and enabled flag.
-
-Activating a scene changes the zones it covers and nothing else, so several can be on at
-once. The live scene (`GET /api/v1/scene`) is every zone with what it shows, and each
-zone's `scene` names where that comes from. Activating it for some zones leaves the rest
-alone, even where it is already on. Deactivating gives zones back to the scene beneath;
-name the scene to take off that one and not one somebody put on since. When a zone's `scene.mutation_mode` is `snapshot`, the saved scene is locked:
-`adjust_controls`, `add_layer`, and `clear_zone` are refused there, while power,
-brightness, `set_effect`, and `set_color` always work and never change the saved scene.
-
-Owners often run one lighting zone per space ("Default zone" for the desk, "Theater"
-next door), so "make the theater blue" means one zone, not the rig. List the zones
-before acting on one: `get_status` (its `zones`), `hypercolor://zones`, or
-`hypercolor zones list`. Each row has the name, ID, role, `enabled`, brightness (0-100
-over MCP, 0.0-1.0 in CLI JSON), effect, member count, and the scene it shows. Pass a zone's ID or exact
-name (any case) as `zone` (MCP) or `--zone` (CLI). A part of a name is refused with a
-suggestion, so "Bed" never lands on "Bedroom"; an automation should store the ID,
-which survives renames. Screens' `display` zones are left out of these lists and
-refused as a zone; a screen's content goes through `set_display_face`.
-
-| Change one zone | MCP                                     | CLI                                                  |
-| --------------- | --------------------------------------- | ---------------------------------------------------- |
-| Effect          | `set_effect` or `set_color` with `zone` | `hypercolor effects activate Aurora --zone Theater`  |
-| Brightness      | `set_brightness` with `zone`            | `hypercolor zones set Theater --brightness 40`       |
-| Power           | `set_output_power` with `zone`          | `hypercolor zones off Theater`, `zones on Theater`   |
-| Clear           | `clear_zone` with `zone`                | `hypercolor effects stop --zone Theater`             |
-
-Omit the zone and content (`set_effect`, `set_color`, `effects activate`, `patch`,
-`reset`) goes to the primary zone, while brightness and
-power (`set_brightness`, `set_output_power`, `brightness`, `effects pause`) cover the
-whole rig and `effects stop` clears every zone. A zone's brightness scales beneath the
-global level, and a zone that is on stays dark while global output is paused. Setting
-an effect or color on a zone is the one zone verb that wakes everything: it turns the
-zone on and resumes paused output.
-
-- `adjust_controls` needs both a zone and a layer, because a zone can stack several effect layers.
-- `hypercolor effects patch` and `hypercolor effects reset` resolve the layer for you: the topmost whole-zone effect layer of `--zone`, or of the primary zone (or the first zone). When a zone stacks more than one effect, address the layer explicitly through `adjust_controls` or the REST route.
-
-Read the live document with `hypercolor effects list -j` for the catalog and
-`GET /api/v1/scene` for the zone and layer tree, whose layer IDs are what the patch
-routes expect.
-
-## Default workflow
-
-Start with state discovery before changing anything:
+**Trying something out: work in a scene of your own.** Everything beneath stays untouched.
 
 ```bash
-hypercolor status
-hypercolor effects list
-hypercolor scenes active
+hypercolor scenes create "Agent preview" --zone Desk
+hypercolor scenes activate "Agent preview" --transition 0
+hypercolor effects activate borealis --zone Desk
+# they say no thanks: the zone goes back to exactly what it showed
+hypercolor scenes delete "Agent preview" --yes
 ```
 
-When parsing output in automation, prefer JSON:
+Name the zones. A scene that covers every zone also covers the ones you never fill, and
+those go dark. If they love it, leave the scene on: it is already saved.
+
+**Changing the look for good: take a snapshot first.**
 
 ```bash
-hypercolor status -j
-hypercolor effects list -j
-hypercolor library presets list -j
+hypercolor scenes snapshot "Before tonight" --zone Desk
+hypercolor effects activate borealis --zone Desk
+# undo
+hypercolor scenes activate "Before tonight" --zone Desk
 ```
 
-`--json` and its `-j` shorthand are global flags, so they work on every subcommand.
+**Only MCP, no shell.** Note each zone's `scene` from `hypercolor://zones` first. Work in your
+own scene as above (`create_scene`, `activate_scene`, `set_effect`), then put the noted scene
+back on in the same zones with `activate_scene {name, zones}`. If the zone showed Default,
+that is `activate_scene {name:"Default", zones:["Desk"]}`. Your scene stays in the list until
+someone deletes it, so say so.
 
-## Daemon control
+- `activate_scene {name:"Default"}` without `zones` takes **every** saved scene off the rig,
+  including ones the owner put on. It is not an undo for your change.
+- Global brightness and global power belong to no scene. Write the old value down.
+- Delete only scenes you made. Ask before deleting, overwriting, or stopping anything else.
 
-Core runtime commands:
+## Things that surprise agents
 
-```bash
-hypercolor status
-hypercolor status --watch
-hypercolor status --watch --interval 2
-hypercolor effects list --search aurora
-hypercolor effects info "Aurora"
-hypercolor effects activate "Aurora" --param speed=6 --param palette=\"Ocean\"
-hypercolor effects patch --param speed=8
-hypercolor effects reset
-hypercolor effects pause
-hypercolor effects resume
-hypercolor effects stop
-hypercolor effects rescan
-hypercolor brightness get
-hypercolor brightness set 45
-hypercolor zones list
-hypercolor zones show Theater
-hypercolor brightness set 40 --zone Theater
-hypercolor scenes list
-hypercolor scenes snapshot "Evening"
-hypercolor scenes activate "Movie Night"
-hypercolor scenes activate "Movie Night" --zone Theater
-hypercolor scenes deactivate --zone Theater
-hypercolor scenes deactivate "Movie Night" --zone Theater
-hypercolor scenes activate default
-hypercolor diagnose --system
-```
+- **Names.** Zones and scenes need the complete name, in any case. Effects do too, though
+  spaces and punctuation don't matter (`bubble-garden` is Bubble Garden). MCP is looser: most
+  selectors also take a unique part of a name, but `zone` on `set_effect`, `set_color`,
+  `set_brightness`, and `set_output_power` does not. Store IDs in anything automated.
+- **Applying an effect turns lights on.** `set_effect`, `set_color`, and `effects activate`
+  switch the zone on and resume paused output for the whole rig.
+- **Re-applying resets.** Tune a running effect with a control patch. Applying it again puts
+  every control back to its default.
+- **`effects stop` is not `pause`.** Stop clears the layers. Pause keeps them.
+- **`adjust_controls` wants tagged values**: `{"speed": {"kind":"float","value":2}}`.
+  `set_effect` and `add_layer` want plain ones: `{"speed": 2}`. Details in
+  `references/surfaces.md`.
+- **A locked scene** (`mutation_mode: "snapshot"`) refuses layer and control edits. Choosing a
+  new effect works, and takes that scene off the zone.
+- **Brightness multiplies.** A zone at 20% under a global 50% is close to dark. MCP and CLI
+  arguments use 0 to 100; REST bodies and CLI JSON use 0.0 to 1.0.
+- **On a rig with several zones, `capture_canvas` is a composite**: each zone is drawn only
+  where its lights sit in the layout. For one zone's whole picture, save
+  `GET /api/v1/scene/zones/{zone}/frame?width=320` to a file and view that. Both show the
+  image before LED sampling and brightness, so neither proves a device lit up.
 
-`hypercolor status --watch` subscribes to the daemon's event WebSocket and re-renders on
-state change, rate-limited to one render per `--interval` seconds (default 1). It is the right way to observe a
-change landing; do not poll `hypercolor status` in a loop.
+## Schedules and triggers
 
-`effects pause` and `effects resume` patch global output power and are the
-non-destructive alternative to `effects stop`; `zones off` and `zones on` are the same
-for one zone. Pausing holds the active effect, its controls, and the scene exactly as
-they are, so resuming needs no re-apply. `effects stop` clears the live scene and
-cannot be undone that way.
+Hypercolor has no scheduler. Save the look as a scene, then have something else put it on: a
+cron job, a systemd timer, a Task Scheduler task, a Home Assistant automation, or a hook in
+the owner's build script. `references/automation.md` has a working recipe for each.
 
-The twelve `effects` subcommands are `list`, `activate`, `stop`, `pause`, `resume`,
-`info`, `patch`, `reset`, `rescan`, `install`, `console`, and `capture`. The last
-three are the effect authoring loop, covered by the `effect-livecoding` skill:
-`install` uploads one HTML file (`--activate` applies it), `console` prints effect
-script output after a cursor, and `capture` saves the composed canvas as an image.
-Spatial layout work is a separate top-level command tree:
+## When something is wrong
 
-```bash
-hypercolor layouts list
-hypercolor layouts active
-hypercolor layouts show "Desk"
-hypercolor layouts preview "Desk"
-hypercolor layouts apply "Desk"
-```
+Diagnose before you change anything. Start with `diagnose` or `hypercolor diagnose`, then
+follow the symptom in `references/troubleshooting.md`: dark rig, dark zone, dark device,
+missing device, wrong colors, stutter, no reaction to audio, keys, or screen, a crashed
+effect, and "who changed my lights".
 
-Beyond effects, zones, scenes, and brightness, the CLI also carries `devices`, `controls`,
-`drivers`, `layouts`, `audio`, `access`, `library`, `server`, `servers`, `service`,
-`config`, `diagnose`, `completions`, and `tui`. Run `hypercolor <command> --help` before
-guessing at a subcommand or flag.
+## References
 
-### OpenRGB fallback setup
-
-Call `openrgb_status` or use the `openrgb_setup` prompt before recommending the
-bridge. The CLI exposes `hypercolor openrgb status`, `hints`, `partition`,
-`start`, `stop`, and `resize <device> <zone> <size>`. Native drivers retain
-ownership until the user disables them. Ask for hub LED counts before resizing.
-
-Partition, start, and stop verify the daemon instance on the local filesystem;
-a forwarded remote daemon cannot authorize local process control. Resize saves
-a single zone without overwriting concurrent updates to other zones. A saved
-change may await bridge reconciliation; do not report physical output as
-verified until it has been checked.
-
-### Host-input and screen-capture permissions
-
-Screen-reactive and keyboard-reactive effects need OS-level authorization that the
-daemon cannot grant itself. When those inputs stay dark, request them explicitly rather
-than restarting anything:
-
-```bash
-hypercolor access authorize-input-monitoring
-hypercolor access authorize-screen-recording
-hypercolor access choose-screen-source
-```
-
-The three map onto `POST /api/v1/input/authorize`, `POST /api/v1/capture/authorize`, and
-`PUT /api/v1/capture/source`. Nothing prompts for them implicitly at startup, so the
-request has to be explicit. Each reports the grant owner that actually holds the
-permission, which
-is the fastest way to see that a grant landed on the app sidecar or a launchd service
-rather than the daemon you are talking to. `choose-screen-source` presents the platform
-picker, so it needs an owner that can show UI and returns the daemon's typed refusal when
-that owner is headless.
-
-## Diagnostics workflow
-
-When diagnosing a running daemon, query telemetry before asking for pasted logs:
-
-```bash
-just diagnose
-just diagnose -- --json
-hypercolor diagnose --system -j
-curl -s -X POST http://127.0.0.1:9420/api/v1/diagnose \
-  -H 'content-type: application/json' -d '{"system":true}'
-```
-
-Use `just windows-diagnose` only when Windows service/PawnIO/SMBus environment state matters; the daemon render/output telemetry itself is cross-platform.
-
-Read these fields first for LED jank:
-
-- `snapshot.render.latest_frame.output_frame_source` is `current_frame`, `published_frame`, or `routed_reuse`
-- `gpu_sample_stale`, `gpu_sample_deferred`, `gpu_sample_retry_hit`, `gpu_sample_queue_saturated`, `gpu_sample_wait_blocked`
-- `sample_us`, `push_us`, `publish_us`, `devices_written`, `total_leds`
-- `snapshot.device_output.items[]`: `backend_id`, `fps_sent`, `fps_queued`, `frames_dropped`, `avg_queue_wait_ms`, `avg_write_ms`, `last_error`
-- `snapshot.usb`: USB actor display-lane wait counters
-
-Interpretation:
-
-- Smooth display previews with LED jank usually means LED sampling/output freshness, not effect rendering.
-- `gpu_sample_stale=true` with `output_frame_source=published_frame` means LEDs reused older LED data while the visual path may still be smooth.
-- `output_frame_source=current_frame` with `gpu_sample_retry_hit=true`, low sample/push times, and `wake_late` warnings usually means the app is ready but the OS woke the render thread late. On Windows, inspect active compiler/linker jobs before changing rendering or device code.
-- `fps_queued` above `fps_sent`, rising `frames_dropped`, or high queue/write time points to device-output pressure.
-- Drops on queues capped below render FPS are normal latest-frame replacement when `fps_sent` is near that queue's target and write latency/errors are clean.
-- Multiple USB devices janking together points upstream or shared queue pressure; one device with errors points at that driver/transport.
-
-## Effect authoring commands
-
-The Bun authoring CLI has exactly four commands: `build`, `validate`, `install`, and
-`add`. Anything else prints the help text and exits 1.
-
-```bash
-bunx hypercolor build --all
-bunx hypercolor build --all --watch
-bunx hypercolor build effects/aurora.ts --minify
-bunx hypercolor validate dist/aurora.html
-bunx hypercolor validate dist/aurora.html --strict --json
-bunx hypercolor install dist/aurora.html
-bunx hypercolor install dist/aurora.html --daemon
-bunx hypercolor add ember --template canvas
-```
-
-There is no dev server and no watch-mode preview. `build --all --watch` is the iteration
-loop: it rebuilds on every `.ts` or `.glsl` change under the entry roots and runs until
-interrupted. Preview the result in the real daemon after installing it:
-`hypercolor effects capture` shows what it draws and `hypercolor effects console`
-shows what it throws.
-
-Scaffolded TypeScript workspaces expose the same flow through package scripts:
-
-```bash
-bun run build
-bun run validate
-bun run ship
-bun run ship:daemon
-```
-
-`bun run ship` copies validated artifacts into the user effects directory.
-`bun run ship:daemon` uploads through `POST /api/v1/effects/install`. The plain-HTML
-workspace template ships only `validate`, `ship`, and `ship:daemon`, since its effects
-are hand-authored HTML with nothing to bundle.
-
-## Install workflow
-
-Preferred install sequence for built HTML effects:
-
-```bash
-bunx hypercolor validate dist/aurora.html
-hypercolor effects install dist/aurora.html --activate
-```
-
-`hypercolor effects install` uploads through `POST /api/v1/effects/install`, which
-registers the effect immediately, so no rescan is needed. Reinstalling the same
-file name updates that effect in place and keeps its id. `bunx hypercolor install
-dist/aurora.html --daemon` takes the same route from a Bun workspace.
-
-If no daemon is running yet, local install still works:
-
-```bash
-bunx hypercolor install dist/aurora.html
-```
-
-That writes into `$XDG_DATA_HOME/hypercolor/effects/user/`, which the daemon
-will pick up on boot or via `hypercolor effects rescan`.
-
-## Behavioral guidance
-
-- Inspect first. Do not guess the active scene, its zones, or brightness.
-- Reach for the MCP tools when they are connected, and the CLI when they are not or when the work is outside their twenty-two.
-- After a visual change, look before you report: `capture_canvas` or `hypercolor effects capture` for the picture, `get_effect_console` or `hypercolor effects console --level warn` for script errors.
-- Prefer targeted actions over restarting the daemon.
-- Prefer `pause` over `stop`, and `clear_zone` over a whole-scene clear, whenever the narrower action does the job.
-- Validate HTML artifacts before installing them.
-- Use JSON output when another tool or script needs to consume the result.
-- After installing a new effect, confirm it appears in `hypercolor effects list` before applying it.
-- If a control patch fails, read the control definitions from `hypercolor effects info <name> -j` (the table view omits them) and retry with values that match the declared types and the right wire form.
-
-## Example playbooks
-
-### List and activate an effect
-
-```bash
-hypercolor effects list -j
-hypercolor effects activate "Aurora" --param speed=7
-hypercolor status
-```
-
-### Tweak a running effect
-
-```bash
-hypercolor effects info "Aurora"
-hypercolor effects patch --param speed=4 --param brightness=80
-hypercolor status
-```
-
-### Save one zone's look and bring it back later
-
-Name the zone, and the rest of the rig stays as it is. Name the scene when taking it off,
-so it is that one that goes. MCP has no tool for that: use the CLI or REST.
-
-```bash
-hypercolor scenes snapshot "Movie Night" --zone Theater
-hypercolor scenes activate "Movie Night"
-hypercolor scenes deactivate "Movie Night"
-curl -s -X POST http://127.0.0.1:9420/api/v1/scene/deactivate \
-  -H 'Content-Type: application/json' -d '{"scene":"Movie Night","zones":["Theater"]}'
-```
-
-### Tweak one layer in a multi-zone rig
-
-Read the zone and layer IDs first, then patch the layer you actually mean.
-
-```bash
-curl -s http://127.0.0.1:9420/api/v1/scene | jq '.data.zones[] | {id, name, role, layers: [.layers[] | {id, name}]}'
-```
-
-Then call `adjust_controls` with that zone and layer, or the equivalent REST route with
-canonical tagged values.
-
-### Install a fresh artifact from an SDK workspace
-
-```bash
-cd /path/to/effect-workspace
-bun run build
-bunx hypercolor validate dist/aurora.html
-bunx hypercolor install dist/aurora.html --daemon
-hypercolor effects list --search aurora
-```
-
-### Recover after a manual file copy
-
-```bash
-cp dist/aurora.html ~/.local/share/hypercolor/effects/user/
-hypercolor effects rescan
-hypercolor effects info "Aurora"
-```
+- `references/surfaces.md`: MCP selectors, control value forms, errors, CLI JSON shapes, REST
+  routes, authentication, remote daemons, enabling MCP
+- `references/zones-and-scenes.md`: partial scenes, layers on part of a zone, scene modes,
+  creating zones and moving devices between them
+- `references/automation.md`: schedulers and build hooks
+- `references/troubleshooting.md`: symptoms to causes, with the telemetry to read
