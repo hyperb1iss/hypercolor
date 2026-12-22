@@ -186,12 +186,16 @@ result, status JSON, and relevant daemon log lines for every row.
 - Detach the screen preview and stop every screen-consuming effect. The source
   may remain configured, but expensive analysis and publication must become
   idle when demand is off.
-- Reattach preview and confirm publication resumes without restarting the
-  daemon or reopening the portal.
-- Apply representative live changes and verify each transaction preserves the
-  last-good publication until the replacement is committed:
+- Reattach the preview without restarting the daemon. If the old session
+  closed, the portal may restore consent or ask you to select the display.
+- Keep that viewer connected to the same display and move a window across
+  it. Run the commands below one at a time. Check that the old stream
+  continues until the swap and that the window keeps moving in the preview
+  after each successful change. A fresh source status alone can miss a
+  frozen preview.
 
 ```bash
+just cli config set capture.capture_fps 30 --live
 just cli config set capture.capture_fps 60 --live
 just cli config set capture.grid_cols 32 --live
 just cli config set capture.grid_rows 18 --live
