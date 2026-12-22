@@ -69,7 +69,7 @@ pub struct EffectListArgs {
     #[arg(long)]
     pub audio: bool,
 
-    /// Search effects by name or description.
+    /// Search effects by name, description, author, or tag.
     #[arg(long)]
     pub search: Option<String>,
 
@@ -81,18 +81,18 @@ pub struct EffectListArgs {
 /// Arguments for `effects activate`.
 #[derive(Debug, Args)]
 pub struct EffectActivateArgs {
-    /// Effect name or slug (fuzzy-matched).
+    /// Effect name or ID. Case, spaces, and punctuation in a name are ignored.
     pub effect: String,
 
     /// Set arbitrary control parameters (repeatable, format: key=value).
     #[arg(long, short, value_parser = parse_key_value)]
     pub param: Vec<(String, String)>,
 
-    /// Speed control shorthand (0-100).
+    /// Shorthand for `--param speed=N`, in the effect's own range.
     #[arg(long)]
     pub speed: Option<u32>,
 
-    /// Intensity control shorthand (0-100).
+    /// Shorthand for `--param intensity=N`, in the effect's own range.
     #[arg(long)]
     pub intensity: Option<u32>,
 

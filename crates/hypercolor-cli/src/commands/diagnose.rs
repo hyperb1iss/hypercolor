@@ -63,7 +63,8 @@ impl Serialize for DiagnoseReport {
 /// Run system diagnostics and health checks.
 #[derive(Debug, Args)]
 pub struct DiagnoseArgs {
-    /// Run specific checks only (repeatable; includes `memory` and `macos_screen_parity`).
+    /// Run specific checks only (repeatable): `daemon`, `render`, `devices`, `conflicts`,
+    /// `config`, `input`, `memory`, `openrgb`, `macos_screen_parity`.
     #[arg(long)]
     pub check: Vec<String>,
 
@@ -71,7 +72,7 @@ pub struct DiagnoseArgs {
     #[arg(long)]
     pub report: Option<PathBuf>,
 
-    /// Include verbose system information (GPU, kernel, audio version, etc.).
+    /// Add the daemon's uptime to the checks.
     #[arg(long)]
     pub system: bool,
 }

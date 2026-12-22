@@ -30,7 +30,7 @@ pub enum SceneCommand {
     Create(SceneCreateArgs),
     /// Save what the zones show as a new scene.
     Snapshot(SceneSnapshotArgs),
-    /// Manually activate a scene.
+    /// Put a scene on, in every zone it covers or only the ones named.
     Activate(SceneActivateArgs),
     /// Take the active scene, or a named one, off, back to what is beneath.
     Deactivate(SceneDeactivateArgs),
@@ -61,6 +61,7 @@ pub struct SceneCreateArgs {
     /// Scene name.
     pub name: String,
 
+    /// Scene description.
     #[arg(long)]
     pub description: Option<String>,
 
@@ -289,7 +290,7 @@ async fn execute_activate(
     match ctx.format {
         OutputFormat::Json => ctx.print_json(&response)?,
         OutputFormat::Plain | OutputFormat::Table => {
-            ctx.success(&format!("Scene triggered: {}", args.name));
+            ctx.success(&format!("Scene on: {}", args.name));
         }
     }
 

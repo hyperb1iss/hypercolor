@@ -65,7 +65,7 @@ pub struct LayoutCreateArgs {
     #[arg(long)]
     pub name: String,
 
-    /// JSON file or inline JSON with layout definition.
+    /// Inline JSON with the layout's description. Use "$(cat file.json)" to send a file.
     #[arg(long)]
     pub data: String,
 }
