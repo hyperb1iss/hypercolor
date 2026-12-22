@@ -118,7 +118,7 @@ connection can hold several keys of it at once.
 | `frames` | binary `0x01` | The colors sent to each output's LEDs. |
 | `spectrum` | binary `0x02` | Audio levels, beat flag, and frequency bins. |
 | `canvas` | binary `0x03` | The composed picture your effects paint. |
-| `screen_canvas` (control key) | binary `0x05` | The captured screen. |
+| `screen_canvas` (control key) | binary `0x05` | The captured screen. When capture stops, you get one black frame, then nothing until it runs again. |
 | `web_viewport_canvas` | binary `0x06` | The page a web viewport effect is showing. |
 | `display_preview` | binary `0x07` | What one LCD is showing, as JPEG. Keyed by device ID. |
 | `zone_preview` | binary `0x08` | Each zone's own picture. |
