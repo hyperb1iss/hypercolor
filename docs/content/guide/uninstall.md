@@ -112,7 +112,9 @@ hypercolor service stop &&
   rmdir ~/hypercolor-data
 ```
 
-Each step runs only if the one before it worked. If it says that `hypercolor-data` already exists, nothing has been removed yet. Rename that folder, then run the commands again. If it stops later than that, your files are safe in `~/hypercolor-data/hypercolor`, and you can move them back yourself.
+Each step runs only if the one before it worked. If it says that `hypercolor-data` already exists, nothing has been removed yet. Rename that folder, then run the commands again. If it stops later than that, your files are safe in `~/hypercolor-data/hypercolor`. Run `./scripts/uninstall.sh --system` again until it finishes, then run the last two lines.
+
+Without systemd, the first line fails. Stop the daemon yourself, and start with the `mkdir` line.
 
 `--system` also removes the udev rules and the `i2c-dev` setting, with `sudo`. Leave it out if another program, such as OpenRGB, needs `i2c-dev`.
 

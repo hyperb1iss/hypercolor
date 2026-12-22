@@ -122,10 +122,10 @@ sudo ufw delete allow proto tcp from 192.168.1.60 to any port 32768:60999
 sudo firewall-cmd --remove-rich-rule='rule family="ipv4" source address="192.168.1.60" port port="32768-60999" protocol="tcp" accept'
 ```
 
-To see whether replies reach the machine at all, watch the port while you scan from another terminal. [Ports and firewalls](@/hardware/network-devices.md#ports-and-firewalls) lists the port for each vendor:
+To see whether replies reach the machine at all, watch the light's address while you scan from another terminal. Your router or the vendor's app shows the address:
 
 ```bash
-sudo tcpdump -n -i <interface> udp port 5353
+sudo tcpdump -n -i <interface> host 192.168.1.60
 ```
 
 Searches going out with no replies coming back point to the network or the light. Replies arriving while Hypercolor still finds nothing point to the firewall.

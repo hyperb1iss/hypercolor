@@ -85,4 +85,4 @@ The choice belongs to the scene that is on in the Main zone. If that scene is [l
 
 ## When someone else is editing too
 
-Your rig can be changed from several places at once: another browser tab, your phone, the command line, or an agent. If something changed under you, Studio does not overwrite it. It reloads and says **Scene changed elsewhere. Reloaded, try again.**, and you make your change again on what is really there.
+Your rig can be changed from several places at once: another browser tab, your phone, the command line, or an agent. If something changed under you, Studio does not overwrite it. It reloads and says **Scene changed elsewhere. Reloaded, try again.**, and you make your change again on what is really there. Brightness and an effect's controls are the exception: there the latest change wins.

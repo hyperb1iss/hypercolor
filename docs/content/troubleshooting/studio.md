@@ -16,7 +16,7 @@ Hypercolor finds devices on its own, but it does not put them in a zone. Look fo
 
 An effect is playing, but every light shows one flat color. Each light takes the color at its own spot on the canvas, so this happens when a zone's boxes are tiny or sit on top of each other.
 
-Open the zone in Studio, drag the boxes to where the devices really are, or click **Fit** in the Stage header to spread them over the canvas.
+Open the zone in Studio and drag the boxes to where the devices really are. If they are arranged correctly but squeezed into a corner, click **Fit** in the Stage header to spread them over the canvas. Fit keeps the arrangement, so it does not separate boxes that overlap.
 
 Some effects show a single color on purpose. Try one with movement across the canvas, such as Borealis, to tell the two apart.
 
@@ -98,7 +98,7 @@ curl -s -X POST http://localhost:9420/api/v1/scene/deactivate \
   -d '{"zones": ["Desk"]}'
 ```
 
-Applying an effect to the zone does the same in one step. To change the saved scene itself, replace its document with `PUT /api/v1/scenes/{id}`.
+If another locked scene lies beneath, the write fails again, so check the zone and repeat. Applying an effect to the zone does it all in one step. To change the saved scene itself, replace its document with `PUT /api/v1/scenes/{id}`.
 
 ### `404 layer_not_found`
 

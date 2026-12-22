@@ -109,7 +109,7 @@ Some motherboards have a USB lighting controller, including many from ASUS and t
 Memory, graphics cards, and the other motherboards are not USB devices, so they never appear in `lsusb` or `devices unclaimed`. Hypercolor reaches ASUS Aura hardware of this kind over SMBus. For another brand, use the [OpenRGB fallback](@/hardware/openrgb-fallback.md).
 
 - **Linux** needs the `i2c-dev` module and the udev rules. Follow the [SMBus setup](@/hardware/smbus-i2c.md#linux-setup).
-- **Windows** needs the PawnIO driver and Hypercolor's SMBus service. `hypercolor diagnose` reports the service as **smbus broker**. That check fails when the service is installed but stopped, and says why. Start it from an administrator PowerShell with `Start-Service HypercolorSmBus`, or reinstall it from **Settings → Device Discovery → Windows SMBus Support**. Its logs are in `%ProgramData%\Hypercolor\logs`.
+- **Windows** needs the PawnIO driver and Hypercolor's SMBus service. `hypercolor diagnose` reports the service as **smbus broker**. That check fails when the service is installed but stopped, and says why. Start it from an administrator PowerShell with `Start-Service HypercolorSmBus`, or reinstall it from **Settings → Connectivity → Device Discovery → Windows SMBus Support**. Its logs are in `%ProgramData%\Hypercolor\logs`.
 - **macOS** has no way to reach these devices.
 
 If memory shows the wrong LED count or flickers, another program was using the bus while Hypercolor was scanning. Close it and scan again.

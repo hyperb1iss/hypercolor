@@ -23,7 +23,7 @@ Two paths look possible? [Choose your install](@/guide/choose-your-install.md) c
 
 ## Check a download
 
-Every release file has a signature next to it with the same name and `.mldsa65` on the end. Checking it proves the file came from the Hypercolor release you meant to install. [Release verification](https://github.com/hyperb1iss/hypercolor/blob/main/SECURITY.md#release-verification) has the command. It needs a Hypercolor checkout, Python 3, and OpenSSL 3.5 or newer.
+From 0.11.0 on, every release file has a signature next to it with the same name and `.mldsa65` on the end. Some 0.10.0 files have one too, and older releases have none. Checking it proves the file came from the Hypercolor release you meant to install. [Release verification](https://github.com/hyperb1iss/hypercolor/blob/main/SECURITY.md#release-verification) has the command. It needs a Hypercolor checkout, Python 3, and OpenSSL 3.5 or newer.
 
 The release installer runs this check for you.
 

@@ -102,7 +102,7 @@ Start the daemon again and set `HYPERCOLOR_PORT=9421` wherever you use the CLI.
 curl -i http://localhost:9420/health
 ```
 
-`200` means the daemon is up and healthy. `503` means it is still starting, or that a part of it is in trouble: the body lists which, and `hypercolor diagnose` explains it.
+Use your own port if you changed it. `200` means the daemon is up and healthy. `503` means it is still starting, or that a part of it is in trouble: the body lists which, and `hypercolor diagnose` explains it.
 
 ## The service does not start on its own (Linux)
 
@@ -201,7 +201,7 @@ You went back to 0.10, and it stops with `failed to load scenes from`. Release 0
 
 ## Windows: motherboard and RAM lighting stays dark
 
-USB and network lights work, but the motherboard and memory do not. Open **Settings > Device Discovery** and look at the **Windows SMBus Support** card. Memory and many motherboards need a driver called PawnIO and a small background service, and the installer can finish without them. Boards with a USB lighting controller, such as NZXT's, need neither: see [Devices not found](@/troubleshooting/devices-not-found.md#motherboard-graphics-card-and-memory).
+USB and network lights work, but the motherboard and memory do not. Open **Settings > Connectivity > Device Discovery** and look at the **Windows SMBus Support** card. Memory and many motherboards need a driver called PawnIO and a small background service, and the installer can finish without them. Boards with a USB lighting controller, such as NZXT's, need neither: see [Devices not found](@/troubleshooting/devices-not-found.md#motherboard-graphics-card-and-memory).
 
 - **The button says Install support.** Press it, and restart Windows if it asks you to.
 - **The button says Ready.** The support is in place, so the cause is elsewhere. Close other lighting software, then check [SMBus and I2C](@/hardware/smbus-i2c.md) for the hardware Hypercolor can drive.

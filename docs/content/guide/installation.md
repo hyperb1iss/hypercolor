@@ -286,7 +286,7 @@ Zones now belong to your rig instead of to each scene, so the first start of 0.1
 
 Release 0.10 cannot read the files 0.11 wrote. These steps put your scenes back the way they were just before the upgrade, and keep your 0.11 files in a folder of their own.
 
-1. Stop Hypercolor. Quit the desktop app if you use it, and stop the service on Linux with `hypercolor service stop`.
+1. Stop Hypercolor, however you run it. Quit the desktop app from its tray menu. For a Linux service or a macOS LaunchAgent, run `hypercolor service stop`. For the Homebrew formula, run `brew services stop hypercolor`.
 2. Swap the files. On Linux and macOS, paste this into a terminal:
 
    ```bash

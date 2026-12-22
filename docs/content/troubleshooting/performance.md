@@ -28,11 +28,13 @@ Look at the `Render` lines:
 
 ## The whole rig is slow
 
-Apply a simple effect and run `hypercolor status` again after ten seconds:
+[Save the current look](@/agents/cli-scripting.md#put-it-back) if you want it back. Then apply a simple effect and run `hypercolor status` again after ten seconds:
 
 ```bash
 hypercolor effects activate rainbow
 ```
+
+This changes the primary zone. If you have more zones, repeat it for each with `--zone "<name>"`, because one heavy zone slows them all.
 
 **It climbs back to full speed.** The effect you had is too heavy for this computer, or for this computer while it is busy. Pick a lighter one, or show the heavy effect in fewer zones: each zone with its own effect is one more picture to draw.
 
@@ -80,7 +82,7 @@ A mere warning on that row is usually harmless. It appears as soon as any device
 
 Most effects are small web pages that run inside Hypercolor, in an embedded browser engine called Servo. When one fails, the lights hold its last picture, and the web UI shows a message with the effect's name. In **Studio**, its layer is marked **Failed**: point at the mark for the reason.
 
-**Apply a different effect.**
+**Apply a different effect.** It replaces the settings of the one that failed, so [save the look first](@/agents/cli-scripting.md#put-it-back) if you tuned it.
 
 - **The other effect works.** The first one is broken. This shows the errors it printed:
 
