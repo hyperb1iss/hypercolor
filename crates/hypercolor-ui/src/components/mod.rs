@@ -4,6 +4,7 @@ pub mod bottom_sheet;
 pub mod calibration_guide;
 pub mod canvas_preview;
 pub mod color_wheel;
+pub mod command_palette;
 pub mod component_picker;
 pub mod control_panel;
 pub mod delete_simulator_modal;
