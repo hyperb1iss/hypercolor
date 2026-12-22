@@ -1814,27 +1814,37 @@ async fn run_pump(
             && !recovery_waits_for_retirement
             && exact_screen_transition.is_none()
         {
-            let purpose = if recovery_active && !committed_exact_plan_is_empty {
-                ExactScreenTransitionPurpose::RetireForRetry
+            // Viewers can stay subscribed while capture is disabled. Retire
+            // once and keep their demand ready for the next screen source.
+            let has_screen = graph
+                .slots()
+                .iter()
+                .any(|slot| slot.kind() == SourceKind::Screen);
+            if !has_screen && committed_exact_plan_is_empty {
+                applied_exact_screen = Some(exact_screen_key);
+                exact_screen_retry = None;
+                exact_screen_recovery = None;
             } else {
-                ExactScreenTransitionPurpose::ApplyDemand
-            };
-            let exact_demand = match purpose {
-                ExactScreenTransitionPurpose::ApplyDemand => {
-                    demand.exact_screen_demand(graph.generation())
-                }
-                ExactScreenTransitionPurpose::RetireForRetry => {
-                    demand.exact_screen_retirement_demand(graph.generation())
-                }
-            };
-            exact_screen_transition = Some(ExactScreenTransitionTask::spawn(
-                manager.clone(),
-                reader.clone(),
-                demands.clone(),
-                exact_demand,
-                source_resolution_revision,
-                purpose,
-            ));
+                let purpose = if has_screen && recovery_active && !committed_exact_plan_is_empty {
+                    ExactScreenTransitionPurpose::RetireForRetry
+                } else {
+                    ExactScreenTransitionPurpose::ApplyDemand
+                };
+                let exact_demand =
+                    if !has_screen || purpose == ExactScreenTransitionPurpose::RetireForRetry {
+                        demand.exact_screen_retirement_demand(graph.generation())
+                    } else {
+                        demand.exact_screen_demand(graph.generation())
+                    };
+                exact_screen_transition = Some(ExactScreenTransitionTask::spawn(
+                    manager.clone(),
+                    reader.clone(),
+                    demands.clone(),
+                    exact_demand,
+                    source_resolution_revision,
+                    purpose,
+                ));
+            }
         }
         let active_demand = demand_for_active_sources(&graph, &demand);
         let now = Instant::now();

@@ -1613,6 +1613,109 @@ async fn pump_propagates_exact_branches_with_revision_and_graph_fences() {
     pump.shutdown().await.expect("publication pump stops");
 }
 
+#[tokio::test(start_paused = true)]
+async fn screen_removal_retires_once_and_restores_the_latest_viewer_demand() {
+    let manager = InputManager::new();
+    let capacity = manager.screen_resource_capacity();
+    manager
+        .set_screen_capacity_plan(capacity, capacity, capacity)
+        .expect("enforce capacity checks during replacement");
+    let prepare_capacity = || {
+        manager
+            .prepare_screen_capacity(0)
+            .expect("capacity fits")
+            .expect("capacity enforcement is active")
+    };
+    manager
+        .add_source(ManagedSourceRole::screen(Box::new(
+            ScreenDemandSource::new(Arc::default()),
+        )))
+        .expect("register screen");
+    manager.start_all().expect("start screen");
+    let demands = InputPublicationDemandHandle::default();
+    let view = |fps, size| {
+        InputPublicationDemand::default().with_renderer_screen_requests([
+            super::InputScreenBranchRequest::surface(fps, size).expect("active screen request"),
+        ])
+    };
+    let viewer = demands.register(
+        InputPublicationConsumer::PassiveStream,
+        view(60, extent(640, 360)),
+    );
+    let other = demands.register(
+        InputPublicationConsumer::PassiveStream,
+        view(15, extent(320, 180)),
+    );
+    let hub = manager.screen_publication_hub();
+    let next_commit =
+        || tokio::time::timeout(LIFECYCLE_PROBE_INTERVAL / 2, hub.publication_changed());
+    let initial = next_commit();
+    let mut pump = start_pump(manager.clone(), demands.clone(), None)
+        .await
+        .expect("start publication pump");
+    initial.await.expect("both viewers commit");
+    assert_eq!(hub.committed_state().branch_count(), 2);
+
+    let pause = demands.pause_next_exact_screen_commit();
+    let mut removal = manager
+        .plan_screen_source_swap(false, Some(prepare_capacity()))
+        .expect("plan removal")
+        .prepare(&mut None)
+        .expect("prepare removal");
+    manager
+        .commit_screen_source_swap(&mut removal, |commit| {
+            Ok::<_, std::convert::Infallible>(commit.commit(|| {}))
+        })
+        .expect("remove screen")
+        .retire();
+    // With no other sources the pump sleeps until its next probe. Retirement
+    // must be the first transition, without waiting for a failed resolution.
+    tokio::time::timeout(LIFECYCLE_PROBE_INTERVAL / 2, pause.wait_until_reached())
+        .await
+        .expect("retirement starts before the next lifecycle probe");
+    let enable = manager
+        .plan_screen_source_swap(true, Some(prepare_capacity()))
+        .expect("plan replacement");
+    assert!(enable.capture_demand().is_active());
+    let mut source = ScreenDemandSource::new(Arc::default());
+    source
+        .set_screen_capture_demand(enable.capture_demand())
+        .expect("adopt existing viewers");
+    source.start().expect("start replacement");
+    let mut replacement = Some(Box::new(source) as Box<dyn ScreenSource>);
+    let mut prepared = enable
+        .prepare(&mut replacement)
+        .expect("prepare replacement");
+
+    let retired = next_commit();
+    pause.release();
+    retired.await.expect("old branches retire");
+    assert_eq!(hub.committed_state().branch_count(), 0);
+    let empty = hub.generation();
+
+    let latest = extent(480, 270);
+    viewer.update(view(30, latest));
+    drop(other);
+    assert!(next_commit().await.is_err(), "no empty-to-empty commit");
+    assert_eq!(hub.generation(), empty);
+
+    let restored = next_commit();
+    manager
+        .commit_screen_source_swap(&mut prepared, |commit| {
+            Ok::<_, std::convert::Infallible>(commit.commit(|| {}))
+        })
+        .expect("retirement and viewer changes while absent preserve prepared capacity")
+        .retire();
+    restored.await.expect("remaining viewer resumes");
+    let committed = hub.committed_state();
+    assert_eq!(committed.branch_count(), 1);
+    assert_eq!(committed.plan().demand_revision(), demands.revision());
+    let branch = &committed.plan().branches()[0];
+    assert_eq!(branch.descriptor().geometry().output_extent(), latest);
+    assert_eq!(branch.requested_hz().get(), 30);
+    pump.shutdown().await.expect("publication pump stops");
+}
+
 #[tokio::test]
 async fn source_extent_and_transform_revisions_replan_without_demand_change() {
     let transitions = Arc::new(StdMutex::new(Vec::new()));
