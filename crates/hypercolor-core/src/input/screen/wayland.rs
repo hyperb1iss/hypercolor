@@ -661,42 +661,13 @@ struct CaptureRuntimeSettings {
     demand: ScreenCaptureDemand,
 }
 
-struct PreparedPipeWireFormat {
-    offer: FormatOffer,
-    request: PipeWireFormatRequest,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct PipeWireFormatRequest {
-    extent: PixelExtent,
-    target_fps: u32,
-}
-
-impl PipeWireFormatRequest {
-    const fn new(extent: PixelExtent, config: &CaptureConfig) -> Self {
-        Self {
-            extent,
-            target_fps: config.target_fps,
-        }
-    }
-
-    fn offer(self) -> Result<FormatOffer, hypercolor_pipewire_interop::FormatOfferError> {
-        FormatOffer::new(CaptureFormatRequest {
-            width: self.extent.width(),
-            height: self.extent.height(),
-            target_fps: self.target_fps,
-        })
-    }
-
-    fn matches(self, negotiated: NegotiatedVideoFormat) -> bool {
-        // The transport tick rate is advisory: compositors negotiate 0/1
-        // (variable) or their own display rate, and CapturePacer governs the
-        // capture cadence regardless. Extent stays exact.
-        let rate = negotiated.framerate;
-        negotiated.width == self.extent.width()
-            && negotiated.height == self.extent.height()
-            && rate.denominator != 0
-    }
+// Compositors negotiate variable or display rates. CapturePacer owns the
+// capture cadence, so only a malformed transport rate prevents a match.
+fn format_matches(offer: FormatOffer, negotiated: NegotiatedVideoFormat) -> bool {
+    let request = offer.request();
+    negotiated.width == request.width
+        && negotiated.height == request.height
+        && negotiated.framerate.denominator != 0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -713,7 +684,6 @@ enum PipeWireFormatAcknowledgment {
 
 struct PendingPipeWireAdoption {
     id: u64,
-    request: PipeWireFormatRequest,
     offer: FormatOffer,
     analysis: CaptureSettingsAdopter<bool>,
     done: mpsc::SyncSender<Result<(), String>>,
@@ -726,8 +696,7 @@ struct RestoringPipeWireAdoption {
 }
 
 struct PipeWireFormatState {
-    current: PipeWireFormatRequest,
-    current_offer: FormatOffer,
+    current: FormatOffer,
     current_acknowledged: bool,
     pending: Option<PendingPipeWireAdoption>,
     restoring: Option<RestoringPipeWireAdoption>,
@@ -735,52 +704,77 @@ struct PipeWireFormatState {
 
 impl PipeWireFormatState {
     fn acknowledge(&mut self, negotiated: NegotiatedVideoFormat) -> PipeWireFormatAcknowledgment {
+        let resized = !format_matches(self.current, negotiated)
+            && negotiated.framerate.denominator != 0
+            && self.follow_native_size(negotiated);
         if self.restoring.is_some() {
-            return if self.current.matches(negotiated) {
+            return if format_matches(self.current, negotiated) {
                 PipeWireFormatAcknowledgment::Restored
             } else {
                 PipeWireFormatAcknowledgment::Restoring
             };
         }
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.authority.is_cancelled())
-        {
-            return if self.current.matches(negotiated) {
-                PipeWireFormatAcknowledgment::CancelledCurrent
-            } else {
-                PipeWireFormatAcknowledgment::Cancelled
-            };
+        if let Some(pending) = self.pending.as_ref() {
+            if pending.authority.is_cancelled() {
+                return if format_matches(self.current, negotiated) {
+                    PipeWireFormatAcknowledgment::CancelledCurrent
+                } else {
+                    PipeWireFormatAcknowledgment::Cancelled
+                };
+            }
+            if format_matches(pending.offer, negotiated) {
+                return PipeWireFormatAcknowledgment::Pending;
+            }
         }
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|pending| pending.request.matches(negotiated))
-        {
-            PipeWireFormatAcknowledgment::Pending
-        } else if self.current.matches(negotiated) {
-            PipeWireFormatAcknowledgment::Current
-        } else if self.pending.is_none()
-            && negotiated.framerate.denominator != 0
-            && let Ok(extent) = PixelExtent::new(negotiated.width, negotiated.height)
-        {
-            let request = PipeWireFormatRequest {
-                extent,
-                ..self.current
-            };
-            let Ok(offer) = request.offer() else {
-                return PipeWireFormatAcknowledgment::Rejected;
-            };
-            // The first buffer pool can differ from the portal's logical
-            // size. Use the physical extent for later offers, including
-            // shared-memory recovery, without reopening the picker.
-            self.current = request;
-            self.current_offer = offer;
+        if resized {
             PipeWireFormatAcknowledgment::Resized
+        } else if format_matches(self.current, negotiated) {
+            PipeWireFormatAcknowledgment::Current
         } else {
             PipeWireFormatAcknowledgment::Rejected
         }
+    }
+
+    // A producer can select physical pixels on the first grant or replace
+    // its buffer pool during a rate change. Both rates must follow the new
+    // size, so cancellation can restore the old rate on the same stream.
+    fn follow_native_size(&mut self, negotiated: NegotiatedVideoFormat) -> bool {
+        let resized = |offer: FormatOffer| {
+            FormatOffer::new(CaptureFormatRequest {
+                width: negotiated.width,
+                height: negotiated.height,
+                ..offer.request()
+            })
+        };
+        let Ok(current) = resized(self.current) else {
+            return false;
+        };
+        let transaction = self
+            .pending
+            .as_mut()
+            .or_else(|| self.restoring.as_mut().map(|restore| &mut restore.pending));
+        if let Some(pending) = transaction {
+            let prior = self.current.request();
+            let requested = pending.offer.request();
+            // An explicit size request still needs its exact acknowledgment.
+            if (prior.width, prior.height) != (requested.width, requested.height) {
+                return false;
+            }
+            let Ok(offer) = resized(pending.offer) else {
+                return false;
+            };
+            pending.offer = offer;
+        }
+        self.current = current;
+        true
+    }
+
+    #[cfg(feature = "screen-gpu-import")]
+    fn recovery_offer(&self) -> FormatOffer {
+        self.pending
+            .as_ref()
+            .filter(|pending| !pending.authority.is_cancelled())
+            .map_or(self.current, |pending| pending.offer)
     }
 
     fn cancel(&mut self, adoption_id: u64) -> Option<PendingPipeWireAdoption> {
@@ -801,7 +795,7 @@ impl PipeWireFormatState {
         failure: String,
     ) -> FormatOffer {
         self.restoring = Some(RestoringPipeWireAdoption { pending, failure });
-        self.current_offer
+        self.current
     }
 
     fn restoring_id(&self) -> Option<u64> {
@@ -814,11 +808,8 @@ impl PipeWireFormatState {
         self.current_acknowledged && self.pending.is_none() && self.restoring.is_none()
     }
 
-    fn prepare_cadence(
-        &self,
-        config: &CaptureConfig,
-    ) -> Result<Option<PreparedPipeWireFormat>, String> {
-        if self.current.target_fps == config.target_fps {
+    fn prepare_cadence(&self, config: &CaptureConfig) -> Result<Option<FormatOffer>, String> {
+        if self.current.request().target_fps == config.target_fps {
             return Ok(None);
         }
         if !self.current_acknowledged {
@@ -829,11 +820,12 @@ impl PipeWireFormatState {
         }
         // A resize can precede its first published frame. Only the stream
         // knows the native dimensions to use for the new cadence.
-        let request = PipeWireFormatRequest::new(self.current.extent, config);
-        Ok(Some(PreparedPipeWireFormat {
-            offer: request.offer().map_err(|error| error.to_string())?,
-            request,
-        }))
+        FormatOffer::new(CaptureFormatRequest {
+            target_fps: config.target_fps,
+            ..self.current.request()
+        })
+        .map(Some)
+        .map_err(|error| error.to_string())
     }
 
     fn settle_restoration(&mut self) -> Option<RestoringPipeWireAdoption> {
@@ -2860,14 +2852,18 @@ impl StreamEventHandler for WaylandStreamEvents {
                         ),
                     );
                 };
-                let _ = self
-                    .format_state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .begin_restoring(pending, "PipeWire format adoption timed out".to_owned());
-                if let Err(reason) =
+                // The dimensions already match, but the stream may still
+                // prefer the cancelled rate. Restore the offer before
+                // resuming without waiting for a duplicate size event.
+                if let Err(reason) = request_pipewire_restoration(
+                    control,
+                    &self.format_state,
+                    pending,
+                    "PipeWire format adoption timed out".to_owned(),
+                )
+                .and_then(|()| {
                     settle_pipewire_restoration(&mut self.callback, &self.format_state, frame)
-                {
+                }) {
                     return terminate_pipewire_loop(
                         &self.loop_exit,
                         PipeWireLoopExit::Terminal(reason),
@@ -2991,15 +2987,10 @@ fn request_shared_memory(
     loop_exit: &Mutex<Option<PipeWireLoopExit>>,
     metrics: &CaptureCallbackMetrics,
 ) -> CallbackAction {
-    let offer = {
-        let state = state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state
-            .pending
-            .as_ref()
-            .map_or(state.current_offer, |pending| pending.offer)
-    };
+    let offer = state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .recovery_offer();
     metrics.dma_buf_fallbacks.fetch_add(1, Ordering::Relaxed);
     if let Err(error) = control.use_shared_memory(&offer) {
         return terminate_pipewire_loop(
@@ -4439,7 +4430,6 @@ fn commit_pending_pipewire_adoption(
     }
 
     let PendingPipeWireAdoption {
-        request,
         offer,
         done,
         authority,
@@ -4450,8 +4440,7 @@ fn commit_pending_pipewire_adoption(
         let mut state = format_state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.current = request;
-        state.current_offer = offer;
+        state.current = offer;
         state.current_acknowledged = true;
     }) {
         return Err("PipeWire format install lost its claimed commit authority".to_owned());
@@ -4459,7 +4448,7 @@ fn commit_pending_pipewire_adoption(
     info!(
         width = negotiated.width,
         height = negotiated.height,
-        target_fps = request.target_fps,
+        target_fps = offer.request().target_fps,
         "Adopted acknowledged Wayland screen capture format"
     );
     let _ = done.send(Ok(()));
@@ -4487,8 +4476,11 @@ fn run_pipewire_loop(
         .signature
         .logical_extent
         .unwrap_or_else(default_acquisition_extent);
-    let initial_request = PipeWireFormatRequest::new(requested_extent, config);
-    let offer = initial_request.offer()?;
+    let offer = FormatOffer::new(CaptureFormatRequest {
+        width: requested_extent.width(),
+        height: requested_extent.height(),
+        target_fps: config.target_fps,
+    })?;
     // Admit either CPU planes or GPU textures once the producer has
     // selected the native dimensions, pixel format and storage.
     let callback_buffers = DoubleBuffer::try_with_capacity(0)?;
@@ -4496,8 +4488,7 @@ fn run_pipewire_loop(
     let gpu = gpu::Capture::open();
     let decoding_enabled = Arc::new(AtomicBool::new(false));
     let format_state = Arc::new(Mutex::new(PipeWireFormatState {
-        current: initial_request,
-        current_offer: offer,
+        current: offer,
         current_acknowledged: false,
         pending: None,
         restoring: None,
@@ -4602,11 +4593,10 @@ fn run_pipewire_loop(
                         return CallbackAction::Continue;
                     }
 
-                    if let Some(PreparedPipeWireFormat { offer, request }) = pipewire_format {
+                    if let Some(offer) = pipewire_format {
                         let cancellation_done = done.clone();
                         let pending = PendingPipeWireAdoption {
                             id: adoption_id,
-                            request,
                             offer,
                             analysis,
                             done,

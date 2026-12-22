@@ -8,15 +8,15 @@ use super::{
     AdoptionAuthority, AdoptionWaitError, AnalysisEvent, AnalysisExchange, CaptureCallbackMetrics,
     CaptureExactCommand, CaptureFormatRequest, ChunkDropReason, CopyStats, DoubleBuffer,
     FormatOffer, NegotiatedFormat, NegotiatedVideoFormat, PackedVideoFormat,
-    PendingPipeWireAdoption, PipeWireFormatAcknowledgment, PipeWireFormatRequest,
-    PipeWireFormatState, PipeWireLoopExit, RestoreTokenSink, SharedSettings, SpaChunkView,
-    UnavailablePark, VersionedCaptureSettings, WaylandAnalysisState, WaylandCaptureActivity,
-    WaylandCaptureUserData, WaylandCaptureWorker, WaylandExactPublicationShared,
-    WaylandScreenCaptureInput, WaylandSourceMetadata, WaylandTopologySignature,
-    commit_if_authorized, convert_packed_to_rgba, decode_chunk, initial_worker_demand,
-    park_unavailable_worker, prepare_wayland_exact_runtime, publish_unexpected_exit_status,
-    request_active_worker_demand, set_worker_demand, settle_pipewire_restoration,
-    unavailable_format_outcome, wait_for_adoption_result, worker_demand_epoch, worker_demanded,
+    PendingPipeWireAdoption, PipeWireFormatAcknowledgment, PipeWireFormatState, PipeWireLoopExit,
+    RestoreTokenSink, SharedSettings, SpaChunkView, UnavailablePark, VersionedCaptureSettings,
+    WaylandAnalysisState, WaylandCaptureActivity, WaylandCaptureUserData, WaylandCaptureWorker,
+    WaylandExactPublicationShared, WaylandScreenCaptureInput, WaylandSourceMetadata,
+    WaylandTopologySignature, commit_if_authorized, convert_packed_to_rgba, decode_chunk,
+    format_matches, initial_worker_demand, park_unavailable_worker, prepare_wayland_exact_runtime,
+    publish_unexpected_exit_status, request_active_worker_demand, set_worker_demand,
+    settle_pipewire_restoration, unavailable_format_outcome, wait_for_adoption_result,
+    worker_demand_epoch, worker_demanded,
 };
 use crate::input::screen::adapter::{CaptureSessionAuthority, reap_capture_exact_runtimes};
 use crate::input::screen::{
@@ -134,12 +134,13 @@ fn active_demand() -> ScreenCaptureDemand {
     ScreenCaptureDemand::active()
 }
 
-fn format_request(width: u32, height: u32, target_fps: u32) -> PipeWireFormatRequest {
-    let config = CaptureConfig {
+fn format_offer(width: u32, height: u32, target_fps: u32) -> FormatOffer {
+    FormatOffer::new(CaptureFormatRequest {
+        width,
+        height,
         target_fps,
-        ..CaptureConfig::default()
-    };
-    PipeWireFormatRequest::new(extent(width, height), &config)
+    })
+    .expect("test format offer is valid")
 }
 
 fn negotiated_format(width: u32, height: u32, target_fps: u32) -> NegotiatedVideoFormat {
@@ -154,22 +155,13 @@ fn negotiated_format(width: u32, height: u32, target_fps: u32) -> NegotiatedVide
     }
 }
 
-fn format_offer(request: PipeWireFormatRequest) -> FormatOffer {
-    FormatOffer::new(CaptureFormatRequest {
-        width: request.extent.width(),
-        height: request.extent.height(),
-        target_fps: request.target_fps,
-    })
-    .expect("test format offer is valid")
-}
-
-fn pending_adoption(id: u64, request: PipeWireFormatRequest) -> PendingPipeWireAdoption {
-    pending_adoption_with_done(id, request).0
+fn pending_adoption(id: u64, offer: FormatOffer) -> PendingPipeWireAdoption {
+    pending_adoption_with_done(id, offer).0
 }
 
 fn pending_adoption_with_done(
     id: u64,
-    request: PipeWireFormatRequest,
+    offer: FormatOffer,
 ) -> (PendingPipeWireAdoption, mpsc::Receiver<Result<(), String>>) {
     let (_analysis_adoption, analysis) =
         crate::input::screen::adapter::begin_capture_settings_adoption::<(), bool>(());
@@ -177,8 +169,7 @@ fn pending_adoption_with_done(
     (
         PendingPipeWireAdoption {
             id,
-            request,
-            offer: format_offer(request),
+            offer,
             analysis,
             done,
             authority: Arc::new(AdoptionAuthority::default()),
@@ -1657,10 +1648,9 @@ fn negotiated_format_change_rebuilds_callback_planes_outside_decode() {
 #[test]
 fn first_native_format_adopts_physical_pixels_on_the_selected_stream() {
     for (logical, native) in [((2560, 1440), (3840, 2160)), ((720, 1280), (1280, 720))] {
-        let current = format_request(logical.0, logical.1, 60);
+        let current = format_offer(logical.0, logical.1, 60);
         let mut state = PipeWireFormatState {
             current,
-            current_offer: format_offer(current),
             current_acknowledged: false,
             pending: None,
             restoring: None,
@@ -1670,9 +1660,8 @@ fn first_native_format_adopts_physical_pixels_on_the_selected_stream() {
             state.acknowledge(actual),
             PipeWireFormatAcknowledgment::Resized
         );
-        let expected = format_request(native.0, native.1, 60);
+        let expected = format_offer(native.0, native.1, 60);
         assert_eq!(state.current, expected);
-        assert_eq!(state.current_offer, format_offer(expected));
         assert!(!state.can_begin_adoption(), "storage is not ready yet");
         assert_eq!(
             state.acknowledge(actual),
@@ -1684,8 +1673,7 @@ fn first_native_format_adopts_physical_pixels_on_the_selected_stream() {
 #[test]
 fn initial_format_rejection_becomes_typed_unavailable() {
     let mut state = PipeWireFormatState {
-        current: format_request(640, 480, 30),
-        current_offer: format_offer(format_request(640, 480, 30)),
+        current: format_offer(640, 480, 30),
         current_acknowledged: false,
         pending: None,
         restoring: None,
@@ -1698,7 +1686,7 @@ fn initial_format_rejection_becomes_typed_unavailable() {
             state.acknowledge(format),
             PipeWireFormatAcknowledgment::Rejected
         );
-        assert_eq!(state.current, format_request(640, 480, 30));
+        assert_eq!(state.current, format_offer(640, 480, 30));
     }
     assert!(!state.can_begin_adoption());
     assert!(matches!(
@@ -1709,10 +1697,9 @@ fn initial_format_rejection_becomes_typed_unavailable() {
 
 #[test]
 fn live_resize_replaces_the_offer_without_a_settings_transaction() {
-    let current = format_request(1280, 720, 60);
+    let current = format_offer(1280, 720, 60);
     let mut state = PipeWireFormatState {
         current,
-        current_offer: format_offer(current),
         current_acknowledged: true,
         pending: None,
         restoring: None,
@@ -1725,7 +1712,6 @@ fn live_resize_replaces_the_offer_without_a_settings_transaction() {
             PipeWireFormatAcknowledgment::Rejected
         );
         assert_eq!(state.current, current);
-        assert_eq!(state.current_offer, format_offer(current));
     }
     for (width, height) in [(1024, 768), (900, 1600), (1920, 1080)] {
         let live = negotiated_format(width, height, 0);
@@ -1733,9 +1719,8 @@ fn live_resize_replaces_the_offer_without_a_settings_transaction() {
             state.acknowledge(live),
             PipeWireFormatAcknowledgment::Resized
         );
-        let expected = format_request(width, height, 60);
+        let expected = format_offer(width, height, 60);
         assert_eq!(state.current, expected);
-        assert_eq!(state.current_offer, format_offer(expected));
         let settings = CaptureConfig {
             target_fps: 45,
             ..CaptureConfig::default()
@@ -1744,8 +1729,7 @@ fn live_resize_replaces_the_offer_without_a_settings_transaction() {
             .prepare_cadence(&settings)
             .expect("valid rate")
             .expect("changed");
-        assert_eq!(prepared.request, format_request(width, height, 45));
-        assert_eq!(prepared.offer, format_offer(prepared.request));
+        assert_eq!(prepared, format_offer(width, height, 45));
         assert_eq!(
             state.current, expected,
             "preparation cannot publish the new rate"
@@ -1759,12 +1743,53 @@ fn live_resize_replaces_the_offer_without_a_settings_transaction() {
 }
 
 #[test]
-fn delayed_current_ack_does_not_consume_pending_format_adoption() {
-    let current = format_request(640, 480, 30);
-    let requested = format_request(3840, 2160, 144);
+fn a_native_resize_keeps_the_previous_and_requested_rates_separate() {
+    let current = format_offer(1280, 720, 60);
     let mut state = PipeWireFormatState {
         current,
-        current_offer: format_offer(current),
+        current_acknowledged: true,
+        pending: Some(pending_adoption(7, format_offer(1280, 720, 30))),
+        restoring: None,
+    };
+
+    assert_eq!(
+        state.acknowledge(negotiated_format(1920, 1080, 0)),
+        PipeWireFormatAcknowledgment::Pending
+    );
+    assert_eq!(state.current, format_offer(1920, 1080, 60));
+    #[cfg(feature = "screen-gpu-import")]
+    assert_eq!(state.recovery_offer(), format_offer(1920, 1080, 30));
+    let pending = state
+        .pending
+        .as_ref()
+        .expect("the cadence change still owns the reply");
+    assert_eq!(pending.offer, format_offer(1920, 1080, 30));
+    assert!(pending.authority.cancel());
+    assert_eq!(
+        state.acknowledge(negotiated_format(1440, 900, 0)),
+        PipeWireFormatAcknowledgment::CancelledCurrent
+    );
+    #[cfg(feature = "screen-gpu-import")]
+    assert_eq!(state.recovery_offer(), format_offer(1440, 900, 60));
+    let cancelled = state.cancel(7).expect("cancelled transaction");
+    assert_eq!(
+        state.begin_restoring(cancelled, "cancelled".to_owned()),
+        format_offer(1440, 900, 60)
+    );
+    assert_eq!(
+        state.acknowledge(negotiated_format(1024, 768, 0)),
+        PipeWireFormatAcknowledgment::Restored
+    );
+    assert_eq!(state.current, format_offer(1024, 768, 60));
+    assert_eq!(state.restoring_id(), Some(7));
+}
+
+#[test]
+fn delayed_current_ack_does_not_consume_pending_format_adoption() {
+    let current = format_offer(640, 480, 30);
+    let requested = format_offer(3840, 2160, 144);
+    let mut state = PipeWireFormatState {
+        current,
         current_acknowledged: true,
         pending: Some(pending_adoption(7, requested)),
         restoring: None,
@@ -1783,12 +1808,11 @@ fn delayed_current_ack_does_not_consume_pending_format_adoption() {
 
 #[test]
 fn rejected_adoption_settles_only_after_prior_format_ack() {
-    let current = format_request(640, 480, 30);
-    let requested = format_request(1920, 1080, 60);
+    let current = format_offer(640, 480, 30);
+    let requested = format_offer(1920, 1080, 60);
     let (pending, done_rx) = pending_adoption_with_done(11, requested);
     let mut state = PipeWireFormatState {
         current,
-        current_offer: format_offer(current),
         current_acknowledged: true,
         pending: Some(pending),
         restoring: None,
@@ -1814,7 +1838,7 @@ fn rejected_adoption_settles_only_after_prior_format_ack() {
     assert!(rejected.authority.cancel());
     assert_eq!(
         state.begin_restoring(rejected, "fixture rejection".to_owned()),
-        format_offer(current)
+        current
     );
     assert!(!state.can_begin_adoption());
     assert_eq!(state.restoring_id(), Some(11));
@@ -1862,12 +1886,11 @@ fn rejected_adoption_settles_only_after_prior_format_ack() {
 
 #[test]
 fn timed_out_adoption_cannot_consume_its_late_exact_ack() {
-    let requested = format_request(1920, 1080, 60);
+    let requested = format_offer(1920, 1080, 60);
     let pending = pending_adoption(13, requested);
     assert!(pending.authority.cancel());
     let mut state = PipeWireFormatState {
-        current: format_request(640, 480, 30),
-        current_offer: format_offer(format_request(640, 480, 30)),
+        current: format_offer(640, 480, 30),
         current_acknowledged: true,
         pending: Some(pending),
         restoring: None,
@@ -2163,23 +2186,18 @@ fn logical_crop_follows_the_oriented_visible_area() {
 
 #[test]
 fn format_acknowledgment_treats_transport_rate_as_advisory() {
-    let requested = extent(2560, 1440);
-    let config = CaptureConfig {
-        target_fps: 30,
-        ..CaptureConfig::default()
-    };
-    let request = PipeWireFormatRequest::new(requested, &config);
+    let offer = format_offer(2560, 1440, 30);
 
     assert!(
-        request.matches(negotiated_format(2560, 1440, 30)),
+        format_matches(offer, negotiated_format(2560, 1440, 30)),
         "exact target rate acknowledges"
     );
     assert!(
-        request.matches(negotiated_format(2560, 1440, 0)),
+        format_matches(offer, negotiated_format(2560, 1440, 0)),
         "variable-rate transport acknowledges"
     );
     assert!(
-        request.matches(negotiated_format(2560, 1440, 60)),
+        format_matches(offer, negotiated_format(2560, 1440, 60)),
         "display-pinned transport acknowledges"
     );
     let malformed = NegotiatedVideoFormat {
@@ -2191,9 +2209,12 @@ fn format_acknowledgment_treats_transport_rate_as_advisory() {
             denominator: 0,
         },
     };
-    assert!(!request.matches(malformed), "zero-denominator rate rejects");
     assert!(
-        !request.matches(negotiated_format(1920, 1080, 30)),
+        !format_matches(offer, malformed),
+        "zero-denominator rate rejects"
+    );
+    assert!(
+        !format_matches(offer, negotiated_format(1920, 1080, 30)),
         "extent stays exact"
     );
 }
