@@ -1,8 +1,9 @@
 //! The dashboard's status line: one calm row under the title.
 //!
-//! `● Running · up 11h 40m · 23 devices · 60 fps`. The dot is the only
-//! color and carries the daemon's health in status tokens; every value is
-//! secondary text. Health, devices, and fps ride the WebSocket; the uptime
+//! `● Running · up 11h 40m · 21 of 23 devices · 60 fps`. The dot is the
+//! only color and carries the daemon's health in status tokens; every value
+//! is secondary text. Health and fps ride the WebSocket, devices are counted
+//! from the shared device list, which its events keep current; the uptime
 //! is anchored to the shared status snapshot and advanced on each metrics
 //! message. The preview widget lives in the shared
 //! `components::preview_cabinet` module.
@@ -11,11 +12,12 @@ use hypercolor_leptos_ext::prelude::now_ms;
 use leptos::prelude::*;
 use leptos_router::components::A;
 
-use crate::app::{DaemonStatusContext, WsContext};
+use crate::app::{DaemonStatusContext, DevicesContext, WsContext};
 use crate::live_uptime::{advanced_uptime_seconds, format_uptime};
 use crate::ws::messages::ConnectionState;
 
 use super::fps_display::stabilize_fps_for_display;
+use super::rig::{DeviceTally, device_tally};
 
 /// The daemon's health, as the status line's dot reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,13 +71,30 @@ pub const fn daemon_health(connection: ConnectionState, output_paused: bool) -> 
     }
 }
 
-/// "1 device", "23 devices".
+/// "23 devices" while every one in use is connected, "21 of 23 devices"
+/// while some are not.
 #[must_use]
-pub fn device_count_label(count: usize) -> String {
-    if count == 1 {
-        "1 device".to_owned()
+pub fn device_count_label(tally: DeviceTally) -> String {
+    let DeviceTally { connected, in_use } = tally;
+    let noun = if in_use == 1 { "device" } else { "devices" };
+    if connected == in_use {
+        format!("{in_use} {noun}")
     } else {
-        format!("{count} devices")
+        format!("{connected} of {in_use} {noun}")
+    }
+}
+
+/// What the count means, for its hover title and screen readers.
+#[must_use]
+pub fn device_count_title(tally: DeviceTally) -> String {
+    let apart = tally.in_use.saturating_sub(tally.connected);
+    if apart == 0 {
+        format!("{} connected. Open Devices", tally.connected)
+    } else {
+        format!(
+            "{} connected, {apart} not connected. Open Devices",
+            tally.connected
+        )
     }
 }
 
@@ -128,10 +147,12 @@ pub(super) fn StatusLine() -> impl IntoView {
             })
         })
     });
+    let device_list = expect_context::<DevicesContext>().devices_resource;
     let devices = Memo::new(move |_| {
-        ws.metrics
-            .with(|metrics| metrics.as_ref().map(|metrics| metrics.devices.connected))
-            .or_else(|| status.with(|status| status.as_ref().map(|status| status.device_count)))
+        device_list
+            .get()
+            .and_then(Result::ok)
+            .map(|devices| device_tally(devices.iter().map(|device| device.status.as_str())))
     });
     let fps = Memo::new(move |_| {
         ws.metrics.with(|metrics| {
@@ -180,14 +201,14 @@ pub(super) fn StatusLine() -> impl IntoView {
                 {separator(StatusValue::Uptime)}
                 <span class="shrink-0">{format!("up {uptime}")}</span>
             })}
-            {move || devices.get().map(|count| view! {
+            {move || devices.get().map(|tally| view! {
                 {separator(StatusValue::Devices)}
                 <A
                     href=crate::route_ui::route_href("/devices")
                     attr:class="relative touch-hit shrink-0 rounded transition-colors hover:text-fg-primary"
-                    attr:title="Open Devices"
+                    attr:title=device_count_title(tally)
                 >
-                    {device_count_label(count)}
+                    {device_count_label(tally)}
                 </A>
             })}
             {move || fps.get().map(|fps| view! {

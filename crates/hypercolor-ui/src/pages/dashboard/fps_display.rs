@@ -34,3 +34,21 @@ pub fn ema_step(average: Option<f64>, sample: f64, alpha: f64) -> f64 {
         Some(average) => average + alpha * (sample - average),
     }
 }
+
+/// How long one frame may take at `target_fps`, in milliseconds. Before a
+/// target is known this is a frame at 30 fps.
+#[must_use]
+pub fn frame_share_ms(target_fps: u32) -> f64 {
+    1000.0 / f64::from(if target_fps > 0 { target_fps } else { 30 })
+}
+
+/// The performance panel in one sentence. `on_target` is `None` until the
+/// first reading.
+#[must_use]
+pub const fn performance_note(on_target: Option<bool>) -> &'static str {
+    match on_target {
+        None => "Waiting for the first reading",
+        Some(true) => "Keeping up",
+        Some(false) => "Running behind",
+    }
+}

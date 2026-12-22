@@ -1,5 +1,6 @@
 use hypercolor_ui::pages::dashboard::fps_display::{
-    ema_step, stabilize_fps_for_display, stabilize_fps_for_display_f32,
+    ema_step, frame_share_ms, performance_note, stabilize_fps_for_display,
+    stabilize_fps_for_display_f32,
 };
 
 #[test]
@@ -53,4 +54,19 @@ fn ema_step_converges_when_samples_settle() {
         (settled - 60.0).abs() < 0.05,
         "expected ~60.0, got {settled}"
     );
+}
+
+#[test]
+fn a_frame_gets_its_share_of_a_second() {
+    assert!((frame_share_ms(60) - 16.666).abs() < 0.001);
+    assert!((frame_share_ms(30) - 33.333).abs() < 0.001);
+    // Before the target is known.
+    assert!((frame_share_ms(0) - 33.333).abs() < 0.001);
+}
+
+#[test]
+fn the_performance_note_says_whether_the_rig_keeps_up() {
+    assert_eq!(performance_note(Some(true)), "Keeping up");
+    assert_eq!(performance_note(Some(false)), "Running behind");
+    assert_ne!(performance_note(None), performance_note(Some(true)));
 }

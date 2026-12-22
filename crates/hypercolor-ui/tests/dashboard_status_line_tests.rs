@@ -1,9 +1,10 @@
 //! The dashboard status line's health dot and value labels.
 
 use hypercolor_ui::pages::dashboard::header::{
-    DaemonHealth, HealthTone, StatusValue, daemon_health, device_count_label, fps_label,
-    separator_class,
+    DaemonHealth, HealthTone, StatusValue, daemon_health, device_count_label, device_count_title,
+    fps_label, separator_class,
 };
+use hypercolor_ui::pages::dashboard::rig::DeviceTally;
 use hypercolor_ui::ws::messages::ConnectionState;
 
 #[test]
@@ -37,11 +38,29 @@ fn the_socket_decides_before_the_pause() {
     assert_eq!(DaemonHealth::Connecting.tone(), HealthTone::Warning);
 }
 
+fn tally(connected: usize, in_use: usize) -> DeviceTally {
+    DeviceTally { connected, in_use }
+}
+
 #[test]
-fn values_read_as_plain_words() {
-    assert_eq!(device_count_label(1), "1 device");
-    assert_eq!(device_count_label(23), "23 devices");
-    assert_eq!(device_count_label(0), "0 devices");
+fn the_device_count_says_when_some_are_not_connected() {
+    assert_eq!(device_count_label(tally(1, 1)), "1 device");
+    assert_eq!(device_count_label(tally(23, 23)), "23 devices");
+    assert_eq!(device_count_label(tally(0, 0)), "0 devices");
+    assert_eq!(device_count_label(tally(24, 27)), "24 of 27 devices");
+    assert_eq!(device_count_label(tally(0, 1)), "0 of 1 device");
+    assert_eq!(
+        device_count_title(tally(24, 27)),
+        "24 connected, 3 not connected. Open Devices"
+    );
+    assert_eq!(
+        device_count_title(tally(24, 24)),
+        "24 connected. Open Devices"
+    );
+}
+
+#[test]
+fn the_frame_rate_reads_as_a_whole_number() {
     assert_eq!(fps_label(60.0), "60 fps");
     assert_eq!(fps_label(59.6), "60 fps");
 }

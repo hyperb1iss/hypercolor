@@ -1,9 +1,9 @@
 //! Per-panel wrapper — drag handle, width cycle, hide button.
 //!
 //! Each dashboard stats panel is rendered inside a `PanelFrame`. The
-//! frame itself is a CSS-grid cell with a `xl:col-span-*` class derived
-//! from the panel's current [`PanelWidth`], plus a floating control bar
-//! in the top-right that fades in on hover.
+//! frame itself is a CSS-grid cell with a column span derived from the
+//! panel's current [`PanelWidth`], plus a floating control bar in the
+//! top-right that shows on hover and while one of its buttons has focus.
 //!
 //! Drag-and-drop uses the HTML5 DnD API. The grip element is the
 //! `draggable` source: dragstart stashes the source panel's index in
@@ -42,8 +42,9 @@ pub fn PanelFrame(
     let is_source = Memo::new(move |_| drag_source.get() == Some(index));
     let is_drag_active = Memo::new(move |_| drag_source.get().is_some());
 
-    let span_class = width.xl_col_span_class();
-    let width_label = width.label();
+    let span_class = width.col_span_class();
+    let width_title = format!("Change width (now {})", width.label().to_lowercase());
+    let hide_title = format!("Hide {}", panel_id.label());
 
     view! {
         <div
@@ -89,22 +90,23 @@ pub fn PanelFrame(
             }
         >
             // Floating control bar — sits above the panel's own content,
-            // fades in on hover so it never competes with the chart
-            // visuals at rest.
+            // and shows on hover or keyboard focus so it never competes
+            // with the panel at rest.
             // Hover reveals these, so a touch screen never sees them;
             // `panel-hover-controls` removes them there rather than leaving
             // invisible buttons a tap could hit. The layout menu still
             // shows, hides, and resets panels on touch.
             <div class="panel-hover-controls absolute top-2 right-2 z-20 flex items-center gap-1 \
-                        opacity-0 group-hover/panel:opacity-100 \
+                        opacity-0 group-hover/panel:opacity-100 focus-within:opacity-100 \
                         transition-opacity duration-200 pointer-events-none">
                 // Width cycle
                 <button
                     type="button"
-                    class="pointer-events-auto p-1.5 rounded-md bg-black/55 backdrop-blur-sm \
-                           border border-white/8 text-fg-tertiary hover:text-fg-primary \
-                           hover:bg-black/75 hover:border-accent-muted transition-all"
-                    title=format!("Width: {width_label} · click to cycle")
+                    class="pointer-events-auto flex h-6 w-6 items-center justify-center rounded-md \
+                           border border-edge-subtle bg-surface-raised text-fg-secondary \
+                           transition-colors hover:border-accent-muted hover:text-fg-primary"
+                    title=width_title.clone()
+                    aria-label=width_title
                     on:click=move |_| on_cycle_width.run(panel_id)
                 >
                     <Icon icon=LuColumns3 width="11px" height="11px" />
@@ -113,10 +115,11 @@ pub fn PanelFrame(
                 // Hide
                 <button
                     type="button"
-                    class="pointer-events-auto p-1.5 rounded-md bg-black/55 backdrop-blur-sm \
-                           border border-white/8 text-fg-tertiary hover:text-fg-primary \
-                           hover:bg-black/75 hover:border-accent-muted transition-all"
-                    title="Hide panel"
+                    class="pointer-events-auto flex h-6 w-6 items-center justify-center rounded-md \
+                           border border-edge-subtle bg-surface-raised text-fg-secondary \
+                           transition-colors hover:border-accent-muted hover:text-fg-primary"
+                    title=hide_title.clone()
+                    aria-label=hide_title
                     on:click=move |_| on_hide.run(panel_id)
                 >
                     <Icon icon=LuEyeOff width="11px" height="11px" />
@@ -126,10 +129,10 @@ pub fn PanelFrame(
                 // the grip initiates the move; the whole frame is the
                 // drop target so users get generous hit areas.
                 <div
-                    class="pointer-events-auto p-1.5 rounded-md bg-black/55 backdrop-blur-sm \
-                           border border-white/8 text-fg-tertiary hover:text-fg-primary \
-                           hover:bg-black/75 hover:border-accent-muted \
-                           cursor-grab active:cursor-grabbing transition-all"
+                    class="pointer-events-auto flex h-6 w-6 items-center justify-center rounded-md \
+                           border border-edge-subtle bg-surface-raised text-fg-secondary \
+                           transition-colors hover:border-accent-muted hover:text-fg-primary \
+                           cursor-grab active:cursor-grabbing"
                     draggable="true"
                     title="Drag to reorder"
                     on:dragstart=move |ev: ev::DragEvent| {
