@@ -18,14 +18,17 @@ It connects to a daemon that is already running. Quitting it leaves your lights 
 
 ### On another machine
 
+The connection isn't encrypted, and your key travels with it, so do this only on a network you trust.
+
 First [let that machine accept connections](@/guide/configuration.md#network). Then save its address and its API key together as a profile, and use the profile by name:
 
 ```bash
+unset HYPERCOLOR_HOST HYPERCOLOR_PORT HYPERCOLOR_API_KEY
 hypercolor config profile add studio --host 192.168.1.10 --api-key <key-of-that-machine>
 hypercolor --profile studio tui
 ```
 
-Leave out `--api-key` if that machine has none. Each profile keeps its own key, so one machine's key is never sent to another. The exception is a key you set in your shell as `HYPERCOLOR_API_KEY`, which replaces the one in every profile. The connection isn't encrypted, so use it only on a network you trust.
+Leave out `--api-key` if that machine has none. The first line matters if you have ever set one of those variables. They win over the profile, so your key could go to a different machine than the one you meant.
 
 ## What's on screen
 

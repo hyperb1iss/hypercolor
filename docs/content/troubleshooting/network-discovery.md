@@ -71,6 +71,8 @@ sudo ufw allow proto udp from 192.168.1.0/24 to any port 4002
 sudo firewall-cmd --add-rich-rule='rule family="ipv4" source address="192.168.1.0/24" port port="4002" protocol="udp" accept'
 ```
 
+This works while Hypercolor has port 4002 to itself. If another program holds it, Hypercolor listens on a port Linux picks, and the rule does not help.
+
 **Philips Hue, Nanoleaf, and WLED** announce themselves over mDNS, on UDP port 5353. ufw lets that in unless you changed its defaults. With firewalld, turn it on:
 
 ```bash
@@ -79,7 +81,7 @@ sudo firewall-cmd --add-service=mdns
 
 A ufw rule stays until you delete it. A firewalld rule is gone after a reload or a restart, so scan first, and if your lights appear, run the same command again with `--permanent` added.
 
-To take the rules out again (add `--permanent` to the firewalld commands if you used it):
+To take the rules out again:
 
 ```bash
 # ufw
@@ -90,21 +92,35 @@ sudo firewall-cmd --remove-rich-rule='rule family="ipv4" source address="192.168
 sudo firewall-cmd --remove-service=mdns
 ```
 
+With firewalld, a rule you also added with `--permanent` comes back at the next restart. Run its remove command a second time with `--permanent`.
+
 The Windows installer adds rules for Hypercolor itself. If you use another firewall there, allow `hypercolor-daemon.exe`.
 
 #### Allow one light by its address
 
-Yeelight [music mode](@/hardware/yeelight.md#music-mode) and Nanoleaf [touch](@/hardware/nanoleaf.md#touch-input) need the light to reach your machine on a port Linux picks each time, normally between 32768 and 60999. Open that range to the light's own address and nothing else. Music mode uses `tcp`, as shown. For touch, or for a search reply, write `udp` instead:
+Start with a [fixed address](#fixed-addresses), which is enough to find and control a light. Two features need more. Yeelight [music mode](@/hardware/yeelight.md#music-mode) and Nanoleaf [touch](@/hardware/nanoleaf.md#touch-input) have the light contact your machine, on a port Linux picks each time, normally between 32768 and 60999.
+
+No narrow rule covers that. The one below opens the whole range to a single address, and so to every program on your machine that listens there. Use it to find out whether the firewall is the cause, then remove it. If you decide to keep it for one of those features, reserve the light's address in your router first. Otherwise the rule will one day apply to another device.
+
+Music mode uses `tcp`, as shown. For touch, or for a search reply, write `udp` instead:
 
 ```bash
 # ufw
 sudo ufw allow proto tcp from 192.168.1.60 to any port 32768:60999
 
-# firewalld
+# firewalld, until the next restart
 sudo firewall-cmd --add-rich-rule='rule family="ipv4" source address="192.168.1.60" port port="32768-60999" protocol="tcp" accept'
 ```
 
-To remove the rule, run the same command with `delete allow` in place of `allow`, or `--remove-rich-rule` in place of `--add-rich-rule`.
+To remove it:
+
+```bash
+# ufw
+sudo ufw delete allow proto tcp from 192.168.1.60 to any port 32768:60999
+
+# firewalld; add --permanent and run it again if you made the rule permanent
+sudo firewall-cmd --remove-rich-rule='rule family="ipv4" source address="192.168.1.60" port port="32768-60999" protocol="tcp" accept'
+```
 
 To see whether replies reach the machine at all, watch the port while you scan from another terminal. [Ports and firewalls](@/hardware/network-devices.md#ports-and-firewalls) lists the port for each vendor:
 

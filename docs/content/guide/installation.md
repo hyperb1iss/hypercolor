@@ -251,7 +251,7 @@ On a Mac, the other `hypercolor service` commands manage only the LaunchAgent. F
 
 The daemon checks GitHub once a day for a new release and shows a banner in the web UI when there is one. Nothing installs by itself. To check now, skip a version, or turn the checks off, open **Settings → System → About → Updates**.
 
-Upgrade the same way you installed. Your scenes, layouts, and settings stay.
+Upgrade the same way you installed. Your scenes, layouts, and settings stay. If you use the desktop app and come from 0.6 or older, [check one network setting first](#from-0-6-or-older).
 
 | Installed with | Upgrade with |
 |---|---|
@@ -290,19 +290,30 @@ Release 0.10 cannot read the files 0.11 wrote. These steps put your scenes back 
 2. Swap the files. On Linux and macOS, paste this into a terminal:
 
    ```bash
-   scenes=~/.local/share/hypercolor
-   session=~/.local/state/hypercolor
-   if [ "$(uname)" = Darwin ]; then
-     scenes=~/"Library/Application Support/hypercolor"
-     session=$scenes
-   fi
-   keep=~/hypercolor-0.11
+   (
+     set -eu
+     scenes=${XDG_DATA_HOME:-$HOME/.local/share}/hypercolor
+     session=${XDG_STATE_HOME:-$HOME/.local/state}/hypercolor
+     if [ "$(uname)" = Darwin ]; then
+       scenes="$HOME/Library/Application Support/hypercolor"
+       session=$scenes
+     fi
+     keep=$HOME/hypercolor-0.11
 
-   mkdir "$keep" && {
-     mv "$scenes"/scenes.json* "$session"/runtime-state.json* "$keep"/
-     cp "$(command ls -t "$keep"/scenes.json.pre-*.bak | head -n 1)" "$scenes/scenes.json"
-     cp "$(command ls -t "$keep"/runtime-state.json.pre-*.bak | head -n 1)" "$session/runtime-state.json"
-   }
+     old_scenes=$(find "$scenes" -maxdepth 1 -name 'scenes.json.pre-durable-zones*.bak')
+     old_session=$(find "$session" -maxdepth 1 -name 'runtime-state.json.pre-durable-zones*.bak')
+     if [ ! -f "$old_scenes" ] || [ ! -f "$old_session" ]; then
+       printf 'Need exactly one copy of each file. Nothing has changed. Found:\n%s\n%s\n' \
+         "$old_scenes" "$old_session"
+       exit 1
+     fi
+
+     mkdir "$keep"
+     cp "$scenes/scenes.json" "$session/runtime-state.json" "$keep"/
+     cp "$old_scenes" "$scenes/scenes.json"
+     cp "$old_session" "$session/runtime-state.json"
+     echo "Done. Your 0.11 files are in $keep"
+   )
    ```
 
    On Windows, paste this into PowerShell:
@@ -312,16 +323,26 @@ Release 0.10 cannot read the files 0.11 wrote. These steps put your scenes back 
      $ErrorActionPreference = "Stop"
      $data = "$env:LOCALAPPDATA\hypercolor"
      $keep = "$HOME\hypercolor-0.11"
-     New-Item -ItemType Directory $keep | Out-Null
-     Move-Item "$data\scenes.json*", "$data\runtime-state.json*" $keep
-     foreach ($file in "scenes.json", "runtime-state.json") {
-       Get-ChildItem "$keep\$file.pre-*.bak" | Sort-Object LastWriteTime |
-         Select-Object -Last 1 | Copy-Item -Destination "$data\$file"
+     $old = foreach ($file in "scenes.json", "runtime-state.json") {
+       $found = @(Get-ChildItem "$data\$file.pre-durable-zones*.bak")
+       if ($found.Count -ne 1) {
+         throw "Need exactly one copy of $file, found $($found.Count). Nothing has changed."
+       }
+       $found[0].FullName
      }
+     New-Item -ItemType Directory $keep | Out-Null
+     Copy-Item "$data\scenes.json", "$data\runtime-state.json" $keep
+     Copy-Item $old[0] "$data\scenes.json"
+     Copy-Item $old[1] "$data\runtime-state.json"
+     "Done. Your 0.11 files are in $keep"
    }
    ```
 
-   If it says that `hypercolor-0.11` already exists, nothing has changed yet. Rename that folder, then paste the commands again.
+   The commands end with `Done`. If they stop earlier:
+
+   - **It needs exactly one copy.** With none, there is nothing to go back to. With several, you upgraded more than once, and Hypercolor does not record which copies belong together. Move the ones you don't want to another folder, then paste the commands again.
+   - **`hypercolor-0.11` already exists.** Nothing has changed. Rename that folder, then paste the commands again.
+   - **Anything else.** Copy the two files in `hypercolor-0.11` back to where they came from before you start Hypercolor.
 3. Install 0.10 from its [release page](https://github.com/hyperb1iss/hypercolor/releases/tag/v0.10.0). With the release installer, run `bash scripts/install-release.sh --version v0.10.0` in your checkout. With the `.deb`, add `--allow-downgrades` to the `apt install` command. On Windows, let the installer remove the newer version first when it offers to.
 4. Start Hypercolor again. On Linux, that is `hypercolor service start`.
 

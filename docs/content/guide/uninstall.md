@@ -46,12 +46,13 @@ brew services stop hypercolor
 brew uninstall hypercolor
 ```
 
-If you ran the release installer, run this from your checkout. The second command deletes the copies of the program that the installer kept. There is nothing of yours in that folder.
+If you ran the release installer, run this from your checkout:
 
 ```bash
 bash scripts/install-release.sh --uninstall
-rm -rf ~/.local/lib/hypercolor
 ```
+
+It asks before it starts. Once it says `Hypercolor has been uninstalled.`, you can also delete the folder `~/.local/lib/hypercolor`, where the installer kept its copies of the program. If you answered no, leave that folder alone, because the installed commands run from it.
 
 ---
 
@@ -103,13 +104,15 @@ If it stops because it found something it did not install, it has changed nothin
 The uninstall script deletes all of `~/.local/share/hypercolor`, and that folder also holds your scenes, layouts, effects, and the saved logins for your network lights. These commands move it out of the way first and put it back afterwards. Run them from your checkout:
 
 ```bash
-hypercolor service stop
-mkdir ~/hypercolor-data && mv ~/.local/share/hypercolor ~/hypercolor-data/ &&
-  ./scripts/uninstall.sh --system
-mv ~/hypercolor-data/hypercolor ~/.local/share/ && rmdir ~/hypercolor-data
+hypercolor service stop &&
+  mkdir ~/hypercolor-data &&
+  mv ~/.local/share/hypercolor ~/hypercolor-data/ &&
+  ./scripts/uninstall.sh --system &&
+  mv ~/hypercolor-data/hypercolor ~/.local/share/ &&
+  rmdir ~/hypercolor-data
 ```
 
-If it says that `hypercolor-data` already exists, nothing has been removed yet. Rename that folder, then run the commands again.
+Each step runs only if the one before it worked. If it says that `hypercolor-data` already exists, nothing has been removed yet. Rename that folder, then run the commands again. If it stops later than that, your files are safe in `~/hypercolor-data/hypercolor`, and you can move them back yourself.
 
 `--system` also removes the udev rules and the `i2c-dev` setting, with `sudo`. Leave it out if another program, such as OpenRGB, needs `i2c-dev`.
 
