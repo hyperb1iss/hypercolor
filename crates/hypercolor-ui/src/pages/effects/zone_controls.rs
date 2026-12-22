@@ -22,7 +22,6 @@ use crate::app::EffectsContext;
 use crate::components::control_panel::ControlPanel;
 use crate::components::locked_edits::LockedEdits;
 use crate::components::scene_picker::parts::LockGlyph;
-use crate::components::zone_tabs::ZoneTabLabel;
 use crate::control_session::{
     ControlPatchConfig, ControlPatchFn, ControlPatchFuture, use_control_patch_session,
 };
@@ -63,7 +62,7 @@ pub fn ZoneScopedControls(
     #[prop(into)]
     terms: Signal<EditTerms>,
     /// Shared per-effect control-schema cache, owned by the page so it
-    /// survives docking/undocking the controls column.
+    /// survives moving the controls between columns.
     schema_cache: ZoneControlSchemaCache,
 ) -> impl IntoView {
     let zones_ctx = expect_context::<ZonesContext>();
@@ -105,7 +104,7 @@ pub fn ZoneScopedControls(
     });
 
     view! {
-        <div class="space-y-2.5">
+        <div>
             {move || {
                 let Some(_) = selected_zone_id.get() else {
                     // Primary tab — today's exact panel.
@@ -139,28 +138,6 @@ pub fn ZoneScopedControls(
                     .into_any()
             }}
         </div>
-    }
-}
-
-/// The zone the controls card edits, named in its header while the
-/// scene has more than one LED zone.
-#[component]
-pub fn ControlsZoneName() -> impl IntoView {
-    let zones_ctx = expect_context::<ZonesContext>();
-    move || {
-        if !zones_ctx.multi_zone.get() {
-            return None;
-        }
-        let zone = zones_ctx.target_zone()?;
-        let title = format!("Editing {}", zone.name);
-        Some(view! {
-            <span
-                class="inline-flex min-w-0 max-w-[160px] items-center gap-1.5 text-caption font-medium text-fg-secondary"
-                title=title
-            >
-                <ZoneTabLabel zone=zone />
-            </span>
-        })
     }
 }
 

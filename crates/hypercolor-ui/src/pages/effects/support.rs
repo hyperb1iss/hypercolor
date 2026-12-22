@@ -99,63 +99,39 @@ fn toggle_body_resizing(active: bool) {
     }
 }
 
-/// Build the three drag callbacks (start, move, end) for a resizable panel.
+/// The start, move, and end callbacks of a resize handle.
+///
+/// `width` is what the column shows and `chosen` what a person dragged it
+/// to, `None` while the page decides. The choice is kept as it was dragged,
+/// so a column squeezed by a small window gets its width back in a large
+/// one. A cancelled drag, which reports no movement, restores the choice.
 pub(super) fn drag_callbacks(
-    width: ReadSignal<f64>,
-    set_width: WriteSignal<f64>,
-    min: f64,
-    max: f64,
+    width: Memo<f64>,
+    chosen: RwSignal<Option<f64>>,
+    range: Signal<(f64, f64)>,
     storage_key: &'static str,
 ) -> (Callback<()>, Callback<f64>, Callback<()>) {
-    let drag_start = StoredValue::new(0.0_f64);
+    let start = StoredValue::new((0.0_f64, None::<f64>));
 
     let on_start = Callback::new(move |()| {
-        drag_start.set_value(width.get_untracked());
+        start.set_value((width.get_untracked(), chosen.get_untracked()));
         toggle_body_resizing(true);
     });
     let on_drag = Callback::new(move |delta_x: f64| {
-        let new_w = (drag_start.get_value() - delta_x).clamp(min, max);
-        set_width.set(new_w);
+        let (from, before) = start.get_value();
+        if delta_x.abs() < f64::EPSILON {
+            chosen.set(before);
+            return;
+        }
+        let (low, high) = range.get_untracked();
+        chosen.set(Some((from - delta_x).clamp(low, high)));
     });
     let on_end = Callback::new(move |()| {
         toggle_body_resizing(false);
-        persist_to_storage(storage_key, &width.get_untracked().to_string());
+        if let Some(width) = chosen.get_untracked() {
+            crate::storage::set(storage_key, &width.to_string());
+        }
     });
 
     (on_start, on_drag, on_end)
-}
-
-pub(super) fn persist_to_storage(key: &str, value: &str) {
-    crate::storage::set(key, value);
-}
-
-/// Loading skeleton for the effects grid.
-#[component]
-pub(super) fn LoadingSkeleton() -> impl IntoView {
-    view! {
-        <div class="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-4">
-            {(0..12).map(|_| {
-                view! {
-                    <div class="rounded-xl border border-edge-subtle bg-surface-overlay/40 px-4 py-3 animate-pulse space-y-3">
-                        <div class="flex justify-between">
-                            <div class="h-4 w-28 bg-surface-overlay/40 rounded" />
-                            <div class="h-4 w-14 bg-surface-overlay/40 rounded-full" />
-                        </div>
-                        <div class="space-y-1.5">
-                            <div class="h-3 w-full bg-surface-overlay/20 rounded" />
-                            <div class="h-3 w-3/4 bg-surface-overlay/20 rounded" />
-                        </div>
-                        <div class="flex gap-1.5">
-                            <div class="h-4 w-14 bg-surface-overlay/20 rounded" />
-                            <div class="h-4 w-12 bg-surface-overlay/20 rounded" />
-                        </div>
-                        <div class="flex justify-between pt-1 border-t border-edge-subtle">
-                            <div class="h-2.5 w-16 bg-surface-overlay/20 rounded" />
-                            <div class="h-2.5 w-12 bg-surface-overlay/20 rounded" />
-                        </div>
-                    </div>
-                }
-            }).collect_view()}
-        </div>
-    }
 }
