@@ -53,14 +53,16 @@ warning that mentions the signing key. Either:
 - allow all local controls in the WiZ app's security settings, or
 - export your home's signing key from the WiZ app (Home settings, Integrations, Local
   integrations). The export is a small JSON file; copy its `udp_signing_key` value, 32
-  hexadecimal characters, into the config file (`hypercolor config path` prints where it is):
+  hexadecimal characters, into the config file on the machine Hypercolor runs on
+  (`hypercolor config path` prints where it is):
 
 ```toml
 [drivers.wiz]
 signing_key = "0123456789abcdef0123456789abcdef"
 ```
 
-Then restart the daemon with `hypercolor service restart`.
+Then restart the daemon with `hypercolor service restart`. With the desktop app, quit it from
+its tray menu and open it again instead.
 
 One key covers every light in the home. Treat it as a secret: anyone with it can control
 your lights on the local network. Hypercolor keeps it out of `hypercolor drivers controls` and

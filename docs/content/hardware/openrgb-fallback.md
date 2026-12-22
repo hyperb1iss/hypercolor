@@ -61,9 +61,9 @@ hypercolor devices unclaimed
 
 If `openrgb start` says OpenRGB requires host permissions, run `hypercolor openrgb status` to
 see which check failed, then follow [Linux permissions](#linux-permissions). If the device
-never appears, OpenRGB does not support it either, so
-[ask for a driver](@/hardware/unsupported-devices.md). For anything else, see
-[Troubleshooting](#troubleshooting).
+never appears, work through [Troubleshooting](#troubleshooting) first, because permissions can
+hide it too. If OpenRGB does not support it either,
+[ask for a driver](@/hardware/unsupported-devices.md).
 
 ## Install OpenRGB
 

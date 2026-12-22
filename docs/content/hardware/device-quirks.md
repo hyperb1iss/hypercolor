@@ -59,7 +59,7 @@ Newer Wooting models, including the ARM versions, the 60HE+, 60HE v2, 80HE, and 
 
 | Status | Meaning |
 |---|---|
-| **Supported** | Hypercolor has a driver. Plug the device in and it appears |
+| **Supported** | Hypercolor has a driver. Most devices appear by themselves. Some need a step first, such as pairing or an entry in the config file |
 | **In progress** | A driver is being written |
 | **Planned** | We intend to support it, but nobody has started |
 | **Researched** | We know how to talk to the device, but there is no driver yet |

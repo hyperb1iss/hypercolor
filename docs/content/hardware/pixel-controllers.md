@@ -35,7 +35,7 @@ protocol = "ddp"            # e131 | artnet | ddp
 pixel_count = 1000
 ```
 
-The daemon reads the file when it starts, so restart it, then check the list:
+The daemon reads the file when it starts, so restart it, then check the list. With the desktop app, quit it from its tray menu and open it again instead of running the first command:
 
 ```bash
 hypercolor service restart
@@ -165,7 +165,7 @@ Physical DMX512 tops out around 44 Hz for a full universe. Pixel controllers dri
 ### The device never shows up
 
 - Check the daemon log for a `pixel` configuration error. One invalid entry stops the whole list from loading, and the message names the device and the field.
-- Restart the daemon after editing the file. It does not notice the change by itself.
+- [Restart the daemon](@/hardware/network-devices.md#change-a-driver-setting) after editing the file. It does not notice the change by itself.
 
 ### The device is connected but nothing lights
 

@@ -18,6 +18,8 @@ hypercolor devices discover --target wled
 hypercolor devices list
 ```
 
+The scan runs in the background. If the controller is not in the list yet, wait a few seconds and run the second command again.
+
 Hypercolor listens for WLED's mDNS announcement (`_wled._tcp.local.`), then asks the controller itself for its name, LED count, and outputs over HTTP. If the announcement arrives but the controller does not answer over HTTP, it is listed and not connected; the next scan tries again.
 
 A new controller waits at `known` until you add it to a [zone in Studio](@/studio/device-assignment.md). Hypercolor recognizes it by its MAC address, so a new IP address does not make it a new device.

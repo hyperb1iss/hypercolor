@@ -87,7 +87,6 @@ Each vendor page lists its settings. Set one from the command line and it takes 
 
 ```bash
 hypercolor config set drivers.wled.known_ips '["192.168.1.42", "192.168.1.43"]'
-hypercolor config set drivers.wiz.max_fps 10
 ```
 
 You can also edit `hypercolor.toml` yourself (`hypercolor config path` prints where it lives). The daemon reads that file only when it starts, so restart it afterwards:
@@ -100,6 +99,8 @@ known_ips = ["192.168.1.42", "192.168.1.43"]
 ```bash
 hypercolor service restart
 ```
+
+With the desktop app, quit it from its tray menu and open it again instead.
 
 To see a driver's current settings, run `hypercolor drivers controls wled`. The web UI has an on/off switch for each driver under **Settings > Connectivity > Device Discovery**; the other driver settings are not in the web UI. Turning a driver off disconnects its lights, and `hypercolor config set drivers.wled.enabled false` does the same.
 

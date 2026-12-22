@@ -80,9 +80,11 @@ With a Govee developer API key, Hypercolor can reach the lights on your Govee ac
 **2. Give it to Hypercolor.** The key goes in through a Govee light Hypercolor has already found over LAN, and for now only through the API. Without at least one light that has LAN Control, there is no way to enter a key yet. Take the light's ID from `hypercolor devices list --json`:
 
 ```bash
-curl -X POST http://localhost:9420/api/v1/devices/<device-id>/pair \
-  -H 'Content-Type: application/json' \
-  -d '{"values": {"api_key": "<your key>"}}'
+read -rs GOVEE_KEY    # paste the key and press Enter; it is not shown
+printf '{"values": {"api_key": "%s"}}' "$GOVEE_KEY" |
+  curl -X POST http://localhost:9420/api/v1/devices/<device-id>/pair \
+    -H 'Content-Type: application/json' -d @-
+unset GOVEE_KEY
 ```
 
 Hypercolor checks the key with Govee before it stores it, encrypted.
