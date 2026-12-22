@@ -9,6 +9,7 @@ use leptos::prelude::*;
 use leptos_router::components::A;
 
 use crate::app::{DevicesContext, EffectsContext, WsContext};
+use crate::components::device_card::identity::plain_name;
 use crate::components::zone_now_playing::{SceneSuffix, ZoneBrightness};
 use crate::components::zone_tabs::{OFF_DIM, ZoneDot};
 use crate::zones::ZonesContext;
@@ -79,14 +80,14 @@ pub fn device_tally<'a>(statuses: impl IntoIterator<Item = &'a str>) -> DeviceTa
 /// The names of the devices that are not connected, by standing, in the
 /// order they arrived. Connected ones are only counted, by [`DeviceTally`].
 #[must_use]
-pub fn devices_apart<'a>(
-    devices: impl IntoIterator<Item = (&'a str, &'a str)>,
+pub fn devices_apart<'a, N: Into<String>>(
+    devices: impl IntoIterator<Item = (N, &'a str)>,
 ) -> Vec<(DeviceStanding, Vec<String>)> {
     let mut apart = std::collections::BTreeMap::<DeviceStanding, Vec<String>>::new();
     for (name, status) in devices {
         let standing = DeviceStanding::of(status);
         if standing != DeviceStanding::Connected {
-            apart.entry(standing).or_default().push(name.to_owned());
+            apart.entry(standing).or_default().push(name.into());
         }
     }
     apart.into_iter().collect()
@@ -228,7 +229,10 @@ fn DeviceList() -> impl IntoView {
                 Some(Ok(list)) => {
                     let tally = device_tally(list.iter().map(|device| device.status.as_str()));
                     let apart = devices_apart(
-                        list.iter().map(|device| (device.name.as_str(), device.status.as_str())),
+                        list.iter().map(|device| (
+                            plain_name(&device.name, &device.connection),
+                            device.status.as_str(),
+                        )),
                     );
                     view! {
                         <ul>

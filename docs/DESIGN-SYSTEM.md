@@ -378,11 +378,6 @@ a light-mode re-mix toward ink). `PageHeader` picks the accent through the
 still resolves to Satoshi; Sora is applied directly by the `.page-title` rule
 rather than through a token.
 
-> **Known remnant.** `crates/hypercolor-ui/src/vendors.rs` returns a stack
-> beginning with `'Orbitron'` for `VendorFont::Display`. Orbitron has not
-> loaded since the logo modes were removed, so those vendor marks render in
-> Satoshi. The stack is a code bug to clean up, not a face to reintroduce.
-
 ---
 
 ## 6. Surfaces and Elevation
@@ -595,8 +590,8 @@ There is no lift and no translation. Press squishes to `scale(0.97)`.
 
 The active effect card does not animate. It holds a brighter `--accent` border
 at 50%, an inset accent ring, and a short `--accent` bar centered on the top
-edge. Continuous `breathe` belongs to device cards and dashboard charts, not to
-effect cards.
+edge. Favorite tiles hold the same border. `breathe` fades what it runs on, so it
+belongs to decoration such as an empty panel's halo, never to a card with text.
 
 ### 12.2 Sidebar
 

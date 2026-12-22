@@ -62,10 +62,10 @@ serial, bus path, interface classes, and `claimable_by`. Two cases:
   is disabled. Enable it (`hypercolor config set drivers.<driver_id>.enabled true`) and
   rescan. No OpenRGB needed.
 - **`claimable_by` is empty.** No native protocol exists for this VID:PID. Keep the row
-  handy: it is the exact data rung 4 asks for, and the Devices page offers a **Request
+  handy: it is the exact data rung 4 asks for, and the Devices page offers an **Ask for
   support** button on it that prefills the form.
 
-The same rows appear under **Unclaimed hardware** on the Devices page, refreshed live as
+The same rows appear under **Other USB devices** on the Devices page, refreshed live as
 devices come and go. If the device does not appear in `devices unclaimed` at all, the USB
 scanner never saw it: check `lsusb` (Linux), System Report → USB (macOS), or Device
 Manager (Windows) before going further. SMBus hardware (motherboard, DRAM, GPU) is not
@@ -124,7 +124,7 @@ control it today. Put the retail brand and model in the title. If you cannot ide
 the product, say unknown and share what you can, such as a product link or a photo of
 its label with the serial number covered.
 
-The **Request device support** button on an unclaimed row fills in the USB IDs, detected
+The **Ask for support** button on an unclaimed row fills in the USB IDs, detected
 device details, operating system, and running Hypercolor version when available. USB
 names such as "USB Keyboard" are kept in the detected details; they do not identify the
 retail product or prove it has controllable lighting. If the device has no lighting or

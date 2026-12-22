@@ -1,5 +1,6 @@
 //! Dashboard chart panels — frame steps, frame times, traffic, favorites.
 
+use hypercolor_types::effect::EffectCategory;
 use leptos::ev;
 use leptos::prelude::*;
 use leptos_icons::Icon;
@@ -377,7 +378,7 @@ fn FavoriteCinemaCard(
                     let base = "relative w-full rounded-xl overflow-hidden card-hover border \
                                 h-full group";
                     if is_active.get() {
-                        format!("{base} border-transparent animate-breathe")
+                        format!("{base} border-accent/50")
                     } else {
                         format!("{base} border-edge-subtle/40")
                     }
@@ -483,7 +484,7 @@ fn FavoriteCinemaCard(
 
                 // ── Main click target.
                 <button
-                    class="absolute inset-0 flex items-center gap-2.5 pl-4 pr-8 text-left btn-press"
+                    class="absolute inset-0 flex items-center gap-2.5 pl-4 pr-8 text-left btn-press pointer-coarse:pr-9"
                     on:click={
                         let apply_id = apply_id.clone();
                         move |_| fx.apply_effect(apply_id.clone())
@@ -521,7 +522,7 @@ fn FavoriteCinemaCard(
                             } else {
                                 let cat = category_for_meta;
                                 view! {
-                                    <div class="flex items-center gap-1.5">
+                                    <div class="flex min-w-0 items-center gap-1.5">
                                         <div
                                             class="w-1 h-1 rounded-full shrink-0"
                                             style=move || {
@@ -533,7 +534,7 @@ fn FavoriteCinemaCard(
                                             }
                                         />
                                         <span
-                                            class="text-micro font-mono uppercase tracking-[0.16em] leading-none capitalize"
+                                            class="min-w-0 truncate text-micro font-mono uppercase tracking-[0.16em] leading-none"
                                             style=move || format!(
                                                 "color: rgba({}, 0.88); \
                                                  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9)",
@@ -556,8 +557,8 @@ fn FavoriteCinemaCard(
                             {name}
                         </div>
 
-                        // Optional audio-reactive chip.
-                        {audio_reactive.then(|| view! {
+                        // Says an effect hears music where its category doesn't.
+                        {(audio_reactive && category != EffectCategory::Audio).then(|| view! {
                             <span
                                 class="inline-flex items-center gap-1 w-fit text-micro font-mono \
                                        px-1.5 py-[1px] rounded-full"

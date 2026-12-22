@@ -76,7 +76,7 @@ strings, serial, bus path, interface classes, and `claimable_by`. A `claimable_b
 means a native driver has a descriptor for the device but that driver is disabled; enable
 the driver instead of reaching for OpenRGB. The daemon publishes
 `unclaimed_devices_changed` whenever this list changes, and the Devices page shows the same
-rows under **Unclaimed hardware**.
+rows under **Other USB devices**.
 
 If every row is `native` and the unclaimed list is empty, stop here. If a device is
 `unclaimed` or `none`, continue: OpenRGB may support it. If OpenRGB does not support it
