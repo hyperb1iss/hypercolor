@@ -308,6 +308,9 @@ install_system_hooks() {
   sudo install -Dm644 \
     "${ROOT_DIR}/udev/70-hypercolor.rules" \
     /etc/udev/rules.d/70-hypercolor.rules
+  # Releases up to 0.11.0 installed these rules under a name that sorts too
+  # late to grant uaccess. It goes only once its replacement is in place.
+  sudo rm -f /etc/udev/rules.d/99-hypercolor.rules
 
   info "persisting i2c-dev kernel module"
   sudo install -Dm644 \

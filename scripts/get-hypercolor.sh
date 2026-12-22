@@ -286,16 +286,27 @@ do_install() {
     info "Launchd plist installed — load with: launchctl bootstrap gui/$(id -u) ${agents_dir}/tech.hyperbliss.hypercolor.plist"
   fi
 
-  # udev rules (Linux, requires sudo)
-  if [[ -f "${src}/lib/udev/rules.d/99-hypercolor.rules" ]]; then
+  # udev rules (Linux, requires sudo). Releases up to 0.11.0, which --version
+  # can still install, named the lighting rules 99-hypercolor.rules.
+  local rules=""
+  if [[ -f "${src}/lib/udev/rules.d/70-hypercolor.rules" ]]; then
+    rules="70-hypercolor.rules"
+  elif [[ -f "${src}/lib/udev/rules.d/99-hypercolor.rules" ]]; then
+    rules="99-hypercolor.rules"
+  fi
+  if [[ -n "${rules}" ]]; then
     printf "\n"
     info "Hypercolor needs udev rules for USB device access."
     printf "    Run the following to install them:\n"
-    printf "    ${CYAN}sudo install -m644 ${share_dir}/hypercolor/udev/99-hypercolor.rules /etc/udev/rules.d/${RESET}\n"
+    printf "    ${CYAN}sudo install -m644 ${share_dir}/hypercolor/udev/${rules} /etc/udev/rules.d/${RESET}\n"
+    if [[ "${rules}" != 99-hypercolor.rules && -f /etc/udev/rules.d/99-hypercolor.rules ]]; then
+      printf "    ${CYAN}sudo rm -f /etc/udev/rules.d/99-hypercolor.rules${RESET}\n"
+    fi
     printf "    ${CYAN}sudo udevadm control --reload-rules && sudo udevadm trigger${RESET}\n"
     # Stash a copy for the user to install manually
     mkdir -p "${share_dir}/hypercolor/udev"
-    cp "${src}/lib/udev/rules.d/99-hypercolor.rules" "${share_dir}/hypercolor/udev/"
+    rm -f "${share_dir}/hypercolor/udev/99-hypercolor.rules"
+    cp "${src}/lib/udev/rules.d/${rules}" "${share_dir}/hypercolor/udev/"
     if [[ -f "${src}/etc/modules-load.d/i2c-dev.conf" ]]; then
       cp "${src}/etc/modules-load.d/i2c-dev.conf" "${share_dir}/hypercolor/udev/"
     fi
@@ -338,8 +349,9 @@ do_uninstall() {
   fi
 
   ok "Hypercolor has been uninstalled"
-  warn "Config (~/.config/hypercolor) and udev rules (/etc/udev/rules.d/99-hypercolor.rules) were preserved."
-  warn "Remove manually if desired."
+  warn "Config (~/.config/hypercolor) and udev rules in /etc/udev/rules.d were preserved."
+  warn "Remove manually if desired. For the udev rules:"
+  warn "  sudo rm -f /etc/udev/rules.d/70-hypercolor.rules /etc/udev/rules.d/99-hypercolor.rules"
 }
 
 # ── Main ─────────────────────────────────────────────────────
